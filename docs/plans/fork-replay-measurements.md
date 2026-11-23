@@ -99,8 +99,8 @@ The slices touch different directories and run in parallel in separate worktrees
 
 | Slice | Status |
 |---|---|
-| database-fork | not started |
-| compute-fork | not started |
-| record-replay | not started |
-| browser-determinism | not started |
+| database-fork | in progress |
+| compute-fork | in progress |
+| record-replay | in progress |
+| browser-determinism | in progress |
 | Final runs alone, index written | not started |
