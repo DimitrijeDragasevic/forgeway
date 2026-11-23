@@ -31,7 +31,7 @@ The product has three kinds of parts:
 
 - **The stack:** a curated, versioned set of open-source components, one per layer, wired together and kept current (section 4).
 - **Own components:** written where open source has nothing usable (section 3).
-- **Two forks:** a deterministic test browser from Chromium, and a metrics store derived from Prometheus (section 3.8, 3.9).
+- **One fork:** a deterministic test browser from Chromium (section 3.8).
 
 ## 2. How users interact with it
 
@@ -57,7 +57,7 @@ Approval of an agent's change happens in the pull request. The console, chat and
 │ makefast binary       │            │ cluster agent (dials out only)  │
 │  CLI · TUI · local UI │            │ runner pool (microVMs)          │
 │  tool server (MCP)    │            │ the stack (section 4)           │
-│  engine · agents      │            │ metrics store · test browsers   │
+│  engine · agents      │            │ telemetry store · test browsers │
 │  runner (microVM)     │            └───────────────▲─────────────────┘
 └──────────┬────────────┘                            │ outbound only
            │                          ┌──────────────┴──────────────────┐
@@ -160,11 +160,11 @@ Checks, cloud adapters and integrations are WebAssembly components run with wasm
 - Runs inside the runner's microVMs, with warm snapshots for fast start.
 - Carries its own name; ships without the proprietary codecs and Google-specific services.
 
-### 3.9 Metrics store (Prometheus derivative)
+### 3.9 Telemetry
 
-- A thin set of changes on a pinned upstream release, with own code in a separate source tree.
-- Adds what the platform needs for its stack: replicated, object-storage-backed retention and multi-tenancy tied to the platform's projects.
-- Stays query-compatible and is named "compatible with Prometheus", never with the mark in its name.
+- OpenTelemetry is the only telemetry path. Metrics, logs and traces are collected by the OpenTelemetry Collector and its eBPF agent and sent over the OpenTelemetry protocol into one store.
+- There is no Prometheus server. Components that expose metrics in the Prometheus text format (Kubernetes itself, existing exporters, customers' services) are read by the collector.
+- Generated dashboards and alerts are queries against that one store.
 
 ## 4. The stack
 
@@ -184,7 +184,7 @@ One default per layer, adopted or wrapped. Full table with licence consequences:
 | Secrets and identity | External Secrets Operator, OpenBao, SOPS |
 | Data services | CloudNativePG, Valkey, NATS, Strimzi, Velero |
 | Telemetry | OpenTelemetry Collector with its eBPF agent |
-| Logs and traces | ClickHouse, Jaeger |
+| Metrics, logs and traces | ClickHouse, Jaeger |
 | Dashboards | Perses |
 | Testing | Playwright, vCluster, mirrord, Keploy |
 
@@ -195,7 +195,6 @@ One default per layer, adopted or wrapped. Full table with licence consequences:
 | CLI, TUI, engine, agent harness, AI review, change log, runner, control plane, cluster agent, tool server | **Rust** | One static binary; mature Kubernetes, AWS and Google Cloud libraries; the microVM projects and the official MCP library are Rust; the owner's strongest language |
 | Web console and PWA | **TypeScript, React** | Every comparable console uses React or Svelte; Rust web UI frameworks have far smaller ecosystems |
 | Test browser | **C++** | Chromium's language; changes are kept as patches |
-| Metrics store | **Go** | Prometheus's language; staying in it keeps the derivative thin |
 | Plugins for upstream tools (rollout plugins, providers) | **Go** | Their extension points are Go |
 | Generated output | **HCL, YAML, CEL** | What customers already read and review |
 | Extensions | **Any language that compiles to WebAssembly** | |
@@ -205,7 +204,7 @@ Parts to write in Rust because no usable library exists: a reader for OpenTofu a
 ## 6. Repositories and licensing
 
 - **This repository:** Cargo workspace for all Rust code, the console, generated-file templates, the stack catalogue and docs.
-- **Separate repositories:** the Chromium patch queue and the Prometheus derivative, each following its upstream.
+- **Separate repository:** the Chromium patch queue, following its upstream.
 - **Licence:** Apache-2.0 for all own code, with DCO sign-off. AGPL components are used unmodified as separate services. Terraform, Vault and Packer are never shipped or hosted.
 - **Releases:** signed binaries for macOS, Linux and Windows with provenance; Homebrew, apt, winget and cargo-binstall.
 
@@ -220,7 +219,7 @@ Each slice ends with something a user can run. Status is updated here as slices 
 | 3 | Approval modes, AI review and change log | `makefast.toml` controls whether Makefast's changes merge on their own or wait for a person, pull requests get an AI review, and every change is in the log | not started |
 | 4 | Runner: local and cloud parity, recording, replay | A workflow gives the same result locally and in the cloud, and a failed cloud run replays on a laptop | not started |
 | 5 | Control plane, cluster agent, console, PWA, tool server | A self-hosted install shows runs, the change log and approvals for a team, and an AI client can drive the platform | not started |
-| 6 | Observability: generated dashboards and alerts, metrics store, alarms | A deployed service gets dashboards and alerts with no hand-written configuration, and a firing alert raises an alarm in the console, the installed web app and the CLI | not started |
+| 6 | Observability: OpenTelemetry collection into one store, generated dashboards and alerts, alarms | A deployed service gets dashboards and alerts with no hand-written configuration, and a firing alert raises an alarm in the console, the installed web app and the CLI | not started |
 | 7 | Testing: per-PR environments with data, flaky-test and test-selection engine, test browser | A pull request gets its own environment with data, and browser tests run deterministically and replay | not started |
 | 8 | Rollouts, release feedback, cost, import and drift, merge queue, migration governance | A release rolls out progressively, a rollback is traced to its pull request, and drift and cost changes arrive as pull requests | not started |
 | 9 | Azure | Slices 2 to 8 work on Azure | not started |
@@ -228,6 +227,7 @@ Each slice ends with something a user can run. Status is updated here as slices 
 ## 8. Open decisions
 
 - Argo CD or Flux as the first delivery default.
+- The store for OpenTelemetry data: ClickHouse is the default because it holds all three signals; a Rust store is the alternative.
 - Whether GitLab support follows directly after GitHub.
 
-Unverified points that need a check before they are relied on: that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; a trademark search for the name Makefast (makefast.com belongs to a marine hardware company, and an unrelated Python package uses the name on PyPI).
+Unverified points that need a check before they are relied on: how rollout analysis (Argo Rollouts) and autoscaling triggers (KEDA) read metrics when there is no Prometheus endpoint, and whether Perses can query the chosen store; that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; a trademark search for the name Makefast (makefast.com belongs to a marine hardware company, and an unrelated Python package uses the name on PyPI).
