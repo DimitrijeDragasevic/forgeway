@@ -7,6 +7,7 @@ Research behind this plan (outside this repository):
 - `~/Desktop/projects/reports/AI platform engineer product landscape.md`
 - `~/Desktop/projects/reports/DevOps platform technology and business map.md`
 - `~/Desktop/projects/research_notes/Platform architecture interface and naming/` (runner, interfaces, architecture, naming)
+- `~/Desktop/projects/reports/Rust and Cpp alternatives per layer.md` (Rust and C++ alternatives to the Go tools, and which tools are worth an own version)
 
 ## 1. The product
 
@@ -227,7 +228,11 @@ Each slice ends with something a user can run. Status is updated here as slices 
 ## 8. Open decisions
 
 - Argo CD or Flux as the first delivery default.
-- The store for OpenTelemetry data: ClickHouse is the default because it holds all three signals; a Rust store is the alternative.
+- The store for OpenTelemetry data: ClickHouse is the default because it holds all three signals. The Rust alternative is GreptimeDB, which by its own published scores is not a drop-in for the Prometheus query language.
 - Whether GitLab support follows directly after GitHub.
+- Changes recommended by the language research, not yet decided:
+  - Swap to existing Rust or C tools: crun as the container runtime; Kata's Rust runtime on Cloud Hypervisor for sandboxes, with gVisor kept where start time matters; agentgateway for agent and model traffic; RustFS as the object store for development, test and air-gapped installs.
+  - Own components to add: a gateway that receives OpenTelemetry data and writes it to ClickHouse; an endpoint that answers the Prometheus query language from the store; a flagd-compatible flag evaluator; a remote build cache; an AWS emulator for local runs and tests.
+  - Every tool that reconciles against the Kubernetes API stays the upstream Go tool.
 
-Unverified points that need a check before they are relied on: how rollout analysis (Argo Rollouts) and autoscaling triggers (KEDA) read metrics when there is no Prometheus endpoint, and whether Perses can query the chosen store; that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; a trademark search for the name Makefast (makefast.com belongs to a marine hardware company, and an unrelated Python package uses the name on PyPI).
+Unverified points that need a check before they are relied on: how rollout analysis (Argo Rollouts) and autoscaling triggers (KEDA) read metrics when there is no Prometheus endpoint (two candidate answers, neither tested: Argo Rollouts' web metric pointed at a platform endpoint, or the Prometheus-query endpoint over the store), and whether Perses can query the chosen store; that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; a trademark search for the name Makefast (makefast.com belongs to a marine hardware company, and an unrelated Python package uses the name on PyPI).
