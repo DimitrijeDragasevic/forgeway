@@ -1,6 +1,6 @@
-# Product plan
+# Makefast product plan
 
-Status: plan. Nothing described here is built yet. The product name is undecided; `<name>` stands for the product and its command.
+Status: plan. Nothing described here is built yet. The product and its command are both `makefast`.
 
 Research behind this plan (outside this repository):
 
@@ -10,9 +10,17 @@ Research behind this plan (outside this repository):
 
 ## 1. The product
 
-One platform that sets up, runs and keeps improving a company's whole delivery path on AWS and GCP (Azure later): cloud accounts, clusters, pipelines, delivery, rollouts, monitoring and testing. It serves startups and enterprises.
+**Makefast is a platform team in a product. It builds your path to production, proves every change before it ships, and keeps the whole thing working.**
 
-Four rules define it:
+Every software company needs the same machinery between "the code is written" and "the code is running safely in production": cloud infrastructure, pipelines, tests, rollouts and monitoring. Building and maintaining it is a platform team's job. Startups have no such team and enterprises have one that cannot keep up, so the machinery is broken, barely working or missing, while AI coding tools produce changes faster than it can safely ship them.
+
+Makefast does that team's job, for startups and enterprises, on AWS and GCP (Azure later):
+
+1. **Builds it.** Pointed at a cloud account and a repository, it sets up the whole path: accounts, clusters, pipelines, delivery, rollouts, monitoring and test environments.
+2. **Proves every change.** Each change is tested and checked and gets a verdict with signed evidence. A run behaves the same on a laptop as in the cloud, and any run can be replayed.
+3. **Keeps it working.** Agents watch the setup and fix, speed up, cut cost and update it, always through pull requests.
+
+Four rules follow from that:
 
 1. **Everything is plain code in the customer's repository.** OpenTofu or Terraform, Kubernetes manifests, workflow files, dashboards and policies. No hidden state that only the platform understands.
 2. **Agents propose, people and the gate decide.** Agents open pull requests and never hold write access to infrastructure. A deterministic gate gives every change a verdict (auto-approve, human review, block) and a signed receipt.
@@ -32,7 +40,7 @@ The product has three kinds of parts:
 | **Command line** (primary) | Set up, generate, plan, run pipelines locally, replay, inspect. Interactive for people; JSON output, exit codes and a no-prompt flag for CI | Rust: clap, inquire, indicatif |
 | **Terminal UI** | Live view of runs, replays, rollouts and agent sessions inside the terminal | Rust: ratatui |
 | **Pull requests** | Where every proposed change, its plan, cost estimate and verdict appear. One summary comment per change, updated in place | GitHub App: required status check plus one comment. Forge adapter interface so GitLab can follow |
-| **Web console** | Fleet view, run and replay viewer, receipts, dashboards, policy, approvals. The same bundle is served three ways: by the CLI on localhost (`<name> ui`), by a self-hosted install, and hosted | React and TypeScript (Vite), built to static files and embedded in the Rust binary with rust-embed. No external CDN, so it works air-gapped |
+| **Web console** | Fleet view, run and replay viewer, receipts, dashboards, policy, approvals. The same bundle is served three ways: by the CLI on localhost (`makefast ui`), by a self-hosted install, and hosted | React and TypeScript (Vite), built to static files and embedded in the Rust binary with rust-embed. No external CDN, so it works air-gapped |
 | **Installable web app (PWA)** | The console installed on phone or desktop, with push notifications for approvals and run results | Same bundle plus a service worker and Web Push |
 | **Tool server for AI clients (MCP)** | Lets the customer's own agents (Claude Code, Codex, Cursor) drive the platform with the same permissions as the CLI | Rust: rmcp, inside the same binary. Token header for CI, OAuth when hosted |
 | **Chat** | Approvals and notifications where the team already talks | Slack app first |
@@ -47,7 +55,7 @@ Approval of an agent's change happens in the pull request. The console, chat and
 ```
  developer laptop                      customer cloud account(s)
 ┌───────────────────────┐            ┌─────────────────────────────────┐
-│ <name> binary         │            │ cluster agent (dials out only)  │
+│ makefast binary       │            │ cluster agent (dials out only)  │
 │  CLI · TUI · local UI │            │ runner pool (microVMs)          │
 │  tool server (MCP)    │            │ the stack (section 4)           │
 │  engine · agents      │            │ metrics store · test browsers   │
@@ -73,7 +81,7 @@ Reads a repository and, read-only, a cloud account; builds a model of what exist
 - **Infrastructure engines:** OpenTofu and Terraform behind one interface. The platform installs OpenTofu by default and drives the customer's own Terraform binary when they choose it; it never ships or hosts Terraform. Generated code stays in the subset both engines accept, with per-engine output where a feature exists in only one.
 - **Cloud layer:** one interface over the differences between AWS and GCP (workload identity, networking, managed cluster modes, node autoscaling, managed metrics, registries, keys, organisation structure).
 
-Project configuration is a single `<name>.toml` in the repository.
+Project configuration is a single `makefast.toml` in the repository.
 
 ### 3.2 Agent harness
 
@@ -193,8 +201,8 @@ Each slice ends with something a user can run. Status is updated here as slices 
 
 | # | Slice | Done when | Status |
 |---|---|---|---|
-| 1 | Foundation: workspace, CLI, project file, engine interface for OpenTofu and Terraform, plan reader, GitHub adapter | `<name> init` in a repository detects what exists and `<name> plan` shows a readable plan from either engine | not started |
-| 2 | Generate for AWS and GCP: landing zone, cluster, delivery and base stack | `<name> up` opens a pull request that, once merged, yields a working cluster with delivery on each cloud | not started |
+| 1 | Foundation: workspace, CLI, project file, engine interface for OpenTofu and Terraform, plan reader, GitHub adapter | `makefast init` in a repository detects what exists and `makefast plan` shows a readable plan from either engine | not started |
+| 2 | Generate for AWS and GCP: landing zone, cluster, delivery and base stack | `makefast up` opens a pull request that, once merged, yields a working cluster with delivery on each cloud | not started |
 | 3 | Verdict engine, receipts, council and AI review | Every pull request gets a verdict as a required check and a verifiable signed receipt | not started |
 | 4 | Runner: local and cloud parity, recording, replay | A workflow gives the same result locally and in the cloud, and a failed cloud run replays on a laptop | not started |
 | 5 | Control plane, cluster agent, console, PWA, tool server | A self-hosted install shows runs, receipts and approvals for a team, and an AI client can drive the platform | not started |
@@ -205,8 +213,7 @@ Each slice ends with something a user can run. Status is updated here as slices 
 
 ## 8. Open decisions
 
-- Product name (shortlist is with the owner).
 - Argo CD or Flux as the first delivery default.
 - Whether GitLab support follows directly after GitHub.
 
-Unverified points that need a check before they are relied on: that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; Apple's approval rules for paging that bypasses silent mode.
+Unverified points that need a check before they are relied on: that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; Apple's approval rules for paging that bypasses silent mode; a trademark search for the name Makefast (makefast.com belongs to a marine hardware company, and an unrelated Python package uses the name on PyPI).
