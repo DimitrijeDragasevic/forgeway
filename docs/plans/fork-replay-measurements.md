@@ -1,0 +1,106 @@
+# Fork and replay measurements
+
+Status: plan. This file says what will be measured and how. Results live in `measurements/` once a slice has landed; the status table at the end says which have.
+
+The product plan (`product-plan.md`, section 3.1) builds on three capabilities: fork a running system with its data, replay recorded traffic exactly, and show a measured before and after on every change. None of them has been measured by us. Every number in the research reports is published by a vendor or a project. These measurements replace those numbers with our own, on one machine, with scripts anyone can re-run.
+
+## Questions
+
+1. How fast can a database with data be forked, and what does a fork cost in disk and write speed?
+2. How fast can a running service be restored from a snapshot compared with a cold start, and does it keep its state?
+3. What does recording everything a service takes from outside cost, and how often does a replay give exactly the same result?
+4. Does a browser render the same page identically on every run, and which controls make it do so?
+
+## Rules for every slice
+
+**Machine.** Apple M4 Max, 14 cores, 36 GB memory, macOS 26. All Linux work runs in a Lima virtual machine the slice creates itself, named `mf-<slice>`, Ubuntu arm64 on the `vz` driver, at most 4 CPUs and 4 GB memory. Tools are installed inside that machine, not on the host.
+
+**Leave the owner's machines alone.** Docker Desktop, the Colima profiles `default`, `pp-amd64` and `pp-arm64`, and every container in them belong to other work. A slice does not start, stop, reconfigure or run anything in them.
+
+**Layout.** A slice owns `measurements/<slice>/` and nothing else:
+
+- `README.md`: the question, the method, how to run it, the results table, and what the measurement does not cover.
+- `run.sh`: one command that reproduces the numbers. It creates the virtual machine when it is missing and reuses it when it exists. `run.sh --quick` is a reduced run that exercises every method once.
+- `results/`: the raw output of the full run that the README's table comes from, with the versions of every tool used.
+
+**Numbers.** Every timing is repeated at least 5 times and reported as median, minimum and maximum. A README states only what its `results/` files show. A method that cannot run on this machine is reported with the exact reason and the command that showed it, not left out.
+
+**Shared machine.** The slices run at the same time while they are being built, so timings taken then are provisional. The final numbers come from running each `run.sh` alone, one after another, after the slices are merged.
+
+**Gate.** `measurements/<slice>/run.sh --quick` exits 0 from a clean checkout, and the full `run.sh` has completed once with its output committed in `results/`.
+
+**Hand-back.** The virtual machine is left in place and stopped, so the final run does not have to rebuild it.
+
+## Slice 1: database-fork
+
+**Question.** How long from "fork this database" until the fork answers a query, how much extra disk does it use, and how do both change with the size of the data and the number of forks that already exist?
+
+**Subject.** PostgreSQL 18 with `pgbench` data at about 1 GB and about 10 GB.
+
+**Methods.**
+
+1. `pg_dump` piped into `pg_restore`: the baseline every team already has.
+2. `CREATE DATABASE … TEMPLATE … STRATEGY=WAL_LOG`.
+3. `CREATE DATABASE … TEMPLATE … STRATEGY=FILE_COPY` with `file_copy_method=clone` on a filesystem that shares blocks between copies (XFS with reflink, or Btrfs).
+4. A filesystem snapshot of the data directory and a second server started on it.
+5. Neon run locally, if it can be made to run on arm64.
+
+**Measure, per method and data size.** Time until the fork answers a query that reads a row; extra disk used right after the fork and after `pgbench` has written to it for 60 seconds; time for the 1st, 10th and 100th fork, both as forks of one source and as a chain of forks of forks; `pgbench` write throughput on a fresh fork compared with the source.
+
+**Also record.** What each method needs from the source: for example, whether sessions connected to the source block the fork, and whether the fork is a consistent point in time while the source is being written to.
+
+## Slice 2: compute-fork
+
+**Question.** How long from "restore" until a running service answers its first request, compared with starting it cold, and does the restored copy keep what it had in memory?
+
+**Subject.** A small HTTP service that holds state in memory (a counter and a loaded data set of about 200 MB), in two builds: a static Go binary and a Node or Python process.
+
+**Methods.**
+
+1. Cold container start: the baseline.
+2. Checkpoint and restore of the process with CRIU.
+3. Snapshot and restore of a microVM (Firecracker or Cloud Hypervisor), if the virtual machine exposes `/dev/kvm`. Lima's `vz` driver can enable nested virtualisation on this chip.
+
+**Measure.** Time from the restore command to the first successful response; the same for the 1st, 10th and 50th copy restored from one snapshot; memory used by N copies, to see how much is shared; whether the restored copy returns the counter value and the data it held when the snapshot was taken; size of the snapshot on disk.
+
+## Slice 3: record-replay
+
+**Question.** What does it cost a service to have everything it takes from outside recorded, and when the recording is replayed, how often is the result exactly the same?
+
+**Subject.** A small service with a PostgreSQL database and one call to another HTTP service, whose answers depend on the clock and on random numbers (timestamps, generated identifiers, a random choice). Two builds: a static Go binary, and a Node or Python process on libc.
+
+**Methods.**
+
+1. No recording: the baseline.
+2. Recording at the boundary through a proxy for inbound requests, database traffic and the downstream call, in the style of Keploy.
+3. Boundary recording plus a controlled clock and controlled random numbers: by library preloading for the libc build, and by seccomp user notification or ptrace for the Go build. Note what the vDSO does to clock control.
+4. Whole-process tools that exist: `rr`, and gVisor's `runsc` as a measure of what intercepting every system call costs.
+
+**Measure.** Requests per second and 99th-percentile latency in record mode and in replay mode against the baseline; over 100 replays of a 1,000-request recording, the share of replays whose response bodies and final database content are byte-identical to the recorded run, with 1 client and with 16 concurrent clients; for every replay that differs, the source of the difference.
+
+## Slice 4: browser-determinism
+
+**Question.** Does a browser produce the same result on every run of the same page, and which controls are needed to make it?
+
+**Subject.** Pages served locally: a static page with a web font; a page with timers and animation; a page whose requests return with random delay and order; a page that renders values from `Math.random`, `Date` and `crypto`; and one real open-source web application driven through a scripted flow.
+
+**Modes.**
+
+1. Playwright with headless Chromium, no controls.
+2. Network answers replayed from a recording (HAR).
+3. Mode 2 plus an injected clock and injected random sources.
+4. Chromium's own virtual time and frame control through the DevTools protocol, in the `chrome-headless-shell` build.
+
+**Measure.** 100 runs per page per mode. Compare the screenshot hash, the hash of the serialised page, the ordered list of network requests and the console output. Report the share of runs identical to the first, and what differed in the others. Record which browser build each control works in.
+
+## Order and status
+
+The slices touch different directories and run in parallel in separate worktrees. Each is merged when its gate passes and its hand-back has been reviewed, in the order they finish. After the last merge, each full run is repeated alone and `measurements/README.md` is written as the index of results.
+
+| Slice | Status |
+|---|---|
+| database-fork | not started |
+| compute-fork | not started |
+| record-replay | not started |
+| browser-determinism | not started |
+| Final runs alone, index written | not started |
