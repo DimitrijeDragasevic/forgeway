@@ -37,14 +37,13 @@ The product has three kinds of parts:
 
 | Surface | Used for | Built with |
 |---|---|---|
-| **Command line** (primary) | Set up, generate, plan, run pipelines locally, replay, inspect. Interactive for people; JSON output, exit codes and a no-prompt flag for CI | Rust: clap, inquire, indicatif |
+| **Command line** (primary) | Set up, generate, plan, run pipelines locally, replay, inspect. Shows a warning when an alarm is active. Interactive for people; JSON output, exit codes and a no-prompt flag for CI | Rust: clap, inquire, indicatif |
 | **Terminal UI** | Live view of runs, replays, rollouts and agent sessions inside the terminal | Rust: ratatui |
 | **Pull requests** | Where every proposed change, its plan, cost estimate and review appear. One summary comment per change, updated in place | GitHub App: required status check plus one comment. Forge adapter interface so GitLab can follow |
-| **Web console** | Fleet view, run and replay viewer, change log, dashboards, policy, approvals. The same bundle is served three ways: by the CLI on localhost (`makefast ui`), by a self-hosted install, and hosted | React and TypeScript (Vite), built to static files and embedded in the Rust binary with rust-embed. No external CDN, so it works air-gapped |
-| **Installable web app (PWA)** | The console installed on phone or desktop, with push notifications for approvals and run results | Same bundle plus a service worker and Web Push |
+| **Web console** | Fleet view, run and replay viewer, change log, dashboards, alarms, policy, approvals. The same bundle is served three ways: by the CLI on localhost (`makefast ui`), by a self-hosted install, and hosted | React and TypeScript (Vite), built to static files and embedded in the Rust binary with rust-embed. No external CDN, so it works air-gapped |
+| **Installable web app (PWA)** | The console installed on phone or desktop, with push notifications for alarms, approvals and run results | Same bundle plus a service worker and Web Push |
 | **Tool server for AI clients (MCP)** | Lets the customer's own agents (Claude Code, Codex, Cursor) drive the platform with the same permissions as the CLI | Rust: rmcp, inside the same binary. Token header for CI, OAuth when hosted |
 | **Chat** | Approvals and notifications where the team already talks | Slack app first |
-| **Pager app** | On-call paging only. Needed because bypassing silent mode on iOS requires a native app | Swift (iOS), Kotlin (Android) |
 
 No editor extension: the tool server covers editors and agents.
 
@@ -143,7 +142,7 @@ Checks, cloud adapters and integrations are WebAssembly components run with wasm
 | Component | What it does |
 |---|---|
 | Generated observability | Dashboards, alerts and service-level targets produced from service specs, manifests and live telemetry |
-| On-call | Schedules, escalation and paging |
+| Alarms | Raises an alarm when an alert fires: a banner and sound in the console, a push notification from the installed web app, a warning in the CLI and terminal UI, and a message in chat. Includes acknowledgement, schedules and escalation |
 | Flaky-test and test-selection engine | Detects and quarantines flaky tests; runs only the tests a change affects; works across languages |
 | Environment data | Branches and seeds stateful data for per-PR and per-agent environments |
 | Merge queue | Works across languages and is not tied to one code host |
@@ -199,7 +198,6 @@ One default per layer, adopted or wrapped. Full table with licence consequences:
 | Metrics store | **Go** | Prometheus's language; staying in it keeps the derivative thin |
 | Plugins for upstream tools (rollout plugins, providers) | **Go** | Their extension points are Go |
 | Generated output | **HCL, YAML, CEL** | What customers already read and review |
-| Pager apps | **Swift, Kotlin** | Required for paging that bypasses silent mode |
 | Extensions | **Any language that compiles to WebAssembly** | |
 
 Parts to write in Rust because no usable library exists: a reader for OpenTofu and Terraform plan output, a complete evaluator for GitHub workflow expressions, signed change-log entries, and model clients for direct APIs.
@@ -222,7 +220,7 @@ Each slice ends with something a user can run. Status is updated here as slices 
 | 3 | Approval modes, AI review and change log | `makefast.toml` controls whether Makefast's changes merge on their own or wait for a person, pull requests get an AI review, and every change is in the log | not started |
 | 4 | Runner: local and cloud parity, recording, replay | A workflow gives the same result locally and in the cloud, and a failed cloud run replays on a laptop | not started |
 | 5 | Control plane, cluster agent, console, PWA, tool server | A self-hosted install shows runs, the change log and approvals for a team, and an AI client can drive the platform | not started |
-| 6 | Observability: generated dashboards and alerts, metrics store, on-call, pager apps | A deployed service gets dashboards, alerts and paging with no hand-written configuration | not started |
+| 6 | Observability: generated dashboards and alerts, metrics store, alarms | A deployed service gets dashboards and alerts with no hand-written configuration, and a firing alert raises an alarm in the console, the installed web app and the CLI | not started |
 | 7 | Testing: per-PR environments with data, flaky-test and test-selection engine, test browser | A pull request gets its own environment with data, and browser tests run deterministically and replay | not started |
 | 8 | Rollouts, release feedback, cost, import and drift, merge queue, migration governance | A release rolls out progressively, a rollback is traced to its pull request, and drift and cost changes arrive as pull requests | not started |
 | 9 | Azure | Slices 2 to 8 work on Azure | not started |
@@ -232,4 +230,4 @@ Each slice ends with something a user can run. Status is updated here as slices 
 - Argo CD or Flux as the first delivery default.
 - Whether GitLab support follows directly after GitHub.
 
-Unverified points that need a check before they are relied on: that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; Apple's approval rules for paging that bypasses silent mode; a trademark search for the name Makefast (makefast.com belongs to a marine hardware company, and an unrelated Python package uses the name on PyPI).
+Unverified points that need a check before they are relied on: that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; a trademark search for the name Makefast (makefast.com belongs to a marine hardware company, and an unrelated Python package uses the name on PyPI).
