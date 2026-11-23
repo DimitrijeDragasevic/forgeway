@@ -1,0 +1,212 @@
+# Product plan
+
+Status: plan. Nothing described here is built yet. The product name is undecided; `<name>` stands for the product and its command.
+
+Research behind this plan (outside this repository):
+
+- `~/Desktop/projects/reports/AI platform engineer product landscape.md`
+- `~/Desktop/projects/reports/DevOps platform technology and business map.md`
+- `~/Desktop/projects/research_notes/Platform architecture interface and naming/` (runner, interfaces, architecture, naming)
+
+## 1. The product
+
+One platform that sets up, runs and keeps improving a company's whole delivery path on AWS and GCP (Azure later): cloud accounts, clusters, pipelines, delivery, rollouts, monitoring and testing. It serves startups and enterprises.
+
+Four rules define it:
+
+1. **Everything is plain code in the customer's repository.** OpenTofu or Terraform, Kubernetes manifests, workflow files, dashboards and policies. No hidden state that only the platform understands.
+2. **Agents propose, people and the gate decide.** Agents open pull requests and never hold write access to infrastructure. A deterministic gate gives every change a verdict (auto-approve, human review, block) and a signed receipt.
+3. **The same thing runs everywhere.** A pipeline or test runs on a laptop exactly as it runs in the cloud, and any run can be recorded and replayed.
+4. **The customer owns the AI.** Model calls use the customer's own keys, inside their Bedrock or Vertex account or against a direct API.
+
+The product has three kinds of parts:
+
+- **The stack:** a curated, versioned set of open-source components, one per layer, wired together and kept current (section 4).
+- **Own components:** written where open source has nothing usable (section 3).
+- **Two forks:** a deterministic test browser from Chromium, and a metrics store derived from Prometheus (section 3.8, 3.9).
+
+## 2. How users interact with it
+
+| Surface | Used for | Built with |
+|---|---|---|
+| **Command line** (primary) | Set up, generate, plan, run pipelines locally, replay, inspect. Interactive for people; JSON output, exit codes and a no-prompt flag for CI | Rust: clap, inquire, indicatif |
+| **Terminal UI** | Live view of runs, replays, rollouts and agent sessions inside the terminal | Rust: ratatui |
+| **Pull requests** | Where every proposed change, its plan, cost estimate and verdict appear. One summary comment per change, updated in place | GitHub App: required status check plus one comment. Forge adapter interface so GitLab can follow |
+| **Web console** | Fleet view, run and replay viewer, receipts, dashboards, policy, approvals. The same bundle is served three ways: by the CLI on localhost (`<name> ui`), by a self-hosted install, and hosted | React and TypeScript (Vite), built to static files and embedded in the Rust binary with rust-embed. No external CDN, so it works air-gapped |
+| **Installable web app (PWA)** | The console installed on phone or desktop, with push notifications for approvals and run results | Same bundle plus a service worker and Web Push |
+| **Tool server for AI clients (MCP)** | Lets the customer's own agents (Claude Code, Codex, Cursor) drive the platform with the same permissions as the CLI | Rust: rmcp, inside the same binary. Token header for CI, OAuth when hosted |
+| **Chat** | Approvals and notifications where the team already talks | Slack app first |
+| **Pager app** | On-call paging only. Needed because bypassing silent mode on iOS requires a native app | Swift (iOS), Kotlin (Android) |
+
+No editor extension: the tool server covers editors and agents.
+
+Approval of an agent's change happens in the pull request. The console, chat and PWA link to it and can record a decision, but the pull request holds the record.
+
+## 3. Architecture
+
+```
+ developer laptop                      customer cloud account(s)
+┌───────────────────────┐            ┌─────────────────────────────────┐
+│ <name> binary         │            │ cluster agent (dials out only)  │
+│  CLI · TUI · local UI │            │ runner pool (microVMs)          │
+│  tool server (MCP)    │            │ the stack (section 4)           │
+│  engine · agents      │            │ metrics store · test browsers   │
+│  runner (microVM)     │            └───────────────▲─────────────────┘
+└──────────┬────────────┘                            │ outbound only
+           │                          ┌──────────────┴──────────────────┐
+           │  pull requests           │ control plane (hosted or        │
+           ▼                          │ self-hosted): API · console ·   │
+     customer repository ◄────────────┤ verdict engine · receipts log · │
+     (source of truth)     checks     │ job queue · Postgres            │
+                                      └─────────────────────────────────┘
+```
+
+The binary works alone on a laptop with an embedded SQLite store. The control plane adds teams, history, the gate on pull requests and fleet features. Git is the source of truth for desired state; Postgres holds run history, recordings' metadata and receipts.
+
+### 3.1 Engine
+
+Reads a repository and, read-only, a cloud account; builds a model of what exists; produces the files for what should exist.
+
+- **Discover:** existing infrastructure, pipelines, manifests and telemetry.
+- **Import and drift:** turns existing cloud resources into code and reports drift. Own component.
+- **Generate:** landing zone, cluster, delivery, pipelines, monitoring and test setup as plain files.
+- **Infrastructure engines:** OpenTofu and Terraform behind one interface. The platform installs OpenTofu by default and drives the customer's own Terraform binary when they choose it; it never ships or hosts Terraform. Generated code stays in the subset both engines accept, with per-engine output where a feature exists in only one.
+- **Cloud layer:** one interface over the differences between AWS and GCP (workload identity, networking, managed cluster modes, node autoscaling, managed metrics, registries, keys, organisation structure).
+
+Project configuration is a single `<name>.toml` in the repository.
+
+### 3.2 Agent harness
+
+- Agents run in a sandbox with network denied by default (Seatbelt on macOS, bubblewrap on Linux, or a runner microVM).
+- Tools are typed and permissioned. No tool can write to a cloud account or cluster; the only output is a branch and a pull request.
+- Instructions and policy are read from the base branch only. Files added in a pull request, including agent instruction files, are treated as untrusted data.
+- Output of tools that read logs, pull requests or web pages is quarantined from the instructions the agent follows.
+- Model access goes through one gateway interface: Bedrock, Vertex, or a direct API with the customer's key. Per-run cost and traces are recorded using the OpenTelemetry GenAI conventions.
+
+### 3.3 Verdict engine, council and receipts
+
+- **Evidence providers** report facts about a change: plan output, cost difference, policy results, test results, scan results, AI review findings, replay results.
+- **Rules** are deterministic and written in CEL, loaded from the base branch. Existing Rego policies can be evaluated through an embedded Rego interpreter.
+- **Council:** several model reviewers with different roles. Their findings are evidence. Any reviewer can raise the risk of a change; none can lower it. A veto holds until a person clears it.
+- **Verdict:** auto-approve, human review or block, published as a required status check.
+- **Receipts:** every verdict is a signed in-toto statement in a DSSE envelope, recorded in a transparency log that can run self-hosted on disk or object storage. The cluster can refuse to run anything without a valid receipt.
+
+### 3.4 Runner: local, cloud and replay
+
+One runner binary and one pinned machine image, identified by digest, used on the laptop, in the customer's cluster and in the cloud.
+
+- **Isolation:** a microVM per job. Cloud Hypervisor on Linux, Apple's Virtualization framework on macOS, behind one interface.
+- **Compatibility:** runs GitHub Actions workflow files by running GitHub's open-source runner worker against local stand-ins for the services a step expects (cache, artifacts, results, identity tokens).
+- **Recording:** each run stores the commit, image digest, inputs, environment, references to secrets, cache state and network responses (through a recording proxy).
+- **Replay:** re-runs any recorded job anywhere with the same inputs, and resumes from a snapshot at a chosen step.
+- **Cloud identity when local:** the runner issues tokens in the same shape CI uses. GCP accepts the issuer's uploaded key; AWS needs the issuer at a public address, which the control plane provides.
+- **Provenance:** a recorded run is the source for the build's SLSA provenance.
+
+### 3.5 Control plane and cluster agent
+
+- One Rust server: API (HTTP with an OpenAPI description, server-sent events for live streams), console, verdict engine, job queue.
+- Durable jobs run on a Postgres-backed queue, so a self-hosted install needs only the binary and Postgres.
+- The cluster agent runs in the customer's cluster and only dials out. The control plane holds no cluster or cloud credentials.
+- Self-hosted and air-gapped installs ship as one bundle of OCI artifacts.
+- Sign-in through the customer's identity provider (OIDC). Every action in the console, CLI and tool server is written to the audit log.
+
+### 3.6 Extensions
+
+Evidence providers, cloud adapters and integrations are WebAssembly components run with wasmtime and distributed as OCI artifacts. Tool servers (MCP) can be attached as agent tools.
+
+### 3.7 Other own components
+
+| Component | What it does |
+|---|---|
+| Generated observability | Dashboards, alerts and service-level targets produced from service specs, manifests and live telemetry |
+| On-call | Schedules, escalation and paging |
+| Flaky-test and test-selection engine | Detects and quarantines flaky tests; runs only the tests a change affects; works across languages |
+| Environment data | Branches and seeds stateful data for per-PR and per-agent environments |
+| Merge queue | Works across languages and is not tied to one code host |
+| Migration governance | Policy and safety checks around schema changes, on pgroll and gh-ost |
+| Release feedback | Links incidents and rollbacks back to the pull request that caused them and feeds that into later verdicts |
+| Cost layer | One cost model across AWS and GCP from their FOCUS billing exports |
+| Node autoscaling adapter | One scaling behaviour across AWS and GCP |
+| Stack catalogue | The versioned list of stack components with licences and digests; replaces components that are abandoned or relicensed |
+
+### 3.8 Test browser (Chromium fork)
+
+- A small, justified patch queue on Chromium's eight-week channel for embedders.
+- Adds determinism: virtual time, frame-by-frame control, network record and replay, fixed sources of randomness.
+- Presents itself to Playwright as a browser channel, so existing tests run unchanged.
+- Runs inside the runner's microVMs, with warm snapshots for fast start.
+- Carries its own name; ships without the proprietary codecs and Google-specific services.
+
+### 3.9 Metrics store (Prometheus derivative)
+
+- A thin set of changes on a pinned upstream release, with own code in a separate source tree.
+- Adds what the platform needs for its stack: replicated, object-storage-backed retention and multi-tenancy tied to the platform's projects.
+- Stays query-compatible and is named "compatible with Prometheus", never with the mark in its name.
+
+## 4. The stack
+
+One default per layer, adopted or wrapped. Full table with licence consequences: section "Summary of choices per layer" in the technology report.
+
+| Layer | Default |
+|---|---|
+| Infrastructure code | OpenTofu or Terraform; Crossplane v2 and kro for cloud resources from the cluster; Ansible for machines |
+| CI | GitHub Actions workflow files on the platform's runner; Tekton or Dagger where a customer wants an in-cluster engine |
+| Builds | BuildKit, Buildpacks, remote cache |
+| Supply chain | cosign, Syft, Grype, Trivy, Zot or Harbor; every tool pinned by digest |
+| Delivery | Argo CD or Flux; Kargo for promotion |
+| Rollouts and flags | Argo Rollouts on Gateway API; OpenFeature with flagd |
+| Networking | Cilium, Envoy Gateway, cert-manager, external-dns |
+| Policy and runtime security | Kubernetes admission policies in CEL, Kyverno, Falco or Tetragon |
+| Sandboxes | Agent Sandbox resources with gVisor or Kata |
+| Secrets and identity | External Secrets Operator, OpenBao, SOPS |
+| Data services | CloudNativePG, Valkey, NATS, Strimzi, Velero |
+| Telemetry | OpenTelemetry Collector with its eBPF agent |
+| Logs and traces | ClickHouse, Jaeger |
+| Dashboards | Perses |
+| Testing | Playwright, vCluster, mirrord, Keploy |
+
+## 5. Languages
+
+| Part | Language | Why |
+|---|---|---|
+| CLI, TUI, engine, agent harness, verdict engine, receipts, runner, control plane, cluster agent, tool server | **Rust** | One static binary; mature Kubernetes, AWS and Google Cloud libraries; the microVM projects and the official MCP library are Rust; the owner's strongest language |
+| Web console and PWA | **TypeScript, React** | Every comparable console uses React or Svelte; Rust web UI frameworks have far smaller ecosystems |
+| Test browser | **C++** | Chromium's language; changes are kept as patches |
+| Metrics store | **Go** | Prometheus's language; staying in it keeps the derivative thin |
+| Plugins for upstream tools (rollout plugins, providers) | **Go** | Their extension points are Go |
+| Generated output | **HCL, YAML, CEL** | What customers already read and review |
+| Pager apps | **Swift, Kotlin** | Required for paging that bypasses silent mode |
+| Extensions | **Any language that compiles to WebAssembly** | |
+
+Parts to write in Rust because no usable library exists: a reader for OpenTofu and Terraform plan output, a complete evaluator for GitHub workflow expressions, DSSE and in-toto receipts, and model clients for direct APIs.
+
+## 6. Repositories and licensing
+
+- **This repository:** Cargo workspace for all Rust code, the console, generated-file templates, the stack catalogue and docs.
+- **Separate repositories:** the Chromium patch queue and the Prometheus derivative, each following its upstream.
+- **Licence:** Apache-2.0 for all own code, with DCO sign-off. AGPL components are used unmodified as separate services. Terraform, Vault and Packer are never shipped or hosted.
+- **Releases:** signed binaries for macOS, Linux and Windows with provenance; Homebrew, apt, winget and cargo-binstall.
+
+## 7. Build order
+
+Each slice ends with something a user can run. Status is updated here as slices land.
+
+| # | Slice | Done when | Status |
+|---|---|---|---|
+| 1 | Foundation: workspace, CLI, project file, engine interface for OpenTofu and Terraform, plan reader, GitHub adapter | `<name> init` in a repository detects what exists and `<name> plan` shows a readable plan from either engine | not started |
+| 2 | Generate for AWS and GCP: landing zone, cluster, delivery and base stack | `<name> up` opens a pull request that, once merged, yields a working cluster with delivery on each cloud | not started |
+| 3 | Verdict engine, receipts, council and AI review | Every pull request gets a verdict as a required check and a verifiable signed receipt | not started |
+| 4 | Runner: local and cloud parity, recording, replay | A workflow gives the same result locally and in the cloud, and a failed cloud run replays on a laptop | not started |
+| 5 | Control plane, cluster agent, console, PWA, tool server | A self-hosted install shows runs, receipts and approvals for a team, and an AI client can drive the platform | not started |
+| 6 | Observability: generated dashboards and alerts, metrics store, on-call, pager apps | A deployed service gets dashboards, alerts and paging with no hand-written configuration | not started |
+| 7 | Testing: per-PR environments with data, flaky-test and test-selection engine, test browser | A pull request gets its own environment with data, and browser tests run deterministically and replay | not started |
+| 8 | Rollouts, release feedback, cost, import and drift, merge queue, migration governance | A release rolls out progressively, a rollback is traced to its pull request, and drift and cost changes arrive as pull requests | not started |
+| 9 | Azure | Slices 2 to 8 work on Azure | not started |
+
+## 8. Open decisions
+
+- Product name (shortlist is with the owner).
+- Argo CD or Flux as the first delivery default.
+- Whether GitLab support follows directly after GitHub.
+
+Unverified points that need a check before they are relied on: that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; Apple's approval rules for paging that bypasses silent mode.
