@@ -30,8 +30,8 @@ Four rules follow from that:
 
 The product has three kinds of parts:
 
-- **The stack:** a curated, versioned set of open-source components, one per layer, wired together and kept current (section 4).
-- **Own components:** written where open source has nothing usable (section 3).
+- **The stack:** a curated, versioned set of open-source components, one per layer, each chosen for performance and for how well it is supported, wired together and kept current (section 4).
+- **Own components:** written where open source has nothing usable, or where an own version performs measurably better than the existing tool (section 3).
 - **One fork:** a deterministic test browser from Chromium (section 3.8).
 
 ## 2. How users interact with it
@@ -151,6 +151,8 @@ Checks, cloud adapters and integrations are WebAssembly components run with wasm
 | Release feedback | Links incidents and rollbacks back to the pull request that caused them and feeds that into later reviews |
 | Cost layer | One cost model across AWS and GCP from their FOCUS billing exports |
 | Node autoscaling adapter | One scaling behaviour across AWS and GCP |
+| Telemetry gateway | Receives OpenTelemetry data from the collectors on the nodes and writes it to the store. Takes the place of the Go collector in that role, where a comparable Rust gateway measured about 3.4 times the throughput per core (its maintainers' own test) |
+| AWS emulator | Stands in for AWS services in local runs and tests, so they need no cloud account. LocalStack's open-source repository, which held this place, is archived |
 | Stack catalogue | The versioned list of stack components with licences and digests; replaces components that are abandoned or relicensed |
 
 ### 3.8 Test browser (Chromium fork)
@@ -163,13 +165,13 @@ Checks, cloud adapters and integrations are WebAssembly components run with wasm
 
 ### 3.9 Telemetry
 
-- OpenTelemetry is the only telemetry path. Metrics, logs and traces are collected by the OpenTelemetry Collector and its eBPF agent and sent over the OpenTelemetry protocol into one store.
+- OpenTelemetry is the only telemetry path. Metrics, logs and traces are collected on each node by the OpenTelemetry Collector and its eBPF agent, sent over the OpenTelemetry protocol to the platform's telemetry gateway (section 3.7), and written into one store, ClickHouse.
 - There is no Prometheus server. Components that expose metrics in the Prometheus text format (Kubernetes itself, existing exporters, customers' services) are read by the collector.
 - Generated dashboards and alerts are queries against that one store.
 
 ## 4. The stack
 
-One default per layer, adopted or wrapped. Full table with licence consequences: section "Summary of choices per layer" in the technology report.
+One default per layer, adopted or wrapped. The default is the best-performing component that is well supported; where an own component performs measurably better, it takes that place (section 3.7). Full table with licence consequences: section "Summary of choices per layer" in the technology report.
 
 | Layer | Default |
 |---|---|
@@ -179,12 +181,13 @@ One default per layer, adopted or wrapped. Full table with licence consequences:
 | Supply chain | cosign, Syft, Grype, Trivy, Zot or Harbor; every tool pinned by digest |
 | Delivery | Argo CD or Flux; Kargo for promotion |
 | Rollouts and flags | Argo Rollouts on Gateway API; OpenFeature with flagd |
-| Networking | Cilium, Envoy Gateway, cert-manager, external-dns |
+| Networking | Cilium, Envoy Gateway, agentgateway for agent and model traffic, cert-manager, external-dns |
 | Policy and runtime security | Kubernetes admission policies in CEL, Kyverno, Falco or Tetragon |
-| Sandboxes | Agent Sandbox resources with gVisor or Kata |
+| Container runtime | crun in the runner's virtual machines and on machines the platform images itself; managed cluster nodes keep the runtime of their cloud's node image |
+| Sandboxes | Agent Sandbox resources on each cloud's own sandbox: GKE Sandbox (gVisor for fast start, Kata microVMs for a full kernel) and Nitro Sandboxes on EKS; Kata's Rust runtime on Cloud Hypervisor on machines the platform runs itself |
 | Secrets and identity | External Secrets Operator, OpenBao, SOPS |
-| Data services | CloudNativePG, Valkey, NATS, Strimzi, Velero |
-| Telemetry | OpenTelemetry Collector with its eBPF agent |
+| Data services | CloudNativePG, Valkey, NATS, Strimzi, Velero; the cloud's object storage, with RustFS for local and test use |
+| Telemetry | OpenTelemetry Collector with its eBPF agent on the nodes; the platform's telemetry gateway in front of the store |
 | Metrics, logs and traces | ClickHouse, Jaeger |
 | Dashboards | Perses |
 | Testing | Playwright, vCluster, mirrord, Keploy |
@@ -193,7 +196,7 @@ One default per layer, adopted or wrapped. Full table with licence consequences:
 
 | Part | Language | Why |
 |---|---|---|
-| CLI, TUI, engine, agent harness, AI review, change log, runner, control plane, cluster agent, tool server | **Rust** | One static binary; mature Kubernetes, AWS and Google Cloud libraries; the microVM projects and the official MCP library are Rust; the owner's strongest language |
+| CLI, TUI, engine, agent harness, AI review, change log, runner, control plane, cluster agent, tool server, telemetry gateway, AWS emulator | **Rust** | One static binary; mature Kubernetes, AWS and Google Cloud libraries; the microVM projects and the official MCP library are Rust; the owner's strongest language |
 | Web console and PWA | **TypeScript, React** | Every comparable console uses React or Svelte; Rust web UI frameworks have far smaller ecosystems |
 | Test browser | **C++** | Chromium's language; changes are kept as patches |
 | Plugins for upstream tools (rollout plugins, providers) | **Go** | Their extension points are Go |
@@ -220,19 +223,17 @@ Each slice ends with something a user can run. Status is updated here as slices 
 | 3 | Approval modes, AI review and change log | `makefast.toml` controls whether Makefast's changes merge on their own or wait for a person, pull requests get an AI review, and every change is in the log | not started |
 | 4 | Runner: local and cloud parity, recording, replay | A workflow gives the same result locally and in the cloud, and a failed cloud run replays on a laptop | not started |
 | 5 | Control plane, cluster agent, console, PWA, tool server | A self-hosted install shows runs, the change log and approvals for a team, and an AI client can drive the platform | not started |
-| 6 | Observability: OpenTelemetry collection into one store, generated dashboards and alerts, alarms | A deployed service gets dashboards and alerts with no hand-written configuration, and a firing alert raises an alarm in the console, the installed web app and the CLI | not started |
-| 7 | Testing: per-PR environments with data, flaky-test and test-selection engine, test browser | A pull request gets its own environment with data, and browser tests run deterministically and replay | not started |
+| 6 | Observability: OpenTelemetry collection through the telemetry gateway into one store, generated dashboards and alerts, alarms | A deployed service gets dashboards and alerts with no hand-written configuration, and a firing alert raises an alarm in the console, the installed web app and the CLI | not started |
+| 7 | Testing: per-PR environments with data, flaky-test and test-selection engine, test browser, AWS emulator | A pull request gets its own environment with data, browser tests run deterministically and replay, and tests that call AWS run locally without a cloud account | not started |
 | 8 | Rollouts, release feedback, cost, import and drift, merge queue, migration governance | A release rolls out progressively, a rollback is traced to its pull request, and drift and cost changes arrive as pull requests | not started |
 | 9 | Azure | Slices 2 to 8 work on Azure | not started |
 
 ## 8. Open decisions
 
 - Argo CD or Flux as the first delivery default.
-- The store for OpenTelemetry data: ClickHouse is the default because it holds all three signals. The Rust alternative is GreptimeDB, which by its own published scores is not a drop-in for the Prometheus query language.
 - Whether GitLab support follows directly after GitHub.
-- Changes recommended by the language research, not yet decided:
-  - Swap to existing Rust or C tools: crun as the container runtime; Kata's Rust runtime on Cloud Hypervisor for sandboxes, with gVisor kept where start time matters; agentgateway for agent and model traffic; RustFS as the object store for development, test and air-gapped installs.
-  - Own components to add: a gateway that receives OpenTelemetry data and writes it to ClickHouse; an endpoint that answers the Prometheus query language from the store; a flagd-compatible flag evaluator; a remote build cache; an AWS emulator for local runs and tests.
-  - Every tool that reconciles against the Kubernetes API stays the upstream Go tool.
+- Whether the telemetry gateway also takes over the collector's job on the nodes. The Go collector is the best-supported choice there and reads the most formats; the only numbers showing a Rust or C agent using less CPU are vendor-published. The eBPF agent stays either way, because it has no Rust equivalent.
+- Three own versions with no measured speed gain, whose case is compatibility or licence: an endpoint that answers the Prometheus query language from the store, a flagd-compatible flag evaluator, and a remote build cache.
+- The object store for air-gapped production installs. RustFS is not yet proven in production, and the alternatives have not been compared.
 
-Unverified points that need a check before they are relied on: how rollout analysis (Argo Rollouts) and autoscaling triggers (KEDA) read metrics when there is no Prometheus endpoint (two candidate answers, neither tested: Argo Rollouts' web metric pointed at a platform endpoint, or the Prometheus-query endpoint over the store), and whether Perses can query the chosen store; that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; a trademark search for the name Makefast (makefast.com belongs to a marine hardware company, and an unrelated Python package uses the name on PyPI).
+Unverified points that need a check before they are relied on: how rollout analysis (Argo Rollouts) and autoscaling triggers (KEDA) read metrics when there is no Prometheus endpoint (two candidate answers, neither tested: Argo Rollouts' web metric pointed at a platform endpoint, or a Prometheus-query endpoint over the store), and whether Perses can query ClickHouse; whether crun can be added to managed EKS and GKE nodes (neither cloud's documentation describes it); that Agent Sandbox resources run on GKE Sandbox microVMs and on EKS Nitro Sandboxes, and where Nitro Sandboxes is available (documentation read, nothing tried); stand-ins for GCP services in local runs (not researched); that driving a customer's own Terraform binary stays outside the "embedded" clause of Terraform's licence (legal review); Widevine and codec terms for the test browser; a trademark search for the name Makefast (makefast.com belongs to a marine hardware company, and an unrelated Python package uses the name on PyPI).
