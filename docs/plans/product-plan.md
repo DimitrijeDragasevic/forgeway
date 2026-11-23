@@ -10,20 +10,20 @@ Research behind this plan (outside this repository):
 
 ## 1. The product
 
-**Makefast is a platform team in a product. It builds your path to production, proves every change before it ships, and keeps the whole thing working.**
+**Makefast is a platform team in a product. It builds your path to production, tests every change the same way everywhere, and keeps the whole thing working.**
 
 Every software company needs the same machinery between "the code is written" and "the code is running safely in production": cloud infrastructure, pipelines, tests, rollouts and monitoring. Building and maintaining it is a platform team's job. Startups have no such team and enterprises have one that cannot keep up, so the machinery is broken, barely working or missing, while AI coding tools produce changes faster than it can safely ship them.
 
 Makefast does that team's job, for startups and enterprises, on AWS and GCP (Azure later):
 
 1. **Builds it.** Pointed at a cloud account and a repository, it sets up the whole path: accounts, clusters, pipelines, delivery, rollouts, monitoring and test environments.
-2. **Proves every change.** Each change is tested and checked and gets a verdict with signed evidence. A run behaves the same on a laptop as in the cloud, and any run can be replayed.
-3. **Keeps it working.** Agents watch the setup and fix, speed up, cut cost and update it, always through pull requests.
+2. **Tests every change.** A run behaves the same on a laptop as in the cloud, and any run can be replayed.
+3. **Keeps it working.** Agents watch the setup and fix, speed up, cut cost and update it through pull requests. The customer chooses how much sign-off those changes need.
 
 Four rules follow from that:
 
 1. **Everything is plain code in the customer's repository.** OpenTofu or Terraform, Kubernetes manifests, workflow files, dashboards and policies. No hidden state that only the platform understands.
-2. **Agents propose, people and the gate decide.** Agents open pull requests and never hold write access to infrastructure. A deterministic gate gives every change a verdict (auto-approve, human review, block) and a signed receipt.
+2. **The customer sets the level of sign-off.** Agents change things only through pull requests and never hold write access to infrastructure. `makefast.toml` says whether Makefast merges its own changes or waits for a person (section 3.3).
 3. **The same thing runs everywhere.** A pipeline or test runs on a laptop exactly as it runs in the cloud, and any run can be recorded and replayed.
 4. **The customer owns the AI.** Model calls use the customer's own keys, inside their Bedrock or Vertex account or against a direct API.
 
@@ -39,8 +39,8 @@ The product has three kinds of parts:
 |---|---|---|
 | **Command line** (primary) | Set up, generate, plan, run pipelines locally, replay, inspect. Interactive for people; JSON output, exit codes and a no-prompt flag for CI | Rust: clap, inquire, indicatif |
 | **Terminal UI** | Live view of runs, replays, rollouts and agent sessions inside the terminal | Rust: ratatui |
-| **Pull requests** | Where every proposed change, its plan, cost estimate and verdict appear. One summary comment per change, updated in place | GitHub App: required status check plus one comment. Forge adapter interface so GitLab can follow |
-| **Web console** | Fleet view, run and replay viewer, receipts, dashboards, policy, approvals. The same bundle is served three ways: by the CLI on localhost (`makefast ui`), by a self-hosted install, and hosted | React and TypeScript (Vite), built to static files and embedded in the Rust binary with rust-embed. No external CDN, so it works air-gapped |
+| **Pull requests** | Where every proposed change, its plan, cost estimate and review appear. One summary comment per change, updated in place | GitHub App: required status check plus one comment. Forge adapter interface so GitLab can follow |
+| **Web console** | Fleet view, run and replay viewer, change log, dashboards, policy, approvals. The same bundle is served three ways: by the CLI on localhost (`makefast ui`), by a self-hosted install, and hosted | React and TypeScript (Vite), built to static files and embedded in the Rust binary with rust-embed. No external CDN, so it works air-gapped |
 | **Installable web app (PWA)** | The console installed on phone or desktop, with push notifications for approvals and run results | Same bundle plus a service worker and Web Push |
 | **Tool server for AI clients (MCP)** | Lets the customer's own agents (Claude Code, Codex, Cursor) drive the platform with the same permissions as the CLI | Rust: rmcp, inside the same binary. Token header for CI, OAuth when hosted |
 | **Chat** | Approvals and notifications where the team already talks | Slack app first |
@@ -64,12 +64,12 @@ Approval of an agent's change happens in the pull request. The console, chat and
            │                          ┌──────────────┴──────────────────┐
            │  pull requests           │ control plane (hosted or        │
            ▼                          │ self-hosted): API · console ·   │
-     customer repository ◄────────────┤ verdict engine · receipts log · │
+     customer repository ◄────────────┤ AI review · change log ·        │
      (source of truth)     checks     │ job queue · Postgres            │
                                       └─────────────────────────────────┘
 ```
 
-The binary works alone on a laptop with an embedded SQLite store. The control plane adds teams, history, the gate on pull requests and fleet features. Git is the source of truth for desired state; Postgres holds run history, recordings' metadata and receipts.
+The binary works alone on a laptop with an embedded SQLite store. The control plane adds teams, history, approvals and fleet features. Git is the source of truth for desired state; Postgres holds run history, recordings' metadata and the change log.
 
 ### 3.1 Engine
 
@@ -91,13 +91,29 @@ Project configuration is a single `makefast.toml` in the repository.
 - Output of tools that read logs, pull requests or web pages is quarantined from the instructions the agent follows.
 - Model access goes through one gateway interface: Bedrock, Vertex, or a direct API with the customer's key. Per-run cost and traces are recorded using the OpenTelemetry GenAI conventions.
 
-### 3.3 Verdict engine, council and receipts
+### 3.3 Approval modes, AI review and change log
 
-- **Evidence providers** report facts about a change: plan output, cost difference, policy results, test results, scan results, AI review findings, replay results.
-- **Rules** are deterministic and written in CEL, loaded from the base branch. Existing Rego policies can be evaluated through an embedded Rego interpreter.
-- **Council:** several model reviewers with different roles. Their findings are evidence. Any reviewer can raise the risk of a change; none can lower it. A veto holds until a person clears it.
-- **Verdict:** auto-approve, human review or block, published as a required status check.
-- **Receipts:** every verdict is a signed in-toto statement in a DSSE envelope, recorded in a transparency log that can run self-hosted on disk or object storage. The cluster can refuse to run anything without a valid receipt.
+How much sign-off a change needs is the customer's choice, set in `makefast.toml` and asked once during `makefast init`:
+
+```toml
+[approval]
+mode = "ask"            # default for everything
+
+[approval.overrides]
+dependencies = "auto"   # by kind of change
+staging      = "auto"   # by environment
+production   = "ask"
+```
+
+| Mode | What Makefast does |
+|---|---|
+| `auto` | Opens the pull request and merges it itself once the checks pass |
+| `ask` | Opens the pull request and waits for a person to approve |
+| `propose` | Reports what it would change and opens nothing until told to |
+
+- **Checks run in every mode:** plan, policy rules (CEL), tests, scans and cost difference. A failing check stops a change whatever the mode.
+- **AI review:** a council of model reviewers with different roles reviews pull requests, Makefast's own and people's, and posts its findings in the pull request.
+- **Change log:** every change Makefast makes is recorded with what changed, why, the checks that ran and who or what approved it. Entries are signed, so the log can serve as an audit record.
 
 ### 3.4 Runner: local, cloud and replay
 
@@ -112,7 +128,7 @@ One runner binary and one pinned machine image, identified by digest, used on th
 
 ### 3.5 Control plane and cluster agent
 
-- One Rust server: API (HTTP with an OpenAPI description, server-sent events for live streams), console, verdict engine, job queue.
+- One Rust server: API (HTTP with an OpenAPI description, server-sent events for live streams), console, AI review, job queue.
 - Durable jobs run on a Postgres-backed queue, so a self-hosted install needs only the binary and Postgres.
 - The cluster agent runs in the customer's cluster and only dials out. The control plane holds no cluster or cloud credentials.
 - Self-hosted and air-gapped installs ship as one bundle of OCI artifacts.
@@ -120,7 +136,7 @@ One runner binary and one pinned machine image, identified by digest, used on th
 
 ### 3.6 Extensions
 
-Evidence providers, cloud adapters and integrations are WebAssembly components run with wasmtime and distributed as OCI artifacts. Tool servers (MCP) can be attached as agent tools.
+Checks, cloud adapters and integrations are WebAssembly components run with wasmtime and distributed as OCI artifacts. Tool servers (MCP) can be attached as agent tools.
 
 ### 3.7 Other own components
 
@@ -132,7 +148,7 @@ Evidence providers, cloud adapters and integrations are WebAssembly components r
 | Environment data | Branches and seeds stateful data for per-PR and per-agent environments |
 | Merge queue | Works across languages and is not tied to one code host |
 | Migration governance | Policy and safety checks around schema changes, on pgroll and gh-ost |
-| Release feedback | Links incidents and rollbacks back to the pull request that caused them and feeds that into later verdicts |
+| Release feedback | Links incidents and rollbacks back to the pull request that caused them and feeds that into later reviews |
 | Cost layer | One cost model across AWS and GCP from their FOCUS billing exports |
 | Node autoscaling adapter | One scaling behaviour across AWS and GCP |
 | Stack catalogue | The versioned list of stack components with licences and digests; replaces components that are abandoned or relicensed |
@@ -177,7 +193,7 @@ One default per layer, adopted or wrapped. Full table with licence consequences:
 
 | Part | Language | Why |
 |---|---|---|
-| CLI, TUI, engine, agent harness, verdict engine, receipts, runner, control plane, cluster agent, tool server | **Rust** | One static binary; mature Kubernetes, AWS and Google Cloud libraries; the microVM projects and the official MCP library are Rust; the owner's strongest language |
+| CLI, TUI, engine, agent harness, AI review, change log, runner, control plane, cluster agent, tool server | **Rust** | One static binary; mature Kubernetes, AWS and Google Cloud libraries; the microVM projects and the official MCP library are Rust; the owner's strongest language |
 | Web console and PWA | **TypeScript, React** | Every comparable console uses React or Svelte; Rust web UI frameworks have far smaller ecosystems |
 | Test browser | **C++** | Chromium's language; changes are kept as patches |
 | Metrics store | **Go** | Prometheus's language; staying in it keeps the derivative thin |
@@ -186,7 +202,7 @@ One default per layer, adopted or wrapped. Full table with licence consequences:
 | Pager apps | **Swift, Kotlin** | Required for paging that bypasses silent mode |
 | Extensions | **Any language that compiles to WebAssembly** | |
 
-Parts to write in Rust because no usable library exists: a reader for OpenTofu and Terraform plan output, a complete evaluator for GitHub workflow expressions, DSSE and in-toto receipts, and model clients for direct APIs.
+Parts to write in Rust because no usable library exists: a reader for OpenTofu and Terraform plan output, a complete evaluator for GitHub workflow expressions, signed change-log entries, and model clients for direct APIs.
 
 ## 6. Repositories and licensing
 
@@ -203,9 +219,9 @@ Each slice ends with something a user can run. Status is updated here as slices 
 |---|---|---|---|
 | 1 | Foundation: workspace, CLI, project file, engine interface for OpenTofu and Terraform, plan reader, GitHub adapter | `makefast init` in a repository detects what exists and `makefast plan` shows a readable plan from either engine | not started |
 | 2 | Generate for AWS and GCP: landing zone, cluster, delivery and base stack | `makefast up` opens a pull request that, once merged, yields a working cluster with delivery on each cloud | not started |
-| 3 | Verdict engine, receipts, council and AI review | Every pull request gets a verdict as a required check and a verifiable signed receipt | not started |
+| 3 | Approval modes, AI review and change log | `makefast.toml` controls whether Makefast's changes merge on their own or wait for a person, pull requests get an AI review, and every change is in the log | not started |
 | 4 | Runner: local and cloud parity, recording, replay | A workflow gives the same result locally and in the cloud, and a failed cloud run replays on a laptop | not started |
-| 5 | Control plane, cluster agent, console, PWA, tool server | A self-hosted install shows runs, receipts and approvals for a team, and an AI client can drive the platform | not started |
+| 5 | Control plane, cluster agent, console, PWA, tool server | A self-hosted install shows runs, the change log and approvals for a team, and an AI client can drive the platform | not started |
 | 6 | Observability: generated dashboards and alerts, metrics store, on-call, pager apps | A deployed service gets dashboards, alerts and paging with no hand-written configuration | not started |
 | 7 | Testing: per-PR environments with data, flaky-test and test-selection engine, test browser | A pull request gets its own environment with data, and browser tests run deterministically and replay | not started |
 | 8 | Rollouts, release feedback, cost, import and drift, merge queue, migration governance | A release rolls out progressively, a rollback is traced to its pull request, and drift and cost changes arrive as pull requests | not started |
