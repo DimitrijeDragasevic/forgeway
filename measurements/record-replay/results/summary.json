@@ -1,0 +1,3466 @@
+{
+ "quick": false,
+ "timing": {
+  "go|baseline|c16|plain": {
+   "rps": {
+    "median": 17384.73488327111,
+    "min": 15889.127448248397,
+    "max": 18999.036159896572,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 2.387491,
+    "min": 2.030339,
+    "max": 2.597418,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 3.39029,
+    "min": 3.140025,
+    "max": 4.645602,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|baseline|c1|plain": {
+   "rps": {
+    "median": 3458.9951807860957,
+    "min": 3092.0481778458047,
+    "max": 3654.90783463686,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 0.502691,
+    "min": 0.48521,
+    "max": 0.58807,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 0.684669,
+    "min": 0.595502,
+    "max": 6.139758,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|boundary|c16|record": {
+   "rps": {
+    "median": 10168.272246175253,
+    "min": 9535.730367382988,
+    "max": 10748.654306101165,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 3.430001,
+    "min": 3.242176,
+    "max": 3.81252,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 4.878406,
+    "min": 4.362178,
+    "max": 6.169759,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|boundary|c16|replay": {
+   "rps": {
+    "median": 12949.896984540732,
+    "min": 11849.742281732577,
+    "max": 13581.582570005383,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 2.885016,
+    "min": 2.644632,
+    "max": 3.177718,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 4.306752,
+    "min": 3.846846,
+    "max": 4.674372,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|boundary|c1|record": {
+   "rps": {
+    "median": 1988.7031004446126,
+    "min": 1846.2544903147789,
+    "max": 2075.7072174493496,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 0.803997,
+    "min": 0.733336,
+    "max": 0.86371,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 5.360348,
+    "min": 1.190628,
+    "max": 6.581905,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|boundary|c1|replay": {
+   "rps": {
+    "median": 2692.8804467463888,
+    "min": 2296.231701342488,
+    "max": 2743.3994844038552,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 0.636252,
+    "min": 0.578752,
+    "max": 0.908544,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 2.485966,
+    "min": 0.945378,
+    "max": 6.260514,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|control-serial|c16|record": {
+   "rps": {
+    "median": 1586.6581407591475,
+    "min": 1485.6700795586207,
+    "max": 1638.2802234612914,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 14.626707,
+    "min": 12.862462,
+    "max": 17.119336,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 18.938219,
+    "min": 14.541252,
+    "max": 22.14605,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|control-serial|c1|replay": {
+   "rps": {
+    "median": 1691.6719292042876,
+    "min": 1595.5763208148276,
+    "max": 1962.1818796930093,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 1.00184,
+    "min": 0.723861,
+    "max": 1.170045,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 1.626588,
+    "min": 0.906525,
+    "max": 4.187177,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|control|c16|record": {
+   "rps": {
+    "median": 6499.334645239196,
+    "min": 5688.269600657166,
+    "max": 7529.582439965633,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 5.414849,
+    "min": 4.621082,
+    "max": 6.2886,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 6.949548,
+    "min": 5.869059,
+    "max": 8.128937,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|control|c16|replay": {
+   "rps": {
+    "median": 7956.524373258907,
+    "min": 7312.044134035985,
+    "max": 8171.023342599532,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 4.881864,
+    "min": 4.455095,
+    "max": 6.658743,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 7.390823,
+    "min": 6.546434,
+    "max": 11.350597,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|control|c1|record": {
+   "rps": {
+    "median": 1441.6816011785274,
+    "min": 1191.939568740149,
+    "max": 1577.7691568471048,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 1.144587,
+    "min": 0.936108,
+    "max": 1.593296,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 5.833349,
+    "min": 1.305476,
+    "max": 6.87156,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|control|c1|replay": {
+   "rps": {
+    "median": 1755.904773252589,
+    "min": 1444.6759026323664,
+    "max": 1872.249882571551,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 1.06417,
+    "min": 0.868292,
+    "max": 1.468655,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 2.52779,
+    "min": 2.195964,
+    "max": 6.420606,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|runsc|c16|plain": {
+   "rps": {
+    "median": 6347.043156002724,
+    "min": 5734.647020920549,
+    "max": 6677.783484463148,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 6.240176,
+    "min": 5.568557,
+    "max": 7.09968,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 8.589401,
+    "min": 7.915772,
+    "max": 9.939777,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "go|runsc|c1|plain": {
+   "rps": {
+    "median": 2051.676122501679,
+    "min": 1935.7604873947573,
+    "max": 2218.454332829714,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 0.836752,
+    "min": 0.767127,
+    "max": 0.99567,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 1.645714,
+    "min": 1.284629,
+    "max": 6.486643,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|baseline|c16|plain": {
+   "rps": {
+    "median": 3785.2257460941128,
+    "min": 3683.4326619142194,
+    "max": 4062.5333737116653,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 9.32807,
+    "min": 8.45194,
+    "max": 9.46932,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 11.931536,
+    "min": 11.498823,
+    "max": 13.240665,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|baseline|c1|plain": {
+   "rps": {
+    "median": 2602.2538948500032,
+    "min": 2228.8666420855366,
+    "max": 2661.6076071353787,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 0.637377,
+    "min": 0.620197,
+    "max": 0.938461,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 1.484671,
+    "min": 0.883086,
+    "max": 6.022018,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|boundary|c16|record": {
+   "rps": {
+    "median": 3952.3760190628473,
+    "min": 3381.6080654165858,
+    "max": 4234.278532417014,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 8.782482,
+    "min": 7.66819,
+    "max": 9.954276,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 12.305198,
+    "min": 10.178194,
+    "max": 14.554665,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|boundary|c16|replay": {
+   "rps": {
+    "median": 4075.5958638326306,
+    "min": 3318.6171137971696,
+    "max": 4281.458088228777,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 8.336275,
+    "min": 7.742355,
+    "max": 10.27299,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 12.159204,
+    "min": 9.245734,
+    "max": 12.609324,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|boundary|c1|record": {
+   "rps": {
+    "median": 1530.5283941970895,
+    "min": 1339.7189393187396,
+    "max": 1674.9079745890165,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 1.056968,
+    "min": 0.899794,
+    "max": 1.446004,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 1.626379,
+    "min": 1.278188,
+    "max": 6.250889,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|boundary|c1|replay": {
+   "rps": {
+    "median": 1981.4623320607516,
+    "min": 1767.4566869605014,
+    "max": 2112.357120164392,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 0.796205,
+    "min": 0.706961,
+    "max": 1.026253,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 1.129889,
+    "min": 0.982878,
+    "max": 1.384753,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|control-serial|c16|record": {
+   "rps": {
+    "median": 1587.1767042075753,
+    "min": 1313.8326107686444,
+    "max": 1732.67906944277,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 18.92951,
+    "min": 14.300748,
+    "max": 24.784105,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 21.267517,
+    "min": 15.549251,
+    "max": 33.138335,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|control-serial|c1|replay": {
+   "rps": {
+    "median": 1994.8803609852514,
+    "min": 1502.8522407248881,
+    "max": 2114.655140490704,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 0.83021,
+    "min": 0.689626,
+    "max": 1.215753,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 2.041464,
+    "min": 1.189503,
+    "max": 6.356058,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|control|c16|record": {
+   "rps": {
+    "median": 3616.7511129828194,
+    "min": 2787.209120515282,
+    "max": 4059.772509713671,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 9.308029,
+    "min": 8.025522,
+    "max": 15.943166,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 12.498367,
+    "min": 10.713571,
+    "max": 28.873991,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|control|c16|replay": {
+   "rps": {
+    "median": 3826.5813754586675,
+    "min": 3167.711360979057,
+    "max": 4100.784378967362,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 8.595274,
+    "min": 7.915399,
+    "max": 11.335112,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 11.891992,
+    "min": 10.822113,
+    "max": 13.764452,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|control|c1|record": {
+   "rps": {
+    "median": 1569.8472481485112,
+    "min": 894.4410278138844,
+    "max": 1598.005969798742,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 1.026503,
+    "min": 0.942836,
+    "max": 3.945677,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 5.738934,
+    "min": 2.23065,
+    "max": 47.654747,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|control|c1|replay": {
+   "rps": {
+    "median": 1933.2346584587197,
+    "min": 1627.9932130590942,
+    "max": 2118.4692873479803,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 0.797002,
+    "min": 0.697252,
+    "max": 1.068169,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 1.282938,
+    "min": 0.879336,
+    "max": 5.757431,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|runsc|c16|plain": {
+   "rps": {
+    "median": 1832.7773068812862,
+    "min": 1614.2935986570794,
+    "max": 1950.4963119298925,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 16.675843,
+    "min": 13.627125,
+    "max": 16.969919,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 20.171973,
+    "min": 15.180671,
+    "max": 32.571923,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  },
+  "py|runsc|c1|plain": {
+   "rps": {
+    "median": 1423.871119148582,
+    "min": 1367.0910558646633,
+    "max": 1672.958231789683,
+    "n": 5
+   },
+   "p99_ms": {
+    "median": 1.172849,
+    "min": 1.109877,
+    "max": 1.468422,
+    "n": 5
+   },
+   "max_ms": {
+    "median": 4.046929,
+    "min": 1.571379,
+    "max": 6.546362,
+    "n": 5
+   },
+   "timed_requests": 2000,
+   "warmup": 300,
+   "errors": 0
+  }
+ },
+ "replay": {
+  "py-boundary-c1": {
+   "replays": 100,
+   "replay_clients": 1,
+   "order": "idx",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 0
+    },
+    "1": {
+     "replays": 20,
+     "identical": 0
+    },
+    "2": {
+     "replays": 20,
+     "identical": 0
+    },
+    "3": {
+     "replays": 20,
+     "identical": 0
+    },
+    "4": {
+     "replays": 20,
+     "identical": 0
+    }
+   },
+   "identical": 0,
+   "identical_masked": 100,
+   "db_identical": 0,
+   "differing_requests": {
+    "median": 910.0,
+    "min": 910,
+    "max": 910,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 144.0,
+    "min": 121,
+    "max": 169,
+    "n": 100
+   },
+   "sources": {
+    "created_at:new": {
+     "replays": 100,
+     "requests": 71200,
+     "per_replay": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     }
+    },
+    "database content": {
+     "replays": 100,
+     "requests": 100,
+     "per_replay": {
+      "median": 1.0,
+      "min": 1,
+      "max": 1,
+      "n": 100
+     }
+    },
+    "order_id:new": {
+     "replays": 100,
+     "requests": 71200,
+     "per_replay": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     }
+    },
+    "recent.created_at": {
+     "replays": 100,
+     "requests": 19800,
+     "per_replay": {
+      "median": 198.0,
+      "min": 198,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.order_id": {
+     "replays": 100,
+     "requests": 19800,
+     "per_replay": {
+      "median": 198.0,
+      "min": 198,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.warehouse": {
+     "replays": 100,
+     "requests": 19765,
+     "per_replay": {
+      "median": 198.0,
+      "min": 194,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "warehouse:changed": {
+     "replays": 100,
+     "requests": 56748,
+     "per_replay": {
+      "median": 568.0,
+      "min": 543,
+      "max": 591,
+      "n": 100
+     }
+    }
+   },
+   "downstream_matches": {
+    "fallback": 71200
+   },
+   "replays_with_db_query_traffic_identical": 0,
+   "replays_with_db_teardown_identical": 4,
+   "replays_with_db_startup_identical": 100,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "16": 96,
+    "0": 4
+   },
+   "db_client_message_types_differing": {
+    "Q": 100,
+    "X": 96
+   },
+   "db_server_message_types_differing": {
+    "K": 100,
+    "D": 100
+   },
+   "ctl": {},
+   "trace": null
+  },
+  "py-boundary-c16": {
+   "replays": 100,
+   "replay_clients": 16,
+   "order": "idx",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 0
+    },
+    "1": {
+     "replays": 20,
+     "identical": 0
+    },
+    "2": {
+     "replays": 20,
+     "identical": 0
+    },
+    "3": {
+     "replays": 20,
+     "identical": 0
+    },
+    "4": {
+     "replays": 20,
+     "identical": 0
+    }
+   },
+   "identical": 0,
+   "identical_masked": 0,
+   "db_identical": 0,
+   "differing_requests": {
+    "median": 998.0,
+    "min": 996,
+    "max": 1000,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 140.0,
+    "min": 112,
+    "max": 167,
+    "n": 100
+   },
+   "sources": {
+    "created_at:new": {
+     "replays": 100,
+     "requests": 71200,
+     "per_replay": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     }
+    },
+    "database content": {
+     "replays": 100,
+     "requests": 100,
+     "per_replay": {
+      "median": 1.0,
+      "min": 1,
+      "max": 1,
+      "n": 100
+     }
+    },
+    "order_id:new": {
+     "replays": 100,
+     "requests": 71200,
+     "per_replay": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     }
+    },
+    "quote_id:reordered": {
+     "replays": 100,
+     "requests": 63384,
+     "per_replay": {
+      "median": 633.0,
+      "min": 611,
+      "max": 653,
+      "n": 100
+     }
+    },
+    "quoted_at:reordered": {
+     "replays": 100,
+     "requests": 63366,
+     "per_replay": {
+      "median": 633.0,
+      "min": 611,
+      "max": 653,
+      "n": 100
+     }
+    },
+    "recent.created_at": {
+     "replays": 100,
+     "requests": 19449,
+     "per_replay": {
+      "median": 195.0,
+      "min": 191,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "recent.customer": {
+     "replays": 100,
+     "requests": 19448,
+     "per_replay": {
+      "median": 195.0,
+      "min": 191,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "recent.item": {
+     "replays": 100,
+     "requests": 19448,
+     "per_replay": {
+      "median": 195.0,
+      "min": 191,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "recent.length": {
+     "replays": 98,
+     "requests": 400,
+     "per_replay": {
+      "median": 4.0,
+      "min": 0,
+      "max": 7,
+      "n": 100
+     }
+    },
+    "recent.order_id": {
+     "replays": 100,
+     "requests": 19449,
+     "per_replay": {
+      "median": 195.0,
+      "min": 191,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "recent.qty": {
+     "replays": 100,
+     "requests": 19417,
+     "per_replay": {
+      "median": 194.0,
+      "min": 190,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "recent.quote_id": {
+     "replays": 100,
+     "requests": 19442,
+     "per_replay": {
+      "median": 195.0,
+      "min": 191,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "recent.quoted_at": {
+     "replays": 100,
+     "requests": 19441,
+     "per_replay": {
+      "median": 195.0,
+      "min": 191,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "recent.seq": {
+     "replays": 100,
+     "requests": 18288,
+     "per_replay": {
+      "median": 183.0,
+      "min": 174,
+      "max": 191,
+      "n": 100
+     }
+    },
+    "recent.total_cents": {
+     "replays": 100,
+     "requests": 19447,
+     "per_replay": {
+      "median": 195.0,
+      "min": 191,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "recent.unit_cents": {
+     "replays": 100,
+     "requests": 19442,
+     "per_replay": {
+      "median": 195.0,
+      "min": 191,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "recent.warehouse": {
+     "replays": 100,
+     "requests": 19437,
+     "per_replay": {
+      "median": 194.0,
+      "min": 191,
+      "max": 197,
+      "n": 100
+     }
+    },
+    "seq:reordered": {
+     "replays": 100,
+     "requests": 64955,
+     "per_replay": {
+      "median": 650.0,
+      "min": 636,
+      "max": 665,
+      "n": 100
+     }
+    },
+    "stats.max_seq": {
+     "replays": 100,
+     "requests": 7643,
+     "per_replay": {
+      "median": 77.0,
+      "min": 68,
+      "max": 83,
+      "n": 100
+     }
+    },
+    "stats.orders": {
+     "replays": 100,
+     "requests": 7548,
+     "per_replay": {
+      "median": 75.0,
+      "min": 66,
+      "max": 83,
+      "n": 100
+     }
+    },
+    "stats.total_cents": {
+     "replays": 100,
+     "requests": 8900,
+     "per_replay": {
+      "median": 89.0,
+      "min": 89,
+      "max": 89,
+      "n": 100
+     }
+    },
+    "total_cents:new": {
+     "replays": 100,
+     "requests": 37376,
+     "per_replay": {
+      "median": 373.5,
+      "min": 332,
+      "max": 402,
+      "n": 100
+     }
+    },
+    "total_cents:reordered": {
+     "replays": 100,
+     "requests": 25939,
+     "per_replay": {
+      "median": 259.0,
+      "min": 230,
+      "max": 288,
+      "n": 100
+     }
+    },
+    "unit_cents:reordered": {
+     "replays": 100,
+     "requests": 63315,
+     "per_replay": {
+      "median": 633.0,
+      "min": 611,
+      "max": 651,
+      "n": 100
+     }
+    },
+    "warehouse:changed": {
+     "replays": 100,
+     "requests": 57126,
+     "per_replay": {
+      "median": 572.0,
+      "min": 545,
+      "max": 600,
+      "n": 100
+     }
+    }
+   },
+   "downstream_matches": {
+    "fallback": 71200
+   },
+   "replays_with_db_query_traffic_identical": 0,
+   "replays_with_db_teardown_identical": 7,
+   "replays_with_db_startup_identical": 100,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "16": 93,
+    "0": 7
+   },
+   "db_client_message_types_differing": {
+    "Q": 100,
+    "X": 93
+   },
+   "db_server_message_types_differing": {
+    "K": 100,
+    "D": 100,
+    "C": 96
+   },
+   "ctl": {},
+   "trace": null
+  },
+  "go-boundary-c1": {
+   "replays": 100,
+   "replay_clients": 1,
+   "order": "idx",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 0
+    },
+    "1": {
+     "replays": 20,
+     "identical": 0
+    },
+    "2": {
+     "replays": 20,
+     "identical": 0
+    },
+    "3": {
+     "replays": 20,
+     "identical": 0
+    },
+    "4": {
+     "replays": 20,
+     "identical": 0
+    }
+   },
+   "identical": 0,
+   "identical_masked": 100,
+   "db_identical": 0,
+   "differing_requests": {
+    "median": 910.0,
+    "min": 910,
+    "max": 910,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 144.0,
+    "min": 119,
+    "max": 168,
+    "n": 100
+   },
+   "sources": {
+    "created_at:new": {
+     "replays": 100,
+     "requests": 71200,
+     "per_replay": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     }
+    },
+    "database content": {
+     "replays": 100,
+     "requests": 100,
+     "per_replay": {
+      "median": 1.0,
+      "min": 1,
+      "max": 1,
+      "n": 100
+     }
+    },
+    "order_id:new": {
+     "replays": 100,
+     "requests": 71200,
+     "per_replay": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     }
+    },
+    "recent.created_at": {
+     "replays": 100,
+     "requests": 19800,
+     "per_replay": {
+      "median": 198.0,
+      "min": 198,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.order_id": {
+     "replays": 100,
+     "requests": 19800,
+     "per_replay": {
+      "median": 198.0,
+      "min": 198,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.warehouse": {
+     "replays": 100,
+     "requests": 19762,
+     "per_replay": {
+      "median": 198.0,
+      "min": 195,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "warehouse:changed": {
+     "replays": 100,
+     "requests": 56873,
+     "per_replay": {
+      "median": 568.0,
+      "min": 544,
+      "max": 593,
+      "n": 100
+     }
+    }
+   },
+   "downstream_matches": {
+    "fallback": 71200
+   },
+   "replays_with_db_query_traffic_identical": 0,
+   "replays_with_db_teardown_identical": 100,
+   "replays_with_db_startup_identical": 0,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "0": 100
+   },
+   "db_client_message_types_differing": {
+    "startup": 100,
+    "B": 100
+   },
+   "db_server_message_types_differing": {
+    "K": 100,
+    "D": 100
+   },
+   "ctl": {},
+   "trace": null
+  },
+  "go-boundary-c16": {
+   "replays": 100,
+   "replay_clients": 16,
+   "order": "idx",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 0
+    },
+    "1": {
+     "replays": 20,
+     "identical": 0
+    },
+    "2": {
+     "replays": 20,
+     "identical": 0
+    },
+    "3": {
+     "replays": 20,
+     "identical": 0
+    },
+    "4": {
+     "replays": 20,
+     "identical": 0
+    }
+   },
+   "identical": 0,
+   "identical_masked": 0,
+   "db_identical": 0,
+   "differing_requests": {
+    "median": 998.0,
+    "min": 993,
+    "max": 1000,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 142.5,
+    "min": 118,
+    "max": 170,
+    "n": 100
+   },
+   "sources": {
+    "created_at:new": {
+     "replays": 100,
+     "requests": 71200,
+     "per_replay": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     }
+    },
+    "database content": {
+     "replays": 100,
+     "requests": 100,
+     "per_replay": {
+      "median": 1.0,
+      "min": 1,
+      "max": 1,
+      "n": 100
+     }
+    },
+    "order_id:new": {
+     "replays": 100,
+     "requests": 71200,
+     "per_replay": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     }
+    },
+    "quote_id:reordered": {
+     "replays": 100,
+     "requests": 58674,
+     "per_replay": {
+      "median": 587.0,
+      "min": 557,
+      "max": 624,
+      "n": 100
+     }
+    },
+    "quoted_at:reordered": {
+     "replays": 100,
+     "requests": 58585,
+     "per_replay": {
+      "median": 585.5,
+      "min": 557,
+      "max": 624,
+      "n": 100
+     }
+    },
+    "recent.created_at": {
+     "replays": 100,
+     "requests": 19302,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.customer": {
+     "replays": 100,
+     "requests": 19298,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.item": {
+     "replays": 100,
+     "requests": 19295,
+     "per_replay": {
+      "median": 192.0,
+      "min": 191,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.length": {
+     "replays": 98,
+     "requests": 471,
+     "per_replay": {
+      "median": 5.0,
+      "min": 0,
+      "max": 8,
+      "n": 100
+     }
+    },
+    "recent.order_id": {
+     "replays": 100,
+     "requests": 19302,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.qty": {
+     "replays": 100,
+     "requests": 19266,
+     "per_replay": {
+      "median": 192.0,
+      "min": 190,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.quote_id": {
+     "replays": 100,
+     "requests": 19299,
+     "per_replay": {
+      "median": 193.0,
+      "min": 190,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.quoted_at": {
+     "replays": 100,
+     "requests": 19299,
+     "per_replay": {
+      "median": 193.0,
+      "min": 190,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.seq": {
+     "replays": 100,
+     "requests": 17682,
+     "per_replay": {
+      "median": 177.0,
+      "min": 163,
+      "max": 187,
+      "n": 100
+     }
+    },
+    "recent.total_cents": {
+     "replays": 100,
+     "requests": 19302,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.unit_cents": {
+     "replays": 100,
+     "requests": 19299,
+     "per_replay": {
+      "median": 193.0,
+      "min": 190,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.warehouse": {
+     "replays": 100,
+     "requests": 19289,
+     "per_replay": {
+      "median": 192.0,
+      "min": 191,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "seq:reordered": {
+     "replays": 100,
+     "requests": 63870,
+     "per_replay": {
+      "median": 639.0,
+      "min": 620,
+      "max": 661,
+      "n": 100
+     }
+    },
+    "stats.max_seq": {
+     "replays": 100,
+     "requests": 7974,
+     "per_replay": {
+      "median": 80.0,
+      "min": 71,
+      "max": 85,
+      "n": 100
+     }
+    },
+    "stats.orders": {
+     "replays": 100,
+     "requests": 7980,
+     "per_replay": {
+      "median": 80.0,
+      "min": 68,
+      "max": 86,
+      "n": 100
+     }
+    },
+    "stats.total_cents": {
+     "replays": 100,
+     "requests": 8900,
+     "per_replay": {
+      "median": 89.0,
+      "min": 89,
+      "max": 89,
+      "n": 100
+     }
+    },
+    "total_cents:new": {
+     "replays": 100,
+     "requests": 34315,
+     "per_replay": {
+      "median": 343.5,
+      "min": 305,
+      "max": 378,
+      "n": 100
+     }
+    },
+    "total_cents:reordered": {
+     "replays": 100,
+     "requests": 24305,
+     "per_replay": {
+      "median": 243.5,
+      "min": 212,
+      "max": 281,
+      "n": 100
+     }
+    },
+    "unit_cents:reordered": {
+     "replays": 100,
+     "requests": 58620,
+     "per_replay": {
+      "median": 587.0,
+      "min": 556,
+      "max": 623,
+      "n": 100
+     }
+    },
+    "warehouse:changed": {
+     "replays": 100,
+     "requests": 56958,
+     "per_replay": {
+      "median": 569.5,
+      "min": 542,
+      "max": 594,
+      "n": 100
+     }
+    }
+   },
+   "downstream_matches": {
+    "fallback": 71200
+   },
+   "replays_with_db_query_traffic_identical": 0,
+   "replays_with_db_teardown_identical": 100,
+   "replays_with_db_startup_identical": 0,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "0": 100
+   },
+   "db_client_message_types_differing": {
+    "startup": 100,
+    "B": 100
+   },
+   "db_server_message_types_differing": {
+    "K": 100,
+    "D": 100,
+    "C": 98
+   },
+   "ctl": {},
+   "trace": null
+  },
+  "py-control-c1": {
+   "replays": 100,
+   "replay_clients": 1,
+   "order": "idx",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 20
+    },
+    "1": {
+     "replays": 20,
+     "identical": 20
+    },
+    "2": {
+     "replays": 20,
+     "identical": 20
+    },
+    "3": {
+     "replays": 20,
+     "identical": 20
+    },
+    "4": {
+     "replays": 20,
+     "identical": 20
+    }
+   },
+   "identical": 100,
+   "identical_masked": 100,
+   "db_identical": 100,
+   "differing_requests": {
+    "median": 0.0,
+    "min": 0,
+    "max": 0,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 712.0,
+    "min": 712,
+    "max": 712,
+    "n": 100
+   },
+   "sources": {},
+   "downstream_matches": {
+    "exact": 71200
+   },
+   "replays_with_db_query_traffic_identical": 100,
+   "replays_with_db_teardown_identical": 5,
+   "replays_with_db_startup_identical": 100,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "16": 95,
+    "0": 5
+   },
+   "db_client_message_types_differing": {
+    "X": 95
+   },
+   "db_server_message_types_differing": {
+    "K": 100
+   },
+   "ctl": {
+    "wall_reads": {
+     "min": 1778,
+     "max": 1778
+    },
+    "wall_replayed": {
+     "min": 1778,
+     "max": 1778
+    },
+    "wall_real": {
+     "min": 0,
+     "max": 0
+    },
+    "wall_exhausted": {
+     "min": 0,
+     "max": 0
+    },
+    "random_calls": {
+     "min": 715,
+     "max": 715
+    },
+    "random_replayed": {
+     "min": 13944,
+     "max": 13944
+    },
+    "random_real": {
+     "min": 0,
+     "max": 0
+    },
+    "random_exhausted": {
+     "min": 0,
+     "max": 0
+    },
+    "other_clock_reads": {
+     "min": 7705,
+     "max": 7714
+    },
+    "random_dev_opens": {
+     "min": 0,
+     "max": 0
+    },
+    "at_random": {
+     "min": 0,
+     "max": 0
+    },
+    "vdso_removed": {
+     "min": 0,
+     "max": 0
+    },
+    "traps": {
+     "min": 0,
+     "max": 0
+    },
+    "signals": {
+     "min": 0,
+     "max": 0
+    }
+   },
+   "trace": {
+    "W": {
+     "recorded": {
+      "median": 1778.0,
+      "min": 1778,
+      "max": 1778,
+      "n": 100
+     },
+     "replayed": {
+      "median": 1778.0,
+      "min": 1778,
+      "max": 1778,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 1778.0,
+      "min": 1778,
+      "max": 1778,
+      "n": 100
+     },
+     "threads": {
+      "median": 2.0,
+      "min": 2,
+      "max": 2,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "time/1": 66,
+      "clock_gettime/1": 1712
+     }
+    },
+    "R": {
+     "recorded": {
+      "median": 715.0,
+      "min": 715,
+      "max": 715,
+      "n": 100
+     },
+     "replayed": {
+      "median": 715.0,
+      "min": 715,
+      "max": 715,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 715.0,
+      "min": 715,
+      "max": 715,
+      "n": 100
+     },
+     "threads": {
+      "median": 2.0,
+      "min": 2,
+      "max": 2,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "syscall_getrandom/32": 1,
+      "getrandom/24": 1,
+      "getrandom/2496": 1,
+      "getrandom/16": 712
+     }
+    }
+   }
+  },
+  "py-control-c16": {
+   "replays": 100,
+   "replay_clients": 16,
+   "order": "idx",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 0
+    },
+    "1": {
+     "replays": 20,
+     "identical": 0
+    },
+    "2": {
+     "replays": 20,
+     "identical": 0
+    },
+    "3": {
+     "replays": 20,
+     "identical": 0
+    },
+    "4": {
+     "replays": 20,
+     "identical": 0
+    }
+   },
+   "identical": 0,
+   "identical_masked": 0,
+   "db_identical": 0,
+   "differing_requests": {
+    "median": 996.0,
+    "min": 993,
+    "max": 1000,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 259.0,
+    "min": 228,
+    "max": 294,
+    "n": 100
+   },
+   "sources": {
+    "created_at:new": {
+     "replays": 100,
+     "requests": 40353,
+     "per_replay": {
+      "median": 403.5,
+      "min": 375,
+      "max": 430,
+      "n": 100
+     }
+    },
+    "created_at:reordered": {
+     "replays": 100,
+     "requests": 24435,
+     "per_replay": {
+      "median": 245.0,
+      "min": 220,
+      "max": 268,
+      "n": 100
+     }
+    },
+    "database content": {
+     "replays": 100,
+     "requests": 100,
+     "per_replay": {
+      "median": 1.0,
+      "min": 1,
+      "max": 1,
+      "n": 100
+     }
+    },
+    "order_id:reordered": {
+     "replays": 100,
+     "requests": 53860,
+     "per_replay": {
+      "median": 540.0,
+      "min": 500,
+      "max": 574,
+      "n": 100
+     }
+    },
+    "quote_id:reordered": {
+     "replays": 100,
+     "requests": 53888,
+     "per_replay": {
+      "median": 539.5,
+      "min": 501,
+      "max": 571,
+      "n": 100
+     }
+    },
+    "quoted_at:reordered": {
+     "replays": 100,
+     "requests": 53860,
+     "per_replay": {
+      "median": 539.0,
+      "min": 501,
+      "max": 571,
+      "n": 100
+     }
+    },
+    "recent.created_at": {
+     "replays": 100,
+     "requests": 19419,
+     "per_replay": {
+      "median": 194.0,
+      "min": 192,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.customer": {
+     "replays": 100,
+     "requests": 19418,
+     "per_replay": {
+      "median": 194.0,
+      "min": 192,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.item": {
+     "replays": 100,
+     "requests": 19413,
+     "per_replay": {
+      "median": 194.0,
+      "min": 192,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.length": {
+     "replays": 100,
+     "requests": 422,
+     "per_replay": {
+      "median": 4.0,
+      "min": 2,
+      "max": 6,
+      "n": 100
+     }
+    },
+    "recent.order_id": {
+     "replays": 100,
+     "requests": 19421,
+     "per_replay": {
+      "median": 194.0,
+      "min": 192,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.qty": {
+     "replays": 100,
+     "requests": 19367,
+     "per_replay": {
+      "median": 194.0,
+      "min": 191,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.quote_id": {
+     "replays": 100,
+     "requests": 19415,
+     "per_replay": {
+      "median": 194.0,
+      "min": 192,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.quoted_at": {
+     "replays": 100,
+     "requests": 19415,
+     "per_replay": {
+      "median": 194.0,
+      "min": 192,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.seq": {
+     "replays": 100,
+     "requests": 18356,
+     "per_replay": {
+      "median": 184.0,
+      "min": 174,
+      "max": 192,
+      "n": 100
+     }
+    },
+    "recent.total_cents": {
+     "replays": 100,
+     "requests": 19421,
+     "per_replay": {
+      "median": 194.0,
+      "min": 192,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.unit_cents": {
+     "replays": 100,
+     "requests": 19415,
+     "per_replay": {
+      "median": 194.0,
+      "min": 192,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "recent.warehouse": {
+     "replays": 100,
+     "requests": 19376,
+     "per_replay": {
+      "median": 194.0,
+      "min": 190,
+      "max": 196,
+      "n": 100
+     }
+    },
+    "seq:reordered": {
+     "replays": 100,
+     "requests": 65118,
+     "per_replay": {
+      "median": 652.0,
+      "min": 632,
+      "max": 672,
+      "n": 100
+     }
+    },
+    "stats.max_seq": {
+     "replays": 100,
+     "requests": 7725,
+     "per_replay": {
+      "median": 77.0,
+      "min": 69,
+      "max": 85,
+      "n": 100
+     }
+    },
+    "stats.orders": {
+     "replays": 100,
+     "requests": 7656,
+     "per_replay": {
+      "median": 77.0,
+      "min": 64,
+      "max": 84,
+      "n": 100
+     }
+    },
+    "stats.total_cents": {
+     "replays": 100,
+     "requests": 8900,
+     "per_replay": {
+      "median": 89.0,
+      "min": 89,
+      "max": 89,
+      "n": 100
+     }
+    },
+    "total_cents:new": {
+     "replays": 100,
+     "requests": 32112,
+     "per_replay": {
+      "median": 320.0,
+      "min": 290,
+      "max": 360,
+      "n": 100
+     }
+    },
+    "total_cents:reordered": {
+     "replays": 100,
+     "requests": 21726,
+     "per_replay": {
+      "median": 218.0,
+      "min": 187,
+      "max": 247,
+      "n": 100
+     }
+    },
+    "unit_cents:reordered": {
+     "replays": 100,
+     "requests": 53838,
+     "per_replay": {
+      "median": 539.0,
+      "min": 500,
+      "max": 571,
+      "n": 100
+     }
+    },
+    "warehouse:changed": {
+     "replays": 100,
+     "requests": 45363,
+     "per_replay": {
+      "median": 453.0,
+      "min": 418,
+      "max": 484,
+      "n": 100
+     }
+    }
+   },
+   "downstream_matches": {
+    "fallback": 59639,
+    "exact": 11561
+   },
+   "replays_with_db_query_traffic_identical": 0,
+   "replays_with_db_teardown_identical": 6,
+   "replays_with_db_startup_identical": 100,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "16": 94,
+    "0": 6
+   },
+   "db_client_message_types_differing": {
+    "Q": 100,
+    "X": 94
+   },
+   "db_server_message_types_differing": {
+    "K": 100,
+    "D": 100,
+    "C": 100
+   },
+   "ctl": {
+    "wall_reads": {
+     "min": 1778,
+     "max": 1778
+    },
+    "wall_replayed": {
+     "min": 1778,
+     "max": 1778
+    },
+    "wall_real": {
+     "min": 0,
+     "max": 0
+    },
+    "wall_exhausted": {
+     "min": 0,
+     "max": 0
+    },
+    "random_calls": {
+     "min": 715,
+     "max": 715
+    },
+    "random_replayed": {
+     "min": 13944,
+     "max": 13944
+    },
+    "random_real": {
+     "min": 0,
+     "max": 0
+    },
+    "random_exhausted": {
+     "min": 0,
+     "max": 0
+    },
+    "other_clock_reads": {
+     "min": 24884,
+     "max": 26291
+    },
+    "random_dev_opens": {
+     "min": 0,
+     "max": 0
+    },
+    "at_random": {
+     "min": 0,
+     "max": 0
+    },
+    "vdso_removed": {
+     "min": 0,
+     "max": 0
+    },
+    "traps": {
+     "min": 0,
+     "max": 0
+    },
+    "signals": {
+     "min": 0,
+     "max": 0
+    }
+   },
+   "trace": {
+    "W": {
+     "recorded": {
+      "median": 1778.0,
+      "min": 1778,
+      "max": 1778,
+      "n": 100
+     },
+     "replayed": {
+      "median": 1778.0,
+      "min": 1778,
+      "max": 1778,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 177.0,
+      "min": 145,
+      "max": 201,
+      "n": 100
+     },
+     "threads": {
+      "median": 17.0,
+      "min": 17,
+      "max": 17,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "time/1": 66,
+      "clock_gettime/1": 1712
+     }
+    },
+    "R": {
+     "recorded": {
+      "median": 715.0,
+      "min": 715,
+      "max": 715,
+      "n": 100
+     },
+     "replayed": {
+      "median": 715.0,
+      "min": 715,
+      "max": 715,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 51.0,
+      "min": 36,
+      "max": 68,
+      "n": 100
+     },
+     "threads": {
+      "median": 17.0,
+      "min": 17,
+      "max": 17,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "syscall_getrandom/32": 1,
+      "getrandom/24": 1,
+      "getrandom/2496": 1,
+      "getrandom/16": 712
+     }
+    }
+   }
+  },
+  "go-control-c1": {
+   "replays": 100,
+   "replay_clients": 1,
+   "order": "idx",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 0
+    },
+    "1": {
+     "replays": 20,
+     "identical": 0
+    },
+    "2": {
+     "replays": 20,
+     "identical": 0
+    },
+    "3": {
+     "replays": 20,
+     "identical": 0
+    },
+    "4": {
+     "replays": 20,
+     "identical": 0
+    }
+   },
+   "identical": 0,
+   "identical_masked": 100,
+   "db_identical": 0,
+   "differing_requests": {
+    "median": 776.0,
+    "min": 744,
+    "max": 849,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 142.0,
+    "min": 117,
+    "max": 171,
+    "n": 100
+   },
+   "sources": {
+    "created_at:new": {
+     "replays": 100,
+     "requests": 4293,
+     "per_replay": {
+      "median": 31.5,
+      "min": 5,
+      "max": 384,
+      "n": 100
+     }
+    },
+    "database content": {
+     "replays": 100,
+     "requests": 100,
+     "per_replay": {
+      "median": 1.0,
+      "min": 1,
+      "max": 1,
+      "n": 100
+     }
+    },
+    "recent.created_at": {
+     "replays": 100,
+     "requests": 1550,
+     "per_replay": {
+      "median": 13.0,
+      "min": 1,
+      "max": 115,
+      "n": 100
+     }
+    },
+    "recent.warehouse": {
+     "replays": 100,
+     "requests": 19777,
+     "per_replay": {
+      "median": 198.0,
+      "min": 196,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "warehouse:changed": {
+     "replays": 100,
+     "requests": 56946,
+     "per_replay": {
+      "median": 570.0,
+      "min": 541,
+      "max": 595,
+      "n": 100
+     }
+    }
+   },
+   "downstream_matches": {
+    "exact": 71200
+   },
+   "replays_with_db_query_traffic_identical": 0,
+   "replays_with_db_teardown_identical": 100,
+   "replays_with_db_startup_identical": 95,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "0": 100
+   },
+   "db_client_message_types_differing": {
+    "B": 100,
+    "startup": 5
+   },
+   "db_server_message_types_differing": {
+    "K": 100,
+    "D": 100
+   },
+   "ctl": {
+    "wall_reads": {
+     "min": 7510,
+     "max": 7512
+    },
+    "wall_replayed": {
+     "min": 7510,
+     "max": 7511
+    },
+    "wall_real": {
+     "min": 0,
+     "max": 0
+    },
+    "wall_exhausted": {
+     "min": 0,
+     "max": 2
+    },
+    "random_calls": {
+     "min": 712,
+     "max": 712
+    },
+    "random_replayed": {
+     "min": 11392,
+     "max": 11392
+    },
+    "random_real": {
+     "min": 0,
+     "max": 0
+    },
+    "random_exhausted": {
+     "min": 0,
+     "max": 0
+    },
+    "other_clock_reads": {
+     "min": 0,
+     "max": 0
+    },
+    "random_dev_opens": {
+     "min": 0,
+     "max": 0
+    },
+    "at_random": {
+     "min": 1,
+     "max": 1
+    },
+    "vdso_removed": {
+     "min": 1,
+     "max": 1
+    },
+    "traps": {
+     "min": 8243,
+     "max": 8245
+    },
+    "signals": {
+     "min": 1,
+     "max": 23
+    }
+   },
+   "trace": {
+    "W": {
+     "recorded": {
+      "median": 7511.0,
+      "min": 7510,
+      "max": 7511,
+      "n": 100
+     },
+     "replayed": {
+      "median": 7512.0,
+      "min": 7510,
+      "max": 7512,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 1604.0,
+      "min": 1149,
+      "max": 1925,
+      "n": 100
+     },
+     "threads": {
+      "median": 5.0,
+      "min": 4,
+      "max": 6,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "clock_gettime/1": 7512
+     }
+    },
+    "R": {
+     "recorded": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     },
+     "replayed": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 149.0,
+      "min": 89,
+      "max": 176,
+      "n": 100
+     },
+     "threads": {
+      "median": 5.0,
+      "min": 4,
+      "max": 6,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "getrandom/16": 712
+     }
+    }
+   }
+  },
+  "go-control-c16": {
+   "replays": 100,
+   "replay_clients": 16,
+   "order": "idx",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 0
+    },
+    "1": {
+     "replays": 20,
+     "identical": 0
+    },
+    "2": {
+     "replays": 20,
+     "identical": 0
+    },
+    "3": {
+     "replays": 20,
+     "identical": 0
+    },
+    "4": {
+     "replays": 20,
+     "identical": 0
+    }
+   },
+   "identical": 0,
+   "identical_masked": 0,
+   "db_identical": 0,
+   "differing_requests": {
+    "median": 997.5,
+    "min": 993,
+    "max": 1000,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 141.5,
+    "min": 126,
+    "max": 168,
+    "n": 100
+   },
+   "sources": {
+    "created_at:new": {
+     "replays": 100,
+     "requests": 64169,
+     "per_replay": {
+      "median": 641.0,
+      "min": 620,
+      "max": 660,
+      "n": 100
+     }
+    },
+    "created_at:reordered": {
+     "replays": 100,
+     "requests": 6270,
+     "per_replay": {
+      "median": 63.0,
+      "min": 45,
+      "max": 80,
+      "n": 100
+     }
+    },
+    "database content": {
+     "replays": 100,
+     "requests": 100,
+     "per_replay": {
+      "median": 1.0,
+      "min": 1,
+      "max": 1,
+      "n": 100
+     }
+    },
+    "order_id:reordered": {
+     "replays": 100,
+     "requests": 49442,
+     "per_replay": {
+      "median": 493.5,
+      "min": 454,
+      "max": 541,
+      "n": 100
+     }
+    },
+    "quote_id:reordered": {
+     "replays": 100,
+     "requests": 46031,
+     "per_replay": {
+      "median": 462.5,
+      "min": 412,
+      "max": 495,
+      "n": 100
+     }
+    },
+    "quoted_at:reordered": {
+     "replays": 100,
+     "requests": 46026,
+     "per_replay": {
+      "median": 462.5,
+      "min": 412,
+      "max": 495,
+      "n": 100
+     }
+    },
+    "recent.created_at": {
+     "replays": 100,
+     "requests": 19337,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.customer": {
+     "replays": 100,
+     "requests": 19330,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.item": {
+     "replays": 100,
+     "requests": 19336,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.length": {
+     "replays": 98,
+     "requests": 385,
+     "per_replay": {
+      "median": 4.0,
+      "min": 0,
+      "max": 7,
+      "n": 100
+     }
+    },
+    "recent.order_id": {
+     "replays": 100,
+     "requests": 19333,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.qty": {
+     "replays": 100,
+     "requests": 19303,
+     "per_replay": {
+      "median": 193.0,
+      "min": 190,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.quote_id": {
+     "replays": 100,
+     "requests": 19335,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.quoted_at": {
+     "replays": 100,
+     "requests": 19335,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.seq": {
+     "replays": 100,
+     "requests": 17548,
+     "per_replay": {
+      "median": 176.0,
+      "min": 165,
+      "max": 187,
+      "n": 100
+     }
+    },
+    "recent.total_cents": {
+     "replays": 100,
+     "requests": 19336,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.unit_cents": {
+     "replays": 100,
+     "requests": 19335,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "recent.warehouse": {
+     "replays": 100,
+     "requests": 19319,
+     "per_replay": {
+      "median": 193.0,
+      "min": 191,
+      "max": 198,
+      "n": 100
+     }
+    },
+    "seq:reordered": {
+     "replays": 100,
+     "requests": 64340,
+     "per_replay": {
+      "median": 644.5,
+      "min": 620,
+      "max": 665,
+      "n": 100
+     }
+    },
+    "stats.max_seq": {
+     "replays": 100,
+     "requests": 7941,
+     "per_replay": {
+      "median": 79.0,
+      "min": 73,
+      "max": 86,
+      "n": 100
+     }
+    },
+    "stats.orders": {
+     "replays": 100,
+     "requests": 7943,
+     "per_replay": {
+      "median": 80.0,
+      "min": 72,
+      "max": 85,
+      "n": 100
+     }
+    },
+    "stats.total_cents": {
+     "replays": 100,
+     "requests": 8900,
+     "per_replay": {
+      "median": 89.0,
+      "min": 89,
+      "max": 89,
+      "n": 100
+     }
+    },
+    "total_cents:new": {
+     "replays": 100,
+     "requests": 27223,
+     "per_replay": {
+      "median": 273.0,
+      "min": 238,
+      "max": 309,
+      "n": 100
+     }
+    },
+    "total_cents:reordered": {
+     "replays": 100,
+     "requests": 18796,
+     "per_replay": {
+      "median": 186.5,
+      "min": 158,
+      "max": 216,
+      "n": 100
+     }
+    },
+    "unit_cents:reordered": {
+     "replays": 100,
+     "requests": 46019,
+     "per_replay": {
+      "median": 462.0,
+      "min": 412,
+      "max": 495,
+      "n": 100
+     }
+    },
+    "warehouse:changed": {
+     "replays": 100,
+     "requests": 56958,
+     "per_replay": {
+      "median": 570.5,
+      "min": 544,
+      "max": 586,
+      "n": 100
+     }
+    }
+   },
+   "downstream_matches": {
+    "fallback": 52628,
+    "exact": 18572
+   },
+   "replays_with_db_query_traffic_identical": 0,
+   "replays_with_db_teardown_identical": 100,
+   "replays_with_db_startup_identical": 95,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "0": 100
+   },
+   "db_client_message_types_differing": {
+    "B": 100,
+    "startup": 5
+   },
+   "db_server_message_types_differing": {
+    "K": 100,
+    "D": 100,
+    "C": 96
+   },
+   "ctl": {
+    "wall_reads": {
+     "min": 7475,
+     "max": 7524
+    },
+    "wall_replayed": {
+     "min": 7475,
+     "max": 7521
+    },
+    "wall_real": {
+     "min": 0,
+     "max": 0
+    },
+    "wall_exhausted": {
+     "min": 0,
+     "max": 4
+    },
+    "random_calls": {
+     "min": 712,
+     "max": 712
+    },
+    "random_replayed": {
+     "min": 11392,
+     "max": 11392
+    },
+    "random_real": {
+     "min": 0,
+     "max": 0
+    },
+    "random_exhausted": {
+     "min": 0,
+     "max": 0
+    },
+    "other_clock_reads": {
+     "min": 0,
+     "max": 0
+    },
+    "random_dev_opens": {
+     "min": 0,
+     "max": 0
+    },
+    "at_random": {
+     "min": 1,
+     "max": 1
+    },
+    "vdso_removed": {
+     "min": 1,
+     "max": 1
+    },
+    "traps": {
+     "min": 8208,
+     "max": 8257
+    },
+    "signals": {
+     "min": 26,
+     "max": 60
+    }
+   },
+   "trace": {
+    "W": {
+     "recorded": {
+      "median": 7527.0,
+      "min": 7519,
+      "max": 7529,
+      "n": 100
+     },
+     "replayed": {
+      "median": 7501.0,
+      "min": 7475,
+      "max": 7524,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 1225.0,
+      "min": 836,
+      "max": 1543,
+      "n": 100
+     },
+     "threads": {
+      "median": 6.0,
+      "min": 5,
+      "max": 8,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "clock_gettime/1": 7496
+     }
+    },
+    "R": {
+     "recorded": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     },
+     "replayed": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 112.0,
+      "min": 56,
+      "max": 146,
+      "n": 100
+     },
+     "threads": {
+      "median": 6.0,
+      "min": 5,
+      "max": 8,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "getrandom/16": 712
+     }
+    }
+   }
+  },
+  "py-control-serial-c16": {
+   "replays": 100,
+   "replay_clients": 1,
+   "order": "arrival",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 20
+    },
+    "1": {
+     "replays": 20,
+     "identical": 20
+    },
+    "2": {
+     "replays": 20,
+     "identical": 20
+    },
+    "3": {
+     "replays": 20,
+     "identical": 20
+    },
+    "4": {
+     "replays": 20,
+     "identical": 20
+    }
+   },
+   "identical": 100,
+   "identical_masked": 100,
+   "db_identical": 100,
+   "differing_requests": {
+    "median": 0.0,
+    "min": 0,
+    "max": 0,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 712.0,
+    "min": 712,
+    "max": 712,
+    "n": 100
+   },
+   "sources": {},
+   "downstream_matches": {
+    "exact": 71200
+   },
+   "replays_with_db_query_traffic_identical": 100,
+   "replays_with_db_teardown_identical": 10,
+   "replays_with_db_startup_identical": 100,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "16": 90,
+    "0": 10
+   },
+   "db_client_message_types_differing": {
+    "X": 90
+   },
+   "db_server_message_types_differing": {
+    "K": 100
+   },
+   "ctl": {
+    "wall_reads": {
+     "min": 1778,
+     "max": 1778
+    },
+    "wall_replayed": {
+     "min": 1778,
+     "max": 1778
+    },
+    "wall_real": {
+     "min": 0,
+     "max": 0
+    },
+    "wall_exhausted": {
+     "min": 0,
+     "max": 0
+    },
+    "random_calls": {
+     "min": 715,
+     "max": 715
+    },
+    "random_replayed": {
+     "min": 13944,
+     "max": 13944
+    },
+    "random_real": {
+     "min": 0,
+     "max": 0
+    },
+    "random_exhausted": {
+     "min": 0,
+     "max": 0
+    },
+    "other_clock_reads": {
+     "min": 7706,
+     "max": 7717
+    },
+    "random_dev_opens": {
+     "min": 0,
+     "max": 0
+    },
+    "at_random": {
+     "min": 0,
+     "max": 0
+    },
+    "vdso_removed": {
+     "min": 0,
+     "max": 0
+    },
+    "traps": {
+     "min": 0,
+     "max": 0
+    },
+    "signals": {
+     "min": 0,
+     "max": 0
+    }
+   },
+   "trace": {
+    "W": {
+     "recorded": {
+      "median": 1778.0,
+      "min": 1778,
+      "max": 1778,
+      "n": 100
+     },
+     "replayed": {
+      "median": 1778.0,
+      "min": 1778,
+      "max": 1778,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 1778.0,
+      "min": 1778,
+      "max": 1778,
+      "n": 100
+     },
+     "threads": {
+      "median": 2.0,
+      "min": 2,
+      "max": 2,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "time/1": 66,
+      "clock_gettime/1": 1712
+     }
+    },
+    "R": {
+     "recorded": {
+      "median": 715.0,
+      "min": 715,
+      "max": 715,
+      "n": 100
+     },
+     "replayed": {
+      "median": 715.0,
+      "min": 715,
+      "max": 715,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 715.0,
+      "min": 715,
+      "max": 715,
+      "n": 100
+     },
+     "threads": {
+      "median": 2.0,
+      "min": 2,
+      "max": 2,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "syscall_getrandom/32": 1,
+      "getrandom/24": 1,
+      "getrandom/2496": 1,
+      "getrandom/16": 712
+     }
+    }
+   }
+  },
+  "go-control-serial-c16": {
+   "replays": 100,
+   "replay_clients": 1,
+   "order": "arrival",
+   "recordings": {
+    "0": {
+     "replays": 20,
+     "identical": 0
+    },
+    "1": {
+     "replays": 20,
+     "identical": 0
+    },
+    "2": {
+     "replays": 20,
+     "identical": 0
+    },
+    "3": {
+     "replays": 20,
+     "identical": 0
+    },
+    "4": {
+     "replays": 20,
+     "identical": 0
+    }
+   },
+   "identical": 0,
+   "identical_masked": 100,
+   "db_identical": 0,
+   "differing_requests": {
+    "median": 788.0,
+    "min": 756,
+    "max": 883,
+    "n": 100
+   },
+   "warehouse_same": {
+    "median": 142.0,
+    "min": 114,
+    "max": 172,
+    "n": 100
+   },
+   "sources": {
+    "created_at:new": {
+     "replays": 100,
+     "requests": 17775,
+     "per_replay": {
+      "median": 55.0,
+      "min": 11,
+      "max": 571,
+      "n": 100
+     }
+    },
+    "database content": {
+     "replays": 100,
+     "requests": 100,
+     "per_replay": {
+      "median": 1.0,
+      "min": 1,
+      "max": 1,
+      "n": 100
+     }
+    },
+    "recent.created_at": {
+     "replays": 100,
+     "requests": 5505,
+     "per_replay": {
+      "median": 20.0,
+      "min": 6,
+      "max": 161,
+      "n": 100
+     }
+    },
+    "recent.warehouse": {
+     "replays": 100,
+     "requests": 19777,
+     "per_replay": {
+      "median": 198.0,
+      "min": 196,
+      "max": 199,
+      "n": 100
+     }
+    },
+    "warehouse:changed": {
+     "replays": 100,
+     "requests": 56977,
+     "per_replay": {
+      "median": 570.0,
+      "min": 540,
+      "max": 598,
+      "n": 100
+     }
+    }
+   },
+   "downstream_matches": {
+    "exact": 71200
+   },
+   "replays_with_db_query_traffic_identical": 0,
+   "replays_with_db_teardown_identical": 100,
+   "replays_with_db_startup_identical": 94,
+   "db_teardown_messages_recording": {
+    "0": 100
+   },
+   "db_teardown_messages_replay": {
+    "0": 100
+   },
+   "db_client_message_types_differing": {
+    "B": 100,
+    "startup": 6
+   },
+   "db_server_message_types_differing": {
+    "K": 100,
+    "D": 100
+   },
+   "ctl": {
+    "wall_reads": {
+     "min": 7510,
+     "max": 7512
+    },
+    "wall_replayed": {
+     "min": 7510,
+     "max": 7511
+    },
+    "wall_real": {
+     "min": 0,
+     "max": 0
+    },
+    "wall_exhausted": {
+     "min": 0,
+     "max": 2
+    },
+    "random_calls": {
+     "min": 712,
+     "max": 712
+    },
+    "random_replayed": {
+     "min": 11392,
+     "max": 11392
+    },
+    "random_real": {
+     "min": 0,
+     "max": 0
+    },
+    "random_exhausted": {
+     "min": 0,
+     "max": 0
+    },
+    "other_clock_reads": {
+     "min": 0,
+     "max": 0
+    },
+    "random_dev_opens": {
+     "min": 0,
+     "max": 0
+    },
+    "at_random": {
+     "min": 1,
+     "max": 1
+    },
+    "vdso_removed": {
+     "min": 1,
+     "max": 1
+    },
+    "traps": {
+     "min": 8243,
+     "max": 8245
+    },
+    "signals": {
+     "min": 2,
+     "max": 22
+    }
+   },
+   "trace": {
+    "W": {
+     "recorded": {
+      "median": 7510.0,
+      "min": 7510,
+      "max": 7511,
+      "n": 100
+     },
+     "replayed": {
+      "median": 7511.5,
+      "min": 7510,
+      "max": 7512,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 1584.0,
+      "min": 1010,
+      "max": 1973,
+      "n": 100
+     },
+     "threads": {
+      "median": 5.0,
+      "min": 4,
+      "max": 7,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "clock_gettime/1": 7511
+     }
+    },
+    "R": {
+     "recorded": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     },
+     "replayed": {
+      "median": 712.0,
+      "min": 712,
+      "max": 712,
+      "n": 100
+     },
+     "same_thread": {
+      "median": 142.5,
+      "min": 83,
+      "max": 192,
+      "n": 100
+     },
+     "threads": {
+      "median": 5.0,
+      "min": 4,
+      "max": 6,
+      "n": 100
+     },
+     "calls_in_first_replay": {
+      "getrandom/16": 712
+     }
+    }
+   }
+  },
+  "py-baseline-c1": {
+   "replays": 4,
+   "identical": 0,
+   "note": "plain re-runs compared with the first plain run"
+  },
+  "py-baseline-c16": {
+   "replays": 4,
+   "identical": 0,
+   "note": "plain re-runs compared with the first plain run"
+  },
+  "go-baseline-c1": {
+   "replays": 4,
+   "identical": 0,
+   "note": "plain re-runs compared with the first plain run"
+  },
+  "go-baseline-c16": {
+   "replays": 4,
+   "identical": 0,
+   "note": "plain re-runs compared with the first plain run"
+  }
+ },
+ "atrandom_experiment": {
+  "replays": 25,
+  "warehouse_same": {
+   "median": 144,
+   "min": 125,
+   "max": 160,
+   "n": 25
+  },
+  "replays_with_db_startup_identical": 0,
+  "per_recording": {
+   "0": {
+    "ordinary": {
+     "replays": 20,
+     "startup_identical": 18
+    },
+    "experiment": {
+     "replays": 5,
+     "startup_identical": 0
+    },
+    "chance_all_mismatch_if_no_effect": 9.999999999999989e-06,
+    "can_tell": true,
+    "warehouse_same": {
+     "median": 145,
+     "min": 133,
+     "max": 160,
+     "n": 5
+    }
+   },
+   "1": {
+    "ordinary": {
+     "replays": 20,
+     "startup_identical": 20
+    },
+    "experiment": {
+     "replays": 5,
+     "startup_identical": 0
+    },
+    "chance_all_mismatch_if_no_effect": 0.0,
+    "can_tell": true,
+    "warehouse_same": {
+     "median": 149,
+     "min": 131,
+     "max": 155,
+     "n": 5
+    }
+   },
+   "2": {
+    "ordinary": {
+     "replays": 20,
+     "startup_identical": 19
+    },
+    "experiment": {
+     "replays": 5,
+     "startup_identical": 0
+    },
+    "chance_all_mismatch_if_no_effect": 3.125000000000014e-07,
+    "can_tell": true,
+    "warehouse_same": {
+     "median": 143,
+     "min": 125,
+     "max": 158,
+     "n": 5
+    }
+   },
+   "3": {
+    "ordinary": {
+     "replays": 20,
+     "startup_identical": 20
+    },
+    "experiment": {
+     "replays": 5,
+     "startup_identical": 0
+    },
+    "chance_all_mismatch_if_no_effect": 0.0,
+    "can_tell": true,
+    "warehouse_same": {
+     "median": 143,
+     "min": 129,
+     "max": 151,
+     "n": 5
+    }
+   },
+   "4": {
+    "ordinary": {
+     "replays": 20,
+     "startup_identical": 18
+    },
+    "experiment": {
+     "replays": 5,
+     "startup_identical": 0
+    },
+    "chance_all_mismatch_if_no_effect": 9.999999999999989e-06,
+    "can_tell": true,
+    "warehouse_same": {
+     "median": 141,
+     "min": 137,
+     "max": 160,
+     "n": 5
+    }
+   }
+  },
+  "compare_with": "replay.go-control-c1: warehouse_same, replays_with_db_startup_identical"
+ },
+ "canaries": {
+  "py/clock": {
+   "replays": 3,
+   "caught": 3,
+   "fields": [
+    "created_at"
+   ]
+  },
+  "go/clock": {
+   "replays": 3,
+   "caught": 3,
+   "fields": [
+    "created_at"
+   ]
+  },
+  "py/random": {
+   "replays": 3,
+   "caught": 3,
+   "fields": [
+    "order_id"
+   ]
+  },
+  "go/random": {
+   "replays": 3,
+   "caught": 3,
+   "fields": [
+    "order_id"
+   ]
+  },
+  "go/vdso": {
+   "replays": 3,
+   "caught": 3,
+   "fields": [
+    "created_at",
+    "order_id"
+   ]
+  },
+  "py/downstream": {
+   "replays": 3,
+   "caught": 3,
+   "fields": [
+    "quote_id"
+   ]
+  },
+  "go/downstream": {
+   "replays": 3,
+   "caught": 3,
+   "fields": [
+    "quote_id"
+   ]
+  }
+ },
+ "checks": {
+  "runs": 1278,
+  "load_errors": 0,
+  "runs_with_unexpected_rows": 0,
+  "control_replays_with_real_wall_reads": 0,
+  "control_replays_with_real_random_bytes": 0
+ }
+}

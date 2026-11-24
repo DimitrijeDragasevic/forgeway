@@ -1,0 +1,49 @@
+$ uname -a
+Linux lima-mf-record-replay 7.0.0-38-generic #38-Ubuntu SMP PREEMPT_DYNAMIC Fri Sep  4 09:28:02 UTC 2026 aarch64 GNU/Linux
+[exit 0]
+$ grep PRETTY_NAME /etc/os-release
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+[exit 0]
+$ nproc
+4
+[exit 0]
+$ free -m | head -2
+               total        used        free      shared  buff/cache   available
+Mem:            3895         548        3044          18         468        3347
+[exit 0]
+$ grep -m1 -E 'CPU implementer' /proc/cpuinfo; grep -m1 'CPU part' /proc/cpuinfo
+CPU implementer	: 0x61
+CPU part	: 0x000
+[exit 0]
+$ go version
+go version go1.26.8 linux/arm64
+[exit 0]
+$ python3 --version
+Python 3.14.4
+[exit 0]
+$ python3 -c 'import psycopg2; print("psycopg2", psycopg2.__version__)'
+psycopg2 2.9.11 (dt dec pq3 ext lo64)
+[exit 0]
+$ psql --version
+psql (PostgreSQL) 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)
+[exit 0]
+$ psql -h 127.0.0.1 -U bench bench -tAc 'SELECT version()'
+PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+[exit 0]
+$ ldd --version | head -1
+ldd (Ubuntu GLIBC 2.43-2ubuntu2.7) 2.43
+[exit 0]
+$ gcc --version | head -1
+gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+[exit 0]
+$ ~/rr/bin/gvisor/runsc --version
+runsc version release-20261116.0
+spec: 1.2.1
+[exit 0]
+$ rr --version
+rr version 5.9.0 
+[exit 0]
+$ cd ~/rr/bin && file service-go
+service-go: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, Go BuildID=-WHAEpDdoHLzChY5rT5W/AtFKSDxajuvgKU6UP4Pr/ti8Eo0qD5Mjrphno8iP9/nhSSitETtTzJgNVS0WT_, BuildID[sha1]=20c6eeda8e50c89e8796fad70bc83d192b2abfae, with debug_info, not stripped
+[exit 0]
+runsc flags used for every runsc run: --platform=systrap --network=host --ignore-cgroups

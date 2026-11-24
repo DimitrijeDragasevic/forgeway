@@ -1,0 +1,67 @@
+{
+ "vdso_removed": {
+  "requests": 100,
+  "ctl": {
+   "wall_reads": 824,
+   "wall_replayed": 0,
+   "wall_real": 824,
+   "wall_exhausted": 0,
+   "random_calls": 70,
+   "random_replayed": 0,
+   "random_real": 1120,
+   "random_exhausted": 0,
+   "other_clock_reads": 4458,
+   "random_dev_opens": 0,
+   "at_random": 1,
+   "vdso_removed": 1,
+   "traps": 5374,
+   "signals": 1
+  },
+  "load": {
+   "clients": 1,
+   "errors": 0,
+   "max_ms": 2.893591,
+   "p50_ms": 0.949544,
+   "p99_ms": 2.355082,
+   "requests": 100,
+   "rps": 1077.841357962842,
+   "slowest_start_s": 1.4128e-05,
+   "t0_unix_ns": 1795525833094672295,
+   "wall_s": 0.092778032,
+   "warmup": 0
+  }
+ },
+ "vdso_kept": {
+  "requests": 100,
+  "ctl": {
+   "wall_reads": 0,
+   "wall_replayed": 0,
+   "wall_real": 0,
+   "wall_exhausted": 0,
+   "random_calls": 4,
+   "random_replayed": 0,
+   "random_real": 128,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 1,
+   "vdso_removed": 0,
+   "traps": 26,
+   "signals": 1
+  },
+  "load": {
+   "clients": 1,
+   "errors": 0,
+   "max_ms": 1.034045,
+   "p50_ms": 0.316018,
+   "p99_ms": 1.030298,
+   "requests": 100,
+   "rps": 3124.406265171922,
+   "slowest_start_s": 2.0087e-05,
+   "t0_unix_ns": 1795525833219535718,
+   "wall_s": 0.032006081,
+   "warmup": 0
+  }
+ },
+ "kernel_vdso_symbols": "$ python3 - <<'EOF'\n\nimport ctypes, re\n# Read this process's vDSO image and list the symbols it exports.\nmaps = open(\"/proc/self/maps\").read()\nm = re.search(r\"^([0-9a-f]+)-([0-9a-f]+) .*\\[vdso\\]$\", maps, re.M)\nlo, hi = int(m.group(1), 16), int(m.group(2), 16)\nimg = ctypes.string_at(lo, hi - lo)\nprint(sorted(set(re.findall(rb\"__kernel_[a-z_]+\", img))))\nEOF\n[b'__kernel_clock_getres', b'__kernel_clock_gettime', b'__kernel_getrandom', b'__kernel_gettimeofday', b'__kernel_rt_sigreturn']\n[exit 0]\n"
+}

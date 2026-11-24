@@ -131,7 +131,7 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 |---|---|
 | database-fork | reviewed; fix round; final full run not yet made |
 | compute-fork | reviewed; fix round, then its final full run |
-| record-replay | fix rounds done; final full run being made |
-| browser-determinism | reviewed; fix round; final full run not yet made |
+| record-replay | merged; results of the final full run in `measurements/record-replay/results/` |
+| browser-determinism | fix round done; second review; final full run not yet made |
 | real-app | stage A being built; stages B to D wait for slices 1 to 4 |
 | Final runs alone, index written | not started |

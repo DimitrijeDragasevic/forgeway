@@ -1,0 +1,29 @@
+{
+ "cell": "py-boundary-c16",
+ "first_differing_replay_examples": [
+  {
+   "idx": 12,
+   "recorded": "[]",
+   "replayed": "[{\"seq\":2,\"order_id\":\"4b65015a-b9c5-48c1-a7a1-813bc52126fc\",\"customer\":\"c01\",\"item\":\"widget-17\",\"qty\":3,\"warehouse\":\"iad\",\"quote_id\":\"q-948e1e172f91\",\"unit_cents\":624,\"total_cents\":1872,\"created_at\":\"2026-11-24T13:15:59.695830Z\",\"quoted_at\":\"2026-11-24T13:15:56.134539Z\"},{\"seq\":1,\"order_id\":\"50a258c0-8845-4a35-a30f-c797e450872b\",\"customer\":\"c04\",\"item\":\"widget-2\",\"qty\":5,\"warehouse\":\"ams\",\"quote_id\":\"q-ceb724267a14\",\"unit_cents\":593,\"total_cents\":2965,\"created_at\":\"2026-11-24T13:15:59.695042Z\",\"quoted_at\":\"2026-11-24T13:15:56.134452Z\"}]",
+   "classes": [
+    "recent.length"
+   ]
+  },
+  {
+   "idx": 2,
+   "recorded": "[]",
+   "replayed": "[{\"seq\":8,\"order_id\":\"52e56463-100b-4b1d-9642-596a12717a74\",\"customer\":\"c13\",\"item\":\"widget-10\",\"qty\":2,\"warehouse\":\"ams\",\"quote_id\":\"q-11799e895408\",\"unit_cents\":297,\"total_cents\":594,\"created_at\":\"2026-11-24T13:15:59.698755Z\",\"quoted_at\":\"2026-11-24T13:15:56.139562Z\"},{\"seq\":7,\"order_id\":\"f7530331-dddf-4d48-9f15-5c3401ed289f\",\"customer\":\"c47\",\"item\":\"widget-19\",\"qty\":5,\"warehouse\":\"sin\",\"quote_id\":\"q-3b651e183333\",\"unit_cents\":439,\"total_cents\":2195,\"created_at\":\"2026-11-24T13:15:59.698888Z\",\"quoted_at\":\"2026-11-24T13:15:56.138714Z\"},{\"seq\":6,\"order_id\":\"977a6ee5-6602-40f8-9050-4e273eeaeab4\",\"customer\":\"c21\",\"item\":\"widget-0\",\"qty\":3,\"warehouse\":\"ams\",\"quote_id\":\"q-20a466024c9d\",\"unit_cents\":127,\"total_cents\":381,\"created_at\":\"2026-11-24T13:15:59.698213Z\",\"quoted_at\":\"2026-11-24T13:15:56.138872Z\"},{\"seq\":5,\"order_id\":\"3982e057-3292-4979-9fdc-bd2aef547365\",\"customer\":\"c20\",\"item\":\"widget-7\",\"qty\":3,\"warehouse\":\"sin\",\"quote_id\":\"q-3a31cb45d111\",\"unit_cents\":326,\"total_cents\":978,\"created_at\":\"2026-11-24T13:15:59.697096Z\",\"quoted_at\":\"2026-11-24T13:15:56.136808Z\"},{\"seq\":4,\"order_id\":\"59c54959-39db-44d9-bb74-fb3f46b329b1\",\"customer\":\"c41\",\"item\":\"widget-5\",\"qty\":4,\"warehouse\":\"sin\",\"quote_id\":\"q-775bdbb53a67\",\"unit_cents\":548,\"total_cents\":2192,\"created_at\":\"2026-11-24T13:15:59.696778Z\",\"quoted_at\":\"2026-11-24T13:15:56.135029Z\"}]",
+   "classes": [
+    "recent.length"
+   ]
+  },
+  {
+   "idx": 15,
+   "recorded": "[]",
+   "replayed": "[{\"seq\":6,\"order_id\":\"977a6ee5-6602-40f8-9050-4e273eeaeab4\",\"customer\":\"c21\",\"item\":\"widget-0\",\"qty\":3,\"warehouse\":\"ams\",\"quote_id\":\"q-20a466024c9d\",\"unit_cents\":127,\"total_cents\":381,\"created_at\":\"2026-11-24T13:15:59.698213Z\",\"quoted_at\":\"2026-11-24T13:15:56.138872Z\"},{\"seq\":5,\"order_id\":\"3982e057-3292-4979-9fdc-bd2aef547365\",\"customer\":\"c20\",\"item\":\"widget-7\",\"qty\":3,\"warehouse\":\"sin\",\"quote_id\":\"q-3a31cb45d111\",\"unit_cents\":326,\"total_cents\":978,\"created_at\":\"2026-11-24T13:15:59.697096Z\",\"quoted_at\":\"2026-11-24T13:15:56.136808Z\"},{\"seq\":4,\"order_id\":\"59c54959-39db-44d9-bb74-fb3f46b329b1\",\"customer\":\"c41\",\"item\":\"widget-5\",\"qty\":4,\"warehouse\":\"sin\",\"quote_id\":\"q-775bdbb53a67\",\"unit_cents\":548,\"total_cents\":2192,\"created_at\":\"2026-11-24T13:15:59.696778Z\",\"quoted_at\":\"2026-11-24T13:15:56.135029Z\"},{\"seq\":3,\"order_id\":\"d345721b-e268-4a54-9807-88f933cc13df\",\"customer\":\"c04\",\"item\":\"widget-0\",\"qty\":5,\"warehouse\":\"ams\",\"quote_id\":\"q-bc4254887a11\",\"unit_cents\":631,\"total_cents\":3155,\"created_at\":\"2026-11-24T13:15:59.696134Z\",\"quoted_at\":\"2026-11-24T13:15:56.134408Z\"},{\"seq\":2,\"order_id\":\"4b65015a-b9c5-48c1-a7a1-813bc52126fc\",\"customer\":\"c01\",\"item\":\"widget-17\",\"qty\":3,\"warehouse\":\"iad\",\"quote_id\":\"q-948e1e172f91\",\"unit_cents\":624,\"total_cents\":1872,\"created_at\":\"2026-11-24T13:15:59.695830Z\",\"quoted_at\":\"2026-11-24T13:15:56.134539Z\"}]",
+   "classes": [
+    "recent.length"
+   ]
+  }
+ ]
+}
