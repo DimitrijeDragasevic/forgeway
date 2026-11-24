@@ -12,6 +12,8 @@ MODES=${MODES:-1,2,3,4,1s,2s,3s,4n,5}
 CONC=${CONC:-2}
 export PATH=/usr/local/bin:$PATH PLAYWRIGHT_BROWSERS_PATH=$HOME/pw-browsers
 cd "$HOME/bd"
+pkill -9 -f "node harness/run.js" || true   # a run abandoned earlier must not keep writing into our output
+pkill -9 chrome || true
 RUN=$HOME/bd/out/$TAG; RES=$HOME/bd/res/$TAG
 rm -rf "$RUN" "$RES"; mkdir -p "$RUN" "$RES/har"
 

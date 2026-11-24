@@ -105,11 +105,11 @@ async function appFlow(page, step) {
 }
 
 const PAGES = {
-  static: { path: '/static.html', settle: 300 },
-  timers: { path: '/timers.html', settle: 1000 },
-  random: { path: '/random.html', settle: 300 },
-  slow:   { path: '/slow.html', settle: 100, ready: () => window.__ready === true },
-  app:    { path: '/app/', settle: 300, flow: appFlow },
+  static: { path: '/static.html', title: 'static', settle: 300 },
+  timers: { path: '/timers.html', title: 'timers', settle: 1000 },
+  random: { path: '/random.html', title: 'random', settle: 300 },
+  slow:   { path: '/slow.html', title: 'slow', settle: 100, ready: () => window.__ready === true },
+  app:    { path: '/app/', title: 'VanillaJS \u2022 TodoMVC', settle: 300, flow: appFlow },
 };
 
 module.exports = { chromium, BASE, VIEWPORT, FIXED_EPOCH_MS, FRAME_MS, browserPaths, MODES, PAGES, INJECT, realDriver, clockDriver, vtDriver };

@@ -39,16 +39,23 @@ async function runOne(pageName, modeName, run, outRoot, harDir) {
 
     const url = L.BASE + P.path;
     if (M.vt) {
-      const loaded = page.waitForEvent('load', { timeout: 20000 });
+      // Virtual time stands still unless a budget is granted, so keep granting one frame at a time until the
+      // page has fired its load event (a single fixed grant sometimes ran out before load, and load never came).
+      let isLoaded = false;
+      page.once('load', () => { isLoaded = true; });
       await cdp.send('Page.navigate', { url });
-      await time.adv(L.FRAME_MS); // lets virtual time run; network fetches hold it
-      await loaded;
+      for (let i = 0; i < 500 && !isLoaded; i++) await time.adv(L.FRAME_MS);
+      if (!isLoaded) throw new Error('page did not load: no load event after 500 virtual frames');
     } else await page.goto(url, { waitUntil: 'load', timeout: 20000 });
 
     if (P.flow) await P.flow(page, () => time.adv(50));
     if (P.ready) await time.until(P.ready);
     await time.adv(P.settle);
 
+    // a page that did not load (error page, blank page) must fail the run, never count as an identical result
+    const title = await page.title();
+    if (title !== P.title) throw new Error(`page did not load: title ${JSON.stringify(title)}, expected ${JSON.stringify(P.title)}`);
+    if (!(await page.evaluate(() => document.body && document.body.innerText.trim().length > 0))) throw new Error('page did not load: empty body');
     const shot = await time.capture();
     const dom = await page.content();
     fs.writeFileSync(path.join(dir, 'shot.png'), shot);
