@@ -10,6 +10,8 @@ echo "kernel: $(uname -r)"
 echo "cpus: $(nproc)"
 echo "memtotal_kb: $(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
 echo "dev_kvm: $(ls -l /dev/kvm 2>&1)"
+# How long KVM keeps a halted vCPU's thread spinning on the CPU before it sleeps (ns).
+echo "kvm_halt_poll_ns: $(cat /sys/module/kvm/parameters/halt_poll_ns 2>&1)"
 # From the journal of this boot, which keeps the kernel's boot lines after
 # they have left the kernel's ring buffer.
 kvm=$(journalctl -k -b -o cat --no-pager | grep -E 'kvm \[|CPU: All CPU\(s\) started at')

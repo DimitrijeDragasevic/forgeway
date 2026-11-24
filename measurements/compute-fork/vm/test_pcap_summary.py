@@ -73,6 +73,12 @@ class Summary(unittest.TestCase):
         s = pcap_summary.summarize(capture(LOST_FIRST_ARP), LINKS, moved)
         self.assertFalse(s["clock_ok"])
         self.assertNotIn("syn_in", s)
+        # The packets are still counted, so measure.sh can tell an empty capture apart.
+        self.assertEqual(s["packets"], len(LOST_FIRST_ARP))
+
+    def test_empty_capture_counts_zero_packets(self):
+        s = pcap_summary.summarize(capture([]), LINKS, SAMPLE)
+        self.assertEqual(s["packets"], 0)
 
     def test_rejects_other_link_types(self):
         raw = bytearray(capture([]))

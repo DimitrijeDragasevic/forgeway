@@ -84,6 +84,8 @@ def summarize(raw, links, sample):
     loaded = ((sample.get("fc_restore_clocks") or {}).get("loaded") or {}).get("mono_ns")
     out["load_returned_ms"] = (loaded - t0_mono) / 1e6 if loaded and t0_mono else None
     out["first_response_ms"] = probe.get("first_response_from_cmd_start_ms")
+    # Counted whatever the clock did, so that an empty capture always shows.
+    out["packets"] = sum(1 for _ in packets(raw))
     if not out["clock_ok"]:
         return out
 
@@ -97,9 +99,7 @@ def summarize(raw, links, sample):
     first_from_guest = first_to_guest = first_http = None
     http_port = None
     rst_from_guest = 0
-    count = 0
     for ts, ifi, ptype, eth, payload in packets(raw):
-        count += 1
         dev = names.get(ifi, str(ifi))
         q = parse(eth, payload)
         if q is None:
@@ -143,7 +143,6 @@ def summarize(raw, links, sample):
         return round(t - out["load_returned_ms"], 3) if t is not None and out["load_returned_ms"] is not None else None
 
     out.update({
-        "packets": count,
         "syn_in": {"connections": len(syn_in), "packets": sum(map(len, syn_in.values())),
                    "retransmitted_connections": sum(len(v) > 1 for v in syn_in.values()),
                    "first_ms": first(syn_in)},

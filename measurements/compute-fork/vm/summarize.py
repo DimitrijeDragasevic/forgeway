@@ -12,6 +12,9 @@ import statistics
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # neigh_trace.py sits beside this file
+import neigh_trace  # noqa: E402
+
 out = Path(sys.argv[1])
 rows = [json.loads(l) for l in (out / "samples.jsonl").read_text().splitlines() if l.strip()]
 config = next(r for r in rows if r["kind"] == "config")
@@ -23,6 +26,10 @@ RESTORE_KINDS = ("restore", "copy", "write_copy")
 # restore command started. In the earlier run no copy fell between about 550
 # and 1,150 ms, so the line sits in an empty stretch.
 SLOW_MS = 1000
+# Probe modes of the Firecracker copies: during (probe from the restore
+# command's start), pinned (the same, with the guest's neighbour entry set as
+# permanent before the restore), after (probe once the command has returned).
+FC_MODES = ("during", "pinned", "after")
 
 
 def stats(values):
@@ -80,7 +87,16 @@ def series_of(r):
     return r.get("series", r.get("run"))
 
 
-summary = {"config": config, "timing": {}, "copies": {}, "slow": {}, "position": {}, "probe": {}, "pcap": {},
+def plain(r):
+    """A copy without the per-copy diagnostics (tracing, Firecracker's metrics, thread times, fault counts and
+    pressure figures), some of which act inside the timed interval."""
+    return not r.get("traced")
+
+
+arp_delayed = neigh_trace.arp_delayed
+
+
+summary = {"config": config, "timing": {}, "copies": {}, "slow": {}, "copies_alive": {}, "probe": {}, "pcap": {},
            "memory": {}, "memory_equal_counts": {}, "write_load": {}, "snapshots": {}, "state": {}}
 md = []
 md.append("# compute-fork results\n")
@@ -169,7 +185,7 @@ md.append("")
 
 # --- copies -------------------------------------------------------------------
 copy_groups = [(m, label, b, md_) for m, label in METHODS for b in BUILDS
-               for md_ in (("during", "after") if m == "microvm" else ("during",))]
+               for md_ in (FC_MODES if m == "microvm" else ("during",))]
 
 
 def copies_of(m, b, md_):
@@ -179,10 +195,17 @@ def copies_of(m, b, md_):
 md.append("## Many copies of one snapshot\n")
 md.append("Copies are restored one after another and all stay running. Times are from the restore command's start to "
           "the copy's first answer. Probe *during*: the probe starts with the restore command (as for every other "
-          "time here). Probe *after* (Firecracker only): the probe starts once the restore command has returned, so "
-          "no request can reach the copy while it is being restored.\n")
-md.append("| Method | Build | Probe | Copies reached (per series) | All copies | 1st copy | 10th copy | 50th copy |")
-md.append("|---|---|---|---|---|---|---|---|")
+          "time here). Probe *pinned* (Firecracker only): as *during*, with a permanent neighbour entry for the guest's "
+          "address set in the copy's network namespace before the restore, outside the timed interval like the rest of "
+          "the network setup; it is the only difference from *during*, and the two kinds of series alternate. Probe "
+          "*after* (Firecracker only): the probe starts once the restore command has returned, so no request can reach "
+          "the copy while it is being restored.\n")
+md.append("*Without diagnostics*: only the copies that were not traced (for Firecracker the even-numbered ones; the "
+          "odd-numbered ones carry the per-copy diagnostics, some of which act inside the timed interval). The 1st "
+          "copy of every Firecracker series is traced; the 10th and 50th are not.\n")
+md.append("| Method | Build | Probe | Copies reached (per series) | All copies | Without diagnostics | 1st copy | 10th copy | "
+          "50th copy |")
+md.append("|---|---|---|---|---|---|---|---|---|")
 for m, label, b, md_ in copy_groups:
     copies = copies_of(m, b, md_)
     if not copies:
@@ -190,8 +213,10 @@ for m, label, b, md_ in copy_groups:
     reached = sorted(max([r["copy"] for r in copies if series_of(r) == s] or [0]) for s in {series_of(r) for r in copies})
     cell = {k: stats([from_cmd(r) for r in copies if r["copy"] == k]) for k in (1, 10, 50)}
     allc = stats([from_cmd(r) for r in copies])
-    summary["copies"][f"{m}/{b}/{md_}"] = {"reached": reached, "all": allc, **{str(k): v for k, v in cell.items()}}
-    md.append(f"| {label} | {b} | {md_} | {', '.join(map(str, reached))} | {fmt(allc)} | {fmt(cell[1])} | "
+    plainc = stats([from_cmd(r) for r in copies if plain(r)])
+    summary["copies"][f"{m}/{b}/{md_}"] = {"reached": reached, "all": allc, "without_diagnostics": plainc,
+                                           **{str(k): v for k, v in cell.items()}}
+    md.append(f"| {label} | {b} | {md_} | {', '.join(map(str, reached))} | {fmt(allc)} | {fmt(plainc)} | {fmt(cell[1])} | "
               f"{fmt(cell[10])} | {fmt(cell[50])} |")
 for r in sel(kind="limit"):
     md.append(f"\n- {r['method']} {r['build']} series {r['series']} ({mode(r)}): stopped at {r['copies_reached']} "
@@ -206,7 +231,7 @@ slow_all = []
 for m, label in METHODS:
     for b in BUILDS:
         for kind in RESTORE_KINDS:
-            for md_ in ("during", "after"):
+            for md_ in FC_MODES:
                 rs = [r for r in sel(kind=kind, method=m, build=b) if mode(r) == md_ and from_cmd(r) is not None]
                 if not rs:
                     continue
@@ -221,34 +246,159 @@ for m, label in METHODS:
 md.append("\n*restore*: the timed restores of the first table; *copy*: the copies of the series above; *write_copy*: the "
           "copies of the write-load measurement below.\n")
 summary["slow_restores"] = [{k: r.get(k) for k in ("method", "build", "kind", "variant", "series", "run", "copy",
-                                                  "cmd_exit_ms", "probe", "pcap", "probe_mode")} for r in slow_all]
+                                                  "cmd_exit_ms", "probe", "pcap", "probe_mode", "net_drops",
+                                                  "neigh_before", "neigh_after_first_answer",
+                                                  "arp_solicitations_after_first_answer")} for r in slow_all]
+
+
+def drops(r, k="tap0_tx_dropped"):
+    """A counter's rise from before the restore to just after the first answer (Firecracker only)."""
+    return (r.get("net_drops") or {}).get(k)
+
+
 if slow_all:
     md.append("Each slow restore, with what the probe saw: requests sent before the answer, and when the request "
-              "that was answered had been sent (ms from probe start).\n")
+              "that was answered had been sent (ms from probe start). For Firecracker, the rise from before the restore "
+              "to just after the first answer of tap0's TX-dropped counter, of the drops of tap0's queueing discipline "
+              "and of the ARP table's unresolved discards (kept for the whole VM), and the state of the namespace's "
+              "neighbour entry for the guest and the ARP solicitations sent for it, both just after the first answer.\n")
     md.append("| Method | Build | Kind | Probe | Series | Copy | First answer from command start | Command returned | "
-              "Requests sent | Answered request (number, sent at) | Refused | Timed out | Captured |")
-    md.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+              "Requests sent | Answered request (number, sent at) | Refused | Timed out | Captured | "
+              "tap0 TX dropped | tap0 qdisc drops | ARP unresolved discards | Neighbour entry after | "
+              "ARP solicitations |")
+    md.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for r in slow_all:
         md.append(f"| {r['method']} | {r['build']} | {r['kind']} | {mode(r)} | {series_of(r)} | {r['copy']} | "
                   f"{num(from_cmd(r))} ms | {num(r.get('cmd_exit_ms'), 1)} ms | {probe(r, 'attempts')} | "
                   f"{probe(r, 'answered_attempt')}, {num(probe(r, 'answered_sent_ms'), 1)} ms | {probe(r, 'refused')} | "
-                  f"{probe(r, 'timed_out')} | {'yes' if r.get('pcap') else 'no'} |")
+                  f"{probe(r, 'timed_out')} | {'yes' if r.get('pcap') else 'no'} | {num(drops(r))} | "
+                  f"{num(drops(r, 'tap0_qdisc_drops'))} | {num(drops(r, 'arp_unresolved_discards'))} | "
+                  f"{r.get('neigh_after_first_answer', '-') or 'none'} | "
+                  f"{num(r.get('arp_solicitations_after_first_answer'))} |")
     md.append("")
 
-# --- position -----------------------------------------------------------------
-md.append("## Copy time by position, slow copies set aside\n")
-md.append("Median time to first answer of the copies at positions 1-10, 11-20, and so on, over all series of a build, "
-          f"leaving out copies that took {SLOW_MS:,} ms or more.\n")
+# --- pinned neighbour entry -------------------------------------------------------
+fc_copies = [r for r in sel(kind="copy", method="microvm") if from_cmd(r) is not None]
+if any(mode(r) == "pinned" for r in fc_copies):
+    md.append("## Firecracker copies with the guest's neighbour entry pinned\n")
+    md.append("The *during* and *pinned* series differ only in the permanent neighbour entry (see the copies table). "
+              "*Chance*, given when no pinned copy was slow: the probability that all n pinned copies would have been "
+              "fast if each were slow at the rate of the *during* copies of the same build in this run, (1 − rate)^n. "
+              "*Without diagnostics*: the untraced copies only. *Delayed by address resolution*: traced copies whose "
+              "first solicitation after the flush was dropped by the kernel and whose address was "
+              "then left to the retransmission timer (see the address-resolution section), out of the traced copies.\n")
+    md.append("| Build | Probe | Copies | Slow | Share | First answer, all copies | First answer, slow set aside | "
+              "First answer without diagnostics, slow set aside | Delayed by address resolution (traced) | Chance |")
+    md.append("|---|---|---|---|---|---|---|---|---|---|")
+    summary["pinned"] = {}
+    for b in BUILDS + ["both"]:
+        arm = {}
+        for md_ in ("during", "pinned"):
+            rs = [r for r in fc_copies if mode(r) == md_ and (b == "both" or r["build"] == b)]
+            slow = [r for r in rs if is_slow(r)]
+            arm[md_] = {"n": len(rs), "slow": len(slow), "share": len(slow) / len(rs) if rs else None,
+                        "all": stats([from_cmd(r) for r in rs]),
+                        "not_slow": stats([from_cmd(r) for r in rs if not is_slow(r)]),
+                        "not_slow_without_diagnostics": stats([from_cmd(r) for r in rs if not is_slow(r) and plain(r)]),
+                        "arp_delayed": sum(1 for r in rs if arp_delayed(r)),
+                        "traced": sum(1 for r in rs if arp_delayed(r) is not None)}
+        p, q = arm["during"]["share"], arm["pinned"]
+        chance = None
+        if p and q["n"] and q["slow"] == 0:
+            chance = (1 - p) ** q["n"]
+        arm["chance_of_no_slow_pinned_copy_at_the_during_rate"] = chance
+        summary["pinned"][b] = arm
+        for md_ in ("during", "pinned"):
+            a = arm[md_]
+            if not a["n"]:
+                continue
+            ch = "" if md_ == "during" else (
+                f"{chance:.2g}" if chance is not None else
+                ("during series had no slow copy" if not p else f"{q['slow']} slow pinned copies"))
+            md.append(f"| {b} | {md_} | {a['n']} | {a['slow']} | {100 * a['share']:.1f}% | {fmt(a['all'])} | "
+                      f"{fmt(a['not_slow'])} | {fmt(a['not_slow_without_diagnostics'])} | "
+                      f"{a['arp_delayed']} of {a['traced']} | {ch} |")
+    md.append("")
+    md.append("Slow copies against drops, every Firecracker copy and restore (not only the captured ones): *drop* "
+              "means tap0's TX-dropped counter rose between just before the restore and just after the first answer. "
+              "The last columns count copies in which the drops of tap0's queueing discipline or the ARP table's "
+              "unresolved discards rose, the neighbour entry's states just after the first answer, and how many copies "
+              "had sent how many ARP solicitations for the guest's address by then (*solicitations: copies*; none for "
+              "a pinned entry).\n")
+    md.append("| Build | Kind | Probe | Slow, drop | Slow, no drop | Not slow, drop | Not slow, no drop | "
+              "qdisc drops rose (slow / not slow) | ARP unresolved discards rose (slow / not slow) | "
+              "Neighbour entry after the first answer | ARP solicitations, slow copies | "
+              "ARP solicitations, not slow |")
+    md.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    summary["drops_vs_slow"] = {}
+    fc_all = [r for r in rows if r["kind"] in RESTORE_KINDS and r.get("method") == "microvm"
+              and from_cmd(r) is not None and r.get("net_drops")]
+    for b in BUILDS:
+        for kind_label, kinds in (("copy", ("copy",)), ("restore, write_copy", ("restore", "write_copy"))):
+            for md_ in FC_MODES:
+                rs = [r for r in fc_all if r["build"] == b and r["kind"] in kinds and mode(r) == md_]
+                if not rs:
+                    continue
+                cnt = lambda slow, dropped: sum(is_slow(r) == slow and ((drops(r) or 0) > 0) == dropped for r in rs)
+                rose = lambda k, slow: sum(is_slow(r) == slow and (drops(r, k) or 0) > 0 for r in rs)
+                states, sol = {}, {True: {}, False: {}}
+                for r in rs:
+                    s_ = r.get("neigh_after_first_answer") or "none"
+                    states[s_] = states.get(s_, 0) + 1
+                    n_ = r.get("arp_solicitations_after_first_answer")
+                    n_ = "none" if n_ is None else str(n_)
+                    sol[is_slow(r)][n_] = sol[is_slow(r)].get(n_, 0) + 1
+                g = {"slow_drop": cnt(True, True), "slow_no_drop": cnt(True, False),
+                     "fast_drop": cnt(False, True), "fast_no_drop": cnt(False, False),
+                     "qdisc_rose": [rose("tap0_qdisc_drops", True), rose("tap0_qdisc_drops", False)],
+                     "arp_discards_rose": [rose("arp_unresolved_discards", True), rose("arp_unresolved_discards", False)],
+                     "neigh_after": states, "arp_solicitations_slow": sol[True],
+                     "arp_solicitations_not_slow": sol[False]}
+                dist = lambda d: ", ".join(f"{k}: {v}" for k, v in sorted(d.items())) or "-"
+                summary["drops_vs_slow"][f"{b}/{kind_label}/{md_}"] = g
+                md.append(f"| {b} | {kind_label} | {md_} | {g['slow_drop']} | {g['slow_no_drop']} | {g['fast_drop']} | "
+                          f"{g['fast_no_drop']} | {g['qdisc_rose'][0]} / {g['qdisc_rose'][1]} | "
+                          f"{g['arp_discards_rose'][0]} / {g['arp_discards_rose'][1]} | "
+                          f"{dist(states)} | {dist(sol[True])} | {dist(sol[False])} |")
+    md.append("")
+
+# --- address-resolution trace ----------------------------------------------------
+trace_md, summary["neigh_trace"] = neigh_trace.report(rows, SLOW_MS)
+md.extend(trace_md)
+
+# --- copies alive -------------------------------------------------------------
+def band_cell(s):
+    if not s:
+        return "-"
+    return f"{s['median']:,.0f} / {s['max']:,.0f} ms ({s['slow']} of {s['n']})"
+
+
+md.append("## Time to first answer against the number of copies alive\n")
+md.append("Copy k of a series is restored while copies 1 to k-1 are still running, so the copy number is the number "
+          "of copies alive. Per band of ten copy numbers, over all series of a build and probe mode, copies without "
+          "diagnostics only (for Firecracker the even-numbered ones): median / longest time to first answer, and "
+          f"(how many took {SLOW_MS:,} ms or more, of how many). Slow copies are included. "
+          f"The VM has {config.get('vm_cpus', 'an unrecorded number of')} CPUs; each Firecracker copy has one vCPU.\n")
 groups_seen = sorted({(r["copy"] - 1) // 10 for r in sel(kind="copy")})
-md.append("| Method | Build | Probe | " + " | ".join(f"copies {10 * g + 1}-{10 * g + 10}" for g in groups_seen) + " |")
-md.append("|---|---|---|" + "---|" * len(groups_seen))
+band_rows = []
 for m, label, b, md_ in copy_groups:
-    copies = [r for r in copies_of(m, b, md_) if from_cmd(r) is not None and not is_slow(r)]
+    copies = [r for r in copies_of(m, b, md_) if from_cmd(r) is not None and plain(r)]
     if not copies:
         continue
-    cells = {g: stats([from_cmd(r) for r in copies if (r["copy"] - 1) // 10 == g]) for g in groups_seen}
-    summary["position"][f"{m}/{b}/{md_}"] = {f"{10 * g + 1}-{10 * g + 10}": s for g, s in cells.items()}
-    md.append(f"| {label} | {b} | {md_} | " + " | ".join(fmt(cells[g]) for g in groups_seen) + " |")
+    cells = {}
+    for g in groups_seen:
+        band = [from_cmd(r) for r in copies if (r["copy"] - 1) // 10 == g]
+        s = stats(band)
+        cells[g] = s and dict(s, slow=sum(v >= SLOW_MS for v in band))
+    summary["copies_alive"][f"{m}/{b}/{md_}"] = {f"{10 * g + 1}-{10 * g + 10}": s for g, s in cells.items()}
+    band_rows.append(f"| {label} | {b} | {md_} | " + " | ".join(band_cell(cells[g]) for g in groups_seen) + " |")
+if band_rows:
+    md.append("| Method | Build | Probe | " + " | ".join(f"copies {10 * g + 1}-{10 * g + 10}" for g in groups_seen)
+              + " |")
+    md.append("|---|---|---|" + "---|" * len(groups_seen))
+    md.extend(band_rows)
+else:
+    md.append("No copy in this run went without diagnostics (a hunt traces every copy).")
 md.append("")
 
 # --- probe --------------------------------------------------------------------
@@ -260,7 +410,7 @@ md.append("| Method | Build | Probe | Requests sent | Most in flight | Refused |
 md.append("|---|---|---|---|---|---|---|")
 for m, label in METHODS:
     for b in BUILDS:
-        for md_ in ("during", "after"):
+        for md_ in FC_MODES:
             rs = [r for r in rows if r["kind"] in RESTORE_KINDS and r.get("method") == m and r.get("build") == b
                   and mode(r) == md_ and r.get("probe")]
             if not rs:
@@ -291,7 +441,7 @@ if caps:
               "ARP requests to the guest |")
     md.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for b in BUILDS:
-        for md_ in ("during", "after"):
+        for md_ in FC_MODES:
             cs = [c for c in caps if c["build"] == b and c["probe_mode"] == md_]
             if not cs:
                 continue
@@ -517,13 +667,20 @@ md.append("")
 
 wedged = [r for r in rows if r.get("wedged") and r["kind"] != "wedge_trial"]
 summary["wedged"] = wedged
+consoles = neigh_trace.console_index(rows)
 if wedged:
     md.append("### Wedged copies\n")
-    md.append("| Method | Build | Kind | Series | Copy | First response | Restore command returned | /verify waited |")
-    md.append("|---|---|---|---|---|---|---|---|")
+    md.append("Every wedged copy is listed and counted; none is dropped from the timings. For a Firecracker copy, the "
+              "guest kernel's stall lines from its console (soft lockups, RCU stalls, hung tasks): *none* when the "
+              "console holds none.\n")
+    md.append("| Method | Build | Kind | Probe | Series | Copy | First response | Restore command returned | "
+              "/verify waited | Guest stall lines |")
+    md.append("|---|---|---|---|---|---|---|---|---|---|")
     for r in wedged:
-        md.append(f"| {r['method']} | {r['build']} | {r['kind']} | {series_of(r)} | {r['copy']} | "
-                  f"{r['first_response_ms']:.0f} ms | {r['cmd_exit_ms']:.0f} ms | {r['verify_ms']} ms |")
+        lines = neigh_trace.stall_lines(consoles, r) if r["method"] == "microvm" else None
+        md.append(f"| {r['method']} | {r['build']} | {r['kind']} | {mode(r)} | {series_of(r)} | {r['copy']} | "
+                  f"{r['first_response_ms']:.0f} ms | {r['cmd_exit_ms']:.0f} ms | {r['verify_ms']} ms | "
+                  f"{neigh_trace.stall_text(lines)} |")
     md.append("")
 
 # --- wedge comparison -------------------------------------------------------------

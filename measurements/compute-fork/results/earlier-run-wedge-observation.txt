@@ -43,17 +43,20 @@ State Recv-Q Send-Q Local Address:Port Peer Address:Port
 poll_schedule_timeout.constprop.0
 
    mf-cp2 (address 10.88.1.126) was the wedged copy. Healthy copies wait in poll (the server's
-   accept loop); the wedged one waits in a socket read (wait_woken). It holds two accepted connections
-   from the host side of the bridge (10.88.0.1) with nothing queued (Recv-Q 0), one ESTABLISHED
-   connection with 84 bytes queued (the /verify request, never read), and one CLOSE-WAIT connection
-   with 86 bytes queued (a request whose client had given up). The Python server is single-threaded
-   and has no read timeout, so a read on a connection whose request never arrives blocks it for good,
-   and every later connection waits in the accept queue.
+   accept loop); the wedged one waits in a socket read (wait_woken). The listing shows four
+   connections from the host side of the bridge (10.88.0.1): two ESTABLISHED with nothing queued
+   (Recv-Q 0), one ESTABLISHED with 84 bytes queued and never read, and one CLOSE-WAIT (its client
+   had closed its side) with 86 bytes queued and never read. Which of them carried the /verify is not
+   established: the /verify client had already given up after 120 s when the listing was taken,
+   which fits the CLOSE-WAIT connection at least as well as the ESTABLISHED one. The Python server is
+   single-threaded and has no read timeout, so a read on a connection whose request never arrives
+   blocks it for good, and every later connection waits in the accept queue.
    The container was still running ("running restored=true"). /proc/net/nf_conntrack does not exist
    in that kernel, so connection-tracking entries could not be read after the fact; conntrack -E was
    added to the harness for the comparison phase after this observation.
 
-3. Not established: why the two accepted connections never received their request. The working
-   hypothesis was that they were accepted while `podman container restore` was still setting up the
-   copy's network and that the connection-tracking entries for them were removed, so the client's
-   request and FIN never reached the copy. Nothing in this observation shows that.
+3. Not established: why the server's read blocked, and on which of the four connections. The
+   working hypothesis was that a connection was accepted while `podman container restore` was still
+   setting up the copy's network and that its connection-tracking entry was removed, so the client's
+   request and FIN never reached the copy. Nothing in this observation shows that, and the comparison
+   phase found no removal of an open connection's entry by the restore (README, "Wedged copy").

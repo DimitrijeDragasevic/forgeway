@@ -58,6 +58,50 @@ fc_kill() { # copy index
     rm -f "$pidf"
   fi
   rm -f "$RUN/fc$1.sock"
+  # A copy marked to keep its output (Firecracker's log and the guest's
+  # console) has it copied out once the process is gone, so it is complete.
+  if [[ -f $RUN/fc$1.keeplog ]]; then
+    cp "$RUN/fc$1.log" "$(<"$RUN/fc$1.keeplog")" 2>/dev/null || true
+    rm -f "$RUN/fc$1.keeplog"
+  fi
+}
+
+# pressure_json: the VM's pressure-stall figures (PSI), as
+# {"cpu": {"some": {"avg10": .., "avg60": .., "avg300": .., "total_us": ..}, "full": {..}}, "io": .., "memory": ..}.
+pressure_json() {
+  local r
+  for r in cpu io memory; do
+    awk -v r="$r" '{ printf "%s %s", r, $1; for (i = 2; i <= NF; i++) { split($i, kv, "="); printf " %s", kv[2] } print "" }' \
+      "/proc/pressure/$r"
+  done | jq -Rsc 'reduce (split("\n")[] | select(length > 0) | split(" ")) as $f ({};
+    .[$f[0]][$f[1]] = {avg10: ($f[2] | tonumber), avg60: ($f[3] | tonumber), avg300: ($f[4] | tonumber),
+                       total_us: ($f[5] | tonumber)})'
+}
+
+# fc_faults COPY: minor and major page faults of the copy's Firecracker
+# process so far (all its threads), as JSON.
+fc_faults() {
+  local st f
+  st=$(<"/proc/$(<"$RUN/fc$1.pid")/stat")
+  read -ra f <<<"${st##*) }"
+  echo "{\"minor\":${f[7]},\"major\":${f[9]}}"
+}
+
+# fc_threads COPY: per thread of the copy's Firecracker process, the time it
+# has run on a CPU and the time it has waited for one (from schedstat, ns),
+# its number of timeslices and its state, as a JSON array.
+fc_threads() {
+  local pid t run wait slices st
+  pid=$(<"$RUN/fc$1.pid")
+  for t in /proc/"$pid"/task/*; do
+    read -r run wait slices <"$t/schedstat" || continue
+    st=$(<"$t/stat")
+    st=${st##*) }
+    printf '%s %s %s %s %s\n' "$run" "$wait" "$slices" "${st%% *}" "$(<"$t/comm")"
+  done | jq -Rsc '[split("\n")[] | select(length > 0)
+    | capture("^(?<r>[0-9]+) (?<w>[0-9]+) (?<n>[0-9]+) (?<s>\\S+) (?<c>.*)$")
+    | {thread: .c, state: .s, on_cpu_ms: ((.r | tonumber) / 1e6), runqueue_wait_ms: ((.w | tonumber) / 1e6),
+       timeslices: (.n | tonumber)}]'
 }
 
 fc_api() { # copy method path [json]

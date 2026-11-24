@@ -87,7 +87,7 @@ The Python build uses the same root filesystem in every method: Firecracker's CI
 
 **Clock.** `mftool probe` (`src/mftool`) records the time, starts the start or restore command, and from then on sends a new `GET /state` every 2 ms without waiting for earlier ones (so a request lost while the target is not up yet does not hold the clock back), until one answers 200. That moment is the time to first response. It is the same code for every method. For Firecracker the command is `mftool fc-boot` or `mftool fc-restore`, which start `firecracker` in the copy's network namespace and, for a restore, make the `/snapshot/load` call.
 
-**State check.** Before each snapshot the source is advanced to counter 42 with 42 `POST /inc` requests. For every restore and every copy the script checks that the first response carries counter 42, the source's instance id and the data set's SHA-256, that the restore command exited 0, and then that `/verify` re-hashes the 200 MiB in memory to the same SHA-256. Cold starts are checked the same way with counter 0. A copy that passes the first-response checks but does not answer `/verify` within 30 s is counted and listed as **wedged**, not as failed: it held its state, and it then stopped answering. The 30 s limit only bounds how long a wedge costs the run, because a wedged copy never recovers. In the accepted run, the slowest `/verify` that did answer took 11.1 s, in a microVM (`verify_ms` in `results/samples.jsonl`). Under CRIU the slowest took 93 ms. Every other request the harness makes has a 10 s limit. Each of these makes `run.sh` exit non-zero: a wrong counter, instance id or checksum, a failed command, a failed independence check, a CRIU source that holds any TCP socket other than its listener (and kernel-owned TIME-WAIT entries) at checkpoint, and a guest diagnostic that prints nothing. A wedge does not.
+**State check.** Before each snapshot the source is advanced to counter 42 with 42 `POST /inc` requests. For every restore and every copy the script checks that the first response carries counter 42, the source's instance id and the data set's SHA-256, that the restore command exited 0, and then that `/verify` re-hashes the 200 MiB in memory to the same SHA-256. Cold starts are checked the same way with counter 0. A copy that passes the first-response checks but does not answer `/verify` within 30 s is counted and listed as **wedged**, not as failed: it held its state, and it then stopped answering. The 30 s limit only bounds how long a wedge costs the run, because a wedged copy never recovers. In the accepted run, the slowest `/verify` that did answer took 11.1 s, in a microVM (`verify_ms` in `results/samples.jsonl`). Under CRIU the slowest took 93 ms. Every other request the harness makes has a 10 s limit. Each of these makes `run.sh` exit non-zero: a wrong counter, instance id or checksum, a failed command, a failed independence check, a CRIU source that holds any TCP socket other than its listener (and kernel-owned TIME-WAIT entries) at checkpoint, a guest diagnostic that prints nothing, and a console that was to be kept but is missing. A wedge does not stop or fail a full run. The wedged copy stays in every timing, is counted in the state table and the end record, and is listed with its guest console's stall lines. It is left out only of the independence check, which needs copies that answer.
 
 **Probing during the restore against after it.** At the end of the run, for each build, one CRIU copy at a time is restored from the same checkpoint, checked, and removed, 20 times in each of two modes, alternating: *during* (the probe starts with `podman container restore`, as everywhere else) and *after* (the restore command runs to completion, then the probe starts). `conntrack -E` records connection-tracking events for the whole phase into `results/conntrack-events.txt`. For each trial, `vm/summarize.py` counts the entries for the copy's address that were destroyed between the restore command starting and returning, in three groups:
 
@@ -98,6 +98,48 @@ The Python build uses the same root filesystem in every method: Firecracker's CI
 The third group is the one the wedge hypothesis needs: it would leave a client and the copy disagreeing about an open connection. In *after* mode nothing connects before the restore returns, so all three groups are 0 there. The comparison between the two modes is the wedge count.
 
 **Copies.** From one snapshot, copies are restored one after another and all stay running; each is checked and runs `/verify` (so each has read its whole data set) before the next one. After the last copy, the script advances copy 1 and checks that copies 2 and N still return 42. The target is 50 copies; a series stops early when MemAvailable would fall below a 400 MiB reserve with one more copy, and that stop is recorded.
+
+**Firecracker copy series: three probe modes.** For each series number and build there are three Firecracker series. *During* and *pinned* alternate which goes first, and *after* follows them.
+
+- *During*: the probe starts with the restore command, as everywhere else.
+- *Pinned*: as *during*, but with a permanent neighbour entry for the guest's address set in the copy's namespace before the restore. The namespace then never has to resolve the guest's address. This is the only difference from *during*, and it is set outside the timed interval, like the rest of the network setup.
+- *After*: the probe starts once the restore command has returned.
+
+**Per-copy diagnostics (Firecracker copies).** Every 5th copy of a series (1, 6, 11, …) has `tcpdump -i any` running in its namespace from before the restore until the first answer. A capture on the tap shows only frames that reached the driver's taps, not frames dropped before them. The odd-numbered copies (1, 3, 5, …) of every series, in all three modes, are *traced*, from before the restore command until the first answer, and carry these diagnostics:
+
+- **Kernel tracing.** A tracefs instance with the monotonic clock records:
+  - the neighbour table's events for tap0;
+  - every ARP frame queued to tap0;
+  - every ARP frame the kernel dropped, with where and why;
+  - a kprobe on the entry of `dev_activate`, the function that makes tap0's queue accept frames. It swaps in the queueing discipline a little after its entry, so a frame queued a few microseconds after the kprobe can still be dropped.
+
+  The events are enabled only while a traced copy runs, and `vm/neigh_trace.py` turns each trace into JSON.
+- **Firecracker's network-device metrics.** They are configured with `PUT /metrics` before the load call, so this one API call falls inside the timed interval.
+- **Per-thread CPU time of the Firecracker process at the first answer:** time on a CPU and time waiting for one, from schedstat.
+- **The process's minor and major page faults.**
+- **The VM's pressure-stall figures** (`/proc/pressure/cpu`, `io`, `memory`), read before the restore command and at the first answer.
+- **What had the VM's CPUs** (`vm/cpu_use.py`), read just before the restore command and just after the first answer, both outside the timed interval:
+  - the machine's CPU split from `/proc/stat`, steal included (time the hypervisor ran something else while a vCPU of this VM wanted to run; it reads 0 when the hypervisor does not report it);
+  - the time on a CPU over the interval, from each thread's schedstat (a process or thread is the same one in both readings when its id and start time match, since a kernel worker's name changes with the work queue it runs for), of this copy's vCPU and VMM threads, of every other Firecracker copy (the sum, how many used 1 ms or more, and the five busiest with their copy numbers), and of every other process alive at the end, by name;
+  - the busy time not found in a process alive at the end (processes that ended in between, such as the harness's short-lived commands, and the two readings' own processes; tracing has no process of its own and is charged to the task it runs in);
+  - the probe's and the restore command's own CPU time, which `mftool probe` reports.
+
+`versions.txt` and the run's config record KVM's `halt_poll_ns` in the VM: how long a halted vCPU's thread keeps polling on its CPU before it sleeps, which is how an idle copy can still use CPU time.
+
+The even-numbered copies, the timed restores and the write-load copies have none of these. Comparing them with the traced copies shows whether the diagnostics move the times. A copy whose first answer took more than 1 s keeps its raw capture (if it was captured). It also keeps its Firecracker log, which holds the guest's console, and so does a wedged copy. Once the copy is stopped, a `console` record lists the guest kernel's stall lines from it (soft lockups, RCU stalls, hung tasks).
+
+**Classifying the slow copies.** `vm/neigh_trace.py` (`classify`) gives each traced copy of 1,000 ms or more two flags, which can both be set:
+
+- *Address resolution* (`arp_delayed`): the first ARP solicitation after Firecracker's attach flushed the unresolved entry was dropped by the kernel, and the entry was then left to the retransmission timer. The drop is the signal, not the frame's time against the `dev_activate` kprobe, for the reason given above.
+- *vCPU kept waiting* (`vcpu_wait_reference`): the copy's vCPU thread waited on the run queue longer than any traced copy under 1,000 ms did in the same run. The report states that reference value and how many copies it is taken over.
+
+A traced copy with neither flag is *neither*. A copy without address resolution whose vCPU wait was not read is counted apart. Untraced copies cannot be flagged. For each flagged copy the report gives the first answer, the vCPU's and the VMM thread's waits, and the part of the first answer that neither wait accounts for: the first answer less the larger wait, since the two can overlap. That remainder is reported, not explained. What was seen with a slow copy is listed beside it, but no flag is defined by it: when the entry became valid, the requests that timed out, Firecracker's count of missing receive buffers, tap0's dropped frames, whether the copy wedged, and the guest's stall lines.
+
+The report also predicts the share of slow copies: the mean window from the flush to the activation, divided by the mean interval between the probe's requests. Because the activation is timed at the function's entry, the window and so the prediction run slightly short.
+
+**Time to first answer against copies alive.** Copy k of a series is restored while copies 1 to k-1 still run, so the copy number is the number of copies alive. `summary.md` gives, per method, build and probe mode, for each band of ten copy numbers: the median and the longest first answer of the copies without diagnostics, and how many took 1,000 ms or more. The VM's CPU count (`vm_cpus` in the config record) is stated beside the table, since each Firecracker copy has one vCPU.
+
+**Write load.** Groups of 1 and 8 copies (CRIU and Firecracker) are restored, then each copy writes 64 MiB of new memory (`POST /dirty`), and memory is sampled before and after the writes. This shows how much of the sharing between copies is left once they write.
 
 **Memory.** Proportional set size (PSS, from `/proc/<pid>/smaps_rollup`) summed over the processes holding the copies: a page shared by k processes counts 1/k to each, so the sum is what the copies use together, not the sum of resident sizes. For Podman the process is the service (conmon is reported separately); for Firecracker it is the `firecracker` process, which includes the guest's memory. The drop in MemAvailable since before the first copy is recorded alongside.
 
@@ -112,9 +154,19 @@ The third group is the one the wedge hypothesis needs: it would leave a client a
 ## How to run
 
 ```sh
-measurements/compute-fork/run.sh           # full run, about 45 minutes alone; output to results/
-measurements/compute-fork/run.sh --quick   # every method once, 10 copies; output to quick-results/ (ignored by git)
+measurements/compute-fork/run.sh             # full run, on mains power, from a clean tree; output to results/
+measurements/compute-fork/run.sh --quick     # every method once, 10 copies; output to quick-results/ (ignored by git)
+measurements/compute-fork/run.sh --hunt N [MS [BUILD]]  # Firecracker series probed during the restore, every
+                                             # copy traced, until N copies took MS ms or more (default 1,000, at most
+                                             # 12 series), both builds or only BUILD (go or python); output to
+                                             # hunt-results/ (ignored by git), with trace-report.md
 ```
+
+A hunt runs no timed restores, cold starts or memory phases, so its figures are observations from a test run and not results. Every hunt so far ran while other Lima machines were Running on the same Mac, so its figures come from a shared host.
+
+A full run is only valid with the Mac to itself. While it runs, `run.sh` records every Lima machine's state every 30 s into `lima-machines-during-run.txt`, and again at the end. It rejects the run if any sample shows another `mf-*` machine Running. Quick and hunt runs only print a note.
+
+`versions.txt` records the commit, the number of uncommitted changes, and a SHA-256 over the tracked files of `vm/` and `src/`, checked again inside the VM. A full run needs 0 uncommitted changes.
 
 `run.sh` creates the VM from `lima.yaml` if it is missing, starts it if it is stopped (and stops it again afterwards), copies `vm/` and `src/` into it, runs `vm/setup.sh` (installs packages inside the VM, downloads Firecracker and its guest images with pinned SHA-256s, builds the binaries, images and microVM disk), then `vm/measure.sh`, `vm/versions.sh` and `vm/summarize.py`. It copies the results back into a temporary directory. `run.sh` runs itself under `caffeinate -i` so that the Mac does not idle-sleep, because a sleeping host pauses the VM and every timing taken across the pause is wrong. After the measurement it looks for `Sleep` entries in `pmset -g log` between the measurement's start and end. It writes what it found, the start and end times, the power source, and the host's model, macOS and Lima versions into `versions.txt`. Only when the host did not sleep does the temporary directory replace `results/` (or `quick-results/`); otherwise the run exits non-zero and leaves the output where it was. `run.sh` also exits non-zero if any check above failed, or if the output contains the local user name. (The output is committed, and Lima names the VM's user after the host's.)
 
@@ -124,7 +176,10 @@ measurements/compute-fork/run.sh --quick   # every method once, 10 copies; outpu
 - `summary.md` and `summary.json`: computed from `samples.jsonl` by `vm/summarize.py`;
 - `measure.log`;
 - `versions.txt`;
-- `conntrack-events.txt`.
+- `conntrack-events.txt`;
+- `lima-machines-during-run.txt`;
+- `pcap/`: the raw captures of captured copies slower than 1 s;
+- `console/`: the Firecracker logs (with the guest's console) of copies slower than 1 s and of wedged copies.
 
 It also holds `earlier-run-wedge-observation.txt`, notes kept from an earlier run that is not the accepted one. `run.sh` carries `earlier-run-*` files over when it replaces the directory. To recompute the summaries from the samples without measuring again, run `vm/summarize.py <dir>` in the VM on a directory holding `samples.jsonl` and `conntrack-events.txt`.
 

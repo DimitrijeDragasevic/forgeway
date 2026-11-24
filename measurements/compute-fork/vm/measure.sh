@@ -2,7 +2,12 @@
 # Runs every method for both builds inside the VM and writes raw samples to
 # $OUT/samples.jsonl (one JSON object per line). Runs as root after setup.sh.
 #
-#   measure.sh --out DIR [--quick]
+#   measure.sh --out DIR [--quick | --hunt N [MS] [--build BUILD]]
+#
+# --hunt N [MS] is a test of the per-copy diagnostics, not a measurement: it
+# runs only Firecracker series probed during the restore, with every copy
+# traced, until N copies have taken MS ms or more (default 1,000), or
+# HUNT_MAX_SERIES series have run. --build limits a hunt to one build.
 #
 # Methods:
 #   container  cold `podman run` of the image (method 1, the baseline)
@@ -21,10 +26,16 @@ SRC=$(cd "$(dirname "$0")/.." && pwd)
 source "$SRC/vm/config.sh"
 source "$SRC/vm/lib.sh"
 
-QUICK=0 OUT=
+QUICK=0 OUT='' HUNT=0 HUNT_MS=1000 ONLY_BUILD=''
 while (($#)); do
   case $1 in
     --quick) QUICK=1 ;;
+    --hunt)
+      HUNT=$2
+      shift
+      [[ ${2:-} =~ ^[0-9]+$ ]] && { HUNT_MS=$2; shift; }
+      ;;
+    --build) ONLY_BUILD=$2; shift ;;
     --out) OUT=$2; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
@@ -41,6 +52,11 @@ else
   RUNS=5 SERIES=5 COPIES=50 TRIALS=20 SNAPS=5 WRITE_REPS=3 WRITE_COPIES=(1 8)
 fi
 BUILDS=(go python)
+if [[ -n $ONLY_BUILD ]]; then
+  ((HUNT)) || { echo "--build applies to a hunt only" >&2; exit 2; }
+  [[ " ${BUILDS[*]} " == *" $ONLY_BUILD "* ]] || { echo "unknown build $ONLY_BUILD" >&2; exit 2; }
+  BUILDS=("$ONLY_BUILD")
+fi
 RUN=/run/mf-compute-fork
 MFT=$STATE/bin/mftool
 EXPECTED=$(<"$STATE/dataset.sha256")
@@ -51,6 +67,11 @@ DIRTY_MIB=64
 # Packet capture on copies 1, 1+PCAP_EVERY, 1+2*PCAP_EVERY, ... of every
 # Firecracker series.
 PCAP_EVERY=5
+# Address-resolution tracing on copies 1, 1+TRACE_EVERY, ... of every
+# Firecracker series (see trace_setup).
+TRACE_EVERY=2
+HUNT_MAX_SERIES=12
+((HUNT == 0)) || TRACE_EVERY=1
 SAMPLES=$OUT/samples.jsonl
 FAILS=0
 # A copy that answered its first request with the right state but then does not
@@ -64,7 +85,7 @@ VERIFY_TIMEOUT=30
 HTTP_TIMEOUT=10
 hcurl() { curl -fsS --max-time "$HTTP_TIMEOUT" "$@"; }
 
-mkdir -p "$OUT" "$OUT/pcap" "$RUN"
+mkdir -p "$OUT" "$OUT/pcap" "$OUT/console" "$RUN"
 : >"$SAMPLES"
 
 say() { printf '[measure] %s\n' "$*" >&2; }
@@ -96,7 +117,8 @@ cleanup() {
   for ns in $(ip netns list 2>/dev/null | awk '$1 ~ /^mf[0-9]+$/ {print $1}'); do
     fc_net_down "${ns#mf}"
   done
-  rm -f "$RUN"/fc*.sock "$RUN"/fc*.pid "$RUN"/cap*
+  rm -f "$RUN"/fc*.sock "$RUN"/fc*.pid "$RUN"/cap* "$RUN"/neigh*.trace
+  trace_teardown 2>/dev/null || true
 }
 trap cleanup EXIT
 # A dropped SSH session (the host side killed or the host asleep) sends HUP;
@@ -421,7 +443,10 @@ pcap_start() { # copy
   local k=$1 i
   rm -f "$RUN/cap$k.pcap" "$RUN/cap$k.err"
   # tcpdump with -i any writes LINUX_SLL2 frames, which pcap_summary.py reads.
-  ip netns exec "mf$k" tcpdump -i any -nn -U -s 160 -Z root -w "$RUN/cap$k.pcap" 2>"$RUN/cap$k.err" &
+  # --immediate-mode: without it libpcap hands packets over a ring block at a
+  # time (a block is handed over when full or after 1 s), and a capture
+  # stopped sooner loses the block it was filling, which can be all of it.
+  ip netns exec "mf$k" tcpdump -i any --immediate-mode -nn -U -s 160 -Z root -w "$RUN/cap$k.pcap" 2>"$RUN/cap$k.err" &
   echo $! >"$RUN/cap$k.pid"
   for ((i = 0; i < 300; i++)); do
     grep -q 'listening on' "$RUN/cap$k.err" 2>/dev/null && return 0
@@ -439,35 +464,228 @@ pcap_stop() { # copy
   rm -f "$RUN/cap$1.pid"
 }
 
+# The ARP table's count of packets dropped while waiting for an address to be
+# resolved (/proc/net/stat/arp_cache: one hex line per CPU, summed). The
+# table's statistics are kept for the whole VM, not per namespace.
+arp_unresolved_discards() {
+  local -a h f
+  local i col=-1 sum=0
+  {
+    read -ra h
+    for i in "${!h[@]}"; do [[ ${h[i]} == unresolved_discards ]] && col=$i; done
+    while read -ra f; do ((col < 0)) || sum=$((sum + 16#${f[col]})); done
+  } </proc/net/stat/arp_cache
+  echo "$sum"
+}
+
+# Copy k's drop counters: tap0's TX-dropped (the kernel's count of packets it
+# could not hand to the tap), the drops of tap0's queueing discipline, and
+# the ARP table's unresolved discards.
+net_counters() { # copy
+  jq -cn --argjson l "$(ip -n "mf$1" -j -s link show tap0)" \
+    --argjson q "$(tc -n "mf$1" -s -j qdisc show dev tap0)" --argjson a "$(arp_unresolved_discards)" \
+    '{tap0_tx_dropped: $l[0].stats64.tx.dropped, tap0_qdisc_drops: ([$q[].drops // 0] | add // 0),
+      arp_unresolved_discards: $a}'
+}
+
+# The state of copy k's neighbour entry for the guest ("" when there is none).
+neigh_state() { ip -n "mf$1" -j neigh show to 172.16.0.2 dev tap0 | jq -r '[.[0].state // [] | .[]] | join(",")'; }
+
+# ARP solicitations the namespace sent for copy k's entry for the guest: the
+# kernel starts the entry's probe count at ucast_solicit when the entry starts
+# resolving and adds one per solicitation, and resolution does not reset it.
+# Prints null when there is no entry or no count (a permanent entry).
+neigh_solicitations() {
+  local u
+  u=$(ip netns exec "mf$1" sysctl -n net.ipv4.neigh.tap0.ucast_solicit)
+  ip -n "mf$1" -s -j neigh show to 172.16.0.2 dev tap0 |
+    jq --argjson u "$u" 'if (.[0].probes // null) == null or (.[0].state // [] | index("PERMANENT"))
+                         then null else .[0].probes - $u end'
+}
+
+# Kernel tracing of address resolution, in a tracefs instance of its own with
+# the monotonic clock: the neighbour table's events for tap0 (entry created,
+# retransmission timer, update from one state to another, entry released),
+# every ARP frame queued to tap0, every ARP frame the kernel dropped, with
+# where and why, and the activation of tap0's queueing discipline (a kprobe on
+# dev_activate's entry; until the function swaps the discipline in, a little
+# later, the tap drops what is sent to it). The events are
+# not per namespace, but only the copy being
+# restored resolves the guest's address while the tracing is on; the other
+# copies' entries are already valid. Tracing is on for the odd-numbered copies
+# of every Firecracker series, from before the restore command (outside the
+# timed interval) until the first answer. A traced copy also carries the other
+# per-copy diagnostics (Firecracker's metrics, whose configuration is an API
+# call inside the timed interval; its threads' CPU time and its page faults at
+# the first answer; the VM's pressure figures before the restore and at the
+# first answer; and what had the VM's CPUs from just before the restore
+# command to just after the first answer, by vm/cpu_use.py). The
+# even-numbered copies, the timed restores and the
+# write-load copies have none of them, and show whether they move the times.
+TRACE=/sys/kernel/tracing/instances/mf-compute-fork
+KPROBE=mfcompute/dev_activate
+trace_setup() {
+  local e
+  [[ -e /sys/kernel/tracing/events/$KPROBE ]] ||
+    echo "p:$KPROBE dev_activate dev=dev->name:string" >>/sys/kernel/tracing/kprobe_events
+  [[ -d $TRACE ]] || mkdir "$TRACE"
+  echo 0 >"$TRACE/tracing_on"
+  echo mono >"$TRACE/trace_clock"
+  echo 4096 >"$TRACE/buffer_size_kb"
+  for e in neigh_create neigh_update neigh_update_done neigh_timer_handler neigh_event_send_done \
+    neigh_event_send_dead neigh_cleanup_and_release; do
+    echo 'dev == "tap0"' >"$TRACE/events/neigh/$e/filter"
+  done
+  echo 'name == "tap0" && len == 42' >"$TRACE/events/net/net_dev_queue/filter"
+  echo 'protocol == 2054' >"$TRACE/events/skb/kfree_skb/filter"
+  echo 'dev == "tap0"' >"$TRACE/events/$KPROBE/filter"
+}
+# The events are enabled only while a copy is traced, so on an untraced copy
+# no tracepoint or kprobe is armed at all (not merely kept out of the buffer).
+trace_events() { # 1 or 0
+  local e
+  for e in neigh/neigh_create neigh/neigh_update neigh/neigh_update_done neigh/neigh_timer_handler \
+    neigh/neigh_event_send_done neigh/neigh_event_send_dead neigh/neigh_cleanup_and_release \
+    net/net_dev_queue skb/kfree_skb "$KPROBE"; do
+    echo "$1" >"$TRACE/events/$e/enable"
+  done
+}
+trace_start() { echo >"$TRACE/trace"; trace_events 1; echo 1 >"$TRACE/tracing_on"; }
+trace_stop() { # copy: stops tracing and keeps the events in $RUN/neigh$k.trace
+  echo 0 >"$TRACE/tracing_on"
+  trace_events 0
+  cp "$TRACE/trace" "$RUN/neigh$1.trace"
+}
+trace_teardown() {
+  [[ ! -d $TRACE ]] || { echo 0 >"$TRACE/tracing_on"; rmdir "$TRACE"; }
+  [[ ! -e /sys/kernel/tracing/events/$KPROBE ]] || echo "-:$KPROBE" >>/sys/kernel/tracing/kprobe_events
+}
+
 # microvm_restore KIND BUILD VARIANT RUN COPY MODE [EXTRA_JSON]
 # MODE during: the probe starts with the restore command. MODE after: the
-# probe starts once the restore command has returned.
+# probe starts once the restore command has returned. MODE pinned: as during,
+# with a permanent neighbour entry for the guest set in the copy's namespace
+# before the restore (outside the timed interval, like the rest of the
+# network setup), so the namespace never has to resolve the guest's address.
 microvm_restore() {
   local kind=$1 b=$2 v=$3 r=$4 k=$5 mode=$6 extra=${7:-'{}'} url res load_us times neigh cap=0 after=
+  local c0 c1 nafter nsol traced=0 nt=null t0 fcm=null thr=null flt=null psi0=null psi1=null cpu=null metrics=()
   url=$(fc_url "$k")
   fc_kill "$k"
   [[ $v != dropcache ]] || drop_caches
   [[ $mode == after ]] && after=-after
   [[ $kind == copy ]] && (((k - 1) % PCAP_EVERY == 0)) && cap=1
+  [[ $kind == copy ]] && (((k - 1) % TRACE_EVERY == 0)) && traced=1
+  if [[ $mode == pinned ]]; then
+    ip -n "mf$k" neigh replace 172.16.0.2 lladdr 06:00:ac:10:00:02 dev tap0 nud permanent
+  else
+    # Only a permanent entry left by a pinned copy is removed; any other
+    # entry is left as the kernel keeps it.
+    # (The check on neigh_before below catches a flush that did not work.)
+    ip -n "mf$k" neigh flush to 172.16.0.2 dev tap0 nud permanent >/dev/null 2>&1 || true
+  fi
   # The namespace's neighbour entry for the guest address before this restore.
   neigh=$(ip -n "mf$k" neigh show to 172.16.0.2 dev tap0 2>/dev/null | head -1) || neigh=
+  if [[ $mode != pinned && $neigh == *PERMANENT* ]]; then
+    fail_check "microvm $b $kind $k ($mode): a permanent neighbour entry is left: $neigh"
+  fi
   rm -f "$RUN/fc$k.times"
   ((cap)) && pcap_start "$k"
+  c0=$(net_counters "$k")
+  # A traced copy also has Firecracker write its metrics. Configuring them is
+  # one more API call before the load, inside the timed interval, so the
+  # untraced copies are the ones without either.
+  ((traced)) && metrics=(-metrics "$RUN/fc$k.metrics")
+  ((traced)) && { psi0=$(pressure_json) || psi0=null; }
+  ((traced)) && { python3 "$SRC/vm/cpu_use.py" snap "$RUN" >"$RUN/cpu$k.0" || rm -f "$RUN/cpu$k.0"; }
+  ((traced)) && trace_start
   res=$($MFT probe $after -url "$url/state" -- \
     "$MFT" fc-restore -ns "mf$k" -sock "$RUN/fc$k.sock" -snap "$STATE/$b.vmstate" -mem "$STATE/$b.mem" \
-    -log "$RUN/fc$k.log" -pidfile "$RUN/fc$k.pid" -times "$RUN/fc$k.times") || true
+    -log "$RUN/fc$k.log" -pidfile "$RUN/fc$k.pid" -times "$RUN/fc$k.times" "${metrics[@]}") || true
+  # Read right after the first answer, before anything else reaches the copy.
+  ((traced)) && trace_stop "$k"
+  if ((traced)); then
+    thr=$(fc_threads "$k") || thr=null
+    flt=$(fc_faults "$k") || flt=null
+    psi1=$(pressure_json) || psi1=null
+    # What had the VM's CPUs from just before the restore command to now.
+    cpu=$(python3 "$SRC/vm/cpu_use.py" snap "$RUN" >"$RUN/cpu$k.1" &&
+      python3 "$SRC/vm/cpu_use.py" diff "$RUN/cpu$k.0" "$RUN/cpu$k.1" "$k") || cpu=null
+    rm -f "$RUN/cpu$k.0" "$RUN/cpu$k.1"
+    [[ $cpu != null ]] || fail_check "microvm $b $kind $k ($mode): no reading of what had the CPUs"
+  fi
+  c1=$(net_counters "$k")
+  nafter=$(neigh_state "$k")
+  nsol=$(neigh_solicitations "$k")
+  if ((traced)) && ! jq -e 'length > 0' <<<"$thr" >/dev/null 2>&1; then
+    fail_check "microvm $b $kind $k ($mode): no per-thread CPU times for Firecracker"
+    thr=null
+  fi
+  if ((traced)) && ! jq -ne --argjson f "$flt" --argjson a "$psi0" --argjson z "$psi1" \
+    '$f.major != null and $a.cpu.some.total_us != null and $z.memory.some.total_us != null' >/dev/null 2>&1; then
+    fail_check "microvm $b $kind $k ($mode): no fault counts or pressure figures: $flt"
+    flt=null psi0=null psi1=null
+  fi
+  # Firecracker's network-device counters from its start to now (its first
+  # flush covers everything since it started).
+  if ((traced)); then
+    fcm=$(fc_api "$k" PUT /actions '{"action_type":"FlushMetrics"}' >/dev/null &&
+      tail -n 1 "$RUN/fc$k.metrics" | jq -ce '.net') || fcm=null
+    rm -f "$RUN/fc$k.metrics"
+    [[ $fcm != null ]] || fail_check "microvm $b $kind $k ($mode): no Firecracker metrics after the first answer"
+  fi
   ((cap)) && pcap_stop "$k"
+  if [[ $mode == pinned && $nafter != PERMANENT ]]; then
+    fail_check "microvm $b $kind $k (pinned): the neighbour entry is '$nafter' after the first answer"
+  fi
   load_us=$(sed -n "s/.*'load snapshot' API request took \([0-9]*\) us.*/\1/p" "$RUN/fc$k.log" | tail -1)
   times=$(cat "$RUN/fc$k.times" 2>/dev/null) || times=
+  if ((traced)); then
+    t0=$(jq -r '.t0_mono_ns // empty' <<<"$res" 2>/dev/null) || t0=
+    nt=$(python3 "$SRC/vm/neigh_trace.py" "$RUN/neigh$k.trace" "${t0:-0}" \
+      "$(jq -r '.loaded.mono_ns // empty' <<<"${times:-null}")") || nt='{"error":"neigh_trace.py failed"}'
+    rm -f "$RUN/neigh$k.trace"
+    # Every restore attaches Firecracker to the tap inside the traced interval,
+    # so every trace, in every mode, holds the queue's activation.
+    if [[ -z $t0 ]] || ! jq -e '.error == null and (.qdisc_activated_ms | length) > 0' <<<"$nt" >/dev/null; then
+      fail_check "microvm $b $kind $k ($mode): the address-resolution trace is empty or unreadable: $nt"
+    fi
+  fi
   record "$kind" microvm "$b" "$v" "$r" "$k" "$res" "$COUNTER_TARGET" "$SRC_INSTANCE" "$url" \
     "$(jq -cn --argjson x "$extra" --argjson l "${load_us:-null}" --argjson t "${times:-null}" \
-      --arg mode "$mode" --arg neigh "$neigh" --argjson cap "$cap" '
+      --arg mode "$mode" --arg neigh "$neigh" --argjson cap "$cap" \
+      --argjson c0 "$c0" --argjson c1 "$c1" --arg nafter "$nafter" --argjson nsol "${nsol:-null}" \
+      --argjson traced "$traced" --argjson nt "$nt" --argjson fcm "$fcm" --argjson thr "$thr" \
+      --argjson flt "$flt" --argjson psi0 "$psi0" --argjson psi1 "$psi1" --argjson cpu "$cpu" '
       {probe_mode: $mode, snapshot_load_api_ms: (if $l then $l / 1000 else null end),
-       fc_restore_clocks: $t, neigh_before: $neigh, pcap: ($cap == 1)} + $x')"
+       fc_restore_clocks: $t, neigh_before: $neigh, neigh_after_first_answer: $nafter,
+       arp_solicitations_after_first_answer: $nsol, traced: ($traced == 1), neigh_trace: $nt,
+       firecracker_net_metrics: $fcm, firecracker_threads_at_first_answer: $thr,
+       firecracker_faults_at_first_answer: $flt, pressure_before: $psi0, pressure_at_first_answer: $psi1,
+       pressure_stall_ms: (if $psi0 and $psi1 then
+         [("cpu", "io", "memory") as $r | ("some", "full") as $k
+          | {key: "\($r)_\($k)", value: (($psi1[$r][$k].total_us - $psi0[$r][$k].total_us) / 1000)}]
+         | from_entries else null end),
+       cpu_use: $cpu,
+       net_counters_before: $c0, net_counters_after_first_answer: $c1,
+       net_drops: {tap0_tx_dropped: ($c1.tap0_tx_dropped - $c0.tap0_tx_dropped),
+                   tap0_qdisc_drops: ($c1.tap0_qdisc_drops - $c0.tap0_qdisc_drops),
+                   arp_unresolved_discards: ($c1.arp_unresolved_discards - $c0.arp_unresolved_discards)},
+       pcap: ($cap == 1)} + $x')"
+  # A copy that took longer than a second, and a wedged copy, keeps
+  # Firecracker's output, which holds the guest's console (fc_kill copies it
+  # out when the copy is stopped; console_records then records its stall lines).
+  if jq -e '(.probe.first_response_from_cmd_start_ms // 0) > 1000 or .wedged' <<<"$LAST_SAMPLE" >/dev/null; then
+    echo "$OUT/console/$b-$kind-$v-series$r-copy$k-$mode.log" >"$RUN/fc$k.keeplog"
+    KEPT+=("$b $kind $v $r $k $mode")
+  fi
   if ((cap)); then
     local ps
     ps=$(python3 "$SRC/vm/pcap_summary.py" "$RUN/cap$k.pcap" <(ip -n "mf$k" -j link) <<<"$LAST_SAMPLE") ||
       ps='{"error":"pcap_summary.py failed"}'
+    if ! jq -e '.error == null and (.packets // 0) > 0' <<<"$ps" >/dev/null; then
+      fail_check "microvm $b copy $k ($mode): the packet capture is empty or unreadable: $(jq -c '{packets, error}' <<<"$ps")"
+    fi
     emit --argjson p "$ps" --arg build "$b" --argjson s "$r" --argjson k "$k" --arg mode "$mode" \
       '{kind: "pcap", method: "microvm", build: $build, series: $s, copy: $k, probe_mode: $mode} + $p'
     # Keep the raw capture of a copy that took longer than a second.
@@ -476,6 +694,31 @@ microvm_restore() {
     fi
     rm -f "$RUN/cap$k.pcap" "$RUN/cap$k.err"
   fi
+}
+
+# One record per kept console (see microvm_restore) once its copy has been
+# stopped: the file's name and the guest kernel's lines that report a stalled
+# CPU or task (soft lockup, RCU stall, hung task), which show from inside the
+# guest that its vCPU did not run.
+KEPT=()
+console_records() {
+  local e b kind v r k mode f lines
+  for e in "${KEPT[@]}"; do
+    read -r b kind v r k mode <<<"$e"
+    f=$OUT/console/$b-$kind-$v-series$r-copy$k-$mode.log
+    if [[ -f $f ]]; then
+      lines=$({ grep -aiE 'soft lockup|rcu.*stall|hung task|blocked for more than' "$f" || true; } |
+        tr -d '\r' | jq -Rsc 'split("\n") | map(select(length > 0))')
+    else
+      lines=null
+      fail_check "microvm $b $kind $k ($mode): its console was to be kept but is missing"
+    fi
+    emit --arg build "$b" --arg ck "$kind" --arg v "$v" --argjson s "$r" --argjson k "$k" --arg mode "$mode" \
+      --arg file "${f##*/}" --argjson lines "$lines" \
+      '{kind: "console", method: "microvm", build: $build, copy_kind: $ck, variant: $v, run: $s, copy: $k,
+        probe_mode: $mode, file: $file, stall_lines: $lines}'
+  done
+  KEPT=()
 }
 
 fc_pids() { # n -> MAIN_PIDS of copies 1..n
@@ -511,6 +754,7 @@ microvm_series() { # build series mode
   fi
   independence microvm "$b" "$s" "$n" "$mode" fc_url "${usable[@]}"
   for ((k = 1; k <= n; k++)); do fc_kill "$k"; done
+  console_records
 }
 
 microvm_write() { # build rep n
@@ -525,6 +769,7 @@ microvm_write() { # build rep n
   dirty_all "${urls[@]}"
   mem_sample microvm "$b" after_write "$rep" "$n" "$base" "$MAIN_PIDS"
   for ((k = 1; k <= n; k++)); do fc_kill "$k"; done
+  console_records
 }
 
 # ------------------------------------------------------------ diagnostics --
@@ -600,12 +845,15 @@ cleanup
 emit --argjson quick "$QUICK" --argjson runs "$RUNS" --argjson series "$SERIES" --argjson copies "$COPIES" \
   --argjson trials "$TRIALS" --argjson snaps "$SNAPS" --argjson wreps "$WRITE_REPS" \
   --argjson wcopies "$(printf '%s\n' "${WRITE_COPIES[@]}" | jq -sc .)" --argjson dirty "$DIRTY_MIB" \
-  --argjson pcap_every "$PCAP_EVERY" \
+  --argjson pcap_every "$PCAP_EVERY" --argjson trace_every "$TRACE_EVERY" --argjson hunt "$HUNT" --argjson hunt_ms "$HUNT_MS" \
   --arg expected "$EXPECTED" --argjson target "$COUNTER_TARGET" --argjson bytes "$DATASET_BYTES" \
   --argjson fcmem "$FC_MEM_MIB" --argjson fcvcpu "$FC_VCPUS" --arg started "$(date -u +%FT%TZ)" \
-  --argjson clocks "$(clocks_json)" \
+  --argjson clocks "$(clocks_json)" --argjson cpus "$(nproc)" --arg builds "${BUILDS[*]}" \
+  --arg hpn "$(cat /sys/module/kvm/parameters/halt_poll_ns 2>/dev/null || echo unknown)" \
   '{kind: "config", quick: ($quick == 1), runs: $runs, series: $series, copies: $copies, trials: $trials,
+    vm_cpus: $cpus, builds: ($builds | split(" ")), kvm_halt_poll_ns: $hpn,
     snapshot_reps: $snaps, write_reps: $wreps, write_copies: $wcopies, dirty_mib: $dirty, pcap_every: $pcap_every,
+    trace_every: $trace_every, hunt_slow_copies: $hunt, hunt_slow_ms: $hunt_ms,
     dataset_bytes: $bytes, dataset_sha256: $expected, counter_target: $target,
     microvm_mem_mib: $fcmem, microvm_vcpus: $fcvcpu, started: $started, clocks: $clocks}'
 
@@ -628,7 +876,60 @@ criu_restore_one() { # build variant run
 microvm_restore_one() { # build variant run
   microvm_restore restore "$1" "$2" "$3" 1 during
   fc_kill 1
+  console_records
 }
+
+slow_copies() { # copies of the microVM method that took MS ms or more
+  jq -s --argjson ms "$1" '[.[] | select(.kind == "copy" and .method == "microvm"
+                       and (.probe.first_response_from_cmd_start_ms // 0) >= $ms)] | length' "$SAMPLES"
+}
+
+finish() {
+  emit --arg "done" "$(date -u +%FT%TZ)" --argjson fails "$FAILS" --argjson wedged "$WEDGED" \
+    --argjson clocks "$(clocks_json)" \
+    '{kind: "end", finished: $done, failed_checks: $fails, wedged_copies: $wedged, clocks: $clocks}'
+  say "finished with $FAILS failed checks and $WEDGED wedged copies"
+  ((FAILS == 0))
+}
+
+fc_net_all() {
+  # Each copy's namespace, tap and DNAT rule is set up before its clock starts;
+  # the time this takes is recorded per namespace so it can be set beside the
+  # Podman figures, which include their network setup.
+  local k t0 net_us=()
+  for ((k = 0; k <= COPIES; k++)); do
+    t0=$(mono_ns)
+    fc_net_up "$k"
+    elapsed "$t0" "network setup mf$k"
+    net_us+=("$ELAPSED_US")
+  done
+  emit --argjson n "$((COPIES + 1))" --argjson us "$(printf '%s\n' "${net_us[@]}" | jq -sc .)" \
+    '{kind: "network_setup", method: "microvm", namespaces: $n, per_namespace_ms: ($us | map(. / 1000))}'
+  trace_setup
+}
+
+if ((HUNT)); then
+  say "== hunt: Firecracker series probed during the restore, every copy traced, until $HUNT copies of $HUNT_MS ms or more"
+  fc_net_all
+  # Both snapshots are taken first and the series alternate between them, so the
+  # instance id each copy must report is kept per build.
+  declare -A FC_INSTANCE=()
+  for b in "${BUILDS[@]}"; do
+    microvm_snapshot "$b" 1
+    FC_INSTANCE[$b]=$SRC_INSTANCE
+    microvm_restore_one "$b" warmup 0
+  done
+  for ((s = 1; s <= HUNT_MAX_SERIES; s++)); do
+    b=${BUILDS[$(((s - 1) % ${#BUILDS[@]}))]}
+    SRC_INSTANCE=${FC_INSTANCE[$b]}
+    microvm_series "$b" "$s" during
+    n=$(slow_copies "$HUNT_MS")
+    say "hunt: $n copies of $HUNT_MS ms or more after series $s"
+    ((n < HUNT)) || break
+  done
+  finish
+  exit
+fi
 
 for b in "${BUILDS[@]}"; do
   say "== container (cold podman run) and criu (podman checkpoint/restore), $b"
@@ -644,18 +945,7 @@ for b in "${BUILDS[@]}"; do
 done
 
 say "== microvm (Firecracker)"
-# Each copy's namespace, tap and DNAT rule is set up before its clock starts;
-# the time this takes is recorded per namespace so it can be set beside the
-# Podman figures, which include their network setup.
-net_us=()
-for ((k = 0; k <= COPIES; k++)); do
-  t0=$(mono_ns)
-  fc_net_up "$k"
-  elapsed "$t0" "network setup mf$k"
-  net_us+=("$ELAPSED_US")
-done
-emit --argjson n "$((COPIES + 1))" --argjson us "$(printf '%s\n' "${net_us[@]}" | jq -sc .)" \
-  '{kind: "network_setup", method: "microvm", namespaces: $n, per_namespace_ms: ($us | map(. / 1000))}'
+fc_net_all
 for ((r = 1; r <= RUNS; r++)); do diagnostics "$r"; done
 for b in "${BUILDS[@]}"; do
   say "== microvm cold boot and snapshot restore, $b"
@@ -663,9 +953,17 @@ for b in "${BUILDS[@]}"; do
   microvm_cold "$b" warmup 0
   microvm_restore_one "$b" warmup 0
   for v in warm dropcache; do interleave "$v" microvm_cold microvm_restore_one "$b"; done
-  # A series probed during the restore and one probed only after it, in turn.
+  # Per series number: a series probed during the restore, one probed the
+  # same way with the guest's neighbour entry pinned (these two alternate
+  # which goes first), and one probed only after the restore command returned.
   for ((s = 1; s <= SERIES; s++)); do
-    microvm_series "$b" "$s" during
+    if ((s % 2)); then
+      microvm_series "$b" "$s" during
+      microvm_series "$b" "$s" pinned
+    else
+      microvm_series "$b" "$s" pinned
+      microvm_series "$b" "$s" during
+    fi
     microvm_series "$b" "$s" after
   done
   for ((i = 1; i <= WRITE_REPS; i++)); do
@@ -674,9 +972,4 @@ for b in "${BUILDS[@]}"; do
 done
 
 wedge_compare
-
-emit --arg "done" "$(date -u +%FT%TZ)" --argjson fails "$FAILS" --argjson wedged "$WEDGED" \
-  --argjson clocks "$(clocks_json)" \
-  '{kind: "end", finished: $done, failed_checks: $fails, wedged_copies: $wedged, clocks: $clocks}'
-say "finished with $FAILS failed checks and $WEDGED wedged copies"
-((FAILS == 0))
+finish
