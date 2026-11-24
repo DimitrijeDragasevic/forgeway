@@ -181,25 +181,31 @@ record() {
 # ask_again: every failed copy recorded since the last call is asked once
 # more, /state and then /verify, each with VERIFY_TIMEOUT, just before its
 # series' copies (or the single copy) are removed, to tell a copy that hung
-# for good from a slow one.
+# for good from a slow one. An answer is an HTTP 200 within VERIFY_TIMEOUT.
+# No answer is counted (the copy is already a failed copy); an answer with
+# the wrong state (counter, checksum or instance) or a /verify answer with the
+# wrong checksum is a failed check, as it is at the first answer.
 ask_again() {
-  local e url wc wi id st vs vrc
+  local e url wc wi id st src vs vrc line
   for e in ${PENDING[@]+"${PENDING[@]}"}; do
     read -r url wc wi id <<<"$e"
     [[ $wi != - ]] || wi=
-    st=$(curl -fsS --max-time "$VERIFY_TIMEOUT" "$url/state") && jq -e 'type == "object"' <<<"$st" >/dev/null 2>&1 ||
-      st=null
-    vrc=0
+    src=0 vrc=0
+    st=$(curl -fsS --max-time "$VERIFY_TIMEOUT" "$url/state") || src=$?
     vs=$(curl -fsS --max-time "$VERIFY_TIMEOUT" "$url/verify") || vrc=$?
-    vs=$(jq -r .checksum <<<"$vs" 2>/dev/null) || vs=
-    emit --argjson of "$id" --argjson st "$st" --arg vs "$vs" --argjson vrc "$vrc" \
+    line=$(jq -cn --argjson of "$id" --arg st "$st" --argjson src "$src" --arg vs "$vs" --argjson vrc "$vrc" \
       --argjson wc "$wc" --arg wi "$wi" --arg exp "$EXPECTED" --argjson vt "$VERIFY_TIMEOUT" '
-      {kind: "second_ask", of: $of, timeout_s: $vt,
-       state_answered: ($st != null),
-       state_correct: ($st != null and $st.counter == $wc and $st.checksum == $exp
-                       and ($wi == "" or $st.instance == $wi)),
-       verify_answered: ($vrc == 0), verify_curl_rc: $vrc, verify_ok: ($vs == $exp)}'
-    say "asked again: $id state_answered=$([[ $st != null ]] && echo yes || echo no) verify_curl_rc=$vrc"
+      ($st | try fromjson catch null) as $s | ($vs | try fromjson catch null) as $v
+      | {kind: "second_ask", of: $of, timeout_s: $vt,
+         state_answered: ($src == 0), state_curl_rc: $src,
+         state_correct: ($src == 0 and ($s | type) == "object" and $s.counter == $wc and $s.checksum == $exp
+                         and (if $wi == "" then $s.instance != null else $s.instance == $wi end)),
+         verify_answered: ($vrc == 0), verify_curl_rc: $vrc,
+         verify_ok: ($vrc == 0 and ($v | type) == "object" and $v.checksum == $exp)}
+      | .check_failed = ((.state_answered and (.state_correct | not)) or (.verify_answered and (.verify_ok | not)))')
+    echo "$line" >>"$SAMPLES"
+    say "asked again: $id state_curl_rc=$src verify_curl_rc=$vrc"
+    [[ $(jq -r .check_failed <<<"$line") == false ]] || fail_check "second ask answered with the wrong state: $line"
   done
   PENDING=()
 }

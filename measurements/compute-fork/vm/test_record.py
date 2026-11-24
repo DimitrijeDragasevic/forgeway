@@ -1,14 +1,18 @@
 """Tests for record.jq, the program measure.sh's record() turns a probe result
-into a sample with: python3 -I test_record.py (run from vm/; needs jq).
+into a sample with, and for measure.sh's ask_again, which asks a failed copy
+once more: python3 -I test_record.py (run from vm/; needs jq and bash).
 
 What they pin: which copies are failed copies (counted, kept in the tables,
 not a failed check) and which outcomes are failed checks."""
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
-JQ = Path(__file__).resolve().parent / "record.jq"
+VM = Path(__file__).resolve().parent
+JQ = VM / "record.jq"
 EXP = "ab" * 32
 GOOD_STATE = {"counter": 5, "checksum": EXP, "instance": "i-1"}
 
@@ -85,6 +89,60 @@ class Record(unittest.TestCase):
         self.assertEqual((s["probe_mode"], s["traced"], s["missing_readings"]), ("plain", False, []))
         self.assertEqual(s["probe"]["first_response_from_cmd_start_ms"], 230.0)
         self.assertNotIn("body", s["probe"])
+
+
+# Runs measure.sh's own ask_again (cut out of the file) on one pending failed copy, with curl replaced by a
+# function that answers /state and /verify as given: a body with exit code 0, or no answer (exit code 28).
+ASK = r"""
+set -euo pipefail
+SAMPLES=$1 EXPECTED=$2 VERIFY_TIMEOUT=30 FAILS=0
+say() { :; }
+emit() { jq -cn "$@" >>"$SAMPLES"; }
+fail_check() { FAILS=$((FAILS + 1)); }
+curl() {
+  case ${@: -1} in
+    */state) [[ -n $STATE ]] || return 28; printf '%s' "$STATE" ;;
+    */verify) [[ -n $VERIFY ]] || return 28; printf '%s' "$VERIFY" ;;
+  esac
+}
+eval "$(awk '/^ask_again\(\)/,/^}/' "$3")"
+PENDING=('http://127.0.0.1:1 5 i-1 {"kind":"copy","method":"microvm","build":"go","run":1,"copy":3}')
+ask_again
+echo "$FAILS"
+"""
+
+
+def ask_again(state, verify):
+    """FAILS after ask_again and the second_ask record it wrote; None for no answer."""
+    with tempfile.TemporaryDirectory() as tmp:
+        samples = Path(tmp) / "samples.jsonl"
+        samples.write_text("")
+        env = os.environ | {"STATE": "" if state is None else json.dumps(state),
+                            "VERIFY": "" if verify is None else json.dumps(verify)}
+        out = subprocess.run(["bash", "-c", ASK, "ask", str(samples), EXP, str(VM / "measure.sh")], env=env,
+                             check=True, capture_output=True, text=True).stdout
+        return int(out.split()[-1]), json.loads(samples.read_text())
+
+
+class SecondAsk(unittest.TestCase):
+    def test_a_failed_copy_answering_the_second_ask_with_a_wrong_state_is_a_failed_check(self):
+        for state, verify in ((GOOD_STATE | {"counter": 4}, {"checksum": EXP}),
+                              (GOOD_STATE | {"instance": "i-2"}, {"checksum": EXP}),
+                              (GOOD_STATE, {"checksum": "cd" * 32}),
+                              (None, {"checksum": "cd" * 32})):
+            with self.subTest(state=state, verify=verify):
+                fails, rec = ask_again(state, verify)
+                self.assertEqual(fails, 1)
+                self.assertTrue(rec["check_failed"])
+
+    def test_a_failed_copy_answering_right_or_not_at_all_stays_accepted(self):
+        for state, verify, answered_ in ((GOOD_STATE, {"checksum": EXP}, True), (None, None, False),
+                                         (GOOD_STATE, None, True)):
+            with self.subTest(state=state, verify=verify):
+                fails, rec = ask_again(state, verify)
+                self.assertEqual(fails, 0)
+                self.assertFalse(rec["check_failed"])
+                self.assertEqual((rec["state_answered"], rec["state_correct"]), (answered_, answered_))
 
 
 if __name__ == "__main__":
