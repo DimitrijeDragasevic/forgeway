@@ -135,8 +135,8 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | Slice | Status |
 |---|---|
 | database-fork | reviewed; fix round; final full run not yet made |
-| compute-fork | merged; final full run made alone on 2026-11-24 from 20:44 to 22:26 at commit `3f3a724`, accepted with 0 failed checks; results in `measurements/compute-fork/results/` |
+| compute-fork | merged; final full run made alone on 2026-11-24 from 20:44 to 22:26 at commit `3f3a724`, accepted with 0 failed checks; results in `measurements/compute-fork/results/`; fix round open on one test of the run simulation that fails about 1 time in 13 on a loaded host |
 | record-replay | merged; results of the final full run in `measurements/record-replay/results/` |
-| browser-determinism | sixth review: the fifth round's findings are settled and the final full run and its repeat can be made; a short sixth fix round first (the second set of tries replaced the first where both are judged together, a run started from a terminal that stops background output hung, a killed run left its machine running without saying so); then a quick run, then its final full run and repeat alone |
+| browser-determinism | sixth fix round done and checked (a cell tried twice is judged on both sets, a run started from a terminal that stops background output no longer hangs, a killed run says whether it left its machine running); its quick run was rejected by the check that a page varies where it is built to, which 5 runs cannot support (the second value of the `app` page's requests turned up in 4 of 20 runs); seventh short fix round: that check is a note in a quick run and stays a check in a full run; then a quick run, then its final full run and repeat alone |
 | real-app | second review: a full run could not complete, because two prepared copies of the database differ in a time the prepare step writes and the comparison of copies fails; the figure given as the application's outbound attempts was the harness's own probes; second fix round; full run not yet made; stages B to D wait for slices 1 to 4 |
-| Final runs alone, index written | not started |
+| Final runs alone, index written | record-replay and compute-fork made; browser-determinism, real-app and database-fork to come; index not written |
