@@ -159,7 +159,10 @@ function vtDriver(page, cdp, ticksBase, frames) {
 // delay passed for a request recorded before it that has not been made: the stall. failure() returns the first
 // failure's reason and failureKind() its kind, set here where it is raised: 'stall', 'unrecorded' (a request not in
 // the recording) or 'fulfil' (a fulfil that failed). The tryout leaves a cell out only on the kind 'stall' (cells.js).
-function orderedReplay(harFile, { total = false, gapMs = RELEASE_GAP_MS } = {}) {
+// clock: the time and timers it runs on, real by default; only test/replay-queue.js passes its own, so that its
+// cases do not depend on host load. No run passes it, and nothing outside the call sets it.
+const REAL_CLOCK = { now: () => performance.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: t => clearTimeout(t) };
+function orderedReplay(harFile, { total = false, gapMs = RELEASE_GAP_MS, clock = REAL_CLOCK } = {}) {
   const har = JSON.parse(fs.readFileSync(harFile, 'utf8'));
   const all = har.log.entries.map((e, i) => {
     if (!Number.isInteger(e._arrival)) throw new Error(`${harFile}: entry ${i} has no _arrival; record with harness/record-har.js`);
@@ -170,7 +173,7 @@ function orderedReplay(harFile, { total = false, gapMs = RELEASE_GAP_MS } = {}) 
   const entries = all.filter(x => !x.renderer), rendered = all.filter(x => x.renderer);
   let next = 0, failure = null, kind = null, watchdog = null, busy = false;
   const fail = (msg, k) => { if (!failure) { failure = msg; kind = k; } };
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const sleep = ms => new Promise(r => clock.setTimeout(r, ms));
   async function respond(x) {
     x.released = true;
     const r = x.e.response, c = r.content || {};
@@ -201,24 +204,24 @@ function orderedReplay(harFile, { total = false, gapMs = RELEASE_GAP_MS } = {}) 
     const held = blocked();
     if (!held.length) return;
     const since = Math.min(...held.map(x => x.readyAt));
-    watchdog = setTimeout(() => {
+    watchdog = clock.setTimeout(() => {
       watchdog = null;
       const h = blocked();
-      if (!h.length || Math.min(...h.map(x => x.readyAt)) + ORDER_WAIT_MS > performance.now()) return arm();
+      if (!h.length || Math.min(...h.map(x => x.readyAt)) + ORDER_WAIT_MS > clock.now()) return arm();
       const n = entries[next];
       fail(`replay: ${n.key} (${n.type}), next in recorded order, was not requested within ${ORDER_WAIT_MS} ms while ${h.length} answer(s) waited for it`, 'stall');
       for (const x of h) { x.released = true; x.route.abort().catch(() => {}); }
-    }, Math.max(0, since + ORDER_WAIT_MS - performance.now()));
+    }, Math.max(0, since + ORDER_WAIT_MS - clock.now()));
   }
   const handler = (route, request) => {
     const key = request.method() + ' ' + request.url();
     const x = all.find(y => !y.route && y.key === key);
     if (!x || failure) { fail('replay: request not in the recording: ' + key, 'unrecorded'); return route.abort(); }
     x.route = route;
-    setTimeout(() => { x.ready = true; x.readyAt = performance.now(); pump(); }, x.delay);
+    clock.setTimeout(() => { x.ready = true; x.readyAt = clock.now(); pump(); }, x.delay);
     pump();
   };
-  return { handler, failure: () => failure, failureKind: () => kind, stop: () => { clearTimeout(watchdog); watchdog = null; } };
+  return { handler, failure: () => failure, failureKind: () => kind, stop: () => { clock.clearTimeout(watchdog); watchdog = null; } };
 }
 
 const INJECT = `(() => {
