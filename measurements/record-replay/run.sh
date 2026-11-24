@@ -4,7 +4,7 @@
 # output back. Nothing is installed on the host and no host directory is
 # mounted in the VM: sources go in and results come out through limactl shell.
 #
-#   run.sh           full run (about 25 minutes)  -> results/
+#   run.sh           full run (about 20 minutes)  -> results/
 #   run.sh --quick   every method once, 3 replays per cell (a few minutes) -> results-quick/
 #
 # Either form works from any directory. The VM is stopped when the script
@@ -34,7 +34,7 @@ fi
 VM=mf-record-replay
 QUICK=
 DEST=results
-LIMIT_S=5400 # the bench is abandoned after this long (a full run takes about 25 minutes)
+LIMIT_S=5400 # the bench is abandoned after this long (a full run takes about 20 minutes)
 if [ "${1:-}" = "--quick" ]; then QUICK=--quick; DEST=results-quick; LIMIT_S=1200; fi
 DEST="$PWD/$DEST"
 

@@ -754,8 +754,10 @@ class Bench:
             self.cell(build, method, rc, pc, order)
         self.canaries()
         self.atrandom()
-        # The first control recording per build at 1 client, for inspection.
+        # The first control recording per build at 1 client, for inspection,
+        # owned by 0:0 with no names, so the archive carries no account names.
         subprocess.run(["tar", "-C", f"{WORK}/rec", "-czf", f"{self.out}/examples/recordings-control-c1.tar.gz",
+                        "--owner=0", "--group=0", "--numeric-owner",
                         "--exclude=bundle", "py-control-c1/rep0", "go-control-c1/rep0"], check=True)
         log(f"all phases done in {time.time() - t0:.0f}s")
 
