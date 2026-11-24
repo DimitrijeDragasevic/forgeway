@@ -5,7 +5,10 @@
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
 # sent and run.sh; a repeat replays the first run's recordings, checked against the first run's record of them before
-# anything runs (vm/measure.sh), and needs that record and the first run's tryout. Exits 1 if any scenario fails.
+# anything runs (vm/measure.sh), and needs that record and the first run's tryout; TERM, INT and HUP end a run at once
+# and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
+# by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
+# Running. Exits 1 if any scenario fails.
 unset BD_TEST_SAMPLE_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
 # nothing started here outlives the test, whatever a scenario left running
@@ -30,6 +33,7 @@ case "$1" in
       *"-cf -"*) tar -C $F/out -cf - . ;;
       *measure.sh*)
         date '+%Y-%m-%d %H:%M:%S' > $F/measure-time
+        echo "measure step output"  # reaches the run's terminal through run.sh's tee
         case "${STUB_DURING:-}" in
           others) touch $F/others ;;
           others-briefly) touch $F/others; sleep 3; rm -f $F/others ;;
@@ -135,27 +139,72 @@ name=interrupted; setup_repo $name; old_results; run $name 143 "" STUB_DURING=te
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = interrupted ] && clean && [ "$(cat $F/state)" = Stopped ]'
 # signals sent to run.sh alone, from outside, during a measure step of 20 s. run.sh is started by its full path, so
 # any process of it (the sampler is a subshell of run.sh) is found by that path.
+# INT is set back to its default first: a command started with & by a shell without job control has INT ignored, and
+# bash cannot trap a signal that was ignored when it started.
 start_bg() { # env...
-  (cd "$H"; exec env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
+  (cd "$H"; exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
   BG=$!; for i in $(seq 100); do [ -s "$F/measure-pid" ] && [ -s "$F/runsh-pid" ] && return; sleep 0.1; done
   echo "  FAILED: $name: the measure step did not start"; fails=$((fails+1))
 }
+# a machine Running at the start is left Running: at a normal end, and after TERM
+name=running-at-start-left-running; setup_repo $name; echo Running > $F/state; run $name 0 --quick
+expect '[ "$(cat $F/state)" = Running ] && ! grep -q "^limactl stop" $F/calls && ! vm_started && clean'
 # KILL cannot be trapped: the sampler (at the default 30 s sampling interval too) and the measure step end themselves
 # once run.sh is gone
 name=killed-nothing-survives; setup_repo $name; old_results; start_bg STUB_DURING=long
 kill -KILL "$(cat $F/runsh-pid)"; sleep 3
 expect '! pgrep -f "$H/run.sh" >/dev/null && ! kill -0 "$(cat $F/measure-pid)" 2>/dev/null'
 pkill -f "$H/run.sh"; kill "$(cat $F/measure-pid)" 2>/dev/null; wait $BG 2>/dev/null
+# the next call after that KILL refuses (.staging is left) and says the earlier run did not end, that it started the
+# machine, that the machine is Running now, and how to stop it
+name=after-kill-refusal-names-machine; [ "$(cat $F/state)" = Running ] || { echo "FAILED: $name: the killed run did not leave the machine Running"; fails=$((fails+1)); }
+rm -f $F/calls; run $name 6 ""
+expect 'grep -q "did not end" $W/$name.out && grep -q "it started the machine mf-browser-determinism" $W/$name.out && grep -q "mf-browser-determinism is Running now" $W/$name.out && grep -q "limactl stop mf-browser-determinism" $W/$name.out && ! vm_started'
 # TERM is acted on at once: run.sh exits 143 within seconds, the measure step and the sampler are ended, the machine it
 # started is stopped, and the output is kept as interrupted with the destination unchanged
-name=term-acted-on-at-once; setup_repo $name; old_results; start_bg STUB_DURING=long
-t0=$(date +%s); kill -TERM "$(cat $F/runsh-pid)"; wait $BG; got=$?; took=$(( $(date +%s) - t0 ))
-if [ "$got" = 143 ] && [ "$took" -lt 10 ]; then echo "ok: $name exit 143 after ${took}s"; else echo "FAILED: $name exit $got after ${took}s, wanted 143 within 10 s"; fails=$((fails+1)); fi
-expect '! kill -0 "$(cat $F/measure-pid)" 2>/dev/null && ! pgrep -f "$H/run.sh" >/dev/null && [ "$(cat $F/state)" = Stopped ]'
-expect '[ "$(cat $H/results/table.md)" = old ] && [ ! -e $H/results/repeat ] && [ "$(rejected)" = interrupted ] && clean'
-pkill -f "$H/run.sh"; kill "$(cat $F/measure-pid)" 2>/dev/null
+# waitfor pid seconds: true once pid has ended, waiting at most that long
+waitfor() { local i=0; while kill -0 $1 2>/dev/null && [ $i -lt $2 ]; do sleep 1; i=$((i + 1)); done; ! kill -0 $1 2>/dev/null; }
+# (INT and HUP the same, with exits 130 and 129; with the machine Running at the start, it is left Running)
+signal_case() { # signal expected-exit machine-state-at-start
+  setup_repo $name; old_results; echo "$3" > $F/state; start_bg STUB_DURING=long
+  t0=$(date +%s); kill -$1 "$(cat $F/runsh-pid)"; wait $BG; got=$?; took=$(( $(date +%s) - t0 ))
+  if [ "$got" = $2 ] && [ "$took" -lt 10 ]; then echo "ok: $name exit $got after ${took}s"; else echo "FAILED: $name exit $got after ${took}s, wanted $2 within 10 s"; fails=$((fails+1)); fi
+  expect '! kill -0 "$(cat $F/measure-pid)" 2>/dev/null && ! pgrep -f "$H/run.sh" >/dev/null'
+  expect '[ "$(cat $H/results/table.md)" = old ] && [ ! -e $H/results/repeat ] && [ "$(rejected)" = interrupted ] && clean'
+  pkill -f "$H/run.sh"; kill "$(cat $F/measure-pid)" 2>/dev/null
+}
+name=term-acted-on-at-once; signal_case TERM 143 Stopped; expect '[ "$(cat $F/state)" = Stopped ]'
+name=int-acted-on-at-once; signal_case INT 130 Stopped; expect '[ "$(cat $F/state)" = Stopped ]'
+name=hup-acted-on-at-once; signal_case HUP 129 Stopped; expect '[ "$(cat $F/state)" = Stopped ]'
+name=term-machine-running-at-start-left-running; signal_case TERM 143 Running; expect '[ "$(cat $F/state)" = Running ] && ! grep -q "^limactl stop" $F/calls'
+# a measure step whose group was stopped (STOP) is still ended by TERM: cleanup continues the group after the TERM
+name=term-ends-a-stopped-step; setup_repo $name; old_results; start_bg STUB_DURING=long
+kill -STOP -- "-$(ps -o pgid= -p "$(cat $F/measure-pid)" | tr -d ' ')"; kill -TERM "$(cat $F/runsh-pid)"
+if waitfor $BG 10; then wait $BG; got=$?; [ "$got" = 143 ] && echo "ok: $name exit 143" || { echo "FAILED: $name exit $got, wanted 143"; fails=$((fails+1)); }
+else echo "FAILED: $name still running 10 s after TERM"; fails=$((fails+1)); fi
+expect '! kill -0 "$(cat $F/measure-pid)" 2>/dev/null && ! pgrep -f "$H/run.sh" >/dev/null && [ "$(cat $F/state)" = Stopped ] && [ "$(rejected)" = interrupted ]'
+pkill -CONT -f "$W/"; pkill -f "$H/run.sh"; kill "$(cat $F/measure-pid)" 2>/dev/null
+# a run started in a terminal with tostop set (a write to the terminal from a background process group stops that
+# group): the measure step, which runs in a group of its own and writes to the terminal through tee, is not stopped, so
+# the run ends normally; and INT ends a run there at once. script gives the run a terminal of its own.
+pty_run() { # stty-setting env...
+  local setting=$1; shift
+  (cd "$H"; exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' script -q /dev/null /bin/bash -c "stty $setting; exec env PATH='$W/bin:$PATH' STUB='$F' STUB_HERE='$H' $* /bin/bash '$H/run.sh' --quick") < /dev/null > "$W/$name.out" 2>&1 &
+  BG=$!
+}
+name=tostop-terminal-run-ends; setup_repo $name; pty_run tostop
+if waitfor $BG 20; then echo "ok: $name ended"; else echo "FAILED: $name still running after 20 s"; fails=$((fails+1)); fi
+expect '[ "$(cat $H/.quick-results/table.md 2>/dev/null)" = new ] && clean && [ "$(cat $F/state)" = Stopped ] && grep -q "measure step output" $W/$name.out'
+pkill -f "$H/run.sh"; pkill -f "$W/bin/"; wait $BG 2>/dev/null
+name=tostop-terminal-int-ends; setup_repo $name; pty_run tostop STUB_DURING=long
+for i in $(seq 100); do [ -s "$F/measure-pid" ] && [ -s "$F/runsh-pid" ] && break; sleep 0.1; done
+# Ctrl-C: INT to the terminal's foreground group, which is run.sh's (the measure step's group is another)
+kill -INT -- "-$(ps -o pgid= -p "$(cat $F/runsh-pid)" | tr -d ' ')"
+if waitfor $BG 10; then echo "ok: $name ended after INT"; else echo "FAILED: $name still running 10 s after INT"; fails=$((fails+1)); fi
+expect '! pgrep -f "$H/run.sh" >/dev/null && ! kill -0 "$(cat $F/measure-pid)" 2>/dev/null && [ "$(cat $F/state)" = Stopped ] && [ "$(rejected)" = interrupted ] && clean'
+pkill -f "$H/run.sh"; pkill -f "$W/bin/"; kill "$(cat $F/measure-pid)" 2>/dev/null; wait $BG 2>/dev/null
 name=leftover-staging; setup_repo $name; old_results; mkdir $H/.staging; run $name 6 ""
-expect '[ -e $H/.staging ] && [ "$(cat $H/results/table.md)" = old ] && ! vm_started && grep -q "interrupted before its verdict" $W/$name.out'
+expect '[ -e $H/.staging ] && [ "$(cat $H/results/table.md)" = old ] && ! vm_started && grep -q "did not end" $W/$name.out && grep -q "did not start the machine" $W/$name.out && grep -q "mf-browser-determinism is Stopped now" $W/$name.out'
 name=leftover-replaced; setup_repo $name; old_results; mkdir $H/.replaced; run $name 6 ""
 expect '[ -e $H/.replaced ] && [ "$(cat $H/results/table.md)" = old ] && ! vm_started && grep -q "no acceptance in progress" $W/$name.out'
 # acceptance interrupted at each step: journal written / old results moved aside / new results moved in / .replaced deleted

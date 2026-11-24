@@ -9,11 +9,13 @@
 # its end, and when every one of those listings succeeded. Only an accepted run replaces the destination; any other
 # run is kept in .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
 # (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed) or 6 (state left by an interrupted
-# run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT) or 143 (TERM) at once, even
-# during the measure step, which it ends; nothing run.sh starts outlives it, and its machine sampler ends itself when
-# run.sh is gone, also after KILL. Keeps the host from idle sleep while it runs (caffeinate). Creates the
-# Lima VM mf-browser-determinism if missing, reuses it otherwise, and stops again a VM it had to start. Nothing is
-# installed on the host.
+# run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT), 143 (TERM) or 129 (HUP) at
+# once, even during the measure step, which it ends; nothing run.sh starts outlives it, and its machine sampler and
+# measure step end themselves when run.sh is gone, also after KILL. A KILL leaves .staging and, if the run started it,
+# the machine Running; the next call refuses and says so. Started from a terminal with tostop set, the run is not
+# stopped by its own output. Keeps the host from idle sleep while it runs (caffeinate). Creates the Lima VM
+# mf-browser-determinism if missing, reuses it otherwise, and stops again a VM it had to start. Nothing is installed on
+# the host.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 VM=mf-browser-determinism
@@ -69,7 +71,18 @@ if [ -e "$JOURNAL" ]; then
   exit 6
 fi
 [ ! -e "$OLD" ] || refuse 6 "$OLD exists with no acceptance in progress: compare it with the results it replaced, keep one copy, delete $OLD, then run again"
-[ ! -e "$STAGE" ] || refuse 6 "$STAGE holds the output of a run interrupted before its verdict: move it aside (mkdir -p .rejected && mv .staging .rejected/\$(date +%Y%m%d-%H%M%S)-interrupted) or delete it, then run again"
+# .staging is left only by a run that did not end (KILL, or a host that stopped): no trap ran, so a machine it started
+# may still be Running. The run records in .staging/.started-vm that it started the machine.
+if [ -e "$STAGE" ]; then
+  if [ -e "$STAGE/.started-vm" ]; then started="it started the machine $VM"; else started="it did not start the machine $VM"; fi
+  now=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null) || now=
+  case "$now" in
+    Running) now="$VM is Running now; stop it with: limactl stop $VM" ;;
+    "") now="the state of $VM could not be read (limactl list)" ;;
+    *) now="$VM is $now now" ;;
+  esac
+  refuse 6 "an earlier run did not end (ended by KILL, or the host stopped): $STAGE holds its output from before its verdict; $started; $now. Move .staging aside (mkdir -p .rejected && mv .staging .rejected/\$(date +%Y%m%d-%H%M%S)-interrupted) or delete it, then run again"
+fi
 
 # --- sources: the commit, uncommitted changes, and one hash over the files vm/sync.sh sends and run.sh itself
 COMMIT=$(git -C "$HERE" rev-parse HEAD)
@@ -113,13 +126,15 @@ SAMPLER= STARTED_VM= MEASURE=
 cleanup() {
   [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true
   # the measure step runs in a process group of its own: end all of it, and wait until it has ended
-  if [ -n "$MEASURE" ]; then kill -TERM -- "-$MEASURE" 2>/dev/null || true; wait "$MEASURE" 2>/dev/null || true; fi
+  # (CONT: a group stopped by a signal acts on TERM only once continued)
+  if [ -n "$MEASURE" ]; then kill -TERM -- "-$MEASURE" 2>/dev/null || true; kill -CONT -- "-$MEASURE" 2>/dev/null || true; wait "$MEASURE" 2>/dev/null || true; fi
   if [ -n "$STARTED_VM" ]; then echo "stopping VM $VM"; limactl stop "$VM" || true; fi
   if [ -e "$STAGE" ] && [ ! -e "$JOURNAL" ]; then echo "run interrupted: output kept in $(keep_rejected interrupted)" >&2; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 caffeinate -i -w $$ &
 {
   echo "commit: $COMMIT"
@@ -143,15 +158,18 @@ if [ -z "$state" ]; then
     --mount-none --containerd=none --tty=false template:ubuntu-24.04
   state=Stopped
 fi
-if [ "$state" != Running ]; then echo "starting VM $VM"; STARTED_VM=1; limactl start "$VM" --tty=false; fi
+if [ "$state" != Running ]; then echo "starting VM $VM"; STARTED_VM=1; : > "$STAGE/.started-vm"; limactl start "$VM" --tty=false; fi
 
 set +e
 # The measure step runs in the background, in a process group of its own (set -m), and run.sh waits for it: bash acts
-# on a trapped INT or TERM during wait at once, and cleanup then ends the whole group. A watcher in the group ends it
+# on a trapped INT, TERM or HUP during wait at once, and cleanup then ends the whole group. A watcher in the group ends it
 # once run.sh is gone, which covers KILL. Its stdin is /dev/null, so that a step started from a terminal never stops
-# to read it.
+# to read it. TTOU is ignored in the group: from a terminal with tostop set, tee's writes to it would otherwise stop
+# the whole group, as it is not the terminal's foreground group; an ignored TTOU lets the write through, and the tee
+# and the limactl processes the group's subshell starts inherit it.
 set -m
-( ( while kill -0 $$ 2>/dev/null; do sleep 1; done; kill -TERM 0 ) &
+( trap '' TTOU
+  ( while kill -0 $$ 2>/dev/null; do sleep 1; done; kill -TERM 0 ) &
   {
   limactl shell "$VM" -- bash -c "rm -rf \"\$HOME/bd/res/$MODE\"" &&
   "$HERE/vm/sync.sh" &&
@@ -209,7 +227,7 @@ if [ "$MODE" = full ]; then
   [ -z "$seen$others_end" ] || reasons+=(not-alone)
   ! grep -q ' sample failed$' "$STAGE/.samples" && [ -n "$end_listed" ] || reasons+=(sample-failed)
 fi
-rm -f "$STAGE/.samples"
+rm -f "$STAGE/.samples" "$STAGE/.started-vm"
 # An acceptance or replacement started by someone else during this run: this run is not accepted over it.
 [ ! -e "$JOURNAL" ] && [ ! -e "$OLD" ] || reasons+=(replacement-in-progress)
 if [ ${#reasons[@]} -gt 0 ]; then
