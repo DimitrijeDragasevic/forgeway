@@ -128,7 +128,15 @@ class Bench:
         return [self.src_dir] + [f.datadir for f in self.forks]
 
     def reading(self):
-        return C.alloc_reading(self.servers(), self.datadirs())
+        # The driver's backend keeps open the WAL segment it last wrote to, also after a checkpoint has removed it,
+        # and btrfs keeps the segment's extents allocated while it is open: up to ~30 MB of WAL counted as data
+        # (seen with FILE_COPY, whose few WAL records leave the driver on an old segment). Closed while reading.
+        had = self.driver is not None
+        self.close_driver()
+        r = C.alloc_reading(self.servers(), self.datadirs())
+        if had:
+            self.driver = self.src.conn("postgres")
+        return r
 
     def kill_all(self):
         for f in list(self.forks):
