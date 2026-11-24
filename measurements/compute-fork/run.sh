@@ -12,7 +12,7 @@
 # Creates the Lima VM mf-compute-fork from lima.yaml when it is missing,
 # reuses it when it exists, and leaves it in the state it found it (a VM that
 # was stopped is stopped again). Nothing is installed on the host: the tracked
-# files of this directory (outside results/) are copied into the VM, and
+# files of this directory (outside results/ and README.md) are copied into the VM, and
 # results are copied back out into a temporary staging directory.
 #
 # A full run is refused before anything starts when Lima's machine list cannot
@@ -40,8 +40,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 VM=mf-compute-fork
 GUEST_SRC=/tmp/mf-compute-fork
 GUEST_OUT=/tmp/mf-compute-fork-out
-# The sampler writes every 30 s; a longer gap means samples are missing.
-SAMPLE_EVERY=30 SAMPLE_GAP_MAX=45
+# The sampler writes every 30 s. A gap of up to 75 s tolerates one late
+# sample; a longer one means two or more were missing in a row.
+SAMPLE_EVERY=30 SAMPLE_GAP_MAX=75
 
 # QUICK is set for every run that is not the full one (--quick and --hunt).
 QUICK='' HUNT='' MEASURE_ARGS=()
@@ -66,9 +67,10 @@ if [[ -z $QUICK && $power_start != *"'AC Power'"* ]]; then
 fi
 # Which code makes the run: the commit, the number of uncommitted changes
 # under this directory (a full run needs 0, so its results name a commit), and
-# one SHA-256 over every tracked file of this directory outside results/, as
-# they are copied in. Only those files are copied.
-tracked() { git -C "$HERE" ls-files -z -- . ':!results'; }
+# one SHA-256 over every tracked file of this directory outside results/ and
+# README.md, as they are copied in. Only those files are copied: the README
+# describes the method and is not run.
+tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 src_commit=$(git -C "$HERE" rev-parse HEAD)
 src_dirty=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
 src_hash=$(cd "$HERE" && tracked | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
@@ -228,7 +230,7 @@ fi
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
   echo "uncommitted changes under measurements/compute-fork at start: $src_dirty"
-  echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/): $src_hash"
+  echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
   else

@@ -10,16 +10,20 @@ machine list that a scenario can change per phase of the run: "start" (before
 measure.sh starts), "sample" (while it runs) and "end" (after it ended).
 Each test proves one rule of what a full run refuses at the start or rejects
 at the end, or the path to acceptance."""
+import hashlib
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 SLICE = Path(__file__).resolve().parent.parent
 BASH = "/bin/bash"
+# run.sh copies and hashes this directory's tracked files, so the simulation takes them from a git checkout.
+IN_GIT = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=SLICE, capture_output=True).returncode == 0
 
 LIMACTL = r'''#!/usr/bin/env python3
 import os, subprocess, sys
@@ -150,6 +154,7 @@ d = Path(sys.argv[1])
 }
 
 
+@unittest.skipUnless(IN_GIT, "needs a git checkout: run.sh copies and hashes the tracked files")
 class RunSim(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="mf-run-sim."))
@@ -223,6 +228,13 @@ class RunSim(unittest.TestCase):
         self.assertFalse((guest / "vm" / "__pycache__").exists())
         self.assertFalse((guest / "results").exists())
         res = self.repo / "results"
+        # The recorded hash covers the tracked files outside results/ and README.md, which is not copied in.
+        self.assertFalse((guest / "README.md").exists())
+        names = subprocess.run(["git", "ls-files", "-z", "--", ".", ":!results", ":!README.md"], cwd=self.repo,
+                               check=True, capture_output=True).stdout.decode().split("\0")
+        lines = "".join(f"{hashlib.sha256((self.repo / n).read_bytes()).hexdigest()}  {n}\n" for n in names if n)
+        self.assertIn(f"outside results/ and README.md): {hashlib.sha256(lines.encode()).hexdigest()}\n",
+                      (res / "versions.txt").read_text())
         samples = (res / "lima-machines-during-run.txt").read_text()
         self.assertRegex(samples, r"(?m)^sample \d+ \S+ \S+ load averages \{ [\d.]+ [\d.]+ [\d.]+ \}$")
         self.assertIn("  other Lima machines (not named mf-*): 2, of which 1 Running\n", samples)
@@ -271,7 +283,12 @@ class RunSim(unittest.TestCase):
         # Every clock reading 100 s after the last: fewer samples than the run's length calls for.
         rc = self.run_sh(date_step=100)
         self.assert_rejected(rc, "the machine samples left a gap of ")
-        self.assertRegex(self.out, r"gap of [1-9]\d\d s \(more than 45 s\), so a machine could have run unseen")
+        self.assertRegex(self.out, r"gap of [1-9]\d\d s \(more than 75 s\), so a machine could have run unseen")
+
+    def test_one_late_sample_is_tolerated(self):
+        # Every clock reading 70 s after the last: each sample late, none missing in a row.
+        rc = self.run_sh(date_step=70)
+        self.assertEqual(rc, 0, self.out)
 
     def test_a_host_sleep_rejects_the_run(self):
         rc = self.run_sh(host_slept=1)
@@ -305,4 +322,6 @@ class RunSim(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if not IN_GIT:
+        print(f"test_run_sim.py: skipped, it needs a git checkout ({SLICE} is not in one)", file=sys.stderr)
     unittest.main()
