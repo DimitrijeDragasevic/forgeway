@@ -37,7 +37,8 @@ const orderOf = har => byArrival(har).map(e => { const u = new URL(e.request.url
 // order, r1 is simply visit 0). Then, for each class that occurred in the series and is not yet covered, in the order
 // of CLASSES, the first visit of that class's most frequent order (same tie rule). Then, until SPREAD recordings are
 // chosen or every order is, the next orders by frequency (same tie rule). So every class that occurred is replayed,
-// and a page with more than one order is replayed on min(SPREAD, its number of orders) or more distinct orders.
+// and a page is replayed on exactly min(SPREAD, its number of orders) distinct orders: the classes add at most 3 after
+// r1, and SPREAD is 8.
 // Every order not chosen is named too (the names after the chosen ones, by frequency): the order series of the tryout
 // replays every order (cells.js).
 // visits: [{ visit, har }] in visit order. Returns { visits, classes, orders, chosen, missing }.
@@ -69,9 +70,10 @@ function choose(visits) {
 // "no class".
 const missingText = missing => (missing.length ? `Classes that did not occur: ${missing.map(c => `class ${c}`).join(', ')}.` : 'Every class occurred.');
 
+// Every file under dir but a .DS_Store, which Finder may leave in results/har on the host and which is not a recording.
 function hashDir(dir) {
   const files = {};
-  const walk = d => { for (const n of fs.readdirSync(d).sort()) { const f = path.join(d, n); if (fs.statSync(f).isDirectory()) walk(f); else files[path.relative(dir, f)] = crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } };
+  const walk = d => { for (const n of fs.readdirSync(d).sort()) { if (n === '.DS_Store') continue; const f = path.join(d, n); if (fs.statSync(f).isDirectory()) walk(f); else files[path.relative(dir, f)] = crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } };
   walk(dir);
   const h = crypto.createHash('sha256');
   for (const [f, x] of Object.entries(files)) h.update(f + '\0' + x + '\n');
@@ -104,6 +106,7 @@ function renderRecordings(rec) {
     'the chosen ones; the tryout\'s order series replays all of them (harness/recordings.js, choose; harness/cells.js).', ''];
   for (const [page, p] of Object.entries(rec.pages)) {
     md.push(`## ${page}`, '', `Visits per class: ${CLASSES.map(c => `${c} ${p.classes[c]}`).join(', ')}. ${missingText(p.missing)} Distinct orders: ${p.orders.length}; chosen for the long cells: ${p.chosen.length}.`, '',
+      'Rows are in frequency order (most visits first; ties: the order seen first), so the names, given in the order chosen, are not in sequence.', '',
       '| recording | long cells | visits with this order | class | first visits | recorded order |', '|---|---|---|---|---|---|');
     for (const o of p.orders) md.push(`| ${o.rec} | ${p.chosen.some(x => x.rec === o.rec) ? 'yes' : 'no'} | ${o.count} of ${rec.visits} | ${o.class} | ${o.visits.slice(0, 5).join(', ')}${o.visits.length > 5 ? ', …' : ''} | ${o.order.map(short).join(', ')} |`);
     md.push('');

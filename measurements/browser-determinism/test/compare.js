@@ -1,7 +1,8 @@
 // Usage (on the host or in the VM; needs only node): node test/compare.js
 // Proves compare.js's verdict on a made-up first run and repeat: with the first run's recordings (checked against its
 // har-hash.json) and the same left-out cells, comparison.md says so, lists the cells left out in both runs and compares
-// the measures (exit 0); a changed recording, different left-out cells, or a cell with a different run count or missing
+// the measures (exit 0); a changed recording, different left-out cells (each run's listed, a cell left out only in the
+// first run or only in the repeat), or a cell with a different run count or missing
 // from one run each make it exit 1 with the reason in comparison.md. Exits 1 at the first failed case.
 const assert = require('assert'), cp = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-'));
@@ -49,8 +50,12 @@ function run(name, { repeatHar = HAR, repeatSummary = summary(97), repeatTryout 
 {
   const r = run('left-out', { repeatTryout: left() });
   assert.strictEqual(r.status, 1);
-  assert.match(r.md, /^LEFT-OUT CELLS DIFFER: only in the first run: app 4v r2; only in the repeat: none\.$/m);
-  pass('different left-out cells: stated, and compare.js exits 1');
+  assert.match(r.md, /^LEFT-OUT CELLS DIFFER: first run: app 4v r2; repeat: none; only in the first run: app 4v r2; only in the repeat: none\.$/m);
+  // a cell left out only in the repeat counts too, and each run's list is its own
+  const m = run('left-out-repeat', { repeatTryout: left('r2', 'r3') });
+  assert.strictEqual(m.status, 1);
+  assert.match(m.md, /^LEFT-OUT CELLS DIFFER: first run: app 4v r2; repeat: app 4v r2, app 4v r3; only in the first run: none; only in the repeat: app 4v r3\.$/m);
+  pass('different left-out cells, in either run: each run\'s list stated, and compare.js exits 1');
 }
 {
   const r = run('run-count', { repeatSummary: summary(97, 99) });

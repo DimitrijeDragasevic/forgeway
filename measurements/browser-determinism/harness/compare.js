@@ -20,7 +20,8 @@ const load = dir => new Map(json(path.join(dir, 'summary.json')).map(s => [C.cel
 const first = load(FIRST), repeat = load(REPEAT);
 const rec = verifyRecordings(path.join(REPEAT, 'har'), json(path.join(FIRST, 'har-hash.json')));
 const tryFirst = json(path.join(FIRST, 'tryout.json')).cells, tryRepeat = json(path.join(REPEAT, 'tryout.json')).cells;
-const leftDiff = C.leftOutDiff(tryFirst, tryRepeat), leftBoth = C.leftOut(tryFirst).map(C.cellId).filter(k => C.leftOut(tryRepeat).some(t => C.cellId(t) === k));
+// the left-out cells of each run; when the two sets are the same (leftDiff null) one list names them for both
+const leftDiff = C.leftOutDiff(tryFirst, tryRepeat), leftFirst = C.leftOut(tryFirst).map(C.cellId), leftRepeat = C.leftOut(tryRepeat).map(C.cellId);
 
 const keys = [...new Set([...first.keys(), ...repeat.keys()])].sort((a, b) => {
   const [pa, ma, ra] = a.split('|'), [pb, mb, rb] = b.split('|'), P = Object.keys(L.PAGES);
@@ -48,8 +49,8 @@ const md = [
   rec.ok ? `Recordings: the first run's. Every recording named in recordings.json is present, and each of the ${rec.files} files of the repeat's har/ has the SHA-256 the first run recorded in har-hash.json (over all: ${rec.hash}).`
     : `RECORDINGS ARE NOT THE FIRST RUN'S: ${rec.problems.join('; ') || 'the SHA-256 over har/ differs'}; the replay cells are not comparable.`,
   '',
-  leftDiff ? `LEFT-OUT CELLS DIFFER: only in the first run: ${leftDiff.onlyFirst.map(name).join(', ') || 'none'}; only in the repeat: ${leftDiff.onlyRepeat.map(name).join(', ') || 'none'}.`
-    : `Cells left out after the tryout in both runs (every try stalled): ${leftBoth.map(name).join(', ') || 'none'}.`,
+  leftDiff ? `LEFT-OUT CELLS DIFFER: first run: ${leftFirst.map(name).join(', ') || 'none'}; repeat: ${leftRepeat.map(name).join(', ') || 'none'}; only in the first run: ${leftDiff.onlyFirst.map(name).join(', ') || 'none'}; only in the repeat: ${leftDiff.onlyRepeat.map(name).join(', ') || 'none'}.`
+    : `Cells left out after the tryout in both runs (every try stalled): ${leftFirst.map(name).join(', ') || 'none'}.`,
   '',
   `Cells compared: ${compared}. All three measures the same on every signal: ${cellsSame} of ${compared}. ` +
   `Signals with all three measures the same: ${signalsSame} of ${signals}.`,

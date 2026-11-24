@@ -1,7 +1,9 @@
 // Usage (on the host or in the VM; needs node and diff): node test/analyze-cells.js
 // Proves analyze.js's verdict on a made-up full run, no browser, one check per case: the cells the tryout left out
 // (every try stalled; modes 4v, 4 and 5 only) are absent and the run is accepted, with their own row and the spread
-// over recordings in table.md; a missing cell, a cell not expected, a cell short of runs, a full run asking for other
+// over recordings in table.md (its range from the largest group, a row only for a page and mode with two measured
+// recordings, the left-out ones named and not counted); a tryout with a long cell that is neither measured nor left out,
+// a missing cell, a cell not expected, a cell short of runs, a full run asking for other
 // than 100 runs per cell, a failed release-gap series, a page that did not vary in its no-control mode, and a cell over
 // the failure-rate limit each reject it. Exits 1 at the first failed case.
 const assert = require('assert'), cp = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
@@ -26,7 +28,7 @@ const pass = msg => { passed++; console.log('ok:', msg); };
 const pages = Object.keys(L.PAGES);
 const orders = recs => recs.map(([rec, cls, count]) => ({ rec, class: cls, count, visits: [0], order: [], features: [] }));
 const recordings = { visits: 40, pages: Object.fromEntries(pages.map(p => [p, p === 'app'
-  ? { classes: { none: 30, R: 0, X: 10, 'R+X': 0 }, chosen: [{ rec: 'r1', class: 'none' }, { rec: 'r2', class: 'X' }], orders: orders([['r1', 'none', 30], ['r2', 'X', 10]]) }
+  ? { classes: { none: 30, R: 0, X: 10, 'R+X': 0 }, chosen: [{ rec: 'r1', class: 'none' }, { rec: 'r2', class: 'X' }, { rec: 'r3', class: 'none' }], orders: orders([['r1', 'none', 25], ['r2', 'X', 10], ['r3', 'none', 5]]) }
   : { classes: { none: 40, R: 0, X: 0, 'R+X': 0 }, chosen: [{ rec: 'r1', class: 'none' }], orders: orders([['r1', 'none', 40]]) }])) };
 const gap = (build, recording) => ({ build, recording, gapMs: L.RELEASE_GAP_MS, runs: 200, failed: 0, failures: [], consumedInReleaseOrder: 200, releasedInRecordedOrder: 200 });
 const controls = { gapSeries: ['full', 'shell'].flatMap(b => ['r1', 'made-up'].map(r => gap(b, r))) };
@@ -35,16 +37,20 @@ const STALL = 'replay: GET http://127.0.0.1:8080/app/learn.json not released aft
 // the cells whose tries all stall: app's X recording in the modes that hold answers in recorded order under virtual time
 const stalls = c => c.page === 'app' && c.rec === 'r2' && C.STALL_MODES.includes(c.mode);
 const tried = C.tryCells(recordings, pages, L.MODE_KEYS);
-const tryout = { runs: 3, cells: C.judgeTryout(tried, Object.fromEntries(tried.map(c =>
-  [C.cellId(c), [0, 1, 2].map(run => ({ ...c, run, ...(stalls(c) ? { error: STALL, errorKind: 'stall' } : { shot: 'h' }) }))]))) };
+// bad: cells whose every try fails in another way than the stall (both sets), which stops the run
+const tryoutOf = (bad = []) => ({ runs: 3, cells: C.judgeTryout(tried, Object.fromEntries(tried.map(c =>
+  [C.cellId(c), [0, 1, 2].map(run => ({ ...c, run, ...(bad.includes(C.cellId(c)) ? { error: 'page did not load: empty body', errorKind: 'error' }
+    : stalls(c) ? { error: STALL, errorKind: 'stall' } : { shot: 'h' }) }))]))) });
+const tryout = tryoutOf();
 
 // one made-up full run: every cell the tryout did not leave out, N runs each; mode 1 and 1s vary as each page is built
-// to. drop: cells left out; extra: cells added; short: { cell: runs }; failures: { cell: failed runs }; flat: no variation.
-function fixture(name, { N = L.FULL_RUNS, drop = [], extra = [], short = {}, failures = {}, flat = false, gaps = controls } = {}) {
+// to. drop: cells left out; extra: cells added; short: { cell: runs }; failures: { cell: failed runs }; flat: no variation;
+// odd: cells whose run 0 has a screenshot unlike the other runs'; tried: the tryout.json.
+function fixture(name, { N = L.FULL_RUNS, drop = [], extra = [], short = {}, failures = {}, flat = false, odd = [], tried = tryout, gaps = controls } = {}) {
   const dir = path.join(TMP, name), IN = path.join(dir, 'out'), OUT = path.join(dir, 'res');
   fs.mkdirSync(path.join(OUT, 'har'), { recursive: true }); fs.mkdirSync(IN, { recursive: true });
   fs.writeFileSync(path.join(OUT, 'har', 'recordings.json'), JSON.stringify(recordings));
-  fs.writeFileSync(path.join(OUT, 'tryout.json'), JSON.stringify(tryout));
+  fs.writeFileSync(path.join(OUT, 'tryout.json'), JSON.stringify(tried));
   fs.writeFileSync(path.join(OUT, 'controls.json'), JSON.stringify(gaps));
   const rows = [];
   for (const c of [...C.expectedCells(cells, tryout.cells), ...extra]) {
@@ -52,9 +58,9 @@ function fixture(name, { N = L.FULL_RUNS, drop = [], extra = [], short = {}, fai
     const base = c.rec === 'live';
     for (let run = 0; run < (short[C.cellId(c)] ?? N); run++) {
       if (run < (failures[C.cellId(c)] || 0)) { rows.push({ ...c, run, error: 'page did not load: empty body', errorKind: 'error' }); continue; }
-      const v = sig => (base && !flat && L.PAGES[c.page].varies.includes(sig) ? `${sig}-${run % 2}` : sig);
+      const v = sig => (base && !flat && L.PAGES[c.page].varies.includes(sig) ? `${sig}-${run % 2}` : run === 0 && sig === 'shot' && odd.includes(C.cellId(c)) ? 'shot-odd' : sig);
       const r = { ...c, run, shot: v('shot'), dom: v('dom'), requests: v('requests'), console: v('console') };
-      if (base) { // the files analyze reads for a signal that varies: examples and the tolerant screenshot column
+      if (base || odd.includes(C.cellId(c))) { // the files analyze reads for a signal that varies: examples and the tolerant screenshot column
         const d = path.join(IN, `${c.page}-${c.mode}-${c.rec}`, String(run).padStart(3, '0')); fs.mkdirSync(d, { recursive: true });
         for (const [f, s] of [['shot.png', 'shot'], ['dom.html', 'dom'], ['requests.txt', 'requests'], ['console.txt', 'console']]) fs.writeFileSync(path.join(d, f), r[s] + '\n');
       }
@@ -77,10 +83,24 @@ const rejectedBy = (r, re) => { assert.strictEqual(r.status, 1, r.stderr); const
   assert.match(r.checks, /left out after the tryout \(every one of 3 tries ended in the ordered replay's stall\): app mode 4v recording r2 \(class X\)/);
   assert.match(r.table, /\| app \| r2 \(X\) \| 4v, 4, 5 \| replay: GET .*learn\.json not released after 5000 ms \| 10 of 40 \|/);
   assert.match(r.table, /\| app \| 5h \| r2 \(X\) \| 100 \(0\) \|/);
-  // spread over recordings: app has two recordings in mode 2's long cells, both with one outcome in every run
-  assert.match(r.table, /\| app \| 2 \| 2 \| 2 of 2; 100–100 \| 2 of 2; 100–100 \| 2 of 2; 100–100 \| 2 of 2; 100–100 \| 2 of 2; 100–100 \|/);
+  // spread over recordings: app has three recordings in mode 2's long cells, each with one outcome in every run; in mode
+  // 4v two are measured and r2 is left out, which the count names and does not count; a page and mode with one measured
+  // recording (every other page; app in mode 5) has no row
+  assert.match(r.table, /\| app \| 2 \| 3 \| 3 of 3; 100–100 \| 3 of 3; 100–100 \| 3 of 3; 100–100 \| 3 of 3; 100–100 \| 3 of 3; 100–100 \|/);
+  assert.match(r.table, /\| app \| 4v \| 2 \(1 left out, not counted\) \| 2 of 2; 100–100 \|/);
+  assert.doesNotMatch(r.table, / of 1; /);
   assert.match(r.table, /\| app \| 4v \| X \| 1 \| 1 \| 0 \| 0 \|/);
   pass('a run missing only the cells left out after the tryout (4v, 4 and 5) is accepted; table.md has their row, the spread and the order series');
+}
+{ // the spread's range is the size of each recording's largest group, not the number of runs identical to run 0
+  const r = fixture('odd-first-run', { odd: ['app|2|r1'] });
+  assert.strictEqual(r.status, 0, r.stderr + failedLines(r).join('\n'));
+  assert.match(r.table, /\| app \| 2 \| 3 \| 2 of 3; 99–100 \| 3 of 3; 100–100 \| 3 of 3; 100–100 \| 3 of 3; 100–100 \| 2 of 3; 99–100 \|/);
+  pass('the spread over recordings ranges over the largest group of each recording, not the runs identical to run 0');
+}
+{ // a tryout.json with a long cell that every try failed in another way (the run would have stopped) is not accepted
+  rejectedBy(fixture('stopped-tryout', { tried: tryoutOf(['app|2os|r1']) }), /^CHECK FAILED: the tryout has no long cell that is neither measured nor left out \(app\|2os\|r1: a failure of another kind than the stall; 3 tries: error 3\)$/);
+  pass('a tryout with a long cell that is neither measured nor left out rejects the run');
 }
 {
   rejectedBy(fixture('missing', { drop: ['app|2os|r2'] }), /missing: app\|2os\|r2\)$/);

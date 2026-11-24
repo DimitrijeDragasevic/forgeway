@@ -1,9 +1,9 @@
 // Usage (on the host or in the VM; needs only node): node test/recordings.js
 // Proves, with made-up series and no browser, the parts that make the recording a stated input of a run: the feature
 // classes of a recorded order and its key (recordings.js), the rule that chooses the recordings the long cells replay
-// (most frequent order first, then each class that occurred by its most frequent order, then the next orders up to
-// SPREAD), the names of all orders, the wording of the classes that did not occur, the check a repeat makes of the first
-// run's recordings, and that the made-up app orders do not depend on the visit they are built from (made-up.js).
+// (most frequent order first, then each class that occurred by its most frequent order, then the next orders by
+// frequency up to SPREAD), the names of all orders, the wording of the classes that did not occur, the check a repeat
+// makes of the first run's recordings (a .DS_Store ignored), and that the made-up app orders do not depend on the visit they are built from (made-up.js).
 // Exits 1 at the first failed case.
 const assert = require('assert');
 // lib.js loads playwright for its browser helpers; nothing here uses them, so a stand-in is enough.
@@ -60,6 +60,12 @@ const many = n => Array.from({ length: n }, (_, i) => rec([DOC, CSS, ['script', 
   assert.deepStrictEqual(c.orders.filter(o => !c.chosen.some(x => x.rec === o.rec)).map(o => [o.rec, o.visits[0]]), [['r9', 7], ['r10', 8], ['r11', 9], ['r12', 10], ['r13', 11]]);
   pass('choose: with more orders than SPREAD, SPREAD are chosen and a class seen once is among them; every order has a name');
 }
+{ // the recordings after r1 and the classes are filled by frequency, not in the order first seen: of ten orders of one
+  // class, k9 (3 visits) is r1 and k8 (2 visits), seen after k0..k7, is chosen next
+  const k = many(10), c = R.choose(series([...k, k[9], k[9], k[8]]));
+  assert.deepStrictEqual(pick(c), [['r1', 9, 'none'], ['r2', 8, 'none'], ['r3', 0, 'none'], ['r4', 1, 'none'], ['r5', 2, 'none'], ['r6', 3, 'none'], ['r7', 4, 'none'], ['r8', 5, 'none']]);
+  pass('choose: the remaining recordings are filled by frequency, not in the order first seen');
+}
 { // a class with two orders is replayed by its more frequent one, even when the less frequent one came first
   const ONLY_X2 = rec([DOC, CSS, XHR, JS1, JS2, IMG]);
   assert.deepStrictEqual(R.featuresOf(ONLY_X2), ['X']);
@@ -101,8 +107,11 @@ const many = n => Array.from({ length: n }, (_, i) => rec([DOC, CSS, ['script', 
     assert.deepStrictEqual(R.verifyRecordings(dir, record).problems, ['not in the first run\'s record: app/r3.har']);
     fs.rmSync(path.join(dir, 'app/r3.har'));
     assert.strictEqual(R.verifyRecordings(dir, record).ok, true);
+    // a .DS_Store that Finder leaves on the host is not a recording: neither hashed nor reported
+    w('.DS_Store', 'x'); w('app/.DS_Store', 'x');
+    assert.deepStrictEqual(R.verifyRecordings(dir, record), { ok: true, hash: record.hash, files: 3, problems: [] });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  pass('the repeat\'s check of the recordings: the same files pass; changed, missing, added or named-and-absent fail');
+  pass('the repeat\'s check of the recordings: the same files pass, also with a .DS_Store added; changed, missing, added or named-and-absent fail');
 }
 { // the made-up app orders read the same from any visit: two visits with different recorded orders give the same HAR
   const files = MU.APP_ORDERS['image-third'];

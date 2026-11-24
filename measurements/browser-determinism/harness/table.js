@@ -63,11 +63,13 @@ function renderTable(summary, { tryout, recordings }) {
   for (const page of PAGE_ORDER) for (const m of MODE_ORDER) {
     const ss = sorted.filter(s => s.page === page && s.mode === m && s.rec !== 'live');
     if (ss.length < 2) continue;
+    const lo = C.leftOut(tryout.cells).filter(t => t.page === page && t.mode === m).length;
     const one = c => ss.filter(s => s.stats[c].distinct === 1).length, lg = c => ss.map(s => s.stats[c].largest);
-    spread.push(`| ${page} | ${m} | ${ss.length} | ` + [...CH, 'all'].map(c => `${one(c)} of ${ss.length}; ${Math.min(...lg(c))}–${Math.max(...lg(c))}`).join(' | ') + ' |');
+    spread.push(`| ${page} | ${m} | ${ss.length}${lo ? ` (${lo} left out, not counted)` : ''} | ` + [...CH, 'all'].map(c => `${one(c)} of ${ss.length}; ${Math.min(...lg(c))}–${Math.max(...lg(c))}`).join(' | ') + ' |');
   }
   md.push('', 'Spread over recordings: per page and replay mode with more than one recording in the long cells, for each signal: how many of the',
-    'recordings gave one outcome in every run; and the smallest and largest size of the largest group over those recordings.', '',
+    'recordings gave one outcome in every run; and the smallest and largest size of the largest group over those recordings. Only measured',
+    'recordings are counted: a recording whose cell was left out after the tryout is named in brackets and is not in the figures.', '',
     '| page | mode | recordings | screenshot | serialised page | request order | console | all four |', '|---|---|---|---|---|---|---|---|', ...(spread.length ? spread : ['| — | — | — | — | — | — | — | — |']));
   // the left-out cells: every try of the deciding set ended in the ordered replay's own stall (cells.js)
   const byPair = new Map();

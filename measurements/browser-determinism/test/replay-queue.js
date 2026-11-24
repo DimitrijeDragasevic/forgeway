@@ -2,7 +2,7 @@
 // Proves the ordered replay's queue (harness/lib.js orderedReplay) with stand-in routes and made-up recordings, no
 // browser: answers go out in recorded order, one at a time, each after the previous fulfil resolved plus the release
 // gap, no earlier than their recorded delay; the bounded wait (failure kind stall); how renderer-made answers are ordered;
-// and the refusals (an unrecorded request: kind unrecorded).
+// and the refusals (an unrecorded request: kind unrecorded); a run keeps its first failure and that failure's kind.
 // Every case but the first runs the queue on a stepped clock of its own (orderedReplay's clock option): its timers fire
 // in order of their time, each once every promise the previous one started has settled, so the cases give the same
 // times, exactly, on a loaded host. The first case runs on the real clock that every run uses, with lower bounds only.
@@ -135,6 +135,17 @@ const stepped = (file, o = {}) => { const k = steppedClock(); return { ...k, rp:
     await k.run(200); k.rp.stop();
     assert.deepStrictEqual(order(log), ['fulfillA', 'fulfillR', 'fulfillP']); assert.strictEqual(log[0][2], 5); spaced(log); assert.strictEqual(k.rp.failure(), null);
     pass('one lane for page-made and renderer-made answers, lower _arrival first', at(log));
+  }
+  { // after a stall, the late request for the awaited answer is refused, but the run's failure and its kind stay the
+    // first one's (stall), so the tryout reads the stall, not the refusal that follows from it
+    const h = harOf('t5b.har', [entry('http://h/A', 1, 300), entry('http://h/B', 0, 10, 'fetch')]);
+    const k = stepped(h), log = [];
+    k.rp.handler(...fake('http://h/A', log, k));
+    await k.run(300 + L.ORDER_WAIT_MS);
+    k.rp.handler(...fake('http://h/B', log, k)); await k.run(100); k.rp.stop();
+    assert.deepStrictEqual(order(log), ['abortA', 'abortB']);
+    assert.match(k.rp.failure() || '', /GET http:\/\/h\/B \(fetch\), next in recorded order, was not requested/); assert.strictEqual(k.rp.failureKind(), 'stall');
+    pass('the first failure and its kind are kept: a stall, then a refused request ->', k.rp.failureKind());
   }
   { // a request not in the recording is aborted and fails the run
     const k = stepped(har), log = [];
