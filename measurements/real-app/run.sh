@@ -5,8 +5,8 @@
 #   ./run.sh [--quick] [--profile DIR]
 #
 # --profile names a profile directory (default: sample/profile, the sample application
-# in this directory). --quick runs every measurement once; without it, every timing is
-# repeated 5 times and the sameness check runs 20 pairs. See README.md.
+# in this directory). --quick makes two of every loop a full run repeats; without it,
+# every timing is repeated 5 times and the sameness check runs 20 pairs. See README.md.
 #
 # Each run has an id and a private folder: <notes_dir>/<run id> for a profile that
 # names one (required outside this directory), .runs/<run id> (git-ignored) for the
@@ -43,7 +43,9 @@ die() { echo "[run] $*" >&2; exit 1; }
 
 # Keep the Mac from idle-sleeping while the run lasts; a sleep pauses the VM.
 if [[ -z ${MF_CAFFEINATED:-} ]]; then
-  MF_CAFFEINATED=1 exec caffeinate -i "$0" --profile "$PROFILE" $([[ $MODE == quick ]] && echo --quick)
+  again=(--profile "$PROFILE")
+  [[ $MODE != quick ]] || again+=(--quick)
+  MF_CAFFEINATED=1 exec caffeinate -i "$0" "${again[@]}"
 fi
 
 command -v limactl >/dev/null || die "limactl not found"
@@ -143,7 +145,10 @@ open_route() {
 
 finish() {
   local rc=$?
-  trap - EXIT INT TERM
+  # A second Ctrl-C or kill during the cleanup is ignored: it must not leave the
+  # subject's data or a running VM behind.
+  trap - EXIT
+  trap '' INT TERM
   if [[ -n $UNIT ]]; then vm sudo systemctl stop "$UNIT" >/dev/null 2>&1 || true; fi
   if ((ROUTE_FAULT)); then
     vm sudo bash -c 'bash /opt/mf/net.sh close && networkctl reconfigure eth0' >/dev/null 2>&1 || true
@@ -165,6 +170,8 @@ finish() {
   exit "$rc"
 }
 trap finish EXIT
+# An interrupt exits 130 through finish, whatever the signal (bash would otherwise exit
+# 143 on a TERM).
 trap 'exit 130' INT TERM
 
 if [[ $status != Running ]]; then
@@ -204,9 +211,20 @@ vm sudo chmod -R a+rX /data/profile
 
 # ------------------------------------------------------------------ install, then close the route
 # A full run always makes its own install and build, in its own window; a quick run
-# reuses a current one.
-if [[ $MODE == full ]] || vm sudo python3 -I /opt/mf/mf.py install-needed "$GP"; then
-  if [[ $MODE == full ]]; then fresh=fresh; else fresh=reuse; fi
+# reuses a current one. install-needed answers 10 (needed) or 11 (current); any other
+# exit is a failed check, and its error is in vm-stderr.log in the private folder.
+if [[ $MODE == full ]]; then
+  fresh=fresh
+else
+  need_rc=0
+  vm sudo python3 -I /opt/mf/mf.py install-needed "$GP" >/dev/null || need_rc=$?
+  case $need_rc in
+    10) fresh=reuse ;;
+    11) fresh='' ;;
+    *) die "checking whether an install is needed failed (exit $need_rc); the error is in the run's private folder" ;;
+  esac
+fi
+if [[ -n $fresh ]]; then
   say "install, with the route open"
   open_route
   install_rc=0

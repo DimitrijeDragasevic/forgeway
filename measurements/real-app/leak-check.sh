@@ -5,8 +5,12 @@
 #   leak-check.sh [--exclude DIR]... NAMES_DIR files PATH...   these files and directories
 #   leak-check.sh [--exclude DIR]... NAMES_DIR tree [PATH]...   the slice's files, tracked and
 #                                                              untracked, results/ and PATHs
-#   leak-check.sh [--exclude DIR]... NAMES_DIR range BASE..TIP every commit message and diff
-#                                                              in the range
+#   leak-check.sh [--exclude DIR]... NAMES_DIR range BASE..TIP every commit in the range:
+#                                                              author and committer, message,
+#                                                              and every diff as text (binary
+#                                                              files and merges included);
+#                                                              prints how many commits it
+#                                                              read and fails on none
 #
 # NAMES_DIR holds the lists the VM wrote for one run (mf.py write_names):
 #   catalog.txt  every name the restored database defines
@@ -14,7 +18,8 @@
 #   private.txt  the profile's private_names
 #   allow.txt    the profile's leak_allow
 #   manifest.txt each list's line count and sha256, as the VM computed them
-# The copies must match the manifest, or the check fails before scanning.
+# The copies must match the manifest, which must name each list once, or the check fails
+# before scanning; a folder without a manifest (put together by hand) fails too.
 #
 # The rule. Text and names are compared after lower-casing and removing "_" and "-".
 #   A private name is always checked and is found as a whole token (a run of letters,
@@ -49,18 +54,23 @@ DICT=/usr/share/dict/words
 for f in catalog profile private allow; do
   [[ -r $NAMES/$f.txt ]] || { echo "leak check: a names list is missing" >&2; exit 1; }
 done
-if [[ -r $NAMES/manifest.txt ]]; then
-  while read -r fname count sum; do
-    have_count=$(grep -c '' "$NAMES/$fname" || true)
-    have_sum=$(shasum -a 256 "$NAMES/$fname" | cut -c1-64)
-    if [[ $have_count != "$count" || $have_sum != "$sum" ]]; then
-      echo "names lists: do not match the machine's manifest"; exit 1
-    fi
-  done < "$NAMES/manifest.txt"
-  echo "names lists: match the machine's manifest"
-else
-  echo "names lists: no manifest"
+# Only a names folder a run wrote is accepted: its manifest names each of the four
+# lists once, with the count and hash the copy must have.
+if [[ ! -r $NAMES/manifest.txt ]]; then
+  echo "names lists: no manifest; use the names folder of a run (<run folder>/vm/names)"; exit 1
 fi
+listed=$(awk '{ print $1 }' "$NAMES/manifest.txt" | LC_ALL=C sort | tr '\n' ' ')
+if [[ $listed != "allow.txt catalog.txt private.txt profile.txt " ]]; then
+  echo "names lists: the manifest does not name each list once"; exit 1
+fi
+while read -r fname count sum; do
+  have_count=$(grep -c '' "$NAMES/$fname" || true)
+  have_sum=$(shasum -a 256 "$NAMES/$fname" | cut -c1-64)
+  if [[ $have_count != "$count" || $have_sum != "$sum" ]]; then
+    echo "names lists: do not match the machine's manifest"; exit 1
+  fi
+done < "$NAMES/manifest.txt"
+echo "names lists: match the machine's manifest"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mf-leak.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -83,7 +93,15 @@ case $MODE in
   range)
     [[ ${1:-} == *..* ]] || { echo "leak check: range needs BASE..TIP" >&2; exit 2; }
     top=$(git -C "$HERE" rev-parse --show-toplevel)
-    git -C "$top" log -p --no-color --no-ext-diff --format='commit %H%n%B' "$1" > "$work/range.txt" \
+    commits=$(git -C "$top" rev-list --count "$1") || { echo "leak check: reading the range failed" >&2; exit 1; }
+    echo "commits read: $commits"
+    # An empty range passes nothing: on main after a merge, BASE..HEAD with the default
+    # base holds no commit.
+    ((commits > 0)) || { echo "leak check: the range holds no commit; name the base (BASE..TIP)" >&2; exit 1; }
+    # Who made each commit, the message, and every diff as text (binary files too, and a
+    # merge's own changes).
+    git -C "$top" log -p --cc --text --no-color --no-ext-diff --no-mailmap \
+      --format='commit %H%nauthor %an <%ae>%ncommitter %cn <%ce>%n%B' "$1" > "$work/range.txt" \
       || { echo "leak check: reading the range failed" >&2; exit 1; }
     printf 'range\0%s\0' "$top" > "$list"
     ;;
@@ -164,6 +182,9 @@ perl -e '
       $ln++;
       if ($line =~ m{^diff --git a/(\S+) b/(\S+)}) {
         my ($pa, $pb) = ($1, $2); $file = $pb; $skip = grep { index($pa, $_) == 0 || index($pb, $_) == 0 } @rel;
+        $scanned++;
+      } elsif ($line =~ m{^diff --(?:cc|combined) (\S+)}) {
+        my $p = $1; $file = $p; $skip = grep { index($p, $_) == 0 } @rel;
         $scanned++;
       } elsif ($line =~ /^commit [0-9a-f]{40}$/) {
         $skip = 0;

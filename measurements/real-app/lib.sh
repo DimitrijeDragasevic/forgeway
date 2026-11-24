@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+# (Sourced, never run, so it has no shebang; the line above names its shell.)
 # Shared by run.sh and tests/faults.sh: the slice's provenance, the machine samples and
 # the rules that accept or reject a run. Sourced, with SLICE set to this directory.
 

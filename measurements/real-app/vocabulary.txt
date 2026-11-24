@@ -137,6 +137,7 @@ header
 headers
 held
 hits
+hold
 hook
 host
 http
@@ -159,6 +160,7 @@ keys
 kind
 known
 last
+late
 left
 letter
 level
@@ -265,6 +267,7 @@ python
 quick
 ran
 reached
+read
 readme
 ready
 real
@@ -288,6 +291,7 @@ restore
 restored
 restores
 results
+retries
 reused
 root
 route
@@ -348,6 +352,7 @@ test
 that
 the
 them
+then
 there
 this
 those

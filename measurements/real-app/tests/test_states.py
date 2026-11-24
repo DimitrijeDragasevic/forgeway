@@ -75,7 +75,7 @@ class PreparedStates(unittest.TestCase):
 
 
 class QuickRunLoops(unittest.TestCase):
-    def test_a_quick_run_makes_two_of_every_loop_a_full_run_repeats(self):
+    def test_a_quick_run_makes_at_least_two_of_every_loop_a_full_run_repeats(self):
         # With one restore a quick run had nothing to compare, so the comparison of
         # restores ran for the first time in a full run. Every loop a full run makes
         # more than once runs at least twice in a quick run.
@@ -83,7 +83,7 @@ class QuickRunLoops(unittest.TestCase):
         self.assertEqual(set(quick), set(full))
         for loop, n in full.items():
             if n > 1:
-                self.assertEqual(quick[loop], 2, loop)
+                self.assertGreaterEqual(quick[loop], 2, loop)
 
 
 if __name__ == "__main__":

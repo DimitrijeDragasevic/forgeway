@@ -27,24 +27,32 @@ grep -q '^create_main_cluster = false' /etc/postgresql-common/createcluster.conf
 apt-get install -y -qq "postgresql-$PG_MAJOR" "postgresql-client-$PG_MAJOR" >/dev/null
 systemctl disable --now postgresql >/dev/null 2>&1 || true
 
-# Node from nodejs.org, checked against the published SHA-256 list.
+# Node from nodejs.org, checked against the published SHA-256 list. Unpacked beside its
+# place and moved there whole, so that a setup cut off half-way leaves no node binary
+# that the check below would take for a complete install.
 if [ ! -x "/opt/node-v$NODE_VERSION/bin/node" ]; then
   tmp=$(mktemp -d)
   f="node-v$NODE_VERSION-linux-arm64.tar.xz"
   curl -fsSL -o "$tmp/$f" "https://nodejs.org/dist/v$NODE_VERSION/$f"
   curl -fsSL -o "$tmp/SHASUMS256.txt" "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
   (cd "$tmp" && grep " $f\$" SHASUMS256.txt | sha256sum -c - >/dev/null)
-  mkdir -p "/opt/node-v$NODE_VERSION"
-  tar -xJf "$tmp/$f" -C "/opt/node-v$NODE_VERSION" --strip-components=1
+  rm -rf "/opt/node-v$NODE_VERSION.new" && mkdir "/opt/node-v$NODE_VERSION.new"
+  tar -xJf "$tmp/$f" -C "/opt/node-v$NODE_VERSION.new" --strip-components=1
+  rm -rf "/opt/node-v$NODE_VERSION"
+  mv "/opt/node-v$NODE_VERSION.new" "/opt/node-v$NODE_VERSION"
   rm -rf "$tmp"
 fi
 for b in node npm npx; do ln -sf "/opt/node-v$NODE_VERSION/bin/$b" "/usr/local/bin/$b"; done
 
-# Playwright with its bundled Chromium, for the browser form of the session.
-mkdir -p /opt/mf-tools /opt/mf-browsers
+# Playwright with its bundled Chromium, for the browser form of the session. Installed
+# beside its place and moved there whole, for the same reason.
+mkdir -p /opt/mf-browsers
 if [ ! -d /opt/mf-tools/node_modules/playwright ]; then
-  (cd /opt/mf-tools && echo '{"private":true}' > package.json \
+  rm -rf /opt/mf-tools.new && mkdir /opt/mf-tools.new
+  (cd /opt/mf-tools.new && echo '{"private":true}' > package.json \
     && npm install --no-fund --no-audit --ignore-scripts "playwright@$PLAYWRIGHT_VERSION" >/dev/null)
+  rm -rf /opt/mf-tools
+  mv /opt/mf-tools.new /opt/mf-tools
 fi
 PLAYWRIGHT_BROWSERS_PATH=/opt/mf-browsers /opt/mf-tools/node_modules/.bin/playwright install --with-deps chromium >/dev/null
 

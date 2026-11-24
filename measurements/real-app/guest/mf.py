@@ -6,7 +6,8 @@
                                      when the profile says the build needs the network);
                                      only while the route out is open; reuse keeps a
                                      current install, fresh makes a new one
-  mf.py install-needed PROFILE_DIR   exit 0 when an install is needed, 1 when it is current
+  mf.py install-needed PROFILE_DIR   exit 10 when an install is needed, 11 when it is
+                                     current; any other exit is a failure of the check
   mf.py stage-a PROFILE_DIR MODE RUN_NAME
                                      measure stage A (MODE quick or full); refuses to
                                      start unless the route is closed
@@ -76,6 +77,9 @@ CHECK_IDS = (
     "browser_steps", "browser_not_redirected", "outbound_as_expected", "route_closed_end", "run_completed",
 )
 PHASES = ("start", "build", "dump", "restore", "golden", "control", "reps", "pairs", "browser", "end")
+# install-needed's answers: apart from 0, 1 and 2, so that a crash or a usage error is
+# never read as either answer.
+INSTALL_NEEDED, INSTALL_CURRENT = 10, 11
 
 LOG = None
 
@@ -140,6 +144,24 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def write_json_atomic(path, obj, mode=0o644):
+    """Writes obj under a temporary name beside path, then renames it over path: a
+    reader finds the earlier file, no file, or the whole new one, never a part."""
+    tmp = f"{path}.tmp"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, "w") as f:
+        json.dump(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def is_count(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
 def du_bytes(path):
     return int(run(["du", "-sb", path], capture=True).stdout.split()[0])
 
@@ -165,9 +187,12 @@ class Profile:
         self.pg_root = f"/data/pg/{self.name}"
         self.dump = f"/data/dumps/{self.name}.dump"
         self.network_build = bool(self.p["build"].get("network"))
-        n = self.p.get("prepared_tables_differing_all_columns")
-        if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        if not is_count(self.p.get("prepared_tables_differing_all_columns")):
             raise ValueError("profile.json must state prepared_tables_differing_all_columns")
+        exp = self.p.get("outbound_expected")
+        if exp is not None and not (isinstance(exp, dict) and set(exp) == {"packets", "lookups"}
+                                    and all(is_count(v) for v in exp.values())):
+            raise ValueError("outbound_expected must hold packets and lookups, each a count")
 
     def path(self, rel):
         return rel if os.path.isabs(rel) else os.path.join(self.dir, rel)
@@ -190,9 +215,7 @@ def load_secrets(prof: Profile):
             s[key] = secrets.token_hex(32)
             changed = True
     if changed:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(s, f)
+        write_json_atomic(path, s, 0o600)
     return s
 
 
@@ -266,12 +289,17 @@ def output_bytes(prof: Profile, root: str):
     return du_bytes(os.path.join(root, out)) if out and os.path.exists(os.path.join(root, out)) else None
 
 
+# What describes an install, beside its trees: the record install_current reads, and the
+# window file run.sh writes after the install and reads when a later run reuses it.
+INSTALL_RECORDS = ("install.json", "install.json.tmp", "install-window.txt")
+
+
 def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only=False):
     """With fresh, installs (and builds) again even when the kept install is current:
     a full run measures its own install and build."""
     key, node = install_key(prof)
     if check_only:
-        return 1 if install_current(prof, key) else 0
+        return INSTALL_CURRENT if install_current(prof, key) else INSTALL_NEEDED
     _, private = prof.run_dirs(run_name)
     os.makedirs(private, exist_ok=True)
     if not fresh and install_current(prof, key):
@@ -282,8 +310,21 @@ def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only
         return 1
     root = prof.app_root
     os.makedirs(root, exist_ok=True)
+    # The records go before any tree changes, and the new record is written only once
+    # everything it describes is complete: an install that fails or is cut off at any
+    # point leaves no record, so the next run installs again.
+    for rec in INSTALL_RECORDS:
+        if os.path.lexists(f"{root}/{rec}"):
+            os.unlink(f"{root}/{rec}")
     for sub in ("live", "golden", "buildrep", "built", "installed"):
         btrfs_delete(f"{root}/{sub}")
+    # The application user's home holds the package manager's cache; emptied, so that an
+    # install's time and window do not depend on what earlier runs fetched. The harness's
+    # own tools are under /opt, not here.
+    home = f"{root}/home"
+    if os.path.isdir(home):
+        shutil.rmtree(home)
+    os.makedirs(home)
     installed = f"{root}/installed"
     run(["btrfs", "subvolume", "create", installed], capture=True)
     tar = os.path.join(prof.dir, "source.tar.gz")
@@ -291,8 +332,7 @@ def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only
         run(["tar", "-xzf", tar, "-C", installed])
     else:
         run(["cp", "-a", os.path.join(prof.dir, "source") + "/.", installed])
-    os.makedirs(f"{root}/home", exist_ok=True)
-    run(["chown", "-R", "mfapp:mfapp", installed, f"{root}/home"])
+    run(["chown", "-R", "mfapp:mfapp", installed, home])
     say("install: running")
     rc, seconds = timed_app_command(prof, "install", installed, f"{private}/install.log")
     if rc != 0:
@@ -313,8 +353,7 @@ def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only
                          "size_output_bytes": output_bytes(prof, built)}
         run(["btrfs", "property", "set", "-ts", built, "ro", "true"])
     run(["btrfs", "property", "set", "-ts", installed, "ro", "true"])
-    with open(f"{root}/install.json", "w") as f:
-        json.dump(info, f)
+    write_json_atomic(f"{root}/install.json", info)
     say(f"install: done in {info['seconds']} s")
     return 0
 
@@ -795,7 +834,8 @@ class StageA:
         root = self.prof.app_root
         btrfs_delete(f"{root}/live")
         btrfs_delete(f"{root}/golden")
-        info = json.load(open(f"{root}/install.json"))
+        with open(f"{root}/install.json") as f:
+            info = json.load(f)
         # A quick run may reuse an install (and a build made with it) from an earlier run;
         # a full run measures its own.
         measured = int(info.get("run") == self.run_name)
@@ -1102,13 +1142,19 @@ class StageA:
         return self.check(cid, state == "closed" and net.returncode == 0, probes_blocked=blocked, probes_reached=reached,
                           probes_without_route=no_route, rule_set_closed=int(state == "closed"))
 
+    COUNTERS = ("app_out", "app_dns", "postgres_out", "other_out")
+
     def counters(self):
+        """The guard's four counters. A counter that is missing or not a number (nft could
+        not read it) raises, so that it is never taken for zero."""
         out = run(["bash", f"{HERE}/net.sh", "counters"], capture=True).stdout
         counts = {}
         for line in out.splitlines():
             parts = line.split()
-            if parts:
-                counts[parts[0]] = int(parts[1]) if len(parts) > 1 else 0
+            if len(parts) == 2 and parts[1].isdigit():
+                counts[parts[0]] = int(parts[1])
+        if set(counts) != set(self.COUNTERS):
+            raise RuntimeError("the guard's counters could not be read")
         return counts
 
     def outbound(self, counters0, journal_since):
@@ -1141,8 +1187,9 @@ class StageA:
     def run(self):
         t_run = time.monotonic()
         aborted = False
-        tcpdump = None
+        tcpdump = dns_log = None
         started = False
+        counters0 = journal_since = None
         try:
             self.sec = load_secrets(self.prof)
             if not self.route_check("route_closed_start", "net-start.txt"):
@@ -1153,8 +1200,9 @@ class StageA:
             time.sleep(1.1)
             counters0 = self.counters()
             journal_since = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            dns_log = open(f"{self.private}/dns-lookups.txt", "w")
             tcpdump = subprocess.Popen(["tcpdump", "-i", "lo", "-n", "-l", "-tttt", "udp port 53 or tcp port 53"],
-                                       stdout=open(f"{self.private}/dns-lookups.txt", "w"), stderr=subprocess.DEVNULL)
+                                       stdout=dns_log, stderr=subprocess.DEVNULL)
             for phase, fn in (("build", self.phase_build), ("dump", self.phase_dump), ("restore", self.phase_restore),
                               ("golden", self.phase_golden), ("control", self.phase_control), ("reps", self.phase_reps),
                               ("pairs", self.phase_pairs), ("browser", self.phase_browser)):
@@ -1176,10 +1224,23 @@ class StageA:
                 note(traceback.format_exc())
             if tcpdump:
                 tcpdump.terminate()
+            if dns_log:
+                dns_log.close()
         if started:
-            # Read before the end check, whose probes would otherwise be counted.
-            self.outbound(counters0, journal_since)
-            self.route_check("route_closed_end", "net-end.txt")
+            # Read before the end check, whose probes would otherwise be counted. A failed
+            # reading fails the run (run_completed); the end check and the outputs follow.
+            try:
+                if counters0 is None:
+                    raise RuntimeError("no first reading of the counters")
+                self.outbound(counters0, journal_since)
+            except Exception:  # noqa: BLE001
+                aborted = True
+                note(traceback.format_exc())
+            try:
+                self.route_check("route_closed_end", "net-end.txt")
+            except Exception:  # noqa: BLE001
+                note(traceback.format_exc())
+                self.check("route_closed_end", False)
         self.check("run_completed", not aborted, phase=PHASES.index(self.phase))
         self.sample("run", mode=self.mode, minutes=round((time.monotonic() - t_run) / 60, 1), phase=PHASES.index(self.phase))
         self.write_outputs()
@@ -1375,7 +1436,9 @@ def summary_md(samples, checks, mode, network_build):
                    f"{fmt(stats([s['bytes'] for s in bs]))} | {fmt(stats([s['items'] for s in bs]))} |")
     o = by["outbound"][0] if by["outbound"] else {}
     out += ["", "## Sent toward the outside between the start check and the end check", "",
-            "Read after the start check and again before the end check's probes, so neither check is in it.", "",
+            "Read after the start check and again before the end check's probes. The application's and the "
+            "database's counts hold neither check's probes. The count for everything else can hold the local "
+            "resolver's late retries of the start check's lookups.", "",
             "| | count |", "|---|---|",
             f"| packets from the application, dropped by the guest firewall | {o.get('app_out', 'none')} |",
             f"| distinct destinations of those packets | {o.get('app_destinations', 'none')} |",

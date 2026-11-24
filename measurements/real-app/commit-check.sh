@@ -5,8 +5,11 @@
 #   commit-check.sh NAMES_DIR [BASE]     BASE defaults to main
 #
 # NAMES_DIR is the names folder of a real profile's latest run (in its private notes,
-# <notes_dir>/<run>/vm/names); run.sh prints this command with it after such a run.
-# Prints the two checks' counts; exits 1 when either finds anything.
+# <notes_dir>/<run>/vm/names); run.sh prints this command with it after such a run. A
+# folder without the run's manifest is refused. A range with no commit fails: after the
+# merge, on main, name the base.
+# Prints the two checks' counts, the number of commits read among them; exits 1 when
+# either finds anything or cannot run.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NAMES=${1:?usage: commit-check.sh NAMES_DIR [BASE]}

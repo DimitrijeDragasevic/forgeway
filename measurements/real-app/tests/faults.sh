@@ -2,8 +2,8 @@
 # Fault tests: inject one fault at a time and expect the named check to fail.
 #
 #   tests/faults.sh        the host-side rules, offline: dirty tree, failed machine
-#                          sample, a planted name, the commit check, a word outside
-#                          the vocabulary
+#                          sample, a planted name, the names folder's manifest, the
+#                          commit check, the slice hash, a word outside the vocabulary
 #   tests/faults.sh --vm   also six quick runs of the sample in the VM, each with one
 #                          fault: wrong item count, failing prepare hook, a write outside
 #                          the profile's tables, a wrong count of tables that differ in
@@ -91,16 +91,32 @@ echo "extra" >> "$names/catalog.txt"
 result "$([[ $? == 1 ]] && grep -q "do not match" "$WORK/out" && echo 1 || echo 0)" "names copy differs from the machine's manifest: the leak check fails"
 manifest
 
+# Only a names folder a run wrote is accepted: one put together by hand has no manifest.
+mv "$names/manifest.txt" "$WORK/manifest.kept"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -q "no manifest" "$WORK/out" && echo 1 || echo 0)" "names folder without a manifest: the leak check fails"
+grep -v '^allow.txt ' "$WORK/manifest.kept" > "$names/manifest.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -q "does not name each list once" "$WORK/out" && echo 1 || echo 0)" \
+  "manifest that leaves a list out: the leak check fails"
+mv "$WORK/manifest.kept" "$names/manifest.txt"
+
 # ------------------------------------------------------------------ commit check
 # A scratch repository with the two checks in its slice: main holds them, the branch
 # adds commits on top. commit-check.sh scans BASE..HEAD and the slice's working tree.
 cc=$WORK/cc; mkdir -p "$cc/s"; cp "$SLICE/leak-check.sh" "$SLICE/commit-check.sh" "$cc/s/"
 gitc() { git -C "$cc" "$@"; }
-commit() {  # MESSAGE: commits the index onto the current branch; fast-import needs no git identity
+# commit MESSAGE: commits the index onto the current branch; fast-import needs no git
+# identity. AUTHOR and COMMITTER ("name <email>") set the commit's identities, MERGE a
+# second parent.
+commit() {
   local br parent
   br=$(gitc symbolic-ref HEAD); parent=$(gitc rev-parse -q --verify HEAD)
-  { printf 'commit %s\ncommitter t <t@t> 0 +0000\ndata %d\n%s\n' "$br" "${#1}" "$1"
+  { printf 'commit %s\n' "$br"
+    [[ -z ${AUTHOR:-} ]] || printf 'author %s 0 +0000\n' "$AUTHOR"
+    printf 'committer %s 0 +0000\ndata %d\n%s\n' "${COMMITTER:-t <t@t>}" "${#1}" "$1"
     [[ -z $parent ]] || echo "from $parent"
+    [[ -z ${MERGE:-} ]] || echo "merge $MERGE"
     echo deleteall
     gitc ls-files -s | awk -F '\t' '{ split($1, m, " "); print "M " m[1] " " m[2] " " $2 }'
   } | gitc fast-import --quiet
@@ -108,8 +124,35 @@ commit() {  # MESSAGE: commits the index onto the current branch; fast-import ne
 gitc init -q -b main; gitc add -A; commit base; gitc checkout -qb slice
 echo "plain words" > "$cc/s/notes.txt"; gitc add -A; commit "a clean commit"
 "$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
-result "$([[ $? == 0 ]] && grep -qx 'commit check: passed' "$WORK/out" && echo 1 || echo 0)" \
-  "commit check, clean branch and tree: passes"
+result "$([[ $? == 0 ]] && grep -qx 'commit check: passed' "$WORK/out" && grep -qx '  commits read: 1' "$WORK/out" \
+  && echo 1 || echo 0)" "commit check, clean branch and tree: passes and says it read 1 commit"
+# After the merge, on main, the default base gives an empty range; it must not pass.
+"$cc/s/commit-check.sh" "$names" HEAD > "$WORK/out" 2>&1
+result "$([[ $? == 1 ]] && grep -qx '  commits read: 0' "$WORK/out" && grep -q 'name the base' "$WORK/out" && echo 1 || echo 0)" \
+  "commit check, a range with no commit: fails and asks for the base"
+AUTHOR='Kestrelmoor <a@a>' commit "a commit by a made-up author"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx '  hits: 1' "$WORK/out" && echo 1 || echo 0)" "commit check, private name as a commit's author: fails"
+gitc reset -q --hard HEAD~1
+AUTHOR='t <t@t>' COMMITTER='t <t@kestrelmoor.example>' commit "a commit with a made-up committer address"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx '  hits: 1' "$WORK/out" && echo 1 || echo 0)" "commit check, private name in the committer's address: fails"
+gitc reset -q --hard HEAD~1
+printf 'bin\0ary qzxwidget_vault\n' > "$cc/s/blob.bin"; gitc add -A; commit "a binary file"
+gitc rm -q "$cc/s/blob.bin"; commit "binary file taken out again"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, catalog name in a binary file taken out by a later commit: fails"
+gitc reset -q --hard HEAD~2
+# A merge whose own result adds a file that neither parent has. Only the range is
+# scanned, and no later commit takes the file out, so the merge's own diff is the one
+# place the name shows.
+tip=$(gitc rev-parse HEAD); gitc checkout -q -b side; commit "a side commit"; side=$(gitc rev-parse HEAD)
+gitc checkout -q slice
+echo "a qzxwidget_vault line" > "$cc/s/merged.txt"; gitc add -A; MERGE=$side commit "a merge"
+"$cc/s/leak-check.sh" "$names" range main..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, catalog name added by a merge itself: fails"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
 commit "touches the Kestrelmoor case"
 "$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
 result "$([[ $? == 1 ]] && grep -qx '  hits: 1' "$WORK/out" && grep -qx 'commit check: FAILED' "$WORK/out" && echo 1 || echo 0)" \
@@ -126,6 +169,17 @@ result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, catalog name in an 
 rm -r "$cc/s/results"
 "$cc/s/commit-check.sh" "$names" absent-base > "$WORK/out" 2>/dev/null
 result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, a base that does not exist: fails"
+
+# ------------------------------------------------------------------ provenance
+# The slice hash covers the files a run uses: README.md, whose results table is written
+# after the run, and results/ are outside it; run.sh is in it.
+ph=$WORK/ph; mkdir -p "$ph/s/results"; git -C "$ph" init -q
+echo a > "$ph/s/run.sh"; echo a > "$ph/s/README.md"; echo a > "$ph/s/results/x"; git -C "$ph" add -A
+h0=$(SLICE=$ph/s slice_hash)
+echo b >> "$ph/s/README.md"; echo b >> "$ph/s/results/x"; h1=$(SLICE=$ph/s slice_hash)
+echo b >> "$ph/s/run.sh"; h2=$(SLICE=$ph/s slice_hash)
+result "$([[ -n $h0 && $h0 == "$h1" ]] && echo 1 || echo 0)" "slice hash: a change to README.md or results/ leaves it"
+result "$([[ $h1 != "$h2" ]] && echo 1 || echo 0)" "slice hash: a change to run.sh moves it"
 
 # ------------------------------------------------------------------ vocabulary
 mkdir "$WORK/res"

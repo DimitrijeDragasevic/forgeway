@@ -11,11 +11,13 @@
 #   FAKE_VM         stopped (default), running or absent: the VM before the run
 #   FAKE_LIMA       yq_fail, edit_fail or start_fail
 #   FAKE_SETUP      done (default), needed or fail
-#   FAKE_INSTALL    reuse (default), needed or fail
+#   FAKE_INSTALL    reuse (default): install-needed answers current; needed: it answers
+#                   needed; crash: it fails as a crash would; fail: the install fails
 #   FAKE_NET        close_fail: closing the route fails; open: the route check fails
 #   FAKE_BUSY       yes: an earlier stage unit is active
 #   FAKE_STAGE      ok (default), failed, planted, word, no_names, no_exit, foreign_exit, stray,
-#                   or interrupt: the stage keeps running and run.sh gets a TERM while it waits
+#                   interrupt: the stage keeps running and run.sh gets a TERM while it waits,
+#                   or interrupt_twice: the same, and a second TERM during the cleanup's scrub
 #   FAKE_POWER      ac (default) or battery: power at the start of the run
 #   FAKE_POWER_END  battery: power turns to battery while the stage runs
 #   FAKE_SLEEP      yes: the power log holds a sleep during the stage
@@ -35,7 +37,7 @@ if [[ ! -e $st/init ]]; then
     stopped) echo Stopped > "$st/vm-status" ;;
     running) echo Running > "$st/vm-status" ;;
   esac
-  if [[ ${FAKE_SETUP:-done} == done ]]; then mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"; fi
+  if [[ ${FAKE_SETUP:-done} == "done" ]]; then mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"; fi
 fi
 
 # A VM path in the fake VM's folder; also maps the paths inside a shell string.
@@ -126,6 +128,7 @@ stage() {
   case ${FAKE_STAGE:-ok} in
     no_exit) ;;
     interrupt) touch "$st/interrupt" "$st/stage-active" ;;
+    interrupt_twice) touch "$st/interrupt" "$st/stage-active" "$st/second-signal" ;;
     foreign_exit) echo "another-run 0" > "$vr/exit" ;;
     *) echo "$run $rc" > "$vr/exit" ;;
   esac
@@ -144,8 +147,16 @@ case $cmd in
     sh -c "$(map "$2")" ;;
   python3)
     case $3 in
-      scrub) exit 0 ;;
-      install-needed) [[ ${FAKE_INSTALL:-reuse} != reuse ]] ;;
+      scrub)
+        # The second interrupt: the scrub after the stage (the cleanup's) sends run.sh a TERM.
+        if [[ -e $st/second-signal ]]; then rm -f "$st/second-signal"; kill -TERM "$PPID"; fi
+        exit 0 ;;
+      install-needed)   # 10 needed, 11 current, as mf.py answers
+        case ${FAKE_INSTALL:-reuse} in
+          reuse) exit 11 ;;
+          crash) echo "fake-host: install-needed crashed" >&2; exit 1 ;;
+          *) exit 10 ;;
+        esac ;;
       *) echo "fake-host: mf.py $3 is not handled" >&2; exit 97 ;;
     esac ;;
   bash)
@@ -176,9 +187,9 @@ case $cmd in
     case $unit in
       mf-netwin-install)
         [[ ${FAKE_INSTALL:-} != fail ]] || exit 1
-        gp=${@: -4:1}   # ... mf.py install /data/profile/NAME RUN_NAME COMMIT fresh|reuse
-        mkdir -p "$(dirname "$(map "$outfile")")" "$VMD/data/app/$(basename "$gp")"
-        echo "${@: -2:1} ${@: -1}" > "$st/install-args"   # the commit and fresh|reuse
+        a=("$@"); n=${#a[@]}   # ... mf.py install /data/profile/NAME RUN_NAME COMMIT fresh|reuse
+        mkdir -p "$(dirname "$(map "$outfile")")" "$VMD/data/app/$(basename "${a[n-4]}")"
+        echo "${a[n-2]} ${a[n-1]}" > "$st/install-args"   # the commit and fresh|reuse
         echo "10:00:00 install done" > "$(map "$outfile")" ;;
       mf-stage-a-*) stage "${*: -1}" "$(dirname "$outfile")" ;;
       *) echo "fake-host: unit $unit is not handled" >&2; exit 97 ;;

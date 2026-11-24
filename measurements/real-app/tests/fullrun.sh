@@ -33,6 +33,7 @@ git -C "$REPO" add -A
   git -C "$REPO" ls-files -s | awk -F '\t' '{ split($1, m, " "); print "M " m[1] " " m[2] " " $2 }'
 } | git -C "$REPO" fast-import --quiet
 git -C "$REPO" symbolic-ref HEAD refs/heads/fixture
+# shellcheck disable=SC2034  # read by the functions of lib.sh, sourced below
 SLICE=$S
 # shellcheck source=../lib.sh
 . "$S/lib.sh"
@@ -117,6 +118,11 @@ result "$([[ $RC == 0 && $windows == "install, earlier run: window destinations 
   && echo 1 || echo 0)" "quick-reuse: a quick run reuses a current install and reports its earlier window"
 rm -rf "$S/results/sample/quick"
 
+fullrun quick-needed FAKE_VM=running FAKE_VM_DIR="$WORK/fake/created/vm" FAKE_INSTALL=needed -- --quick
+result "$([[ $RC == 0 && $(cat "$FAKE/state/install-args" 2>/dev/null) == *" reuse" ]] && echo 1 || echo 0)" \
+  "quick-needed: a quick run whose install is not current installs, in reuse mode"
+rm -rf "$S/results/sample/quick"
+
 fullrun outside -- --profile "$P/outside"
 result "$([[ $RC == 0 && $VM_END == Stopped && -s $S/results/outside/full/checks.txt && -s $NOTES/outside/out/checks.txt \
   && -s $WORK/fake/outside/vm/data/dumps/outside.dump && -s $WORK/fake/outside/vm/data/profile/outside/source.tar.gz ]] && echo 1 || echo 0)" \
@@ -152,12 +158,29 @@ fullrun busy FAKE_BUSY=yes; refused busy "an earlier stage is still running"
 fullrun no-exit FAKE_STAGE=no_exit; refused no-exit "the stage ended without an exit file"
 fullrun foreign-exit FAKE_STAGE=foreign_exit; refused foreign-exit "the exit file belongs to another run"
 
+# cleanup_order LOG: 1 when the log holds, in this order, the stop of the stage unit, a
+# scrub of the VM and the stop of the VM (the README's order for an interrupt).
+cleanup_order() {
+  awk 'step == 0 && /systemctl stop mf-stage-a-/ { step = 1; next }
+       step == 1 && /mf\.py scrub/ { step = 2; next }
+       step == 2 && /^limactl stop / { step = 3 }
+       END { print (step == 3) ? 1 : 0 }' "$1"
+}
 # A TERM while run.sh waits for the stage (a Ctrl-C, a kill): the cleanup stops the
-# stage unit and the VM, the run exits non-zero and nothing reaches results/.
+# stage unit, scrubs the VM and stops it, the run exits 130 and nothing reaches results/.
 fullrun interrupt FAKE_STAGE=interrupt
-result "$([[ $RC != 0 && $TERM_OUT == *"stopped early"* && $VM_END == Stopped && ! -e $S/results/sample/full \
-  && ! -e $PRIVATE/acceptance.txt ]] && grep -q 'systemctl stop mf-stage-a-interrupt' "$FAKE/calls.log" && echo 1 || echo 0)" \
-  "interrupt: a signal during the stage runs the cleanup (stage unit and VM stopped), exits non-zero and writes no results"
+result "$([[ $RC == 130 && $TERM_OUT == *"stopped early"* && $VM_END == Stopped && ! -e $S/results/sample/full \
+  && ! -e $PRIVATE/acceptance.txt && $(cleanup_order "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
+  "interrupt: a signal during the stage stops the stage unit, scrubs the VM, then stops it; exits 130 and writes no results"
+# A second TERM during the cleanup's scrub is ignored: the cleanup still ends with the VM stopped.
+fullrun interrupt-twice FAKE_STAGE=interrupt_twice
+result "$([[ $RC == 130 && $TERM_OUT == *"stopped early"* && $VM_END == Stopped && ! -e $FAKE/state/second-signal \
+  && $(cleanup_order "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
+  "interrupt-twice: a second signal during the cleanup's scrub is ignored; the VM is still stopped and the exit is 130"
+# A check for an install that fails (neither answer) stops a quick run before any install.
+fullrun install-check-fails FAKE_INSTALL=crash -- --quick
+refused install-check-fails "checking whether an install is needed failed (exit 1)"
+result "$([[ ! -e $FAKE/state/install-args ]] && echo 1 || echo 0)" "install-check-fails: nothing is installed"
 
 # ------------------------------------------------------------------ rejections
 fullrun stage-failed FAKE_STAGE=failed; rejected stage-failed stage_failed
