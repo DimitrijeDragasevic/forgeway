@@ -133,6 +133,11 @@ Each check and its result is written to `checks.txt`.
 
 Before any recording, `vm/measure.sh` runs `test/replay-order.js` (20 runs per build, output in `replay-order-test.txt`). It replays `slow` from a made-up recording in which all eight first answers become ready at the same moment in the reverse of request order, and fails unless every run was released in recorded order and consumed by the page in release order. The release that sent ready answers in one event-loop turn fails it. A failure stops the measurement.
 
+Two tests run on the host from a clean checkout, without the machine:
+
+- `node test/replay-queue.js` proves the ordered replay's queue with stand-in routes and no browser: recorded order, recorded delay, one answer at a time spaced by the release gap (one at a time also at gap 0), the bounded wait, how renderer-made answers are ordered, and the refusal of unknown requests and of recordings without `_arrival`.
+- `test/run-sim.sh` runs the real `run.sh` on committed copies of the slice with stand-ins for `limactl`, `pmset` and `caffeinate`. It proves that an accepted run replaces its destination, that every rejection, refusal and interruption leaves it unchanged, and that accepted results are never deleted before their replacement is in place, whichever acceptance step was interrupted. It covers another machine seen only in a middle sample by shortening the sampling interval with `BD_TEST_SAMPLE_S`, which `run.sh` honours only under the test's stand-in `limactl` and otherwise refuses to start with (exit 2).
+
 `run.sh` accepts a run only when every step and every check passed, the output was copied out of the VM, and `pmset -g log` shows no host `Sleep` entry between start and end. A sleeping host pauses the VM, which changes timing-dependent results. A full run or a repeat is also rejected when another `mf-*` machine shows as Running in any sample or in the listing at the end.
 
 ## Outputs

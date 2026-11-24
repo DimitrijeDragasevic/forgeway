@@ -24,6 +24,17 @@ STAGE="$HERE/.staging" OLD="$HERE/.replaced" JOURNAL="$HERE/.accepting"
 SOURCES="site harness test vm"
 refuse() { local code=$1; shift; echo "not starting: $*" >&2; exit "$code"; }
 
+# Test only: BD_TEST_SAMPLE_S shortens the machine-sampling interval so test/run-sim.sh can place a sample inside a
+# run. It is honoured only under that test's stand-in limactl; with any other limactl the run refuses to start, so the
+# variable left in an environment cannot change a real run.
+SAMPLE_S=30
+if [ -n "${BD_TEST_SAMPLE_S:-}" ]; then
+  [ "$(limactl --version 2>/dev/null || true)" = "limactl stand-in for test/run-sim.sh" ] ||
+    refuse 2 "BD_TEST_SAMPLE_S is set but limactl is not the stand-in of test/run-sim.sh; unset it"
+  [[ "$BD_TEST_SAMPLE_S" =~ ^[1-9][0-9]*$ ]] || refuse 2 "BD_TEST_SAMPLE_S must be a whole number of seconds"
+  SAMPLE_S=$BD_TEST_SAMPLE_S
+fi
+
 # Acceptance. JOURNAL names the destination; then the destination is moved to .replaced, .staging moved in, and
 # .replaced deleted. Each step is skipped once done, so calling this again finishes an interrupted acceptance, and
 # .replaced is deleted only after the accepted output has reached the destination.
@@ -97,8 +108,8 @@ caffeinate -i -w $$ &
   echo "uncommitted changes in $SOURCES run.sh: ${DIRTY:-none}"
   echo "sources hash (SHA-256 of the sorted SHA-256 list of the $SRC_FILES files in $SOURCES): $SRC_HASH"
 } > "$STAGE/source.txt"
-# Running machines, sampled about every 30 s from here to the end of the run.
-( while :; do echo "$(date '+%H:%M:%S') running: $(limactl list --format '{{.Name}} {{.Status}}' | awk '$2 == "Running" {print $1}' | paste -sd' ' -)"; sleep 30; done ) > "$STAGE/.samples" 2>&1 &
+# Running machines, sampled every SAMPLE_S seconds from here to the end of the run.
+( while :; do echo "$(date '+%H:%M:%S') running: $(limactl list --format '{{.Name}} {{.Status}}' | awk '$2 == "Running" {print $1}' | paste -sd' ' -)"; sleep "$SAMPLE_S"; done ) > "$STAGE/.samples" 2>&1 &
 SAMPLER=$!
 
 state=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
@@ -134,7 +145,7 @@ END_TS=$(date '+%Y-%m-%d %H:%M:%S'); END_VMS=$(limactl list); others_end=$(other
   echo "run window: $START_TS .. $END_TS"
   echo "power at start:"; echo "$START_BATT"; echo "power at end:"; power
   echo "machines at start (limactl list):"; echo "$START_VMS"; echo "machines at end (limactl list):"; echo "$END_VMS"
-  echo "machines running, sampled about every 30 s:"; cat "$STAGE/.samples"
+  echo "machines running, sampled about every $SAMPLE_S s:"; cat "$STAGE/.samples"
   echo "host Sleep entries in the window (pmset -g log):"
   pmset -g log | awk -v s="$START_TS" -v e="$END_TS" '$3 ~ /^[+-][0-9]+$/ && $4 == "Sleep" && ($1 " " $2) >= s && ($1 " " $2) <= e' | cut -c1-200
   echo "(end of list)"
