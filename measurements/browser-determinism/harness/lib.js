@@ -13,6 +13,8 @@ const READY_VT_MS = 512;  // virtual time within which a page's completion flag 
 const WAIT_REAL_MS = 20000;       // real-time limit for any wait in the real-time modes
 const ORDER_WAIT_MS = 5000;       // ordered replay: how long the next answer in recorded order may stay unrequested
 const RENDERER_TYPES = new Set(['image', 'font', 'media']); // ordered replay: renderer-made answers, kept in their own order
+const FULL_RUNS = 100;            // runs per page and mode in a full run
+const RELEASE_GAP_MS = 5;         // ordered replay: host time after each fulfil before the next answer goes out
 
 function browserPaths() {
   const root = process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -32,8 +34,8 @@ const launchOptions = (build, args = []) => (build === 'shell' ? { executablePat
 const MODE_LIST = [
   ['1',   { build: 'full',  base: null, adds: 'Chromium (full build, new headless) with Playwright\'s default launch flags; no controls' }],
   ['2',   { build: 'full',  base: '1',   replay: 'har', adds: 'network answered by Playwright\'s HAR replay (routeFromHAR)' }],
-  ['2o',  { build: 'full',  base: '1',   replay: 'ordered', adds: 'network answered by the ordered replay (recorded order and recorded delay)' }],
-  ['2ot', { build: 'full',  base: '2o',  replay: 'ordered', total: true, adds: 'every answer in recorded order, renderer-made requests (image, font, media) included' }],
+  ['2o',  { build: 'full',  base: '1',   replay: 'ordered', adds: 'network answered by the ordered replay (recorded order, recorded delay, one answer at a time with a fixed gap)' }],
+  ['2ot', { build: 'full',  base: '2o',  replay: 'ordered', total: true, adds: 'every answer in recorded order, renderer-made ones (image, font, media) included; answers are ordered, requests are not' }],
   ['3h',  { build: 'full',  base: '2',   replay: 'har', clock: true, inject: true, adds: 'injected clock (Playwright page.clock) and injected random sources' }],
   ['3',   { build: 'full',  base: '2o',  replay: 'ordered', clock: true, inject: true, adds: 'injected clock (Playwright page.clock) and injected random sources' }],
   ['1s',  { build: 'shell', base: '1',   adds: 'chrome-headless-shell build instead of the full build' }],
@@ -51,6 +53,14 @@ const modeArgs = M => (M.frames ? FRAME_FLAGS : []);
 // Playwright's actionability wait needs rendered frames; under virtual time with frame control the harness issues
 // frames only between actions, so the wait never ends. Only those modes click with force (see controls.json).
 const forceClicks = M => !!(M.vt && M.frames);
+// What else a mode changes in how the harness drives the page, besides the control it adds (the table's legend).
+function alsoChanges(M) {
+  const x = [];
+  if (M.vt) x.push(`waits are fixed virtual-time budgets (${NAV_VT_MS} ms for load, ${STEP_MS} ms after each action, ${READY_VT_MS} ms for a page's completion flag), not waits for a condition in real time`);
+  if (forceClicks(M)) x.push('clicks are forced (no actionability wait)');
+  if (M.frames) x.push('the screenshot is taken by beginFrame, not page.screenshot');
+  return x.join('; ') || '—';
+}
 
 // ---- page time drivers. Interface: nav(url), adv(ms), after(cond, vtMs), capture() -> { shot, dom }, stop().
 // after(cond): real-time drivers wait until cond holds and then give STEP_MS; virtual-time drivers give a fixed
@@ -131,52 +141,80 @@ function vtDriver(page, cdp, ticksBase, frames) {
   };
 }
 
-// Ordered replay: answers come from the recording, released in the order the recording received them, each no
-// earlier than its recorded duration after the page asked for it. Answers to requests the renderer makes during
-// style and layout (RENDERER_TYPES) are kept out of that order: under frame control such a request is sent only
-// when a frame is issued, so holding script answers for it deadlocks. They are ordered among themselves, but only
-// against those already requested: one waits for an earlier-recorded renderer answer that is pending, never for a
-// request that has not been made. total: true puts every answer in the one order (mode 2ot). A request that is not
-// in the recording, or an answer that cannot be released because the request recorded before it does not arrive
-// within ORDER_WAIT_MS, fails the run (failure() returns the reason). Returns the route handler.
-function orderedReplay(harFile, { total = false } = {}) {
+// Ordered replay: answers come from the recording, released in recorded order: the order in which the recording run's
+// answers arrived (Playwright's response events), a sequence number record-har.js stores in each HAR entry as _arrival. Each answer is released no
+// earlier than its recorded duration after the page asked for it.
+// Answers to requests the renderer makes during style and layout (RENDERER_TYPES) are kept out of the page-made order:
+// under frame control such a request is sent only when a frame is issued, so holding script answers for it deadlocks.
+// Among themselves they keep recorded order, but only against those already requested: one waits for an
+// earlier-recorded renderer answer that is pending, never for a request that has not been made. total: true puts every
+// answer in the one order (mode 2ot).
+// Releases are serialised: one answer at a time, each after the previous fulfil has resolved and then gapMs of host
+// time (RELEASE_GAP_MS). Order alone is not enough: answers fulfilled in the same event-loop turn reach the page in
+// either order (controls.json, release-gap series). When a page-made and a renderer-made answer are both releasable, the
+// one earlier in recorded order goes first.
+// A request that is not in the recording fails the run, and so does an answer that has waited ORDER_WAIT_MS since its
+// delay passed for a request recorded before it that has not been made (failure() returns the reason).
+function orderedReplay(harFile, { total = false, gapMs = RELEASE_GAP_MS } = {}) {
   const har = JSON.parse(fs.readFileSync(harFile, 'utf8'));
-  const all = har.log.entries.map((e, i) => ({ e, i, key: e.request.method + ' ' + e.request.url,
-    renderer: !total && RENDERER_TYPES.has(e._resourceType),
-    end: Date.parse(e.startedDateTime) + e.time, delay: Math.max(0, Math.round(e.time)), route: null, ready: false, released: false }))
-    .sort((a, b) => a.end - b.end || a.i - b.i);
+  const all = har.log.entries.map((e, i) => {
+    if (!Number.isInteger(e._arrival)) throw new Error(`${harFile}: entry ${i} has no _arrival; record with harness/record-har.js`);
+    return { e, key: e.request.method + ' ' + e.request.url, type: e._resourceType, seq: e._arrival,
+      renderer: !total && RENDERER_TYPES.has(e._resourceType), delay: Math.max(0, Math.round(e.time)),
+      route: null, ready: false, readyAt: 0, released: false };
+  }).sort((a, b) => a.seq - b.seq);
   const entries = all.filter(x => !x.renderer), rendered = all.filter(x => x.renderer);
-  let next = 0, failure = null, watchdog = null;
+  let next = 0, failure = null, watchdog = null, busy = false;
   const fail = msg => { if (!failure) failure = msg; };
-  const respond = x => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function respond(x) {
     x.released = true;
     const r = x.e.response, c = r.content || {};
     const headers = {};
     for (const h of r.headers || []) if (!/^(content-length|transfer-encoding|connection|keep-alive|date)$/i.test(h.name)) headers[h.name] = h.value;
     const body = c.text === undefined ? '' : Buffer.from(c.text, c.encoding === 'base64' ? 'base64' : 'utf8');
-    x.route.fulfill({ status: r.status, headers, body }).catch(err => fail('replay: fulfil failed for ' + x.key + ': ' + err.message.split('\n')[0]));
-  };
-  function pump() {
-    while (next < entries.length && entries[next].ready) respond(entries[next++]);
-    for (const x of rendered) { if (!x.route || x.released) continue; if (!x.ready) break; respond(x); }
-    clearTimeout(watchdog);
-    const held = entries.filter(x => x.route && !x.released);
-    if (held.length && next < entries.length && !entries[next].route) {
-      watchdog = setTimeout(() => {
-        fail(`replay: ${entries[next].key}, next in recorded order, was not requested within ${ORDER_WAIT_MS} ms while ${held.length} answer(s) waited for it`);
-        for (const x of held) if (!x.released) { x.released = true; x.route.abort().catch(() => {}); }
-      }, ORDER_WAIT_MS);
-    }
+    await x.route.fulfill({ status: r.status, headers, body }).catch(err => fail('replay: fulfil failed for ' + x.key + ': ' + err.message.split('\n')[0]));
+  }
+  // the next answer that may go out: the next page-made one in recorded order if it is ready, and the earliest-recorded
+  // pending renderer-made one if it is ready; of the two, the one earlier in recorded order
+  function releasable() {
+    while (next < entries.length && entries[next].released) next++; // past the page-made answers already released
+    const p = next < entries.length && entries[next].ready ? entries[next] : null;
+    const pending = rendered.find(x => x.route && !x.released), r = pending && pending.ready ? pending : null;
+    return p && r ? (p.seq < r.seq ? p : r) : p || r;
+  }
+  async function pump() {
+    if (busy) return;
+    busy = true;
+    for (let x; (x = releasable()); ) { await respond(x); if (gapMs) await sleep(gapMs); }
+    busy = false;
+    arm();
+  }
+  // page-made answers whose delay has passed but that wait for the next request in recorded order, not yet made
+  const blocked = () => (next < entries.length && !entries[next].route ? entries.filter(x => x.ready && !x.released) : []);
+  function arm() {
+    if (watchdog) return;
+    const held = blocked();
+    if (!held.length) return;
+    const since = Math.min(...held.map(x => x.readyAt));
+    watchdog = setTimeout(() => {
+      watchdog = null;
+      const h = blocked();
+      if (!h.length || Math.min(...h.map(x => x.readyAt)) + ORDER_WAIT_MS > performance.now()) return arm();
+      const n = entries[next];
+      fail(`replay: ${n.key} (${n.type}), next in recorded order, was not requested within ${ORDER_WAIT_MS} ms while ${h.length} answer(s) waited for it`);
+      for (const x of h) { x.released = true; x.route.abort().catch(() => {}); }
+    }, Math.max(0, since + ORDER_WAIT_MS - performance.now()));
   }
   const handler = (route, request) => {
     const key = request.method() + ' ' + request.url();
     const x = all.find(y => !y.route && y.key === key);
     if (!x || failure) { fail(failure || 'replay: request not in the recording: ' + key); return route.abort(); }
     x.route = route;
-    setTimeout(() => { x.ready = true; pump(); }, x.delay);
+    setTimeout(() => { x.ready = true; x.readyAt = performance.now(); pump(); }, x.delay);
     pump();
   };
-  return { handler, failure: () => failure, stop: () => clearTimeout(watchdog) };
+  return { handler, failure: () => failure, stop: () => { clearTimeout(watchdog); watchdog = null; } };
 }
 
 const INJECT = `(() => {
@@ -215,8 +253,8 @@ const PAGES = {
   timers: { path: '/timers.html', title: 'timers', settle: 1000, varies: ['shot', 'dom'] },
   random: { path: '/random.html', title: 'random', settle: 300, varies: ['shot', 'dom', 'console'] },
   slow:   { path: '/slow.html', title: 'slow', settle: 100, ready: () => window.__ready === true, varies: ['dom', 'requests', 'console'] },
-  app:    { path: '/app/', title: 'VanillaJS • TodoMVC', settle: 300, flow: appFlow, varies: ['dom'] },
+  app:    { path: '/app/', title: 'VanillaJS • TodoMVC', settle: 300, flow: appFlow, varies: ['dom', 'requests'] },
 };
 
-module.exports = { chromium, BASE, CONTEXT, FIXED_EPOCH_MS, FRAME_MS, STEP_MS, NAV_VT_MS, READY_VT_MS, ORDER_WAIT_MS, RENDERER_TYPES, browserPaths, launchOptions, MODES, MODE_KEYS, modeArgs, forceClicks,
+module.exports = { chromium, BASE, CONTEXT, FIXED_EPOCH_MS, FRAME_MS, STEP_MS, NAV_VT_MS, READY_VT_MS, ORDER_WAIT_MS, RENDERER_TYPES, RELEASE_GAP_MS, FULL_RUNS, browserPaths, launchOptions, MODES, MODE_KEYS, modeArgs, forceClicks, alsoChanges,
   PAGES, INJECT, realDriver, clockDriver, frameDriver, vtDriver, orderedReplay };

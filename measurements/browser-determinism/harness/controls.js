@@ -1,8 +1,11 @@
-// Usage: HAR_DIR=DIR node harness/controls.js --out FILE
+// Usage: HAR_DIR=DIR node harness/controls.js --out FILE [--gap-runs N] [--stall-runs N]
 // Tries each control in each build, one flag at a time where flags are involved, and records what happened:
 // "result" is the observed value or the exact error. Writes JSON; the README's controls section is read from it.
+// Two rows are series: the ordered replay's release gap on the slow page (gapSeries, --gap-runs runs per gap and
+// build) and one total recorded order under virtual time with frame control on app (--stall-runs runs).
 const fs = require('fs'), path = require('path');
 const L = require('./lib');
+const { series } = require('./consume');
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
 const BUILDS = { 'chromium (full, new headless)': 'full', 'chrome-headless-shell': 'shell' };
 const HAR_DIR = process.env.HAR_DIR || 'har';
@@ -12,6 +15,8 @@ const within = (p, ms, what) => Promise.race([p, new Promise((_, j) => setTimeou
 const FLAG_SETS = [[], ['--enable-begin-frame-control'], ['--run-all-compositor-stages-before-draw'],
   ['--enable-begin-frame-control', '--run-all-compositor-stages-before-draw'], ['--deterministic-mode']];
 const flagName = f => (f.length ? f.join(' ') : 'no flags');
+const GAPS_MS = [0, 1, 2, 5, 10, 20];
+const GAP_RUNS = +arg('gap-runs', 200), STALL_RUNS = +arg('stall-runs', 10);
 
 async function withPage(build, args, fn) {
   const browser = await L.chromium.launch(L.launchOptions(build, args));
@@ -29,7 +34,7 @@ async function pausedVT(page, ctx) {
 async function addTodo(page) { await page.fill('#new-todo', 'a'); await page.press('#new-todo', 'Enter'); }
 
 (async () => {
-  const rows = [], versions = {};
+  const rows = [], versions = {}, gapSeries = [];
   const row = async (build, control, fn) => {
     let r; try { r = { build, control, result: String(await fn()) }; } catch (e) { r = { build, control, result: 'error: ' + err(e) }; }
     rows.push(r); console.log(r.build + ' | ' + r.control + ' | ' + r.result);
@@ -79,6 +84,35 @@ async function addTodo(page) { await page.fill('#new-todo', 'a'); await page.pre
         await page.goto(L.BASE + '/static.html'); await page.waitForTimeout(1000);
       });
       return `${(await count()) - before} / ${seen} / ${routed}`;
+    });
+
+    // --- release gap of the ordered replay: does the page consume answers in the order they are released? Gap 0 is
+    // one answer at a time with no wait after the fulfil.
+    for (const gapMs of GAPS_MS) {
+      await row(build, `ordered replay on slow, release gap ${gapMs} ms, ${GAP_RUNS} runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed`, async () => {
+        const g = await series(b, path.join(HAR_DIR, 'slow.har'), gapMs, GAP_RUNS, 2);
+        gapSeries.push(g);
+        return `${g.consumedInReleaseOrder} / ${g.releasedInRecordedOrder} / ${g.distinctConsoleOrders} / ${g.largestGroup} / ${g.failed}` + (g.failures.length ? ' (' + g.failures.join('; ') + ')' : '');
+      });
+    }
+
+    // --- one total recorded order (mode 2ot's replay) under virtual time with frame control (mode 4's time), on app
+    if (b === 'shell') await row(build, `ordered replay in one total order, virtual time with frame control, app, ${STALL_RUNS} runs: runs stalled, and the request each stall waited for`, async () => {
+      const outcomes = new Map();
+      for (let i = 0; i < STALL_RUNS; i++) {
+        const o = await within(withPage(b, L.modeArgs({ frames: true }), async (page, ctx) => {
+          const rp = L.orderedReplay(path.join(HAR_DIR, 'app.har'), { total: true });
+          await page.route(/127\.0\.0\.1/, rp.handler);
+          const { cdp, ticksBase } = await pausedVT(page, ctx), t = L.vtDriver(page, cdp, ticksBase, true);
+          try { await t.nav(L.BASE + L.PAGES.app.path); await L.PAGES.app.flow(page, t, true); await t.adv(L.PAGES.app.settle); }
+          catch (e) { if (!rp.failure()) return 'other error: ' + err(e); }
+          finally { rp.stop(); }
+          return rp.failure() || 'no stall';
+        }), 90000, 'app run').catch(e => 'other error: ' + err(e));
+        outcomes.set(o, (outcomes.get(o) || 0) + 1);
+      }
+      const stalled = [...outcomes].filter(([o]) => o.startsWith('replay:')).reduce((n, [, c]) => n + c, 0);
+      return `stalled ${stalled} of ${STALL_RUNS}; ` + [...outcomes].map(([o, c]) => `${c} x ${o}`).join('; ');
     });
 
     // --- virtual time without frame control
@@ -134,5 +168,5 @@ async function addTodo(page) { await page.fill('#new-todo', 'a'); await page.pre
       return v.join(', ');
     });
   }
-  fs.writeFileSync(arg('out', 'controls.json'), JSON.stringify({ playwright: require('playwright/package.json').version, builds: versions, rows }, null, 2) + '\n');
+  fs.writeFileSync(arg('out', 'controls.json'), JSON.stringify({ playwright: require('playwright/package.json').version, builds: versions, gapSeries, rows }, null, 2) + '\n');
 })().catch(e => { console.error(e); process.exit(1); });

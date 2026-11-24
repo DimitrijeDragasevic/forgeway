@@ -1,36 +1,106 @@
 #!/usr/bin/env bash
-# Browser determinism measurement. Usage: [RESULTS_DIR=results|results-repeat] run.sh [--quick]
-#   --quick  5 runs per page per mode, output in .quick-results/ (git-ignored)
-#   (none)   100 runs per page per mode, output in results/ (committed), or in results-repeat/ for a repeat run
-# A run is accepted only when every step and every check passed and the host did not sleep during it. Only an
-# accepted run replaces the destination; any other run is kept in .rejected/<time>-<reason>/ (git-ignored) and
-# run.sh exits non-zero. Refuses to start on battery power at or below 50%, and keeps the host from idle sleep
-# while it runs (caffeinate). Creates the Lima VM mf-browser-determinism if missing, reuses it otherwise, and
-# stops again a VM it had to start. Nothing is installed on the host.
+# Browser determinism measurement. Usage: run.sh [--quick | --repeat]
+#   --quick   5 runs per page per mode, output in .quick-results/ (git-ignored)
+#   (none)    the full run: 100 runs per page per mode, output in results/ (committed)
+#   --repeat  a second full run of the same sources, compared with results/: output in results/repeat/
+# A run is accepted only when every step and every check passed and the host did not sleep during it; a full run or
+# a repeat also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at
+# its end. Only an accepted run replaces the destination; any other run is kept in .rejected/<time>-<reason>/
+# (git-ignored) and run.sh exits 3. Refused starts print why and exit 2 (usage, sources), 4 (power), 5 (not alone)
+# or 6 (state left by an interrupted run). Keeps the host from idle sleep while it runs (caffeinate). Creates the
+# Lima VM mf-browser-determinism if missing, reuses it otherwise, and stops again a VM it had to start. Nothing is
+# installed on the host.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 VM=mf-browser-determinism
-RESULTS_DIR=${RESULTS_DIR:-results}
-case "$RESULTS_DIR" in results|results-repeat) ;; *) echo "RESULTS_DIR must be results or results-repeat" >&2; exit 2 ;; esac
+REPEAT=
 case "${1:-}" in
-  --quick) MODE=quick; DEST="$HERE/.quick-results" ;;
-  "") MODE=full; DEST="$HERE/$RESULTS_DIR" ;;
-  *) echo "usage: run.sh [--quick]" >&2; exit 2 ;;
+  --quick)  MODE=quick; DEST=.quick-results ;;
+  "")       MODE=full;  DEST=results ;;
+  --repeat) MODE=full;  DEST=results/repeat; REPEAT=1 ;;
+  *) echo "usage: run.sh [--quick | --repeat]" >&2; exit 2 ;;
 esac
+STAGE="$HERE/.staging" OLD="$HERE/.replaced" JOURNAL="$HERE/.accepting"
+SOURCES="site harness test vm"
+refuse() { local code=$1; shift; echo "not starting: $*" >&2; exit "$code"; }
 
+# Acceptance. JOURNAL names the destination; then the destination is moved to .replaced, .staging moved in, and
+# .replaced deleted. Each step is skipped once done, so calling this again finishes an interrupted acceptance, and
+# .replaced is deleted only after the accepted output has reached the destination.
+finish_accept() {
+  local dest; dest="$HERE/$(cat "$JOURNAL")"
+  if [ -e "$STAGE" ]; then
+    if [ -e "$dest" ]; then
+      [ ! -e "$OLD" ] || { echo "cannot finish the acceptance: $dest, $OLD and $STAGE all exist; sort them out by hand" >&2; return 1; }
+      mv "$dest" "$OLD"
+    fi
+    mv "$STAGE" "$dest"
+  fi
+  rm -rf "$OLD"; rm -f "$JOURNAL"
+}
+keep_rejected() { mkdir -p "$HERE/.rejected"; local kept="$HERE/.rejected/$(date '+%Y%m%d-%H%M%S')-$1"; mv "$STAGE" "$kept"; echo "$kept"; }
+
+# --- state left by an interrupted run: checked before anything is deleted and before the machine starts
+if [ -e "$JOURNAL" ]; then
+  pending=$(cat "$JOURNAL")
+  finish_accept || exit 6
+  echo "not starting: finished an acceptance that an earlier run left half done; its results are in $HERE/$pending. Run again to start a new run." >&2
+  exit 6
+fi
+[ ! -e "$OLD" ] || refuse 6 "$OLD exists with no acceptance in progress: compare it with the results it replaced, keep one copy, delete $OLD, then run again"
+[ ! -e "$STAGE" ] || refuse 6 "$STAGE holds the output of a run interrupted before its verdict: move it aside (mkdir -p .rejected && mv .staging .rejected/\$(date +%Y%m%d-%H%M%S)-interrupted) or delete it, then run again"
+
+# --- sources: the commit, uncommitted changes, and one hash over the files vm/sync.sh sends
+COMMIT=$(git -C "$HERE" rev-parse HEAD)
+DIRTY=$(cd "$HERE" && git status --porcelain -- $SOURCES run.sh)
+SRC_HASH=$(cd "$HERE" && find $SOURCES -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
+SRC_FILES=$(cd "$HERE" && find $SOURCES -type f | wc -l | tr -d ' ')
+if [ "$MODE" = full ] && [ -n "$DIRTY" ]; then refuse 2 "a full run needs committed sources; uncommitted changes:
+$DIRTY"; fi
+if [ -n "$REPEAT" ]; then
+  [ -f "$HERE/results/summary.json" ] || refuse 2 "a repeat needs an accepted full run in results/"
+  first_hash=$(sed -n 's/^sources hash[^:]*: //p' "$HERE/results/source.txt" 2>/dev/null)
+  [ "$first_hash" = "$SRC_HASH" ] || refuse 2 "the sources differ from those of the full run in results/ (${first_hash:-no hash} against $SRC_HASH); a repeat runs the same sources"
+fi
+
+# --- power
 batt=$(pmset -g batt)
 if grep -q "'Battery Power'" <<<"$batt"; then
   pct=$(grep -Eo '[0-9]+%' <<<"$batt" | head -1 | tr -d %)
-  if [ "${pct:-0}" -le 50 ]; then echo "on battery power at ${pct:-?}%: not starting" >&2; exit 4; fi
+  [ "${pct:-0}" -gt 50 ] || refuse 4 "on battery power at ${pct:-?}%"
 fi
 # A full run starts only on mains power: a Mac on battery that has idle-slept keeps returning to sleep.
-if [ "$MODE" = full ] && ! grep -q "'AC Power'" <<<"$batt"; then echo "full run needs mains power: not starting" >&2; exit 4; fi
-caffeinate -i -w $$ &
+if [ "$MODE" = full ] && ! grep -q "'AC Power'" <<<"$batt"; then refuse 4 "a full run needs mains power"; fi
 
-command -v limactl >/dev/null || { echo "limactl not found" >&2; exit 1; }
-# A full run is made alone: another measurement machine running would share the host's CPU and disk.
-others=$(limactl list --format '{{.Name}} {{.Status}}' | awk -v me="$VM" '$1 ~ /^mf-/ && $1 != me && $2 == "Running" {print $1}')
-if [ "$MODE" = full ] && [ -n "$others" ]; then echo "other measurement machines running: $others: not starting" >&2; exit 5; fi
+# --- alone: another measurement machine running would share the host's CPU and disk
+command -v limactl >/dev/null || refuse 2 "limactl not found"
+others_running() { limactl list --format '{{.Name}} {{.Status}}' | awk -v me="$VM" '$1 ~ /^mf-/ && $1 != me && $2 == "Running" {print $1}' | paste -sd' ' -; }
+others=$(others_running)
+if [ "$MODE" = full ] && [ -n "$others" ]; then refuse 5 "other measurement machines running: $others"; fi
+
+# --- the run. From here on, an exit before the verdict keeps the output in .rejected/<time>-interrupted.
+power() { pmset -g batt | head -2 | sed 's/ (id=[0-9]*)//'; }
+START_TS=$(date '+%Y-%m-%d %H:%M:%S'); START_BATT=$(power); START_VMS=$(limactl list)
+mkdir -p "$STAGE"
+SAMPLER= STARTED_VM=
+cleanup() {
+  [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true
+  if [ -n "$STARTED_VM" ]; then echo "stopping VM $VM"; limactl stop "$VM" || true; fi
+  if [ -e "$STAGE" ] && [ ! -e "$JOURNAL" ]; then echo "run interrupted: output kept in $(keep_rejected interrupted)" >&2; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+caffeinate -i -w $$ &
+{
+  echo "commit: $COMMIT"
+  echo "uncommitted changes in $SOURCES run.sh: ${DIRTY:-none}"
+  echo "sources hash (SHA-256 of the sorted SHA-256 list of the $SRC_FILES files in $SOURCES): $SRC_HASH"
+} > "$STAGE/source.txt"
+# Running machines, sampled about every 30 s from here to the end of the run.
+( while :; do echo "$(date '+%H:%M:%S') running: $(limactl list --format '{{.Name}} {{.Status}}' | awk '$2 == "Running" {print $1}' | paste -sd' ' -)"; sleep 30; done ) > "$STAGE/.samples" 2>&1 &
+SAMPLER=$!
+
 state=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
 if [ -z "$state" ]; then
   echo "creating VM $VM"
@@ -38,30 +108,33 @@ if [ -z "$state" ]; then
     --mount-none --containerd=none --tty=false template:ubuntu-24.04
   state=Stopped
 fi
-if [ "$state" != Running ]; then
-  echo "starting VM $VM"
-  limactl start "$VM" --tty=false
-  trap 'echo "stopping VM $VM"; limactl stop "$VM"' EXIT
-fi
+if [ "$state" != Running ]; then echo "starting VM $VM"; STARTED_VM=1; limactl start "$VM" --tty=false; fi
 
-START_TS=$(date '+%Y-%m-%d %H:%M:%S'); START_BATT=$(pmset -g batt | head -2); START_VMS=$(limactl list)
-STAGE="$HERE/.staging"; rm -rf "$STAGE"; mkdir -p "$STAGE"
-"$HERE/vm/sync.sh"
-limactl shell "$VM" -- bash -c 'bash "$HOME/bd/vm/provision.sh"'
 set +e
-limactl shell "$VM" -- bash -c "bash \"\$HOME/bd/vm/exec.sh\" bash vm/measure.sh $MODE" 2>&1 | tee "$STAGE/measure.log"
+{
+  limactl shell "$VM" -- bash -c "rm -rf \"\$HOME/bd/res/$MODE\"" &&
+  "$HERE/vm/sync.sh" &&
+  limactl shell "$VM" -- bash -c 'bash "$HOME/bd/vm/provision.sh"' &&
+  limactl shell "$VM" -- bash -c "bash \"\$HOME/bd/vm/exec.sh\" bash vm/measure.sh $MODE" &&
+  if [ -n "$REPEAT" ]; then
+    limactl shell "$VM" -- bash -c 'cat > "$HOME/bd/first-summary.json"' < "$HERE/results/summary.json" &&
+    limactl shell "$VM" -- bash -c "bash \"\$HOME/bd/vm/exec.sh\" node harness/compare.js --first first-summary.json --repeat res/$MODE/summary.json --out res/$MODE/comparison.md"
+  fi
+} 2>&1 | tee "$STAGE/measure.log"
 status=${PIPESTATUS[0]}
 # Everything the VM produced is copied out whatever the outcome, so a rejected run can be examined.
 limactl shell "$VM" -- bash -c "tar -C \"\$HOME/bd/res/$MODE\" -cf - ." | tar -C "$STAGE" -xf -
 copied=$?
 set -e
 
-# Host power record: the VM is paused while the host sleeps, which changes timing-dependent results.
-END_TS=$(date '+%Y-%m-%d %H:%M:%S')
+# Host record. The VM is paused while the host sleeps, which changes timing-dependent results.
+kill "$SAMPLER" 2>/dev/null || true; SAMPLER=
+END_TS=$(date '+%Y-%m-%d %H:%M:%S'); END_VMS=$(limactl list); others_end=$(others_running)
 {
   echo "run window: $START_TS .. $END_TS"
-  echo "power at start:"; echo "$START_BATT"; echo "power at end:"; pmset -g batt | head -2
-  echo "machines at start (limactl list):"; echo "$START_VMS"; echo "machines at end (limactl list):"; limactl list
+  echo "power at start:"; echo "$START_BATT"; echo "power at end:"; power
+  echo "machines at start (limactl list):"; echo "$START_VMS"; echo "machines at end (limactl list):"; echo "$END_VMS"
+  echo "machines running, sampled about every 30 s:"; cat "$STAGE/.samples"
   echo "host Sleep entries in the window (pmset -g log):"
   pmset -g log | awk -v s="$START_TS" -v e="$END_TS" '$3 ~ /^[+-][0-9]+$/ && $4 == "Sleep" && ($1 " " $2) >= s && ($1 " " $2) <= e' | cut -c1-200
   echo "(end of list)"
@@ -79,18 +152,19 @@ if [ "$status" -ne 0 ]; then
 fi
 [ "$copied" -eq 0 ] || reasons+=(copy-failed)
 awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt" | grep -q . && reasons+=(host-slept)
+if [ "$MODE" = full ]; then
+  seen=$(awk -v me="$VM" '{for (i = 3; i <= NF; i++) if ($i ~ /^mf-/ && $i != me) print $i}' "$STAGE/.samples" | sort -u | paste -sd' ' -)
+  [ -z "$seen$others_end" ] || reasons+=(not-alone)
+fi
+rm -f "$STAGE/.samples"
+# An acceptance or replacement started by someone else during this run: this run is not accepted over it.
+[ ! -e "$JOURNAL" ] && [ ! -e "$OLD" ] || reasons+=(replacement-in-progress)
 if [ ${#reasons[@]} -gt 0 ]; then
   reason=$(IFS=+; echo "${reasons[*]}")
-  mkdir -p "$HERE/.rejected"; KEPT="$HERE/.rejected/$(date '+%Y%m%d-%H%M%S')-$reason"
-  mv "$STAGE" "$KEPT"
-  echo "RUN REJECTED ($reason): output kept in $KEPT; $DEST is unchanged" >&2
+  echo "RUN REJECTED ($reason): output kept in $(keep_rejected "$reason"); $HERE/$DEST is unchanged" >&2
   exit 3
 fi
-# Accepted: the previous results are moved aside, the new ones moved in, and only then the previous ones deleted.
-OLD="$HERE/.replaced"
-if [ -e "$OLD" ]; then echo "$OLD exists (an earlier replacement did not finish): restore it, then run again" >&2; exit 3; fi
-[ ! -e "$DEST" ] || mv "$DEST" "$OLD"
-mv "$STAGE" "$DEST"
-rm -rf "$OLD"
-echo "results in $DEST"
-cat "$DEST/table.md" "$DEST/checks.txt"
+echo "$DEST" > "$JOURNAL"
+finish_accept
+echo "results in $HERE/$DEST"
+cat "$HERE/$DEST/table.md" "$HERE/$DEST/checks.txt"

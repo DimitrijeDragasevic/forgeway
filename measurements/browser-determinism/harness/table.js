@@ -50,8 +50,8 @@ function renderTable(summary) {
     const cell = c => `${s.stats[c].first} / ${s.stats[c].largest} / ${s.stats[c].distinct}${u.has(c) ? ' °' : ''}`;
     md.push(`| ${s.page} | ${s.mode} | ${s.runs} (${s.failed}) | ${CH.map(cell).join(' | ')} | ${cell('all')} | ${s.tolerant.matching}${u.has('shot') ? ' °' : ''} |`);
   }
-  md.push('', '| mode | base | what it adds to its base |', '|---|---|---|');
-  for (const m of MODE_ORDER) if (summary.some(s => s.mode === m)) md.push(`| ${m} | ${L.MODES[m].base || '—'} | ${L.MODES[m].adds} |`);
+  md.push('', '| mode | base | what it adds to its base | what else changes in how the page is driven |', '|---|---|---|---|');
+  for (const m of MODE_ORDER) if (summary.some(s => s.mode === m)) md.push(`| ${m} | ${L.MODES[m].base || '—'} | ${L.MODES[m].adds} | ${L.alsoChanges(L.MODES[m])} |`);
   return md.join('\n') + '\n';
 }
 module.exports = { CH, CH_NAME, groupsOf, stats, unvaried, renderTable };

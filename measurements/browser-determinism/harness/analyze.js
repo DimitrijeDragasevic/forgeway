@@ -1,4 +1,4 @@
-// Usage: node harness/analyze.js --in RUNDIR --out RESULTSDIR --runs N
+// Usage: node harness/analyze.js --in RUNDIR --out RESULTSDIR --runs N --tag quick|full
 // Groups the runs of each page and mode by exact value of each signal (hashes of the screenshot file, the serialised
 // page, the ordered request list and the console output; nothing masked), writes summary.json, table.md, checks.txt
 // and examples, and exits 1 if any check fails. A failed run is an outcome of its own (table.js).
@@ -7,12 +7,13 @@ const { PNG } = require('pngjs');
 const L = require('./lib');
 const { CH, groupsOf, stats, renderTable } = require('./table');
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
-const IN = path.resolve(arg('in', 'out')), OUT = path.resolve(arg('out', 'results')), RUNS = +arg('runs', NaN);
+const IN = path.resolve(arg('in', 'out')), OUT = path.resolve(arg('out', 'results')), RUNS = +arg('runs', NaN), TAG = arg('tag', '');
 const TOL_FRACTION = 0.001;   // tolerant screenshot column: at most 0.1% of the image's pixels differ
 const EXAMPLE_GROUPS = 3;     // examples kept per signal: the representatives of the largest groups
 const FILE = { shot: 'shot.png', dom: 'dom.html', requests: 'requests.txt', console: 'console.txt' };
 const pad = n => String(n).padStart(3, '0');
 if (!Number.isInteger(RUNS) || RUNS < 1) throw new Error('--runs N is required');
+if (!['quick', 'full'].includes(TAG)) throw new Error('--tag quick|full is required');
 
 const rows = fs.readFileSync(path.join(IN, 'runs.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
 const combos = {};
@@ -108,6 +109,18 @@ for (const [page, P] of Object.entries(L.PAGES)) for (const base of ['1', '1s'])
   if (!s) continue;
   for (const c of P.varies) check(s.groups[c].length > 1, `${page} mode ${base} varies in ${c} (${s.groups[c].length} distinct values over ${s.runs - s.failed} successful runs)`);
 }
+// A full run has every page in every mode, FULL_RUNS runs each (a missing run is caught by the first check above).
+if (TAG === 'full') {
+  check(RUNS === L.FULL_RUNS, `full run asks for ${L.FULL_RUNS} runs per page and mode (asked: ${RUNS})`);
+  const missing = Object.keys(L.PAGES).flatMap(p => L.MODE_KEYS.filter(m => !combos[p + '|' + m]).map(m => p + ' mode ' + m));
+  check(!missing.length, `full run has all ${Object.keys(L.PAGES).length} pages in all ${L.MODE_KEYS.length} modes` + (missing.length ? ` (missing: ${missing.join(', ')})` : ''));
+}
+// The replay's release gap held on this host: at RELEASE_GAP_MS the slow page consumed every answer in release order in
+// every run of the controls series, in both builds (controls.json, written before the runs).
+const gapRows = JSON.parse(fs.readFileSync(path.join(OUT, 'controls.json'), 'utf8')).gapSeries.filter(g => g.gapMs === L.RELEASE_GAP_MS);
+check(gapRows.length === 2, `controls series has the release gap ${L.RELEASE_GAP_MS} ms in both builds`);
+for (const g of gapRows) check(g.failed === 0 && g.consumedInReleaseOrder === g.runs && g.releasedInRecordedOrder === g.runs,
+  `${g.build} build, release gap ${g.gapMs} ms: slow consumed answers in release order in ${g.consumedInReleaseOrder} of ${g.runs} runs, released in recorded order in ${g.releasedInRecordedOrder}, failed ${g.failed}`);
 // A failure rate above max(1, 5%) means the harness, not the browser, decided the outcome.
 for (const s of summary) check(s.failed <= Math.max(1, 0.05 * s.runs), `${s.page} mode ${s.mode} failed ${s.failed} of ${s.runs} runs (limit max(1, 5%))`);
 

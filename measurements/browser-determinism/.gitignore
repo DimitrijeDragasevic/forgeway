@@ -2,4 +2,8 @@
 .staging/
 .rejected/
 .replaced/
-results-repeat/
+.accepting
+results/repeat/runs.jsonl
+results/repeat/har/
+results/repeat/examples/
+results/repeat/measure.log
