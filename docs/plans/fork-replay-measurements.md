@@ -24,7 +24,7 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 - `README.md`: the question, the method, how to run it, the results table, and what the measurement does not cover.
 - `run.sh`: one command that reproduces the numbers. It creates the virtual machine when it is missing and reuses it when it exists. `run.sh --quick` is a reduced run that exercises every method once.
-- `results/`: the raw output of the full run that the README's table comes from, with the versions of every tool used.
+- `results/`: the raw output of the full run that the README's table comes from, with the versions of every tool used. A run records the commit it ran from and a hash over the slice's files that take part in the run; the README is not among them, because its results table is written after the run.
 
 **Numbers.** Every timing is repeated at least 5 times and reported as median, minimum and maximum. A README states only what its `results/` files show. A method that cannot run on this machine is reported with the exact reason and the command that showed it, not left out.
 
@@ -135,7 +135,7 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | Slice | Status |
 |---|---|
 | database-fork | reviewed; fix round; final full run not yet made |
-| compute-fork | second fix round done: a full run starts under the host's shell and that path is tested, a run that was not alone is refused at its start or rejected, slow copies are labelled from their own readings, and copies that do not answer are counted and kept in the tables; in its third review; final full run not yet made |
+| compute-fork | third review: a full run can be made on the reviewed head; a short third fix round first (a copy that answers a second ask with wrong state must fail the run, the README leaves the source hash so its results table can be written after the run, small corrections to the summary tables); then its final full run alone |
 | record-replay | merged; results of the final full run in `measurements/record-replay/results/` |
 | browser-determinism | fourth fix round done: a cell is left out only for the replay's own stall and any other tryout failure stops the run, each replay mode runs on up to 8 recorded orders per page, the repeat checks its recordings by hash; in its fifth review; final full run not yet made |
 | real-app | stage A fix round done: the start figure no longer includes the harness's own waiting, a leak check and a fixed vocabulary guard what a run writes, and the full-run path is tested under the host's shell; in its second review; full run not yet made; stages B to D wait for slices 1 to 4 |
