@@ -136,6 +136,6 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | database-fork | reviewed; fix round; final full run not yet made |
 | compute-fork | fix round done: a series with the address entry pinned, a kernel trace and CPU readings per traced copy, and slow copies classified by what was measured; in its second review; final full run not yet made |
 | record-replay | merged; results of the final full run in `measurements/record-replay/results/` |
-| browser-determinism | third fix round done: the recording is a kept, measured input, and each chosen recording is tried in every mode before the long runs; in its fourth review; final full run not yet made |
+| browser-determinism | fourth review: the recordings design, the controls and the release gap hold, but the tryout left out a cell for any uniform failure, and figures on `app` differ between recordings of one class; fourth fix round (a cell is left out only for the replay's own stall, results are measured over several recordings per page, the repeat proves its recordings); fifth review before its final full run |
 | real-app | stage A built and reviewed; fix round (the start figure included the harness's own waiting, the prepare step was timed once, the leak check is tightened); second review before its full run; stages B to D wait for slices 1 to 4 |
 | Final runs alone, index written | not started |
