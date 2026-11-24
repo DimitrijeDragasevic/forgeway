@@ -1,83 +1,226 @@
 #!/usr/bin/env bash
-# Reproduce the database-fork measurements. See README.md.
-#   run.sh                 full run, data size 1 GB, results in results/
-#   run.sh --sizes "1gb 10gb"   other data sizes (10gb needs a few hours)
-#   run.sh --long          do not cap the series for the copying methods (stops only when the disk is full)
-#   run.sh --quick         reduced run (about 300 MB, 1 repetition), results in results-quick/ (not committed)
-# Creates the Lima VM and its data disk when missing, reuses them otherwise.
-# The VM is stopped at the end if this script started it.
+# Reproduce the database-fork measurements. README.md says what is measured and how to read the results.
+#
+#   run.sh [--quick] [--sizes "1gb 10gb"] [--dump FILE] [--no-dump] [--no-neon]
+#
+# Subjects, each run and accepted on its own:
+#   pgbench-<size>   pgbench data: 1gb (scale 68) and 10gb (scale 680) by default; q1 (scale 5) and q2
+#                    (scale 15) for --quick
+#   dump             a custom-format pg_dump given with --dump, restored in the VM and used as the golden copy
+#   dump-synthetic   --quick without --dump: a small dump made in the VM with the features of an application schema
+# A full run writes results/<subject>/ and a quick run results-quick/<subject>/ (not committed). A subject's
+# output replaces the accepted one only when the guest run and its checks passed, the host did not sleep, and the
+# sleep log could be read throughout; otherwise it is moved to rejected/ (not committed). A full run refuses to
+# start on battery power, with uncommitted changes in this directory, or while another mf-* machine runs, and is
+# rejected when any sample of `limactl list` taken during it shows another mf-* machine running.
+# Test-only inputs, which can only make a run fail: MF_TEST_FORCE_BATTERY=1 (reads the power source as battery),
+# MF_TEST_GUEST_FAIL=1 (the guest records its arguments and exits 1 without measuring), MF_TEST_SLEEP_SINCE=<date>
+# (looks for Sleep entries from that earlier time on), MF_TEST_PLANT_USER=1 (puts the host user name and the battery line with its id in result files),
+# MF_TEST_REQUIRE_ALONE=1 with MF_TEST_FAKE_RUNNING=<name> (applies the full run's made-alone rule to a quick run, and
+# lists a machine of that name as Running in every sample).
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 VM=mf-database-fork
 DISK=mf-database-fork-data
-QUICK=0; ARGS=()
+QUICK=0; SIZES=; DUMP=; NODUMP=0; NONEON=0
 while [ $# -gt 0 ]; do
   case $1 in
-    --quick) QUICK=1; ARGS+=("$1") ;;
-    --sizes) ARGS+=("$1" "$2"); shift ;;
-    --long|--reps) ARGS+=("$1"); [ "$1" = --reps ] && { ARGS+=("$2"); shift; } ;;
+    --quick) QUICK=1 ;;
+    --sizes) [ $# -ge 2 ] || { echo "--sizes needs a value" >&2; exit 2; }; SIZES=$2; shift ;;
+    --dump) [ $# -ge 2 ] && [ -f "$2" ] || { echo "--dump needs an existing file" >&2; exit 2; }; DUMP=$2; shift ;;
+    --no-dump) NODUMP=1 ;;
+    --no-neon) NONEON=1 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
 done
-NAME=full; [ $QUICK = 1 ] && NAME=quick
-RESULTS=$HERE/results; [ $QUICK = 1 ] && RESULTS=$HERE/results-quick
+if [ $QUICK = 1 ]; then RESULTS=$HERE/results-quick; SIZES=${SIZES-}; [ -n "$SIZES" ] || SIZES="q1 q2"; DEADLINE_S=$((4 * 3600))
+else RESULTS=$HERE/results; [ -n "$SIZES" ] || SIZES="1gb 10gb"; DEADLINE_S=$((48 * 3600)); fi
+REJECTED=$HERE/rejected
+
+SUBJECTS=()     # name<TAB>guest subject spec (the dump path is filled in after the copy)
+for s in $SIZES; do
+  case $s in
+    q1) SUBJECTS+=("pgbench-q1	pgbench:pgbench-q1:5") ;;
+    q2) SUBJECTS+=("pgbench-q2	pgbench:pgbench-q2:15") ;;
+    1gb) SUBJECTS+=("pgbench-1gb	pgbench:pgbench-1gb:68") ;;
+    10gb) SUBJECTS+=("pgbench-10gb	pgbench:pgbench-10gb:680") ;;
+    *) echo "unknown size $s (q1 q2 1gb 10gb)" >&2; exit 2 ;;
+  esac
+done
+if [ $NODUMP = 0 ]; then
+  if [ -n "$DUMP" ]; then SUBJECTS+=("dump	dump:dump:DUMPFILE")
+  elif [ $QUICK = 1 ]; then SUBJECTS+=("dump-synthetic	synthetic:dump-synthetic:300000")
+  else echo "note: no --dump FILE given, the dump subject is not run" >&2; fi
+fi
+[ ${#SUBJECTS[@]} -gt 0 ] || { echo "nothing to run" >&2; exit 2; }
+
+others_running() { # other mf-* machines that are Running, one per line
+  { limactl list --format '{{.Name}} {{.Status}}'; [ -n "${MF_TEST_FAKE_RUNNING:-}" ] && echo "$MF_TEST_FAKE_RUNNING Running"; } |
+    awk -v me="$VM" '$1 ~ /^mf-/ && $1 != me && $2 == "Running" {print $1}'
+}
+power_line() { pmset -g batt | sed -n 2p | sed -e 's/ *(id=[0-9]*)//' -e 's/^[[:space:]]*//'; }
+power_source() {
+  [ "${MF_TEST_FORCE_BATTERY:-0}" = 1 ] && { echo "Battery Power"; return; }
+  pmset -g batt | head -1 | sed -n "s/.*'\(.*\)'.*/\1/p"
+}
+if [ $QUICK = 0 ]; then
+  P=$(power_source)
+  [ "$P" = "AC Power" ] || { echo "refusing a full run: the host draws from '$P', not 'AC Power'" >&2; exit 4; }
+  N=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
+  [ "$N" = 0 ] || { echo "refusing a full run: $N uncommitted change(s) in measurements/database-fork" >&2; exit 4; }
+  O=$(others_running | tr '\n' ' ')
+  [ -z "$O" ] || { echo "refusing a full run: other machines are running: $O" >&2; exit 4; }
+fi
+ALONE=$([ $QUICK = 0 ] || [ "${MF_TEST_REQUIRE_ALONE:-0}" = 1 ] && echo 1 || echo 0)
 command -v limactl >/dev/null || { echo "limactl not found (brew install lima)" >&2; exit 1; }
 
 # ---- VM: Ubuntu 24.04 arm64, vz, 4 CPUs, 4 GiB, 20 GiB root disk, a 110 GiB sparse raw data disk, no host mounts
-limactl disk ls 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$DISK" || limactl disk create "$DISK" --size 110GiB --format raw -y
+limactl disk ls 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$DISK" || limactl disk create "$DISK" --size 110GiB --format raw -y || exit 1
 STATUS=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null)
+LIMALOG=${TMPDIR:-/tmp}/mf-database-fork-lima.log; : > "$LIMALOG"
 if [ -z "$STATUS" ]; then
   limactl create -y --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 --mount-none --containerd=none \
-    --set ".additionalDisks=[{\"name\":\"$DISK\",\"format\":false}]" template:ubuntu-24.04 || exit 1
+    --set ".additionalDisks=[{\"name\":\"$DISK\",\"format\":false}]" template:ubuntu-24.04 >>"$LIMALOG" 2>&1 || { echo "limactl create failed: $LIMALOG" >&2; exit 1; }
   STATUS=Stopped
 fi
-STARTED=0
-if [ "$STATUS" != Running ]; then limactl start "$VM" || exit 1; STARTED=1; fi
-stop_vm() { [ $STARTED = 1 ] && limactl stop "$VM"; }
+[ "$STATUS" = Running ] || limactl start "$VM" >>"$LIMALOG" 2>&1 || { echo "limactl start failed: $LIMALOG" >&2; exit 1; }
+stop_vm() { limactl stop "$VM" >/dev/null 2>&1; }
 sh_vm() { limactl shell "$VM" -- "$@"; }
+on_signal() {
+  echo "interrupted: stopping the guest run" >&2
+  sh_vm pkill -INT -f 'mf/bench\.py' >/dev/null 2>&1
+  stop_vm; exit 130
+}
+trap on_signal INT TERM
 
-# ---- once per VM: PostgreSQL 18 from the PGDG repository, btrfs tools
-if ! sh_vm test -x /usr/lib/postgresql/18/bin/postgres || ! sh_vm command -v mkfs.btrfs >/dev/null; then
+# ---- once per VM: PostgreSQL 18 (PGDG), btrfs tools, psycopg, docker
+sh_vm bash -c 'test -x /usr/lib/postgresql/18/bin/postgres && command -v mkfs.btrfs && command -v compsize && python3 -c "import psycopg" && command -v docker && docker compose version' >/dev/null 2>&1 ||
   sh_vm bash -c 'set -e
     sudo apt-get update -qq
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-common btrfs-progs curl ca-certificates
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-common btrfs-progs btrfs-compsize curl ca-certificates python3-psycopg docker.io docker-compose-v2
     sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-    echo "create_main_cluster = false" | sudo tee -a /etc/postgresql-common/createcluster.conf >/dev/null
+    grep -q "^create_main_cluster = false" /etc/postgresql-common/createcluster.conf || echo "create_main_cluster = false" | sudo tee -a /etc/postgresql-common/createcluster.conf >/dev/null
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18
-    sudo systemctl disable --now postgresql || true' || { stop_vm; exit 1; }
+    sudo systemctl disable --now postgresql || true' >/dev/null || { echo "VM provisioning failed" >&2; stop_vm; exit 1; }
+sh_vm bash -c 'sudo systemctl start docker && sudo chmod 666 /var/run/docker.sock && { [ ! -d ~/.docker ] || sudo chown -R "$(id -u):$(id -g)" ~/.docker; }' || { echo "docker did not start in the VM" >&2; stop_vm; exit 1; }
+sh_vm pgrep -f 'mf/bench\.py' >/dev/null && { echo "a benchmark is already running in $VM" >&2; stop_vm; exit 1; }
+
+# ---- copy the guest code in and hash it as synced
+src_hash() { (cd "$1" && find . -type f ! -name '.DS_Store' ! -path '*/__pycache__/*' | LC_ALL=C sort | while IFS= read -r f; do shasum -a 256 "$f"; done | shasum -a 256 | cut -c1-64); }
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude __pycache__ --exclude .DS_Store -C "$HERE/guest" -cf - . |
+  sh_vm bash -c 'rm -rf ~/mf && mkdir ~/mf && tar -xf - -C ~/mf' || { stop_vm; exit 1; }
+HOST_HASH=$(src_hash "$HERE/guest")
+GUEST_HASH=$(sh_vm bash -c 'cd ~/mf && find . -type f ! -path "*/__pycache__/*" | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum | cut -c1-64')
+[ "$HOST_HASH" = "$GUEST_HASH" ] || echo "note: source hash differs between host ($HOST_HASH) and guest ($GUEST_HASH)" >&2
+COMMIT=$(git -C "$HERE" rev-parse HEAD)
+DIRTY=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
+
+if [ -n "$DUMP" ]; then
+  DUMP_SHA=$(shasum -a 256 "$DUMP" | cut -c1-64); DUMP_BYTES=$(stat -f %z "$DUMP")
+  GUEST_DUMP=/var/tmp/mf-dump/subject.dump    # outside the home directory, so that no user name is in its path
+  sh_vm bash -c 'sudo rm -rf /var/tmp/mf-dump && sudo install -d -m 700 -o "$(id -u)" /var/tmp/mf-dump' &&
+    limactl copy "$DUMP" "$VM:$GUEST_DUMP" >/dev/null || { echo "could not copy the dump into the VM" >&2; stop_vm; exit 1; }
 fi
 
-sh_vm pgrep -f 'mf/bench\.sh' >/dev/null && { echo "a benchmark is already running in $VM" >&2; stop_vm; exit 1; }
+sleep_entries() { # since "YYYY-MM-DD HH:MM:SS": prints Sleep entries; exit 1 when the log could not be read
+  local out; out=$(pmset -g log 2>/dev/null) || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out" | awk -v s="$1" '($1" "$2) >= s && $4 == "Sleep"'
+}
+vm_list() { limactl list --format '{{.Name}} {{.Status}} cpus={{.CPUs}} memory={{.Memory}}'; }
 
-# ---- copy the guest scripts in, run detached inside the VM, poll, bring results back
-COPYFILE_DISABLE=1 tar --no-xattrs -C "$HERE/guest" -cf - . | sh_vm bash -c 'sudo rm -rf ~/mf && mkdir ~/mf && tar -xf - -C ~/mf'
-START_STAMP=$(date '+%Y-%m-%d %H:%M:%S'); POWER_START=$(pmset -g batt | tr '\n' ' ')
-sh_vm bash -c "rm -rf ~/mf-out/$NAME ~/mf-out/$NAME.status ~/mf-out/$NAME.log; mkdir -p ~/mf-out; nohup bash -c 'bash ~/mf/bench.sh ~/mf-out/$NAME ${ARGS[*]:-} > ~/mf-out/$NAME.log 2>&1; echo \$? > ~/mf-out/$NAME.status' >/dev/null 2>&1 &"
-echo "benchmark started in $VM; follow with: limactl shell $VM -- tail -f mf-out/$NAME.log"
-while :; do
-  sleep 20
-  RC=$(sh_vm cat "mf-out/$NAME.status" 2>/dev/null)
-  [ -n "$RC" ] && break
-  sh_vm tail -n 1 "mf-out/$NAME.log" 2>/dev/null
+mkdir -p "$RESULTS" "$REJECTED"
+RC=0
+for entry in "${SUBJECTS[@]}"; do
+  NAME=${entry%%	*}; SPEC=${entry#*	}; SPEC=${SPEC/DUMPFILE/${GUEST_DUMP:-}}
+  echo "== $NAME"
+  START=$(date '+%Y-%m-%d %H:%M:%S'); START_S=$(date +%s); SLEEP_SINCE=${MF_TEST_SLEEP_SINCE:-$START}
+  POWER_START="$(power_source); $(power_line)"; LIST_START=$(vm_list)
+  SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-database-fork-samples.XXXXXX"); NOT_ALONE=; NEXT_SAMPLE=0
+  ARGS=(python3 "~/mf/bench.py" "~/mf-out/$NAME" "$SPEC")
+  [ $QUICK = 1 ] && ARGS+=(--quick)
+  [ $NONEON = 1 ] && ARGS+=(--no-neon)
+  [ "${MF_TEST_GUEST_FAIL:-0}" = 1 ] && ARGS+=(--test-fail)
+  CMD=$(printf '%q ' "${ARGS[@]}" | sed 's/\\~/~/g')
+  # the launcher is written into the VM through stdin, so no argument passes through a second shell unquoted
+  printf 'rm -rf ~/mf-out/%s; mkdir -p ~/mf-out/%s\n(%s > ~/mf-out/%s/run.log 2>&1; echo $? > ~/mf-out/%s.status) </dev/null >/dev/null 2>&1 &\n' \
+    "$NAME" "$NAME" "$CMD" "$NAME" "$NAME" | sh_vm bash -c 'rm -f ~/mf-out/'"$NAME"'.status; cat > ~/mf-launch.sh || exit 1; nohup setsid bash ~/mf-launch.sh >/dev/null 2>&1 &' ||
+    { echo "could not start the guest run" >&2; RC=1; break; }
+  for i in $(seq 12); do sh_vm test -e "mf-out/$NAME/run.log" && break; sleep 5; done
+  sh_vm test -e "mf-out/$NAME/run.log" || { echo "the guest run did not start" >&2; RC=1; break; }
+  echo "running in $VM; follow with: limactl shell $VM -- tail -f mf-out/$NAME/run.log"
+  GUEST_RC=; SLEPT=; READS=0; READ_FAIL=0; LAST=; NEXT_READ=0
+  while :; do
+    sleep 15
+    GUEST_RC=$(sh_vm cat "mf-out/$NAME.status" 2>/dev/null)
+    [ -n "$GUEST_RC" ] && break
+    L=$(sh_vm tail -n 1 "mf-out/$NAME/run.log" 2>/dev/null); [ "$L" != "$LAST" ] && { echo "$L"; LAST=$L; }
+    NOW=$(date +%s)
+    if [ "$NOW" -ge "$NEXT_SAMPLE" ]; then
+      NEXT_SAMPLE=$((NOW + 30)); O=$(others_running | tr '\n' ' ')
+      echo "$(date '+%H:%M:%S') ${O:-none}" >> "$SAMPLES"; [ -n "$O" ] && NOT_ALONE="${NOT_ALONE:-$O}"
+    fi
+    if [ "$NOW" -ge "$NEXT_READ" ]; then
+      NEXT_READ=$((NOW + 60))
+      if E=$(sleep_entries "$SLEEP_SINCE"); then READS=$((READS + 1)); [ -n "$E" ] && { SLEPT=$E; break; }
+      else READ_FAIL=1; break; fi
+    fi
+    [ $((NOW - START_S)) -gt $DEADLINE_S ] && { GUEST_RC=deadline; break; }
+  done
+  if [ -z "$GUEST_RC" ] || [ "$GUEST_RC" = deadline ]; then
+    sh_vm pkill -INT -f 'mf/bench\.py' >/dev/null 2>&1
+    for i in $(seq 120); do sh_vm test -f "mf-out/$NAME.status" && break; sleep 5; done
+  fi
+  END=$(date '+%Y-%m-%d %H:%M:%S')
+  O=$(others_running | tr '\n' ' '); echo "$(date '+%H:%M:%S') ${O:-none} (end)" >> "$SAMPLES"; [ -n "$O" ] && NOT_ALONE="${NOT_ALONE:-$O}"
+  if E=$(sleep_entries "$SLEEP_SINCE"); then READS=$((READS + 1)); [ -n "$E" ] && SLEPT=$E; else READ_FAIL=1; fi
+  STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mf-database-fork.XXXXXX")
+  sh_vm tar -C "mf-out/$NAME" -cf - . | tar -xf - -C "$STAGE"
+  {
+    echo "subject: $NAME"
+    echo "start: $START"
+    echo "end: $END"
+    echo "commit: $COMMIT"
+    echo "uncommitted changes in measurements/database-fork: $DIRTY"
+    echo "source hash (sha256 over sha256 of every synced guest file): $HOST_HASH"
+    echo "guest command: bench.py $([ $QUICK = 1 ] && echo '--quick ')$([ $NONEON = 1 ] && echo '--no-neon ')${SPEC%%:*}:$NAME"
+    [ -n "$DUMP" ] && [ "$NAME" = dump ] && echo "dump file: $DUMP_BYTES bytes, sha256 $DUMP_SHA"
+    echo "host: $(sw_vers -productName) $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string), $(limactl --version)"
+    echo "power source at start: $POWER_START"
+    echo "power source at end: $(power_source); $(power_line)"
+    echo "limactl list at start:"; printf '%s\n' "$LIST_START" | sed 's/^/  /'
+    echo "limactl list at end:"; vm_list | sed 's/^/  /'
+    echo "other mf-* machines running, sampled about every 30 s and at the end ($(wc -l < "$SAMPLES" | tr -d ' ') samples, vm-samples.txt): ${NOT_ALONE:-none}"
+    if [ $READ_FAIL = 1 ]; then echo "sleep log: could not be read; the run is not accepted"
+    elif [ -n "$SLEPT" ]; then echo "sleep log: read $READS time(s); a Sleep entry was found after the start"
+    else echo "sleep log (pmset -g log): read $READS time(s) during and after the run; no Sleep entry between start and end"; fi
+    echo "guest exit status: ${GUEST_RC:-none}"
+  } > "$STAGE/run-info.txt"
+  mv "$SAMPLES" "$STAGE/vm-samples.txt"
+  [ "${MF_TEST_PLANT_USER:-0}" = 1 ] && { id -un > "$STAGE/planted.txt"; pmset -g batt | sed -n 2p > "$STAGE/planted-battery.txt"; }
+  WHY=
+  [ "$GUEST_RC" = 0 ] || WHY="guest exit status ${GUEST_RC:-none} (checks: $(grep -c 'FAILED' "$STAGE/checks.txt" 2>/dev/null || echo 'not run') failures)"
+  [ -n "$SLEPT" ] && WHY="the host slept during the run"
+  [ $READ_FAIL = 1 ] && WHY="the sleep log could not be read"
+  [ $ALONE = 1 ] && [ -n "$NOT_ALONE" ] && WHY="${WHY:+$WHY; }other machines ran during the run: $NOT_ALONE"
+  # no user name or battery id may leave this script in a result
+  for w in "$(id -un)" "$(sh_vm id -un 2>/dev/null)"; do
+    [ -n "$w" ] && grep -rqF -- "$w" "$STAGE" && WHY="${WHY:+$WHY; }a result file contains a user name"
+  done
+  BID=$(pmset -g batt | sed -n 's/.*(id=\([0-9]*\)).*/\1/p')
+  [ -n "$BID" ] && grep -rqF -- "id=$BID" "$STAGE" && WHY="${WHY:+$WHY; }a result file contains the battery id"
+  if [ -z "$WHY" ]; then
+    rm -rf "$RESULTS/$NAME.new"; mv "$STAGE" "$RESULTS/$NAME.new"
+    rm -rf "$RESULTS/$NAME"; mv "$RESULTS/$NAME.new" "$RESULTS/$NAME"; chmod 755 "$RESULTS/$NAME"
+    echo "accepted: $RESULTS/$NAME"
+  else
+    R="$REJECTED/$(date +%Y%m%d-%H%M%S)-$NAME"; mv "$STAGE" "$R"
+    echo "REJECTED ($WHY): output in $R; $RESULTS/$NAME left as it was" >&2
+    RC=3
+  fi
+  [ -n "$SLEPT" ] || [ $READ_FAIL = 1 ] && break
 done
-# ---- stage the output outside results/; accept it only when the host did not sleep during the run
-STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mf-database-fork.XXXXXX")
-sh_vm tar -C "mf-out/$NAME" -cf - . | tar -xf - -C "$STAGE"
-sh_vm cat "mf-out/$NAME.log" > "$STAGE/run.log" 2>/dev/null
-GUEST_USER=$(sh_vm id -un)
-{ echo "host: $(sw_vers -productName) $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string)"; limactl --version
-  echo "power at start: $POWER_START"; echo "power at end: $(pmset -g batt | tr '\n' ' ')"; } >> "$STAGE/versions.txt"
-# no local user name in anything committed
-grep -rl "$GUEST_USER" "$STAGE" 2>/dev/null | while read -r f; do sed -i '' "s/$GUEST_USER/user/g" "$f"; done
-# A Sleep entry in the power log between start and end means the VM was paused: the run is not accepted.
-SLEPT=$(pmset -g log | awk -v s="$START_STAMP" '($1" "$2) >= s && $4=="Sleep"' | head -3)
-echo "guest exit status: $RC"
-if [ -n "$SLEPT" ]; then
-  { echo "REJECTED: the host slept during the run:"; echo "$SLEPT"; echo "output kept in $STAGE, results not replaced"; } >&2
-  stop_vm; exit 3
-fi
-rm -rf "$RESULTS"; mv "$STAGE" "$RESULTS"; chmod 755 "$RESULTS"
-cat "$RESULTS/summary.md" 2>/dev/null
+[ -n "$DUMP" ] && sh_vm sudo rm -rf /var/tmp/mf-dump
 stop_vm
-exit "$RC"
+exit $RC
