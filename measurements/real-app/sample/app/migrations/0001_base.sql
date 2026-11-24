@@ -1,0 +1,2 @@
+-- The base schema. profile/data.sql creates it and records this file, as a dump taken
+-- after this migration would.

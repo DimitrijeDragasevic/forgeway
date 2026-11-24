@@ -1,0 +1,72 @@
+{
+  "name": "sample",
+  "source": "../app",
+  "dump": null,
+  "dump_sql": "data.sql",
+  "notes_dir": null,
+  "install": {
+    "command": "npm ci --ignore-scripts --no-audit --no-fund",
+    "env": {}
+  },
+  "build": {
+    "command": "mkdir -p build && cp server.js build/server.js && node --check build/server.js",
+    "env": {},
+    "output": "build",
+    "network": false
+  },
+  "framework_version": "node -p \"require('pg/package.json').version\"",
+  "start": {
+    "command": "exec node build/server.js",
+    "env": {
+      "PORT": "{PORT}",
+      "DATABASE_URL": "{DATABASE_URL}"
+    }
+  },
+  "secrets": [],
+  "visitor": {
+    "login": "visitor@example.invalid",
+    "hash_command": "node -e 'const c=require(\"crypto\");const s=c.randomBytes(16);process.stdout.write(s.toString(\"hex\")+\":\"+c.scryptSync(process.env.PASSWORD,s,32).toString(\"hex\"))'",
+    "seed_sql": "seed.sql"
+  },
+  "login_tables": ["demo_visit"],
+  "schema_check": {
+    "script": "schema-check.sh",
+    "as_restored": { "files": 2, "recorded": 1, "matching": 1, "differing": 0, "unrecorded": 1, "recorded_without_file": 0, "out_of_order": 0 },
+    "after_prepare": { "files": 2, "recorded": 2, "matching": 2, "differing": 0, "unrecorded": 0, "recorded_without_file": 0, "out_of_order": 0 }
+  },
+  "prepare": "prepare.sh",
+  "private_names": [],
+  "leak_allow": [],
+  "ready_path": "/demo-login",
+  "session": {
+    "login": {
+      "http": {
+        "method": "POST",
+        "path": "/demo-login",
+        "json": { "login": "{LOGIN}", "password": "{PASSWORD}" },
+        "varying": [{ "json": "token" }]
+      },
+      "browser": {
+        "path": "/demo-login",
+        "fields": [
+          { "label": "Login", "value": "{LOGIN}" },
+          { "label": "Password", "value": "{PASSWORD}" }
+        ],
+        "submit": "Log in",
+        "wait_path": "/demo-workspace"
+      }
+    },
+    "steps": [
+      { "path": "/demo-workspace", "workspace": true,
+        "items": { "regex": "<tr class=\"gadget\">", "expect": 50 },
+        "varying": [{ "regex": "Generated at (\\S+) " }, { "regex": "request ([0-9a-f-]+)" }] },
+      { "path": "/api/demo-gadgets?page=1", "items": { "json": "gadgets", "expect": 100 },
+        "capture": { "GADGET_ID": "gadgets.3.id" },
+        "varying": [{ "json": "computedAt" }, { "json": "requestId" }] },
+      { "path": "/api/demo-gadgets/{GADGET_ID}", "items": { "json": "related", "expect": 1 },
+        "varying": [{ "json": "requestId" }] },
+      { "path": "/api/demo-gadgets?page=2", "items": { "json": "gadgets", "expect": 100 },
+        "varying": [{ "json": "computedAt" }, { "json": "requestId" }] }
+    ]
+  }
+}

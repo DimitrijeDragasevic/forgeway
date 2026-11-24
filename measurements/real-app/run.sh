@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+# Stage A of the real-app measurement: restore an application's database, start the
+# application with no route out of the VM, and time a scripted logged-in session.
+#
+#   ./run.sh [--quick] [--profile DIR]
+#
+# --profile names a profile directory (default: sample/profile, the sample application
+# in this directory). --quick runs every measurement once; without it, every timing is
+# repeated 5 times and the sameness check runs 20 pairs. See README.md.
+#
+# Each run has an id and a private folder: <notes_dir>/<run id> for a profile that
+# names one (required outside this directory), .runs/<run id> (git-ignored) for the
+# sample. Everything the run produces stays there. An accepted full run is copied to
+# results/<profile name>/full; an accepted quick run of the sample to
+# results/sample/quick, which git ignores. Only fixed messages and numbers reach the
+# terminal.
+#
+# Environment: MF_RUN_NAME names the run (default: date, time and process id); MF_FAULT=route_open,
+# for tests/faults.sh only, leaves the route open (sample only; the run is never accepted).
+set -euo pipefail
+
+SLICE=$(cd "$(dirname "$0")" && pwd -P)
+REPO=$(git -C "$SLICE" rev-parse --show-toplevel)
+# shellcheck source=lib.sh
+. "$SLICE/lib.sh"
+VM=mf-real-app
+DATA_DISK=mf-real-app-data
+MODE=full
+PROFILE=$SLICE/sample/profile
+
+while (($#)); do
+  case $1 in
+    --quick) MODE=quick ;;
+    --profile) PROFILE=${2:?--profile needs a directory}; shift ;;
+    *) echo "usage: $0 [--quick] [--profile DIR]" >&2; exit 2 ;;
+  esac
+  shift
+done
+PROFILE=$(cd "$PROFILE" && pwd -P)
+
+say() { echo "[run] $*"; }
+die() { echo "[run] $*" >&2; exit 1; }
+
+# Keep the Mac from idle-sleeping while the run lasts; a sleep pauses the VM.
+if [[ -z ${MF_CAFFEINATED:-} ]]; then
+  MF_CAFFEINATED=1 exec caffeinate -i "$0" --profile "$PROFILE" $([[ $MODE == quick ]] && echo --quick)
+fi
+
+command -v limactl >/dev/null || die "limactl not found"
+command -v jq >/dev/null || die "jq not found"
+POWER_START=$(power_state)
+[[ $POWER_START == ac ]] || die "refusing to run: not on AC power"
+
+pj() { jq -r "$1" "$PROFILE/profile.json"; }
+NAME=$(pj .name)
+[[ $NAME =~ ^[a-z0-9-]+$ ]] || die "the profile name must be lower-case letters, digits and dashes"
+SOURCE=$(pj .source); [[ $SOURCE == /* ]] || SOURCE=$PROFILE/$SOURCE
+DUMP=$(pj '.dump // empty'); [[ -z $DUMP || $DUMP == /* ]] || DUMP=$PROFILE/$DUMP
+NOTES=$(pj '.notes_dir // empty'); [[ -z $NOTES || $NOTES == /* ]] || NOTES=$PROFILE/$NOTES
+[[ -e $SOURCE ]] || die "the profile's source does not exist"
+SOURCE=$(cd "$(dirname "$SOURCE")" && pwd -P)/$(basename "$SOURCE")
+[[ -z $DUMP || -f $DUMP ]] || die "the profile's dump does not exist"
+[[ -n $DUMP || -n $(pj '.dump_sql // empty') ]] || die "the profile names neither dump nor dump_sql"
+[[ -n $NOTES || $PROFILE == "$SLICE"/* ]] || die "a profile outside this directory must name notes_dir"
+
+FAULT=${MF_FAULT:-}
+if [[ -n $FAULT ]]; then
+  [[ $FAULT == route_open ]] || die "unknown fault"
+  [[ $NAME == sample ]] || die "faults run with the sample only"
+fi
+RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
+[[ $RUN_NAME =~ ^[0-9a-z-]+$ ]] || die "the run id must be lower-case letters, digits and dashes"
+
+DIRTY_START=$(slice_dirty)
+[[ $MODE == quick || $DIRTY_START == 0 ]] || die "refusing a full run: the slice has uncommitted changes"
+
+if [[ -n $NOTES ]]; then PRIV=$NOTES/$RUN_NAME; else PRIV=$SLICE/.runs/$RUN_NAME; fi
+[[ ! -e $PRIV ]] || die "the run's private folder exists already"
+mkdir -p "$PRIV"; chmod 700 "$PRIV"
+OUT=$PRIV/out
+mkdir "$OUT"
+say "profile $NAME, $MODE run $RUN_NAME"
+
+vm() { limactl shell --workdir / "$VM" -- "$@" 2>>"$PRIV/vm-stderr.log"; }
+export COPYFILE_DISABLE=1
+untar() { vm sudo tar --no-same-owner --warning=no-unknown-keyword -C "$1" -xf -; }
+# Lines from the VM reach the terminal only through the vocabulary filter.
+show() { "$SLICE/vocab-check.sh" filter; }
+
+T_START=$(date '+%Y-%m-%d %H:%M:%S')
+COMMIT=$(git -C "$REPO" rev-parse HEAD)
+SLICE_SHA=$(slice_hash)
+PROFILE_SHA=$(tree_hash "$PROFILE")
+
+# ------------------------------------------------------------------ the VM
+status=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
+if [[ -z $status ]]; then
+  if ! limactl disk list --format '{{.Name}}' 2>/dev/null | grep -qx "$DATA_DISK"; then
+    limactl disk create "$DATA_DISK" --size 60GiB --format raw >>"$PRIV/limactl.log" 2>&1
+  fi
+  say "creating the VM"
+  limactl create --name "$VM" --tty=false "$SLICE/lima.yaml" >>"$PRIV/limactl.log" 2>&1
+  status=Stopped
+fi
+STARTED_HERE=0 TOUCHED=0 SAMPLER='' UNIT='' OPEN=0 ROUTE_FAULT=0 FETCHED=0 DONE=0
+GP=/data/profile/$NAME
+VR=/var/lib/mf/run/$RUN_NAME
+
+fetch_outputs() {
+  FETCHED=1
+  mkdir -p "$PRIV/vm"
+  if vm sudo test -d "/data/out/$NAME/$RUN_NAME"; then
+    vm sudo tar -C "/data/out/$NAME/$RUN_NAME" -cf - . | tar -C "$OUT" -xf -
+  fi
+  if vm sudo test -d "/data/private/$NAME/$RUN_NAME"; then
+    vm sudo tar -C "/data/private/$NAME/$RUN_NAME" -cf - . | tar -C "$PRIV/vm" -xf -
+  fi
+  if vm sudo test -d "$VR"; then
+    vm sudo tar -C "$VR" -cf - . | tar -C "$PRIV/vm" -xf -
+  fi
+}
+
+# Closes the route; with a label, keeps what the window contacted in the private folder
+# and its count in the output.
+close_route() {
+  local label=${1:-} line
+  if [[ -n $label ]]; then
+    line=$(vm sudo bash /opt/mf/net.sh close "$VR/window-$label") || die "closing the route failed"
+    echo "$label: ${line:-window destinations unknown}" >> "$OUT/route-windows.txt"
+  else
+    vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed"
+  fi
+  OPEN=0
+}
+
+open_route() {
+  vm sudo mkdir -p "$VR"
+  if [[ $(vm sudo bash /opt/mf/net.sh state 2>/dev/null || echo open) == closed ]]; then
+    vm sudo bash /opt/mf/net.sh open || die "opening the route was refused"
+  fi
+  OPEN=1
+}
+
+finish() {
+  local rc=$?
+  trap - EXIT INT TERM
+  if [[ -n $UNIT ]]; then vm sudo systemctl stop "$UNIT" >/dev/null 2>&1 || true; fi
+  if ((ROUTE_FAULT)); then
+    vm sudo bash -c 'bash /opt/mf/net.sh close && networkctl reconfigure eth0' >/dev/null 2>&1 || true
+  fi
+  if ((OPEN)); then vm sudo bash /opt/mf/net.sh close >/dev/null 2>&1 || true; fi
+  if ((TOUCHED)); then
+    ((FETCHED)) || fetch_outputs || true
+    vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null || echo "[run] scrub in the VM failed" >&2
+    vm sudo rm -rf "$VR" || true
+  fi
+  # Waited for, so that the shell prints no job notice for it.
+  if [[ -n $SAMPLER ]]; then kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; fi
+  if ((STARTED_HERE)); then
+    say "stopping the VM"
+    limactl stop "$VM" >>"$PRIV/limactl.log" 2>&1 || true
+  fi
+  ((DONE)) || echo "[run] stopped early; the run's files are in its private folder" >&2
+  exit "$rc"
+}
+trap finish EXIT
+trap 'exit 130' INT TERM
+
+if [[ $status != Running ]]; then
+  say "starting the VM"
+  # A VM created from an earlier lima.yaml gets the current boot provision (see lima.yaml).
+  prov=$(limactl yq -o json -I0 '.provision' "$SLICE/lima.yaml") || die "reading lima.yaml failed"
+  limactl edit --tty=false "$VM" --set ".provision = $prov" \
+    >>"$PRIV/limactl.log" 2>&1 || die "updating the VM's boot provision failed"
+  STARTED_HERE=1
+  limactl start --tty=false --timeout 5m "$VM" >>"$PRIV/limactl.log" 2>&1 || die "the VM did not start"
+fi
+# Which machines run, every 30 s from here to the end of the run.
+(while :; do machine_sample; sleep 30; done) > "$PRIV/machine-samples.txt" &
+SAMPLER=$!
+
+TOUCHED=1
+say "copying the harness"
+vm sudo mkdir -p /opt/mf
+tar -C "$SLICE/guest" --exclude __pycache__ -cf - . | untar /opt/mf
+if ! vm sudo test -e /var/lib/mf/setup-v2; then
+  say "setup, with the route open"
+  vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || true
+  open_route
+  vm sudo bash -c 'bash /opt/mf/setup.sh > /var/log/mf-setup.log 2>&1' || die "setup failed; its log is in the VM"
+  close_route setup
+fi
+vm sudo python3 -I /opt/mf/mf.py scrub
+vm sudo mkdir -p "$GP" "$VR"
+tar -C "$PROFILE" -cf - . | untar "$GP"
+if [[ -d $SOURCE ]]; then
+  vm sudo mkdir -p "$GP/source"
+  tar -C "$SOURCE" --exclude ./node_modules -cf - . | untar "$GP/source"
+else
+  vm sudo sh -c "cat > '$GP/source.tar.gz'" < "$SOURCE"
+fi
+vm sudo chmod -R a+rX /data/profile
+
+# ------------------------------------------------------------------ install, then close the route
+if vm sudo python3 -I /opt/mf/mf.py install-needed "$GP"; then
+  say "install, with the route open"
+  open_route
+  install_rc=0
+  vm sudo systemd-run --quiet --wait --collect --unit=mf-netwin-install -p "StandardOutput=file:$VR/install.out" \
+    -p "StandardError=file:$VR/install.err" python3 -I /opt/mf/mf.py install "$GP" "$RUN_NAME" || install_rc=$?
+  # A unit that never started has no output file; the failure is reported below.
+  { vm sudo cat "$VR/install.out" 2>/dev/null || true; } | show
+  close_route install
+  ((install_rc == 0)) || die "install failed"
+  # Kept beside the install, so that a later run that reuses it reports the same window.
+  tail -n 1 "$OUT/route-windows.txt" | vm sudo sh -c "cat > '/data/app/$NAME/install-window.txt'"
+else
+  w=$(vm sudo cat "/data/app/$NAME/install-window.txt" 2>/dev/null) || w=""
+  w=${w#install: }
+  echo "install, earlier run: ${w:-window destinations unknown}" >> "$OUT/route-windows.txt"
+fi
+close_route
+if ! vm sudo bash /opt/mf/net.sh check > "$OUT/net-before-dump.txt"; then
+  die "the route out is not closed; refusing to copy the dump or start anything"
+fi
+if [[ -n $DUMP ]]; then
+  say "copying the dump in, with the route closed"
+  vm sudo sh -c "umask 077; mkdir -p /data/dumps; cat > /data/dumps/$NAME.dump" < "$DUMP"
+fi
+if [[ $FAULT == route_open ]]; then
+  # The guard goes, and so do the default routes, so nothing can leave while it is open.
+  say "fault: the route is left open"
+  ROUTE_FAULT=1
+  vm sudo bash -c 'ip route del default; ip -6 route del default; nft delete table inet mfguard' >/dev/null 2>&1 || true
+fi
+
+# ------------------------------------------------------------------ stage A, detached from this ssh session
+if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-a-*') ]]; then
+  die "an earlier stage is still running in the VM"
+fi
+UNIT=mf-stage-a-$RUN_NAME
+vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
+  bash -c "python3 -I /opt/mf/mf.py stage-a $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+say "stage A running in the VM"
+shown=0
+while :; do
+  sleep 10
+  lines=$(vm sudo tail -n "+$((shown + 1))" "$VR/stdout" || true)
+  if [[ -n $lines ]]; then
+    show <<<"$lines"
+    shown=$((shown + $(grep -c '' <<<"$lines")))
+  fi
+  if vm sudo test -e "$VR/exit"; then break; fi
+  vm sudo systemctl is-active --quiet "$UNIT" || vm sudo test -e "$VR/exit" || die "the stage ended without an exit file"
+done
+read -r exit_id STAGE_RC < <(vm sudo cat "$VR/exit")
+[[ $exit_id == "$RUN_NAME" ]] || die "the exit file belongs to another run"
+UNIT=''
+say "stage A exited $STAGE_RC"
+fetch_outputs
+T_END=$(date '+%Y-%m-%d %H:%M:%S')
+kill "$SAMPLER" 2>/dev/null || true
+wait "$SAMPLER" 2>/dev/null || true
+SAMPLER=''
+machine_sample >> "$PRIV/machine-samples.txt"
+SAMPLES=$PRIV/machine-samples.txt
+DIRTY_END=$(slice_dirty)
+
+# ------------------------------------------------------------------ host record
+if pmlog=$(pmset -g log 2>/dev/null); then
+  n_sleep=$(awk -v s="$T_START" -v e="$T_END" 'substr($0,1,19) >= s && substr($0,1,19) <= e && $4 == "Sleep"' <<<"$pmlog" | grep -c . || true)
+  if ((n_sleep == 0)); then SLEPT=none; else SLEPT=yes; fi
+else
+  n_sleep=unknown SLEPT=unknown
+fi
+POWER_END=$(power_state)
+{
+  echo "host: $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) CPUs, $(($(sysctl -n hw.memsize) / 1073741824)) GiB"
+  echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)); limactl $(limactl --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
+  echo "run: $MODE, $T_START to $T_END (host local time)"
+  echo "commit: $COMMIT"
+  echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+  echo "sha256 over the slice's tracked files except results: $SLICE_SHA"
+  echo "sha256 over the profile's files: $PROFILE_SHA"
+  echo "power: $POWER_START at start, $POWER_END at end"
+  echo "sleep entries in the power log during the run: $n_sleep"
+  echo "machine samples: $(judge_samples "$SAMPLES" "$VM")"
+  echo "machine samples (host local time; the slices' machines by name, others counted):"
+  awk -v slice=" $SLICE_VMS " '{
+      line = "  " $1 " " $2 " " $3; others = 0
+      for (i = 4; i <= NF; i++) { split($i, kv, "="); if (index(slice, " " kv[1] " ")) line = line " " $i; else if (kv[2] == "Running") others++ }
+      print line " other machines running=" others }' "$SAMPLES"
+} > "$OUT/host.txt"
+
+# ------------------------------------------------------------------ leak and vocabulary checks
+LEAK_RC=0
+excl=()
+[[ $PROFILE != "$SLICE"/* ]] || excl+=(--exclude "$PROFILE")
+[[ ! -d $SOURCE || $SOURCE != "$SLICE"/* ]] || excl+=(--exclude "$SOURCE")
+if [[ -d $PRIV/vm/names ]]; then
+  "$SLICE/leak-check.sh" "${excl[@]+"${excl[@]}"}" "$PRIV/vm/names" tree "$OUT" > "$PRIV/leak-check.txt" 2> "$PRIV/leak-hits.txt" || LEAK_RC=$?
+  grep -v '^unreadable' "$PRIV/leak-check.txt" > "$OUT/leak-check.txt" || true
+else
+  LEAK_RC=1
+  echo "names lists: none, the stage ended before writing them" > "$OUT/leak-check.txt"
+fi
+VOCAB_RC=0
+"$SLICE/vocab-check.sh" files "$OUT" > "$PRIV/vocab-check.txt" 2> "$PRIV/vocab-places.txt" || VOCAB_RC=$?
+
+# ------------------------------------------------------------------ accept or reject
+reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
+  SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT reject_reasons)
+DONE=1
+if [[ -n $reasons ]]; then
+  { echo "rejected:"; sed 's/^/  /' <<<"$reasons"; } > "$PRIV/acceptance.txt"
+  say "rejected: $(tr '\n' ' ' <<<"$reasons")"
+  say "earlier results are kept; this run's files are in its private folder"
+  exit 1
+fi
+echo "accepted" > "$PRIV/acceptance.txt"
+if [[ $MODE == full || -z $NOTES ]]; then
+  DEST=$SLICE/results/$NAME/$MODE
+  rm -rf "$DEST"; mkdir -p "$DEST"
+  cp -R "$OUT"/. "$DEST"/
+  say "accepted; results in results/$NAME/$MODE"
+else
+  say "accepted; a quick run of this profile stays in its private folder"
+fi
