@@ -7,7 +7,9 @@ after
 again
 age
 all
+an
 and
+answered
 app
 apple
 application
@@ -18,6 +20,7 @@ at
 attempts
 battery
 be
+because
 before
 between
 blocked
@@ -29,12 +32,14 @@ broken
 browser
 btrfs
 build
+builds
 built
 by
 bytes
 cache
 can
 catalog
+catalogs
 changed
 changes
 check
@@ -43,6 +48,7 @@ checks
 close
 closed
 cold
+columns
 commit
 compared
 complete
@@ -54,6 +60,7 @@ constraints
 contents
 control
 cookie
+copies
 count
 counted
 counting
@@ -69,17 +76,20 @@ declared
 declares
 destinations
 determinism
+did
 differ
 difference
 differing
 differs
 directory
 disk
+distinct
 dns
 done
 dropped
 dump
 during
+each
 earlier
 else
 end
@@ -112,6 +122,7 @@ for
 fork
 form
 framework
+fresh
 from
 full
 function
@@ -142,11 +153,13 @@ is
 it
 items
 its
+kept
 kernel
 keys
 kind
 known
 last
+left
 letter
 level
 limactl
@@ -155,6 +168,7 @@ lines
 listed
 lists
 local
+locally
 log
 logged
 logging
@@ -165,6 +179,7 @@ mac
 machine
 machines
 macos
+made
 manifest
 match
 matches
@@ -187,6 +202,7 @@ name
 named
 names
 needs
+neither
 network
 never
 nextjs
@@ -249,6 +265,7 @@ python
 quick
 ran
 reached
+readme
 ready
 real
 record
@@ -261,14 +278,17 @@ repetitions
 replay
 reps
 request
+requested
 requests
 resident
+resolver
 response
 rest
 restore
 restored
 restores
 results
+reused
 root
 route
 rows
@@ -288,6 +308,7 @@ seeded
 segment
 segments
 self
+sent
 sequence
 server
 session
@@ -327,6 +348,9 @@ test
 that
 the
 them
+there
+this
+those
 time
 timed
 timing
@@ -334,6 +358,7 @@ to
 toc
 top
 total
+toward
 track
 tracked
 tree
@@ -372,3 +397,4 @@ writing
 written
 wrote
 yes
+yield

@@ -102,7 +102,7 @@ if [[ -z $status ]]; then
   limactl create --name "$VM" --tty=false "$SLICE/lima.yaml" >>"$PRIV/limactl.log" 2>&1
   status=Stopped
 fi
-STARTED_HERE=0 TOUCHED=0 SAMPLER='' UNIT='' OPEN=0 ROUTE_FAULT=0 FETCHED=0 DONE=0
+STARTED_HERE=0 TOUCHED=0 SAMPLER='' UNIT='' OPEN=0 ROUTE_FAULT=0 FETCHED=0 DONE=0 GATE_MSG=''
 GP=/data/profile/$NAME
 VR=/var/lib/mf/run/$RUN_NAME
 
@@ -161,6 +161,7 @@ finish() {
     limactl stop "$VM" >>"$PRIV/limactl.log" 2>&1 || true
   fi
   ((DONE)) || echo "[run] stopped early; the run's files are in its private folder" >&2
+  [[ -z $GATE_MSG ]] || say "$GATE_MSG"
   exit "$rc"
 }
 trap finish EXIT
@@ -202,12 +203,16 @@ fi
 vm sudo chmod -R a+rX /data/profile
 
 # ------------------------------------------------------------------ install, then close the route
-if vm sudo python3 -I /opt/mf/mf.py install-needed "$GP"; then
+# A full run always makes its own install and build, in its own window; a quick run
+# reuses a current one.
+if [[ $MODE == full ]] || vm sudo python3 -I /opt/mf/mf.py install-needed "$GP"; then
+  if [[ $MODE == full ]]; then fresh=fresh; else fresh=reuse; fi
   say "install, with the route open"
   open_route
   install_rc=0
   vm sudo systemd-run --quiet --wait --collect --unit=mf-netwin-install -p "StandardOutput=file:$VR/install.out" \
-    -p "StandardError=file:$VR/install.err" python3 -I /opt/mf/mf.py install "$GP" "$RUN_NAME" || install_rc=$?
+    -p "StandardError=file:$VR/install.err" python3 -I /opt/mf/mf.py install "$GP" "$RUN_NAME" "$COMMIT" "$fresh" \
+    || install_rc=$?
   # A unit that never started has no output file; the failure is reported below.
   { vm sudo cat "$VR/install.out" 2>/dev/null || true; } | show
   close_route install
@@ -280,7 +285,7 @@ POWER_END=$(power_state)
   echo "run: $MODE, $T_START to $T_END (host local time)"
   echo "commit: $COMMIT"
   echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
-  echo "sha256 over the slice's tracked files except results: $SLICE_SHA"
+  echo "sha256 over the slice's tracked files except results and the README: $SLICE_SHA"
   echo "sha256 over the profile's files: $PROFILE_SHA"
   echo "power: $POWER_START at start, $POWER_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"
@@ -311,10 +316,17 @@ VOCAB_RC=0
 reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
   SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT reject_reasons)
 DONE=1
+# After a real profile's run: the gate before every commit of the slice, with this
+# run's names lists; finish prints it as the run's last message.
+gate() {
+  [[ -n $NOTES && -d $PRIV/vm/names ]] || return 0
+  GATE_MSG="before every commit of the slice: $SLICE/commit-check.sh $PRIV/vm/names"
+}
 if [[ -n $reasons ]]; then
   { echo "rejected:"; sed 's/^/  /' <<<"$reasons"; } > "$PRIV/acceptance.txt"
   say "rejected: $(tr '\n' ' ' <<<"$reasons")"
   say "earlier results are kept; this run's files are in its private folder"
+  gate
   exit 1
 fi
 echo "accepted" > "$PRIV/acceptance.txt"
@@ -326,3 +338,4 @@ if [[ $MODE == full || -z $NOTES ]]; then
 else
   say "accepted; a quick run of this profile stays in its private folder"
 fi
+gate

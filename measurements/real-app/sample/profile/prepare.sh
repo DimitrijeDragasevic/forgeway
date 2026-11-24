@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The sample's prepare hook: applies, in file name order, every migration file the
-# database does not record, each in one transaction together with its record, as the
+# database does not record, each in one transaction together with its record (which
+# takes the time of the insert, so prepared copies differ in that column), as the
 # application's role so the new objects belong to it. A recorded file is never
 # re-applied, whatever its sha256. The first error stops the hook (exit non-zero).
 # Prints "result applied=N".

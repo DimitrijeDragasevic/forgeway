@@ -38,9 +38,12 @@ SELECT 'gadget ' || substr(md5(g::text), 1, 10),
 FROM generate_series(1, 200000) AS g;
 -- The migrations this dump has: app/migrations/0001_base.sql with its sha256. The
 -- source's 0002 is not applied, so the schema check finds it and prepare.sh applies it.
+-- Each record takes the time it was written, so every prepared copy differs from the
+-- others in this table's clock column, and only there.
 CREATE TABLE demo_ledger (
   script text PRIMARY KEY,
-  digest text NOT NULL
+  digest text NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
-INSERT INTO demo_ledger VALUES
+INSERT INTO demo_ledger (script, digest) VALUES
   ('0001_base.sql', 'f899d58af7ac03b982649db7062fc24d5dff84ee826a90852115a67514996770');

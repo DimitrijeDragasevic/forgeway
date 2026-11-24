@@ -14,7 +14,8 @@
 #   FAKE_INSTALL    reuse (default), needed or fail
 #   FAKE_NET        close_fail: closing the route fails; open: the route check fails
 #   FAKE_BUSY       yes: an earlier stage unit is active
-#   FAKE_STAGE      ok (default), failed, planted, word, no_names, no_exit, foreign_exit, stray
+#   FAKE_STAGE      ok (default), failed, planted, word, no_names, no_exit, foreign_exit, stray,
+#                   or interrupt: the stage keeps running and run.sh gets a TERM while it waits
 #   FAKE_POWER      ac (default) or battery: power at the start of the run
 #   FAKE_POWER_END  battery: power turns to battery while the stage runs
 #   FAKE_SLEEP      yes: the power log holds a sleep during the stage
@@ -47,6 +48,9 @@ case $me in
     [[ $1 == -i ]] && shift
     exec /bin/bash "$@" ;;
   sleep)
+    # The interrupt scenario: run.sh's own wait for the stage (sleep 10, called from
+    # run.sh's shell) sends that shell a TERM, as a Ctrl-C or a kill would.
+    if [[ $1 == 10 && -e $st/interrupt ]]; then rm -f "$st/interrupt"; kill -TERM "$PPID"; fi
     exec /bin/sleep 0.2 ;;
   pmset)
     case "$*" in
@@ -121,6 +125,7 @@ stage() {
   printf '10:00:00 phase restore\n10:00:01 check PASS run_completed\n' > "$vr/stdout"
   case ${FAKE_STAGE:-ok} in
     no_exit) ;;
+    interrupt) touch "$st/interrupt" "$st/stage-active" ;;
     foreign_exit) echo "another-run 0" > "$vr/exit" ;;
     *) echo "$run $rc" > "$vr/exit" ;;
   esac
@@ -161,8 +166,8 @@ case $cmd in
   systemctl)
     case $1 in
       list-units) [[ ${FAKE_BUSY:-} != yes ]] || echo "mf-stage-a-earlier.service loaded active running" ;;
-      is-active) exit 3 ;;
-      stop) : ;;
+      is-active) [[ -e $st/stage-active ]] || exit 3 ;;
+      stop) [[ ${2:-} != mf-stage-a-* ]] || rm -f "$st/stage-active" ;;
       *) echo "fake-host: systemctl $1 is not handled" >&2; exit 97 ;;
     esac ;;
   systemd-run)
@@ -171,8 +176,9 @@ case $cmd in
     case $unit in
       mf-netwin-install)
         [[ ${FAKE_INSTALL:-} != fail ]] || exit 1
-        gp=${@: -2:1}   # ... mf.py install /data/profile/NAME RUN_NAME
+        gp=${@: -4:1}   # ... mf.py install /data/profile/NAME RUN_NAME COMMIT fresh|reuse
         mkdir -p "$(dirname "$(map "$outfile")")" "$VMD/data/app/$(basename "$gp")"
+        echo "${@: -2:1} ${@: -1}" > "$st/install-args"   # the commit and fresh|reuse
         echo "10:00:00 install done" > "$(map "$outfile")" ;;
       mf-stage-a-*) stage "${*: -1}" "$(dirname "$outfile")" ;;
       *) echo "fake-host: unit $unit is not handled" >&2; exit 97 ;;

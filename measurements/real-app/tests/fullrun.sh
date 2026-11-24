@@ -10,6 +10,10 @@
 # Prints one "PASS|FAIL <scenario>: <expectation>" line per scenario; exits 1 if any failed.
 set -uo pipefail
 SRC=$(cd "$(dirname "$0")/.." && pwd -P)
+# The copy is made from git's list of the slice's files.
+if ! git -C "$SRC" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "fullrun: needs a git checkout of the slice (it copies the files git lists); stopping"; exit 2
+fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mf-fullrun.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 failures=0
@@ -94,18 +98,32 @@ result "$ok" "created: a VM that does not exist is created, set up and installed
 windows=$(cat "$S/results/sample/full/route-windows.txt" 2>/dev/null)
 result "$([[ $windows == *"setup: window destinations 2"* && $windows == *"install: window destinations 2"* ]] && echo 1 || echo 0)" \
   "created: the setup and install windows are counted in route-windows.txt"
+HEAD_COMMIT=$(git -C "$REPO" rev-parse HEAD)
+result "$([[ $(cat "$FAKE/state/install-args" 2>/dev/null) == "$HEAD_COMMIT fresh" ]] && echo 1 || echo 0)" \
+  "created: the install is told to make a fresh install and is given the run's commit"
 rm -rf "$S/results/sample/full"
 
-fullrun reused FAKE_VM=running FAKE_VM_DIR="$WORK/fake/created/vm"
+# A full run never reuses a kept install: its build time must be measured in the run.
+fullrun second-full FAKE_VM=running FAKE_VM_DIR="$WORK/fake/created/vm"
 windows=$(cat "$S/results/sample/full/route-windows.txt" 2>/dev/null)
-result "$([[ $RC == 0 && $VM_END == Running && $windows == "install, earlier run: window destinations 2" ]] && echo 1 || echo 0)" \
-  "reused: a second run on a running VM reuses the install, reports its window and leaves the VM running"
+result "$([[ $RC == 0 && $VM_END == Running && $windows == "install: window destinations 2" \
+  && $(cat "$FAKE/state/install-args" 2>/dev/null) == *" fresh" ]] && echo 1 || echo 0)" \
+  "second-full: a second full run on a running VM with a current install installs again in its own window and leaves the VM running"
 rm -rf "$S/results/sample/full"
+
+fullrun quick-reuse FAKE_VM=running FAKE_VM_DIR="$WORK/fake/created/vm" -- --quick
+windows=$(cat "$S/results/sample/quick/route-windows.txt" 2>/dev/null)
+result "$([[ $RC == 0 && $windows == "install, earlier run: window destinations 2" && ! -e $FAKE/state/install-args ]] \
+  && echo 1 || echo 0)" "quick-reuse: a quick run reuses a current install and reports its earlier window"
+rm -rf "$S/results/sample/quick"
 
 fullrun outside -- --profile "$P/outside"
 result "$([[ $RC == 0 && $VM_END == Stopped && -s $S/results/outside/full/checks.txt && -s $NOTES/outside/out/checks.txt \
   && -s $WORK/fake/outside/vm/data/dumps/outside.dump && -s $WORK/fake/outside/vm/data/profile/outside/source.tar.gz ]] && echo 1 || echo 0)" \
   "outside: a profile outside the slice (no folder to skip) is accepted; the dump and source archive reach the VM"
+last=$(tail -n 1 <<<"$TERM_OUT")
+result "$([[ $last == "[run] before every commit of the slice: "*"/commit-check.sh "*"/notes/outside/vm/names" ]] && echo 1 || echo 0)" \
+  "outside: the last message after a profile with private notes names the commit check with the run's names lists"
 rm -rf "$S/results/outside"
 
 # ------------------------------------------------------------------ refusals
@@ -133,6 +151,13 @@ fullrun route-open FAKE_NET=open; refused route-open "the route out is not close
 fullrun busy FAKE_BUSY=yes; refused busy "an earlier stage is still running"
 fullrun no-exit FAKE_STAGE=no_exit; refused no-exit "the stage ended without an exit file"
 fullrun foreign-exit FAKE_STAGE=foreign_exit; refused foreign-exit "the exit file belongs to another run"
+
+# A TERM while run.sh waits for the stage (a Ctrl-C, a kill): the cleanup stops the
+# stage unit and the VM, the run exits non-zero and nothing reaches results/.
+fullrun interrupt FAKE_STAGE=interrupt
+result "$([[ $RC != 0 && $TERM_OUT == *"stopped early"* && $VM_END == Stopped && ! -e $S/results/sample/full \
+  && ! -e $PRIVATE/acceptance.txt ]] && grep -q 'systemctl stop mf-stage-a-interrupt' "$FAKE/calls.log" && echo 1 || echo 0)" \
+  "interrupt: a signal during the stage runs the cleanup (stage unit and VM stopped), exits non-zero and writes no results"
 
 # ------------------------------------------------------------------ rejections
 fullrun stage-failed FAKE_STAGE=failed; rejected stage-failed stage_failed

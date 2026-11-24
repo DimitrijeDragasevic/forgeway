@@ -30,6 +30,8 @@ made after review. Quick runs are for checking the harness and are not committed
 tests/faults.sh [--vm]              # the fault tests (below)
 tests/fullrun.sh                    # run.sh's full-run path against stand-ins (below)
 python3 -I tests/test_diffclass.py  # the comparison's tests
+python3 -I tests/test_states.py     # the tests of the comparison between restores
+./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
 ```
 
 Requirements on the host: Lima 2.x with the vz driver, `jq`, `perl`, and mains power.
@@ -94,8 +96,8 @@ it.
 The route is open only in windows that `run.sh` opens and closes itself:
 
 - setup, once per VM;
-- installing the application's dependencies, when the source, the install command or
-  the Node version changed;
+- installing the application's dependencies: in every full run, and in a quick run
+  when the source, the install command or the Node version changed;
 - the build too, when the profile marks it `network: true`.
 
 Each window records the addresses and names contacted (private) and their count
@@ -105,13 +107,26 @@ process, a stage or a dump is present.
 `net.sh check` proves the route closed. It probes as root and as the application's
 user: HTTPS and HTTP to public IPv4 addresses, UDP to a public resolver, IPv6, a
 private address, TCP and UDP to the gateway, and a name lookup. Every probe must
-fail, and the rule set must be the one the close wrote (by hash). `run.sh` runs it
+fail, and the rule set must be the one the close wrote (by hash). A probe that could
+not succeed even without the rule set, because the VM has no route for it (no IPv6
+route, no gateway), is reported as `no route in this machine`, apart from `blocked`,
+and counted apart in the check (`probes_without_route`). `run.sh` runs the check
 before it copies the dump in (`net-before-dump.txt`). The stage runs it again at its
 start and its end (`net-start.txt`, `net-end.txt`; checks `route_closed_start` and
-`route_closed_end`). Per-user counters on the firewall count the packets the
-application, its name lookups, the database and anything else tried to send while
-the stage ran. The counts go to `samples.jsonl` and `summary.md`; the destinations
-go to the private notes. A count above zero is a finding.
+`route_closed_end`).
+
+Per-user counters on the firewall count what was sent toward the outside. The stage
+reads them after the start check and again before the end check's probes, so the
+difference holds only what was sent between the two, the probes excluded. It reports:
+the application's packets dropped by the firewall and their number of distinct
+destinations; the lookups the application made to the VM's local resolver (answered
+there, or failing there, never sent on); the database's dropped packets; and the
+dropped packets of everything else in the VM, the browser and the resolver included.
+The counts go to `samples.jsonl` and `summary.md`; the destinations go to the private
+notes. A profile may state the counts it expects (`outbound_expected`); the sample
+states 0 packets and 0 lookups, which proves the harness's own traffic is not in the
+figure (`outbound_as_expected`). For a real profile the figure is a result, and a
+count above zero is a finding.
 
 ## Method
 
@@ -122,7 +137,10 @@ Every timed section starts after `btrfs subvolume sync` and `sync`; cold section
 also drop the page cache.
 
 1. **Install and build.** Installing runs in a route window into a read-only
-   subvolume, once per change. The build then runs with the route closed, 5 times in
+   subvolume. A full run always makes its own install and build, so its build time is
+   measured in the run (`build_measured_in_run`); the install's record carries the run
+   id and commit. A quick run reuses a current install, and its `summary.md` then
+   says the build was reused and not measured. The build runs with the route closed, 5 times in
    a full run, each in a fresh snapshot of the installed tree with the page cache
    dropped; the last build becomes the read-only "golden" build. A profile whose
    build needs the network (`build.network: true`) builds once, in the install
@@ -130,7 +148,7 @@ also drop the page cache.
    real application's build is one: with the route closed it fails, because its
    framework fetches font files during the build. Its build therefore runs with the
    route open, and the install window's destination count in `route-windows.txt`
-   covers the build too. A run that reuses an earlier run's install lists that
+   covers the build too. A quick run that reuses an earlier run's install lists that
    window's count as `install, earlier run`.
 2. **Restore**, 5 times in a full run. Each time: a new cluster in a fresh subvolume,
    the page cache dropped, then a timed `pg_restore --no-owner --no-acl --role=app`.
@@ -140,8 +158,9 @@ also drop the page cache.
    constraints, foreign keys, triggers and functions, counted the
    way pg_dump writes them: nothing an extension brings, and an index that backs a
    constraint belongs to the constraint. `summary.md` gives the counts by type, all
-   indexes and all constraints, and the number of extensions; `samples.jsonl` holds a
-   hash of the extensions' names.
+   indexes and all constraints, and the number of extensions. A hash of the
+   extensions' names goes to the private notes and into the comparison between
+   restores (step 3), not into the results.
 3. **Schema check and prepare**, after each restore. The profile's schema check runs
    on the database as restored. Its `result key=count` lines (`files`, `recorded`,
    `matching`, `differing`, `unrecorded`, `recorded_without_file`, `out_of_order`,
@@ -154,17 +173,27 @@ also drop the page cache.
    its own bookkeeping included. The schema check then runs again and must equal the
    profile's counts after prepare, with nothing unrecorded, and the hook must report
    as many files applied as were unrecorded before (`prepare_applied_all`). Each
-   prepared database is fingerprinted: row count and the sum of a 60-bit hash of
-   every row, per table. All the fingerprints must be equal (`end_states_identical`).
-   The last restore becomes the reference state.
+   prepared database is fingerprinted per table in two forms: row count and the sum
+   of a 60-bit hash of every row over every column, and the same with the columns of
+   date and time types left out (date, time and timestamp, with or without time
+   zone, directly or through a domain). The prepared copies are compared with the
+   first one and reported as counts of tables: identical over every column, and
+   identical with those columns left out, each of the total. The check
+   (`end_states_identical`) passes when the object counts by type and the extensions
+   are the same in every copy, every table is identical with those columns left out,
+   and the number of tables that differ over every column equals the profile's
+   `prepared_tables_differing_all_columns`. A prepare hook that records the time it
+   applied a file makes that number 1 (the sample's does too). The last restore
+   becomes the reference state.
 4. **Reference state.** The visitor account is seeded directly into the last
    prepared copy (`visitor.seed_sql`), never through the application's sign-up. The
    copy is analysed, fingerprinted and made the read-only "golden" database.
 5. **Control: the database as restored.** The first restore, before prepare, is
    kept. The visitor is seeded into it, the server started on it, and the session run
    once. Every step's status and item count are recorded next to what the profile
-   expects. This shows what the application does on the dump as it was taken. It is
-   recorded, not checked.
+   expects; a status of 0 means the step was not requested, because an earlier step
+   did not yield the value its path needs. This shows what the application does on
+   the dump as it was taken. It is recorded, not checked.
 6. **Timed runs**, 5 in a full run. Each starts the server from writable snapshots of
    the golden database and build, with the page cache dropped, and runs the session
    twice: cold (the first requests the server sees) and warm. The harness does
@@ -180,9 +209,9 @@ also drop the page cache.
      time between those requests, which is reported on its own line;
    - *workspace warm*: the same step in the warm session.
 
-   After the session the run records the summed RSS and PSS of the application
-   user's processes, and the database connections the application holds. After
-   120 s idle it records the connections again.
+   After the two sessions, cold then warm, the run records the summed RSS and PSS of
+   the application user's processes, and the database connections the application
+   holds. After 120 s idle it records the connections again.
 7. **Statement counts** come from a separate, untimed run per repetition, from the
    same golden state, with the same two sessions. Between steps the harness resets
    `pg_stat_statements` and, 300 ms after each response, reads the number of
@@ -207,7 +236,9 @@ also drop the page cache.
     Every step must answer as expected (`browser_steps`), and no step may end on
     another page than it asked for (`browser_not_redirected`).
 
-A quick run does each of these once and one pair.
+A quick run makes two of everything a full run repeats: builds, restores, timed
+runs, statement-count runs, pairs and browser runs. So no loop's second round, and
+no comparison between restores, runs for the first time in a full run.
 
 ## Deviation: the dump is older than the source
 
@@ -239,11 +270,15 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
 - `versions.txt`, the software inside the VM and the application's framework
   version;
 - `host.txt`: the host, the run's times, the commit, the uncommitted-file counts at
-  start and end, a hash over this directory's tracked files and one over the
-  profile's files, power at both ends, sleep entries, and the machine samples (this
-  slice's machines by name, others as a count);
+  start and end, a hash over this directory's tracked files except `results/` and
+  this README, one over the profile's files, power at both ends, sleep entries, and
+  the machine samples (this slice's machines by name, others as a count);
 - `net-*.txt` and `route-windows.txt`;
 - `leak-check.txt`.
+
+The hashes in them cover: the dump file's bytes (`samples.jsonl`), this directory's
+tracked files except `results/` and this README, and the profile's files
+(`host.txt`). Nothing else is hashed into the results.
 
 Every word in them must be in `vocabulary.txt`. `vocab-check.sh files` checks that
 for every run. It reports counts only, and each offending place as file, line and
@@ -256,9 +291,13 @@ the lists the VM wrote for the run, which the host checks against the VM's line
 counts and hashes (`manifest.txt`) before scanning:
 
 - every name the restored database defines (relations, columns, constraints,
-  triggers, functions, schemas; nothing an extension brings);
+  triggers, functions, schemas and types; nothing an extension brings), and the
+  names of its extensions;
 - every segment of every path the profile requests;
-- the profile's `private_names`.
+- the profile's `private_names`: for a real profile, the application's name, its
+  repository and container names, its database and role names, and the domain names
+  its configuration holds, so the check also catches them in a comment or a commit
+  message.
 
 The rule compares text and names after lower-casing and removing `_` and `-`:
 
@@ -278,7 +317,12 @@ reports counts only (`leak-check.txt`). A hit goes to the private folder as file
 line and the name's position in its list, never the name.
 
 `leak-check.sh NAMES_DIR range BASE..TIP` scans every commit message and diff in a
-range of commits the same way, for a check before merging.
+range of commits the same way. `commit-check.sh NAMES_DIR [BASE]` runs it over
+`BASE..HEAD` (`main` by default) and over this directory's working tree, `results/`
+included, and passes only with 0 hits in both. It is the gate before every commit of
+this slice, with the names folder of the real profile's latest run
+(`<notes_dir>/<run id>/vm/names`); after a real profile's run, `run.sh` prints that
+command as its last message.
 
 ## Fault tests
 
@@ -292,24 +336,40 @@ range of commits the same way, for a check before merging.
   - a name planted in results, inside other letters, and a private name on the allow
     list (the leak check fails);
   - an unreadable file, and names lists that differ from the VM's manifest;
+  - the commit check, in a scratch repository: a private name in a commit message, a
+    name in a diff a later commit takes out, a name in an uncommitted results file,
+    and a base that does not exist (each fails it), and a clean branch (passes);
   - a word outside the vocabulary in results (the vocabulary check fails), and on
     the terminal (the line is withheld);
 - with `--vm`, quick runs of the sample, each with one fault:
   - one more item expected (`session_steps`);
   - a prepare hook that exits 3 (`prepare_exit`);
   - no tables listed as written by logging in (`writes_login_only`);
+  - 0 stated as the number of tables that differ over every column, and a prepare
+    hook that also writes a random value outside the clock column
+    (`end_states_identical`, each);
   - the route left open (`route_closed_start`; `MF_FAULT=route_open`, which also
     removes the default routes so nothing leaves).
+
+`tests/test_states.py` tests the comparison between restores without a VM: a
+difference in clock columns only, as stated, passes; a difference elsewhere, more or
+fewer differing tables than stated, a later restore that differs, a missing table and
+different object counts each fail; and a quick run makes two of every loop a full run
+repeats.
 
 `tests/fullrun.sh` runs `run.sh` without `--quick`, under `/bin/bash` (bash 3.2 on a
 Mac), so that no line of a full run executes for the first time in a full run. It
 copies the slice into a scratch git repository and puts stand-ins for `limactl`,
 `pmset`, `caffeinate` and `sleep` first on `PATH` (`tests/fake-host.sh`, a fake VM in a
-folder, no network). Its scenarios:
+folder, no network). It needs a git checkout of the slice and stops with that reason
+outside one. Its scenarios:
 
-- accepted: a VM that does not exist yet, created, set up and installed; a second run
-  on the running VM that reuses the install; a profile outside the slice, with a dump
-  and a source archive;
+- accepted: a VM that does not exist yet, created, set up and installed fresh with
+  the run's commit; a second full run on the running VM, which installs again in its
+  own window; a quick run that reuses the install; a profile outside the slice, with
+  a dump and a source archive, whose last message names the commit check;
+- interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit and
+  the VM, exits non-zero and writes nothing to `results/`;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
   a bad run name, uncommitted slice files, an existing private folder, `lima.yaml`
@@ -353,6 +413,8 @@ are relative to that directory.
 | `login_tables` | tables logging in may write; a write anywhere else fails the run |
 | `schema_check.script`, `.as_restored`, `.after_prepare` | the schema check (run as `postgres` with `APP_DIR`, `PSQL` and `PG*` set; exits 0 when it ran) and the counts it must print at each point |
 | `prepare` | optional hook, run the same way after the schema check; prints `result applied=N`; a non-zero exit stops the run |
+| `prepared_tables_differing_all_columns` | required: how many tables differ between prepared copies over every column (only in date and time columns; method, step 3) |
+| `outbound_expected` | optional: `packets` and `lookups` the application is expected to send between the start and end checks; stated, they are checked (`outbound_as_expected`) |
 | `private_names`, `leak_allow` | names the leak check always checks; names it must not check |
 | `ready_path` | the login page, polled for the first 200 |
 | `session.login.http` | the login request: `method`, `path`, `json` or `form`, `headers`, `varying` |

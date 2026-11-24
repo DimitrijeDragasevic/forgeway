@@ -10,9 +10,10 @@ slice_files() { git -C "$SLICE" ls-files -z --cached --others --exclude-standard
 # Number of changed, added, deleted or untracked files under the slice.
 slice_dirty() { git -C "$SLICE" status --porcelain --untracked-files=all -- . | grep -c . || true; }
 
-# sha256 over every tracked slice file except results/, as it is on disk.
+# sha256 over the tracked slice files that take part in a run, as they are on disk:
+# every one except results/ and README.md, whose results table is written after the run.
 slice_hash() {
-  (cd "$SLICE" && git ls-files -z -- . ':(exclude)results' | LC_ALL=C sort -z | xargs -0 shasum -a 256 \
+  (cd "$SLICE" && git ls-files -z -- . ':(exclude)results' ':(exclude)README.md' | LC_ALL=C sort -z | xargs -0 shasum -a 256 \
     | shasum -a 256 | cut -c1-64)
 }
 

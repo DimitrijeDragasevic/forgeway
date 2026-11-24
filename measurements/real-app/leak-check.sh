@@ -83,7 +83,8 @@ case $MODE in
   range)
     [[ ${1:-} == *..* ]] || { echo "leak check: range needs BASE..TIP" >&2; exit 2; }
     top=$(git -C "$HERE" rev-parse --show-toplevel)
-    git -C "$top" log -p --no-color --no-ext-diff --format='commit %H%n%B' "$1" > "$work/range.txt"
+    git -C "$top" log -p --no-color --no-ext-diff --format='commit %H%n%B' "$1" > "$work/range.txt" \
+      || { echo "leak check: reading the range failed" >&2; exit 1; }
     printf 'range\0%s\0' "$top" > "$list"
     ;;
   *) echo "leak check: unknown mode" >&2; exit 2 ;;

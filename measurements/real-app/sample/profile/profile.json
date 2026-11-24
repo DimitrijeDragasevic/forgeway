@@ -35,6 +35,8 @@
     "after_prepare": { "files": 2, "recorded": 2, "matching": 2, "differing": 0, "unrecorded": 0, "recorded_without_file": 0, "out_of_order": 0 }
   },
   "prepare": "prepare.sh",
+  "prepared_tables_differing_all_columns": 1,
+  "outbound_expected": { "packets": 0, "lookups": 0 },
   "private_names": [],
   "leak_allow": [],
   "ready_path": "/demo-login",

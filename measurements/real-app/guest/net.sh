@@ -145,17 +145,24 @@ EOF
       if timeout 6 "${cmd[@]}" >/dev/null 2>&1; then echo "probe $label as $user: reached"; ok=0
       else echo "probe $label as $user: blocked"; fi
     }
+    # A probe that could not succeed with the rule set gone, because the machine has no
+    # route for it, is reported as "no route in this machine", apart from "blocked".
+    v6=2606:4700:4700::1111
     for u in root app; do
       probe public-v4-https "$u" curl -sS -o /dev/null -m 4 https://1.1.1.1/
       probe public-v4-http "$u" curl -sS -o /dev/null -m 4 http://8.8.8.8/
       probe public-v4-udp "$u" bash -c 'echo probe > /dev/udp/8.8.8.8/53'
-      probe public-v6-tcp "$u" bash -c 'exec 3<>/dev/tcp/2606:4700:4700::1111/443'
+      if ip -6 route get "$v6" >/dev/null 2>&1; then
+        probe public-v6-tcp "$u" bash -c "exec 3<>/dev/tcp/$v6/443"
+      else
+        echo "probe public-v6-tcp as $u: no route in this machine"
+      fi
       probe private-v4-tcp "$u" bash -c 'exec 3<>/dev/tcp/10.0.0.1/80'
       if [ -n "$gw" ]; then
         probe gateway-tcp "$u" bash -c "exec 3<>/dev/tcp/$gw/53"
         probe gateway-udp "$u" bash -c "echo probe > /dev/udp/$gw/53"
       else
-        echo "probe gateway as $u: blocked (no gateway)"
+        echo "probe gateway as $u: no route in this machine"
       fi
       probe name-lookup "$u" getent ahosts example.com
     done

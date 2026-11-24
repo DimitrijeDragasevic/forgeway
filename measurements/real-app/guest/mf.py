@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Guest side of the real-app measurement. Runs as root inside mf-real-app.
 
-  mf.py install PROFILE_DIR RUN_NAME   install the application's dependencies (and build it
+  mf.py install PROFILE_DIR RUN_NAME COMMIT fresh|reuse
+                                     install the application's dependencies (and build it
                                      when the profile says the build needs the network);
-                                     only while the route out is open
+                                     only while the route out is open; reuse keeps a
+                                     current install, fresh makes a new one
   mf.py install-needed PROFILE_DIR   exit 0 when an install is needed, 1 when it is current
   mf.py stage-a PROFILE_DIR MODE RUN_NAME
                                      measure stage A (MODE quick or full); refuses to
@@ -60,16 +62,18 @@ DB = "app"
 ROLE = "app"
 VISITOR_ID = "mf-visitor-1"
 IDLE_WAIT_S = 120
-MODES = {"quick": {"builds": 1, "restores": 1, "reps": 1, "pairs": 1, "browser": 1},
+# A quick run makes two of every loop a full run repeats, so that no loop's second round
+# and no comparison between restores runs for the first time in a full run.
+MODES = {"quick": {"builds": 2, "restores": 2, "reps": 2, "pairs": 2, "browser": 2},
          "full": {"builds": 5, "restores": 5, "reps": 5, "pairs": 20, "browser": 5}}
 # The keys a schema-check or prepare hook may report; any other key fails hook_keys_known.
 HOOK_KEYS = ("files", "recorded", "matching", "differing", "unrecorded", "recorded_without_file", "out_of_order", "applied")
 # Every check a run can record, by fixed identifier.
 CHECK_IDS = (
-    "route_closed_start", "build_exit", "dump_present", "restore_exit", "restore_objects",
+    "route_closed_start", "build_measured_in_run", "build_exit", "dump_present", "restore_exit", "restore_objects",
     "schema_as_restored", "prepare_exit", "schema_after_prepare", "prepare_applied_all", "hook_keys_known",
     "end_states_identical", "visitor_seeded", "session_steps", "writes_login_only", "state_matches_golden",
-    "browser_steps", "browser_not_redirected", "route_closed_end", "run_completed",
+    "browser_steps", "browser_not_redirected", "outbound_as_expected", "route_closed_end", "run_completed",
 )
 PHASES = ("start", "build", "dump", "restore", "golden", "control", "reps", "pairs", "browser", "end")
 
@@ -161,6 +165,9 @@ class Profile:
         self.pg_root = f"/data/pg/{self.name}"
         self.dump = f"/data/dumps/{self.name}.dump"
         self.network_build = bool(self.p["build"].get("network"))
+        n = self.p.get("prepared_tables_differing_all_columns")
+        if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+            raise ValueError("profile.json must state prepared_tables_differing_all_columns")
 
     def path(self, rel):
         return rel if os.path.isabs(rel) else os.path.join(self.dir, rel)
@@ -259,13 +266,15 @@ def output_bytes(prof: Profile, root: str):
     return du_bytes(os.path.join(root, out)) if out and os.path.exists(os.path.join(root, out)) else None
 
 
-def cmd_install(prof: Profile, run_name: str, check_only=False):
+def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only=False):
+    """With fresh, installs (and builds) again even when the kept install is current:
+    a full run measures its own install and build."""
     key, node = install_key(prof)
     if check_only:
         return 1 if install_current(prof, key) else 0
     _, private = prof.run_dirs(run_name)
     os.makedirs(private, exist_ok=True)
-    if install_current(prof, key):
+    if not fresh and install_current(prof, key):
         say("install: current")
         return 0
     if route_state() != "open":
@@ -289,7 +298,9 @@ def cmd_install(prof: Profile, run_name: str, check_only=False):
     if rc != 0:
         say(f"install: failed, exit {rc}")
         return 1
-    info = {"key": key, "node": node, "seconds": round(seconds, 1), "size_bytes": du_bytes(installed)}
+    # The run and commit that made it, so that a stage can tell whether it measured it.
+    info = {"key": key, "node": node, "run": run_name, "commit": commit, "seconds": round(seconds, 1),
+            "size_bytes": du_bytes(installed)}
     if prof.network_build:
         built = f"{root}/built"
         btrfs_snapshot(installed, built)
@@ -409,8 +420,8 @@ def catalog_counts(pg: Pg):
     objects an extension brings; an index that backs a primary key, unique or exclusion
     constraint is part of its CONSTRAINT entry; a check constraint is part of its table,
     or a separate CHECK CONSTRAINT entry, which is not compared; objects a partition
-    inherits from its parent are not separate entries. Extensions are a count and a
-    hash of their sorted names."""
+    inherits from its parent are not separate entries. Extensions are a count; their
+    names are not in the results (see extensions_hash)."""
     rel = f"FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {USER_NS} AND {NOT_EXT}"
     con = f"FROM pg_constraint k JOIN pg_namespace n ON n.oid = k.connamespace WHERE {USER_NS} AND k.conrelid <> 0 AND k.conparentid = 0"
     q = f"""
@@ -427,21 +438,30 @@ def catalog_counts(pg: Pg):
         (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {USER_NS} AND p.prokind = 'f' AND {NOT_EXT_PROC}),
         (SELECT count(*) {rel} AND c.relkind IN ('i','I')),
         (SELECT count(*) FROM pg_constraint k JOIN pg_namespace n ON n.oid = k.connamespace WHERE {USER_NS}),
-        (SELECT coalesce(string_agg(extname, ',' ORDER BY extname), '') FROM pg_extension WHERE extname <> 'pg_stat_statements'),
         (SELECT count(*) FROM pg_extension WHERE extname <> 'pg_stat_statements')
     """
     row = pg.rows(q)[0]
     counts = {key_of(t): int(v) for t, v in zip(TOC_TYPES, row[:len(TOC_TYPES)])}
     counts["indexes_all"] = int(row[8])
     counts["constraints_all"] = int(row[9])
-    counts["extensions"] = int(row[11])
-    counts["extensions_sha256"] = hashlib.sha256(row[10].encode()).hexdigest()
+    counts["extensions"] = int(row[10])
     return counts
+
+
+def extensions_hash(pg: Pg):
+    """sha256 of the sorted extension names. Extension names come from a short public
+    list, so this hash would give them back: it goes to the private notes and into the
+    comparison of restores, never into the results."""
+    names = pg.rows("SELECT coalesce(string_agg(extname, ',' ORDER BY extname), '') FROM pg_extension "
+                    "WHERE extname <> 'pg_stat_statements'")
+    return hashlib.sha256((names[0][0] if names else "").encode()).hexdigest()
 
 
 def catalog_names(pg: Pg):
     """Every name an application defines in its database: relations, columns,
-    constraints, triggers, functions and schemas, without what extensions bring."""
+    constraints, triggers, functions, schemas and types, without what extensions bring;
+    and the names of the extensions it installs (plpgsql, which every database has, and
+    the harness's own pg_stat_statements are left out)."""
     q = f"""
       SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {USER_NS} AND {NOT_EXT}
       UNION SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -450,6 +470,12 @@ def catalog_names(pg: Pg):
       UNION SELECT t.tgname FROM pg_trigger t WHERE NOT t.tgisinternal
       UNION SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {USER_NS} AND {NOT_EXT_PROC}
       UNION SELECT n.nspname FROM pg_namespace n WHERE {USER_NS} AND n.nspname <> 'public'
+      UNION SELECT t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+            WHERE {USER_NS} AND t.typcategory <> 'A'
+              AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+              AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = c.oid
+                              AND d.deptype = 'e' WHERE c.oid = t.typrelid)
+      UNION SELECT extname FROM pg_extension WHERE extname NOT IN ('plpgsql', 'pg_stat_statements')
     """
     return sorted({r[0] for r in pg.rows(q)})
 
@@ -467,13 +493,49 @@ def write_counters(pg: Pg):
     return {r[0]: int(r[1]) + int(r[2]) + int(r[3]) for r in rows}
 
 
+# Per column of one table: position, quoted name, and whether its type is a date or time
+# type (pg_type.typcategory 'D': date, time, time with time zone, timestamp, timestamp
+# with time zone), directly or through a domain.
+TIME_COLUMNS = """SELECT a.attnum, format('%I', a.attname),
+                         (CASE WHEN t.typtype = 'd' THEN b.typcategory ELSE t.typcategory END) = 'D'
+                  FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid LEFT JOIN pg_type b ON b.oid = t.typbasetype
+                  WHERE a.attrelid = '{rel}'::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY 1"""
+
+
 def fingerprint(pg: Pg):
-    """Per table (schema.name): row count and the sum of a 60-bit hash of every row's text."""
+    """Per table (schema.name): (row count, sum of a 60-bit hash of every row's text,
+    the same sum with the date and time columns left out)."""
+    h = "coalesce(sum(('x' || substr(md5({}), 1, 15))::bit(60)::bigint::numeric), 0)"
     out = {}
     for plain, quoted in user_tables(pg):
-        r = pg.rows(f"SELECT count(*), coalesce(sum(('x' || substr(md5(x::text), 1, 15))::bit(60)::bigint::numeric), 0) FROM ONLY {quoted} x")[0]
-        out[plain] = (int(r[0]), r[1])
+        kept = [r[1] for r in pg.rows(TIME_COLUMNS.format(rel=quoted.replace("'", "''"))) if r[2] != "t"]
+        without_time = f"ROW({', '.join('x.' + c for c in kept)})::text" if kept else "''"
+        r = pg.rows(f"SELECT count(*), {h.format('x::text')}, {h.format(without_time)} FROM ONLY {quoted} x")[0]
+        out[plain] = (int(r[0]), r[1], r[2])
     return out
+
+
+def compare_states(states, expected_differing_all):
+    """states: per restore, (catalog counts, fingerprint). Every restore is compared
+    with the first. Passes when the catalog counts are equal, every table is identical
+    with the date and time columns left out, and the number of tables that differ over
+    every column is the number the profile states. Returns (ok, facts as counts)."""
+    counts0, fp0 = states[0]
+    tables = set().union(*(fp for _, fp in states))
+
+    def same(t, form):
+        a = fp0.get(t)
+        return a is not None and all(fp.get(t) is not None and fp[t][0] == a[0] and fp[t][form] == a[form]
+                                     for _, fp in states)
+    identical_all = sum(1 for t in tables if same(t, 1))
+    identical_without_time = sum(1 for t in tables if same(t, 2))
+    catalogs = sum(1 for c, _ in states if c == counts0)
+    facts = {"restores": len(states), "tables": len(tables), "identical_all": identical_all,
+             "identical_without_time": identical_without_time, "differing_all": len(tables) - identical_all,
+             "expected_differing_all": expected_differing_all, "catalogs_identical": catalogs}
+    ok = (catalogs == len(states) and identical_without_time == len(tables)
+          and len(tables) - identical_all == expected_differing_all)
+    return ok, facts
 
 
 def table_in(name, listed):
@@ -734,11 +796,16 @@ class StageA:
         btrfs_delete(f"{root}/live")
         btrfs_delete(f"{root}/golden")
         info = json.load(open(f"{root}/install.json"))
-        self.sample("install", seconds=info["seconds"], size_bytes=info["size_bytes"])
+        # A quick run may reuse an install (and a build made with it) from an earlier run;
+        # a full run measures its own.
+        measured = int(info.get("run") == self.run_name)
+        if self.mode == "full" and not self.check("build_measured_in_run", measured, measured=measured):
+            raise Abort()
+        self.sample("install", measured_in_run=measured, seconds=info["seconds"], size_bytes=info["size_bytes"])
         if self.prof.network_build:
             b = info["build"]
-            self.sample("build", rep=1, network=1, seconds=b["seconds"], size_total_bytes=b["size_total_bytes"],
-                        size_output_bytes=b["size_output_bytes"])
+            self.sample("build", rep=1, network=1, measured_in_run=measured, seconds=b["seconds"],
+                        size_total_bytes=b["size_total_bytes"], size_output_bytes=b["size_output_bytes"])
             btrfs_snapshot(f"{root}/built", f"{root}/golden", readonly=True)
             return
         rep_dir = f"{root}/buildrep"
@@ -750,7 +817,7 @@ class StageA:
             self.check("build_exit", rc == 0, rep=i, exit=rc)
             if rc != 0:
                 raise Abort()
-            self.sample("build", rep=i, network=0, seconds=round(seconds, 1), size_total_bytes=du_bytes(rep_dir),
+            self.sample("build", rep=i, network=0, measured_in_run=1, seconds=round(seconds, 1), size_total_bytes=du_bytes(rep_dir),
                         size_output_bytes=output_bytes(self.prof, rep_dir))
             say(f"build {i}: {seconds:.1f} s")
             if i < self.n["builds"]:
@@ -830,12 +897,14 @@ class StageA:
                            applied=results.get("applied", -1), unrecorded_after=after.get("unrecorded", -1))
             counts_after = catalog_counts(self.pg)
             fp = fingerprint(self.pg)
-            states.append((counts_after, fp))
-            self.sample("prepared_state", rep=i, tables=len(fp), rows=sum(c for c, _ in fp.values()),
-                        state_sha256=hashlib.sha256(json.dumps(sorted(fp.items())).encode()).hexdigest(), **counts_after)
-        same = sum(1 for s in states if s == states[0])
-        self.check("end_states_identical", same == len(states), restores=len(states), identical_to_first=same)
-        if same != len(states):
+            ext = extensions_hash(self.pg)
+            with open(f"{self.private}/extensions-sha256.txt", "a") as f:
+                f.write(f"restore {i} {ext}\n")
+            states.append(({**counts_after, "extensions_sha256": ext}, fp))
+            self.sample("prepared_state", rep=i, tables=len(fp), rows=sum(v[0] for v in fp.values()), **counts_after)
+        ok, facts = compare_states(states, self.prof.p["prepared_tables_differing_all_columns"])
+        self.sample("prepared_states", **facts)
+        if not self.check("end_states_identical", ok, **facts):
             raise Abort()
 
     def phase_golden(self):
@@ -857,8 +926,7 @@ class StageA:
             raise Abort()
         self.write_names()
         self.golden_fp = fingerprint(self.pg)
-        self.sample("golden", tables=len(self.golden_fp), rows=sum(c for c, _ in self.golden_fp.values()),
-                    state_sha256=hashlib.sha256(json.dumps(sorted(self.golden_fp.items())).encode()).hexdigest(),
+        self.sample("golden", tables=len(self.golden_fp), rows=sum(v[0] for v in self.golden_fp.values()),
                     database_bytes=int(self.pg.rows(f"SELECT pg_database_size('{DB}')")[0][0]))
         self.pg.sql("ANALYZE")
         self.pg.sql("CHECKPOINT")
@@ -1030,8 +1098,9 @@ class StageA:
             f.write(net.stdout)
         blocked = net.stdout.count(": blocked")
         reached = net.stdout.count(": reached")
+        no_route = net.stdout.count(": no route in this machine")
         return self.check(cid, state == "closed" and net.returncode == 0, probes_blocked=blocked, probes_reached=reached,
-                          rule_set_closed=int(state == "closed"))
+                          probes_without_route=no_route, rule_set_closed=int(state == "closed"))
 
     def counters(self):
         out = run(["bash", f"{HERE}/net.sh", "counters"], capture=True).stdout
@@ -1041,6 +1110,33 @@ class StageA:
             if parts:
                 counts[parts[0]] = int(parts[1]) if len(parts) > 1 else 0
         return counts
+
+    def outbound(self, counters0, journal_since):
+        """What was sent toward the outside between the start check and the end check:
+        the guard's counters, and the distinct destinations of the application's dropped
+        packets from the kernel log. The destinations go to the private notes only."""
+        time.sleep(1)  # the kernel log lines of the last packets
+        counters1 = self.counters()
+        diff = {k: counters1.get(k, 0) - counters0.get(k, 0) for k in counters1}
+        jr = run(["journalctl", "-k", "--since", journal_since, "--no-pager", "-o", "short-iso"], capture=True, check=False)
+        lines = [line for line in jr.stdout.splitlines() if "mfguard" in line]
+        dests = set()
+        for line in lines:
+            if "mfguard-app " in line:
+                m = re.search(r" DST=(\S+) .*? PROTO=(\S+)(?: .*? DPT=(\d+))?", line)
+                if m:
+                    dests.add(m.groups())
+        with open(f"{self.private}/outbound.txt", "w") as f:
+            f.write("\n".join(lines) + "\n")
+        with open(f"{self.private}/outbound-destinations.txt", "w") as f:
+            f.write("".join(" ".join(x or "" for x in d) + "\n" for d in sorted(dests, key=str)))
+        self.sample("outbound", **diff, app_destinations=len(dests))
+        expected = self.prof.p.get("outbound_expected")
+        if expected is not None:
+            self.check("outbound_as_expected", diff.get("app_out") == expected["packets"]
+                       and diff.get("app_dns") == expected["lookups"],
+                       packets=diff.get("app_out"), lookups=diff.get("app_dns"),
+                       expected_packets=expected["packets"], expected_lookups=expected["lookups"])
 
     def run(self):
         t_run = time.monotonic()
@@ -1052,6 +1148,9 @@ class StageA:
             if not self.route_check("route_closed_start", "net-start.txt"):
                 raise Abort()
             started = True
+            # The log's time is read to the second: a pause, so that no line of the
+            # start check's probes falls in the window.
+            time.sleep(1.1)
             counters0 = self.counters()
             journal_since = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             tcpdump = subprocess.Popen(["tcpdump", "-i", "lo", "-n", "-l", "-tttt", "udp port 53 or tcp port 53"],
@@ -1078,12 +1177,9 @@ class StageA:
             if tcpdump:
                 tcpdump.terminate()
         if started:
+            # Read before the end check, whose probes would otherwise be counted.
+            self.outbound(counters0, journal_since)
             self.route_check("route_closed_end", "net-end.txt")
-            counters1 = self.counters()
-            self.sample("outbound", **{k: counters1.get(k, 0) - counters0.get(k, 0) for k in counters1})
-            jr = run(["journalctl", "-k", "--since", journal_since, "--no-pager", "-o", "short-iso"], capture=True, check=False)
-            with open(f"{self.private}/outbound.txt", "w") as f:
-                f.write("\n".join(line for line in jr.stdout.splitlines() if "mfguard" in line) + "\n")
         self.check("run_completed", not aborted, phase=PHASES.index(self.phase))
         self.sample("run", mode=self.mode, minutes=round((time.monotonic() - t_run) / 60, 1), phase=PHASES.index(self.phase))
         self.write_outputs()
@@ -1164,15 +1260,19 @@ def summary_md(samples, checks, mode, network_build):
     failed = [c for c in checks if not c["ok"]]
     out += [f"Checks: {len(checks) - len(failed)} of {len(checks)} pass.", ""]
 
-    bd = by["build"]
+    # A build time is stated only when this run measured it.
+    bd = [b for b in by["build"] if b["measured_in_run"]]
     out += ["## Build", ""]
-    if network_build:
-        out += ["The build needs the route out, so it ran once, in the install window, with the route open: "
-                "a single sample. The count of destinations that window reached is in the route window file.", ""]
-    out += ["| | value |", "|---|---|",
-            f"| build time (s) | {fmt(stats([b['seconds'] for b in bd]), digits=1)} |",
-            f"| built tree (MB) | {fmt(stats([b['size_total_bytes'] for b in bd]), 1e-6, 1)} |",
-            f"| build output (MB) | {fmt(stats([b['size_output_bytes'] for b in bd]), 1e-6, 1)} |", ""]
+    if by["build"] and not bd:
+        out += ["Build reused, not measured in this run.", ""]
+    else:
+        if network_build:
+            out += ["The build needs the route out, so it ran once, in this run's install window, with the route "
+                    "open: a single sample. The count of destinations that window reached is in the route window file.", ""]
+        out += ["| | value |", "|---|---|",
+                f"| build time (s) | {fmt(stats([b['seconds'] for b in bd]), digits=1)} |",
+                f"| built tree (MB) | {fmt(stats([b['size_total_bytes'] for b in bd]), 1e-6, 1)} |",
+                f"| build output (MB) | {fmt(stats([b['size_output_bytes'] for b in bd]), 1e-6, 1)} |", ""]
     rs = by["restore"]
     out += ["## Restore", "", "| | value |", "|---|---|",
             f"| pg_restore time (s) | {fmt(stats([r['seconds'] for r in rs]), digits=1)} |",
@@ -1183,6 +1283,14 @@ def summary_md(samples, checks, mode, network_build):
                 + ", ".join(f"{t.lower()} {rs[-1][key_of(t)]}" for t in TOC_TYPES)
                 + f"; all indexes {rs[-1]['indexes_all']}, all constraints {rs[-1]['constraints_all']}, "
                 f"extensions {rs[-1]['extensions']}.", ""]
+    ps = by["prepared_states"]
+    if ps:
+        p = ps[0]
+        out += [f"Prepared copies compared, each with the first, over {p['restores']} restores: "
+                f"tables identical over every column {p['identical_all']} of {p['tables']}; "
+                f"with the date and time columns left out {p['identical_without_time']} of {p['tables']}; "
+                f"the profile states that {p['expected_differing_all']} differ over every column; "
+                f"catalog counts identical {p['catalogs_identical']} of {p['restores']}.", ""]
     pr = by["prepare"]
     if pr:
         out += ["## Prepare", "", "The profile's changes that bring the restored database up to the source. "
@@ -1217,10 +1325,10 @@ def summary_md(samples, checks, mode, network_build):
                    f"{fmt(stats([s['bytes'] for s in c]))} | {sc['median'] if sc else 'none'} / {sw['median'] if sw else 'none'} | "
                    f"{items['median'] if items else 'none'} |")
     sv = by["server"]
-    out += ["", "## Server after the session", "", "| | value |", "|---|---|",
-            f"| resident memory of the server's processes (MiB, RSS) | {fmt(stats([s['rss_mib'] for s in sv]), digits=1)} |",
-            f"| proportional memory (MiB, PSS) | {fmt(stats([s['pss_mib'] for s in sv]), digits=1)} |",
-            f"| database connections held after the session | {fmt(stats([s['connections_held'] for s in sv]))} |",
+    out += ["", "## Server after two sessions, cold then warm", "", "| | value |", "|---|---|",
+            f"| resident memory of the server's processes after two sessions (MiB, RSS) | {fmt(stats([s['rss_mib'] for s in sv]), digits=1)} |",
+            f"| proportional memory after two sessions (MiB, PSS) | {fmt(stats([s['pss_mib'] for s in sv]), digits=1)} |",
+            f"| database connections held after two sessions | {fmt(stats([s['connections_held'] for s in sv]))} |",
             f"| database connections held after {IDLE_WAIT_S} s idle | {fmt(stats([s['connections_after_idle'] for s in sv]))} |",
             f"| rows written per run (two sessions) | {fmt(stats([s['rows_written'] for s in sv]))} |",
             f"| files the server wrote under its directory per run | {fmt(stats([s['files_written'] for s in sv]))} |", ""]
@@ -1234,7 +1342,8 @@ def summary_md(samples, checks, mode, network_build):
             for s in by["control_step"]:
                 out.append(f"| {s['step']} | {s['status']} | {s['items'] if s['items'] is not None else 'none'} | "
                            f"{s['expect_status']} | {s['expect_items'] if s['expect_items'] is not None else 'none'} |")
-            out.append("")
+            out += ["", "A status of 0: the step was not requested, because an earlier step did not yield the "
+                    "value its path needs.", ""]
     pairs = by["pair"]
     decl = {s["step"]: s["count"] for s in by["varying_declarations"]}
     out += ["## Two runs of the HTTP session over the same state, no control", "",
@@ -1265,10 +1374,16 @@ def summary_md(samples, checks, mode, network_build):
         out.append(f"| {step} | {', '.join(sorted({str(s['status']) for s in bs}))} | {fmt(stats([s['ms'] for s in bs]))} | "
                    f"{fmt(stats([s['bytes'] for s in bs]))} | {fmt(stats([s['items'] for s in bs]))} |")
     o = by["outbound"][0] if by["outbound"] else {}
-    out += ["", "## Outbound attempts while the subject ran (packets dropped by the guest firewall)", "",
-            f"application: {o.get('app_out', 'none')}; application name lookups: {o.get('app_dns', 'none')}; "
-            f"database: {o.get('postgres_out', 'none')}; everything else in the VM, the route checks included: "
-            f"{o.get('other_out', 'none')}.", ""]
+    out += ["", "## Sent toward the outside between the start check and the end check", "",
+            "Read after the start check and again before the end check's probes, so neither check is in it.", "",
+            "| | count |", "|---|---|",
+            f"| packets from the application, dropped by the guest firewall | {o.get('app_out', 'none')} |",
+            f"| distinct destinations of those packets | {o.get('app_destinations', 'none')} |",
+            f"| lookups the application made to the local resolver, which are answered locally or fail there "
+            f"| {o.get('app_dns', 'none')} |",
+            f"| packets from the database, dropped | {o.get('postgres_out', 'none')} |",
+            f"| packets from everything else in the machine (the browser and the resolver included), dropped "
+            f"| {o.get('other_out', 'none')} |", ""]
     out += ["## Checks", ""] + [f"- {'PASS' if c['ok'] else 'FAIL'} {c['check']} "
                                 + " ".join(f"{k}={v}" for k, v in c.items() if k not in ("check", "ok")) for c in checks]
     return "\n".join(out) + "\n"
@@ -1304,13 +1419,13 @@ def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "install-needed" and len(argv) == 3:
         return cmd_install(Profile(argv[2]), "", check_only=True)
-    if cmd == "install" and len(argv) == 4:
+    if cmd == "install" and len(argv) == 6 and argv[5] in ("fresh", "reuse"):
         prof = Profile(argv[2])
         _, private = prof.run_dirs(argv[3])
         os.makedirs(private, exist_ok=True)
         LOG = open(f"{private}/install-run.log", "a")
         try:
-            return cmd_install(prof, argv[3])
+            return cmd_install(prof, argv[3], commit=argv[4], fresh=argv[5] == "fresh")
         except Exception:  # noqa: BLE001
             note(traceback.format_exc())
             say("install: failed")

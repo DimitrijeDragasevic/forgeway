@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The sample's schema check: compares the migrations the database records
-# (demo_ledger: script, sha256 of the file) with the files in the application's
+# (demo_ledger: script, sha256 of the file, time applied) with the files in the application's
 # migrations/ directory. Run by the harness as postgres with APP_DIR, PSQL and PG* set.
 # Prints one "result key=count" line per key the harness knows; exits 0 when it ran,
 # whatever it found (the harness compares the counts with the profile's).

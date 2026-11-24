@@ -2,10 +2,13 @@
 # Fault tests: inject one fault at a time and expect the named check to fail.
 #
 #   tests/faults.sh        the host-side rules, offline: dirty tree, failed machine
-#                          sample, a planted name, a word outside the vocabulary
-#   tests/faults.sh --vm   also four quick runs of the sample in the VM, each with one
+#                          sample, a planted name, the commit check, a word outside
+#                          the vocabulary
+#   tests/faults.sh --vm   also six quick runs of the sample in the VM, each with one
 #                          fault: wrong item count, failing prepare hook, a write outside
-#                          the profile's tables, the route left open
+#                          the profile's tables, a wrong count of tables that differ in
+#                          their clock columns, a prepare hook that writes a random value,
+#                          the route left open
 #
 # Prints one "PASS|FAIL <fault>: <expectation>" line per test; exits 1 if any failed.
 set -uo pipefail
@@ -88,6 +91,42 @@ echo "extra" >> "$names/catalog.txt"
 result "$([[ $? == 1 ]] && grep -q "do not match" "$WORK/out" && echo 1 || echo 0)" "names copy differs from the machine's manifest: the leak check fails"
 manifest
 
+# ------------------------------------------------------------------ commit check
+# A scratch repository with the two checks in its slice: main holds them, the branch
+# adds commits on top. commit-check.sh scans BASE..HEAD and the slice's working tree.
+cc=$WORK/cc; mkdir -p "$cc/s"; cp "$SLICE/leak-check.sh" "$SLICE/commit-check.sh" "$cc/s/"
+gitc() { git -C "$cc" "$@"; }
+commit() {  # MESSAGE: commits the index onto the current branch; fast-import needs no git identity
+  local br parent
+  br=$(gitc symbolic-ref HEAD); parent=$(gitc rev-parse -q --verify HEAD)
+  { printf 'commit %s\ncommitter t <t@t> 0 +0000\ndata %d\n%s\n' "$br" "${#1}" "$1"
+    [[ -z $parent ]] || echo "from $parent"
+    echo deleteall
+    gitc ls-files -s | awk -F '\t' '{ split($1, m, " "); print "M " m[1] " " m[2] " " $2 }'
+  } | gitc fast-import --quiet
+}
+gitc init -q -b main; gitc add -A; commit base; gitc checkout -qb slice
+echo "plain words" > "$cc/s/notes.txt"; gitc add -A; commit "a clean commit"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'commit check: passed' "$WORK/out" && echo 1 || echo 0)" \
+  "commit check, clean branch and tree: passes"
+commit "touches the Kestrelmoor case"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx '  hits: 1' "$WORK/out" && grep -qx 'commit check: FAILED' "$WORK/out" && echo 1 || echo 0)" \
+  "commit check, private name in a commit message: fails"
+gitc reset -q --hard HEAD~1
+echo "a qzxwidget_vault line" > "$cc/s/notes.txt"; gitc add -A; commit "a change"
+echo "plain words" > "$cc/s/notes.txt"; gitc add -A; commit "taken out again"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, catalog name in a diff taken out by a later commit: fails"
+gitc reset -q --hard HEAD~2
+mkdir -p "$cc/s/results"; echo "a qzxwidget_vault line" > "$cc/s/results/summary.md"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, catalog name in an uncommitted results file: fails"
+rm -r "$cc/s/results"
+"$cc/s/commit-check.sh" "$names" absent-base > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, a base that does not exist: fails"
+
 # ------------------------------------------------------------------ vocabulary
 mkdir "$WORK/res"
 printf 'restore time (s) | 12.5 (11.0 to 13.1, n=5)\nsha256 %s\n' "$(printf x | shasum -a 256 | cut -c1-64)" > "$WORK/res/ok.txt"
@@ -126,6 +165,14 @@ if [[ ${1:-} == --vm ]]; then
   printf '#!/usr/bin/env bash\necho "result applied=0"\nexit 3\n' > "$d/fail-prepare.sh"
   vm_fault failing-hook prepare_exit "$d"
   vm_fault outside-write writes_login_only "$(variant outside-write '.login_tables = []')"
+  # The prepared copies differ only in the record's clock column: stating that no table
+  # differs, or a prepare hook that also writes a random value elsewhere, fails the
+  # comparison between restores (which a quick run makes, with two restores).
+  vm_fault clock-count end_states_identical "$(variant clock-count '.prepared_tables_differing_all_columns = 0')"
+  d=$(variant random-write '.prepare = "random-prepare.sh"')
+  printf '#!/usr/bin/env bash\nset -e\nbash "$(dirname "$0")/prepare.sh"\n"$PSQL" -XAtq -c "UPDATE demo_ledger SET digest = md5(random()::text)" >/dev/null\n' \
+    > "$d/random-prepare.sh"
+  vm_fault random-write end_states_identical "$d"
   vm_fault route-open route_closed_start "$SLICE/sample/profile" MF_FAULT=route_open
 fi
 
