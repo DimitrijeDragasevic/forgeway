@@ -48,9 +48,12 @@ if ! sh_vm test -x /usr/lib/postgresql/18/bin/postgres || ! sh_vm command -v mkf
     sudo systemctl disable --now postgresql || true' || { stop_vm; exit 1; }
 fi
 
+sh_vm pgrep -f 'mf/bench\.sh' >/dev/null && { echo "a benchmark is already running in $VM" >&2; stop_vm; exit 1; }
+
 # ---- copy the guest scripts in, run detached inside the VM, poll, bring results back
-COPYFILE_DISABLE=1 tar -C "$HERE/guest" -cf - . | sh_vm bash -c 'rm -rf ~/mf && mkdir ~/mf && tar -xf - -C ~/mf'
-sh_vm bash -c "rm -rf ~/mf-out/$NAME; mkdir -p ~/mf-out; nohup bash -c 'bash ~/mf/bench.sh ~/mf-out/$NAME ${ARGS[*]:-} > ~/mf-out/$NAME.log 2>&1; echo \$? > ~/mf-out/$NAME.status' >/dev/null 2>&1 &"
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$HERE/guest" -cf - . | sh_vm bash -c 'sudo rm -rf ~/mf && mkdir ~/mf && tar -xf - -C ~/mf'
+START_STAMP=$(date '+%Y-%m-%d %H:%M:%S'); POWER_START=$(pmset -g batt | tr '\n' ' ')
+sh_vm bash -c "rm -rf ~/mf-out/$NAME ~/mf-out/$NAME.status ~/mf-out/$NAME.log; mkdir -p ~/mf-out; nohup bash -c 'bash ~/mf/bench.sh ~/mf-out/$NAME ${ARGS[*]:-} > ~/mf-out/$NAME.log 2>&1; echo \$? > ~/mf-out/$NAME.status' >/dev/null 2>&1 &"
 echo "benchmark started in $VM; follow with: limactl shell $VM -- tail -f mf-out/$NAME.log"
 while :; do
   sleep 20
@@ -58,11 +61,23 @@ while :; do
   [ -n "$RC" ] && break
   sh_vm tail -n 1 "mf-out/$NAME.log" 2>/dev/null
 done
-rm -rf "$RESULTS"; mkdir -p "$RESULTS"
-sh_vm tar -C "mf-out/$NAME" -cf - . | tar -xf - -C "$RESULTS"
-sh_vm cat "mf-out/$NAME.log" > "$RESULTS/run.log" 2>/dev/null
-{ echo "host: $(sw_vers -productName) $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string)"; limactl --version; } >> "$RESULTS/versions.txt"
+# ---- stage the output outside results/; accept it only when the host did not sleep during the run
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mf-database-fork.XXXXXX")
+sh_vm tar -C "mf-out/$NAME" -cf - . | tar -xf - -C "$STAGE"
+sh_vm cat "mf-out/$NAME.log" > "$STAGE/run.log" 2>/dev/null
+GUEST_USER=$(sh_vm id -un)
+{ echo "host: $(sw_vers -productName) $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string)"; limactl --version
+  echo "power at start: $POWER_START"; echo "power at end: $(pmset -g batt | tr '\n' ' ')"; } >> "$STAGE/versions.txt"
+# no local user name in anything committed
+grep -rl "$GUEST_USER" "$STAGE" 2>/dev/null | while read -r f; do sed -i '' "s/$GUEST_USER/user/g" "$f"; done
+# A Sleep entry in the power log between start and end means the VM was paused: the run is not accepted.
+SLEPT=$(pmset -g log | awk -v s="$START_STAMP" '($1" "$2) >= s && $4=="Sleep"' | head -3)
 echo "guest exit status: $RC"
+if [ -n "$SLEPT" ]; then
+  { echo "REJECTED: the host slept during the run:"; echo "$SLEPT"; echo "output kept in $STAGE, results not replaced"; } >&2
+  stop_vm; exit 3
+fi
+rm -rf "$RESULTS"; mv "$STAGE" "$RESULTS"; chmod 755 "$RESULTS"
 cat "$RESULTS/summary.md" 2>/dev/null
 stop_vm
 exit "$RC"

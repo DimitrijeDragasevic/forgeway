@@ -118,5 +118,11 @@ invariant() {
   if [ "$a" = "$t" ] && [ "$t" = "$b" ] && [ "$b" = "$h" ]; then echo ok; else echo "sums=$r"; return 1; fi
 }
 
+# rec_tps METHOD EXPERIMENT REP NOTE PGBENCH_OUTPUT : record the throughput, or a failure when pgbench printed none
+rec_tps() {
+  local t; t=$(pgbench_tps "$5")
+  if [ -n "$t" ]; then rec "$1" "$2" "$3" write_tps "$t" tps "$4"
+  else rec "$1" "$2" "$3" failed 1 flag "pgbench produced no result: $(errmsg "$5")"; fi
+}
 errmsg() { head -c 200 "$1" | tr '\n' ' '; }
 pgbench_tps() { grep -o 'tps = [0-9.]*' "$1" | tail -1 | awk '{print $3}'; }

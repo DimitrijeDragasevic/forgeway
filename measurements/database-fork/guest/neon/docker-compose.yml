@@ -1,0 +1,94 @@
+# Adapted from the docker-compose setup in the Neon source tree (Apache-2.0):
+# the MinIO object store is replaced by the pageserver's local-directory remote storage (MinIO no longer
+# publishes its images to a public registry), and the safekeepers keep their WAL on local disk only.
+services:
+  pageserver:
+    restart: always
+    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    ports:
+      - 9898:9898 # http endpoints
+    volumes:
+      - ./pageserver_config:/data/.neon/
+    depends_on:
+      - storage_broker
+
+  safekeeper1:
+    restart: always
+    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    environment:
+      - SAFEKEEPER_ADVERTISE_URL=safekeeper1:5454
+      - SAFEKEEPER_ID=1
+      - BROKER_ENDPOINT=http://storage_broker:50051
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+    command:
+      - "safekeeper --listen-pg=$$SAFEKEEPER_ADVERTISE_URL --listen-http='0.0.0.0:7676' --id=$$SAFEKEEPER_ID --broker-endpoint=$$BROKER_ENDPOINT -D /data"
+    depends_on:
+      - storage_broker
+
+  safekeeper2:
+    restart: always
+    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    environment:
+      - SAFEKEEPER_ADVERTISE_URL=safekeeper2:5454
+      - SAFEKEEPER_ID=2
+      - BROKER_ENDPOINT=http://storage_broker:50051
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+    command:
+      - "safekeeper --listen-pg=$$SAFEKEEPER_ADVERTISE_URL --listen-http='0.0.0.0:7676' --id=$$SAFEKEEPER_ID --broker-endpoint=$$BROKER_ENDPOINT -D /data"
+    depends_on:
+      - storage_broker
+
+  safekeeper3:
+    restart: always
+    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    environment:
+      - SAFEKEEPER_ADVERTISE_URL=safekeeper3:5454
+      - SAFEKEEPER_ID=3
+      - BROKER_ENDPOINT=http://storage_broker:50051
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+    command:
+      - "safekeeper --listen-pg=$$SAFEKEEPER_ADVERTISE_URL --listen-http='0.0.0.0:7676' --id=$$SAFEKEEPER_ID --broker-endpoint=$$BROKER_ENDPOINT -D /data"
+    depends_on:
+      - storage_broker
+
+  storage_broker:
+    restart: always
+    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    ports:
+      - 50051:50051
+    command:
+      - "storage_broker"
+      - "--listen-addr=0.0.0.0:50051"
+
+  compute1:
+    restart: always
+    build:
+      context: ./compute_wrapper/
+      args:
+        - REPOSITORY=${REPOSITORY:-ghcr.io/neondatabase}
+        - COMPUTE_IMAGE=compute-node-v${PG_VERSION:-16}
+        - TAG=${COMPUTE_TAG:-${TAG:-latest}}
+    image: built-compute
+    environment:
+      - PG_VERSION=${PG_VERSION:-16}
+      - TENANT_ID=${TENANT_ID:-}
+      - TIMELINE_ID=${TIMELINE_ID:-}
+    volumes:
+      - ./compute_wrapper/var/db/postgres/configs/:/var/db/postgres/configs/
+      - ./compute_wrapper/shell/:/shell/
+    ports:
+      - 55433:55433 # pg protocol handler
+      - 3080:3080 # http endpoints
+    entrypoint:
+      - "/shell/compute.sh"
+    depends_on:
+      - safekeeper1
+      - safekeeper2
+      - safekeeper3
+      - pageserver

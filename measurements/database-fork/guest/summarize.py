@@ -10,9 +10,10 @@ NAMES = {
     "file_clone": "3 TEMPLATE, FILE_COPY, clone",
     "snap": "4 btrfs snapshot + second server",
     "cpreflink": "4b cp --reflink of live data dir",
+    "neon": "5 Neon branch + compute container",
     "source": "source",
 }
-ORDER = ["dump", "wal_log", "file_copy", "file_clone", "snap", "cpreflink"]
+ORDER = ["dump", "wal_log", "file_copy", "file_clone", "snap", "cpreflink", "neon"]
 
 
 def num(x):
@@ -60,6 +61,9 @@ for path in sorted(glob.glob(os.path.join(d, "raw_*.csv"))):
     print("### One fork at a time from an idle source\n")
     base = vals("source", "baseline", "write_tps")
     methods = [m for m in ORDER if vals(m, "idle", "time_to_answer_ms") or g.get((m, "idle", "failed"))]
+    for m in ORDER:
+        for _, _, nt in g.get((m, "setup", "failed"), []):
+            print(f"**{NAMES[m]} could not run:** {nt}\n")
     print("**Time to first answer**, from the fork command to the first successful query that reads a row. Checks: forks that held every row and stayed independent of the source.\n")
     print("| Method | Time to first answer | Failed forks | Complete | Independent |")
     print("|---|---|---|---|---|")
@@ -85,7 +89,8 @@ for path in sorted(glob.glob(os.path.join(d, "raw_*.csv"))):
     for m in methods:
         tps = vals(m, "idle", "write_tps")
         if tps:
-            rel = f"{statistics.median(tps) / statistics.median(base) * 100:.0f} %" if base else "n/a"
+            b = vals("neon_source", "baseline", "write_tps") if m == "neon" else base
+            rel = f"{statistics.median(tps) / statistics.median(b) * 100:.0f} % of {'Neon main timeline' if m == 'neon' else 'source'} ({stat(b, lambda x: f'{x:.0f} tps')})" if b else "n/a"
             print(f"| {NAMES[m]} | {stat(tps, lambda x: f'{x:.0f} tps')} | {rel} |")
     print()
 

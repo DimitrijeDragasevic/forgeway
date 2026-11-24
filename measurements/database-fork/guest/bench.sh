@@ -114,9 +114,9 @@ report_du() { # method rep experiment suffix
 }
 
 # ---------- experiment 1: one fork at a time, from an idle source ----------
-rep_exp() { # method
-  local m=$1 r t0 t1 d0 d1 d2 l0 l1 l2 rc err=$BASE/logs/err.txt out
-  for r in $(seq "$R"); do
+rep_exp() { # method rep
+  local m=$1 r=$2 t0 t1 d0 d1 d2 l0 l1 l2 rc err=$BASE/logs/err.txt out
+  while :; do
     set_parent_src
     log "idle $m rep $r/$R"
     settle; d0=$(disk_mark); l0=$(lsn $SRC_PORT)
@@ -126,7 +126,7 @@ rep_exp() { # method
       t1=$(now_us)
       rec "$m" idle "$r" time_to_answer_ms "$(ms $((t1 - t0)))" ms ""
     else
-      rec "$m" idle "$r" failed 1 flag "$(errmsg "$err")"; fork_drop "$m"; continue
+      rec "$m" idle "$r" failed 1 flag "$(errmsg "$err")"; fork_drop "$m"; return
     fi
     l1=$(lsn "$F_PORT")
     rec "$m" idle "$r" wal_written_at_fork "$(lsn_diff "$F_PORT" "$l0" "$l1")" bytes "WAL position advance from before the fork command to the first answer"
@@ -137,7 +137,7 @@ rep_exp() { # method
     out=$(verify_fork "${m}_r$r"); rec "$m" idle "$r" independent "$([ "$out" = ok ] && echo 1 || echo 0)" flag "$out"
     if [ "$m" != file_copy ]; then   # file_copy (plain byte copy) is a control: timing and disk only
       pgbench -p "$F_PORT" -n -c 4 -j 4 -T "$W" "$F_DB" > "$BASE/logs/pgb.txt" 2>&1
-      rec "$m" idle "$r" write_tps "$(pgbench_tps "$BASE/logs/pgb.txt")" tps "-c4 -j4 -T$W on the fork"
+      rec_tps "$m" idle "$r" "-c4 -j4 -T$W on the fork" "$BASE/logs/pgb.txt"
       l2=$(lsn "$F_PORT")
       rec "$m" idle "$r" wal_written_during_writes "$(lsn_diff "$F_PORT" "$l1" "$l2")" bytes "WAL written by the ${W}s of pgbench"
       settle; d2=$(disk_mark)
@@ -145,6 +145,7 @@ rep_exp() { # method
       report_du "$m" "$r" idle after_writes
     fi
     fork_drop "$m"
+    return
   done
 }
 
@@ -221,14 +222,33 @@ loaded_rep() { # method rep
 
 # ---------- source write throughput, nothing else running ----------
 # Each repetition starts from a fresh snapshot of the golden cluster, the same starting state every fork gets.
-baseline() {
-  local r
-  for r in $(seq "$R"); do
-    log "baseline source write $r/$R"
-    fresh_source
-    pgbench -p $SRC_PORT -n -c 4 -j 4 -T "$W" bench > "$BASE/logs/pgb.txt" 2>&1
-    rec source baseline "$r" write_tps "$(pgbench_tps "$BASE/logs/pgb.txt")" tps "-c4 -j4 -T$W on the source"
+baseline() { # rep
+  log "baseline source write $1/$R"
+  set_parent_src; settle
+  pgbench -p $SRC_PORT -n -c 4 -j 4 -T "$W" bench > "$BASE/logs/pgb.txt" 2>&1
+  rec_tps source baseline "$1" "-c4 -j4 -T$W on the source" "$BASE/logs/pgb.txt"
+  fresh_source      # the writes changed the source: put a pristine one back for the next unit
+}
+
+# ---------- host-sleep guard ----------
+# When the Mac sleeps, the VM is paused: its monotonic clock stops while wall time goes on. wall - uptime
+# is therefore constant while the VM runs and jumps by the length of every pause. A unit of work during
+# which it moved is discarded (its rows are cut from the CSV) and run again.
+drift() { awk -v w="$EPOCHSECONDS" -v u="$(cut -d' ' -f1 /proc/uptime)" 'BEGIN{printf "%d", w-u}'; }
+guarded() { # command args... ; returns after one clean (pause-free) run
+  local try lines d0 d1
+  for try in $(seq 40); do
+    lines=$(wc -l < "$CSV"); d0=$(drift)
+    "$@"
+    sleep 1; d1=$(drift)
+    if [ $((d1 - d0)) -le 2 ] && [ $((d0 - d1)) -le 2 ]; then return 0; fi
+    log "host pause of about $((d1 - d0)) s during '$*'; discarding and repeating (try $try)"
+    echo "$(date -u +%FT%TZ) pause $((d1 - d0)) s during: $*" >> "$OUTDIR/pauses.txt"
+    head -n "$lines" "$CSV" > "$CSV.tmp" && mv "$CSV.tmp" "$CSV"
+    pkill -u "$USER" -x pgbench 2>/dev/null; reset_base; fresh_source; set_parent_src
+    sleep 60
   done
+  return 1
 }
 
 # ---------- main ----------
@@ -247,18 +267,40 @@ for SIZE in $SIZES; do
   CSV=$OUTDIR/raw_$SIZE.csv
   echo "size,method,experiment,rep,metric,value,unit,note" > "$CSV"
   reset_base; make_golden; reset_base
-  baseline
   fresh_source
   rec - setup - db_bytes "$(q $SRC_PORT bench "SELECT pg_database_size('bench')")" bytes "scale $SCALE"
   rec - setup - accounts_rows "$EXPECT_ROWS" rows ""
-  for m in dump wal_log file_copy file_clone snap; do rep_exp "$m"; done
-  for m in dump wal_log file_clone snap; do series "$m" fan; series "$m" chain; done
+  # Warm-up, not recorded: one fork by each method that copies, with writes, so that the page cache,
+  # the filesystem and the WAL pool are in the same state for the first recorded unit as for the last.
+  REAL_CSV=$CSV; CSV=/dev/null; W_REAL=$W; W=10
+  for m in dump file_clone snap; do rep_exp "$m" 0; done
+  W=$W_REAL; CSV=$REAL_CSV
+  fresh_source
+  # Interleaved: repetition r runs every unit once, starting one unit further along than repetition r-1,
+  # so no method or the source baseline is always measured first.
+  UNITS=(baseline dump wal_log file_copy file_clone snap)
+  for r in $(seq "$R"); do
+    for i in $(seq 0 $(( ${#UNITS[@]} - 1 ))); do
+      u=${UNITS[$(( (i + r - 1) % ${#UNITS[@]} ))]}
+      if [ "$u" = baseline ]; then guarded baseline "$r"; else guarded rep_exp "$u" "$r"; fi
+    done
+  done
+  for m in dump wal_log file_clone snap; do guarded series "$m" fan; guarded series "$m" chain; done
   for m in wal_log file_clone dump snap cpreflink; do
-    for r in $(seq "$R"); do log "loaded $m rep $r/$R"; loaded_rep "$m" "$r"; done
+    for r in $(seq "$R"); do log "loaded $m rep $r/$R"; guarded loaded_rep "$m" "$r"; done
   done
   rec - setup - db_bytes_end "$(q $SRC_PORT bench "SELECT pg_database_size('bench')")" bytes "source size at end of run"
   pg_ctl -D "$BASE/src" -m fast -w -s stop
   reset_base
+  if [ "$SIZE" = 10gb ]; then
+    rec neon setup - failed 1 flag "not run at 10gb: the Neon stack in the 4 GB VM was only attempted at the smaller sizes"
+  else
+    bash "$HERE/neon.sh" "$OUTDIR" "$SIZE" "$SCALE" "$R" "$W" "$CHEAP_N"
+  fi
 done
 python3 -I "$HERE/summarize.py" "$OUTDIR" > "$OUTDIR/summary.md"
-log "done"
+python3 -I "$HERE/check.py" "$OUTDIR" | tee "$OUTDIR/checks.txt" >&2
+CHECK_RC=${PIPESTATUS[0]}
+[ -f "$OUTDIR/pauses.txt" ] && log "host pauses were detected and the affected units repeated: see pauses.txt"
+log "done (checks exit $CHECK_RC)"
+exit $CHECK_RC
