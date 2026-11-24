@@ -103,19 +103,25 @@ CPUs, 4 GiB, no mounts) on first use and reuses it after. It copies `src/` and
 `vm/` in over `limactl shell`, provisions and builds inside the VM
 (`vm/provision.sh`), runs `vm/bench.py` detached there, copies the results back
 and stops the VM. Nothing is installed on the host. The host is kept awake
-with `caffeinate`; the output lands in `results.incoming/` and replaces
+with `caffeinate`. The output lands in `results.incoming/` and replaces
 `results/` only if `pmset -g log` shows no host sleep during the run (exit 3
-otherwise). A bench that has not finished after 90 minutes (20 for `--quick`)
-is stopped (exit 4).
+otherwise) and the bench finished within 90 minutes (20 for `--quick`; past
+that its process group is stopped, exit 4). The sleep check comes first, since
+a long host sleep also passes the limit. `results/host.txt` records the run's
+start and end, the power source and `limactl list` at both ends, which shows
+what ran beside it.
 
 ```
-measurements/record-replay/test/exits.sh    # about a minute, no VM
+measurements/record-replay/test/exits.sh    # about two minutes, no VM
 ```
 
-runs the host side of `run.sh` without a VM, through `RR_TEST_*` variables
-that only it sets: exit 3 for a host sleep inside the run with the output left
-in staging, and exit 4 for a bench past its time limit, each against a control
-that differs only in that condition and exits 0.
+runs the host side of `run.sh` without a VM, through `RR_TEST_*` variables;
+`run.sh` refuses to start (exit 2) if any of them is set without
+`RR_TEST_VM`, so a stray one cannot switch off a real run's checks. The test
+proves exit 3 for a host sleep inside the run, exit 4 for a bench past its
+limit with its processes gone, exit 3 rather than 4 when both happen, each
+with the output left in staging, and exit 2 before any VM is touched; the two
+first against a control that differs only in that condition and exits 0.
 
 ## Results
 
@@ -159,8 +165,11 @@ both builds ran once untimed (`phase: "warmup"`). Each timing run starts the
 service, which opens its 16 database connections before it serves (both
 builds), sends 300 untimed requests, then times 2,000. Every method ran 5
 times; the order of the build and client combinations and the order of the
-methods within one were rotated from one repetition to the next. Recording and
-replay of one method ran back to back. All timing runs took place between
+methods within one were rotated from one repetition to the next. The rotation
+is cyclic, so each method always follows the same one (runsc after baseline,
+boundary after runsc, control after boundary): a carry-over from the method
+before cannot be told apart from a method's own cost. Recording and replay of
+one method ran back to back. All timing runs took place between
 05:38:49 and 05:42:21 host time.
 
 The committed run predates two changes in `vm/bench.py` that the next full run
@@ -221,6 +230,7 @@ divided by 100. 712 of the 1,000 requests create an order.
 | ordering of 16 concurrent clients: the database sequence (`seq`), and which downstream quote went to which order (`quote_id`, `quoted_at`, `unit_cents`, `total_cents`) | every 16-client cell: boundary and control, both builds | 100/100; `seq` in 636 to 650 requests per replay, the quote fields in 458 to 636; masking does not hide it, so the masked rate is also 0/100 |
 | py control at 16 clients: clock, identifier and warehouse values handed to the wrong request | py control, 16 clients | 100/100; `created_at` in 649 of 712 per replay (406 new, 243 reordered), `order_id` in 538 (all reordered), `warehouse` in 448 |
 | go control: clock values and warehouse choice | go control at 1 client, 16 clients and serial | 100/100; `created_at` new in 44.9 per replay at 1 client (median 27.5, range 4-389) and 36.3 serial (median 32, range 2-350); 705 at 16 clients (642 new, 63 reordered); `warehouse` in 569 to 572, the rate of chance |
+| go control at 16 clients: random values to the wrong request | go control at 16 clients | 100/100; `order_id` reordered in 488.1 requests per replay (439-544), none new |
 | database content | every cell that had a body difference | 100/100 in exactly those cells; py control at 1 client and py control-serial: 0/100 |
 | go database startup packets: the same five parameters in another order | every go cell (outside the identity criterion, below) | boundary 100/100 at 1 client, 99/100 at 16; control 50/100 at 1 client, 7/100 at 16, 46/100 serial |
 
