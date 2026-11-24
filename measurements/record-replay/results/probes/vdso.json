@@ -1,0 +1,61 @@
+{
+ "vdso_removed": {
+  "requests": 100,
+  "ctl": {
+   "wall_reads": 748,
+   "wall_replayed": 0,
+   "wall_real": 748,
+   "wall_exhausted": 0,
+   "random_calls": 70,
+   "random_replayed": 0,
+   "random_real": 1120,
+   "random_exhausted": 0,
+   "other_clock_reads": 4568,
+   "random_dev_opens": 0,
+   "at_random": 1,
+   "vdso_removed": 1,
+   "traps": 5393,
+   "signals": 1
+  },
+  "load": {
+   "clients": 1,
+   "errors": 0,
+   "max_ms": 7.519108,
+   "p50_ms": 1.37493,
+   "p99_ms": 4.019717,
+   "requests": 100,
+   "rps": 682.7909525364629,
+   "wall_s": 0.146457711
+  }
+ },
+ "vdso_kept": {
+  "requests": 100,
+  "ctl": {
+   "wall_reads": 0,
+   "wall_replayed": 0,
+   "wall_real": 0,
+   "wall_exhausted": 0,
+   "random_calls": 3,
+   "random_replayed": 0,
+   "random_real": 96,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 1,
+   "vdso_removed": 0,
+   "traps": 10,
+   "signals": 1
+  },
+  "load": {
+   "clients": 1,
+   "errors": 0,
+   "max_ms": 131.818055,
+   "p50_ms": 0.556954,
+   "p99_ms": 8.53879,
+   "requests": 100,
+   "rps": 505.5626451167017,
+   "wall_s": 0.197799424
+  }
+ },
+ "kernel_vdso_symbols": "$ python3 - <<'EOF'\n\nimport ctypes, re\n# Read this process's vDSO image and list the symbols it exports.\nmaps = open(\"/proc/self/maps\").read()\nm = re.search(r\"^([0-9a-f]+)-([0-9a-f]+) .*\\[vdso\\]$\", maps, re.M)\nlo, hi = int(m.group(1), 16), int(m.group(2), 16)\nimg = ctypes.string_at(lo, hi - lo)\nprint(sorted(set(re.findall(rb\"__kernel_[a-z_]+\", img))))\nEOF\n[b'__kernel_clock_getres', b'__kernel_clock_gettime', b'__kernel_getrandom', b'__kernel_gettimeofday', b'__kernel_rt_sigreturn']\n[exit 0]\n"
+}

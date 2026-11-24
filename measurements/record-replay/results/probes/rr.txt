@@ -1,0 +1,23 @@
+$ cat /proc/sys/kernel/perf_event_paranoid
+4
+[exit 0]
+$ ls /sys/bus/event_source/devices/
+breakpoint
+kprobe
+software
+tracepoint
+uprobe
+[exit 0]
+$ cd /tmp && rr record /bin/true
+[FATAL ./src/PerfCounters_aarch64.h:109:compute_cpu_microarch()] Unknown aarch64 CPU type implementer: 0x61, variant: 0x0 part: 0x0
+[exit 1]
+$ cd /tmp && rr record --microarch 'Apple M2' /bin/true
+[FATAL ./src/PerfCounters.cc:384:start_counter()] rr needs /proc/sys/kernel/perf_event_paranoid <= 3, but it is 4.
+Change it to <= 3.
+Consider putting 'kernel.perf_event_paranoid = 3' in /etc/sysctl.d/10-rr.conf.
+See 'man 8 sysctl', 'man 5 sysctl.d' (systemd systems)
+and 'man 5 sysctl.conf' (non-systemd systems) for more details.
+[exit 1]
+$ sudo sysctl -q kernel.perf_event_paranoid=1 && cd /tmp && rr record --microarch 'Apple M2' /bin/true; r=$?; sudo sysctl -q kernel.perf_event_paranoid=4; exit $r
+[FATAL ./src/PerfCounters.cc:399:start_counter()] Unable to open performance counter with 'perf_event_open'; are hardware perf events available? See https://github.com/rr-debugger/rr/wiki/Will-rr-work-on-my-system
+[exit 1]

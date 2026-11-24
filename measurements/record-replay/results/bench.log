@@ -1,0 +1,28 @@
+03:42:17 baseline py c1: rps [658, 168, 1200, 1233, 1305]
+03:42:20 baseline py c16: rps [2331, 2768, 2918, 2728, 3154]
+03:42:23 baseline go c1: rps [1569, 1290, 1474, 2305, 1550]
+03:42:24 baseline go c16: rps [5175, 12543, 9259, 8097, 13080]
+03:42:24 nondeterminism {"py": {"requests": 1000, "create_requests": 712, "differing_requests": 999, "differing_by_field": {"order_id": 712, "quote_id": 712, "unit_cents": 712, "quoted_at": 712, "created_at": 712, "total_cents": 712, "warehouse": 567, "recent.order_id": 198, "recent.quoted_at": 198, "recent.total_cents": 198, "recent.created_at": 198, "recent.quote_id": 198, "recent.unit_cents": 198, "recent.warehouse": 198, "stats.total_cents": 89}}, "go": {"requests": 1000, "create_requests": 712, "differing_requests": 999, "differing_by_field": {"order_id": 712, "quote_id": 712, "unit_cents": 710, "quoted_at": 712, "created_at": 712, "total_cents": 710, "warehouse": 568, "recent.order_id": 198, "recent.quoted_at": 198, "recent.total_cents": 198, "recent.created_at": 198, "recent.quote_id": 198, "recent.unit_cents": 198, "recent.warehouse": 198, "stats.total_cents": 89}}}
+03:42:38 runsc py c1: rps 390
+03:42:46 runsc py c16: rps 930
+03:42:54 runsc go c1: rps 611
+03:42:59 runsc go c16: rps 1393
+03:45:37 py-boundary-c1: record rps 642, replay rps 1386, identical 0/100
+03:47:15 py-boundary-c16: record rps 3185, replay rps 3157, identical 0/100
+03:48:47 go-boundary-c1: record rps 1648, replay rps 1961, identical 0/100
+03:49:14 go-boundary-c16: record rps 8421, replay rps 10428, identical 0/100
+03:52:04 py-control-c1: record rps 1073, replay rps 1283, identical 100/100
+03:54:07 py-control-c16: record rps 2950, replay rps 2374, identical 0/100
+03:57:01 go-control-c1: record rps 539, replay rps 987, identical 0/100
+03:57:48 go-control-c16: record rps 5078, replay rps 5890, identical 0/100
+04:00:44 py-control-serial-c16: record rps 1282, replay rps 1239, identical 100/100
+04:03:07 go-control-serial-c16: record rps 947, replay rps 1156, identical 0/100
+04:03:11 canary py/clock: caught 3/3
+04:03:13 canary go/clock: caught 3/3
+04:03:19 canary py/random: caught 3/3
+04:03:23 canary go/random: caught 3/3
+04:03:30 canary go/vdso: caught 3/3
+04:03:33 canary py/downstream: caught 3/3
+04:03:36 canary go/downstream: caught 3/3
+04:03:36 all phases done in 1291s
+04:03:36 all checks passed

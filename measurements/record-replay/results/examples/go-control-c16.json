@@ -1,0 +1,35 @@
+{
+ "cell": "go-control-c16",
+ "first_differing_replay_examples": [
+  {
+   "idx": 2,
+   "recorded": "[]",
+   "replayed": "[{\"seq\":16,\"order_id\":\"eb6f8b0c-b000-4294-b74b-977493e313b1\",\"customer\":\"c10\",\"item\":\"widget-4\",\"qty\":4,\"warehouse\":\"iad\",\"quote_id\":\"q-ec980af1bb5f\",\"unit_cents\":201,\"total_cents\":804,\"created_at\":\"2026-11-24T03:57:01.443238Z\",\"quoted_at\":\"2026-11-24T03:57:01.444840Z\"},{\"seq\":14,\"order_id\":\"833c8745-4bb3-4883-ae2a-666319c2adae\",\"customer\":\"c04\",\"item\":\"widget-2\",\"qty\":5,\"warehouse\":\"ams\",\"quote_id\":\"q-eb252f1ee6e4\",\"unit_cents\":798,\"total_cents\":3990,\"created_at\":\"2026-11-24T03:57:01.427317Z\",\"quoted_at\":\"2026-11-24T03:57:01.434316Z\"},{\"seq\":13,\"order_id\":\"50989819-c566-4d4b-842c-05eea4708fe2\",\"customer\":\"c21\",\"item\":\"widget-0\",\"qty\":3,\"warehouse\":\"iad\",\"quote_id\":\"q-db150153c684\",\"unit_cents\":152,\"total_cents\":456,\"created_at\":\"2026-11-24T03:57:01.425397Z\",\"quoted_at\":\"2026-11-24T03:57:01.426597Z\"},{\"seq\":12,\"order_id\":\"bd804ec8-4fdf-4f1a-8dd6-f5121cfee69c\",\"customer\":\"c41\",\"item\":\"widget-5\",\"qty\":4,\"warehouse\":\"fra\",\"quote_id\":\"q-5643704b422f\",\"unit_cents\":937,\"total_cents\":3748,\"created_at\":\"2026-11-24T03:57:01.426450Z\",\"quoted_at\":\"2026-11-24T03:57:01.427763Z\"},{\"seq\":11,\"order_id\":\"ae755cf7-f85b-4bb7-9172-044c71a3e742\",\"customer\":\"c06\",\"item\":\"widget-14\",\"qty\":1,\"warehouse\":\"sfo\",\"quote_id\":\"q-0885b72133e8\",\"unit_cents\":207,\"total_cents\":207,\"created_at\":\"2026-11-24T03:57:01.442734Z\",\"quoted_at\":\"2026-11-24T03:57:01.444077Z\"}]",
+   "classes": [
+    "recent.length"
+   ]
+  },
+  {
+   "idx": 16,
+   "recorded": "[]",
+   "replayed": "[{\"seq\":5,\"order_id\":\"bf769137-60a3-4a45-85ef-f82cf31c6fd6\",\"customer\":\"c12\",\"item\":\"widget-15\",\"qty\":4,\"warehouse\":\"sfo\",\"quote_id\":\"q-118ec9289698\",\"unit_cents\":222,\"total_cents\":888,\"created_at\":\"2026-11-24T03:57:01.437448Z\",\"quoted_at\":\"2026-11-24T03:57:01.437651Z\"},{\"seq\":4,\"order_id\":\"1b99af9b-90ba-4eea-b3bd-e4171f7a0a5a\",\"customer\":\"c13\",\"item\":\"widget-10\",\"qty\":2,\"warehouse\":\"iad\",\"quote_id\":\"q-71c172eec33e\",\"unit_cents\":501,\"total_cents\":1002,\"created_at\":\"2026-11-24T03:57:01.437401Z\",\"quoted_at\":\"2026-11-24T03:57:01.437283Z\"},{\"seq\":3,\"order_id\":\"e1b09f42-dd0a-4abf-91d3-b20e4a35c270\",\"customer\":\"c47\",\"item\":\"widget-19\",\"qty\":5,\"warehouse\":\"iad\",\"quote_id\":\"q-af0d8d951ed6\",\"unit_cents\":970,\"total_cents\":4850,\"created_at\":\"2026-11-24T03:57:01.436863Z\",\"quoted_at\":\"2026-11-24T03:57:01.437314Z\"},{\"seq\":2,\"order_id\":\"44946928-ec3d-4368-be51-0b353502e959\",\"customer\":\"c01\",\"item\":\"widget-17\",\"qty\":3,\"warehouse\":\"iad\",\"quote_id\":\"q-e9ac3f3f42d7\",\"unit_cents\":620,\"total_cents\":1860,\"created_at\":\"2026-11-24T03:57:01.424927Z\",\"quoted_at\":\"2026-11-24T03:57:01.426746Z\"},{\"seq\":1,\"order_id\":\"0f738d70-05a3-4143-b729-34e08d211b00\",\"customer\":\"c10\",\"item\":\"widget-14\",\"qty\":4,\"warehouse\":\"sfo\",\"quote_id\":\"q-892adae3f177\",\"unit_cents\":291,\"total_cents\":1164,\"created_at\":\"2026-11-24T03:57:01.424773Z\",\"quoted_at\":\"2026-11-24T03:57:01.426042Z\"}]",
+   "classes": [
+    "recent.length"
+   ]
+  },
+  {
+   "idx": 6,
+   "recorded": "{\"seq\":1,\"order_id\":\"b854dc63-ea71-4d06-996f-761529b17bcf\",\"customer\":\"c03\",\"item\":\"widget-4\",\"qty\":4,\"warehouse\":\"fra\",\"quote_id\":\"q-e9ac3f3f42d7\",\"unit_cents\":620,\"total_cents\":2480,\"created_at\":\"2026-11-24T03:57:01.426510Z\",\"quoted_at\":\"2026-11-24T03:57:01.426746Z\"}",
+   "replayed": "{\"seq\":32,\"order_id\":\"eb49afe6-ebcc-49ea-bf50-68fae5769ab3\",\"customer\":\"c03\",\"item\":\"widget-4\",\"qty\":4,\"warehouse\":\"fra\",\"quote_id\":\"q-a2f75efa1c5c\",\"unit_cents\":639,\"total_cents\":2556,\"created_at\":\"2026-11-24T03:57:01.426070Z\",\"quoted_at\":\"2026-11-24T03:57:01.427817Z\"}",
+   "classes": [
+    "created_at:new",
+    "order_id:reordered",
+    "quote_id:reordered",
+    "quoted_at:reordered",
+    "seq:reordered",
+    "total_cents:new",
+    "unit_cents:reordered"
+   ]
+  }
+ ]
+}

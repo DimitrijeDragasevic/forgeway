@@ -1,0 +1,10 @@
+run start 2026-11-24 04:42:03
+run end   2026-11-24 05:03:36
+power at start:
+Now drawing from 'Battery Power'
+ -InternalBattery-0 (id=22282339)	97%; discharging; (no estimate) present: true
+power at end:
+Now drawing from 'Battery Power'
+ -InternalBattery-0 (id=22282339)	87%; discharging; 2:56 remaining present: true
+host sleep entries between start and end (pmset -g log):
+none

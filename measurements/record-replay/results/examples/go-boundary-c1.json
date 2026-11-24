@@ -1,0 +1,35 @@
+{
+ "cell": "go-boundary-c1",
+ "first_differing_replay_examples": [
+  {
+   "idx": 1,
+   "recorded": "{\"seq\":1,\"order_id\":\"c23b0a3a-83a7-4ef6-9178-279bc129fa9e\",\"customer\":\"c00\",\"item\":\"widget-1\",\"qty\":2,\"warehouse\":\"ams\",\"quote_id\":\"q-b001956ee55e\",\"unit_cents\":819,\"total_cents\":1638,\"created_at\":\"2026-11-24T03:47:15.571755Z\",\"quoted_at\":\"2026-11-24T03:47:15.572242Z\"}",
+   "replayed": "{\"seq\":1,\"order_id\":\"17c1f31c-3f79-4b61-8cda-9a80244323d2\",\"customer\":\"c00\",\"item\":\"widget-1\",\"qty\":2,\"warehouse\":\"fra\",\"quote_id\":\"q-b001956ee55e\",\"unit_cents\":819,\"total_cents\":1638,\"created_at\":\"2026-11-24T03:47:19.371068Z\",\"quoted_at\":\"2026-11-24T03:47:15.572242Z\"}",
+   "classes": [
+    "created_at:new",
+    "order_id:new",
+    "warehouse:changed"
+   ]
+  },
+  {
+   "idx": 2,
+   "recorded": "[{\"seq\":1,\"order_id\":\"c23b0a3a-83a7-4ef6-9178-279bc129fa9e\",\"customer\":\"c00\",\"item\":\"widget-1\",\"qty\":2,\"warehouse\":\"ams\",\"quote_id\":\"q-b001956ee55e\",\"unit_cents\":819,\"total_cents\":1638,\"created_at\":\"2026-11-24T03:47:15.571755Z\",\"quoted_at\":\"2026-11-24T03:47:15.572242Z\"}]",
+   "replayed": "[{\"seq\":1,\"order_id\":\"17c1f31c-3f79-4b61-8cda-9a80244323d2\",\"customer\":\"c00\",\"item\":\"widget-1\",\"qty\":2,\"warehouse\":\"fra\",\"quote_id\":\"q-b001956ee55e\",\"unit_cents\":819,\"total_cents\":1638,\"created_at\":\"2026-11-24T03:47:19.371068Z\",\"quoted_at\":\"2026-11-24T03:47:15.572242Z\"}]",
+   "classes": [
+    "recent.created_at",
+    "recent.order_id",
+    "recent.warehouse"
+   ]
+  },
+  {
+   "idx": 3,
+   "recorded": "{\"seq\":2,\"order_id\":\"274ece0b-ba33-438f-b540-5238fdb5f911\",\"customer\":\"c10\",\"item\":\"widget-14\",\"qty\":4,\"warehouse\":\"fra\",\"quote_id\":\"q-e27f1f879f9c\",\"unit_cents\":512,\"total_cents\":2048,\"created_at\":\"2026-11-24T03:47:15.573829Z\",\"quoted_at\":\"2026-11-24T03:47:15.573956Z\"}",
+   "replayed": "{\"seq\":2,\"order_id\":\"0032e466-6f46-4cf8-a304-15191101f015\",\"customer\":\"c10\",\"item\":\"widget-14\",\"qty\":4,\"warehouse\":\"sin\",\"quote_id\":\"q-e27f1f879f9c\",\"unit_cents\":512,\"total_cents\":2048,\"created_at\":\"2026-11-24T03:47:19.372501Z\",\"quoted_at\":\"2026-11-24T03:47:15.573956Z\"}",
+   "classes": [
+    "created_at:new",
+    "order_id:new",
+    "warehouse:changed"
+   ]
+  }
+ ]
+}
