@@ -274,9 +274,10 @@ Hypotheses, not shown by these results:
   trace shows for the controlled reads, and the runtime draws from the same
   state for its own purposes, so the handler's draws differ even though the
   seed comes from the replayed bytes.
-- The order of the startup parameters comes from the runtime's randomness at
-  service start, which the replayed `AT_RANDOM` bytes partly reproduce: the
-  order matched the recording in 50, 93 and 54 of 100 control replays,
+- Hypothesis, not tested: the order of the startup parameters comes from the
+  runtime's randomness at service start, which the replayed `AT_RANDOM` bytes
+  partly reproduce. What was measured: the order matched the recording in 50,
+  93 and 54 of 100 control replays,
   against 0 and 1 of 100 boundary replays, where nothing is replayed. The
   committed run kept no database traffic for the `atrandom` replays, so the
   match rate with `AT_RANDOM` left real was not measured; the next run records
