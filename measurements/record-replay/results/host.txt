@@ -1,13 +1,25 @@
 host model: Apple M4 Max, 14 cores, 36 GiB
 host OS: macOS 26.6.2 (Darwin 25.6.0)
 lima: limactl version 2.3.0
-run start 2026-11-24 05:38:44
-run end   2026-11-24 05:59:08
+run start 2026-11-24 14:10:32
+run end   2026-11-24 14:28:44
 power at start:
-Now drawing from 'Battery Power'
- -InternalBattery-0 (id=22282339)	70%; discharging; 2:22 remaining present: true
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22282339)	58%; charging; 1:32 remaining present: true
 power at end:
-Now drawing from 'Battery Power'
- -InternalBattery-0 (id=22282339)	58%; discharging; 1:46 remaining present: true
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22282339)	75%; charging; 1:04 remaining present: true
+limactl list at start:
+NAME                      STATUS     SSH                VMTYPE    ARCH       CPUS    MEMORY    DISK     DIR
+mf-browser-determinism    Stopped    127.0.0.1:52238    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-browser-determinism
+mf-compute-fork           Stopped    127.0.0.1:61306    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-compute-fork
+mf-database-fork          Stopped    127.0.0.1:61253    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-database-fork
+mf-record-replay          Running    127.0.0.1:52480    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-record-replay
+limactl list at end:
+NAME                      STATUS     SSH                VMTYPE    ARCH       CPUS    MEMORY    DISK     DIR
+mf-browser-determinism    Stopped    127.0.0.1:52238    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-browser-determinism
+mf-compute-fork           Stopped    127.0.0.1:61306    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-compute-fork
+mf-database-fork          Stopped    127.0.0.1:61253    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-database-fork
+mf-record-replay          Running    127.0.0.1:52480    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-record-replay
 host sleep entries between start and end (pmset -g log):
 none

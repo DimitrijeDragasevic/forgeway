@@ -1,44 +1,68 @@
-04:38:47 terminate probe {"what": "py recorded once through the inbound proxy, once with the load sent straight to the service", "through_inbound_proxy": {"connections": 16, "terminate_messages": 0}, "load_straight_to_service": {"connections": 16, "terminate_messages": 16}}
-04:38:49 warm-up done
-04:39:01 timing rep0 py c1 rps: baseline 1591, runsc 1191, boundary 1280/1409, control 1165/1422
-04:39:14 timing rep0 py c16 rps: baseline 3694, runsc 1523, boundary 3154/3670, control 3568/3175, control-serial 1296/1515
-04:39:24 timing rep0 go c1 rps: baseline 2083, runsc 1636, boundary 1556/1860, control 1097/1407
-04:39:31 timing rep0 go c16 rps: baseline 11951, runsc 6326, boundary 7232/9412, control 5235/5111, control-serial 1125/1047
-04:39:43 timing rep1 py c16 rps: runsc 1614, boundary 2839/2741, control 2595/3684, control-serial 1311/1532, baseline 3151
-04:39:53 timing rep1 go c1 rps: runsc 1588, boundary 1357/1840, control 1189/1263, baseline 2459
-04:40:00 timing rep1 go c16 rps: runsc 6332, boundary 8398/9204, control 5105/6118, control-serial 1039/1382, baseline 8664
-04:40:14 timing rep1 py c1 rps: runsc 1133, boundary 1179/1305, control 1138/1466, baseline 2061
-04:40:23 timing rep2 go c1 rps: boundary 1600/1654, control 1100/1447, baseline 2792, runsc 1688
-04:40:30 timing rep2 go c16 rps: boundary 7451/12306, control 5991/6486, control-serial 1224/1356, baseline 13312, runsc 5860
-04:40:42 timing rep2 py c1 rps: boundary 1160/1589, control 1256/1398, baseline 2078, runsc 1249
-04:40:55 timing rep2 py c16 rps: boundary 3204/3375, control 3421/2859, control-serial 1085/1506, baseline 3406, runsc 1583
-04:41:02 timing rep3 go c16 rps: control 6232/5948, control-serial 1134/1329, baseline 10645, runsc 6379, boundary 9887/11155
-04:41:15 timing rep3 py c1 rps: control 1186/1459, baseline 1947, runsc 981, boundary 1238/1512
-04:41:28 timing rep3 py c16 rps: control 3492/3346, control-serial 1124/1194, baseline 3225, runsc 1597, boundary 3174/3672
-04:41:38 timing rep3 go c1 rps: control 901/1370, baseline 2494, runsc 1525, boundary 1587/1954
-04:41:52 timing rep4 py c1 rps: baseline 1410, runsc 1156, boundary 1090/1473, control 1144/1480
-04:42:04 timing rep4 py c16 rps: control-serial 1361/1423, baseline 3917, runsc 1687, boundary 2634/3187, control 3120/2518
-04:42:14 timing rep4 go c1 rps: baseline 2059, runsc 1658, boundary 1527/2027, control 1082/1497
-04:42:21 timing rep4 go c16 rps: control-serial 1117/1379, baseline 13643, runsc 5588, boundary 9200/10348, control 6055/6311
-04:42:33 baseline plain runs done
-04:42:33 nondeterminism {"py": {"requests": 1000, "create_requests": 712, "differing_requests": 999, "differing_by_field": {"quoted_at": 712, "unit_cents": 712, "order_id": 712, "warehouse": 566, "quote_id": 712, "total_cents": 712, "created_at": 712, "recent.created_at": 198, "recent.quote_id": 198, "recent.quoted_at": 198, "recent.unit_cents": 198, "recent.warehouse": 198, "recent.order_id": 198, "recent.total_cents": 198, "stats.total_cents": 89}}, "go": {"requests": 1000, "create_requests": 712, "differing_requests": 999, "differing_by_field": {"quoted_at": 712, "unit_cents": 710, "order_id": 712, "warehouse": 592, "quote_id": 712, "total_cents": 710, "created_at": 712, "recent.created_at": 198, "recent.quote_id": 198, "recent.quoted_at": 198, "recent.unit_cents": 198, "recent.warehouse": 198, "recent.order_id": 198, "recent.total_cents": 198, "stats.total_cents": 89}}}
-04:44:47 py-boundary-c1: identical 0/100 over 5 recordings
-04:46:07 py-boundary-c16: identical 0/100 over 5 recordings
-04:47:18 go-boundary-c1: identical 0/100 over 5 recordings
-04:47:42 go-boundary-c16: identical 0/100 over 5 recordings
-04:49:56 py-control-c1: identical 100/100 over 5 recordings
-04:51:21 py-control-c16: identical 0/100 over 5 recordings
-04:53:12 go-control-c1: identical 0/100 over 5 recordings
-04:53:49 go-control-c16: identical 0/100 over 5 recordings
-04:56:23 py-control-serial-c16: identical 100/100 over 5 recordings
-04:58:31 go-control-serial-c16: identical 0/100 over 5 recordings
-04:58:35 canary py/clock: caught 3/3, warehouse same as recorded: [712, 712, 712]
-04:58:39 canary go/clock: caught 3/3, warehouse same as recorded: [136, 135, 130]
-04:58:49 canary py/random: caught 3/3, warehouse same as recorded: [141, 150, 124]
-04:58:52 canary go/random: caught 3/3, warehouse same as recorded: [135, 151, 142]
-04:58:53 canary go/vdso: caught 3/3, warehouse same as recorded: [146, 149, 137]
-04:58:57 canary py/downstream: caught 3/3, warehouse same as recorded: [712, 712, 712]
-04:59:00 canary go/downstream: caught 3/3, warehouse same as recorded: [151, 150, 148]
-04:59:08 canary go/atrandom: caught 10/10, warehouse same as recorded: [159, 137, 141, 150, 137, 150, 144, 158, 139, 128]
-04:59:08 all phases done in 1221s
-04:59:08 all checks passed
+13:10:39 terminate probe {"what": "py recorded 5 times through the inbound proxy and 5 times with the load sent straight to the service, alternating; one entry per run", "through_inbound_proxy": [{"connections": 16, "terminate_messages": 0}, {"connections": 16, "terminate_messages": 0}, {"connections": 16, "terminate_messages": 0}, {"connections": 16, "terminate_messages": 0}, {"connections": 16, "terminate_messages": 0}], "load_straight_to_service": [{"connections": 16, "terminate_messages": 16}, {"connections": 16, "terminate_messages": 16}, {"connections": 16, "terminate_messages": 16}, {"connections": 16, "terminate_messages": 16}, {"connections": 16, "terminate_messages": 16}]}
+13:10:41 warm-up done
+13:10:52 timing rep0 py c1 rps: baseline 2608, runsc 1583, boundary 1466/1966, control 1570/1933
+13:11:05 timing rep0 py c16 rps: baseline 4063, runsc 1833, boundary 3952/4132, control 4060/3931, control-serial 1733/2115
+13:11:13 timing rep0 go c1 rps: baseline 3509, runsc 2052, boundary 1908/2741, control 1515/1756
+13:11:19 timing rep0 go c16 rps: baseline 18999, runsc 6678, boundary 10749/13402, control 6499/8171, control-serial 1587/1596
+13:11:32 timing rep1 py c16 rps: runsc 1853, boundary 4060/4281, control 3873/3827, control-serial 1587/1995, baseline 4057
+13:11:40 timing rep1 go c1 rps: runsc 2050, boundary 1846/2672, control 1442/1845, baseline 3459
+13:11:45 timing rep1 go c16 rps: runsc 6531, boundary 10223/12950, control 6432/7369, control-serial 1558/1859, baseline 17385
+13:11:57 timing rep1 py c1 rps: runsc 1396, boundary 1675/2092, control 1547/2098, baseline 2662
+13:12:06 timing rep2 go c1 rps: boundary 1989/2296, control 1372/1445, baseline 3092, runsc 1936
+13:12:12 timing rep2 go c16 rps: boundary 9770/11850, control 6723/7957, control-serial 1608/1691, baseline 15889, runsc 5735
+13:12:25 timing rep2 py c1 rps: boundary 1531/1981, control 894/1628, baseline 2328, runsc 1424
+13:12:39 timing rep2 py c16 rps: boundary 3382/3319, control 2787/3168, control-serial 1314/1503, baseline 3724, runsc 1614
+13:12:45 timing rep3 go c16 rps: control 5688/7312, control-serial 1486/1692, baseline 17258, runsc 6056, boundary 9536/12664
+13:12:57 timing rep3 py c1 rps: control 1598/1735, baseline 2229, runsc 1367, boundary 1340/1767
+13:13:10 timing rep3 py c16 rps: control 3449/3741, control-serial 1487/1756, baseline 3683, runsc 1658, boundary 3765/3447
+13:13:19 timing rep3 go c1 rps: control 1192/1553, baseline 3655, runsc 2052, boundary 2076/2693
+13:13:30 timing rep4 py c1 rps: baseline 2602, runsc 1673, boundary 1549/2112, control 1592/2118
+13:13:42 timing rep4 py c16 rps: control-serial 1708/2069, baseline 3785, runsc 1950, boundary 4234/4076, control 3617/4101
+13:13:50 timing rep4 go c1 rps: baseline 3361, runsc 2218, boundary 2035/2743, control 1578/1872
+13:13:56 timing rep4 go c16 rps: control-serial 1638/1962, baseline 18725, runsc 6347, boundary 10168/13582, control 7530/8037
+13:14:05 baseline plain runs done
+13:14:05 nondeterminism {"py": {"requests": 1000, "create_requests": 712, "differing_requests": 999, "differing_by_field": {"quoted_at": 712, "total_cents": 712, "created_at": 712, "unit_cents": 712, "quote_id": 712, "order_id": 712, "recent.order_id": 198, "recent.quote_id": 198, "recent.created_at": 198, "recent.total_cents": 198, "recent.unit_cents": 198, "recent.quoted_at": 198, "warehouse": 566, "recent.warehouse": 197, "stats.total_cents": 89}}, "go": {"requests": 1000, "create_requests": 712, "differing_requests": 999, "differing_by_field": {"quoted_at": 712, "total_cents": 711, "created_at": 712, "unit_cents": 711, "quote_id": 712, "order_id": 712, "recent.order_id": 198, "recent.quote_id": 198, "recent.created_at": 198, "recent.total_cents": 198, "recent.unit_cents": 198, "recent.quoted_at": 198, "warehouse": 590, "recent.warehouse": 197, "stats.total_cents": 89}}}
+13:15:55 py-boundary-c1: identical 0/100 over 5 recordings
+13:17:19 py-boundary-c16: identical 0/100 over 5 recordings
+13:18:18 go-boundary-c1: identical 0/100 over 5 recordings
+13:18:44 go-boundary-c16: identical 0/100 over 5 recordings
+13:20:53 py-control-c1: identical 100/100 over 5 recordings
+13:22:18 py-control-c16: identical 0/100 over 5 recordings
+13:23:46 go-control-c1: identical 0/100 over 5 recordings
+13:24:19 go-control-c16: identical 0/100 over 5 recordings
+13:26:31 py-control-serial-c16: identical 100/100 over 5 recordings
+13:27:56 go-control-serial-c16: identical 0/100 over 5 recordings
+13:27:59 canary py/clock: caught 3/3, fields new in creates: [{'created_at': 712}, {'created_at': 712}, {'created_at': 712}]
+13:28:01 canary go/clock: caught 3/3, fields new in creates: [{'created_at': 712}, {'created_at': 712}, {'created_at': 712}]
+13:28:04 canary py/random: caught 3/3, fields new in creates: [{'order_id': 712}, {'order_id': 712}, {'order_id': 712}]
+13:28:06 canary go/random: caught 3/3, fields new in creates: [{'order_id': 712}, {'order_id': 712}, {'order_id': 712}]
+13:28:08 canary go/vdso: caught 3/3, fields new in creates: [{'created_at': 712, 'order_id': 712}, {'created_at': 712, 'order_id': 712}, {'created_at': 712, 'order_id': 712}]
+13:28:12 canary py/downstream: caught 3/3, fields new in creates: [{'quote_id': 712}, {'quote_id': 712}, {'quote_id': 712}]
+13:28:14 canary go/downstream: caught 3/3, fields new in creates: [{'quote_id': 712}, {'quote_id': 712}, {'quote_id': 712}]
+13:28:15 experiment go/atrandom rec0 0: warehouse same as recorded 142, startup packets same False
+13:28:16 experiment go/atrandom rec0 1: warehouse same as recorded 145, startup packets same False
+13:28:16 experiment go/atrandom rec0 2: warehouse same as recorded 133, startup packets same False
+13:28:17 experiment go/atrandom rec0 3: warehouse same as recorded 150, startup packets same False
+13:28:18 experiment go/atrandom rec0 4: warehouse same as recorded 160, startup packets same False
+13:28:19 experiment go/atrandom rec1 0: warehouse same as recorded 149, startup packets same False
+13:28:19 experiment go/atrandom rec1 1: warehouse same as recorded 153, startup packets same False
+13:28:20 experiment go/atrandom rec1 2: warehouse same as recorded 131, startup packets same False
+13:28:21 experiment go/atrandom rec1 3: warehouse same as recorded 146, startup packets same False
+13:28:22 experiment go/atrandom rec1 4: warehouse same as recorded 155, startup packets same False
+13:28:23 experiment go/atrandom rec2 0: warehouse same as recorded 132, startup packets same False
+13:28:23 experiment go/atrandom rec2 1: warehouse same as recorded 158, startup packets same False
+13:28:24 experiment go/atrandom rec2 2: warehouse same as recorded 147, startup packets same False
+13:28:25 experiment go/atrandom rec2 3: warehouse same as recorded 125, startup packets same False
+13:28:26 experiment go/atrandom rec2 4: warehouse same as recorded 143, startup packets same False
+13:28:26 experiment go/atrandom rec3 0: warehouse same as recorded 143, startup packets same False
+13:28:27 experiment go/atrandom rec3 1: warehouse same as recorded 129, startup packets same False
+13:28:28 experiment go/atrandom rec3 2: warehouse same as recorded 144, startup packets same False
+13:28:29 experiment go/atrandom rec3 3: warehouse same as recorded 151, startup packets same False
+13:28:30 experiment go/atrandom rec3 4: warehouse same as recorded 136, startup packets same False
+13:28:30 experiment go/atrandom rec4 0: warehouse same as recorded 160, startup packets same False
+13:28:31 experiment go/atrandom rec4 1: warehouse same as recorded 141, startup packets same False
+13:28:32 experiment go/atrandom rec4 2: warehouse same as recorded 137, startup packets same False
+13:28:33 experiment go/atrandom rec4 3: warehouse same as recorded 144, startup packets same False
+13:28:34 experiment go/atrandom rec4 4: warehouse same as recorded 141, startup packets same False
+13:28:34 all phases done in 1074s
+13:28:34 all checks passed

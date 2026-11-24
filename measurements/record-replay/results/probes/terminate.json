@@ -1,11 +1,47 @@
 {
- "what": "py recorded once through the inbound proxy, once with the load sent straight to the service",
- "through_inbound_proxy": {
-  "connections": 16,
-  "terminate_messages": 0
- },
- "load_straight_to_service": {
-  "connections": 16,
-  "terminate_messages": 16
- }
+ "what": "py recorded 5 times through the inbound proxy and 5 times with the load sent straight to the service, alternating; one entry per run",
+ "through_inbound_proxy": [
+  {
+   "connections": 16,
+   "terminate_messages": 0
+  },
+  {
+   "connections": 16,
+   "terminate_messages": 0
+  },
+  {
+   "connections": 16,
+   "terminate_messages": 0
+  },
+  {
+   "connections": 16,
+   "terminate_messages": 0
+  },
+  {
+   "connections": 16,
+   "terminate_messages": 0
+  }
+ ],
+ "load_straight_to_service": [
+  {
+   "connections": 16,
+   "terminate_messages": 16
+  },
+  {
+   "connections": 16,
+   "terminate_messages": 16
+  },
+  {
+   "connections": 16,
+   "terminate_messages": 16
+  },
+  {
+   "connections": 16,
+   "terminate_messages": 16
+  },
+  {
+   "connections": 16,
+   "terminate_messages": 16
+  }
+ ]
 }

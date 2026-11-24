@@ -4,7 +4,10 @@
   "canary": "clock",
   "rep": 0,
   "caught": true,
-  "warehouse_same": 712,
+  "fields_new_in_creates": {
+   "created_at": 712
+  },
+  "creates": 712,
   "classes": {
    "created_at:new": 712,
    "recent.created_at": 198,
@@ -32,7 +35,10 @@
   "canary": "clock",
   "rep": 1,
   "caught": true,
-  "warehouse_same": 712,
+  "fields_new_in_creates": {
+   "created_at": 712
+  },
+  "creates": 712,
   "classes": {
    "created_at:new": 712,
    "recent.created_at": 198,
@@ -47,7 +53,7 @@
    "random_replayed": 13944,
    "random_real": 0,
    "random_exhausted": 0,
-   "other_clock_reads": 7711,
+   "other_clock_reads": 7712,
    "random_dev_opens": 0,
    "at_random": 0,
    "vdso_removed": 0,
@@ -60,7 +66,10 @@
   "canary": "clock",
   "rep": 2,
   "caught": true,
-  "warehouse_same": 712,
+  "fields_new_in_creates": {
+   "created_at": 712
+  },
+  "creates": 712,
   "classes": {
    "created_at:new": 712,
    "recent.created_at": 198,
@@ -75,7 +84,7 @@
    "random_replayed": 13944,
    "random_real": 0,
    "random_exhausted": 0,
-   "other_clock_reads": 7711,
+   "other_clock_reads": 7710,
    "random_dev_opens": 0,
    "at_random": 0,
    "vdso_removed": 0,
@@ -88,70 +97,13 @@
   "canary": "clock",
   "rep": 0,
   "caught": true,
-  "warehouse_same": 136,
-  "classes": {
-   "created_at:new": 712,
-   "recent.created_at": 198,
-   "warehouse:changed": 576,
-   "recent.warehouse": 197,
-   "database content": 1
+  "fields_new_in_creates": {
+   "created_at": 712
   },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 0,
-   "wall_real": 7511,
-   "wall_exhausted": 0,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 1,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 20
-  }
- },
- {
-  "build": "go",
-  "canary": "clock",
-  "rep": 1,
-  "caught": true,
-  "warehouse_same": 135,
+  "creates": 712,
   "classes": {
-   "warehouse:changed": 577,
    "created_at:new": 712,
-   "recent.created_at": 198,
-   "recent.warehouse": 198,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 0,
-   "wall_real": 7511,
-   "wall_exhausted": 0,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 1,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 3
-  }
- },
- {
-  "build": "go",
-  "canary": "clock",
-  "rep": 2,
-  "caught": true,
-  "warehouse_same": 130,
-  "classes": {
-   "warehouse:changed": 582,
-   "created_at:new": 712,
+   "warehouse:changed": 551,
    "recent.created_at": 198,
    "recent.warehouse": 198,
    "database content": 1
@@ -170,7 +122,73 @@
    "at_random": 1,
    "vdso_removed": 1,
    "traps": 8245,
-   "signals": 12
+   "signals": 10
+  }
+ },
+ {
+  "build": "go",
+  "canary": "clock",
+  "rep": 1,
+  "caught": true,
+  "fields_new_in_creates": {
+   "created_at": 712
+  },
+  "creates": 712,
+  "classes": {
+   "created_at:new": 712,
+   "warehouse:changed": 568,
+   "recent.created_at": 198,
+   "recent.warehouse": 198,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 7512,
+   "wall_replayed": 0,
+   "wall_real": 7512,
+   "wall_exhausted": 0,
+   "random_calls": 712,
+   "random_replayed": 11392,
+   "random_real": 0,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 1,
+   "vdso_removed": 1,
+   "traps": 8245,
+   "signals": 11
+  }
+ },
+ {
+  "build": "go",
+  "canary": "clock",
+  "rep": 2,
+  "caught": true,
+  "fields_new_in_creates": {
+   "created_at": 712
+  },
+  "creates": 712,
+  "classes": {
+   "created_at:new": 712,
+   "warehouse:changed": 574,
+   "recent.created_at": 198,
+   "recent.warehouse": 198,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 7511,
+   "wall_replayed": 0,
+   "wall_real": 7511,
+   "wall_exhausted": 0,
+   "random_calls": 712,
+   "random_replayed": 11392,
+   "random_real": 0,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 1,
+   "vdso_removed": 1,
+   "traps": 8244,
+   "signals": 9
   }
  },
  {
@@ -178,12 +196,15 @@
   "canary": "random",
   "rep": 0,
   "caught": true,
-  "warehouse_same": 141,
+  "fields_new_in_creates": {
+   "order_id": 712
+  },
+  "creates": 712,
   "classes": {
    "order_id:new": 712,
-   "warehouse:changed": 571,
-   "recent.warehouse": 198,
+   "warehouse:changed": 585,
    "recent.order_id": 198,
+   "recent.warehouse": 198,
    "database content": 1
   },
   "ctl": {
@@ -194,6 +215,365 @@
    "random_calls": 715,
    "random_replayed": 0,
    "random_real": 13944,
+   "random_exhausted": 0,
+   "other_clock_reads": 7712,
+   "random_dev_opens": 0,
+   "at_random": 0,
+   "vdso_removed": 0,
+   "traps": 0,
+   "signals": 0
+  }
+ },
+ {
+  "build": "py",
+  "canary": "random",
+  "rep": 1,
+  "caught": true,
+  "fields_new_in_creates": {
+   "order_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "order_id:new": 712,
+   "warehouse:changed": 572,
+   "recent.order_id": 198,
+   "recent.warehouse": 198,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 1778,
+   "wall_replayed": 1778,
+   "wall_real": 0,
+   "wall_exhausted": 0,
+   "random_calls": 715,
+   "random_replayed": 0,
+   "random_real": 13944,
+   "random_exhausted": 0,
+   "other_clock_reads": 7711,
+   "random_dev_opens": 0,
+   "at_random": 0,
+   "vdso_removed": 0,
+   "traps": 0,
+   "signals": 0
+  }
+ },
+ {
+  "build": "py",
+  "canary": "random",
+  "rep": 2,
+  "caught": true,
+  "fields_new_in_creates": {
+   "order_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "order_id:new": 712,
+   "warehouse:changed": 578,
+   "recent.order_id": 198,
+   "recent.warehouse": 198,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 1778,
+   "wall_replayed": 1778,
+   "wall_real": 0,
+   "wall_exhausted": 0,
+   "random_calls": 715,
+   "random_replayed": 0,
+   "random_real": 13944,
+   "random_exhausted": 0,
+   "other_clock_reads": 7711,
+   "random_dev_opens": 0,
+   "at_random": 0,
+   "vdso_removed": 0,
+   "traps": 0,
+   "signals": 0
+  }
+ },
+ {
+  "build": "go",
+  "canary": "random",
+  "rep": 0,
+  "caught": true,
+  "fields_new_in_creates": {
+   "order_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "order_id:new": 712,
+   "warehouse:changed": 568,
+   "recent.order_id": 198,
+   "recent.warehouse": 198,
+   "created_at:new": 21,
+   "recent.created_at": 8,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 7511,
+   "wall_replayed": 7510,
+   "wall_real": 0,
+   "wall_exhausted": 1,
+   "random_calls": 712,
+   "random_replayed": 0,
+   "random_real": 11392,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 0,
+   "vdso_removed": 1,
+   "traps": 8244,
+   "signals": 12
+  }
+ },
+ {
+  "build": "go",
+  "canary": "random",
+  "rep": 1,
+  "caught": true,
+  "fields_new_in_creates": {
+   "order_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "order_id:new": 712,
+   "warehouse:changed": 556,
+   "recent.order_id": 198,
+   "recent.warehouse": 197,
+   "created_at:new": 25,
+   "recent.created_at": 7,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 7512,
+   "wall_replayed": 7510,
+   "wall_real": 0,
+   "wall_exhausted": 2,
+   "random_calls": 712,
+   "random_replayed": 0,
+   "random_real": 11392,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 0,
+   "vdso_removed": 1,
+   "traps": 8245,
+   "signals": 25
+  }
+ },
+ {
+  "build": "go",
+  "canary": "random",
+  "rep": 2,
+  "caught": true,
+  "fields_new_in_creates": {
+   "order_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "order_id:new": 712,
+   "warehouse:changed": 552,
+   "recent.order_id": 198,
+   "recent.warehouse": 198,
+   "created_at:new": 27,
+   "recent.created_at": 5,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 7511,
+   "wall_replayed": 7510,
+   "wall_real": 0,
+   "wall_exhausted": 1,
+   "random_calls": 712,
+   "random_replayed": 0,
+   "random_real": 11392,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 0,
+   "vdso_removed": 1,
+   "traps": 8244,
+   "signals": 3
+  }
+ },
+ {
+  "build": "go",
+  "canary": "vdso",
+  "rep": 0,
+  "caught": true,
+  "fields_new_in_creates": {
+   "created_at": 712,
+   "order_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "created_at:new": 712,
+   "order_id:new": 712,
+   "warehouse:changed": 557,
+   "recent.order_id": 198,
+   "recent.created_at": 198,
+   "recent.warehouse": 198,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 0,
+   "wall_replayed": 0,
+   "wall_real": 0,
+   "wall_exhausted": 0,
+   "random_calls": 4,
+   "random_replayed": 128,
+   "random_real": 0,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 1,
+   "vdso_removed": 0,
+   "traps": 25,
+   "signals": 11
+  }
+ },
+ {
+  "build": "go",
+  "canary": "vdso",
+  "rep": 1,
+  "caught": true,
+  "fields_new_in_creates": {
+   "created_at": 712,
+   "order_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "created_at:new": 712,
+   "order_id:new": 712,
+   "warehouse:changed": 567,
+   "recent.order_id": 198,
+   "recent.created_at": 198,
+   "recent.warehouse": 198,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 0,
+   "wall_replayed": 0,
+   "wall_real": 0,
+   "wall_exhausted": 0,
+   "random_calls": 5,
+   "random_replayed": 160,
+   "random_real": 0,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 1,
+   "vdso_removed": 0,
+   "traps": 26,
+   "signals": 2
+  }
+ },
+ {
+  "build": "go",
+  "canary": "vdso",
+  "rep": 2,
+  "caught": true,
+  "fields_new_in_creates": {
+   "created_at": 712,
+   "order_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "created_at:new": 712,
+   "order_id:new": 712,
+   "warehouse:changed": 563,
+   "recent.order_id": 198,
+   "recent.created_at": 198,
+   "recent.warehouse": 198,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 0,
+   "wall_replayed": 0,
+   "wall_real": 0,
+   "wall_exhausted": 0,
+   "random_calls": 5,
+   "random_replayed": 160,
+   "random_real": 0,
+   "random_exhausted": 0,
+   "other_clock_reads": 0,
+   "random_dev_opens": 0,
+   "at_random": 1,
+   "vdso_removed": 0,
+   "traps": 26,
+   "signals": 4
+  }
+ },
+ {
+  "build": "py",
+  "canary": "downstream",
+  "rep": 0,
+  "caught": true,
+  "fields_new_in_creates": {
+   "quote_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "quoted_at:new": 712,
+   "quote_id:new": 712,
+   "total_cents:new": 519,
+   "unit_cents:reordered": 391,
+   "recent.total_cents": 198,
+   "recent.quote_id": 198,
+   "recent.unit_cents": 198,
+   "recent.quoted_at": 198,
+   "unit_cents:new": 319,
+   "total_cents:reordered": 191,
+   "stats.total_cents": 89,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 1778,
+   "wall_replayed": 1778,
+   "wall_real": 0,
+   "wall_exhausted": 0,
+   "random_calls": 715,
+   "random_replayed": 13944,
+   "random_real": 0,
+   "random_exhausted": 0,
+   "other_clock_reads": 7711,
+   "random_dev_opens": 0,
+   "at_random": 0,
+   "vdso_removed": 0,
+   "traps": 0,
+   "signals": 0
+  }
+ },
+ {
+  "build": "py",
+  "canary": "downstream",
+  "rep": 1,
+  "caught": true,
+  "fields_new_in_creates": {
+   "quote_id": 712
+  },
+  "creates": 712,
+  "classes": {
+   "quoted_at:new": 712,
+   "quote_id:new": 712,
+   "unit_cents:new": 322,
+   "total_cents:new": 521,
+   "recent.total_cents": 198,
+   "recent.quote_id": 198,
+   "recent.unit_cents": 198,
+   "recent.quoted_at": 198,
+   "unit_cents:reordered": 389,
+   "total_cents:reordered": 190,
+   "stats.total_cents": 89,
+   "database content": 1
+  },
+  "ctl": {
+   "wall_reads": 1778,
+   "wall_replayed": 1778,
+   "wall_real": 0,
+   "wall_exhausted": 0,
+   "random_calls": 715,
+   "random_replayed": 13944,
+   "random_real": 0,
    "random_exhausted": 0,
    "other_clock_reads": 7710,
    "random_dev_opens": 0,
@@ -205,273 +585,24 @@
  },
  {
   "build": "py",
-  "canary": "random",
-  "rep": 1,
-  "caught": true,
-  "warehouse_same": 150,
-  "classes": {
-   "order_id:new": 712,
-   "recent.order_id": 198,
-   "warehouse:changed": 562,
-   "recent.warehouse": 197,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 1778,
-   "wall_replayed": 1778,
-   "wall_real": 0,
-   "wall_exhausted": 0,
-   "random_calls": 715,
-   "random_replayed": 0,
-   "random_real": 13944,
-   "random_exhausted": 0,
-   "other_clock_reads": 7713,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 0,
-   "traps": 0,
-   "signals": 0
-  }
- },
- {
-  "build": "py",
-  "canary": "random",
-  "rep": 2,
-  "caught": true,
-  "warehouse_same": 124,
-  "classes": {
-   "order_id:new": 712,
-   "warehouse:changed": 588,
-   "recent.warehouse": 198,
-   "recent.order_id": 198,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 1778,
-   "wall_replayed": 1778,
-   "wall_real": 0,
-   "wall_exhausted": 0,
-   "random_calls": 715,
-   "random_replayed": 0,
-   "random_real": 13944,
-   "random_exhausted": 0,
-   "other_clock_reads": 7724,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 0,
-   "traps": 0,
-   "signals": 0
-  }
- },
- {
-  "build": "go",
-  "canary": "random",
-  "rep": 0,
-  "caught": true,
-  "warehouse_same": 135,
-  "classes": {
-   "order_id:new": 712,
-   "warehouse:changed": 577,
-   "recent.warehouse": 198,
-   "recent.order_id": 198,
-   "created_at:new": 14,
-   "recent.created_at": 4,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 1,
-   "random_calls": 712,
-   "random_replayed": 0,
-   "random_real": 11392,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 16
-  }
- },
- {
-  "build": "go",
-  "canary": "random",
-  "rep": 1,
-  "caught": true,
-  "warehouse_same": 151,
-  "classes": {
-   "order_id:new": 712,
-   "warehouse:changed": 561,
-   "recent.warehouse": 195,
-   "recent.order_id": 198,
-   "created_at:new": 4,
-   "recent.created_at": 1,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 1,
-   "random_calls": 712,
-   "random_replayed": 0,
-   "random_real": 11392,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 5
-  }
- },
- {
-  "build": "go",
-  "canary": "random",
-  "rep": 2,
-  "caught": true,
-  "warehouse_same": 142,
-  "classes": {
-   "order_id:new": 712,
-   "warehouse:changed": 570,
-   "recent.warehouse": 198,
-   "recent.order_id": 198,
-   "created_at:new": 30,
-   "recent.created_at": 12,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7512,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 2,
-   "random_calls": 712,
-   "random_replayed": 0,
-   "random_real": 11392,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8245,
-   "signals": 20
-  }
- },
- {
-  "build": "go",
-  "canary": "vdso",
-  "rep": 0,
-  "caught": true,
-  "warehouse_same": 146,
-  "classes": {
-   "order_id:new": 712,
-   "created_at:new": 712,
-   "warehouse:changed": 566,
-   "recent.created_at": 198,
-   "recent.order_id": 198,
-   "recent.warehouse": 198,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 0,
-   "wall_replayed": 0,
-   "wall_real": 0,
-   "wall_exhausted": 0,
-   "random_calls": 5,
-   "random_replayed": 160,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 1,
-   "vdso_removed": 0,
-   "traps": 26,
-   "signals": 2
-  }
- },
- {
-  "build": "go",
-  "canary": "vdso",
-  "rep": 1,
-  "caught": true,
-  "warehouse_same": 149,
-  "classes": {
-   "order_id:new": 712,
-   "created_at:new": 712,
-   "warehouse:changed": 563,
-   "recent.created_at": 198,
-   "recent.order_id": 198,
-   "recent.warehouse": 198,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 0,
-   "wall_replayed": 0,
-   "wall_real": 0,
-   "wall_exhausted": 0,
-   "random_calls": 5,
-   "random_replayed": 160,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 1,
-   "vdso_removed": 0,
-   "traps": 26,
-   "signals": 2
-  }
- },
- {
-  "build": "go",
-  "canary": "vdso",
-  "rep": 2,
-  "caught": true,
-  "warehouse_same": 137,
-  "classes": {
-   "order_id:new": 712,
-   "created_at:new": 712,
-   "warehouse:changed": 575,
-   "recent.created_at": 198,
-   "recent.order_id": 198,
-   "recent.warehouse": 198,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 0,
-   "wall_replayed": 0,
-   "wall_real": 0,
-   "wall_exhausted": 0,
-   "random_calls": 5,
-   "random_replayed": 160,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 1,
-   "vdso_removed": 0,
-   "traps": 26,
-   "signals": 11
-  }
- },
- {
-  "build": "py",
   "canary": "downstream",
-  "rep": 0,
+  "rep": 2,
   "caught": true,
-  "warehouse_same": 712,
+  "fields_new_in_creates": {
+   "quote_id": 712
+  },
+  "creates": 712,
   "classes": {
-   "quote_id:new": 712,
-   "total_cents:new": 516,
    "quoted_at:new": 712,
-   "unit_cents:new": 320,
-   "recent.quote_id": 198,
+   "quote_id:new": 712,
+   "unit_cents:new": 330,
+   "total_cents:new": 524,
    "recent.total_cents": 198,
-   "recent.quoted_at": 198,
+   "recent.quote_id": 198,
    "recent.unit_cents": 198,
-   "unit_cents:reordered": 392,
-   "total_cents:reordered": 196,
+   "recent.quoted_at": 198,
+   "unit_cents:reordered": 382,
+   "total_cents:reordered": 188,
    "stats.total_cents": 89,
    "database content": 1
   },
@@ -484,81 +615,7 @@
    "random_replayed": 13944,
    "random_real": 0,
    "random_exhausted": 0,
-   "other_clock_reads": 7711,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 0,
-   "traps": 0,
-   "signals": 0
-  }
- },
- {
-  "build": "py",
-  "canary": "downstream",
-  "rep": 1,
-  "caught": true,
-  "warehouse_same": 712,
-  "classes": {
-   "quote_id:new": 712,
-   "quoted_at:new": 712,
-   "total_cents:reordered": 197,
-   "unit_cents:reordered": 401,
-   "recent.quote_id": 198,
-   "recent.total_cents": 198,
-   "recent.quoted_at": 198,
-   "recent.unit_cents": 198,
-   "total_cents:new": 514,
-   "unit_cents:new": 310,
-   "stats.total_cents": 89,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 1778,
-   "wall_replayed": 1778,
-   "wall_real": 0,
-   "wall_exhausted": 0,
-   "random_calls": 715,
-   "random_replayed": 13944,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 7711,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 0,
-   "traps": 0,
-   "signals": 0
-  }
- },
- {
-  "build": "py",
-  "canary": "downstream",
-  "rep": 2,
-  "caught": true,
-  "warehouse_same": 712,
-  "classes": {
-   "quote_id:new": 712,
-   "quoted_at:new": 712,
-   "total_cents:reordered": 196,
-   "unit_cents:reordered": 396,
-   "recent.quote_id": 198,
-   "recent.total_cents": 198,
-   "recent.quoted_at": 198,
-   "recent.unit_cents": 198,
-   "total_cents:new": 516,
-   "unit_cents:new": 316,
-   "stats.total_cents": 89,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 1778,
-   "wall_replayed": 1778,
-   "wall_real": 0,
-   "wall_exhausted": 0,
-   "random_calls": 715,
-   "random_replayed": 13944,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 7711,
+   "other_clock_reads": 7706,
    "random_dev_opens": 0,
    "at_random": 0,
    "vdso_removed": 0,
@@ -571,315 +628,70 @@
   "canary": "downstream",
   "rep": 0,
   "caught": true,
-  "warehouse_same": 151,
-  "classes": {
-   "warehouse:changed": 561,
-   "total_cents:new": 538,
-   "quote_id:new": 712,
-   "quoted_at:new": 712,
-   "unit_cents:new": 337,
-   "recent.quote_id": 198,
-   "recent.quoted_at": 198,
-   "recent.unit_cents": 198,
-   "recent.warehouse": 198,
-   "recent.total_cents": 198,
-   "total_cents:reordered": 174,
-   "unit_cents:reordered": 375,
-   "stats.total_cents": 89,
-   "created_at:new": 16,
-   "recent.created_at": 8,
-   "database content": 1
+  "fields_new_in_creates": {
+   "quote_id": 712
   },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 1,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 1,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 19
-  }
- },
- {
-  "build": "go",
-  "canary": "downstream",
-  "rep": 1,
-  "caught": true,
-  "warehouse_same": 150,
+  "creates": 712,
   "classes": {
-   "quote_id:new": 712,
-   "total_cents:new": 523,
    "quoted_at:new": 712,
-   "unit_cents:new": 329,
-   "recent.quote_id": 198,
-   "recent.total_cents": 198,
-   "recent.quoted_at": 198,
-   "recent.unit_cents": 198,
-   "unit_cents:reordered": 383,
-   "warehouse:changed": 562,
-   "recent.warehouse": 196,
-   "total_cents:reordered": 189,
-   "stats.total_cents": 89,
-   "created_at:new": 59,
-   "recent.created_at": 22,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 1,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 1,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 3
-  }
- },
- {
-  "build": "go",
-  "canary": "downstream",
-  "rep": 2,
-  "caught": true,
-  "warehouse_same": 148,
-  "classes": {
-   "total_cents:reordered": 180,
-   "warehouse:changed": 564,
-   "unit_cents:reordered": 366,
    "quote_id:new": 712,
-   "quoted_at:new": 712,
-   "recent.quote_id": 198,
-   "recent.quoted_at": 198,
-   "recent.unit_cents": 198,
-   "recent.warehouse": 198,
+   "unit_cents:new": 282,
+   "total_cents:new": 521,
    "recent.total_cents": 198,
-   "total_cents:new": 531,
-   "unit_cents:new": 345,
-   "stats.total_cents": 89,
-   "created_at:new": 11,
-   "recent.created_at": 2,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 1,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 1,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 14
-  }
- },
- {
-  "build": "go",
-  "canary": "atrandom",
-  "rep": 0,
-  "caught": true,
-  "warehouse_same": 159,
-  "classes": {
+   "recent.quote_id": 198,
+   "recent.unit_cents": 198,
+   "recent.quoted_at": 198,
    "warehouse:changed": 553,
-   "recent.warehouse": 198,
-   "created_at:new": 4,
-   "recent.created_at": 4,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 1,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 5
-  }
- },
- {
-  "build": "go",
-  "canary": "atrandom",
-  "rep": 1,
-  "caught": true,
-  "warehouse_same": 137,
-  "classes": {
-   "warehouse:changed": 575,
-   "recent.warehouse": 198,
-   "created_at:new": 21,
-   "recent.created_at": 9,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7512,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 2,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8245,
-   "signals": 13
-  }
- },
- {
-  "build": "go",
-  "canary": "atrandom",
-  "rep": 2,
-  "caught": true,
-  "warehouse_same": 141,
-  "classes": {
-   "warehouse:changed": 571,
-   "recent.warehouse": 198,
-   "created_at:new": 185,
-   "recent.created_at": 58,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7510,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 0,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8243,
-   "signals": 15
-  }
- },
- {
-  "build": "go",
-  "canary": "atrandom",
-  "rep": 3,
-  "caught": true,
-  "warehouse_same": 150,
-  "classes": {
-   "warehouse:changed": 562,
-   "recent.warehouse": 198,
-   "created_at:new": 181,
-   "recent.created_at": 53,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7510,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 0,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8243,
-   "signals": 7
-  }
- },
- {
-  "build": "go",
-  "canary": "atrandom",
-  "rep": 4,
-  "caught": true,
-  "warehouse_same": 137,
-  "classes": {
-   "warehouse:changed": 575,
-   "recent.warehouse": 196,
-   "created_at:new": 14,
-   "recent.created_at": 6,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 1,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 5
-  }
- },
- {
-  "build": "go",
-  "canary": "atrandom",
-  "rep": 5,
-  "caught": true,
-  "warehouse_same": 150,
-  "classes": {
-   "warehouse:changed": 562,
-   "recent.warehouse": 198,
-   "created_at:new": 36,
+   "recent.warehouse": 197,
+   "unit_cents:reordered": 429,
+   "total_cents:reordered": 190,
+   "stats.total_cents": 89,
+   "created_at:new": 30,
    "recent.created_at": 10,
    "database content": 1
   },
   "ctl": {
-   "wall_reads": 7511,
+   "wall_reads": 7512,
    "wall_replayed": 7510,
    "wall_real": 0,
-   "wall_exhausted": 1,
+   "wall_exhausted": 2,
    "random_calls": 712,
    "random_replayed": 11392,
    "random_real": 0,
    "random_exhausted": 0,
    "other_clock_reads": 0,
    "random_dev_opens": 0,
-   "at_random": 0,
+   "at_random": 1,
    "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 5
+   "traps": 8245,
+   "signals": 10
   }
  },
  {
   "build": "go",
-  "canary": "atrandom",
-  "rep": 6,
+  "canary": "downstream",
+  "rep": 1,
   "caught": true,
-  "warehouse_same": 144,
+  "fields_new_in_creates": {
+   "quote_id": 712
+  },
+  "creates": 712,
   "classes": {
-   "warehouse:changed": 568,
+   "warehouse:changed": 570,
+   "quoted_at:new": 712,
+   "total_cents:new": 497,
+   "quote_id:new": 712,
+   "unit_cents:reordered": 394,
+   "recent.quote_id": 198,
    "recent.warehouse": 198,
-   "created_at:new": 12,
-   "recent.created_at": 9,
+   "recent.total_cents": 198,
+   "recent.unit_cents": 198,
+   "recent.quoted_at": 198,
+   "unit_cents:new": 317,
+   "total_cents:reordered": 214,
+   "stats.total_cents": 89,
+   "created_at:new": 21,
+   "recent.created_at": 7,
    "database content": 1
   },
   "ctl": {
@@ -893,7 +705,7 @@
    "random_exhausted": 0,
    "other_clock_reads": 0,
    "random_dev_opens": 0,
-   "at_random": 0,
+   "at_random": 1,
    "vdso_removed": 1,
    "traps": 8245,
    "signals": 5
@@ -901,14 +713,28 @@
  },
  {
   "build": "go",
-  "canary": "atrandom",
-  "rep": 7,
+  "canary": "downstream",
+  "rep": 2,
   "caught": true,
-  "warehouse_same": 158,
+  "fields_new_in_creates": {
+   "quote_id": 712
+  },
+  "creates": 712,
   "classes": {
-   "warehouse:changed": 554,
+   "warehouse:changed": 575,
+   "quoted_at:new": 712,
+   "total_cents:new": 528,
+   "quote_id:new": 712,
+   "unit_cents:reordered": 410,
+   "recent.quote_id": 198,
    "recent.warehouse": 198,
-   "created_at:new": 8,
+   "recent.total_cents": 198,
+   "recent.unit_cents": 198,
+   "recent.quoted_at": 198,
+   "unit_cents:new": 302,
+   "total_cents:reordered": 184,
+   "stats.total_cents": 89,
+   "created_at:new": 15,
    "recent.created_at": 4,
    "database content": 1
   },
@@ -923,70 +749,10 @@
    "random_exhausted": 0,
    "other_clock_reads": 0,
    "random_dev_opens": 0,
-   "at_random": 0,
+   "at_random": 1,
    "vdso_removed": 1,
    "traps": 8244,
-   "signals": 6
-  }
- },
- {
-  "build": "go",
-  "canary": "atrandom",
-  "rep": 8,
-  "caught": true,
-  "warehouse_same": 139,
-  "classes": {
-   "warehouse:changed": 573,
-   "recent.warehouse": 197,
-   "created_at:new": 4,
-   "recent.created_at": 4,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 1,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 6
-  }
- },
- {
-  "build": "go",
-  "canary": "atrandom",
-  "rep": 9,
-  "caught": true,
-  "warehouse_same": 128,
-  "classes": {
-   "warehouse:changed": 584,
-   "recent.warehouse": 198,
-   "created_at:new": 4,
-   "recent.created_at": 2,
-   "database content": 1
-  },
-  "ctl": {
-   "wall_reads": 7511,
-   "wall_replayed": 7510,
-   "wall_real": 0,
-   "wall_exhausted": 1,
-   "random_calls": 712,
-   "random_replayed": 11392,
-   "random_real": 0,
-   "random_exhausted": 0,
-   "other_clock_reads": 0,
-   "random_dev_opens": 0,
-   "at_random": 0,
-   "vdso_removed": 1,
-   "traps": 8244,
-   "signals": 4
+   "signals": 9
   }
  }
 ]

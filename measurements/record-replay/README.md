@@ -92,7 +92,7 @@ from bodies and the database hash) would have reported instead.
 
 ```
 measurements/record-replay/run.sh --quick   # every method once, 3 replays per cell, a few minutes -> results-quick/ (git-ignored)
-measurements/record-replay/run.sh           # 5 timing repetitions, 5 recordings and 100 replays per cell, about 25 minutes -> results/
+measurements/record-replay/run.sh           # 5 timing repetitions, 5 recordings and 100 replays per cell, about 20 minutes -> results/
 ```
 
 In a full run, replay i of a cell replays recording i mod 5, so each of the 5
@@ -125,33 +125,34 @@ first against a control that differs only in that condition and exits 0.
 
 ## Results
 
-One full run, 2026-11-24 05:38-05:59 host time, on an Apple M4 Max (14 cores,
-36 GiB, macOS 26.6.2, Lima 2.3.0) on battery (70% to 58%), with no host sleep
-in between (`results/host.txt`). Other measurement VMs were running on the same
-machine. Raw data: `results/runs.jsonl` (one line per run, 1,243 runs, each
+One full run, 2026-11-24 14:10-14:28 host time, on an Apple M4 Max (14 cores,
+36 GiB, macOS 26.6.2, Lima 2.3.0) on mains power, with no host sleep in between
+(`results/host.txt`). No other measurement VM was running at its start or end
+(`limactl list` in `results/host.txt`); other activity on the host was not
+controlled. Raw data: `results/runs.jsonl` (one line per run, 1,278 runs, each
 with its start and end time), condensed in `results/summary.json` and
 `results/summary.md`. The table is `results/summary.md` verbatim:
 
 | build | method | clients | rps | p99 ms | record rps | record p99 ms | replay rps | replay p99 ms | identical | identical if service-generated fields were masked |
 |---|---|---|---|---|---|---|---|---|---|---|
-| py | baseline | 1 | 1947 (1410-2078) | 1.09 (0.86-1.82) | - | - | - | - | 0/4 | n/a |
-| py | baseline | 16 | 3406 (3151-3917) | 10.80 (8.77-11.34) | - | - | - | - | 0/4 | n/a |
-| py | runsc | 1 | 1156 (981-1249) | 1.81 (1.33-2.10) | - | - | - | - | n/a | n/a |
-| py | runsc | 16 | 1597 (1523-1687) | 19.16 (18.15-21.96) | - | - | - | - | n/a | n/a |
-| py | boundary | 1 | - | - | 1179 (1090-1280) | 1.57 (1.39-2.22) | 1473 (1305-1589) | 1.90 (1.04-1.96) | 0/100 | 100/100 |
-| py | boundary | 16 | - | - | 3154 (2634-3204) | 12.08 (10.89-14.28) | 3375 (2741-3672) | 10.66 (9.83-14.30) | 0/100 | 0/100 |
-| py | control | 1 | - | - | 1165 (1138-1256) | 1.40 (1.37-1.90) | 1459 (1398-1480) | 1.26 (1.14-2.04) | 100/100 | 100/100 |
-| py | control | 16 | - | - | 3421 (2595-3568) | 10.20 (9.23-14.05) | 3175 (2518-3684) | 10.71 (10.00-14.08) | 0/100 | 0/100 |
-| py | control-serial | 16 | - | - | 1296 (1085-1361) | 19.06 (18.46-23.58) | 1506 (1194-1532) | 1.43 (1.07-1.91) | 100/100 | 100/100 |
-| go | baseline | 1 | 2459 (2059-2792) | 1.66 (0.62-2.09) | - | - | - | - | 0/4 | n/a |
-| go | baseline | 16 | 11951 (8664-13643) | 4.83 (3.62-7.10) | - | - | - | - | 0/4 | n/a |
-| go | runsc | 1 | 1636 (1525-1688) | 1.60 (1.13-2.55) | - | - | - | - | n/a | n/a |
-| go | runsc | 16 | 6326 (5588-6379) | 6.51 (6.41-7.35) | - | - | - | - | n/a | n/a |
-| go | boundary | 1 | - | - | 1556 (1357-1600) | 1.73 (1.60-2.42) | 1860 (1654-2027) | 1.81 (0.91-2.11) | 0/100 | 100/100 |
-| go | boundary | 16 | - | - | 8398 (7232-9887) | 5.10 (3.53-5.77) | 10348 (9204-12306) | 4.52 (3.16-4.92) | 0/100 | 0/100 |
-| go | control | 1 | - | - | 1097 (901-1189) | 1.61 (1.44-3.75) | 1407 (1263-1497) | 1.63 (1.15-1.78) | 0/100 | 100/100 |
-| go | control | 16 | - | - | 5991 (5105-6232) | 7.53 (6.50-9.24) | 6118 (5111-6486) | 7.01 (6.16-8.13) | 0/100 | 0/100 |
-| go | control-serial | 16 | - | - | 1125 (1039-1224) | 20.74 (20.09-22.54) | 1356 (1047-1382) | 1.79 (1.40-2.81) | 0/100 | 100/100 |
+| py | baseline | 1 | 2602 (2229-2662) | 0.64 (0.62-0.94) | - | - | - | - | 0/4 | n/a |
+| py | baseline | 16 | 3785 (3683-4063) | 9.33 (8.45-9.47) | - | - | - | - | 0/4 | n/a |
+| py | runsc | 1 | 1424 (1367-1673) | 1.17 (1.11-1.47) | - | - | - | - | n/a | n/a |
+| py | runsc | 16 | 1833 (1614-1950) | 16.68 (13.63-16.97) | - | - | - | - | n/a | n/a |
+| py | boundary | 1 | - | - | 1531 (1340-1675) | 1.06 (0.90-1.45) | 1981 (1767-2112) | 0.80 (0.71-1.03) | 0/100 | 100/100 |
+| py | boundary | 16 | - | - | 3952 (3382-4234) | 8.78 (7.67-9.95) | 4076 (3319-4281) | 8.34 (7.74-10.27) | 0/100 | 0/100 |
+| py | control | 1 | - | - | 1570 (894-1598) | 1.03 (0.94-3.95) | 1933 (1628-2118) | 0.80 (0.70-1.07) | 100/100 | 100/100 |
+| py | control | 16 | - | - | 3617 (2787-4060) | 9.31 (8.03-15.94) | 3827 (3168-4101) | 8.60 (7.92-11.34) | 0/100 | 0/100 |
+| py | control-serial | 16 | - | - | 1587 (1314-1733) | 18.93 (14.30-24.78) | 1995 (1503-2115) | 0.83 (0.69-1.22) | 100/100 | 100/100 |
+| go | baseline | 1 | 3459 (3092-3655) | 0.50 (0.49-0.59) | - | - | - | - | 0/4 | n/a |
+| go | baseline | 16 | 17385 (15889-18999) | 2.39 (2.03-2.60) | - | - | - | - | 0/4 | n/a |
+| go | runsc | 1 | 2052 (1936-2218) | 0.84 (0.77-1.00) | - | - | - | - | n/a | n/a |
+| go | runsc | 16 | 6347 (5735-6678) | 6.24 (5.57-7.10) | - | - | - | - | n/a | n/a |
+| go | boundary | 1 | - | - | 1989 (1846-2076) | 0.80 (0.73-0.86) | 2693 (2296-2743) | 0.64 (0.58-0.91) | 0/100 | 100/100 |
+| go | boundary | 16 | - | - | 10168 (9536-10749) | 3.43 (3.24-3.81) | 12950 (11850-13582) | 2.89 (2.64-3.18) | 0/100 | 0/100 |
+| go | control | 1 | - | - | 1442 (1192-1578) | 1.14 (0.94-1.59) | 1756 (1445-1872) | 1.06 (0.87-1.47) | 0/100 | 100/100 |
+| go | control | 16 | - | - | 6499 (5688-7530) | 5.41 (4.62-6.29) | 7957 (7312-8171) | 4.88 (4.46-6.66) | 0/100 | 0/100 |
+| go | control-serial | 16 | - | - | 1587 (1486-1638) | 14.63 (12.86-17.12) | 1692 (1596-1962) | 1.00 (0.72-1.17) | 0/100 | 100/100 |
 
 Values are median (minimum-maximum). The control-serial replay runs with 1
 client. "Identical" for baseline compares 4 plain re-runs of the 1,000 requests
@@ -168,52 +169,44 @@ times; the order of the build and client combinations and the order of the
 methods within one were rotated from one repetition to the next. The rotation
 is cyclic, so each method always follows the same one (runsc after baseline,
 boundary after runsc, control after boundary): a carry-over from the method
-before cannot be told apart from a method's own cost. Recording and replay of
-one method ran back to back. All timing runs took place between
-05:38:49 and 05:42:21 host time.
-
-The committed run predates two changes in `vm/bench.py` that the next full run
-will carry: an untimed run now opens every block of one build and client
-count (`phase: "block-start"`), and the controls' diagnostic trace is off in
-timing runs. In the committed run, with four methods and five repetitions,
-the 1-client baseline was the first run of its block twice, and those were
-its two slowest runs in both builds; over all 20 blocks the first run was
-among the two slowest of its five in 10, where 8 would be expected, so a
-position effect is not established. The control figures include the trace's
-writes (about 2.5 per request for py, 8.2 for go), whose cost was not
-measured.
+before cannot be told apart from a method's own cost. Each block of one build
+and client count starts with an untimed plain run (`phase: "block-start"`),
+so no timed run is the first of its block. Over the 20 blocks, the first timed
+run was among the two slowest of its five in 8, which is what chance gives
+(two in five): no position effect shows. The controls' diagnostic trace is off
+in every timing run. Recording and replay of one method ran back to back. All
+timing runs took place between 14:10:42 and 14:13:56 host time.
 
 Where the ranges over the 5 repetitions do not overlap, the data resolve a
 difference:
 
-- **py, 1 client**: recording costs about 40% of throughput. Baseline 1,947
-  rps (1,410-2,078); boundary recording 1,179 (1,090-1,280); control recording
-  1,165 (1,138-1,256). The p99 ranges overlap (baseline 0.86-1.82 ms,
-  boundary 1.39-2.22, control 1.37-1.90): not resolved.
-- **go, 1 client**: boundary recording 1,556 rps (1,357-1,600) against 2,459
-  (2,059-2,792), about 37% less; the control recording 1,097 (901-1,189), about
-  55% less.
-- **go, 16 clients**: the control recording 5,991 rps (5,105-6,232) against
-  11,951 (8,664-13,643), about 50% less. Boundary recording, 8,398
-  (7,232-9,887), overlaps the baseline range: not resolved.
-- **py, 16 clients**: neither boundary (3,154, 2,634-3,204) nor control (3,421,
-  2,595-3,568) is resolved from the baseline (3,406, 3,151-3,917).
+- **py, 1 client**: recording costs about 40% of throughput. Baseline 2,602
+  rps (2,229-2,662); boundary recording 1,531 (1,340-1,675), 41% less; control
+  recording 1,570 (894-1,598), 40% less. p99 rises from 0.64 ms (0.62-0.94) to
+  1.06 (0.90-1.45) for boundary, where the ranges overlap, and to 1.03
+  (0.94-3.95) for control, resolved only at the edge (0.943 against 0.938 ms).
+- **go, 1 client**: boundary recording 1,989 rps (1,846-2,076) against 3,459
+  (3,092-3,655), 43% less; the control recording 1,442 (1,192-1,578), 58% less.
+  p99 rises from 0.50 ms (0.49-0.59) to 0.80 (0.73-0.86) and 1.14 (0.94-1.59).
+- **go, 16 clients**: boundary recording 10,168 rps (9,536-10,749) against
+  17,385 (15,889-18,999), 42% less; the control recording 6,499 (5,688-7,530),
+  63% less. p99 rises from 2.39 ms (2.03-2.60) to 3.43 (3.24-3.81) and 5.41
+  (4.62-6.29).
+- **py, 16 clients**: neither boundary (3,952 rps, 3,382-4,234) nor control
+  (3,617, 2,787-4,060) is resolved from the baseline (3,785, 3,683-4,063), in
+  throughput or in p99.
 - **runsc** (no recording) is slower than baseline in all four combinations:
-  py 1,156 and 1,597 rps against 1,947 and 3,406; go 1,636 and 6,326 against
-  2,459 and 11,951.
+  py 1,424 and 1,833 rps against 2,602 and 3,785; go 2,052 and 6,347 against
+  3,459 and 17,385 (41% to 63% less).
 - Serialising the recording (control-serial) brings 16 clients down to about
-  the 1-client rate: 1,296 rps for py, 1,125 for go.
+  the 1-client rate: 1,587 rps for py and for go.
 
 p99 is computed over 2,000 timed requests, so it is the 21st-slowest request.
-The single slowest requests reach 195 ms (`max_ms`, `slowest_start_s` and
-`wall_s` in `runs.jsonl`). The stalls are spread over the whole run, not
-gathered at its start: 38 of 140 timing runs had a request over 50 ms, and it
-started in the first fifth of the timed part in 12 of them and in the second
-half in 21. A 150 ms stall is about a tenth of a 1.4 s run, so stalls widen
-the throughput ranges. Their cause is not established; pauses of the VM on a
-busy host are a hypothesis, which a run with no other VM active will bear on.
-With other VMs running and the run on battery, read differences that the
-ranges do not resolve as no finding.
+The slowest single request in any timing run took 47.7 ms (`max_ms` in
+`runs.jsonl`); 10 of 140 timing runs had one over 20 ms, none over 50 ms. A
+run takes about 0.9 s (`wall_s`), so one such request still widens the
+throughput ranges, as in the py control recording at 1 client (894 rps, p99
+3.95 ms in its slowest repetition).
 
 ### What made replays differ
 
@@ -226,22 +219,22 @@ divided by 100. 712 of the 1,000 requests create an order.
 |---|---|---|
 | wall clock (`created_at`) | boundary, both builds | 100/100 replays, all 712 created orders per replay |
 | random identifier (`order_id`) | boundary, both builds | 100/100, all 712 per replay |
-| random warehouse choice | boundary, both builds | 100/100, about 570 per replay; in the rest the replay drew the same one of five by chance (`warehouse_same`, median 141.5 to 142.5 against 142 expected) |
-| ordering of 16 concurrent clients: the database sequence (`seq`), and which downstream quote went to which order (`quote_id`, `quoted_at`, `unit_cents`, `total_cents`) | every 16-client cell: boundary and control, both builds | 100/100; `seq` in 636 to 650 requests per replay, the quote fields in 458 to 636; masking does not hide it, so the masked rate is also 0/100 |
-| py control at 16 clients: clock, identifier and warehouse values handed to the wrong request | py control, 16 clients | 100/100; `created_at` in 649 of 712 per replay (406 new, 243 reordered), `order_id` in 538 (all reordered), `warehouse` in 448 |
-| go control: clock values and warehouse choice | go control at 1 client, 16 clients and serial | 100/100; `created_at` new in 44.9 per replay at 1 client (median 27.5, range 4-389) and 36.3 serial (median 32, range 2-350); 705 at 16 clients (642 new, 63 reordered); `warehouse` in 569 to 572, the rate of chance |
-| go control at 16 clients: random values to the wrong request | go control at 16 clients | 100/100; `order_id` reordered in 488.1 requests per replay (439-544), none new |
+| random warehouse choice | boundary, both builds | 100/100, about 570 per replay; in the rest the replay drew the same one of five by chance (`warehouse_same`, median 140 to 144 against 142 expected) |
+| ordering of 16 concurrent clients: the database sequence (`seq`), and which downstream quote went to which order (`quote_id`, `quoted_at`, `unit_cents`, `total_cents`) | every 16-client cell: boundary and control, both builds | 100/100; `seq` in 639 to 651 requests per replay, the quote fields in 460 to 634; masking does not hide it, so the masked rate is also 0/100 |
+| py control at 16 clients: clock, identifier and warehouse values handed to the wrong request | py control, 16 clients | 100/100; `created_at` in 648 of 712 per replay (404 new, 244 reordered), `order_id` in 539 (all reordered), `warehouse` in 454 |
+| go control: clock values and warehouse choice | go control at 1 client, 16 clients and serial | 100/100; `created_at` new in 42.9 per replay at 1 client (median 31.5, range 5-384) and 177.8 serial (median 55, range 11-571); 704 at 16 clients (642 new, 63 reordered); `warehouse` in about 570, the rate of chance |
+| go control at 16 clients: random values to the wrong request | go control at 16 clients | 100/100; `order_id` reordered in 494.4 requests per replay (454-541), none new |
 | database content | every cell that had a body difference | 100/100 in exactly those cells; py control at 1 client and py control-serial: 0/100 |
-| go database startup packets: the same five parameters in another order | every go cell (outside the identity criterion, below) | boundary 100/100 at 1 client, 99/100 at 16; control 50/100 at 1 client, 7/100 at 16, 46/100 serial |
+| go database startup packets: the same five parameters in another order | every go cell (outside the identity criterion, below) | boundary 100/100 at 1 and at 16 clients; control 5/100 at 1 client, 5/100 at 16, 6/100 serial |
 
 **py control at 16 clients.** Both controls keep one log per kind of read,
 in global order: the n-th read of the clock gets the n-th recorded value,
 whichever thread makes it. With 16 handlers running, the n-th read is often
 another request's than in the recording. `order_id` shows this: it differed
-in 538 requests per replay, and every one of those values is a recorded
+in 539 requests per replay, and every one of those values is a recorded
 `order_id` of another request, none new. The trace shows that the
-interleaving differs: the thread at a position matched in 179 of 1,778 clock
-reads and 50 of 715 random reads (medians), with 17 threads, against every
+interleaving differs: the thread at a position matched in 177 of 1,778 clock
+reads and 51 of 715 random reads (medians), with 17 threads, against every
 position with 2 threads at 1 client and serialised. The warehouse follows
 the same pattern: `random.choice` draws from one generator seeded once at
 start (the 2,496-byte `getrandom` in the trace, which is CPython's seed
@@ -252,23 +245,43 @@ exact replay of the go service, at any client count. What the results show:
 
 - At 1 client, the recordings hold 7,510 to 7,511 wall-clock reads and the
   replays make 7,510 to 7,512; each makes 712 `getrandom` calls. The thread
-  at a position matches in only 1,562 of the clock reads and 144 of 712
-  random reads (medians), over 4 to 7 threads (`trace` in `summary.json`).
+  at a position matches in only 1,604 of the clock reads and 149 of 712
+  random reads (medians), over 4 to 6 threads (`trace` in `summary.json`).
   `order_id` never differed at 1 client or serialised: one `getrandom` call
   per request, in request order.
-- `created_at` got a value that is not in the recording in 44.9 requests per
-  replay at 1 client on average, but the spread is skewed: median 27.5,
-  range 4 to 389. Up to 2 reads per replay ran past the end of the log and
+- `created_at` got a value that is not in the recording in 42.9 requests per
+  replay at 1 client on average, but the spread is skewed: median 31.5,
+  range 5 to 384. Up to 2 reads per replay ran past the end of the log and
   got time 0 (`wall_exhausted`).
-- The warehouse matched the recorded one in 143 of 712 creates (median), the
+- The warehouse matched the recorded one in 142 of 712 creates (median), the
   rate of chance (one in five, 142). With the 16 `AT_RANDOM` bytes left real
-  (`CTL_ATRANDOM=pass`, 10 replays, the `atrandom` rows of
-  `results/canaries.json`), it matched in 142.5 (128-159): replaying
-  `AT_RANDOM` makes no measurable difference to the handlers' draws.
+  (`CTL_ATRANDOM=pass`, 5 replays of each of the 5 recordings,
+  `atrandom_experiment` in `summary.json`), it matched in 144 (125-160):
+  replaying `AT_RANDOM` makes no measurable difference to the handlers' draws.
 - On a single goroutine it does: `results/probes/atrandom.json` runs
   `src/go/cmd/randprobe` (32 draws of `rand.IntN(5)` on the main goroutine)
   under the tracer. With `AT_RANDOM` replayed, 3 of 3 replays printed the
   recorded draws; with it left real, 0 of 3 did.
+- The order of the database startup parameters does depend on the replayed
+  `AT_RANDOM` bytes. With them replayed, the startup packets matched the
+  recording in 95 of 100 control replays at 1 client; with them left real, in
+  0 of 25. Per recording:
+
+  | recording | ordinary replays, startup matched | `AT_RANDOM` left real, startup matched |
+  |---|---|---|
+  | 0 | 18/20 | 0/5 |
+  | 1 | 20/20 | 0/5 |
+  | 2 | 19/20 | 0/5 |
+  | 3 | 20/20 | 0/5 |
+  | 4 | 18/20 | 0/5 |
+
+  If leaving `AT_RANDOM` real made no difference, all 5 experiment replays of
+  a recording would mismatch with chance (1 - p)^5, where p is that
+  recording's ordinary match rate: at most 0.00001 here, so each recording
+  tells the two cases apart on its own (`per_recording`, `can_tell` in
+  `summary.json`). A recording whose ordinary replays rarely match could not,
+  and is marked so. The boundary replays, where nothing is replayed, matched
+  in 0 of 100 at either client count.
 
 Hypotheses, not shown by these results:
 
@@ -284,15 +297,10 @@ Hypotheses, not shown by these results:
   trace shows for the controlled reads, and the runtime draws from the same
   state for its own purposes, so the handler's draws differ even though the
   seed comes from the replayed bytes.
-- Hypothesis, not tested: the order of the startup parameters comes from the
-  runtime's randomness at service start, which the replayed `AT_RANDOM` bytes
-  partly reproduce. What was measured: the order matched the recording in 50,
-  93 and 54 of 100 control replays,
-  against 0 and 1 of 100 boundary replays, where nothing is replayed. The
-  committed run kept no database traffic for the `atrandom` replays, so the
-  match rate with `AT_RANDOM` left real was not measured; the next run records
-  it (`atrandom_experiment` in `summary.json`). That the driver (lib/pq) takes
-  the order from iterating a Go map was not checked in its source.
+- The driver (lib/pq) takes the order of the startup parameters from iterating
+  a Go map, whose iteration order comes from the runtime's randomness, which
+  is how the `AT_RANDOM` bytes would reach it. This was not checked in the
+  driver's source.
 
 ### Database traffic and connection teardown
 
@@ -310,23 +318,22 @@ in `runs.jsonl`; `replays_with_db_query_traffic_identical` and
   `user`, `client_encoding`, `datestyle`, `extra_float_digits`); the order of
   the parameters varies, 5 orderings among the 16 packets of the recording in
   `results/examples/recordings-control-c1.tar.gz`. The startup differences per
-  replay are always even (at most 20 of 32), as a reordering of the same
-  packets gives. They occurred in 100/100 boundary replays at 1 client and
-  99/100 at 16, and in 50, 7 and 46 of 100 control replays at 1 client, 16
-  and serial (the hypothesis above). This is a further source of difference
-  on the service side.
+  replay are always even (at most 24 of 32), as a reordering of the same
+  packets gives. They occurred in 100/100 boundary replays at 1 and at 16
+  clients, and in 5, 5 and 6 of 100 control replays at 1 client, 16 and
+  serial (the experiment above). This is a further source of difference on
+  the service side.
 - **Connection teardown** (`Terminate`): none of the 25 py recordings has any,
-  and 484 of the 500 py replays have 16, the others none. go sends none in
+  and 468 of the 500 py replays have 16, the others none. go sends none in
   record or replay. `results/probes/terminate.json` points at the inbound
-  proxy, in a single run per arm: py recorded through the inbound proxy, which
-  still holds its connections to the service when the service is stopped,
-  sent 0 `Terminate` on 16 database connections; recorded with the load sent
-  straight to the service, whose client has closed its connections by then, it
-  sent 16. The weight rests on the main data; the probe repeats each arm 5
-  times from the next run on. Why open inbound connections at exit stop
-  psycopg2 from closing its database connections is a hypothesis: the
-  service's handler threads are daemon threads, and with one still running the
-  interpreter exits without finalising the pool.
+  proxy, in 5 runs per arm, alternating: py recorded through the inbound
+  proxy, which still holds its connections to the service when the service is
+  stopped, sent 0 `Terminate` on 16 database connections in all 5; recorded
+  with the load sent straight to the service, whose client has closed its
+  connections by then, it sent 16 in all 5. Why open inbound connections at
+  exit stop psycopg2 from closing its database connections is a hypothesis:
+  the service's handler threads are daemon threads, and with one still
+  running the interpreter exits without finalising the pool.
 - `BackendKeyData` (`K`), which the server generates at random, differs in
   every replay.
 
@@ -347,7 +354,7 @@ All of these are enforced: the run exits non-zero if one fails
   or opened `/dev/urandom` (`checks` in `summary.json`, `ctl` per run in
   `runs.jsonl`). Pricing was not listening during any replay except the
   downstream canary.
-- **Load and rows**: 0 load errors over 1,243 runs, and every run ended with
+- **Load and rows**: 0 load errors over 1,278 runs, and every run ended with
   one database row per create request.
 - **Recordings**: each of the 5 recordings per cell was replayed 20 times
   (`recordings` in `summary.json`); py control at 1 client and py
@@ -358,11 +365,9 @@ All of these are enforced: the run exits non-zero if one fails
   real, `order_id` with random real, both with the vDSO kept, `quote_id`
   with the real downstream (`classes` in `results/canaries.json`). In the
   ordinary 1-client control replays, `order_id` and `quote_id` were never new
-  and `created_at` at most in 389 (go) and 0 (py). The committed run enforced
-  only "not identical", which cannot fail for go; the per-field rule above is
-  enforced from the next run on. The 10 go `atrandom` replays are an
-  experiment, reported above; the committed `canaries.json` marks them
-  `caught`, which from the next run on they no longer are.
+  and `created_at` at most in 384 (go) and 0 (py), so each canary's field
+  tells it apart. The `AT_RANDOM` replays are an experiment, reported above,
+  not a canary.
 
 ### vDSO on arm64
 
@@ -374,7 +379,7 @@ With it removed, it saw 824 and 70. A control that only intercepts system calls
 therefore sees neither the clock nor random bytes on this kernel unless it also
 removes the vDSO. The go/vdso canary confirms that the replay differs then.
 
-Monotonic clock reads are not controlled: 4,377 per 100 requests for go
+Monotonic clock reads are not controlled: 4,458 per 100 requests for go
 (`other_clock_reads`). They do not reach a response body here.
 
 ### Methods that could not run
@@ -396,8 +401,8 @@ Monotonic clock reads are not controlled: 4,377 per 100 requests for go
 
 ### What this does not cover
 
-- Timings on a quiet host on mains power. This run was on battery with other
-  VMs active; only the differences its ranges resolve are reported above.
+- Whether the timing figures repeat: they come from one run of 5 repetitions,
+  and only the differences its ranges resolve are reported above.
 - A database recorded and replayed at the wire level instead of a real database
   reset to empty. The control replays still run real PostgreSQL, whose own
   random key data (`K`) differs.

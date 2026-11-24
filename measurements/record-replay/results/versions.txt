@@ -9,7 +9,7 @@ $ nproc
 [exit 0]
 $ free -m | head -2
                total        used        free      shared  buff/cache   available
-Mem:            3895         510        3082          18         468        3384
+Mem:            3895         548        3044          18         468        3347
 [exit 0]
 $ grep -m1 -E 'CPU implementer' /proc/cpuinfo; grep -m1 'CPU part' /proc/cpuinfo
 CPU implementer	: 0x61
