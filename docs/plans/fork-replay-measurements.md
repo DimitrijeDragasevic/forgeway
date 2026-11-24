@@ -101,7 +101,7 @@ The slices touch different directories and run in parallel in separate worktrees
 
 | Slice | Status |
 |---|---|
-| database-fork | in progress |
+| database-fork | in review; full run waits for mains power |
 | compute-fork | in progress |
 | record-replay | in review |
 | browser-determinism | in progress |
