@@ -103,6 +103,6 @@ The slices touch different directories and are built in parallel in separate wor
 |---|---|
 | database-fork | in review; full run waits for mains power |
 | compute-fork | in review; final full run waits for mains power |
-| record-replay | second fix round; final full run waits for mains power |
-| browser-determinism | in review; full run waits for mains power |
+| record-replay | second fix round in review; final full run waits for mains power |
+| browser-determinism | reviewed; fix round; full run waits for mains power |
 | Final runs alone, index written | not started |
