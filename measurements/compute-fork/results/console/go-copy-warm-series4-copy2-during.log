@@ -1,0 +1,12 @@
+2026-11-24T21:13:20.490790487 [anonymous-instance:main] Running Firecracker v1.18.0
+2026-11-24T21:13:20.490856928 [anonymous-instance:main] Listening on API socket ("/run/mf-compute-fork/fc2.sock").
+2026-11-24T21:13:20.491143959 [anonymous-instance:fc_api] API server started.
+2026-11-24T21:13:20.491850065 [anonymous-instance:fc_api] The API server received a Put request on "/snapshot/load" with body "{\"mem_backend\":{\"backend_path\":\"/var/lib/mf-compute-fork/go.mem\",\"backend_type\":\"File\"},\"resume_vm\":true,\"snapshot_path\":\"/var/lib/mf-compute-fork/go.vmstate\"}".
+2026-11-24T21:13:20.492072500 [anonymous-instance:main] Host CPU manufacturer ID: 97
+2026-11-24T21:13:20.492078666 [anonymous-instance:main] Snapshot CPU manufacturer ID: 97
+2026-11-24T21:13:20.494771506 [anonymous-instance:main] Artificially kick devices
+2026-11-24T21:13:20.494776581 [anonymous-instance:main] [Block:rootfs] notifying queues
+2026-11-24T21:13:20.494780859 [anonymous-instance:main] [Net:eth0] notifying queues
+2026-11-24T21:13:20.494830606 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-11-24T21:13:20.494924815 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-11-24T21:13:20.494936057 [anonymous-instance:fc_api] 'load snapshot' API request took 3089 us.

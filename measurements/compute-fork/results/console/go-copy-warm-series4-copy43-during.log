@@ -1,0 +1,16 @@
+2026-11-24T21:14:48.002614645 [anonymous-instance:main] Running Firecracker v1.18.0
+2026-11-24T21:14:48.002685868 [anonymous-instance:main] Listening on API socket ("/run/mf-compute-fork/fc43.sock").
+2026-11-24T21:14:48.002838842 [anonymous-instance:fc_api] API server started.
+2026-11-24T21:14:48.003701529 [anonymous-instance:fc_api] The API server received a Put request on "/metrics" with body "{\"metrics_path\":\"/run/mf-compute-fork/fc43.metrics\"}".
+2026-11-24T21:14:48.003771913 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-11-24T21:14:48.003902740 [anonymous-instance:fc_api] The API server received a Put request on "/snapshot/load" with body "{\"mem_backend\":{\"backend_path\":\"/var/lib/mf-compute-fork/go.mem\",\"backend_type\":\"File\"},\"resume_vm\":true,\"snapshot_path\":\"/var/lib/mf-compute-fork/go.vmstate\"}".
+2026-11-24T21:14:48.004098205 [anonymous-instance:main] Host CPU manufacturer ID: 97
+2026-11-24T21:14:48.004102525 [anonymous-instance:main] Snapshot CPU manufacturer ID: 97
+2026-11-24T21:14:48.006134225 [anonymous-instance:main] Artificially kick devices
+2026-11-24T21:14:48.006140769 [anonymous-instance:main] [Net:eth0] notifying queues
+2026-11-24T21:14:48.006146515 [anonymous-instance:main] [Block:rootfs] notifying queues
+2026-11-24T21:14:48.006171766 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-11-24T21:14:48.006245128 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-11-24T21:14:48.006250959 [anonymous-instance:fc_api] 'load snapshot' API request took 2355 us.
+2026-11-24T21:14:49.370535055 [anonymous-instance:fc_api] The API server received a Put request on "/actions" with body "{\"action_type\":\"FlushMetrics\"}".
+2026-11-24T21:14:49.371295186 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.

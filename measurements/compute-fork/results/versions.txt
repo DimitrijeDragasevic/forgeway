@@ -1,0 +1,53 @@
+host: Mac16,5, Apple M4 Max, 14 CPUs, 36 GiB
+host OS: macOS 26.6.2 (25G83)
+host Lima: limactl version 2.3.0
+host power at start: Now drawing from 'AC Power'
+host power at end: Now drawing from 'AC Power' (100%; charged; 0:00 remaining present: true)
+measurement ran: 2026-11-24 20:44:49 to 2026-11-24 22:26:38 (host local time)
+source commit: 3f3a724bbe33886aa66306694873095e8b4b5161
+uncommitted changes under measurements/compute-fork at start: 0
+source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): c5524bddb6dfd7ec1a0e99e959f731556c9806794963f2b7df378c43e02b6112
+host Sleep entries in pmset -g log during the measurement: none
+Lima machines at start:
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 0, of which 0 Running
+Lima machines at end:
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Running vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 0, of which 0 Running
+date: 2026-11-24T19:44:50Z
+os: Ubuntu 26.04.1 LTS
+kernel: 7.0.0-44-generic
+cpus: 4
+memtotal_kb: 3988828
+dev_kvm: crw-rw---- 1 root kvm 10, 232 Nov 24 20:44 /dev/kvm
+kvm_halt_poll_ns: 500000
+kvm_boot (journalctl -k -b):
+  CPU: All CPU(s) started at EL2
+  kvm [1]: nv: 570 coarse grained trap handlers
+  kvm [1]: nv: 664 fine grained trap handlers
+  kvm [1]: IPA Size Limit: 40 bits
+  kvm [1]: GICv3: no GICV resource entry
+  kvm [1]: disabling GICv2 emulation
+  kvm [1]: GIC system register CPU interface enabled
+  kvm [1]: vgic interrupt IRQ9
+  kvm [1]: Hyp nVHE mode initialized successfully
+podman: podman version 5.7.0
+crun: crun version 1.21 (+SYSTEMD +SELINUX +APPARMOR +CAP +SECCOMP +EBPF +CRIU +WASM:wasmedge +YAJL)
+criu: Version: 4.2 
+go: go version go1.26.8 linux/arm64
+firecracker: Firecracker v1.18.0
+firecracker_tgz_sha256: 2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2
+guest_kernel: http://spec.ccfc.min.s3.amazonaws.com/firecracker-ci/v1.15/aarch64/vmlinux-6.1.155 sha256=e3544b10603acbf3db492cb52e000d22ba202cb4b63b9add027565683e11c591
+guest_rootfs: http://spec.ccfc.min.s3.amazonaws.com/firecracker-ci/v1.15/aarch64/ubuntu-24.04.squashfs sha256=0efb6a3ff2982baa6ca7e3d940966516ba7ddd2df5deb3e6c2161d369a15d608
+guest_python: Python 3.12.3
+dataset_sha256: 2c0ab3500cd5343993941d34b78e60d9079d4bc8f12d5a135e538ce1bafa8a9d bytes=209715200
+criu_check: Looks good.
+tcpdump: tcpdump version 4.99.6

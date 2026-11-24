@@ -135,7 +135,7 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | Slice | Status |
 |---|---|
 | database-fork | reviewed; fix round; final full run not yet made |
-| compute-fork | third fix round done and checked; final full run released on the reviewed head, made alone once the other slices' test runs have ended; not yet merged |
+| compute-fork | merged; final full run made alone on 2026-11-24 from 20:44 to 22:26 at commit `3f3a724`, accepted with 0 failed checks; results in `measurements/compute-fork/results/` |
 | record-replay | merged; results of the final full run in `measurements/record-replay/results/` |
 | browser-determinism | sixth review: the fifth round's findings are settled and the final full run and its repeat can be made; a short sixth fix round first (the second set of tries replaced the first where both are judged together, a run started from a terminal that stops background output hung, a killed run left its machine running without saying so); then a quick run, then its final full run and repeat alone |
 | real-app | second review: a full run could not complete, because two prepared copies of the database differ in a time the prepare step writes and the comparison of copies fails; the figure given as the application's outbound attempts was the harness's own probes; second fix round; full run not yet made; stages B to D wait for slices 1 to 4 |

@@ -1,0 +1,327 @@
+"""Simulation of run.sh on the host: python3 -I test_run_sim.py (run from vm/, on macOS).
+
+run.sh runs under /bin/bash (3.2 on macOS) in a throwaway git repository that
+holds this directory's tracked files, with stand-ins first on PATH for
+limactl, pmset, caffeinate, sleep, date and journalctl, and with stand-ins
+for the scripts it runs in the VM (setup.sh, versions.sh, measure.sh,
+summarize.py). The stand-in limactl runs "VM" commands on the host, in a
+directory that stands for the VM's /tmp/mf-compute-fork*, and reports a
+machine list that a scenario can change per phase of the run: "start" (before
+measure.sh starts), "sample" (while it runs) and "end" (after it ended).
+Each test proves one rule of what a full run refuses at the start or rejects
+at the end, or the path to acceptance."""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SLICE = Path(__file__).resolve().parent.parent
+BASH = "/bin/bash"
+# run.sh copies and hashes this directory's tracked files, so the simulation takes them from a git checkout.
+IN_GIT = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=SLICE, capture_output=True).returncode == 0
+
+LIMACTL = r'''#!/usr/bin/env python3
+import os, subprocess, sys
+sim = os.environ["MF_SIM"]
+args = sys.argv[1:]
+def path(name): return os.path.join(sim, name)
+def read(name, default=""):
+    try:
+        return open(path(name)).read().strip()
+    except FileNotFoundError:
+        return default
+def phase():
+    return {"measuring": "sample", "measured": "end"}.get(read("phase"), "start")
+def guest(a):
+    return a.replace("mf-compute-fork:", "").replace("/tmp/mf-compute-fork", path("guest"))
+with open(path("calls"), "a") as f:
+    f.write(" ".join(args) + "\n")
+cmd = args[0]
+if cmd == "--version":
+    print("limactl version 0.0-sim")
+elif cmd == "list":
+    state = read("vmstate")
+    if len(args) == 4:  # list --format FMT NAME
+        if not state:
+            sys.exit(1)
+        print(state)
+        sys.exit(0)
+    p = phase()
+    if p == "sample":
+        with open(path("sample_lists"), "a") as f:
+            f.write("x\n")
+    if os.environ.get("SIM_LIST_FAILS") == p:
+        print("list failed", file=sys.stderr)
+        sys.exit(1)
+    if state:
+        print(f"mf-compute-fork {state} vz aarch64 cpus=4 memory=4GiB")
+    other = "Running" if os.environ.get("SIM_OTHER_RUNNING") == p else "Stopped"
+    print(f"mf-neighbour {other} vz aarch64 cpus=4 memory=4GiB")
+    print("privatebox Running qemu x86_64 cpus=2 memory=2GiB")
+    print("anotherbox Stopped qemu x86_64 cpus=2 memory=2GiB")
+elif cmd == "create":
+    open(path("vmstate"), "w").write("Stopped")
+elif cmd == "start":
+    open(path("vmstate"), "w").write("Running")
+elif cmd == "stop":
+    open(path("vmstate"), "w").write("Stopped")
+elif cmd == "shell":
+    rest = [guest(a) for a in args[args.index("--") + 1:]]
+    if rest[0] == "sudo":
+        rest = rest[1:]
+    os.execvp(rest[0], rest)
+elif cmd == "copy":
+    rest = [guest(a) for a in args[1:]]
+    sys.exit(subprocess.call(["cp", "-R"] + [a for a in rest if a != "-r"]))
+else:
+    sys.exit(f"stand-in limactl: unknown command {args}")
+'''
+
+STANDINS = {
+    "limactl": LIMACTL,
+    "pmset": r'''#!/bin/bash
+case "$*" in
+  "-g batt") printf "Now drawing from 'AC Power'\n -InternalBattery-0 (id=4242)\t100%%; charged; 0:00 remaining present: true\n" ;;
+  "-g log") cat "$MF_SIM/pmlog" 2>/dev/null; true ;;
+  *) exit 1 ;;
+esac
+''',
+    "caffeinate": r'''#!/bin/bash
+[[ $1 == -i ]] && shift
+echo "$1" >"$MF_SIM/caffeinate_interpreter"
+exec "$@"
+''',
+    # The sampler's only sleep; SIM_KILL_SAMPLER makes it end the sampler instead.
+    "sleep": r'''#!/bin/bash
+if [[ -n ${SIM_KILL_SAMPLER:-} ]]; then kill "$PPID"; exit 0; fi
+exec /bin/sleep 0.05
+''',
+    # Epoch seconds step by SIM_DATE_STEP per reading; every other form is the real date.
+    "date": r'''#!/bin/bash
+if [[ $# == 1 && $1 == +%s ]]; then
+  t=$(( $(cat "$MF_SIM/clock") + ${SIM_DATE_STEP:-1} ))
+  echo "$t" >"$MF_SIM/clock"
+  echo "$t"
+else
+  exec /bin/date "$@"
+fi
+''',
+    "journalctl": "#!/bin/bash\necho '-- No entries --'\n",
+}
+
+GUEST_SCRIPTS = {
+    "vm/setup.sh": "#!/bin/bash\necho setup\n",
+    "vm/versions.sh": r'''#!/bin/bash
+touch "$MF_SIM/versions_ran"
+echo "kvm_boot: sim"
+exit "${SIM_VERSIONS_RC:-0}"
+''',
+    # Waits until the sampler has taken 3 samples (or 5 s), so a scenario's
+    # "sample" phase is seen; writes the outputs and an end record.
+    "vm/measure.sh": r'''#!/bin/bash
+set -eu
+[[ $1 == --out ]] && out=$2 && shift 2
+echo "$*" >"$MF_SIM/measure_args"
+echo measuring >"$MF_SIM/phase"
+for ((i = 0; i < 100; i++)); do
+  [[ $(cat "$MF_SIM/sample_lists" 2>/dev/null | wc -l) -ge 3 ]] && break
+  /bin/sleep 0.05
+done
+if [[ -n ${SIM_HOST_SLEPT:-} ]]; then
+  printf '%s Sleep               \tEntering Sleep state due to Idle Sleep\n' "$(/bin/date '+%Y-%m-%d %H:%M:%S %z')" \
+    >>"$MF_SIM/pmlog"
+fi
+mkdir -p "$out/pcap" "$out/console"
+echo '{"kind":"config"}' >"$out/samples.jsonl"
+echo '{"kind":"end","failed_checks":0,"failed_copies":2,"missing_readings_total":3}' >>"$out/samples.jsonl"
+echo cap >"$out/pcap/a.txt"
+echo log >"$out/console/a.log"
+echo none >"$out/conntrack-events.txt"
+echo measured >"$MF_SIM/phase"
+exit "${SIM_MEASURE_RC:-0}"
+''',
+    "vm/summarize.py": r'''import sys
+from pathlib import Path
+d = Path(sys.argv[1])
+(d / "summary.md").write_text("# summary\n")
+(d / "summary.json").write_text("{}\n")
+''',
+}
+
+
+@unittest.skipUnless(IN_GIT, "needs a git checkout: run.sh copies and hashes the tracked files")
+class RunSim(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mf-run-sim."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin, self.sim, self.repo = self.tmp / "bin", self.tmp / "sim", self.tmp / "repo"
+        for d in (self.bin, self.sim, self.repo):
+            d.mkdir()
+        for name, text in STANDINS.items():
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+        (self.sim / "clock").write_text("1700000000\n")
+        files = subprocess.run(["git", "ls-files", "-z", "--", ".", ":!results"], cwd=SLICE, check=True,
+                               capture_output=True).stdout.decode().split("\0")
+        for f in filter(None, files):
+            (self.repo / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(SLICE / f, self.repo / f)
+        for f, text in GUEST_SCRIPTS.items():
+            (self.repo / f).write_text(text)
+        (self.repo / "results").mkdir()
+        (self.repo / "results" / "earlier.txt").write_text("from an earlier run\n")
+        git = ["git", "-C", str(self.repo), "-c", "user.name=sim", "-c", "user.email=sim@example.invalid"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "sim"], check=True)
+        # Ignored, so not in git status: it must not be copied into the VM.
+        (self.repo / "vm" / "__pycache__").mkdir()
+        (self.repo / "vm" / "__pycache__" / "stale.pyc").write_text("untracked\n")
+
+    def run_sh(self, *args, **scenario):
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
+               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C"}
+        env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
+        p = subprocess.run([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=120)
+        self.out = p.stdout
+        return p.returncode
+
+    def results(self):
+        return sorted(p.name for p in (self.repo / "results").iterdir())
+
+    def assert_rejected(self, rc, message):
+        self.assertEqual(rc, 1, self.out)
+        self.assertIn(message, self.out)
+        self.assertIn("results/ is unchanged; output stays in ", self.out)
+        self.assertEqual(self.results(), ["earlier.txt"])
+        self.assertEqual((self.sim / "vmstate").read_text(), "Stopped")
+
+    def assert_refused(self, rc, message):
+        self.assertEqual(rc, 1, self.out)
+        self.assertIn(message, self.out)
+        self.assertFalse((self.sim / "measure_args").exists(), "measure.sh ran")
+        self.assertEqual(self.results(), ["earlier.txt"])
+
+    def test_full_run_reaches_acceptance_under_bash_3_2(self):
+        # The run that failed with "MEASURE_ARGS[@]: unbound variable" before measuring.
+        rc = self.run_sh()
+        self.assertEqual(rc, 0, self.out)
+        self.assertEqual((self.sim / "caffeinate_interpreter").read_text().strip(), BASH)
+        self.assertEqual((self.sim / "measure_args").read_text().strip(), "")
+        self.assertEqual(self.results(), ["conntrack-events.txt", "console", "lima-machines-during-run.txt", "measure.log", "pcap",
+                                          "samples.jsonl", "summary.json", "summary.md", "timesync-journal.txt",
+                                          "versions.txt"])
+        # The counts are the last line, after the VM was stopped.
+        self.assertTrue(self.out.endswith("[run] stopping VM mf-compute-fork\n[run] results in results/ (summary.md)\n"
+                                          "[run] measure.sh counted 0 failed checks, 2 failed copies (no answer), "
+                                          "3 missing diagnostic readings\n"), self.out)
+        self.assertEqual((self.sim / "vmstate").read_text(), "Stopped")
+        # Only tracked files went in, and other machines are only counted.
+        guest = self.sim / "guest"
+        self.assertTrue((guest / "run.sh").exists() and (guest / "lima.yaml").exists())
+        self.assertFalse((guest / "vm" / "__pycache__").exists())
+        self.assertFalse((guest / "results").exists())
+        res = self.repo / "results"
+        # The recorded hash covers the tracked files outside results/ and README.md, which is not copied in.
+        self.assertFalse((guest / "README.md").exists())
+        names = subprocess.run(["git", "ls-files", "-z", "--", ".", ":!results", ":!README.md"], cwd=self.repo,
+                               check=True, capture_output=True).stdout.decode().split("\0")
+        lines = "".join(f"{hashlib.sha256((self.repo / n).read_bytes()).hexdigest()}  {n}\n" for n in names if n)
+        self.assertIn(f"outside results/ and README.md): {hashlib.sha256(lines.encode()).hexdigest()}\n",
+                      (res / "versions.txt").read_text())
+        samples = (res / "lima-machines-during-run.txt").read_text()
+        self.assertRegex(samples, r"(?m)^sample \d+ \S+ \S+ load averages \{ [\d.]+ [\d.]+ [\d.]+ \}$")
+        self.assertIn("  other Lima machines (not named mf-*): 2, of which 1 Running\n", samples)
+        self.assertIn("  mf-neighbour Stopped vz aarch64", samples)
+        for f in res.rglob("*"):
+            if f.is_file():
+                self.assertNotIn("privatebox", f.read_text(), f)
+        self.assertIn("kvm_boot: sim", (res / "versions.txt").read_text())
+
+    def test_another_measurement_machine_at_the_start_refuses_the_run(self):
+        rc = self.run_sh(other_running="start")
+        self.assert_refused(rc, "a full run needs the Mac to itself; other measurement machines are running:\n"
+                                "mf-neighbour Running")
+        self.assertFalse((self.sim / "vmstate").exists(), "the VM was created")
+
+    def test_a_failed_listing_at_the_start_refuses_the_run(self):
+        rc = self.run_sh(list_fails="start")
+        self.assert_refused(rc, "limactl list failed, so it cannot be shown that no other measurement machine")
+        self.assertFalse((self.sim / "vmstate").exists(), "the VM was created")
+
+    def test_another_measurement_machine_in_a_sample_rejects_the_run(self):
+        rc = self.run_sh(other_running="sample")
+        self.assert_rejected(rc, "other measurement machines were running during the measurement; the run's "
+                                 "timings are not valid\nmf-neighbour Running")
+
+    def test_another_measurement_machine_at_the_end_rejects_the_run(self):
+        rc = self.run_sh(other_running="end")
+        self.assert_rejected(rc, "other measurement machines were running during the measurement")
+        stage = Path(self.out.rsplit("output stays in ", 1)[1].split()[0])
+        end_block = (stage / "lima-machines-during-run.txt").read_text().rsplit("\nend ", 1)[1]
+        self.assertIn("  mf-neighbour Running", end_block)
+
+    def test_a_failed_listing_in_a_sample_rejects_the_run(self):
+        rc = self.run_sh(list_fails="sample")
+        self.assert_rejected(rc, "samples could not read Lima's machine list; the run's timings are not valid")
+
+    def test_a_failed_listing_at_the_end_rejects_the_run(self):
+        rc = self.run_sh(list_fails="end")
+        self.assert_rejected(rc, "limactl list failed at the end of the measurement; the run's timings are not valid")
+
+    def test_a_sampler_that_died_rejects_the_run(self):
+        rc = self.run_sh(kill_sampler=1)
+        self.assert_rejected(rc, "the machine sampler died during the measurement")
+
+    def test_a_gap_between_samples_rejects_the_run(self):
+        # Every clock reading 100 s after the last: fewer samples than the run's length calls for.
+        rc = self.run_sh(date_step=100)
+        self.assert_rejected(rc, "the machine samples left a gap of ")
+        self.assertRegex(self.out, r"gap of [1-9]\d\d s \(more than 75 s\), so a machine could have run unseen")
+
+    def test_one_late_sample_is_tolerated(self):
+        # Every clock reading 70 s after the last: each sample late, none missing in a row.
+        rc = self.run_sh(date_step=70)
+        self.assertEqual(rc, 0, self.out)
+
+    def test_a_host_sleep_rejects_the_run(self):
+        rc = self.run_sh(host_slept=1)
+        self.assert_rejected(rc, "the host slept during the measurement; its timings are not valid")
+
+    def test_uncommitted_changes_refuse_a_full_run(self):
+        (self.repo / "vm" / "new.sh").write_text("echo\n")
+        rc = self.run_sh()
+        self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under repo/:\n?? vm/new.sh")
+        self.assertFalse((self.sim / "vmstate").exists(), "the VM was created")
+
+    def test_a_failed_versions_check_refuses_the_run_before_measuring(self):
+        rc = self.run_sh(versions_rc=1)
+        self.assert_refused(rc, "versions.sh failed, so nothing was measured")
+        self.assertTrue((self.sim / "versions_ran").exists())
+        self.assertEqual((self.sim / "vmstate").read_text(), "Stopped")
+
+    def test_a_failed_measure_sh_rejects_the_run(self):
+        rc = self.run_sh(measure_rc=1)
+        self.assert_rejected(rc, "measure.sh exited 1 (a failed check or an error)")
+        self.assertTrue(self.out.endswith("[run] measure.sh counted 0 failed checks, 2 failed copies (no answer), "
+                                          "3 missing diagnostic readings\n"), self.out)
+
+    def test_a_quick_run_notes_another_machine_and_keeps_its_output(self):
+        rc = self.run_sh("--quick", other_running="sample")
+        self.assertEqual(rc, 0, self.out)
+        self.assertIn("[run] note: other measurement machines were running during the measurement", self.out)
+        self.assertEqual((self.sim / "measure_args").read_text().strip(), "--quick")
+        self.assertTrue((self.repo / "quick-results" / "summary.md").exists())
+        self.assertEqual(self.results(), ["earlier.txt"])
+
+
+if __name__ == "__main__":
+    if not IN_GIT:
+        print(f"test_run_sim.py: skipped, it needs a git checkout ({SLICE} is not in one)", file=sys.stderr)
+    unittest.main()
