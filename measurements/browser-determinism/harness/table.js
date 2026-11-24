@@ -1,29 +1,57 @@
-// Per page and mode, per signal: share identical to the first run, size of the largest group of identical runs,
-// and number of distinct outcomes. The "largest group" does not depend on which run happened to come first.
+// Outcome statistics and the results table. A failed run is an outcome of its own: it is never identical to any
+// other run, so every measure is taken over all runs of a page and mode, failed ones included.
+const L = require('./lib');
 const CH = ['shot', 'dom', 'requests', 'console'];
-const PAGE_ORDER = ['static', 'timers', 'random', 'slow', 'app'];
+const CH_NAME = { shot: 'screenshot', dom: 'serialised page', requests: 'request order', console: 'console', all: 'all four' };
+const PAGE_ORDER = Object.keys(L.PAGES);
+const MODE_ORDER = L.MODE_KEYS;
+const key = (r, c) => (r.error ? null : c === 'all' ? CH.map(k => r[k]).join('|') : r[c]);
 
-function groupStats(ok) {
+// Groups of successful runs with the same value of signal c, largest first (ties: lowest run first).
+function groupsOf(runs, c) {
+  const m = new Map();
+  for (const r of runs) if (!r.error) { const k = key(r, c); if (!m.has(k)) m.set(k, []); m.get(k).push(r.run); }
+  return [...m.values()].map(rs => ({ size: rs.length, runs: rs })).sort((a, b) => b.size - a.size || a.runs[0] - b.runs[0]);
+}
+// first: runs identical to run 0 (0 if run 0 failed); largest: size of the largest group of identical runs;
+// distinct: number of distinct outcomes, each failed run counting as one.
+function stats(runs) {
+  const failed = runs.filter(r => r.error).length, r0 = runs.find(r => r.run === 0);
   const out = {};
   for (const c of [...CH, 'all']) {
-    const key = r => (c === 'all' ? CH.map(k => r[k]).join('|') : r[c]);
-    const counts = new Map();
-    for (const r of ok) counts.set(key(r), (counts.get(key(r)) || 0) + 1);
-    out[c] = { first: counts.get(key(ok[0])), largest: Math.max(...counts.values()), distinct: counts.size };
+    const g = groupsOf(runs, c);
+    out[c] = { first: !r0 || r0.error ? 0 : runs.filter(r => !r.error && key(r, c) === key(r0, c)).length,
+      largest: g.length ? g[0].size : 0, distinct: g.length + failed };
   }
   return out;
 }
 
+const baseMode = mode => (L.MODES[mode].build === 'shell' ? '1s' : '1');
+// Signals of a page that took a single value over the successful runs of its build's no-control mode: a value of
+// 100 in any mode of that build says nothing about the control. Returns null if that mode was not run.
+function unvaried(summary, page, mode) {
+  const b = summary.find(s => s.page === page && s.mode === baseMode(mode));
+  if (!b) return null;
+  return new Set([...CH, 'all'].filter(c => b.groups[c].length <= 1));
+}
+
 function renderTable(summary) {
-  const cell = (s, c) => { const g = s.groups[c]; return `${g.first} / ${g.largest} / ${g.distinct}`; };
-  const md = ['Each signal cell is: runs identical to the first / size of the largest group of identical runs / number of distinct outcomes, out of the successful runs.', '',
-    '| page | mode | runs (errors) | screenshot | serialised page | request order | console | all four | screenshot identical to first, tolerant (<=0.1% px) |', '|---|---|---|---|---|---|---|---|---|'];
-  const sorted = [...summary].sort((a, b) => PAGE_ORDER.indexOf(a.page) - PAGE_ORDER.indexOf(b.page) || a.mode.localeCompare(b.mode, 'en', { numeric: true }));
+  const md = [
+    'Each signal cell is: runs identical to run 0 / size of the largest group of identical runs / number of distinct outcomes.',
+    'Every measure is over all runs; a failed run counts as an outcome of its own. ° marks a signal that took one value',
+    'in every successful run of the same build with no controls (mode 1 or 1s), so that cell cannot show an effect of a control.',
+    'The tolerant column counts runs whose screenshot differs in at most 0.1% of its pixels from the largest screenshot group.',
+    '',
+    '| page | mode | runs (failed) | screenshot | serialised page | request order | console | all four | screenshot, tolerant |',
+    '|---|---|---|---|---|---|---|---|---|'];
+  const sorted = [...summary].sort((a, b) => PAGE_ORDER.indexOf(a.page) - PAGE_ORDER.indexOf(b.page) || MODE_ORDER.indexOf(a.mode) - MODE_ORDER.indexOf(b.mode));
   for (const s of sorted) {
-    if (!s.groups) { md.push(`| ${s.page} | ${s.mode} | ${s.runs} (${s.errors}) | no successful run | | | | | |`); continue; }
-    const n = s.runs - s.errors;
-    md.push(`| ${s.page} | ${s.mode} | ${s.runs} (${s.errors}) | ${cell(s, 'shot')} | ${cell(s, 'dom')} | ${cell(s, 'requests')} | ${cell(s, 'console')} | ${cell(s, 'all')} | ${s.shot_tolerant_identical}/${n} |`);
+    const u = unvaried(summary, s.page, s.mode) || new Set();
+    const cell = c => `${s.stats[c].first} / ${s.stats[c].largest} / ${s.stats[c].distinct}${u.has(c) ? ' °' : ''}`;
+    md.push(`| ${s.page} | ${s.mode} | ${s.runs} (${s.failed}) | ${CH.map(cell).join(' | ')} | ${cell('all')} | ${s.tolerant.matching}${u.has('shot') ? ' °' : ''} |`);
   }
+  md.push('', '| mode | base | what it adds to its base |', '|---|---|---|');
+  for (const m of MODE_ORDER) if (summary.some(s => s.mode === m)) md.push(`| ${m} | ${L.MODES[m].base || '—'} | ${L.MODES[m].adds} |`);
   return md.join('\n') + '\n';
 }
-module.exports = { CH, groupStats, renderTable };
+module.exports = { CH, CH_NAME, groupsOf, stats, unvaried, renderTable };
