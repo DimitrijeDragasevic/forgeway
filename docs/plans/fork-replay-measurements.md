@@ -25,7 +25,7 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 **Numbers.** Every timing is repeated at least 5 times and reported as median, minimum and maximum. A README states only what its `results/` files show. A method that cannot run on this machine is reported with the exact reason and the command that showed it, not left out.
 
-**Shared machine.** The slices run at the same time while they are being built, so timings taken then are provisional. The final numbers come from running each `run.sh` alone, one after another, after the slices are merged.
+**Shared machine.** The slices run at the same time while they are being built, so timings taken then are provisional. The final numbers come from a full run made alone: one slice at a time, with no other slice's virtual machine running, after the slice's review findings are fixed, so that the committed results come from the code that is merged.
 
 **Host awake.** The virtual machines pause whenever the Mac sleeps, and a Mac on battery that has idle-slept keeps returning to sleep even while `caffeinate -i` is held. A full run counts only if `pmset -g log` shows no `Sleep` entry between its start and its end; a run that overlaps one is discarded and repeated. `results/` records the run's start and end time and the power source (`pmset -g batt`).
 
@@ -97,12 +97,12 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 ## Order and status
 
-The slices touch different directories and run in parallel in separate worktrees. Each is merged when its gate passes and its hand-back has been reviewed, in the order they finish. After the last merge, each full run is repeated alone and `measurements/README.md` is written as the index of results.
+The slices touch different directories and are built in parallel in separate worktrees. Each hand-back is reviewed before its final full run, because a review finding that changes the harness makes an earlier full run void. The slice then fixes the findings, makes its final full run alone, and is merged, in the order they finish. After the last merge, `measurements/README.md` is written as the index of results.
 
 | Slice | Status |
 |---|---|
 | database-fork | in review; full run waits for mains power |
 | compute-fork | in progress |
-| record-replay | in review |
+| record-replay | second fix round; final full run waits for mains power |
 | browser-determinism | in review; full run waits for mains power |
 | Final runs alone, index written | not started |
