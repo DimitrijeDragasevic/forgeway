@@ -106,10 +106,18 @@ and stops the VM. Nothing is installed on the host. The host is kept awake
 with `caffeinate`. The output lands in `results.incoming/` and replaces
 `results/` only if `pmset -g log` shows no host sleep during the run (exit 3
 otherwise) and the bench finished within 90 minutes (20 for `--quick`; past
-that its process group is stopped, exit 4). The sleep check comes first, since
-a long host sleep also passes the limit. `results/host.txt` records the run's
-start and end, the power source and `limactl list` at both ends, which shows
-what ran beside it.
+that its process group is stopped, exit 4). That stop reaches only the
+bench's process group: processes that left it, such as PostgreSQL or a `runsc`
+sandbox, keep running until `run.sh` stops the VM on exit. The sleep check
+comes first, since a long host sleep also passes the limit. `results/host.txt`
+records the run's start and end, the power source and `limactl list` at both
+ends, which shows what ran beside it.
+
+`results/summary.json` and `results/summary.md` can be regenerated only inside
+the VM, with `python3 ~/rr/vm/bench.py --out ~/rr/out --summarize-only`, and
+only while `~/rr/work` still holds that run's files: the baseline comparison
+reads the response files there, which are not in `results/`, and the next run
+overwrites them.
 
 ```
 measurements/record-replay/test/exits.sh    # about two minutes, no VM
@@ -129,7 +137,13 @@ One full run, 2026-11-24 14:10-14:28 host time, on an Apple M4 Max (14 cores,
 36 GiB, macOS 26.6.2, Lima 2.3.0) on mains power, with no host sleep in between
 (`results/host.txt`). No other measurement VM was running at its start or end
 (`limactl list` in `results/host.txt`); other activity on the host was not
-controlled. Raw data: `results/runs.jsonl` (one line per run, 1,278 runs, each
+controlled. It was made from the tree committed as cae4746. That `run.sh`
+copied the bench's pid file into the output; `results/bench.pid` was deleted
+by hand after the run. The later commits change only where `run.sh` writes the
+pid file, comments, and the owner recorded in
+`results/examples/recordings-control-c1.tar.gz`, which was repacked with owner
+0 and no names, every file's content, mode and time unchanged. Raw data:
+`results/runs.jsonl` (one line per run, 1,278 runs, each
 with its start and end time), condensed in `results/summary.json` and
 `results/summary.md`. The table is `results/summary.md` verbatim:
 
@@ -203,10 +217,13 @@ difference:
 
 p99 is computed over 2,000 timed requests, so it is the 21st-slowest request.
 The slowest single request in any timing run took 47.7 ms (`max_ms` in
-`runs.jsonl`); 10 of 140 timing runs had one over 20 ms, none over 50 ms. A
-run takes about 0.9 s (`wall_s`), so one such request still widens the
-throughput ranges, as in the py control recording at 1 client (894 rps, p99
-3.95 ms in its slowest repetition).
+`runs.jsonl`); 10 of 140 timing runs had one over 20 ms, none over 50 ms. One
+repetition stands apart: the py control recording at 1 client with 894 rps
+was slow as a whole, not through one request. It took 2.24 s (`wall_s`)
+against 1.25 to 1.29 s in the other four, its median request 1.007 ms
+(`p50_ms`) against 0.665 to 0.670, and its p99 3.95 ms; its slowest request,
+47.7 ms, accounts for about 0.05 s of the difference. What slowed it is not in
+the results.
 
 ### What made replays differ
 
@@ -283,6 +300,14 @@ exact replay of the go service, at any client count. What the results show:
   and is marked so. The boundary replays, where nothing is replayed, matched
   in 0 of 100 at either client count.
 
+  The bytes are not all the order follows: with them replayed, 5 of 100
+  replays at 1 client still sent the parameters in another order (5 at 16
+  clients, 6 serialised), and what caused those is not known. The rate also
+  varied between full runs: an earlier full run of the same `src/` (with an
+  earlier `vm/bench.py`; it is not in `results/`) matched in 50, 93 and 54 of
+  100 control replays at 1 client, 16 and serialised, against 95, 95 and 94
+  here.
+
 Hypotheses, not shown by these results:
 
 - The handler's `time.Now` shares the global clock log with wall-clock reads
@@ -350,9 +375,11 @@ All of these are enforced: the run exits non-zero if one fails
 
 - **Non-determinism**: two plain runs differed in 999 of 1,000 bodies for both
   builds (`results/nondeterminism.json`).
-- **Real sources**: no control replay read the real clock or real random bytes
-  or opened `/dev/urandom` (`checks` in `summary.json`, `ctl` per run in
-  `runs.jsonl`). Pricing was not listening during any replay except the
+- **Real sources**: outside the canaries, no control replay read the real
+  clock or real random bytes, and none opened `/dev/urandom` (`checks` in
+  `summary.json`, `ctl` per run in `runs.jsonl`); the 12 canary replays that
+  let the clock or random bytes through read the real source by design, and
+  with the vDSO kept the reads bypass the counters altogether. Pricing was not listening during any replay except the
   downstream canary.
 - **Load and rows**: 0 load errors over 1,278 runs, and every run ended with
   one database row per create request.
@@ -401,8 +428,11 @@ Monotonic clock reads are not controlled: 4,458 per 100 requests for go
 
 ### What this does not cover
 
-- Whether the timing figures repeat: they come from one run of 5 repetitions,
-  and only the differences its ranges resolve are reported above.
+- Whether the figures repeat. The timings come from one run of 5
+  repetitions, and only the differences its ranges resolve are reported
+  above. The identity side varies between runs too: the go control startup
+  packets matched in 95 of 100 replays at 1 client here and in 50 of 100 in
+  an earlier full run of the same `src/` (above).
 - A database recorded and replayed at the wire level instead of a real database
   reset to empty. The control replays still run real PostgreSQL, whose own
   random key data (`K`) differs.
