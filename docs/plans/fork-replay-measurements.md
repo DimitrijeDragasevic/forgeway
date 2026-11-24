@@ -17,6 +17,8 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 **Leave the owner's machines alone.** Docker Desktop, the Colima profiles `default`, `pp-amd64` and `pp-arm64`, and every container in them belong to other work. A slice does not start, stop, reconfigure or run anything in them.
 
+**Reassistant as a real subject.** By the owner's decision of 2026-11-24, Reassistant (the owner's web application with a PostgreSQL database) may be used as a real application to measure on. Its development database was read once with `pg_dump`; a slice receives the dump file and never runs anything against the project's containers itself. Nothing in that project, its repository or its database is changed, and nothing of it runs against production or reaches an outside service. The dump and anything that shows its content (rows, pages, screenshots, table and column names) stay outside this repository; `results/` holds only sizes, counts, timings and hashes for it.
+
 **Layout.** A slice owns `measurements/<slice>/` and nothing else:
 
 - `README.md`: the question, the method, how to run it, the results table, and what the measurement does not cover.
@@ -27,7 +29,7 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 **Shared machine.** The slices run at the same time while they are being built, so timings taken then are provisional. The final numbers come from a full run made alone: one slice at a time, with no other slice's virtual machine running, after the slice's review findings are fixed, so that the committed results come from the code that is merged.
 
-**Host awake.** The virtual machines pause whenever the Mac sleeps, and a Mac on battery that has idle-slept keeps returning to sleep even while `caffeinate -i` is held. A full run counts only if `pmset -g log` shows no `Sleep` entry between its start and its end; a run that overlaps one is discarded and repeated. `results/` records the run's start and end time and the power source (`pmset -g batt`).
+**Host awake.** The virtual machines pause whenever the Mac sleeps, and a Mac on battery that has idle-slept keeps returning to sleep even while `caffeinate -i` is held. A full run starts only on mains power and counts only if `pmset -g log` shows no `Sleep` entry between its start and its end; a run that overlaps one is discarded and repeated. `results/` records the run's start and end time, the power source (`pmset -g batt`) and the state of every Lima machine at the start and at the end (`limactl list`), which shows that the run was made alone.
 
 **Gate.** `measurements/<slice>/run.sh --quick` exits 0 from a clean checkout, and the full `run.sh` has completed once with its output committed in `results/`.
 
@@ -37,7 +39,7 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 **Question.** How long from "fork this database" until the fork answers a query, how much extra disk does it use, and how do both change with the size of the data and the number of forks that already exist?
 
-**Subject.** PostgreSQL 18 with `pgbench` data at about 1 GB and about 10 GB.
+**Subject.** PostgreSQL 18 with `pgbench` data at about 1 GB and about 10 GB, and one real application database: Reassistant's development database (1.7 GB on PostgreSQL 16: 874 MB of table data and 811 MB of indexes in 56 tables), restored from a dump. The scripts take a dump as a parameter, so the same run can be made on any database.
 
 **Methods.**
 
@@ -102,8 +104,8 @@ The slices touch different directories and are built in parallel in separate wor
 
 | Slice | Status |
 |---|---|
-| database-fork | in review; full run waits for mains power |
-| compute-fork | in review; final full run waits for mains power |
-| record-replay | second fix round in review; final full run waits for mains power |
-| browser-determinism | reviewed; fix round; full run waits for mains power |
+| database-fork | reviewed; fix round; final full run not yet made |
+| compute-fork | in review; final full run not yet made |
+| record-replay | third fix round, then its final full run |
+| browser-determinism | reviewed; fix round; final full run not yet made |
 | Final runs alone, index written | not started |
