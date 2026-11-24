@@ -105,7 +105,7 @@ The slices touch different directories and are built in parallel in separate wor
 | Slice | Status |
 |---|---|
 | database-fork | reviewed; fix round; final full run not yet made |
-| compute-fork | in review; final full run not yet made |
+| compute-fork | reviewed; fix round, then its final full run |
 | record-replay | third fix round, then its final full run |
 | browser-determinism | reviewed; fix round; final full run not yet made |
 | Final runs alone, index written | not started |
