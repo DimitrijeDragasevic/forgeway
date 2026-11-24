@@ -4,25 +4,29 @@
 # output back. Nothing is installed on the host and no host directory is
 # mounted in the VM: sources go in and results come out through limactl shell.
 #
-#   ./run.sh           full run (about an hour)  -> results/
-#   ./run.sh --quick   every method once, 3 replays per cell (a few minutes) -> results-quick/
+#   run.sh           full run (about 30 minutes)  -> results/
+#   run.sh --quick   every method once, 3 replays per cell (a few minutes) -> results-quick/
 #
-# The VM is stopped when the script ends, whether it succeeds or not.
+# Either form works from any directory. The VM is stopped when the script
+# ends, whether it succeeds or not.
 set -euo pipefail
-cd "$(dirname "$0")"
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$SELF")"
 
 # Keep the host awake: while the host sleeps the VM is paused, and a run that
 # straddles a sleep mixes a pause into its timings.
 if [ -z "${RR_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
-  RR_AWAKE=1 exec caffeinate -i "$0" "$@"
+  RR_AWAKE=1 exec caffeinate -i "$SELF" "$@"
 fi
 
 VM=mf-record-replay
 QUICK=
 DEST=results
-if [ "${1:-}" = "--quick" ]; then QUICK=--quick; DEST=results-quick; fi
+LIMIT_S=5400 # the bench is abandoned after this long (a full run takes about 30 minutes)
+if [ "${1:-}" = "--quick" ]; then QUICK=--quick; DEST=results-quick; LIMIT_S=1200; fi
 
-if ! limactl list -q 2>/dev/null | grep -qx "$VM"; then
+vms=$(limactl list -q 2>/dev/null || true)
+if ! printf '%s\n' "$vms" | grep -qx "$VM"; then
   limactl create --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 \
     --mount-none --plain --tty=false template://ubuntu-26.04
 fi
@@ -46,7 +50,13 @@ in_vm 'bash ~/rr/vm/provision.sh'
 # it do not include the pause.
 in_vm "rm -rf ~/rr/out && mkdir -p ~/rr/out && setsid nohup bash -c 'python3 ~/rr/vm/bench.py --out ~/rr/out $QUICK > ~/rr/out/console.log 2>&1; echo \$? > ~/rr/out/exit-status' >/dev/null 2>&1 < /dev/null &"
 shown=0
+began=$SECONDS
 until in_vm 'test -f ~/rr/out/exit-status' 2>/dev/null; do
+  if [ $((SECONDS - began)) -gt "$LIMIT_S" ]; then
+    echo "the bench did not finish within ${LIMIT_S}s; stopping it" >&2
+    in_vm 'pkill -f "rr/vm/bench.py" || true' || true
+    exit 4
+  fi
   sleep 15
   n=$(in_vm "wc -l < ~/rr/out/console.log" 2>/dev/null || echo "$shown")
   if [ "$n" -gt "$shown" ]; then in_vm "sed -n '$((shown + 1)),${n}p' ~/rr/out/console.log" 2>/dev/null && shown=$n; fi
@@ -56,13 +66,19 @@ status=$(in_vm 'cat ~/rr/out/exit-status')
 
 END=$(date '+%Y-%m-%d %H:%M:%S')
 
-rm -rf "$DEST" && mkdir -p "$DEST"
-in_vm 'tar -C ~/rr/out -cf - .' | tar -xf - -C "$DEST"
+# The output lands in a staging directory and replaces $DEST only once the
+# sleep check has accepted it, so a rejected run never sits in results/.
+STAGE="$DEST.incoming"
+rm -rf "$STAGE" && mkdir -p "$STAGE"
+in_vm 'tar -C ~/rr/out -cf - .' | tar -xf - -C "$STAGE"
 
-# The host's power source and every host sleep during the run. A run that
+# The host, its power source and every host sleep during the run. A run that
 # overlaps a sleep is not accepted: exit 3.
 slept=
 {
+  echo "host model: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo unknown), $(sysctl -n hw.ncpu 2>/dev/null) cores, $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 )) GiB"
+  echo "host OS: $(sw_vers -productName 2>/dev/null) $(sw_vers -productVersion 2>/dev/null) ($(uname -sr))"
+  echo "lima: $(limactl --version 2>/dev/null)"
   echo "run start $START"; echo "run end   $END"
   echo "power at start:"; echo "$BATT_START"
   echo "power at end:"; pmset -g batt 2>/dev/null || true
@@ -72,7 +88,11 @@ slept=
       '{t = $1 " " $2} t >= s && t <= e && $4 == "Sleep" {print}')
   fi
   echo "${slept:-none}"
-} > "$DEST/host.txt"
+} > "$STAGE/host.txt"
+if [ -n "$slept" ]; then
+  echo "the host slept during the run; output kept in $(pwd)/$STAGE, not in $DEST" >&2
+  exit 3
+fi
+rm -rf "$DEST" && mv "$STAGE" "$DEST"
 echo "results in $(pwd)/$DEST (bench exit $status)"
-if [ -n "$slept" ]; then echo "the host slept during the run; see $DEST/host.txt" >&2; exit 3; fi
 exit "$status"
