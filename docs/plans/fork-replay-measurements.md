@@ -86,12 +86,13 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 **Subject.** Pages served locally: a static page with a web font; a page with timers and animation; a page whose requests return with random delay and order; a page that renders values from `Math.random`, `Date` and `crypto`; and one real open-source web application driven through a scripted flow.
 
-**Modes.**
+**Modes.** Each mode differs from the one it builds on by a stated set of controls, so that a change in the result can be credited to one control. The time zone is set explicitly in every mode.
 
-1. Playwright with headless Chromium, no controls.
-2. Network answers replayed from a recording (HAR).
-3. Mode 2 plus an injected clock and injected random sources.
-4. Chromium's own virtual time and frame control through the DevTools protocol, in the `chrome-headless-shell` build.
+1. Playwright with headless Chromium and its default launch flags, no controls, in the full build and in the `chrome-headless-shell` build.
+2. Network answers replayed from a recording, measured two ways: Playwright's own HAR replay, which releases answers in no fixed order, and a replay that releases them in the recorded order with the recorded delay. The modes below build on the ordered replay.
+3. Replay plus an injected clock and injected random sources. Also measured on Playwright's own HAR replay, as the stack a team can assemble from stock Playwright features alone.
+4. Chromium's own virtual time and frame control through the DevTools protocol, in the `chrome-headless-shell` build: each alone and both together.
+5. Mode 4 plus injected random sources, on the ordered replay and on Playwright's own HAR replay.
 
 **Measure.** 100 runs per page per mode. Compare the screenshot hash, the hash of the serialised page, the ordered list of network requests and the console output. For each signal, report the number of distinct outcomes among the 100 runs, the size of the largest group of identical runs, and the share identical to the first run, and say what differed between the groups. The share identical to the first run is not enough alone: it drops to 1 in 100 whenever the first run is the odd one. Record which browser build each control works in.
 
