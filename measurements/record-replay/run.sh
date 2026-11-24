@@ -74,16 +74,16 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf - src vm |
 # Only the setsid command goes in the background (the braces): backgrounding
 # the whole && list would leave a shell holding the session open until the
 # bench ends. setsid makes the bench's shell lead its own process group, whose
-# number it writes to bench.pid; a bench past its limit is stopped by that group
-# alone, so nothing else is hit.
-in_vm "rm -rf ~/rr/out && mkdir -p ~/rr/out && { setsid nohup bash -c 'echo \$\$ > ~/rr/out/bench.pid; { $BENCH; } > ~/rr/out/console.log 2>&1; echo \$? > ~/rr/out/exit-status' >/dev/null 2>&1 < /dev/null & }"
+# number it writes to ~/rr/bench.pid (outside the output, which is copied back);
+# a bench past its limit is stopped by that group alone, so nothing else is hit.
+in_vm "rm -rf ~/rr/out ~/rr/bench.pid && mkdir -p ~/rr/out && { setsid nohup bash -c 'echo \$\$ > ~/rr/bench.pid; { $BENCH; } > ~/rr/out/console.log 2>&1; echo \$? > ~/rr/out/exit-status' >/dev/null 2>&1 < /dev/null & }"
 shown=0
 began=$SECONDS
 timed_out=
 until in_vm 'test -f ~/rr/out/exit-status' 2>/dev/null; do
   if [ $((SECONDS - began)) -gt "$LIMIT_S" ]; then
     timed_out=1
-    in_vm 'kill -TERM -- -"$(cat ~/rr/out/bench.pid)" 2>/dev/null || true' || true
+    in_vm 'kill -TERM -- -"$(cat ~/rr/bench.pid)" 2>/dev/null || true' || true
     break
   fi
   sleep 15

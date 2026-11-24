@@ -36,7 +36,7 @@ sleep_entry() {
 }
 # True when no process of the bench's process group is left (allowing it 5 s to exit).
 group_gone() {
-  local pg; pg=$(cat "$1/rr/out/bench.pid" 2>/dev/null) || return 1
+  local pg; pg=$(cat "$1/rr/bench.pid" 2>/dev/null) || return 1
   [ -n "$pg" ] || return 1
   for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$pg" 2>/dev/null || return 0; sleep 0.5; done
   return 1
