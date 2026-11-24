@@ -517,7 +517,7 @@ class Bench:
         self.reps = 1 if quick else 5
         self.replays = 3 if quick else 100
         self.canary_reps = 1 if quick else 3
-        self.atrandom_reps = 1 if quick else 10
+        self.atrandom_reps = 1 if quick else 5  # per recording
         self.t_warmup, self.t_n = (100, 400) if quick else (TIMING_WARMUP, TIMING_N)
         self.runs = open(f"{out}/runs.jsonl", "w")
         self.reqfile = f"{WORK}/requests.jsonl"
@@ -675,15 +675,15 @@ class Bench:
         with open(f"{self.out}/examples/{name}.json", "w") as f:
             json.dump({"cell": name, "first_differing_replay_examples": first_examples}, f, indent=1)
 
-    def control_replay(self, build, kind, i, canary):
-        """One control replay of the first 1-client recording, compared with it."""
-        rec = f"{WORK}/rec/{build}-control-c1/rep0"
+    def control_replay(self, build, kind, i, canary, recording=0):
+        """One control replay of a 1-client control recording, compared with it."""
+        rec = f"{WORK}/rec/{build}-control-c1/rep{recording}"
         ref, ref_db = recorded_responses(rec), json.loads(open(f"{rec}/db.json").read())
-        d = f"{WORK}/{kind}/{build}-{canary}/r{i}"
+        d = f"{WORK}/{kind}/{build}-{canary}/rec{recording}-r{i}"
         shutil.rmtree(d, ignore_errors=True)
         row = one_run(build, "control", "replay", 1, d, rec=rec, canary=canary)
         cmp_ = compare(ref, ref_db, responses(f"{d}/responses.jsonl"), row["db"], field_values(ref))
-        row.update(phase=kind, rep=i, cell=f"{build}-{kind}-{canary}", recording=0,
+        row.update(phase=kind, rep=i, cell=f"{build}-{kind}-{canary}", recording=recording,
                    compare={k: v for k, v in cmp_.items() if k != "examples"}, outbound=outbound(rec, d))
         return row, cmp_
 
@@ -725,13 +725,17 @@ class Bench:
 
     def atrandom(self):
         """Experiment, not a canary: go control replays with only the 16 AT_RANDOM
-        bytes left real. Reported: how many warehouse choices still match the
-        recording, and whether the database startup packets do (summary.json)."""
-        for i in range(self.atrandom_reps):
-            row, cmp_ = self.control_replay("go", "experiment", i, "atrandom")
-            self.record_run(row, f"experiment go/atrandom {i}")
-            log(f"experiment go/atrandom {i}: warehouse same as recorded {cmp_['warehouse_same']}, "
-                f"startup packets same {row['outbound']['db_startup_identical']}")
+        bytes left real, atrandom_reps of every 1-client control recording. Whether
+        the startup packets match is decided per recording, so each recording's
+        result is set beside the ordinary replays of that same recording
+        (summary.json, atrandom_experiment). Also reported: how many warehouse
+        choices still match the recording."""
+        for rec in range(self.reps):
+            for i in range(self.atrandom_reps):
+                row, cmp_ = self.control_replay("go", "experiment", i, "atrandom", recording=rec)
+                self.record_run(row, f"experiment go/atrandom rec{rec} {i}")
+                log(f"experiment go/atrandom rec{rec} {i}: warehouse same as recorded {cmp_['warehouse_same']}, "
+                    f"startup packets same {row['outbound']['db_startup_identical']}")
 
     def run(self):
         t0 = time.time()
@@ -952,9 +956,30 @@ def summarize(out, quick):
                                                      "note": "plain re-runs compared with the first plain run"}
     ar = [r for r in rows if r.get("cell") == "go-experiment-atrandom"]
     if ar:
+        # Whether the startup packets match is decided per recording, so each
+        # recording's experiment replays are set beside its ordinary replays. If
+        # AT_RANDOM made no difference, all n experiment replays would mismatch with
+        # probability (1 - p)^n, p the ordinary match rate of that recording; when
+        # that is 0.05 or more, the recording cannot tell the two cases apart.
+        ordinary = [r for r in rows if r.get("phase") == "identity" and r["mode"] == "replay"
+                    and r.get("cell") == "go-control-c1"]
+        per_rec = {}
+        for rec in sorted({r["recording"] for r in ar}):
+            e = [r for r in ar if r["recording"] == rec]
+            o = [r for r in ordinary if r["recording"] == rec]
+            o_same = sum(r["outbound"]["db_startup_identical"] for r in o)
+            p_all_miss = (1 - o_same / len(o)) ** len(e) if o else None
+            per_rec[str(rec)] = {
+                "ordinary": {"replays": len(o), "startup_identical": o_same},
+                "experiment": {"replays": len(e),
+                               "startup_identical": sum(r["outbound"]["db_startup_identical"] for r in e)},
+                "chance_all_mismatch_if_no_effect": p_all_miss,
+                "can_tell": p_all_miss is not None and p_all_miss < 0.05,
+                "warehouse_same": stats3([r["compare"]["warehouse_same"] for r in e])}
         S["atrandom_experiment"] = {
             "replays": len(ar), "warehouse_same": stats3([r["compare"]["warehouse_same"] for r in ar]),
             "replays_with_db_startup_identical": sum(r["outbound"]["db_startup_identical"] for r in ar),
+            "per_recording": per_rec,
             "compare_with": "replay.go-control-c1: warehouse_same, replays_with_db_startup_identical"}
     can = collections.defaultdict(list)
     for r in rows:
@@ -1044,6 +1069,20 @@ def render_md(S):
                          f"random bytes replayed {c['random_replayed']['min']}-{c['random_replayed']['max']}, random bytes real {c['random_real']['max']}, "
                          f"random exhausted {c['random_exhausted']['max']}, /dev/urandom opens {c['random_dev_opens']['max']}, "
                          f"other clock reads (real, preload only) {c['other_clock_reads']['min']}-{c['other_clock_reads']['max']}")
+        lines.append("")
+    A = S.get("atrandom_experiment")
+    if A:
+        lines += ["## Experiment: go control replays with the AT_RANDOM bytes left real", "",
+                  f"{A['replays']} replays; warehouse equal to the recorded one per replay {fmt(A['warehouse_same'])}; "
+                  f"startup packets matched in {A['replays_with_db_startup_identical']}/{A['replays']}.", "",
+                  "| recording | ordinary replays, startup matched | experiment replays, startup matched | "
+                  "chance all experiment replays mismatch if AT_RANDOM made no difference | can tell |",
+                  "|---|---|---|---|---|"]
+        for rec, v in A["per_recording"].items():
+            p = v["chance_all_mismatch_if_no_effect"]
+            lines.append(f"| {rec} | {v['ordinary']['startup_identical']}/{v['ordinary']['replays']} | "
+                         f"{v['experiment']['startup_identical']}/{v['experiment']['replays']} | "
+                         f"{'-' if p is None else f'{p:.3f}'} | {'yes' if v['can_tell'] else 'no'} |")
         lines.append("")
     return "\n".join(lines) + "\n"
 
