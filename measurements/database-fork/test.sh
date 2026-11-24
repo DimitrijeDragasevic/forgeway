@@ -52,7 +52,7 @@ full refuse-running-at-start 4 MF_STUB_RUNNING_AT=1 -- --sizes 1gb --no-dump && 
 full refuse-listing-failed-at-start 4 MF_STUB_LIST_FAIL_AT=1 -- --sizes 1gb --no-dump && { has "refusing a full run: limactl list failed"; vm_untouched; }
 
 # listing calls: 1 at the start, then one sample about every 30 s during the run, then one at the end
-full reject-running-at-sample 3 MF_STUB_GUEST_S=20 MF_STUB_RUNNING_AT=2 -- --sizes 1gb --no-dump &&
+full reject-running-at-sample 3 MF_STUB_GUEST_S=40 MF_STUB_RUNNING_AT=2 -- --sizes 1gb --no-dump &&
   { has "REJECTED (other machines ran during the run: mf-other)"; sentinel
     grep -qE '^[0-9:]+ mf-other$' "$(last_rejected pgbench-1gb)/vm-samples.txt" && ok "$CASE: the sample during the run is in vm-samples.txt" || bad "$CASE: vm-samples.txt"; }
 full reject-running-at-end 3 MF_STUB_RUNNING_AT=2 -- --sizes 1gb --no-dump &&
@@ -80,6 +80,8 @@ full accept-all-subjects 0 -- --dump "$FP/a dump.dump" && {
   grep -q '^power source at start: AC Power; .*%' "$I" && ! grep -q 'id=' "$I" && ok "$CASE: power line recorded without the battery id" || bad "$CASE: power line: $(grep power "$I")"
   grep -qE '^[0-9:]+ none \(end\)$' "$RES/pgbench-1gb/vm-samples.txt" && ok "$CASE: vm-samples.txt recorded" || bad "$CASE: vm-samples.txt"
   grep -q '^dump file: 16 bytes, sha256 ' "$RES/dump/run-info.txt" && ok "$CASE: dump size and hash recorded" || bad "$CASE: dump line"
+  grep -qx 'guest clock steps by the Lima time sync during the run: 2' "$I" && ok "$CASE: guest clock steps counted" || bad "$CASE: $(grep 'clock steps' "$I")"
+  grep -qx 'shell mf-database-fork -- sudo timedatectl set-ntp false' "$FP/stub/limactl-calls.txt" && ok "$CASE: NTP turned off in the guest" || bad "$CASE: no set-ntp false call"
 }
 rm -rf "$FP"
 

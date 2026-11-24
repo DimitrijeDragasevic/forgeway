@@ -98,7 +98,11 @@ sh_vm bash -c 'test -x /usr/lib/postgresql/18/bin/postgres && command -v mkfs.bt
     grep -q "^create_main_cluster = false" /etc/postgresql-common/createcluster.conf || echo "create_main_cluster = false" | sudo tee -a /etc/postgresql-common/createcluster.conf >/dev/null
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18
     sudo systemctl disable --now postgresql || true' >/dev/null || { echo "VM provisioning failed" >&2; stop_vm; exit 1; }
-sh_vm bash -c 'sudo systemctl start docker && sudo chmod 666 /var/run/docker.sock && { [ ! -d ~/.docker ] || sudo chown -R "$(id -u):$(id -g)" ~/.docker; }' || { echo "docker did not start in the VM" >&2; stop_vm; exit 1; }
+# The Lima host agent steps the guest clock to the host clock whenever they differ by more than 100 ms. With NTP on,
+# the guest follows an NTP server the host clock can be ~0.1 s away from, and the two corrections step the clock
+# about every 30 s; with NTP off the guest follows the host alone.
+sh_vm sudo timedatectl set-ntp false || { echo "could not turn off NTP in the VM" >&2; stop_vm; exit 1; }
+sh_vm bash -c 'sudo systemctl start docker &&sudo chmod 666 /var/run/docker.sock && { [ ! -d ~/.docker ] || sudo chown -R "$(id -u):$(id -g)" ~/.docker; }' || { echo "docker did not start in the VM" >&2; stop_vm; exit 1; }
 sh_vm pgrep -f 'mf/bench\.py' >/dev/null && { echo "a benchmark is already running in $VM" >&2; stop_vm; exit 1; }
 
 # ---- copy the guest code in and hash it as synced
@@ -174,6 +178,9 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   END=$(date '+%Y-%m-%d %H:%M:%S')
   sample " (end)"
   if E=$(sleep_entries "$START"); then READS=$((READS + 1)); [ -n "$E" ] && SLEPT=$E; else READ_FAIL=1; fi
+  if J=$(sh_vm sudo journalctl -u lima-guestagent --since "@$START_S" --no-pager -o cat 2>/dev/null); then
+    STEPS=$(printf '%s\n' "$J" | grep -c 'SyncTime: system time synchronized')
+  else STEPS="the guest journal could not be read"; fi
   STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mf-database-fork.XXXXXX")
   sh_vm tar -C "mf-out/$NAME" -cf - . | tar -xf - -C "$STAGE"
   {
@@ -194,6 +201,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
     if [ $READ_FAIL = 1 ]; then echo "sleep log: could not be read; the run is not accepted"
     elif [ -n "$SLEPT" ]; then echo "sleep log: read $READS time(s); a Sleep entry was found after the start"
     else echo "sleep log (pmset -g log): read $READS time(s) during and after the run; no Sleep entry between start and end"; fi
+    echo "guest clock steps by the Lima time sync during the run: $STEPS"
     echo "guest exit status: ${GUEST_RC:-none}"
   } > "$STAGE/run-info.txt"
   mv "$SAMPLES" "$STAGE/vm-samples.txt"

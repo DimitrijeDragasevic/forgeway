@@ -19,6 +19,7 @@ import statistics
 import subprocess
 import sys
 import time
+import traceback
 
 import psycopg
 
@@ -745,7 +746,9 @@ def main():
         b.run_all(neon_env)
         status = 0
     except Exception as e:
-        log(f"{name}: run stopped: {type(e).__name__}")
+        where = " <- ".join(f"{os.path.basename(fr.filename)}:{fr.lineno} {fr.name}"   # code locations only, no message text
+                            for fr in reversed(traceback.extract_tb(e.__traceback__)) if fr.filename.startswith(here))
+        log(f"{name}: run stopped: {type(e).__name__} at {where}")
         b.rec("-", "run", "-", "failed", 1, "flag", b.rec.err_note(f"{type(e).__name__}: {e}"))
     finally:
         try:

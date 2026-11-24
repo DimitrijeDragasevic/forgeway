@@ -1,3 +1,8 @@
 #!/bin/bash
 # Stand-in for sudo in the stand-in guest: nothing run with sudo in the guest may run on the host.
+# journalctl answers with two clock-step lines of the Lima guest agent and one other line.
+if [ "${1:-}" = journalctl ]; then
+  printf '%s\n' "SyncTime: system time synchronized with host (drift was 103ms)" "unrelated line" \
+    "SyncTime: system time synchronized with host (drift was 101ms)"
+fi
 exit 0
