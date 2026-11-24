@@ -103,6 +103,6 @@ The slices touch different directories and run in parallel in separate worktrees
 |---|---|
 | database-fork | in progress |
 | compute-fork | in progress |
-| record-replay | in progress |
+| record-replay | in review |
 | browser-determinism | in progress |
 | Final runs alone, index written | not started |
