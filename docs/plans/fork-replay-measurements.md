@@ -10,10 +10,11 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 2. How fast can a running service be restored from a snapshot compared with a cold start, and does it keep its state?
 3. What does recording everything a service takes from outside cost, and how often does a replay give exactly the same result?
 4. Does a browser render the same page identically on every run, and which controls make it do so?
+5. Do the answers to the first four hold on a real application with real data?
 
 ## Rules for every slice
 
-**Machine.** Apple M4 Max, 14 cores, 36 GB memory, macOS 26. All Linux work runs in a Lima virtual machine the slice creates itself, named `mf-<slice>`, Ubuntu arm64 on the `vz` driver, at most 4 CPUs and 4 GB memory. Tools are installed inside that machine, not on the host.
+**Machine.** Apple M4 Max, 14 cores, 36 GB memory, macOS 26. All Linux work runs in a Lima virtual machine the slice creates itself, named `mf-<slice>`, Ubuntu arm64 on the `vz` driver, at most 4 CPUs and 4 GB memory (8 GB for slice 5, for the reason given there). Tools are installed inside that machine, not on the host.
 
 **Leave the owner's machines alone.** Docker Desktop, the Colima profiles `default`, `pp-amd64` and `pp-arm64`, and every container in them belong to other work. A slice does not start, stop, reconfigure or run anything in them.
 
@@ -91,21 +92,39 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 **Modes.** Each mode differs from the one it builds on by a stated set of controls, so that a change in the result can be credited to one control. The time zone is set explicitly in every mode.
 
 1. Playwright with headless Chromium and its default launch flags, no controls, in the full build and in the `chrome-headless-shell` build.
-2. Network answers replayed from a recording, measured two ways: Playwright's own HAR replay, which releases answers in no fixed order, and a replay that releases them in the recorded order with the recorded delay. The modes below build on the ordered replay.
+2. Network answers replayed from a recording, measured two ways: Playwright's own HAR replay, which releases answers in no fixed order, and a replay that releases them in the recorded order with the recorded delay. The recorded order covers the answers that the parser and scripts consume (documents, stylesheets, scripts, `fetch` and XHR). Answers to images, fonts and media, which the renderer asks for during style and layout, are released after their recorded delay and neither wait for the order nor hold it: under frame control with virtual time a strict order over all answers cannot be replayed, and the README reports that case. The modes below build on the ordered replay.
 3. Replay plus an injected clock and injected random sources. Also measured on Playwright's own HAR replay, as the stack a team can assemble from stock Playwright features alone.
 4. Chromium's own virtual time and frame control through the DevTools protocol, in the `chrome-headless-shell` build: each alone and both together.
 5. Mode 4 plus injected random sources, on the ordered replay and on Playwright's own HAR replay.
 
 **Measure.** 100 runs per page per mode. Compare the screenshot hash, the hash of the serialised page, the ordered list of network requests and the console output. For each signal, report the number of distinct outcomes among the 100 runs, the size of the largest group of identical runs, and the share identical to the first run, and say what differed between the groups. The share identical to the first run is not enough alone: it drops to 1 in 100 whenever the first run is the odd one. Record which browser build each control works in.
 
+## Slice 5: real-app
+
+**Question.** Do the capabilities of slices 1 to 4 hold on a real application? How long from "fork" until a second complete copy of it, server and its own copy of the database, answers a signed-in page from its own data? Does a recorded visitor session give the same answers when it is replayed against a fresh fork? Do its pages render identically run after run?
+
+**Subject.** Reassistant at one pinned commit: a Next.js server on Node 22 with its PostgreSQL 16 development database (1.7 GB), restored from the dump. A visitor account is created in the restored copy, and a scripted signed-in session walks the pages that read the data. The application is built with network access and then run with no route out of the virtual machine; every run checks that and records the check.
+
+**Layout.** The harness in `measurements/real-app/` knows nothing about the application. Everything specific to it (the source, the build and start commands, the visitor account, the scripted session) is an application profile, a directory passed to `run.sh`. Reassistant's profile names its pages and tables, so it stays outside this repository beside the dump, and `results/` gives its pages and steps letters instead of names. A small sample application with its profile is part of the slice, so that `run.sh --quick` runs from a clean checkout. This slice's virtual machine has 8 GB of memory, because it holds a build of the application, the database and several running copies.
+
+**Stages.**
+
+- A. The path a team has today: restore the dump, start the server, load the first signed-in page. Time of each step, memory of the server, database connections held, statements per step of the session, and the share of responses that are byte-identical between two runs of the session against the same database state with no control at all.
+- B. Fork of the whole application while it runs and holds database connections: the database by each method of slice 1 that works on this database and version, the server by cold start and by each restore method of slice 2, and both at once as one microVM snapshot. Time from the fork command until the copy answers the signed-in page from its own database; memory and disk for each further copy; whether the session from before the fork is still signed in on the copy; what the server's database connections do after a restore; whether a write through one copy stays out of the source and out of the other copies.
+- C. The session recorded at the boundary as in slice 3 and replayed against a fresh fork taken at the recorded starting point, and against the recording alone with no database. Share of responses identical, the source of every difference, how many remain with the clock and random numbers controlled, and what recording costs in page latency.
+- D. The session's pages through the browser modes of slice 4, 100 runs per page per mode.
+
+Stage A is built while slices 1 to 4 finish. Stages B to D start after those slices are merged, because they reuse their methods and what they found.
+
 ## Order and status
 
-The slices touch different directories and are built in parallel in separate worktrees. Each hand-back is reviewed before its final full run, because a review finding that changes the harness makes an earlier full run void. The slice then fixes the findings, makes its final full run alone, and is merged, in the order they finish. After the last merge, `measurements/README.md` is written as the index of results.
+Slices 1 to 4 touch different directories and are built in parallel in separate worktrees. Each hand-back is reviewed before its final full run, because a review finding that changes the harness makes an earlier full run void. The slice then fixes the findings, makes its final full run alone, and is merged, in the order they finish. Slice 5 follows the same steps once for stage A and once for stages B to D. After the last merge, `measurements/README.md` is written as the index of results.
 
 | Slice | Status |
 |---|---|
 | database-fork | reviewed; fix round; final full run not yet made |
 | compute-fork | reviewed; fix round, then its final full run |
-| record-replay | third fix round, then its final full run |
+| record-replay | fix rounds done; final full run being made |
 | browser-determinism | reviewed; fix round; final full run not yet made |
+| real-app | stage A being built; stages B to D wait for slices 1 to 4 |
 | Final runs alone, index written | not started |
