@@ -68,6 +68,8 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 **Measure.** Time from the restore command to the first successful response; the same for the 1st, 10th and 50th copy restored from one snapshot; memory used by N copies, to see how much is shared; whether the restored copy returns the counter value and the data it held when the snapshot was taken; size of the snapshot on disk.
 
+**Slow copies.** Some restored microVM copies take a second or more to give their first answer. Each such copy is classified by what was measured for it, not by how long it took: whether the first address-resolution frame after the restore was dropped and the entry left to the retransmission timer (from a kernel trace), and whether the copy's vCPU thread waited for a CPU longer than any copy under one second did in the same run. Both can hold for one copy; a copy with neither is reported as such, and the part of each slow copy's time that neither wait accounts for is reported per copy. For the copies whose vCPU waited, the run records what had the virtual machine's CPUs in that time. A copy that never answers is counted as a failed copy and stays in the tables. The trace and the CPU readings are taken for every second copy; the headline timings come from the copies without them, and what the diagnostics cost is reported in its own table. The run also reports the time to first answer against the number of copies alive.
+
 ## Slice 3: record-replay
 
 **Question.** What does it cost a service to have everything it takes from outside recorded, and when the recording is replayed, how often is the result exactly the same?
@@ -132,7 +134,7 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | Slice | Status |
 |---|---|
 | database-fork | reviewed; fix round; final full run not yet made |
-| compute-fork | reviewed; fix round, which added a series with the address entry pinned and a kernel trace per copy; second review before its final full run |
+| compute-fork | fix round done: a series with the address entry pinned, a kernel trace and CPU readings per traced copy, and slow copies classified by what was measured; in its second review; final full run not yet made |
 | record-replay | merged; results of the final full run in `measurements/record-replay/results/` |
 | browser-determinism | third fix round done: the recording is a kept, measured input, and each chosen recording is tried in every mode before the long runs; in its fourth review; final full run not yet made |
 | real-app | stage A built and reviewed; fix round (the start figure included the harness's own waiting, the prepare step was timed once, the leak check is tightened); second review before its full run; stages B to D wait for slices 1 to 4 |
