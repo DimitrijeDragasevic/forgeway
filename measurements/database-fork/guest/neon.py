@@ -26,6 +26,10 @@ PS = "http://127.0.0.1:9898"
 SK_PORTS = (7671, 7672, 7673)
 PROJECT = "mfneon"
 MAIN_PORT = 55433
+FORK_PORTS = (55500, 57999)     # host ports of fork computes; a full run uses about 1520
+# Host ports the stack and the computes publish that lie in Linux's ephemeral range (32768-60999): reserved, or an
+# outgoing connection can hold one when docker binds it ("address already in use").
+RESERVED_PORTS = f"50051,{MAIN_PORT},55440,{FORK_PORTS[0]}-{FORK_PORTS[1]}"
 DB = C.DB
 PG_VERSION = "17"          # no compute-node-v18 image is published (see README for the command)
 
@@ -67,7 +71,7 @@ class NeonEnv:
     def __init__(self, out, p):
         self.out, self.p = out, p
         self.tenant = self.golden = None
-        self.next_port = 55500
+        self.next_port = FORK_PORTS[0]
 
     # ------------------------------------------------------------ stack
     def compose(self, *args, check=True):
@@ -90,6 +94,7 @@ class NeonEnv:
         for f in ("pageserver.toml", "identity.toml"):
             run(["cp", f"{COMPOSE_DIR}/pageserver_config/{f}", f"{ROOT}/pageserver/{f}"])
         run(["chmod", "-R", "a+rwX", ROOT])    # the services run as an unprivileged user in their containers
+        sudo("sysctl", "-q", "-w", f"net.ipv4.ip_local_reserved_ports={RESERVED_PORTS}")
         os.chdir(COMPOSE_DIR)
         r = self.compose("build", "-q", "compute1", check=False)
         if r.returncode:
@@ -171,6 +176,8 @@ class NeonEnv:
     def fork(self, parent, name, deadline_s=600):
         """Timed: read the parent's flush LSN on a held connection, create the branch, start its compute,
         first answer."""
+        if self.next_port > FORK_PORTS[1]:
+            raise Fatal(f"more Neon forks than reserved host ports ({FORK_PORTS[0]}-{FORK_PORTS[1]})")
         f = NFork(None, name, self.next_port)
         self.next_port += 1
         drv = parent.driver
