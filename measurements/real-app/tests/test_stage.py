@@ -59,6 +59,7 @@ def fake_snapshot(src, dst, readonly=False):
 
 
 REAL_POPEN = subprocess.Popen
+REAL_INSTALL_KEY = mf.install_key
 
 
 def fake_popen(cmd, *a, **k):
@@ -86,12 +87,14 @@ class InstallRecord(Machine):
     def needed(self, prof):
         return mf.cmd_install(prof, "", check_only=True)
 
-    def test_install_needed_answers_10_and_11_never_0_1_or_2(self):
-        # run.sh reads these two codes; a crash (1) or a usage error (2) is neither.
+    def test_the_install_needed_command_answers_10_and_11_never_0_1_or_2(self):
+        # run.sh reads these two codes as the process's exit (sys.exit(main(argv))); a
+        # crash (1) or a usage error (2) is neither.
         prof = make_profile(self.root)
-        self.assertEqual(self.needed(prof), 10)
-        self.assertEqual(mf.cmd_install(prof, "r1", fresh=True), 0)
-        self.assertEqual(self.needed(prof), 11)
+        with mock.patch.object(mf, "Profile", lambda pdir: prof):
+            self.assertEqual(mf.main(["mf.py", "install-needed", prof.dir]), 10)
+            self.assertEqual(mf.cmd_install(prof, "r1", fresh=True), 0)
+            self.assertEqual(mf.main(["mf.py", "install-needed", prof.dir]), 11)
 
     def test_an_install_that_fails_after_a_good_one_leaves_it_needed(self):
         # The defect: the record of the good install outlived the failed one, which had
@@ -142,6 +145,44 @@ class InstallRecord(Machine):
         self.assertEqual(mf.cmd_install(prof, "r2", fresh=True), 0)
         self.assertEqual(os.listdir(os.path.join(prof.app_root, "home")), [])
 
+    def test_a_refused_install_keeps_the_record_of_the_one_before(self):
+        # With the route closed nothing is installed, so the earlier install still holds.
+        prof = make_profile(self.root)
+        self.assertEqual(mf.cmd_install(prof, "r1", fresh=True), 0)
+        with mock.patch.object(mf, "route_state", lambda: "closed"):
+            self.assertEqual(mf.cmd_install(prof, "r2", fresh=True), 1)
+        self.assertEqual(self.needed(prof), mf.INSTALL_CURRENT)
+
+    def test_the_install_key_decides_current(self):
+        # The source, the node version and the install command each make a kept install
+        # stale; setting each back makes it current again.
+        node = ["v22.1.0"]
+
+        def run(cmd, check=True, capture=False, **k):
+            if cmd == ["node", "-v"]:
+                return types.SimpleNamespace(returncode=0, stdout=node[0] + "\n", stderr="")
+            return fake_run(cmd, check, capture, **k)
+        prof = make_profile(self.root)
+        tar = os.path.join(prof.dir, "source.tar.gz")
+
+        def source(data):
+            with open(tar, "wb") as f:
+                f.write(data)
+        source(b"one")
+        with mock.patch.object(mf, "install_key", REAL_INSTALL_KEY), mock.patch.object(mf, "run", run):
+            self.assertEqual(mf.cmd_install(prof, "r1", fresh=True), 0)
+            self.assertEqual(self.needed(prof), mf.INSTALL_CURRENT)
+            source(b"two")
+            self.assertEqual(self.needed(prof), mf.INSTALL_NEEDED)
+            source(b"one")
+            node[0] = "v24.0.0"
+            self.assertEqual(self.needed(prof), mf.INSTALL_NEEDED)
+            node[0] = "v22.1.0"
+            prof.p["install"] = {"command": "i2"}
+            self.assertEqual(self.needed(prof), mf.INSTALL_NEEDED)
+            prof.p["install"] = {"command": "i"}
+            self.assertEqual(self.needed(prof), mf.INSTALL_CURRENT)
+
 
 class ProfileShape(unittest.TestCase):
     def test_outbound_expected_must_hold_two_counts(self):
@@ -156,11 +197,10 @@ class ProfileShape(unittest.TestCase):
 
 
 class Stage(Machine):
-    def stage(self, mode="quick", run_name="r1", **extra):
-        prof = make_profile(self.root, **extra)
-        st = mf.StageA(prof, mode, run_name)
-        os.makedirs(st.out)
-        os.makedirs(st.private)
+    def stage(self, mode="quick", run_name="r1", prof=None, **extra):
+        st = mf.StageA(prof or make_profile(self.root, **extra), mode, run_name)
+        os.makedirs(st.out, exist_ok=True)
+        os.makedirs(st.private, exist_ok=True)
         return st
 
 
@@ -281,6 +321,19 @@ class BuildMeasuredInRun(Stage):
         st.phase_build()
         self.assertEqual(self.measured_checks(st), [])
         self.assertEqual([s["measured_in_run"] for s in st.samples if s["kind"] in ("install", "build")], [0, 0])
+
+    def test_a_full_run_builds_on_the_record_its_own_install_wrote(self):
+        # A build that needs no network, on the record cmd_install wrote (not one written
+        # by the test): the stage reads the fields the install writes.
+        prof = make_profile(self.root)
+        self.assertEqual(mf.cmd_install(prof, "r1", fresh=True), 0)
+        st = self.stage("full", "r1", prof=prof)
+        with mock.patch.object(mf, "settle", lambda: None), mock.patch.object(mf, "drop_caches", lambda: None):
+            st.phase_build()
+        self.assertEqual(self.measured_checks(st), [{"check": "build_measured_in_run", "ok": True, "measured": 1}])
+        builds = [s for s in st.samples if s["kind"] == "build"]
+        self.assertEqual(len(builds), st.n["builds"])
+        self.assertEqual({(s["network"], s["measured_in_run"]) for s in builds}, {(0, 1)})
 
 
 if __name__ == "__main__":

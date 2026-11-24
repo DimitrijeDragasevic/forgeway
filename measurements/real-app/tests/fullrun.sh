@@ -177,6 +177,13 @@ fullrun interrupt-twice FAKE_STAGE=interrupt_twice
 result "$([[ $RC == 130 && $TERM_OUT == *"stopped early"* && $VM_END == Stopped && ! -e $FAKE/state/second-signal \
   && $(cleanup_order "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
   "interrupt-twice: a second signal during the cleanup's scrub is ignored; the VM is still stopped and the exit is 130"
+# A cleanup command that hangs is ended at the cleanup's time limit: the run goes on to
+# stop the VM and exits 130, long before the hung command would have ended.
+t0=$SECONDS
+fullrun interrupt-hang FAKE_STAGE=interrupt_hang MF_CLEANUP_LIMIT=2
+result "$([[ $RC == 130 && $((SECONDS - t0)) -lt 30 && $TERM_OUT == *"scrub in the VM failed"* && $VM_END == Stopped \
+  && $(cleanup_order "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
+  "interrupt-hang: a hung scrub in the cleanup is ended at its time limit; the VM is still stopped and the exit is 130"
 # A check for an install that fails (neither answer) stops a quick run before any install.
 fullrun install-check-fails FAKE_INSTALL=crash -- --quick
 refused install-check-fails "checking whether an install is needed failed (exit 1)"

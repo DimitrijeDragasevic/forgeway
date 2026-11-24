@@ -36,7 +36,8 @@ if [ ! -x "/opt/node-v$NODE_VERSION/bin/node" ]; then
   curl -fsSL -o "$tmp/$f" "https://nodejs.org/dist/v$NODE_VERSION/$f"
   curl -fsSL -o "$tmp/SHASUMS256.txt" "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
   (cd "$tmp" && grep " $f\$" SHASUMS256.txt | sha256sum -c - >/dev/null)
-  rm -rf "/opt/node-v$NODE_VERSION.new" && mkdir "/opt/node-v$NODE_VERSION.new"
+  rm -rf "/opt/node-v$NODE_VERSION.new"
+  mkdir "/opt/node-v$NODE_VERSION.new"
   tar -xJf "$tmp/$f" -C "/opt/node-v$NODE_VERSION.new" --strip-components=1
   rm -rf "/opt/node-v$NODE_VERSION"
   mv "/opt/node-v$NODE_VERSION.new" "/opt/node-v$NODE_VERSION"
@@ -48,7 +49,8 @@ for b in node npm npx; do ln -sf "/opt/node-v$NODE_VERSION/bin/$b" "/usr/local/b
 # beside its place and moved there whole, for the same reason.
 mkdir -p /opt/mf-browsers
 if [ ! -d /opt/mf-tools/node_modules/playwright ]; then
-  rm -rf /opt/mf-tools.new && mkdir /opt/mf-tools.new
+  rm -rf /opt/mf-tools.new
+  mkdir /opt/mf-tools.new
   (cd /opt/mf-tools.new && echo '{"private":true}' > package.json \
     && npm install --no-fund --no-audit --ignore-scripts "playwright@$PLAYWRIGHT_VERSION" >/dev/null)
   rm -rf /opt/mf-tools

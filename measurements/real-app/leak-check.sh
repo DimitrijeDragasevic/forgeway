@@ -7,10 +7,16 @@
 #                                                              untracked, results/ and PATHs
 #   leak-check.sh [--exclude DIR]... NAMES_DIR range BASE..TIP every commit in the range:
 #                                                              author and committer, message,
-#                                                              and every diff as text (binary
-#                                                              files and merges included);
-#                                                              prints how many commits it
-#                                                              read and fails on none
+#                                                              every diff as text (binary
+#                                                              files included) and a merge's
+#                                                              own changes, a binary file a
+#                                                              merge adds or settles read
+#                                                              whole; prints how many commits
+#                                                              it read and fails on none
+#
+# In a range, the words git writes around the content are not read: the commit's hash,
+# the diff header's words (its paths are read), index and mode lines and the
+# no-newline marker. Every other line is.
 #
 # NAMES_DIR holds the lists the VM wrote for one run (mf.py write_names):
 #   catalog.txt  every name the restored database defines
@@ -19,7 +25,8 @@
 #   allow.txt    the profile's leak_allow
 #   manifest.txt each list's line count and sha256, as the VM computed them
 # The copies must match the manifest, which must name each list once, or the check fails
-# before scanning; a folder without a manifest (put together by hand) fails too.
+# before scanning; a folder without a manifest fails too. This stops an incomplete or
+# hand-made folder used by accident; it does not prove that a run wrote the folder.
 #
 # The rule. Text and names are compared after lower-casing and removing "_" and "-".
 #   A private name is always checked and is found as a whole token (a run of letters,
@@ -54,8 +61,8 @@ DICT=/usr/share/dict/words
 for f in catalog profile private allow; do
   [[ -r $NAMES/$f.txt ]] || { echo "leak check: a names list is missing" >&2; exit 1; }
 done
-# Only a names folder a run wrote is accepted: its manifest names each of the four
-# lists once, with the count and hash the copy must have.
+# The manifest names each of the four lists once, with the count and hash the copy
+# must have.
 if [[ ! -r $NAMES/manifest.txt ]]; then
   echo "names lists: no manifest; use the names folder of a run (<run folder>/vm/names)"; exit 1
 fi
@@ -98,10 +105,11 @@ case $MODE in
     # An empty range passes nothing: on main after a merge, BASE..HEAD with the default
     # base holds no commit.
     ((commits > 0)) || { echo "leak check: the range holds no commit; name the base (BASE..TIP)" >&2; exit 1; }
-    # Who made each commit, the message, and every diff as text (binary files too, and a
-    # merge's own changes).
-    git -C "$top" log -p --cc --text --no-color --no-ext-diff --no-mailmap \
-      --format='commit %H%nauthor %an <%ae>%ncommitter %cn <%ce>%n%B' "$1" > "$work/range.txt" \
+    # Each commit opens with a line of a NUL and its hash; then who made it and the
+    # message, with no label words, up to a line holding only a NUL; then every diff as
+    # text, with a rename shown as a deletion and an addition.
+    git -C "$top" -c core.quotePath=false log -p --cc --text --no-renames --no-color --no-ext-diff \
+      --no-mailmap --format='%x00%H%n%an <%ae>%n%cn <%ce>%n%B%n%x00' "$1" > "$work/range.txt" \
       || { echo "leak check: reading the range failed" >&2; exit 1; }
     printf 'range\0%s\0' "$top" > "$list"
     ;;
@@ -176,23 +184,76 @@ perl -e '
   if (@paths && $paths[0] eq "range") {
     my $top = $paths[1];
     my @rel = map { my $x = $_; (index($x, "$top/") == 0) ? substr($x, length($top) + 1) . "/" : () } @excl;
+    # A path as git prints it, quoted when it holds a quote, a backslash or a control
+    # character.
+    sub unquote {
+      my $s = shift;
+      return $s unless $s =~ s/^"(.*)"$/$1/s;
+      my %esc = (a => "\a", b => "\b", f => "\f", n => "\n", r => "\r", t => "\t", v => "\x0b", q{"} => q{"}, "\\" => "\\");
+      $s =~ s{\\([0-7]{3}|.)}{length($1) == 3 ? chr(oct $1) : ($esc{$1} // $1)}ge;
+      return $s;
+    }
+    sub excluded { my $p = shift; return scalar grep { index($p, $_) == 0 } @rel }
     open my $fh, "<", "$work/range.txt" or die;
-    my ($ln, $file, $skip) = (0, "", 0);
+    # $part: "message" (who made the commit and its message), "header" (the lines git
+    # writes before a diff'"'"'s first hunk) or "hunk".
+    my ($ln, $commit, $part, $file, $skip, @blobs) = (0, "", "", "", 0);
     while (my $line = <$fh>) {
       $ln++;
-      if ($line =~ m{^diff --git a/(\S+) b/(\S+)}) {
-        my ($pa, $pb) = ($1, $2); $file = $pb; $skip = grep { index($pa, $_) == 0 || index($pb, $_) == 0 } @rel;
+      if ($line =~ /^\0([0-9a-f]{40})$/) { ($commit, $part, $file, $skip) = ($1, "message", "", 0); next }
+      if ($part eq "message") {
+        if ($line eq "\0\n") { $part = "" } else { scan_line($line, "range:$ln", \@hits) }
+        next;
+      }
+      # A diff header: only the paths are read, not the words git writes around them.
+      if ($line =~ /^diff --git (.+)$/) {
+        my $rest = $1;
+        my $l = length $rest;
+        my $p = substr($rest, 2, ($l - 5) / 2);
+        $file = ($l % 2 && $rest eq "a/$p b/$p") ? $p
+          : ($rest =~ /^("(?:[^"\\]|\\.)*") "/) ? substr(unquote($1), 2) : $rest;
+        ($part, $skip) = ("header", excluded($file));
         $scanned++;
-      } elsif ($line =~ m{^diff --(?:cc|combined) (\S+)}) {
-        my $p = $1; $file = $p; $skip = grep { index($p, $_) == 0 } @rel;
+        scan_line($rest, "range:$ln", \@hits) unless $skip;
+        next;
+      }
+      if ($line =~ /^diff --(?:cc|combined) (.+)$/) {
+        $file = unquote($1);
+        ($part, $skip) = ("header", excluded($file));
         $scanned++;
-      } elsif ($line =~ /^commit [0-9a-f]{40}$/) {
-        $skip = 0;
+        scan_line($file, "range:$ln", \@hits) unless $skip;
+        next;
       }
       next if $skip;
+      if ($part eq "header") {
+        $part = "hunk" if $line =~ /^@@/;
+        # git'"'"'s fixed lines: hashes, modes.
+        next if $line =~ /^index [0-9a-f]+(?:,[0-9a-f]+)*\.\.[0-9a-f]+(?: [0-7]{6})?$/
+          || $line =~ /^(?:(?:new|deleted) file mode|old mode|new mode|mode) [0-7]{6}(?:,[0-7]{6})*(?:\.\.[0-7]{6})?$/;
+        # A merge'"'"'s combined diff of a file git takes for binary shows no content, even
+        # with --text: the file as the merge left it is read whole below.
+        if ($line eq "Binary files differ\n") { push @blobs, [$commit, $file, $ln]; next }
+      } elsif ($line eq "\\ No newline at end of file\n") {
+        next;
+      }
       scan_line($line, "range:$ln", \@hits);
     }
     close $fh;
+    for my $b (@blobs) {
+      my ($c, $p, $at) = @$b;
+      # The file in the merge'"'"'s tree; one the merge deletes leaves nothing to read.
+      open my $th, "-|", "git", "-C", $top, "ls-tree", "-z", $c, "--", $p or do { $unreadable++; next };
+      my $entry = do { local $/; <$th> } // "";
+      close $th or do { $unreadable++; next };
+      my ($obj) = grep { defined } map { /^[0-7]{6} blob ([0-9a-f]+)\t(.*)$/s && $2 eq $p ? $1 : undef } split /\0/, $entry;
+      next unless defined $obj;
+      open my $bh, "-|", "git", "-C", $top, "cat-file", "blob", $obj or do { $unreadable++; next };
+      my $n = 0;
+      while (my $line = <$bh>) { $n++; scan_line($line, "range:$at merge file line $n", \@hits) }
+      close $bh or $unreadable++;
+      $scanned++;
+    }
+    printf "unreadable files: %d\n", $unreadable;
   } else {
     my %seen;
     for my $p (@paths) {

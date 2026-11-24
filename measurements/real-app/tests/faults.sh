@@ -58,8 +58,8 @@ printf 'qzxwidget_vault\nkind\nqzx_spared_col\n' > "$names/catalog.txt"
 printf 'api\n' > "$names/profile.txt"
 printf 'Kestrelmoor\n' > "$names/private.txt"
 printf 'kestrelmoor\nQzxSpared-Col\n' > "$names/allow.txt"   # never covers a private name
-manifest() { for f in catalog profile private allow; do
-  echo "$f.txt $(grep -c '' "$names/$f.txt") $(shasum -a 256 "$names/$f.txt" | cut -c1-64)"; done > "$names/manifest.txt"; }
+manifest() { local d=${1:-$names} f; for f in catalog profile private allow; do
+  echo "$f.txt $(grep -c '' "$d/$f.txt") $(shasum -a 256 "$d/$f.txt" | cut -c1-64)"; done > "$d/manifest.txt"; }
 manifest
 mkdir "$WORK/scan"
 echo "plain words: kind, api, the price of a widget" > "$WORK/scan/clean.txt"
@@ -91,7 +91,7 @@ echo "extra" >> "$names/catalog.txt"
 result "$([[ $? == 1 ]] && grep -q "do not match" "$WORK/out" && echo 1 || echo 0)" "names copy differs from the machine's manifest: the leak check fails"
 manifest
 
-# Only a names folder a run wrote is accepted: one put together by hand has no manifest.
+# A names folder without a manifest, or with one that leaves a list out, is refused.
 mv "$names/manifest.txt" "$WORK/manifest.kept"
 "$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
 result "$([[ $? == 1 ]] && grep -q "no manifest" "$WORK/out" && echo 1 || echo 0)" "names folder without a manifest: the leak check fails"
@@ -153,6 +153,35 @@ echo "a qzxwidget_vault line" > "$cc/s/merged.txt"; gitc add -A; MERGE=$side com
 result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
   "range scan, catalog name added by a merge itself: fails"
 gitc reset -q --hard "$tip"; gitc branch -q -D side
+# A merge's combined diff shows no content for a binary file, even as text; the scan
+# reads the file as the merge left it. First a binary file neither parent has.
+gitc checkout -q -b side; commit "a side commit"; side=$(gitc rev-parse HEAD)
+gitc checkout -q slice
+printf 'bin\0ary qzxwidget_vault\n' > "$cc/s/merged.bin"; gitc add -A; MERGE=$side commit "a merge"
+"$cc/s/leak-check.sh" "$names" range main..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, catalog name in a binary file a merge adds: fails"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+# Then a binary file both parents changed, which the merge settles with a name in it.
+printf 'v0\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a binary file"
+gitc checkout -q -b side; printf 'v1\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a side change"; side=$(gitc rev-parse HEAD)
+gitc checkout -q slice; printf 'v2\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a change"
+printf 'v3\0 qzxwidget_vault\n' > "$cc/s/both.bin"; gitc add -A; MERGE=$side commit "a merge"
+"$cc/s/leak-check.sh" "$names" range main..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, catalog name in a binary file a merge settles between two changes: fails"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+# The scan reads what a commit holds, not the words written around it: made-up checked
+# names inside the words of a commit's old identity lines, inside the no-newline marker,
+# and inside the commit's hash and its index line. A clean commit gives no hit.
+printf 'plain words' > "$cc/s/nonl.txt"; gitc add -A; commit "plain words"
+lab=$WORK/names-labels; mkdir "$lab"; : > "$lab/profile.txt"; : > "$lab/private.txt"; : > "$lab/allow.txt"
+{ printf 'ommi\nutho\nitte\newli\n'; gitc rev-parse HEAD | cut -c1-8; gitc rev-parse HEAD:s/nonl.txt | cut -c1-7; } > "$lab/catalog.txt"
+manifest "$lab"
+"$cc/s/leak-check.sh" "$lab" range HEAD~1..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -qx 'commits read: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, checked names only in the words around a clean commit: no hit"
+gitc reset -q --hard "$tip"
 commit "touches the Kestrelmoor case"
 "$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
 result "$([[ $? == 1 ]] && grep -qx '  hits: 1' "$WORK/out" && grep -qx 'commit check: FAILED' "$WORK/out" && echo 1 || echo 0)" \
@@ -169,6 +198,18 @@ result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, catalog name in an 
 rm -r "$cc/s/results"
 "$cc/s/commit-check.sh" "$names" absent-base > "$WORK/out" 2>/dev/null
 result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, a base that does not exist: fails"
+
+# The commit check on this slice itself, with a real profile's names, when MF_REAL_NAMES
+# names the names folder of its newest run (MF_REAL_BASE, default main). Only the counts
+# are printed; the hits (positions and entry numbers) go to the file MF_REAL_HITS names.
+if [[ -n ${MF_REAL_NAMES:-} ]]; then
+  "$SLICE/commit-check.sh" "$MF_REAL_NAMES" "${MF_REAL_BASE:-main}" > "$WORK/out" 2> "${MF_REAL_HITS:-/dev/null}"
+  rc=$?
+  sed 's/^/  /' "$WORK/out"
+  result "$([[ $rc == 0 ]] && echo 1 || echo 0)" "commit check of this slice with the real names: passes (exit $rc)"
+else
+  echo "NOT RUN commit check of this slice with the real names: MF_REAL_NAMES names no names folder"
+fi
 
 # ------------------------------------------------------------------ provenance
 # The slice hash covers the files a run uses: README.md, whose results table is written

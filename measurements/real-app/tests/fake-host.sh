@@ -17,7 +17,8 @@
 #   FAKE_BUSY       yes: an earlier stage unit is active
 #   FAKE_STAGE      ok (default), failed, planted, word, no_names, no_exit, foreign_exit, stray,
 #                   interrupt: the stage keeps running and run.sh gets a TERM while it waits,
-#                   or interrupt_twice: the same, and a second TERM during the cleanup's scrub
+#                   or interrupt_twice: the same, and a second TERM during the cleanup's scrub,
+#                   or interrupt_hang: the same, and the cleanup's scrub hangs for 60 s
 #   FAKE_POWER      ac (default) or battery: power at the start of the run
 #   FAKE_POWER_END  battery: power turns to battery while the stage runs
 #   FAKE_SLEEP      yes: the power log holds a sleep during the stage
@@ -129,6 +130,7 @@ stage() {
     no_exit) ;;
     interrupt) touch "$st/interrupt" "$st/stage-active" ;;
     interrupt_twice) touch "$st/interrupt" "$st/stage-active" "$st/second-signal" ;;
+    interrupt_hang) touch "$st/interrupt" "$st/stage-active" "$st/hang-scrub" ;;
     foreign_exit) echo "another-run 0" > "$vr/exit" ;;
     *) echo "$run $rc" > "$vr/exit" ;;
   esac
@@ -148,8 +150,15 @@ case $cmd in
   python3)
     case $3 in
       scrub)
-        # The second interrupt: the scrub after the stage (the cleanup's) sends run.sh a TERM.
-        if [[ -e $st/second-signal ]]; then rm -f "$st/second-signal"; kill -TERM "$PPID"; fi
+        # The second interrupt: the scrub after the stage (the cleanup's) sends run.sh a
+        # TERM. The cleanup runs it under a time limit, so run.sh is its grandparent.
+        if [[ -e $st/second-signal ]]; then
+          rm -f "$st/second-signal"
+          p=$PPID; [[ $(ps -o comm= -p "$p") != *perl* ]] || p=$(ps -o ppid= -p "$p" | tr -d ' ')
+          kill -TERM "$p"
+        fi
+        # A cleanup's scrub that hangs, until its time limit ends it.
+        if [[ -e $st/hang-scrub ]]; then rm -f "$st/hang-scrub"; exec /bin/sleep 60; fi
         exit 0 ;;
       install-needed)   # 10 needed, 11 current, as mf.py answers
         case ${FAKE_INSTALL:-reuse} in

@@ -55,7 +55,11 @@ included). It starts the VM if it is stopped, stops it again at the end, and sam
 `limactl list` and the power source every 30 s. On an interrupt (INT or TERM) it
 stops the stage's unit in the VM, then removes every copy of the subject's data from
 the VM, then stops the VM, and exits 130. A second interrupt during that cleanup is
-ignored, so the cleanup always finishes.
+ignored. Each command of the cleanup is ended after 300 s (`MF_CLEANUP_LIMIT`), so
+a hung one cannot keep the cleanup from going on to stop the VM. A scrub ended that
+way prints `scrub in the VM failed` and can leave the subject's data on the stopped
+VM's disk, which the next run's own scrub removes before it copies anything in; a
+`limactl stop` ended that way leaves the VM running.
 
 A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these holds
 (`reject_reasons` in `lib.sh`):
@@ -148,7 +152,9 @@ also drop the page cache.
    id and commit. An install first removes the record of the one before and its window
    file, then the trees, and empties the application user's home, which holds the
    package manager's cache, so that no install starts from what an earlier one
-   fetched; the harness's own tools are under `/opt`, outside it. The record
+   fetched; the harness's own tools are under `/opt`, outside it. The home is emptied
+   at an install only: every build and server run after it shares it, so a build can
+   find what an earlier build or server run left there. The record
    (`install.json`) is written last, under a temporary name and then renamed, once the
    install and a network build are complete: an install that fails or is cut off
    leaves no record, and the next run installs again. A quick run reuses a current
@@ -303,9 +309,10 @@ the word's length.
 
 `leak-check.sh` runs after every run, before results are accepted. Its names are
 the lists the VM wrote for the run, which the host checks against the VM's line
-counts and hashes (`manifest.txt`) before scanning. Only a names folder a run wrote
-is accepted: one without a manifest, or whose manifest does not name each of the four
-lists once, fails the check. The lists:
+counts and hashes (`manifest.txt`) before scanning. A folder without a manifest, or
+whose manifest does not name each of the four lists once, fails the check. This stops
+an incomplete folder, or one put together by hand, used by accident; it does not
+prove that a run wrote the folder. The lists:
 
 - every name the restored database defines (relations, columns, constraints,
   triggers, functions, schemas and types; nothing an extension brings), and the
@@ -338,17 +345,19 @@ reports counts only (`leak-check.txt`). A hit goes to the private folder as file
 line and the name's position in its list, never the name.
 
 `leak-check.sh NAMES_DIR range BASE..TIP` scans every commit in a range the same
-way: its author's and committer's names and addresses, its message, and every diff
-read as text, binary files and a merge's own changes included. It prints how many
-commits it read and fails when the range holds none. `commit-check.sh NAMES_DIR
+way: its author's and committer's names and addresses, its message, every diff read
+as text, binary files included, and a merge's own changes. A binary file that a merge
+adds or settles, which git shows without its content, is read whole as the merge left
+it. The words written around the content are not read: the commit's hash, the words
+of a diff header (its paths are read), index and mode lines and the no-newline
+marker. It prints how many commits it read and fails when the range holds none. `commit-check.sh NAMES_DIR
 [BASE]` runs it over `BASE..HEAD` (`main` by default; after the merge, on `main`, name
 the base) and over this directory's working tree, `results/` included, and passes
 only with 0 hits in both. It is the gate before every commit of this slice, with the
 names folder of the real profile's latest run (`<notes_dir>/<run id>/vm/names`);
-after a real profile's run, `run.sh` prints that command as its last message. A check
-that includes the profile's private names needs the names folder of a run made after
-the private list was filled, which the real quick run will give; hand-made folders
-are no longer accepted.
+after a real profile's run, `run.sh` prints that command as its last message. The
+gate checks private names only with a names folder written after the profile's
+private list was filled.
 
 ## Fault tests
 
@@ -368,7 +377,13 @@ are no longer accepted.
     binary file, each taken out by a later commit; a name in an uncommitted results
     file; a base that does not exist; and a range with no commit (each fails it); and
     a clean branch (passes, with 1 commit read);
-  - the range scan alone: a name that only a merge's own change adds (fails);
+  - the range scan alone: a name that only a merge's own change adds, in a text
+    file, in a binary file the merge adds and in a binary file it settles between two
+    changes (each fails); and made-up checked names only inside the words around a
+    clean commit (no hit);
+  - with `MF_REAL_NAMES` naming the names folder of a real profile's newest run, the
+    commit check of this slice itself, which prints its counts and writes its hits to
+    the file `MF_REAL_HITS` names; without it, a `NOT RUN` line;
   - the slice hash: a change to this README or to `results/` leaves it, a change to
     `run.sh` moves it;
   - a word outside the vocabulary in results (the vocabulary check fails), and on
@@ -390,14 +405,18 @@ different object counts each fail; and a quick run makes at least two of every l
 a full run repeats.
 
 `tests/test_stage.py` tests `guest/mf.py` without a VM, with the machine's commands
-replaced: `install-needed` answers 10 and 11; an install or a network build that fails
-after a good install, and an install cut off while writing its record, each leave the
-install needed; a new install removes the earlier window file and empties the home;
+replaced: `mf.py install-needed` returns 10 and 11 from `main`, which is the process's
+exit; an install or a network build that fails after a good install, and an install
+cut off while writing its record, each leave the install needed; an install refused
+with the route closed keeps the earlier one current; the source, the node version
+and the install command each make a kept install stale; a new install removes the
+earlier window file and empties the home;
 `outbound_expected` must hold two counts; a failed first or second reading of the
 counters, a counter without a number, a missing counter and an end check that cannot
 run each end the stage with failed checks and its outputs written, in the vocabulary;
 and `build_measured_in_run` fails a full run on another run's install, passes on its
-own, and is not checked in a quick run.
+own (also for a build without network, on the record the install wrote), and is not
+checked in a quick run.
 
 `tests/fullrun.sh` runs `run.sh` without `--quick`, under `/bin/bash` (bash 3.2 on a
 Mac), so that no line of a full run executes for the first time in a full run. It
@@ -414,7 +433,8 @@ outside one. Its scenarios:
 - interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,
   scrubs the VM and stops it, in that order, exits 130 and writes nothing to
   `results/`; a second TERM during the cleanup's scrub is ignored and the VM is still
-  stopped;
+  stopped; a cleanup scrub that hangs is ended at the cleanup's time limit, and the VM
+  is still stopped;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
   a bad run name, uncommitted slice files, an existing private folder, `lima.yaml`
@@ -484,6 +504,9 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
   `StageA.run`; the offline tests replace the probes), and the SQL that leaves date
   and time columns out of the second fingerprint (`TIME_COLUMNS`; the offline tests
   give the comparison its fingerprints).
+- The VM's setup script (`guest/setup.sh`) is run only in the VM, while the VM does
+  not carry its marker (`/var/lib/mf/setup-v2`); no offline test runs it, and the
+  planned runs do not either, because the VM already carries the marker.
 - The leak check finds names, not content written without them (for example a
   number copied from a page). The vocabulary check limits output to the harness's
   own words, numbers and hashes; it cannot tell a number copied from a page from a

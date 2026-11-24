@@ -16,7 +16,8 @@
 # terminal.
 #
 # Environment: MF_RUN_NAME names the run (default: date, time and process id); MF_FAULT=route_open,
-# for tests/faults.sh only, leaves the route open (sample only; the run is never accepted).
+# for tests/faults.sh only, leaves the route open (sample only; the run is never accepted);
+# MF_CLEANUP_LIMIT, the seconds after which a command of the cleanup is ended (default 300).
 set -euo pipefail
 
 SLICE=$(cd "$(dirname "$0")" && pwd -P)
@@ -72,6 +73,8 @@ if [[ -n $FAULT ]]; then
 fi
 RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 [[ $RUN_NAME =~ ^[0-9a-z-]+$ ]] || die "the run id must be lower-case letters, digits and dashes"
+CLEANUP_LIMIT=${MF_CLEANUP_LIMIT:-300}
+[[ $CLEANUP_LIMIT =~ ^[1-9][0-9]*$ ]] || die "MF_CLEANUP_LIMIT must be a number of seconds"
 
 DIRTY_START=$(slice_dirty)
 [[ $MODE == quick || $DIRTY_START == 0 ]] || die "refusing a full run: the slice has uncommitted changes"
@@ -83,7 +86,25 @@ OUT=$PRIV/out
 mkdir "$OUT"
 say "profile $NAME, $MODE run $RUN_NAME"
 
-vm() { limactl shell --workdir / "$VM" -- "$@" 2>>"$PRIV/vm-stderr.log"; }
+# limited SECONDS COMMAND...: runs COMMAND in a process group of its own, with no input,
+# and kills that group after SECONDS. The cleanup ignores INT and TERM, and so do its
+# commands; this limit is what ends a hung one.
+limited() {
+  perl -e '
+    my $t = shift;
+    defined(my $pid = fork) or exit 127;
+    if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127 }
+    $SIG{ALRM} = sub { kill "KILL", -$pid };
+    alarm $t;
+    1 while waitpid($pid, 0) == -1 && $!{EINTR};
+    exit($? & 127 ? 128 + ($? & 127) : $? >> 8);' "$@" </dev/null
+}
+# LIMIT is set during the cleanup only.
+LIMIT=''
+vm() {
+  if [[ -n $LIMIT ]]; then limited "$LIMIT" limactl shell --workdir / "$VM" -- "$@" 2>>"$PRIV/vm-stderr.log"
+  else limactl shell --workdir / "$VM" -- "$@" 2>>"$PRIV/vm-stderr.log"; fi
+}
 export COPYFILE_DISABLE=1
 untar() { vm sudo tar --no-same-owner --warning=no-unknown-keyword -C "$1" -xf -; }
 # Lines from the VM reach the terminal only through the vocabulary filter.
@@ -146,9 +167,11 @@ open_route() {
 finish() {
   local rc=$?
   # A second Ctrl-C or kill during the cleanup is ignored: it must not leave the
-  # subject's data or a running VM behind.
+  # subject's data or a running VM behind. Each command is ended after CLEANUP_LIMIT
+  # seconds instead, so that a hung one cannot keep the VM from being stopped.
   trap - EXIT
   trap '' INT TERM
+  LIMIT=$CLEANUP_LIMIT
   if [[ -n $UNIT ]]; then vm sudo systemctl stop "$UNIT" >/dev/null 2>&1 || true; fi
   if ((ROUTE_FAULT)); then
     vm sudo bash -c 'bash /opt/mf/net.sh close && networkctl reconfigure eth0' >/dev/null 2>&1 || true
@@ -163,7 +186,7 @@ finish() {
   if [[ -n $SAMPLER ]]; then kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; fi
   if ((STARTED_HERE)); then
     say "stopping the VM"
-    limactl stop "$VM" >>"$PRIV/limactl.log" 2>&1 || true
+    limited "$LIMIT" limactl stop "$VM" >>"$PRIV/limactl.log" 2>&1 || true
   fi
   ((DONE)) || echo "[run] stopped early; the run's files are in its private folder" >&2
   [[ -z $GATE_MSG ]] || say "$GATE_MSG"
