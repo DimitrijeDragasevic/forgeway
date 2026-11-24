@@ -1,0 +1,14 @@
+#!/bin/bash
+# Stand-in for pmset in test.sh's full-run proofs (read-only queries only).
+#   -g batt   draws from MF_STUB_POWER ('AC Power' by default); the battery line carries an id, as on a real host
+#   -g log    no Sleep entry; MF_STUB_SLEEP=1 adds one dated now; MF_STUB_LOG_FAIL=1 makes the read fail
+set -u
+case "$*" in
+  "-g batt") printf "Now drawing from '%s'\n -InternalBattery-0 (id=4242)\t100%%; charged; 0:00 remaining present: true\n" "${MF_STUB_POWER:-AC Power}" ;;
+  "-g log")
+    [ "${MF_STUB_LOG_FAIL:-0}" = 1 ] && exit 1
+    echo "2000-01-01 00:00:00 +0000 Wake                	Wake from Normal Sleep"
+    [ "${MF_STUB_SLEEP:-0}" = 1 ] && echo "$(date '+%Y-%m-%d %H:%M:%S') +0000 Sleep               	Entering Sleep state"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') +0000 Assertions          	PID 1 Created" ;;
+  *) echo "stub pmset: unexpected call: $*" >&2; exit 1 ;;
+esac

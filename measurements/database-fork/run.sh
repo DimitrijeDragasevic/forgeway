@@ -12,12 +12,9 @@
 # output replaces the accepted one only when the guest run and its checks passed, the host did not sleep, and the
 # sleep log could be read throughout; otherwise it is moved to rejected/ (not committed). A full run refuses to
 # start on battery power, with uncommitted changes in this directory, or while another mf-* machine runs, and is
-# rejected when any sample of `limactl list` taken during it shows another mf-* machine running.
-# Test-only inputs, which can only make a run fail: MF_TEST_FORCE_BATTERY=1 (reads the power source as battery),
-# MF_TEST_GUEST_FAIL=1 (the guest records its arguments and exits 1 without measuring), MF_TEST_SLEEP_SINCE=<date>
-# (looks for Sleep entries from that earlier time on), MF_TEST_PLANT_USER=1 (puts the host user name and the battery line with its id in result files),
-# MF_TEST_REQUIRE_ALONE=1 with MF_TEST_FAKE_RUNNING=<name> (applies the full run's made-alone rule to a quick run, and
-# lists a machine of that name as Running in every sample).
+# rejected when any sample of `limactl list` taken during it shows another mf-* machine running or fails.
+# Test-only input, which can only make a run fail: MF_TEST_GUEST_FAIL=1 (the guest records its arguments and exits 1
+# without measuring). test.sh runs the full-run path against stand-ins for limactl and pmset (test-host/).
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 VM=mf-database-fork
@@ -55,24 +52,22 @@ if [ $NODUMP = 0 ]; then
 fi
 [ ${#SUBJECTS[@]} -gt 0 ] || { echo "nothing to run" >&2; exit 2; }
 
-others_running() { # other mf-* machines that are Running, one per line
-  { limactl list --format '{{.Name}} {{.Status}}'; [ -n "${MF_TEST_FAKE_RUNNING:-}" ] && echo "$MF_TEST_FAKE_RUNNING Running"; } |
-    awk -v me="$VM" '$1 ~ /^mf-/ && $1 != me && $2 == "Running" {print $1}'
+others_running() { # other mf-* machines that are Running, on one line; exit 1 when the listing failed
+  local l; l=$(limactl list --format '{{.Name}} {{.Status}}') || return 1
+  printf '%s\n' "$l" | awk -v me="$VM" '$1 ~ /^mf-/ && $1 != me && $2 == "Running" {printf "%s%s", sep, $1; sep = " "}'
 }
 power_line() { pmset -g batt | sed -n 2p | sed -e 's/ *(id=[0-9]*)//' -e 's/^[[:space:]]*//'; }
 power_source() {
-  [ "${MF_TEST_FORCE_BATTERY:-0}" = 1 ] && { echo "Battery Power"; return; }
   pmset -g batt | head -1 | sed -n "s/.*'\(.*\)'.*/\1/p"
 }
 if [ $QUICK = 0 ]; then
   P=$(power_source)
   [ "$P" = "AC Power" ] || { echo "refusing a full run: the host draws from '$P', not 'AC Power'" >&2; exit 4; }
-  N=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
+  N=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ') || { echo "refusing a full run: git status failed" >&2; exit 4; }
   [ "$N" = 0 ] || { echo "refusing a full run: $N uncommitted change(s) in measurements/database-fork" >&2; exit 4; }
-  O=$(others_running | tr '\n' ' ')
+  O=$(others_running) || { echo "refusing a full run: limactl list failed, so other machines cannot be ruled out" >&2; exit 4; }
   [ -z "$O" ] || { echo "refusing a full run: other machines are running: $O" >&2; exit 4; }
 fi
-ALONE=$([ $QUICK = 0 ] || [ "${MF_TEST_REQUIRE_ALONE:-0}" = 1 ] && echo 1 || echo 0)
 command -v limactl >/dev/null || { echo "limactl not found (brew install lima)" >&2; exit 1; }
 
 # ---- VM: Ubuntu 24.04 arm64, vz, 4 CPUs, 4 GiB, 20 GiB root disk, a 110 GiB sparse raw data disk, no host mounts
@@ -128,21 +123,26 @@ sleep_entries() { # since "YYYY-MM-DD HH:MM:SS": prints Sleep entries; exit 1 wh
   [ -n "$out" ] || return 1
   printf '%s\n' "$out" | awk -v s="$1" '($1" "$2) >= s && $4 == "Sleep"'
 }
+sample() { # one line in $SAMPLES: the other mf-* machines running now, or that the listing failed ($1: a suffix)
+  local o
+  if o=$(others_running); then [ -n "$o" ] && NOT_ALONE="${NOT_ALONE:-$o}"; else o="listing failed"; LIST_FAILED=1; fi
+  echo "$(date '+%H:%M:%S') ${o:-none}$1" >> "$SAMPLES"
+}
 vm_list() { limactl list --format '{{.Name}} {{.Status}} cpus={{.CPUs}} memory={{.Memory}}'; }
 
 mkdir -p "$RESULTS" "$REJECTED"
 RC=0
-for entry in "${SUBJECTS[@]}"; do
+for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   NAME=${entry%%	*}; SPEC=${entry#*	}; SPEC=${SPEC/DUMPFILE/${GUEST_DUMP:-}}
   echo "== $NAME"
-  START=$(date '+%Y-%m-%d %H:%M:%S'); START_S=$(date +%s); SLEEP_SINCE=${MF_TEST_SLEEP_SINCE:-$START}
+  START=$(date '+%Y-%m-%d %H:%M:%S'); START_S=$(date +%s)
   POWER_START="$(power_source); $(power_line)"; LIST_START=$(vm_list)
-  SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-database-fork-samples.XXXXXX"); NOT_ALONE=; NEXT_SAMPLE=0
+  SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-database-fork-samples.XXXXXX"); NOT_ALONE=; LIST_FAILED=0; NEXT_SAMPLE=0
   ARGS=(python3 "~/mf/bench.py" "~/mf-out/$NAME" "$SPEC")
   [ $QUICK = 1 ] && ARGS+=(--quick)
   [ $NONEON = 1 ] && ARGS+=(--no-neon)
   [ "${MF_TEST_GUEST_FAIL:-0}" = 1 ] && ARGS+=(--test-fail)
-  CMD=$(printf '%q ' "${ARGS[@]}" | sed 's/\\~/~/g')
+  CMD=$(printf '%q ' ${ARGS[@]+"${ARGS[@]}"} | sed 's/\\~/~/g')
   # the launcher is written into the VM through stdin, so no argument passes through a second shell unquoted
   printf 'rm -rf ~/mf-out/%s; mkdir -p ~/mf-out/%s\n(%s > ~/mf-out/%s/run.log 2>&1; echo $? > ~/mf-out/%s.status) </dev/null >/dev/null 2>&1 &\n' \
     "$NAME" "$NAME" "$CMD" "$NAME" "$NAME" | sh_vm bash -c 'rm -f ~/mf-out/'"$NAME"'.status; cat > ~/mf-launch.sh || exit 1; nohup setsid bash ~/mf-launch.sh >/dev/null 2>&1 &' ||
@@ -158,12 +158,11 @@ for entry in "${SUBJECTS[@]}"; do
     L=$(sh_vm tail -n 1 "mf-out/$NAME/run.log" 2>/dev/null); [ "$L" != "$LAST" ] && { echo "$L"; LAST=$L; }
     NOW=$(date +%s)
     if [ "$NOW" -ge "$NEXT_SAMPLE" ]; then
-      NEXT_SAMPLE=$((NOW + 30)); O=$(others_running | tr '\n' ' ')
-      echo "$(date '+%H:%M:%S') ${O:-none}" >> "$SAMPLES"; [ -n "$O" ] && NOT_ALONE="${NOT_ALONE:-$O}"
+      NEXT_SAMPLE=$((NOW + 30)); sample ""
     fi
     if [ "$NOW" -ge "$NEXT_READ" ]; then
       NEXT_READ=$((NOW + 60))
-      if E=$(sleep_entries "$SLEEP_SINCE"); then READS=$((READS + 1)); [ -n "$E" ] && { SLEPT=$E; break; }
+      if E=$(sleep_entries "$START"); then READS=$((READS + 1)); [ -n "$E" ] && { SLEPT=$E; break; }
       else READ_FAIL=1; break; fi
     fi
     [ $((NOW - START_S)) -gt $DEADLINE_S ] && { GUEST_RC=deadline; break; }
@@ -173,8 +172,8 @@ for entry in "${SUBJECTS[@]}"; do
     for i in $(seq 120); do sh_vm test -f "mf-out/$NAME.status" && break; sleep 5; done
   fi
   END=$(date '+%Y-%m-%d %H:%M:%S')
-  O=$(others_running | tr '\n' ' '); echo "$(date '+%H:%M:%S') ${O:-none} (end)" >> "$SAMPLES"; [ -n "$O" ] && NOT_ALONE="${NOT_ALONE:-$O}"
-  if E=$(sleep_entries "$SLEEP_SINCE"); then READS=$((READS + 1)); [ -n "$E" ] && SLEPT=$E; else READ_FAIL=1; fi
+  sample " (end)"
+  if E=$(sleep_entries "$START"); then READS=$((READS + 1)); [ -n "$E" ] && SLEPT=$E; else READ_FAIL=1; fi
   STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mf-database-fork.XXXXXX")
   sh_vm tar -C "mf-out/$NAME" -cf - . | tar -xf - -C "$STAGE"
   {
@@ -191,19 +190,21 @@ for entry in "${SUBJECTS[@]}"; do
     echo "power source at end: $(power_source); $(power_line)"
     echo "limactl list at start:"; printf '%s\n' "$LIST_START" | sed 's/^/  /'
     echo "limactl list at end:"; vm_list | sed 's/^/  /'
-    echo "other mf-* machines running, sampled about every 30 s and at the end ($(wc -l < "$SAMPLES" | tr -d ' ') samples, vm-samples.txt): ${NOT_ALONE:-none}"
+    echo "other mf-* machines running, sampled about every 30 s and at the end ($(wc -l < "$SAMPLES" | tr -d ' ') samples, vm-samples.txt): ${NOT_ALONE:-none}$([ $LIST_FAILED = 1 ] && echo '; the listing failed at least once')"
     if [ $READ_FAIL = 1 ]; then echo "sleep log: could not be read; the run is not accepted"
     elif [ -n "$SLEPT" ]; then echo "sleep log: read $READS time(s); a Sleep entry was found after the start"
     else echo "sleep log (pmset -g log): read $READS time(s) during and after the run; no Sleep entry between start and end"; fi
     echo "guest exit status: ${GUEST_RC:-none}"
   } > "$STAGE/run-info.txt"
   mv "$SAMPLES" "$STAGE/vm-samples.txt"
-  [ "${MF_TEST_PLANT_USER:-0}" = 1 ] && { id -un > "$STAGE/planted.txt"; pmset -g batt | sed -n 2p > "$STAGE/planted-battery.txt"; }
   WHY=
   [ "$GUEST_RC" = 0 ] || WHY="guest exit status ${GUEST_RC:-none} (checks: $(grep -c 'FAILED' "$STAGE/checks.txt" 2>/dev/null || echo 'not run') failures)"
-  [ -n "$SLEPT" ] && WHY="the host slept during the run"
-  [ $READ_FAIL = 1 ] && WHY="the sleep log could not be read"
-  [ $ALONE = 1 ] && [ -n "$NOT_ALONE" ] && WHY="${WHY:+$WHY; }other machines ran during the run: $NOT_ALONE"
+  [ -n "$SLEPT" ] && WHY="${WHY:+$WHY; }the host slept during the run"
+  [ $READ_FAIL = 1 ] && WHY="${WHY:+$WHY; }the sleep log could not be read"
+  if [ $QUICK = 0 ]; then   # a full run is made alone
+    [ -n "$NOT_ALONE" ] && WHY="${WHY:+$WHY; }other machines ran during the run: $NOT_ALONE"
+    [ $LIST_FAILED = 1 ] && WHY="${WHY:+$WHY; }a machine listing failed during the run"
+  fi
   # no user name or battery id may leave this script in a result
   for w in "$(id -un)" "$(sh_vm id -un 2>/dev/null)"; do
     [ -n "$w" ] && grep -rqF -- "$w" "$STAGE" && WHY="${WHY:+$WHY; }a result file contains a user name"

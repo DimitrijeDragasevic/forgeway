@@ -1,0 +1,34 @@
+#!/bin/bash
+# Stand-in for limactl in test.sh's full-run proofs. Nothing here touches a real machine.
+#   list --format '{{.Name}} {{.Status}}'   the machine listing run.sh samples; call n (counted in $MF_STUB_DIR/list.n)
+#                                           fails when n is in MF_STUB_LIST_FAIL_AT and lists mf-other as Running
+#                                           when n is in MF_STUB_RUNNING_AT
+#   shell VM -- CMD...                      runs CMD on the host in a stand-in guest home ($MF_STUB_DIR/home) with
+#                                           test-host/guest-bin first on PATH; package installs, pgrep and pkill are
+#                                           not run, id -un answers mfguest
+set -u
+: "${MF_STUB_DIR:?}"
+in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
+echo "$*" >> "$MF_STUB_DIR/limactl-calls.txt"
+case "${1:-}" in
+  --version) echo "limactl version 0.0.0-stub" ;;
+  disk) [ "${2:-}" = ls ] && printf 'NAME SIZE FORMAT LOCKED\nmf-database-fork-data 110GiB raw\n' ;;
+  create|start|stop|copy) ;;
+  list)
+    case "${3:-}" in
+      '{{.Name}} {{.Status}}')
+        n=$(( $(cat "$MF_STUB_DIR/list.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$MF_STUB_DIR/list.n"
+        in_list $n "${MF_STUB_LIST_FAIL_AT:-}" && { echo "stub: listing failed" >&2; exit 1; }
+        echo "default Running"; echo "mf-database-fork Running"; echo "mf-idle Stopped"
+        if in_list $n "${MF_STUB_RUNNING_AT:-}"; then echo "mf-other Running"; fi ;;
+      '{{.Status}}') echo Stopped ;;
+      *) echo "mf-database-fork Running cpus=4 memory=4GiB" ;;
+    esac ;;
+  shell)
+    shift 3   # shell VM --
+    case "$*" in *postgresql/18*) exit 0 ;; esac
+    case "${1:-}" in pgrep) exit 1 ;; pkill) exit 0 ;; id) echo mfguest; exit 0 ;; esac
+    mkdir -p "$MF_STUB_DIR/home"; cd "$MF_STUB_DIR/home" || exit 1
+    HOME=$MF_STUB_DIR/home PATH="$(cd "$(dirname "$0")/../guest-bin" && pwd):$PATH" exec "$@" ;;
+  *) echo "stub limactl: unexpected call: $*" >&2; exit 1 ;;
+esac

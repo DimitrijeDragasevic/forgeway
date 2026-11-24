@@ -1,0 +1,12 @@
+#!/bin/bash
+# Stand-in for the guest benchmark (python3 ~/mf/bench.py OUT SPEC [flags]) in test.sh's full-run proofs: records
+# its arguments (home directory as ~), runs MF_STUB_GUEST_S seconds and exits MF_STUB_GUEST_RC.
+# MF_STUB_PLANT=1 writes the host user name and the battery line with its id into the output.
+set -u
+OUT=$2
+mkdir -p "$OUT"
+for a in "${@:2}"; do case $a in "$HOME"*) a="~${a#"$HOME"}" ;; esac; echo "$a"; done > "$OUT/argv.txt"
+[ "${MF_STUB_PLANT:-0}" = 1 ] && { /usr/bin/id -un > "$OUT/planted.txt"; pmset -g batt | sed -n 2p >> "$OUT/planted.txt"; }
+sleep "${MF_STUB_GUEST_S:-0}"
+[ "${MF_STUB_GUEST_RC:-0}" = 0 ] && echo "all checks passed" > "$OUT/checks.txt" || echo "FAILED stub" > "$OUT/checks.txt"
+exit "${MF_STUB_GUEST_RC:-0}"
