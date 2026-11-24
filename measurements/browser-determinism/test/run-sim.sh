@@ -7,7 +7,9 @@
 # sent and run.sh; a repeat replays the first run's recordings, checked against the first run's record of them before
 # anything runs (vm/measure.sh), and needs that record and the first run's tryout. Exits 1 if any scenario fails.
 unset BD_TEST_SAMPLE_S
-SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX"); trap 'rm -rf "$W"' EXIT
+SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
+# nothing started here outlives the test, whatever a scenario left running
+trap 'pkill -f "$W/" 2>/dev/null; rm -rf "$W"' EXIT
 mkdir -p "$W/bin"
 cat > "$W/bin/limactl" <<'EOF'
 #!/usr/bin/env bash
@@ -35,6 +37,7 @@ case "$1" in
           list-fails-after) touch $F/listfail ;;  # from here on: the end listing fails, no sample falls in the run
           replaced) mkdir -p "$STUB_HERE/.replaced" ;;
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
+          long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
         esac
         mkdir -p $F/out/har; echo new > $F/out/table.md; echo '[]' > $F/out/summary.json; echo '{}' > $F/out/har/recordings.json
         echo '{}' > $F/out/har-hash.json; echo '{}' > $F/out/tryout.json
@@ -127,6 +130,27 @@ name=replacement-during-run; setup_repo $name; old_results; run $name 3 "" STUB_
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = replacement-in-progress ] && [ -e $H/.replaced ]'
 name=interrupted; setup_repo $name; old_results; run $name 143 "" STUB_DURING=term
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = interrupted ] && clean && [ "$(cat $F/state)" = Stopped ]'
+# signals sent to run.sh alone, from outside, during a measure step of 20 s. run.sh is started by its full path, so
+# any process of it (the sampler is a subshell of run.sh) is found by that path.
+start_bg() { # env...
+  (cd "$H"; exec env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
+  BG=$!; for i in $(seq 100); do [ -s "$F/measure-pid" ] && [ -s "$F/runsh-pid" ] && return; sleep 0.1; done
+  echo "  FAILED: $name: the measure step did not start"; fails=$((fails+1))
+}
+# KILL cannot be trapped: the sampler (at the default 30 s sampling interval too) and the measure step end themselves
+# once run.sh is gone
+name=killed-nothing-survives; setup_repo $name; old_results; start_bg STUB_DURING=long
+kill -KILL "$(cat $F/runsh-pid)"; sleep 3
+expect '! pgrep -f "$H/run.sh" >/dev/null && ! kill -0 "$(cat $F/measure-pid)" 2>/dev/null'
+pkill -f "$H/run.sh"; kill "$(cat $F/measure-pid)" 2>/dev/null; wait $BG 2>/dev/null
+# TERM is acted on at once: run.sh exits 143 within seconds, the measure step and the sampler are ended, the machine it
+# started is stopped, and the output is kept as interrupted with the destination unchanged
+name=term-acted-on-at-once; setup_repo $name; old_results; start_bg STUB_DURING=long
+t0=$(date +%s); kill -TERM "$(cat $F/runsh-pid)"; wait $BG; got=$?; took=$(( $(date +%s) - t0 ))
+if [ "$got" = 143 ] && [ "$took" -lt 10 ]; then echo "ok: $name exit 143 after ${took}s"; else echo "FAILED: $name exit $got after ${took}s, wanted 143 within 10 s"; fails=$((fails+1)); fi
+expect '! kill -0 "$(cat $F/measure-pid)" 2>/dev/null && ! pgrep -f "$H/run.sh" >/dev/null && [ "$(cat $F/state)" = Stopped ]'
+expect '[ "$(cat $H/results/table.md)" = old ] && [ ! -e $H/results/repeat ] && [ "$(rejected)" = interrupted ] && clean'
+pkill -f "$H/run.sh"; kill "$(cat $F/measure-pid)" 2>/dev/null
 name=leftover-staging; setup_repo $name; old_results; mkdir $H/.staging; run $name 6 ""
 expect '[ -e $H/.staging ] && [ "$(cat $H/results/table.md)" = old ] && ! vm_started && grep -q "interrupted before its verdict" $W/$name.out'
 name=leftover-replaced; setup_repo $name; old_results; mkdir $H/.replaced; run $name 6 ""

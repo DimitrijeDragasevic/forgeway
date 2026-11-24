@@ -9,7 +9,9 @@
 # its end, and when every one of those listings succeeded. Only an accepted run replaces the destination; any other
 # run is kept in .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
 # (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed) or 6 (state left by an interrupted
-# run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT) or 143 (TERM). Keeps the host from idle sleep while it runs (caffeinate). Creates the
+# run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT) or 143 (TERM) at once, even
+# during the measure step, which it ends; nothing run.sh starts outlives it, and its machine sampler ends itself when
+# run.sh is gone, also after KILL. Keeps the host from idle sleep while it runs (caffeinate). Creates the
 # Lima VM mf-browser-determinism if missing, reuses it otherwise, and stops again a VM it had to start. Nothing is
 # installed on the host.
 set -euo pipefail
@@ -107,9 +109,11 @@ elif [ "$MODE" = full ]; then refuse 5 "could not list the machines (limactl lis
 power() { pmset -g batt | head -2 | sed 's/ (id=[0-9]*)//'; }
 START_TS=$(date '+%Y-%m-%d %H:%M:%S'); START_BATT=$(power); START_VMS=$(limactl list || echo "(limactl list failed)")
 mkdir -p "$STAGE"
-SAMPLER= STARTED_VM=
+SAMPLER= STARTED_VM= MEASURE=
 cleanup() {
   [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true
+  # the measure step runs in a process group of its own: end all of it, and wait until it has ended
+  if [ -n "$MEASURE" ]; then kill -TERM -- "-$MEASURE" 2>/dev/null || true; wait "$MEASURE" 2>/dev/null || true; fi
   if [ -n "$STARTED_VM" ]; then echo "stopping VM $VM"; limactl stop "$VM" || true; fi
   if [ -e "$STAGE" ] && [ ! -e "$JOURNAL" ]; then echo "run interrupted: output kept in $(keep_rejected interrupted)" >&2; fi
 }
@@ -123,11 +127,13 @@ caffeinate -i -w $$ &
   echo "sources hash (SHA-256 of the SHA-256 list of the $SRC_FILES files git lists in $SOURCES, and run.sh): $SRC_HASH"
 } > "$STAGE/source.txt"
 # Running machines, sampled every SAMPLE_S seconds from here to the end of the run; a listing that failed is a failed
-# sample, which rejects a full run.
-( while :; do
+# sample, which rejects a full run. The sampler looks every second whether run.sh ($$, in the subshell too) still
+# exists and ends itself when it does not, so a run.sh ended by KILL, which no trap sees, leaves no sampler behind.
+( while kill -0 $$ 2>/dev/null; do
     if l=$(limactl list --format '{{.Name}} {{.Status}}'); then echo "$(date '+%H:%M:%S') running: $(awk '$2 == "Running" {print $1}' <<<"$l" | paste -sd' ' -)"
     else echo "$(date '+%H:%M:%S') sample failed"; fi
-    sleep "$SAMPLE_S"; done ) > "$STAGE/.samples" 2>&1 &
+    i=0; while [ $i -lt "$SAMPLE_S" ] && kill -0 $$ 2>/dev/null; do sleep 1; i=$((i + 1)); done
+  done ) > "$STAGE/.samples" 2>&1 &
 SAMPLER=$!
 
 state=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
@@ -140,7 +146,13 @@ fi
 if [ "$state" != Running ]; then echo "starting VM $VM"; STARTED_VM=1; limactl start "$VM" --tty=false; fi
 
 set +e
-{
+# The measure step runs in the background, in a process group of its own (set -m), and run.sh waits for it: bash acts
+# on a trapped INT or TERM during wait at once, and cleanup then ends the whole group. A watcher in the group ends it
+# once run.sh is gone, which covers KILL. Its stdin is /dev/null, so that a step started from a terminal never stops
+# to read it.
+set -m
+( ( while kill -0 $$ 2>/dev/null; do sleep 1; done; kill -TERM 0 ) &
+  {
   limactl shell "$VM" -- bash -c "rm -rf \"\$HOME/bd/res/$MODE\"" &&
   "$HERE/vm/sync.sh" &&
   limactl shell "$VM" -- bash -c 'bash "$HOME/bd/vm/provision.sh"' &&
@@ -154,8 +166,11 @@ set +e
   else
     limactl shell "$VM" -- bash -c "bash \"\$HOME/bd/vm/exec.sh\" bash vm/measure.sh $MODE"
   fi
-} 2>&1 | tee "$STAGE/measure.log"
-status=${PIPESTATUS[0]}
+} 2>&1 | tee "$STAGE/measure.log" ) < /dev/null &   # pipefail: the status is the step's, unless tee failed
+MEASURE=$!
+set +m
+wait "$MEASURE"; status=$?
+kill -TERM -- "-$MEASURE" 2>/dev/null; MEASURE=   # the watcher
 # Everything the VM produced is copied out whatever the outcome, so a rejected run can be examined.
 limactl shell "$VM" -- bash -c "tar -C \"\$HOME/bd/res/$MODE\" -cf - ." | tar -C "$STAGE" -xf -
 copied=$?
