@@ -75,6 +75,16 @@ def racing():
             at("875.938000", REPLY)]
 
 
+def other_namespace():
+    """The fast restore with another copy's solicitation queued and dropped just after the flush, and a timer."""
+    other_queue = QUEUE.replace("0000000025151152", "00000000aaaa0001")
+    other_drop = DROP.replace("0000000025151152", "00000000aaaa0001")
+    lines = fast()
+    lines[5:5] = [at("874.897000", other_queue), at("874.897001", other_drop)]
+    lines[-1:-1] = [at("874.910000", TIMER)]
+    return lines
+
+
 class Summarise(unittest.TestCase):
     def test_fast_copy_next_solicitation_after_the_queue_is_activated(self):
         s = neigh_trace.summarise(HEADER + fast(), T0, 874_896_500_000)
@@ -110,26 +120,29 @@ class Summarise(unittest.TestCase):
                          1038.0 - 6.996)
         self.assertEqual(neigh_trace.resolution_delay(traced | {"neigh_trace": neigh_trace.summarise(fast(), T0)}), 0.0)
 
-    def test_another_namespaces_drop_and_timer_in_a_copys_window_do_not_flag_it(self):
+    def test_another_namespaces_drop_in_a_copys_window_leaves_its_delay_unknown_not_zero(self):
         # Every copy has a tap0 and the guest address, and the events carry no
         # namespace: another copy's solicitation, queued and dropped just after
         # this copy's flush, and its retransmission timer. This copy's own
-        # solicitation is answered 28 ms after that drop, not one interval later.
-        other_queue = QUEUE.replace("0000000025151152", "00000000aaaa0001")
-        other_drop = DROP.replace("0000000025151152", "00000000aaaa0001")
-        lines = fast()
-        lines[5:5] = [at("874.897000", other_queue), at("874.897001", other_drop)]
-        lines[-1:-1] = [at("874.910000", TIMER)]
-        s = neigh_trace.summarise(lines, T0)
+        # solicitation is answered 28 ms after that drop, not one interval later,
+        # so the drop cannot be told apart from this copy's: no reading, gap shown.
+        s = neigh_trace.summarise(other_namespace(), T0)
         self.assertTrue(s["after_flush"]["next_arp_dropped"] and s["timer_while_incomplete_ms"])
         r = {"traced": True, "arp_retrans_ms": 1000, "missing_readings": [], "neigh_trace": s}
-        self.assertEqual(neigh_trace.resolution_delay(r), 0.0)
+        self.assertEqual(neigh_trace.resolution(r), {"delay_ms": None, "gap_ms": 28.281,
+                                                     "unread": [neigh_trace.GAP_OUTSIDE]})
+
+    def test_no_solicitation_dropped_after_the_flush_is_a_zero_delay(self):
+        r = {"traced": True, "arp_retrans_ms": 1000, "missing_readings": [],
+             "neigh_trace": neigh_trace.summarise(fast(), T0)}
+        self.assertEqual(neigh_trace.resolution(r), {"delay_ms": 0.0, "gap_ms": None, "unread": []})
 
     def test_the_interval_is_the_one_read_from_the_copys_namespace(self):
         r = {"traced": True, "missing_readings": [], "neigh_trace": neigh_trace.summarise(slow(), T0)}
         self.assertEqual(neigh_trace.resolution_delay(r | {"arp_retrans_ms": 600}), 1038.0 - 6.996)
-        # 1,031 ms is two intervals of 500 ms or more: not one retransmission.
-        self.assertEqual(neigh_trace.resolution_delay(r | {"arp_retrans_ms": 500}), 0.0)
+        # 1,031 ms is two intervals of 500 ms or more: not one retransmission, so the delay is unknown.
+        self.assertEqual(neigh_trace.resolution(r | {"arp_retrans_ms": 500}),
+                         {"delay_ms": None, "gap_ms": 1031.004, "unread": [neigh_trace.GAP_OUTSIDE]})
         self.assertIsNone(neigh_trace.resolution_delay(r | {"arp_retrans_ms": None}))
         # A copy with a reading missing (here, lost trace events) is not flagged either way.
         self.assertIsNone(neigh_trace.resolution_delay(r | {"arp_retrans_ms": 1000,
@@ -229,8 +242,9 @@ class Report(unittest.TestCase):
                          firecracker_net_metrics={"no_rx_avail_buffer": 628}, net_drops={"tap0_tx_dropped": 6598}),
                 # exactly 1,000 ms is slow
                 self.row(7, 1000.0, F, **self.waits(0.5)),
-                # traced, but no thread times, or another reading missing: not labelled
+                # traced, but no thread times: not labelled
                 self.row(8, 1300.0, F),
+                # a reading the label does not use is missing: labelled, and the missing reading counted
                 self.row(10, 1300.0, F, missing_readings=["cpu_use"], **self.waits(0.5)),
                 # traced, no answer to /state within the probe's limit
                 self.row(12, None, F, no_state_answer=True, **self.waits(0.5)),
@@ -245,12 +259,16 @@ class Report(unittest.TestCase):
         by_copy = {x["copy"]: x for x in c["slow_traced_copies"]}
         self.assertEqual({k: x["label"] for k, x in by_copy.items()},
                          {1: "resolution delay", 4: "vCPU wait", 5: "either one", 6: "only both together",
-                          3: "neither", 7: "vCPU wait", 8: "no reading", 10: "no reading", 12: "no answer"})
+                          3: "neither", 7: "vCPU wait", 8: "no reading", 10: "neither", 12: "no answer"})
         self.assertEqual(by_copy[1]["resolution_delay_ms"], d)
         self.assertEqual((by_copy[3]["remains_ms"], by_copy[3]["fast_median_ms"]), (22870.0 - 16137.0, 415.0))
         self.assertEqual((by_copy[3]["no_rx_avail_buffer"], by_copy[3]["tap0_tx_dropped"]), (628, 6598))
         self.assertIsNone(by_copy[8]["remains_ms"])
-        self.assertIn("| go | during | 13 | 11 | 9 | 1 | 2 | 1 | 1 | 1 | 2 | 1 | 2 |", md)
+        self.assertEqual((c["no_reading_why"], c["other_readings_missing"]), ({"vCPU thread times": 1}, {"cpu_use": 1}))
+        self.assertIn("| go | during | 13 | 11 | 9 | 1 | 2 | 1 | 1 | 2 | 1 | 1 | vCPU thread times: 1 | cpu use: 1 | 2 |",
+                      md)
+        self.assertIn("| no reading | vCPU thread times |", next(l for l in md if l.startswith("| go | during | 1 | 8 |")))
+        self.assertIn("| neither | cpu use |", next(l for l in md if l.startswith("| go | during | 1 | 10 |")))
         self.assertTrue(any("go: median 107.5 ms, p99 214.0 ms, largest 214.0 ms over 2 copies" in line for line in md))
         header = next(line for line in md if line.startswith("| Build | Probe | Series | Copy | First answer | Resolution"))
         self.assertEqual(header.count("|"), md[md.index(header) + 1].count("|"))
@@ -259,10 +277,50 @@ class Report(unittest.TestCase):
                                         "6,733.0 | 6,733.0 | 415.0 | neither |"))
         self.assertEqual(row3.count("|"), header.count("|"))
         row12 = next(line for line in md if line.startswith("| go | during | 1 | 12 |"))
-        self.assertTrue(row12.startswith("| go | during | 1 | 12 | over the limit |"))
+        self.assertTrue(row12.startswith("| go | during | 1 | 12 | no answer |"))
         self.assertIn("| no answer |", row12)
         self.assertIn("| /state |", row12)
         json.dumps(summ)
+
+    def test_a_dropped_solicitation_answered_outside_the_window_is_no_reading_with_its_gap_shown(self):
+        rows = [self.row(9, 230.0, neigh_trace.summarise(fast(), T0), **self.waits(1.0)),
+                self.row(4, 1300.0, neigh_trace.summarise(other_namespace(), T0), **self.waits(0.5))]
+        md, summ = neigh_trace.report(rows)
+        c = summ["classification"]["groups"]["go/during"]
+        x = c["slow_traced_copies"][0]
+        self.assertEqual((x["label"], x["resolution_delay_ms"], x["resolution_gap_ms"]), ("no reading", None, 28.281))
+        self.assertEqual(c["no_reading_why"], {neigh_trace.GAP_OUTSIDE: 1})
+        row4 = next(l for l in md if l.startswith("| go | during | 1 | 4 |"))
+        self.assertTrue(row4.startswith("| go | during | 1 | 4 | 1,300 ms | unknown: gap 28.3 ms |"))
+        self.assertIn(f"| no reading | {neigh_trace.GAP_OUTSIDE} |", row4)
+
+    def test_the_trace_cpu_and_diagnostics_sections_print_with_counts_when_no_traced_copy_answered(self):
+        use = {"interval_ms": 120000.0, "cpus": 4, "machine_ms": {"idle": 1.0, "steal": 0.0}, "machine_busy_ms": 5.0,
+               "other_copies_ms": 0.0, "other_copies_busy": 0, "other_processes_ms": 0.0,
+               "not_in_a_process_alive_at_the_end_ms": 0.0}
+        rows = [self.row(5, None, neigh_trace.summarise(slow(), T0), no_state_answer=True, cpu_use=use,
+                         **self.waits(0.5)),
+                self.row(7, None, {"error": "neigh_trace.py failed"}, no_state_answer=True, cpu_use=use,
+                         missing_readings=["trace"], **self.waits(0.5)),
+                self.row(2, 240.0, None, traced=False)]
+        md, summ = neigh_trace.report(rows)
+        self.assertEqual(summ["counts"], {"traced": 2, "answered": 0, "readable_trace": 1})
+        counts = "Traced copies: 2, of which 0 answered /state and 1 have a readable trace."
+        text = "\n".join(md)
+        for heading in ("## Address resolution in the traced copies", "### What had the CPUs",
+                        "### Per-copy diagnostics of the traced copies"):
+            self.assertIn(f"{heading}\n\n{counts}", text)
+        # The readable trace of the copy with no answer is its own group in the trace table.
+        self.assertTrue(any(l.startswith("| go | during | no answer | 1 |") for l in md))
+        # Both copies with no answer have a row in the CPU and diagnostics tables, marked as such.
+        for copy in (5, 7):
+            self.assertEqual(sum(l.startswith(f"| go | during | 1/{copy} | no answer |") for l in md), 2)
+
+    def test_with_no_traced_copy_the_sections_still_print_their_counts(self):
+        md, summ = neigh_trace.report([self.row(2, 240.0, None, traced=False)])
+        self.assertEqual(summ["counts"], {"traced": 0, "answered": 0, "readable_trace": 0})
+        self.assertEqual(sum("Traced copies: 0, of which 0 answered /state and 0 have a readable trace." in l
+                             for l in md), 3)
 
     def test_a_slow_copys_console_stall_lines_and_second_ask_are_shown_beside_it(self):
         lockup = "[  123.456789] watchdog: BUG: soft lockup - CPU#0 stuck for 26s! [ksoftirqd/0:12]"
