@@ -26,6 +26,7 @@ STATE = {
     "instance": secrets.token_hex(8),
     "bytes": len(DATA),
 }
+DIRTY = []  # memory written by POST /dirty, kept so it stays resident
 print(f"mf: loaded {len(DATA)} bytes and hashed them in {(time.monotonic() - START) * 1000:.0f} ms",
       file=sys.stderr, flush=True)
 
@@ -51,6 +52,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/inc":
             STATE["counter"] += 1
             self._json(STATE)
+        elif self.path.startswith("/dirty?mib="):
+            # Write workload for the memory measurement: allocate N MiB, write
+            # one byte into every 4 KiB page and keep it.
+            try:
+                n = int(self.path.split("=", 1)[1])
+            except ValueError:
+                n = 0
+            if not 1 <= n <= 1024:
+                self.send_error(400, "mib must be 1..1024")
+                return
+            b = bytearray(n << 20)
+            b[::4096] = b"\x01" * len(range(0, len(b), 4096))
+            DIRTY.append(b)
+            self._json({"dirty_mib": sum(len(d) for d in DIRTY) >> 20})
         else:
             self.send_error(404)
 

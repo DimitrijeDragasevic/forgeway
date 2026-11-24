@@ -7,6 +7,8 @@
 //	GET  /state   {"counter","checksum","instance","bytes","build"} (checksum taken at load)
 //	POST /inc     adds 1 to the counter and returns /state
 //	GET  /verify  recomputes the SHA-256 of the data set held in memory
+//	POST /dirty?mib=N  allocates N MiB, writes one byte into every 4 KiB page
+//	              and keeps it (the write workload for the memory measurement)
 //
 // Keep-alive is off so no TCP connection is open when the process is
 // checkpointed.
@@ -20,6 +22,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -30,6 +33,23 @@ type service struct {
 	data     []byte
 	checksum string
 	instance string
+	dirty    [][]byte // memory written by /dirty, kept so it stays resident
+}
+
+// dirtyMiB allocates n MiB and writes every page of it.
+func (s *service) dirtyMiB(n int) int {
+	b := make([]byte, n<<20)
+	for i := 0; i < len(b); i += 4096 {
+		b[i] = 1
+	}
+	s.mu.Lock()
+	s.dirty = append(s.dirty, b)
+	total := 0
+	for _, d := range s.dirty {
+		total += len(d) >> 20
+	}
+	s.mu.Unlock()
+	return total
 }
 
 func (s *service) state(w http.ResponseWriter) {
@@ -77,6 +97,16 @@ func main() {
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"checksum": hex.EncodeToString(sum[:])})
+	})
+	mux.HandleFunc("POST /dirty", func(w http.ResponseWriter, r *http.Request) {
+		n, err := strconv.Atoi(r.URL.Query().Get("mib"))
+		if err != nil || n < 1 || n > 1024 {
+			http.Error(w, "mib must be 1..1024", http.StatusBadRequest)
+			return
+		}
+		total := s.dirtyMiB(n)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"dirty_mib": total})
 	})
 
 	srv := &http.Server{Addr: ":" + port, Handler: mux}
