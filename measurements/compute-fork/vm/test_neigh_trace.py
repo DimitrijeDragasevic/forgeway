@@ -103,10 +103,37 @@ class Summarise(unittest.TestCase):
         s = neigh_trace.summarise(racing(), T0)
         self.assertFalse(s["after_flush"]["next_arp_before_activation"])
         self.assertTrue(s["after_flush"]["next_arp_dropped"])
-        traced = {"traced": True}
-        self.assertTrue(neigh_trace.arp_delayed(traced | {"neigh_trace": s}))
-        self.assertTrue(neigh_trace.arp_delayed(traced | {"neigh_trace": neigh_trace.summarise(slow(), T0)}))
-        self.assertFalse(neigh_trace.arp_delayed(traced | {"neigh_trace": neigh_trace.summarise(fast(), T0)}))
+        traced = {"traced": True, "arp_retrans_ms": 1000, "missing_readings": []}
+        # From the dropped solicitation to the entry becoming valid.
+        self.assertEqual(neigh_trace.resolution_delay(traced | {"neigh_trace": s}), 1048.0 - 7.222)
+        self.assertEqual(neigh_trace.resolution_delay(traced | {"neigh_trace": neigh_trace.summarise(slow(), T0)}),
+                         1038.0 - 6.996)
+        self.assertEqual(neigh_trace.resolution_delay(traced | {"neigh_trace": neigh_trace.summarise(fast(), T0)}), 0.0)
+
+    def test_another_namespaces_drop_and_timer_in_a_copys_window_do_not_flag_it(self):
+        # Every copy has a tap0 and the guest address, and the events carry no
+        # namespace: another copy's solicitation, queued and dropped just after
+        # this copy's flush, and its retransmission timer. This copy's own
+        # solicitation is answered 28 ms after that drop, not one interval later.
+        other_queue = QUEUE.replace("0000000025151152", "00000000aaaa0001")
+        other_drop = DROP.replace("0000000025151152", "00000000aaaa0001")
+        lines = fast()
+        lines[5:5] = [at("874.897000", other_queue), at("874.897001", other_drop)]
+        lines[-1:-1] = [at("874.910000", TIMER)]
+        s = neigh_trace.summarise(lines, T0)
+        self.assertTrue(s["after_flush"]["next_arp_dropped"] and s["timer_while_incomplete_ms"])
+        r = {"traced": True, "arp_retrans_ms": 1000, "missing_readings": [], "neigh_trace": s}
+        self.assertEqual(neigh_trace.resolution_delay(r), 0.0)
+
+    def test_the_interval_is_the_one_read_from_the_copys_namespace(self):
+        r = {"traced": True, "missing_readings": [], "neigh_trace": neigh_trace.summarise(slow(), T0)}
+        self.assertEqual(neigh_trace.resolution_delay(r | {"arp_retrans_ms": 600}), 1038.0 - 6.996)
+        # 1,031 ms is two intervals of 500 ms or more: not one retransmission.
+        self.assertEqual(neigh_trace.resolution_delay(r | {"arp_retrans_ms": 500}), 0.0)
+        self.assertIsNone(neigh_trace.resolution_delay(r | {"arp_retrans_ms": None}))
+        # A copy with a reading missing (here, lost trace events) is not flagged either way.
+        self.assertIsNone(neigh_trace.resolution_delay(r | {"arp_retrans_ms": 1000,
+                                                            "missing_readings": ["trace_events_lost"]}))
 
     def test_other_copies_entries_are_neither_the_flush_nor_the_resolution(self):
         # Other copies' entries for the same address, on their own tap0, age
@@ -135,6 +162,7 @@ class Report(unittest.TestCase):
     def row(self, copy, first_ms, trace, traced=True, **extra):
         return {"kind": "copy", "method": "microvm", "build": "go", "variant": "warm", "probe_mode": "during",
                 "series": 1, "run": 1, "copy": copy, "traced": traced, "neigh_trace": trace,
+                "arp_retrans_ms": 1000 if traced else None, "missing_readings": [],
                 "probe": {"first_response_from_cmd_start_ms": first_ms, "answered_attempt": 51,
                           "answered_sent_ms": 100.0}} | extra
 
@@ -183,55 +211,70 @@ class Report(unittest.TestCase):
             {"thread": "fc_vcpu 0", "on_cpu_ms": 50.0, "runqueue_wait_ms": vcpu},
             {"thread": "firecracker", "on_cpu_ms": 10.0, "runqueue_wait_ms": vmm}]}
 
-    def test_slow_copies_carry_two_flags_against_the_runs_longest_vcpu_wait_under_1_s(self):
-        rows = [# under 1 s: the reference is the longest of their vCPU waits, 214 ms
-                self.row(9, 230.0, neigh_trace.summarise(fast(), T0), **self.waits(1.0)),
-                self.row(11, 600.0, neigh_trace.summarise(fast(), T0), **self.waits(214.0)),
-                # address resolution, vCPU barely waited
-                self.row(1, 1040.0, neigh_trace.summarise(slow(), T0), **self.waits(0.3)),
-                # entry valid early, the vCPU waited 16 s: vCPU kept waiting; 6.7 s not accounted for by either wait
-                self.row(3, 22870.0, neigh_trace.summarise(fast(), T0), **self.waits(16137.0, 2842.0),
+    def test_each_slow_copy_is_labelled_by_which_wait_taken_away_puts_it_under_1_s(self):
+        F, S = neigh_trace.summarise(fast(), T0), neigh_trace.summarise(slow(), T0)
+        d = 1038.0 - 6.996  # the slow trace's resolution delay
+        rows = [self.row(9, 230.0, F, **self.waits(1.0)),
+                self.row(11, 600.0, F, **self.waits(214.0)),
+                # 1,040 less the delay is 9 ms; less the vCPU wait still 1,040
+                self.row(1, 1040.0, S, **self.waits(0.3)),
+                # no delay; 1,500 less the vCPU wait is 900
+                self.row(4, 1500.0, F, **self.waits(600.0)),
+                # either one alone is enough
+                self.row(5, 1100.0, S, **self.waits(200.0)),
+                # 1,469 and 1,500 alone, 469 with both taken away
+                self.row(6, 2500.0, S, **self.waits(1000.0)),
+                # entry valid early, the vCPU waited 16 s and 6.7 s remain
+                self.row(3, 22870.0, F, **self.waits(16137.0, 2842.0),
                          firecracker_net_metrics={"no_rx_avail_buffer": 628}, net_drops={"tap0_tx_dropped": 6598}),
-                # both flags
-                self.row(5, 1500.0, neigh_trace.summarise(slow(), T0), **self.waits(500.0)),
-                # a wait equal to the reference is not longer than it: neither
-                self.row(7, 1200.0, neigh_trace.summarise(fast(), T0), **self.waits(214.0)),
-                # traced, no thread times: not neither, counted apart
-                self.row(8, 1300.0, neigh_trace.summarise(fast(), T0)),
-                self.row(2, 1100.0, None, traced=False)]
+                # exactly 1,000 ms is slow
+                self.row(7, 1000.0, F, **self.waits(0.5)),
+                # traced, but no thread times, or another reading missing: not labelled
+                self.row(8, 1300.0, F),
+                self.row(10, 1300.0, F, missing_readings=["cpu_use"], **self.waits(0.5)),
+                # traced, no answer to /state within the probe's limit
+                self.row(12, None, F, no_state_answer=True, **self.waits(0.5)),
+                # untraced, slow and with no answer: counted, not labelled
+                self.row(2, 1100.0, None, traced=False),
+                self.row(13, None, None, traced=False, no_state_answer=True)]
         md, summ = neigh_trace.report(rows)
         cls = summ["classification"]
-        self.assertEqual((cls["vcpu_wait_reference_ms"], cls["reference_copies"]), (214.0, 2))
+        self.assertEqual(cls["fast_vcpu_wait_ms"], {"go": {"median": 107.5, "p99": 214.0, "largest": 214.0, "copies": 2}})
         c = cls["groups"]["go/during"]
-        self.assertEqual((c["copies"], c["slow"], c["slow_traced"]), (8, 6, 5))
-        self.assertEqual((c["address_resolution"], c["vcpu_waiting"], c["both"], c["neither"],
-                          c["no_vcpu_wait_reading"]), (2, 2, 1, 1, 1))
+        self.assertEqual((c["copies"], c["slow"], c["slow_traced"]), (13, 11, 9))
         by_copy = {x["copy"]: x for x in c["slow_traced_copies"]}
-        self.assertEqual({k: (x["address_resolution"], x["vcpu_waiting"]) for k, x in by_copy.items()},
-                         {1: (True, False), 3: (False, True), 5: (True, True), 7: (False, False), 8: (False, None)})
-        self.assertEqual(by_copy[3]["not_accounted_for_by_either_wait_ms"], 22870.0 - 16137.0)
+        self.assertEqual({k: x["label"] for k, x in by_copy.items()},
+                         {1: "resolution delay", 4: "vCPU wait", 5: "either one", 6: "only both together",
+                          3: "neither", 7: "vCPU wait", 8: "no reading", 10: "no reading", 12: "no answer"})
+        self.assertEqual(by_copy[1]["resolution_delay_ms"], d)
+        self.assertEqual((by_copy[3]["remains_ms"], by_copy[3]["fast_median_ms"]), (22870.0 - 16137.0, 415.0))
         self.assertEqual((by_copy[3]["no_rx_avail_buffer"], by_copy[3]["tap0_tx_dropped"]), (628, 6598))
-        self.assertIsNone(by_copy[8]["not_accounted_for_by_either_wait_ms"])
-        self.assertIn("| go | during | 8 | 6 | 5 | 2 | 2 | 1 | 1 | 1 | 1 |", md)
-        self.assertTrue(any("214.0 ms over 2 copies" in line for line in md))
-        row3 = next(line for line in md if line.startswith("| go | during | 1 | 3 | vCPU kept waiting |"))
-        self.assertIn("| 6,733.0 |", row3)
+        self.assertIsNone(by_copy[8]["remains_ms"])
+        self.assertIn("| go | during | 13 | 11 | 9 | 1 | 2 | 1 | 1 | 1 | 2 | 1 | 2 |", md)
+        self.assertTrue(any("go: median 107.5 ms, p99 214.0 ms, largest 214.0 ms over 2 copies" in line for line in md))
+        header = next(line for line in md if line.startswith("| Build | Probe | Series | Copy | First answer | Resolution"))
+        self.assertEqual(header.count("|"), md[md.index(header) + 1].count("|"))
+        row3 = next(line for line in md if line.startswith("| go | during | 1 | 3 |"))
+        self.assertTrue(row3.startswith("| go | during | 1 | 3 | 22,870 ms | 0.0 | 16,137.0 | 2,842.0 | 22,870.0 | "
+                                        "6,733.0 | 6,733.0 | 415.0 | neither |"))
+        self.assertEqual(row3.count("|"), header.count("|"))
+        row12 = next(line for line in md if line.startswith("| go | during | 1 | 12 |"))
+        self.assertTrue(row12.startswith("| go | during | 1 | 12 | over the limit |"))
+        self.assertIn("| no answer |", row12)
+        self.assertIn("| /state |", row12)
         json.dumps(summ)
 
-    def test_without_a_traced_copy_under_1_s_no_copy_is_flagged_as_kept_waiting(self):
-        rows = [self.row(3, 22870.0, neigh_trace.summarise(fast(), T0), **self.waits(16137.0))]
-        md, summ = neigh_trace.report(rows)
-        c = summ["classification"]
-        self.assertIsNone(c["vcpu_wait_reference_ms"])
-        self.assertEqual((c["groups"]["go/during"]["vcpu_waiting"], c["groups"]["go/during"]["neither"],
-                          c["groups"]["go/during"]["no_vcpu_wait_reading"]), (0, 0, 1))
-        self.assertTrue(any("no such copy, so the flag cannot be set" in line for line in md))
-
-    def test_a_slow_copys_console_stall_lines_and_wedging_are_shown_beside_it(self):
+    def test_a_slow_copys_console_stall_lines_and_second_ask_are_shown_beside_it(self):
         lockup = "[  123.456789] watchdog: BUG: soft lockup - CPU#0 stuck for 26s! [ksoftirqd/0:12]"
+        of = {"kind": "copy", "method": "microvm", "build": "go", "variant": "warm", "run": 1, "copy": 45,
+              "probe_mode": "during", "series": 1}
         rows = [self.row(9, 230.0, neigh_trace.summarise(fast(), T0), **self.waits(1.0)),
                 self.row(45, 114740.0, neigh_trace.summarise(fast(), T0), **self.waits(79445.0, 5169.0), wedged=True),
                 self.row(46, 1674.0, neigh_trace.summarise(fast(), T0), **self.waits(0.5)),
+                {"kind": "second_ask", "of": of, "state_answered": True, "verify_answered": True},
+                # the same copy in another series was asked too, and did not answer
+                {"kind": "second_ask", "of": of | {"run": 2, "series": 2}, "state_answered": False,
+                 "verify_answered": False},
                 {"kind": "console", "method": "microvm", "build": "go", "copy_kind": "copy", "variant": "warm",
                  "run": 1, "copy": 45, "probe_mode": "during", "file": "go-copy-warm-series1-copy45-during.log",
                  "stall_lines": [lockup]},
@@ -245,20 +288,19 @@ class Report(unittest.TestCase):
         md, summ = neigh_trace.report(rows)
         by_copy = {x["copy"]: x for x in summ["classification"]["groups"]["go/during"]["slow_traced_copies"]}
         self.assertEqual(by_copy[45]["guest_stall_lines"], [lockup])
-        self.assertTrue(by_copy[45]["wedged"])
+        self.assertEqual((by_copy[45]["no_answer_to"], by_copy[45]["answered_when_asked_again"]), ("/verify", True))
         row45 = next(line for line in md if line.startswith("| go | during | 1 | 45 |"))
-        self.assertTrue(row45.endswith("| yes | soft lockup - CPU#0 stuck for 26s! [ksoftirqd/0:12] |"))
+        self.assertTrue(row45.endswith("| /verify | yes | soft lockup - CPU#0 stuck for 26s! [ksoftirqd/0:12] |"))
         row46 = next(line for line in md if line.startswith("| go | during | 1 | 46 |"))
-        self.assertTrue(row46.endswith("| no | none |"))
+        self.assertTrue(row46.endswith("| - | - | none |"))
 
-    def test_a_slow_pinned_copy_is_never_address_resolution(self):
+    def test_a_slow_pinned_copy_has_no_resolution_delay(self):
         # A pinned copy has no flush to race: its trace has no after_flush.
         t = neigh_trace.summarise([at("874.897218", ACTIVATE)], T0)
-        rows = [self.row(1, 1300.0, t, probe_mode="pinned", **self.waits(2.0)),
-                self.row(2, 300.0, t, probe_mode="pinned", **self.waits(5.0))]
-        c = neigh_trace.report(rows)[1]["classification"]["groups"]["go/pinned"]
-        self.assertEqual((c["address_resolution"], c["neither"]), (0, 1))
-        self.assertEqual(c["slow_traced_copies"][0]["entry_valid_ms"], 0.0)
+        rows = [self.row(1, 1300.0, t, probe_mode="pinned", pin_held=True, **self.waits(2.0)),
+                self.row(2, 300.0, t, probe_mode="pinned", pin_held=True, **self.waits(5.0))]
+        x = neigh_trace.report(rows)[1]["classification"]["groups"]["go/pinned"]["slow_traced_copies"][0]
+        self.assertEqual((x["label"], x["resolution_delay_ms"], x["entry_valid_ms"]), ("neither", 0.0, 0.0))
 
     def test_what_had_the_cpus_is_tabled_per_slow_copy_and_steal_at_zero_is_called_invisible(self):
         def use(this_vcpu, others):
@@ -290,7 +332,7 @@ class Report(unittest.TestCase):
                                             "30.0 | 3.0 | 1,900.4 | 1 | 80.0 | 15.0 | 52.5 | 20.0 |"))
         self.assertTrue(slow_row.endswith("| 40: 1,900 (1,850 vCPU), 44: 0 (0 vCPU) | kworker 40, python3 12 |"))
 
-    def test_slow_and_fast_copies_are_reported_apart_with_the_untraced_ones_for_overhead(self):
+    def test_slow_and_fast_copies_are_reported_apart(self):
         rows = [self.row(1, 1040.0, neigh_trace.summarise(slow(), T0)),
                 self.row(3, 230.0, neigh_trace.summarise(fast(), T0)),
                 self.row(2, 240.0, None, traced=False)]
@@ -298,7 +340,6 @@ class Report(unittest.TestCase):
         self.assertEqual(summ["groups"]["go/during/slow"]["next_arp_before_activation"], [True])
         self.assertEqual(summ["groups"]["go/during/not slow"]["next_arp_before_activation"], [False])
         self.assertEqual(summ["groups"]["go/during/slow"]["timer_fired"], [1])
-        self.assertEqual(summ["overhead"]["go/during"], {"traced": [230.0], "not_traced": [240.0]})
         self.assertEqual(len(summ["slow_copies"]), 1)
         self.assertTrue(any("__dev_xmit_skb (QDISC_DROP)" in line for line in md))
         header = next(line for line in md if line.startswith("| Build | Probe | Copies"))

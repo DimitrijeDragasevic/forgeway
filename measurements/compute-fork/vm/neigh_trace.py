@@ -12,7 +12,9 @@ protocol 0x0806) and the activation of tap0's queueing discipline (a kprobe
 on dev_activate's entry, named dev_activate). T0 is the restore command's start and LOADED the moment the
 snapshot-load call returned, both CLOCK_MONOTONIC. Times in the output are ms
 from T0. Only events for the guest's address (172.16.0.2) are kept from the
-neighbour table; the copy being restored is the only one resolving it.
+neighbour table. The events carry no network namespace, and every copy has a
+tap0 and the same guest address, so another copy's events can be among them
+(see resolution_delay).
 """
 import json
 import re
@@ -21,7 +23,9 @@ import sys
 GUEST = "172.16.0.2"
 LINE = re.compile(r"^\s*(?P<task>.+?)\s+\[\d+\]\s+(?:\S+\s+)?(?P<sec>\d+)\.(?P<frac>\d+):\s+(?P<ev>\w+):\s+(?P<rest>.*)$")
 VALID = {"reachable", "stale", "delay", "probe", "permanent", "noarp"}
-MODES = ("during", "pinned", "after")
+MODES = ("during", "pinned", "plain", "after")
+# A slow copy's label: which wait, taken away from its first answer, puts it under the line (see label).
+LABELS = ("resolution delay", "vCPU wait", "either one", "only both together", "neither", "no reading", "no answer")
 
 
 def field(rest, name, pat=r"\S+"):
@@ -140,13 +144,14 @@ def _since_load(t, key="resolved"):
 
 def report(rows, slow_ms=1000):
     """Markdown lines and a summary dict over the traced Firecracker copies of samples.jsonl."""
-    copies = [r for r in rows if r.get("kind") == "copy" and r.get("method") == "microvm"
-              and (r.get("probe") or {}).get("first_response_from_cmd_start_ms") is not None]
-    first = lambda r: r["probe"]["first_response_from_cmd_start_ms"]
-    slow = lambda r: first(r) >= slow_ms
-    traced = [r for r in copies if r.get("traced") and isinstance(r.get("neigh_trace"), dict)
+    # Every Firecracker copy, including those that gave no answer to /state (no first answer; slow).
+    copies = [r for r in rows if r.get("kind") == "copy" and r.get("method") == "microvm"]
+    first = lambda r: (r.get("probe") or {}).get("first_response_from_cmd_start_ms")
+    slow = lambda r: bool(r.get("no_state_answer")) or (first(r) is not None and first(r) >= slow_ms)
+    answered = [r for r in copies if first(r) is not None]
+    traced = [r for r in answered if r.get("traced") and isinstance(r.get("neigh_trace"), dict)
               and not r["neigh_trace"].get("error")]
-    md, summ = [], {"groups": {}, "overhead": {}, "slow_copies": []}
+    md, summ = [], {"groups": {}, "slow_copies": []}
     if not traced:
         return md, summ
     md.append("## Address resolution in the traced copies\n")
@@ -158,7 +163,9 @@ def report(rows, slow_ms=1000):
               "solicitation makes the entry REACHABLE; a frame from the guest that the host learns the address from "
               "(an ARP request or a gratuitous ARP) makes it STALE. \"Next ARP frame\" is the first solicitation "
               "queued to tap0 after the flush. Times are ms from the restore command's start unless marked. Unlike "
-              "the packet capture, the drop event shows frames dropped before they reached the driver's taps.\n")
+              "the packet capture, the drop event shows frames dropped before they reached the driver's taps. The "
+              "events carry no network namespace, so another copy's (its entry going stale and being resolved again) "
+              "can be among them.\n")
     md.append("| Build | Probe | Copies | Traced | First ARP frame dropped | Where ARP frames were dropped | "
               "Entry flushed at | Flushed by | Queue activated at | Next ARP frame at | "
               "Next ARP frame before queue activated | Next ARP frame dropped | Timer fired while unresolved | "
@@ -166,7 +173,7 @@ def report(rows, slow_ms=1000):
     md.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     builds = sorted({r["build"] for r in traced})
     for b in builds:
-        for m in ("during", "pinned", "after"):
+        for m in MODES:
             for s_ in (True, False):
                 rs = [r for r in traced if r["build"] == b and r.get("probe_mode", "during") == m and slow(r) == s_]
                 if not rs:
@@ -194,21 +201,6 @@ def report(rows, slow_ms=1000):
                           f"{_dist(map(_yn, g['next_arp_dropped']))} | {_dist(g['timer_fired'])} | "
                           f"{_stats(g['valid_ms'])} | {_stats(g['valid_after_load_ms'])} | {_dist(g['resolved_by'])} |")
     md.append("")
-    md.append("Do the diagnostics move the times? First answer of the copies that were not slow, ms from the restore "
-              "command's start, traced copies (tracing, Firecracker's metrics and thread times) against copies of "
-              "the same series that had none of them.\n")
-    md.append("| Build | Probe | Traced | Not traced |")
-    md.append("|---|---|---|---|")
-    for b in builds:
-        for m in ("during", "pinned", "after"):
-            rs = [r for r in copies if r["build"] == b and r.get("probe_mode", "during") == m and not slow(r)]
-            tr = [first(r) for r in rs if r.get("traced")]
-            un = [first(r) for r in rs if not r.get("traced")]
-            if not tr:
-                continue
-            summ["overhead"][f"{b}/{m}"] = {"traced": tr, "not_traced": un}
-            md.append(f"| {b} | {m} | {_stats(tr)} | {_stats(un)} |")
-    md.append("")
     pred = _prediction(copies, traced, slow)
     if pred:
         summ["prediction"] = pred
@@ -216,10 +208,10 @@ def report(rows, slow_ms=1000):
                   "exactly when the first SYN after the flush falls between the flush and the queue's activation, "
                   "the share of slow copies is the mean of that window (traced copies) divided by the mean interval "
                   "between the probe's requests (all copies: time of the answered request's send over the requests "
-                  "before it). Observed: copies of 1,000 ms or more among all copies, traced copies whose next "
-                  "ARP frame came before the activation, and traced copies whose next ARP frame was dropped. The "
-                  "activation time is the entry of `dev_activate`, which swaps in the queueing discipline a little "
-                  "later, so the window and the prediction run short by that much.\n")
+                  "before it). Observed: copies of 1,000 ms or more (or with no answer) among all copies, traced "
+                  "copies whose next ARP frame came before the activation, and traced copies whose next ARP frame was "
+                  "dropped. The activation time is the entry of `dev_activate`, which swaps in the queueing discipline "
+                  "a little later, so the window and the prediction run short by that much.\n")
         md.append("| Build | Flush to activation (µs) | Interval between requests (ms) | Predicted slow share | "
                   "Observed, all copies | Observed, traced: next ARP frame before activation | "
                   "Observed, traced: next ARP frame dropped |")
@@ -230,55 +222,9 @@ def report(rows, slow_ms=1000):
                       f"{share(p['slow'], p['copies'])} | {share(p['before_activation'], p['traced_with_flush'])} | "
                       f"{share(p['next_arp_dropped'], p['traced_with_flush'])} |")
         md.append("")
-    cls = classify(copies, slow_ms, console_index(rows))
+    cls = classify(copies, slow_ms, console_index(rows), second_asks(rows))
     summ["classification"] = cls
-    ref = cls["vcpu_wait_reference_ms"]
-    md.append(f"Copies whose first answer came {slow_ms:,} ms or more after the restore command started, by arm, and "
-              "what the traced ones show. Two flags, which can both be set. *Address resolution*: the trace shows "
-              "the first solicitation after the flush dropped by the kernel and the entry left to the "
-              "retransmission timer. *vCPU kept waiting*: the copy's vCPU thread waited for a CPU (runnable, "
-              "not running; the kernel's schedstat) longer than any traced copy under "
-              f"{slow_ms:,} ms did in this run: "
-              + (f"{ref:,.1f} ms over {cls['reference_copies']} copies." if ref is not None
-                 else "no such copy, so the flag cannot be set.")
-              + " *Neither*: a traced copy with neither flag. *No vCPU wait reading*: a traced copy without address "
-              "resolution whose vCPU wait was not read. Untraced copies cannot be flagged.\n")
-    md.append(f"| Build | Probe | Copies | {slow_ms:,} ms or more | Traced | Address resolution | vCPU kept waiting | "
-              "Both | Neither | No vCPU wait reading | Not traced |")
-    md.append("|---|---|---|---|---|---|---|---|---|---|---|")
-    for key, c in cls["groups"].items():
-        b, m = key.split("/")
-        md.append(f"| {b} | {m} | {c['copies']} | {c['slow']} | {c['slow_traced']} | {c['address_resolution']} | "
-                  f"{c['vcpu_waiting']} | {c['both']} | {c['neither']} | {c['no_vcpu_wait_reading']} | "
-                  f"{c['slow'] - c['slow_traced']} |")
-    md.append("")
-    each = [(key, x) for key, c in cls["groups"].items() for x in c["slow_traced_copies"]]
-    if each:
-        md.append(f"Each traced copy of {slow_ms:,} ms or more. The flags; the first answer; the time its vCPU thread and "
-                  "the VMM thread (Firecracker's event loop) waited for a CPU, and the part of the first answer that "
-                  "neither wait accounts for (the first answer less the larger wait: the waits can overlap); then "
-                  "what was observed with it, which no flag is defined by: when the entry became valid, the request "
-                  "that was answered (number, sent at, ms from the probe's start), the requests that got no answer "
-                  "within the probe's 5 s timeout, the times Firecracker found no receive buffer in the guest, the "
-                  "frames tap0 dropped, whether the copy wedged afterwards, and the guest kernel's stall lines from "
-                  "its console. The copy number is also the number of copies running: every copy of a series stays "
-                  "running until the series ends.\n")
-        md.append("| Build | Probe | Series | Copy | Flags | First answer | vCPU waiting | VMM waiting | "
-                  "Not accounted for by either wait | Entry valid at | Answered request | Timed out | "
-                  "No receive buffer | tap0 TX dropped | Wedged | Guest stall lines |")
-        md.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
-        for key, x in each:
-            b, m = key.split("/")
-            flags = ", ".join(f for f, on in (("address resolution", x["address_resolution"]),
-                                              ("vCPU kept waiting", x["vcpu_waiting"])) if on) \
-                or ("neither" if x["vcpu_waiting"] is False else "no vCPU wait reading")
-            md.append(f"| {b} | {m} | {x['series']} | {x['copy']} | {flags} | {x['first_answer_ms']:,.0f} ms | "
-                      f"{_fmt(x['vcpu_wait_ms'])} | {_fmt(x['vmm_wait_ms'])} | "
-                      f"{_fmt(x['not_accounted_for_by_either_wait_ms'])} | {_fmt(x['entry_valid_ms'])} | "
-                      f"{x['answered_attempt']}, {_fmt(x['answered_sent_ms'])} ms | {x['timed_out']} | "
-                      f"{_fmt(x['no_rx_avail_buffer'])} | {_fmt(x['tap0_tx_dropped'])} | "
-                      f"{'yes' if x['wedged'] else 'no'} | {stall_text(x['guest_stall_lines'])} |")
-        md.append("")
+    md.extend(_classification_md(cls, slow_ms))
     config = next((r for r in rows if r.get("kind") == "config"), {})
     md.extend(_cpu_report(traced, slow, config))
     slow_traced = [r for r in traced if slow(r)]
@@ -336,6 +282,67 @@ def report(rows, slow_ms=1000):
     return md, summ
 
 
+def _classification_md(cls, slow_ms):
+    md = [f"Copies whose first answer came {slow_ms:,} ms or more after the restore command started, or that gave no "
+          "answer to /state within the probe's limit, per build and probe mode. A traced copy carries three "
+          "measured times besides its first answer. *Resolution delay*: from the kernel dropping the first "
+          "solicitation after the flush to the guest's entry becoming valid, when that came between 0.9 and 2 "
+          "retransmission intervals (read from the copy's namespace) after the drop; 0 otherwise. *vCPU wait* "
+          "and *VMM wait*: the time the copy's vCPU thread and its VMM thread (Firecracker's event loop) were "
+          "runnable but not running (the kernel's schedstat), from the restore to the first answer. The label "
+          f"says which wait, subtracted from this copy's first answer, brings it under {slow_ms:,} ms: the "
+          "resolution delay alone, the vCPU wait alone, either one alone, only both together, or neither. "
+          "Subtracting both assumes they did not overlap in time; where they did, more remains. The label does not "
+          "say what caused the delay: what remains after both is set beside the median first answer of the same "
+          "build's and probe mode's copies under the line, and a remainder well above that median is time neither "
+          "wait accounts for. *No reading*: a traced copy with a diagnostic reading missing (see the samples' "
+          "missing_readings), which is not labelled. Untraced copies have none of these times and cannot be "
+          "labelled.\n"]
+    fw = cls["fast_vcpu_wait_ms"]
+    if fw:
+        md.append(f"vCPU wait of the traced copies under {slow_ms:,} ms, per build: "
+                  + "; ".join(f"{b}: median {_fmt(w['median'])} ms, p99 {_fmt(w['p99'])} ms, largest "
+                              f"{_fmt(w['largest'])} ms over {w['copies']} copies" for b, w in fw.items()) + ".\n")
+    md.append(f"| Build | Probe | Copies | {slow_ms:,} ms or more, or no answer | Traced | "
+              + " | ".join(l if l[0].isupper() or l[1].isupper() else l[0].upper() + l[1:] for l in LABELS)
+              + " | Not traced |")
+    md.append("|---|---|---|---|---|" + "---|" * (len(LABELS) + 1))
+    for key, c in cls["groups"].items():
+        b, m = key.split("/")
+        md.append(f"| {b} | {m} | {c['copies']} | {c['slow']} | {c['slow_traced']} | "
+                  + " | ".join(str(c[l]) for l in LABELS) + f" | {c['slow'] - c['slow_traced']} |")
+    md.append("")
+    each = [(key, x) for key, c in cls["groups"].items() for x in c["slow_traced_copies"]]
+    if not each:
+        return md
+    md.append(f"Each traced copy of {slow_ms:,} ms or more, or with no answer: its first answer, the three waits, the "
+              "first answer less the resolution delay, less the vCPU wait and less both (what remains), the median "
+              f"first answer of its build's and probe mode's copies under {slow_ms:,} ms, and the label; then what was "
+              "observed with it, which no label is defined by: when the entry became valid, the request that was "
+              "answered (number, sent at, ms from the probe's start), the requests that got no answer within the "
+              "probe's 5 s timeout, the times Firecracker found no receive buffer in the guest, the frames tap0 "
+              "dropped, which answer it did not give (/state within the probe's limit, or /verify within its "
+              "timeout), whether it answered when asked once more at the end of its series, and the guest kernel's "
+              "stall lines from its console. The copy number is also the number of copies running: every copy of a "
+              "series stays running until the series ends.\n")
+    md.append("| Build | Probe | Series | Copy | First answer | Resolution delay | vCPU wait | VMM wait | "
+              "Less the resolution delay | Less the vCPU wait | Less both | Median first answer under the line | "
+              "Label | Entry valid at | Answered request | Timed out | No receive buffer | tap0 TX dropped | "
+              "Gave no answer to | Answered when asked again | Guest stall lines |")
+    md.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for key, x in each:
+        b, m = key.split("/")
+        fa = "over the limit" if x["first_answer_ms"] is None else f"{x['first_answer_ms']:,.0f} ms"
+        md.append(f"| {b} | {m} | {x['series']} | {x['copy']} | {fa} | {_fmt(x['resolution_delay_ms'])} | "
+                  f"{_fmt(x['vcpu_wait_ms'])} | {_fmt(x['vmm_wait_ms'])} | {_fmt(x['less_resolution_delay_ms'])} | "
+                  f"{_fmt(x['less_vcpu_wait_ms'])} | {_fmt(x['remains_ms'])} | {_fmt(x['fast_median_ms'])} | "
+                  f"{x['label']} | {_fmt(x['entry_valid_ms'])} | "
+                  f"{_fmt(x['answered_attempt'])}, {_fmt(x['answered_sent_ms'])} ms | {_fmt(x['timed_out'])} | "
+                  f"{_fmt(x['no_rx_avail_buffer'])} | {_fmt(x['tap0_tx_dropped'])} | {x['no_answer_to'] or '-'} | "
+                  f"{_yn(x['answered_when_asked_again']) or '-'} | {stall_text(x['guest_stall_lines'])} |")
+    md.append("")
+    return md
+
 # Firecracker's net metrics shown in the report: (column header, field).
 FC_NET_FIELDS = [("Frames to guest", "rx_packets_count"), ("No receive buffer", "no_rx_avail_buffer"),
                  ("Tap events", "rx_tap_event_count"), ("Receive-queue events", "rx_queue_event_count"),
@@ -354,83 +361,132 @@ OTHER_FIELDS = [("Major faults", ("firecracker_faults_at_first_answer", "major")
 VCPU_WAIT, VMM_WAIT = THREAD_FIELDS[1][1], THREAD_FIELDS[3][1]
 
 
-def arp_delayed(r):
-    """For a traced copy, whether its first solicitation after the flush was dropped by the kernel and its entry was
-    then left to the retransmission timer; None for a copy without a usable trace. The drop, not its time against
-    the dev_activate kprobe, is the signal: the kprobe fires on the function's entry, before it swaps in the queueing
-    discipline, and solicitations queued a few microseconds after it have been seen dropped the same way."""
+def resolution_delay(r):
+    """For a traced copy: the ms from the kernel dropping its first solicitation after the flush to the guest's
+    entry becoming valid, when the entry became valid between 0.9 and 2 retransmission intervals (the copy's
+    arp_retrans_ms) after that drop; 0.0 when it did not, or when no solicitation after a flush was dropped (a pinned
+    copy, a copy probed after the restore). None for an untraced copy, or one with a diagnostic reading missing
+    (an unreadable trace, lost trace events, no retransmission interval, ...).
+
+    The drop, not its time against the dev_activate kprobe, is the signal: the kprobe fires on the function's
+    entry, before it swaps in the queueing discipline, and solicitations queued a few microseconds after it have
+    been seen dropped the same way. The interval is there because the events carry no network namespace: another
+    copy's dropped frame, or its entry becoming valid again, can be in this copy's trace, and a wrong flag then
+    takes both a drop and a valid entry at the spacing the retransmission timer gives."""
     t = r.get("neigh_trace") if r.get("traced") else None
-    if not isinstance(t, dict) or t.get("error"):
+    if not isinstance(t, dict) or t.get("error") or r.get("missing_readings"):
         return None
-    return bool((t.get("after_flush") or {}).get("next_arp_dropped") and t.get("timer_while_incomplete_ms"))
+    af = t.get("after_flush") or {}
+    if not af.get("next_arp_dropped"):
+        return 0.0
+    drop = next((d["ms"] for d in t.get("arp_dropped", []) if d.get("queued_to_tap0_ms") == af["next_arp_queued_ms"]),
+                None)
+    valid = (t.get("resolved") or {}).get("ms")
+    retrans = r.get("arp_retrans_ms")
+    if drop is None or valid is None or not retrans:
+        return None
+    gap = valid - drop
+    return round(gap, 3) if 0.9 * retrans <= gap < 2 * retrans else 0.0
 
 
-def vcpu_wait_reference(copies, slow_ms):
-    """The longest time a traced copy under slow_ms waited with its vCPU thread runnable but not running, over the
-    whole run (every build and probe mode), and how many copies it is taken over; (None, 0) without any."""
-    waits = [w for w in (_value(r, VCPU_WAIT) for r in copies
-                         if r.get("traced") and r["probe"]["first_response_from_cmd_start_ms"] < slow_ms)
-             if w is not None]
-    return (max(waits) if waits else None), len(waits)
+def label(first_ms, delay, vcpu, slow_ms=1000):
+    """Which wait, subtracted from a slow copy's first answer, brings it under slow_ms (one of LABELS). It says
+    nothing about cause: the remainder (first answer less both) is reported beside it."""
+    if first_ms is None:
+        return "no answer"
+    if delay is None or vcpu is None:
+        return "no reading"
+    by_delay, by_vcpu = first_ms - delay < slow_ms, first_ms - vcpu < slow_ms
+    if by_delay and by_vcpu:
+        return "either one"
+    if by_delay:
+        return "resolution delay"
+    if by_vcpu:
+        return "vCPU wait"
+    return "only both together" if first_ms - delay - vcpu < slow_ms else "neither"
+
+
+def copy_key(r):
+    """A copy's identity across record kinds: a copy's run is its series (measure.sh passes the series as RUN)."""
+    return r["build"], r["kind"], r.get("variant"), r.get("run"), r["copy"], r.get("probe_mode") or "during"
 
 
 def stall_lines(consoles, r):
     """The guest kernel's stall lines kept for copy r (kind "console" rows, see measure.sh console_records)."""
-    return consoles.get((r["build"], r["kind"], r.get("variant"), r.get("run"), r["copy"], r.get("probe_mode", "during")))
+    return consoles.get(copy_key(r))
 
 
 def console_index(rows):
-    """Console records keyed as stall_lines looks them up. A record's run is the restore's run number, or the
-    series of a copy (measure.sh passes the series as RUN)."""
-    return {(c["build"], c["copy_kind"], c["variant"], c["run"], c["copy"], c.get("probe_mode", "during")):
+    """Console records keyed by copy_key."""
+    return {(c["build"], c["copy_kind"], c["variant"], c["run"], c["copy"], c.get("probe_mode") or "during"):
             c.get("stall_lines") for c in rows if c.get("kind") == "console"}
 
 
-def classify(copies, slow_ms, consoles=None):
-    """The copies of slow_ms or more, per build and probe mode, with two flags that can both be set:
-    address resolution (the trace, see arp_delayed) and vCPU kept waiting (the copy's vCPU thread waited for a CPU
-    longer than any traced copy under slow_ms did in the same run); a traced copy with neither flag is "neither".
-    A traced copy without address resolution whose vCPU wait was not read (or with no reference) is counted
-    apart, not as neither. Untraced copies have no trace and no thread times, and cannot be flagged."""
-    consoles = consoles or {}
-    ref, ref_n = vcpu_wait_reference(copies, slow_ms)
-    out = {"vcpu_wait_reference_ms": ref, "reference_copies": ref_n, "groups": {}}
-    for r in sorted(copies, key=lambda r: (r["build"], MODES.index(r.get("probe_mode", "during")))):
-        c = out["groups"].setdefault(f"{r['build']}/{r.get('probe_mode', 'during')}",
-                                     {"copies": 0, "slow": 0, "slow_traced": 0, "address_resolution": 0,
-                                      "vcpu_waiting": 0, "both": 0, "neither": 0, "no_vcpu_wait_reading": 0,
-                                      "slow_traced_copies": []})
+def second_asks(rows, method="microvm"):
+    """Whether each failed copy of a method answered when asked once more (kind "second_ask", see measure.sh
+    ask_again): both /state and /verify answered."""
+    return {copy_key(a["of"]): bool(a.get("state_answered") and a.get("verify_answered"))
+            for a in rows if a.get("kind") == "second_ask" and a["of"].get("method") == method}
+
+
+def _median(v):
+    v = sorted(v)
+    return None if not v else v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2
+
+
+def classify(copies, slow_ms=1000, consoles=None, asked=None):
+    """The Firecracker copies of slow_ms or more, or with no answer to /state, per build and probe mode; each traced
+    one with its resolution delay, its vCPU and VMM waits, what remains of its first answer, and its label (see
+    label). Beside them, per build, the vCPU waits of the traced copies under slow_ms."""
+    consoles, asked = consoles or {}, asked or {}
+    first = lambda r: (r.get("probe") or {}).get("first_response_from_cmd_start_ms")
+    under = lambda r: first(r) is not None and first(r) < slow_ms
+    fast_first, fast_wait = {}, {}
+    for r in copies:
+        if under(r):
+            fast_first.setdefault((r["build"], r.get("probe_mode", "during")), []).append(first(r))
+            w = _value(r, VCPU_WAIT) if r.get("traced") else None
+            if w is not None:
+                fast_wait.setdefault(r["build"], []).append(w)
+    out = {"fast_vcpu_wait_ms": {b: {"median": _median(w), "p99": sorted(w)[max(0, -(-99 * len(w) // 100) - 1)],
+                                     "largest": max(w), "copies": len(w)} for b, w in sorted(fast_wait.items())},
+           "groups": {}}
+    order = lambda r: (r["build"], MODES.index(r.get("probe_mode", "during")), r.get("series") or 0, r["copy"])
+    for r in sorted(copies, key=order):
+        m = r.get("probe_mode", "during")
+        c = out["groups"].setdefault(f"{r['build']}/{m}", {"copies": 0, "slow": 0, "slow_traced": 0,
+                                                            **{l: 0 for l in LABELS}, "slow_traced_copies": []})
         c["copies"] += 1
-        first = r["probe"]["first_response_from_cmd_start_ms"]
-        if first < slow_ms:
+        no_answer = bool(r.get("no_state_answer"))
+        if not no_answer and (first(r) is None or under(r)):
             continue
         c["slow"] += 1
-        delayed = arp_delayed(r)
-        if delayed is None:
+        if not r.get("traced"):
             continue
         c["slow_traced"] += 1
-        vw, mw = _value(r, VCPU_WAIT), _value(r, VMM_WAIT)
-        waiting = None if vw is None or ref is None else vw > ref
-        valid = (r["neigh_trace"].get("resolved") or {}).get("ms")
-        if r.get("probe_mode") == "pinned":
+        f = None if no_answer else first(r)
+        d, vw, mw = resolution_delay(r), _value(r, VCPU_WAIT), _value(r, VMM_WAIT)
+        lab = label(f, d, vw, slow_ms)
+        c[lab] += 1
+        known = f is not None and lab != "no reading"
+        valid = (r["neigh_trace"].get("resolved") or {}).get("ms") if isinstance(r.get("neigh_trace"), dict) else None
+        if m == "pinned" and r.get("pin_held"):
             valid = 0.0  # a permanent entry is valid from the start
-        c["address_resolution"] += delayed
-        c["vcpu_waiting"] += bool(waiting)
-        c["both"] += bool(delayed and waiting)
-        c["neither"] += not delayed and waiting is False
-        c["no_vcpu_wait_reading"] += not delayed and waiting is None
         c["slow_traced_copies"].append({
-            "series": r.get("series"), "copy": r["copy"], "first_answer_ms": first,
-            "address_resolution": delayed, "vcpu_waiting": waiting, "vcpu_wait_ms": vw, "vmm_wait_ms": mw,
-            # The two waits can overlap in time, so the larger one is taken, not their sum.
-            "not_accounted_for_by_either_wait_ms": None if vw is None or mw is None else first - max(vw, mw),
+            "series": r.get("series"), "copy": r["copy"], "first_answer_ms": f, "label": lab,
+            "resolution_delay_ms": d, "vcpu_wait_ms": vw, "vmm_wait_ms": mw,
+            "less_resolution_delay_ms": f - d if known else None,
+            "less_vcpu_wait_ms": f - vw if known else None,
+            "remains_ms": f - d - vw if known else None,
+            "fast_median_ms": _median(fast_first.get((r["build"], m), [])),
             "entry_valid_ms": valid, "answered_attempt": r["probe"].get("answered_attempt"),
             "answered_sent_ms": r["probe"].get("answered_sent_ms"), "timed_out": r["probe"].get("timed_out"),
             "no_rx_avail_buffer": (r.get("firecracker_net_metrics") or {}).get("no_rx_avail_buffer"),
             "tap0_tx_dropped": (r.get("net_drops") or {}).get("tap0_tx_dropped"),
-            "wedged": bool(r.get("wedged")), "guest_stall_lines": stall_lines(consoles, r)})
+            "no_answer_to": ("/state" if no_answer else "/verify" if r.get("wedged") else None),
+            "answered_when_asked_again": asked.get(copy_key(r)),
+            "guest_stall_lines": stall_lines(consoles, r)})
     return out
-
 
 def stall_text(lines):
     """The guest's stall lines for a table cell: '-' when no console was kept, 'none' when it holds none."""
@@ -478,7 +534,11 @@ def _cpu_report(traced, slow, config):
           "Firecracker copy (the sum, and how many used 1 ms or more), the probe and the restore command (their "
           "own CPU time, which they report), every other process alive at the end, and the busy time not found "
           "in a process alive at the end (processes that ended in between, such as the harness's short-lived "
-          "commands; tracing has no process of its own and is charged to the task it runs in). Slow copies one "
+          "commands; tracing has no process of its own and is charged to the task it runs in). The probe and the "
+          "restore command have ended by the second reading, so their time is also inside \"not in a process alive "
+          "at the end\", not added to it. That column is the machine's busy time less the threads' times, which "
+          "come from another counter read at slightly different moments, so it is approximate, to tens of ms. "
+          "Slow copies one "
           "per row with the busiest other copies (copy number: ms, of which on the vCPU thread) and the busiest "
           "other processes; the others as a median and range.\n"]
     steal = [_safe(f, r) for r in rs for h, f in CPU_FIELDS if h == "Steal"]
