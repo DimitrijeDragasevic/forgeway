@@ -96,12 +96,23 @@ esac
 echo "$1" >"$MF_SIM/caffeinate_interpreter"
 exec "$@"
 ''',
-    # The sampler's only sleep; SIM_KILL_SAMPLER makes it end the sampler instead.
+    # The sampler's only sleep, between one sample's line and the next sample's clock reading.
+    # Once measure.sh has asked for it (MF_SIM/park), the sampler stops here: it has written its
+    # last line and reads the clock no more, and run.sh ends it while it waits. SIM_KILL_SAMPLER
+    # ends the sampler at its first sleep instead, and leaves its pid for measure.sh.
     "sleep": r'''#!/bin/bash
-if [[ -n ${SIM_KILL_SAMPLER:-} ]]; then kill "$PPID"; exit 0; fi
+if [[ -n ${SIM_KILL_SAMPLER:-} ]]; then echo "$PPID" >"$MF_SIM/killed_sampler"; kill "$PPID"; exit 0; fi
+if [[ -e $MF_SIM/park ]]; then
+  exec </dev/null >/dev/null 2>&1  # run.sh's output must not stay open in this process
+  touch "$MF_SIM/parked"
+  for ((i = 0; i < 1200; i++)); do kill -0 "$PPID" 2>/dev/null || exit 0; /bin/sleep 0.05; done
+  exit 0
+fi
 exec /bin/sleep 0.05
 ''',
-    # Epoch seconds step by SIM_DATE_STEP per reading; every other form is the real date.
+    # Epoch seconds step by SIM_DATE_STEP per reading; every other form is the real date. Not
+    # atomic, so only correct while one process at a time reads it: the sampler only while
+    # run.sh waits for measure.sh, run.sh itself before the sampler starts and after it stopped.
     "date": r'''#!/bin/bash
 if [[ $# == 1 && $1 == +%s ]]; then
   t=$(( $(cat "$MF_SIM/clock") + ${SIM_DATE_STEP:-1} ))
@@ -121,17 +132,32 @@ touch "$MF_SIM/versions_ran"
 echo "kvm_boot: sim"
 exit "${SIM_VERSIONS_RC:-0}"
 ''',
-    # Waits until the sampler has taken 3 samples (or 5 s), so a scenario's
-    # "sample" phase is seen; writes the outputs and an end record.
+    # Waits until the sampler has listed the machines 3 times in the "sample" phase
+    # (or, when SIM_KILL_SAMPLER ended it, until run.sh has reaped it), so a
+    # scenario's "sample" phase is seen; writes the outputs and an end record.
+    # Before it exits, it stops the sampler at its next sleep and waits until it
+    # has: every clock reading of the sampler then comes before run.sh's end
+    # reading, and every sample sees the "sample" phase.
     "vm/measure.sh": r'''#!/bin/bash
 set -eu
 [[ $1 == --out ]] && out=$2 && shift 2
 echo "$*" >"$MF_SIM/measure_args"
 echo measuring >"$MF_SIM/phase"
-for ((i = 0; i < 100; i++)); do
-  [[ $(cat "$MF_SIM/sample_lists" 2>/dev/null | wc -l) -ge 3 ]] && break
+for ((i = 0; i < 600; i++)); do
+  [[ -e $MF_SIM/killed_sampler || $(cat "$MF_SIM/sample_lists" 2>/dev/null | wc -l) -ge 3 ]] && break
   /bin/sleep 0.05
 done
+if [[ -e $MF_SIM/killed_sampler ]]; then
+  pid=$(cat "$MF_SIM/killed_sampler")
+  for ((i = 0; i < 600; i++)); do ps -p "$pid" >/dev/null || break; /bin/sleep 0.05; done
+  if ps -p "$pid" >/dev/null; then echo "stand-in measure.sh: the killed sampler was not reaped" >&2; exit 98; fi
+else
+  [[ $(cat "$MF_SIM/sample_lists" 2>/dev/null | wc -l) -ge 3 ]] ||
+    { echo "stand-in measure.sh: the sampler took fewer than 3 samples" >&2; exit 98; }
+  touch "$MF_SIM/park"
+  for ((i = 0; i < 600; i++)); do [[ -e $MF_SIM/parked ]] && break; /bin/sleep 0.05; done
+  [[ -e $MF_SIM/parked ]] || { echo "stand-in measure.sh: the sampler did not stop" >&2; exit 98; }
+fi
 if [[ -n ${SIM_HOST_SLEPT:-} ]]; then
   printf '%s Sleep               \tEntering Sleep state due to Idle Sleep\n' "$(/bin/date '+%Y-%m-%d %H:%M:%S %z')" \
     >>"$MF_SIM/pmlog"
@@ -282,13 +308,17 @@ class RunSim(unittest.TestCase):
     def test_a_gap_between_samples_rejects_the_run(self):
         # Every clock reading 100 s after the last: fewer samples than the run's length calls for.
         rc = self.run_sh(date_step=100)
-        self.assert_rejected(rc, "the machine samples left a gap of ")
-        self.assertRegex(self.out, r"gap of [1-9]\d\d s \(more than 75 s\), so a machine could have run unseen")
+        self.assert_rejected(rc, "the machine samples left a gap of 100 s (more than 75 s), so a machine could have "
+                                 "run unseen")
 
     def test_one_late_sample_is_tolerated(self):
         # Every clock reading 70 s after the last: each sample late, none missing in a row.
         rc = self.run_sh(date_step=70)
         self.assertEqual(rc, 0, self.out)
+        record = (self.repo / "results" / "lima-machines-during-run.txt").read_text().splitlines()
+        times = [int(line.split()[1]) for line in record if line.startswith(("sample ", "end "))]
+        self.assertGreaterEqual(len(times), 4, record)
+        self.assertEqual({b - a for a, b in zip(times, times[1:])}, {70}, record)
 
     def test_a_host_sleep_rejects_the_run(self):
         rc = self.run_sh(host_slept=1)
