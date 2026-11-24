@@ -1,0 +1,131 @@
+2026-11-24T22:05:53.519383362 [anonymous-instance:main] Running Firecracker v1.18.0
+2026-11-24T22:05:53.519475137 [anonymous-instance:main] Listening on API socket ("/run/mf-compute-fork/fc27.sock").
+2026-11-24T22:05:53.519685839 [anonymous-instance:fc_api] API server started.
+2026-11-24T22:05:53.520393143 [anonymous-instance:fc_api] The API server received a Put request on "/metrics" with body "{\"metrics_path\":\"/run/mf-compute-fork/fc27.metrics\"}".
+2026-11-24T22:05:53.520454704 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-11-24T22:05:53.520661293 [anonymous-instance:fc_api] The API server received a Put request on "/snapshot/load" with body "{\"mem_backend\":{\"backend_path\":\"/var/lib/mf-compute-fork/python.mem\",\"backend_type\":\"File\"},\"resume_vm\":true,\"snapshot_path\":\"/var/lib/mf-compute-fork/python.vmstate\"}".
+2026-11-24T22:05:53.520848453 [anonymous-instance:main] Host CPU manufacturer ID: 97
+2026-11-24T22:05:53.520854034 [anonymous-instance:main] Snapshot CPU manufacturer ID: 97
+2026-11-24T22:05:53.523041285 [anonymous-instance:main] Artificially kick devices
+2026-11-24T22:05:53.523048460 [anonymous-instance:main] [Net:eth0] notifying queues
+2026-11-24T22:05:53.523053622 [anonymous-instance:main] [Block:rootfs] notifying queues
+2026-11-24T22:05:53.523074940 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-11-24T22:05:53.523166883 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-11-24T22:05:53.523175695 [anonymous-instance:fc_api] 'load snapshot' API request took 2520 us.
+2026-11-24T22:05:54.909179466 [anonymous-instance:fc_api] The API server received a Put request on "/actions" with body "{\"action_type\":\"FlushMetrics\"}".
+2026-11-24T22:05:54.909334019 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+----------------------------------------
+Exception occurred during processing of request from ('10.210.27.1', 58692)
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/socketserver.py", line 318, in _handle_request_noblock
+    self.process_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 349, in process_request
+    self.finish_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/usr/lib/python3.12/socketserver.py", line 761, in __init__
+    self.handle()
+  File "/usr/lib/python3.12/http/server.py", line 436, in handle
+    self.handle_one_request()
+  File "/usr/lib/python3.12/http/server.py", line 424, in handle_one_request
+    method()
+  File "/opt/mf/svc.py", line 45, in do_GET
+    self._json(STATE)
+  File "/opt/mf/svc.py", line 41, in _json
+    self.wfile.write(raw)
+  File "/usr/lib/python3.12/socketserver.py", line 840, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('10.210.27.1', 58712)
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/socketserver.py", line 318, in _handle_request_noblock
+    self.process_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 349, in process_request
+    self.finish_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/usr/lib/python3.12/socketserver.py", line 761, in __init__
+    self.handle()
+  File "/usr/lib/python3.12/http/server.py", line 436, in handle
+    self.handle_one_request()
+  File "/usr/lib/python3.12/http/server.py", line 424, in handle_one_request
+    method()
+  File "/opt/mf/svc.py", line 45, in do_GET
+    self._json(STATE)
+  File "/opt/mf/svc.py", line 41, in _json
+    self.wfile.write(raw)
+  File "/usr/lib/python3.12/socketserver.py", line 840, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('10.210.27.1', 58720)
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/socketserver.py", line 318, in _handle_request_noblock
+    self.process_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 349, in process_request
+    self.finish_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/usr/lib/python3.12/socketserver.py", line 761, in __init__
+    self.handle()
+  File "/usr/lib/python3.12/http/server.py", line 436, in handle
+    self.handle_one_request()
+  File "/usr/lib/python3.12/http/server.py", line 424, in handle_one_request
+    method()
+  File "/opt/mf/svc.py", line 45, in do_GET
+    self._json(STATE)
+  File "/opt/mf/svc.py", line 41, in _json
+    self.wfile.write(raw)
+  File "/usr/lib/python3.12/socketserver.py", line 840, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('10.210.27.1', 60742)
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/socketserver.py", line 318, in _handle_request_noblock
+    self.process_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 349, in process_request
+    self.finish_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/usr/lib/python3.12/socketserver.py", line 761, in __init__
+    self.handle()
+  File "/usr/lib/python3.12/http/server.py", line 436, in handle
+    self.handle_one_request()
+  File "/usr/lib/python3.12/http/server.py", line 424, in handle_one_request
+    method()
+  File "/opt/mf/svc.py", line 45, in do_GET
+    self._json(STATE)
+  File "/opt/mf/svc.py", line 41, in _json
+    self.wfile.write(raw)
+  File "/usr/lib/python3.12/socketserver.py", line 840, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('10.210.27.1', 60468)
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/socketserver.py", line 318, in _handle_request_noblock
+    self.process_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 349, in process_request
+    self.finish_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/usr/lib/python3.12/socketserver.py", line 761, in __init__
+    self.handle()
+  File "/usr/lib/python3.12/http/server.py", line 436, in handle
+    self.handle_one_request()
+  File "/usr/lib/python3.12/http/server.py", line 424, in handle_one_request
+    method()
+  File "/opt/mf/svc.py", line 45, in do_GET
+    self._json(STATE)
+  File "/opt/mf/svc.py", line 41, in _json
+    self.wfile.write(raw)
+  File "/usr/lib/python3.12/socketserver.py", line 840, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------

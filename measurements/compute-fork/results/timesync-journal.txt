@@ -1,0 +1,441 @@
+2026-11-24T20:44:45.410431+01:00 lima-mf-compute-fork systemd[1]: Starting chrony.service - chrony, an NTP client/server...
+2026-11-24T20:44:45.539269+01:00 lima-mf-compute-fork chronyd[993]: chronyd version 4.8 starting (+CMDMON +REFCLOCK +RTC +PRIVDROP +SCFILTER +SIGND +NTS +SECHASH +IPV6 -DEBUG)
+2026-11-24T20:44:45.542581+01:00 lima-mf-compute-fork chronyd[993]: Loaded 0 symmetric keys
+2026-11-24T20:44:45.543786+01:00 lima-mf-compute-fork chronyd[993]: Using leap second list /usr/share/zoneinfo/leap-seconds.list
+2026-11-24T20:44:45.544245+01:00 lima-mf-compute-fork chronyd[993]: Frequency -6684.655 +/- 81.112 ppm read from /var/lib/chrony/chrony.drift
+2026-11-24T20:44:45.545617+01:00 lima-mf-compute-fork chronyd[993]: Loaded seccomp filter (level 1)
+2026-11-24T20:44:45.545982+01:00 lima-mf-compute-fork systemd[1]: Started chrony.service - chrony, an NTP client/server.
+2026-11-24T20:44:45.547300+01:00 lima-mf-compute-fork chronyd[993]: Added pool 1.ntp.ubuntu.com
+2026-11-24T20:44:45.547318+01:00 lima-mf-compute-fork chronyd[993]: Added pool 2.ntp.ubuntu.com
+2026-11-24T20:44:45.547326+01:00 lima-mf-compute-fork chronyd[993]: Added pool 3.ntp.ubuntu.com
+2026-11-24T20:44:45.547335+01:00 lima-mf-compute-fork chronyd[993]: Added pool 4.ntp.ubuntu.com
+2026-11-24T20:44:45.547343+01:00 lima-mf-compute-fork chronyd[993]: Added pool ntp-bootstrap.ubuntu.com
+2026-11-24T20:44:50.916013+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T20:44:50.916068+01:00 lima-mf-compute-fork chronyd[993]: System clock TAI offset set to 37 seconds
+2026-11-24T20:44:52.275894+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T20:44:52.474491+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T20:44:52.744432+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.111 (ntp-bootstrap.ubuntu.com)
+2026-11-24T20:44:52.744443+01:00 lima-mf-compute-fork chronyd[993]: Selected source 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-24T20:44:52.951565+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.111 (ntp-bootstrap.ubuntu.com)
+2026-11-24T20:45:56.640112+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T20:45:56.640137+01:00 lima-mf-compute-fork chronyd[993]: System clock wrong by 2.256934 seconds
+2026-11-24T20:45:58.897155+01:00 lima-mf-compute-fork chronyd[993]: System clock was stepped by 2.256933 seconds
+2026-11-24T20:48:08.667768+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.111 (ntp-bootstrap.ubuntu.com)
+2026-11-24T20:52:27.242972+01:00 lima-mf-compute-fork chronyd[993]: Selected source 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-24T20:53:31.568868+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T20:53:32.412003+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-24T20:53:32.412016+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T20:53:32.926729+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T20:53:32.926740+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T20:53:33.557143+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T20:54:36.107399+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T20:54:36.107412+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T20:55:41.561057+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-24T20:55:42.778974+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T20:55:42.778985+01:00 lima-mf-compute-fork chronyd[993]: Selected source 91.189.91.111 (ntp-bootstrap.ubuntu.com)
+2026-11-24T20:55:42.973050+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T20:55:42.973062+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T20:55:42.973066+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-24T20:55:42.973070+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T20:55:43.476728+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T20:55:43.476740+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T20:55:43.476745+01:00 lima-mf-compute-fork chronyd[993]: Selected source 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T20:56:44.816731+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T20:56:46.489188+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-24T20:56:47.173296+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T20:56:47.173309+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T20:56:47.173313+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T20:56:47.297342+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T20:57:53.150587+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:02:08.656440+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:02:08.656451+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:02:09.731875+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:03:15.176477+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:03:15.176489+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:09:41.946845+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-24T21:09:42.881839+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:09:42.881849+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:09:43.273069+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:11:52.374728+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:11:52.374741+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:11:53.013107+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:12:54.366352+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:12:54.366363+01:00 lima-mf-compute-fork chronyd[993]: Selected source 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:12:58.012350+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:14:02.061595+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:15:03.992974+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:15:03.992984+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:15:06.049002+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:19:22.808570+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:19:22.808581+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:19:24.514964+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:19:24.514977+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:19:24.514981+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.111 (ntp-bootstrap.ubuntu.com)
+2026-11-24T21:19:25.124992+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:19:25.884663+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:23:43.926747+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:23:44.047537+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:28:02.348918+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:28:02.348929+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:28:03.768675+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:28:03.768686+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:28:03.962326+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:28:03.962338+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.111 (ntp-bootstrap.ubuntu.com)
+2026-11-24T21:29:05.747710+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:32:23.072778+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:33:23.126496+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:33:25.671758+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:33:27.767910+01:00 lima-mf-compute-fork chronyd[993]: Selected source 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:33:28.158542+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:34:32.207712+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:36:42.089573+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:36:42.089585+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:38:45.173936+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:38:45.173948+01:00 lima-mf-compute-fork chronyd[993]: Selected source 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-24T21:39:49.591181+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:40:58.542821+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:40:58.542833+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:41:00.584842+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:43:07.521260+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-24T21:52:47.496000+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T21:52:47.496010+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T21:57:07.162454+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T22:02:26.565702+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T22:02:30.443912+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T22:02:40.780879+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T22:13:13.402465+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T22:13:13.402476+01:00 lima-mf-compute-fork chronyd[993]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-24T22:13:22.689654+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-24T22:22:53.082755+01:00 lima-mf-compute-fork chronyd[993]: Detected falseticker 91.189.91.111 (ntp-bootstrap.ubuntu.com)
+2026-11-24T20:44:45.461111+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:44:45+01:00" level=info msg="event tick: 3s"
+2026-11-24T20:44:45.461111+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:44:45+01:00" level=info msg="using eBPF ticker with tracepoints: [syscalls:sys_exit_bind]"
+2026-11-24T20:44:45.461546+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:44:45+01:00" level=info msg="serving the guest agent on vsock port: 2222 (host CID only)"
+2026-11-24T20:44:45.461605+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:44:45+01:00" level=info msg="Monitoring kubernetes services"
+2026-11-24T20:44:51.683326+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:44:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 420.44848ms)"
+2026-11-24T20:45:21.695512+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:45:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 166.056937ms)"
+2026-11-24T20:45:41.683254+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:45:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.502651ms)"
+2026-11-24T20:46:01.683039+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:46:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 2.390468319s)"
+2026-11-24T20:46:21.683795+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:46:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.532801ms)"
+2026-11-24T20:46:41.687040+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:46:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.575084ms)"
+2026-11-24T20:47:01.685278+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:47:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.432355ms)"
+2026-11-24T20:47:21.685449+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:47:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.48114ms)"
+2026-11-24T20:47:41.685695+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:47:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.515581ms)"
+2026-11-24T20:48:01.685431+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:48:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.34088ms)"
+2026-11-24T20:48:21.685843+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:48:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 234.662143ms)"
+2026-11-24T20:48:31.685193+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:48:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 146.574452ms)"
+2026-11-24T20:48:41.685678+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:48:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 146.892067ms)"
+2026-11-24T20:48:51.686287+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:48:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 146.253413ms)"
+2026-11-24T20:49:01.671783+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:49:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 159.775201ms)"
+2026-11-24T20:49:11.659748+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:49:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.465288ms)"
+2026-11-24T20:49:21.654566+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:49:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 138.454398ms)"
+2026-11-24T20:49:31.649491+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:49:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 151.897321ms)"
+2026-11-24T20:49:41.648593+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:49:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 150.391513ms)"
+2026-11-24T20:49:51.646887+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:49:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 149.385277ms)"
+2026-11-24T20:50:01.646566+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:50:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 148.986046ms)"
+2026-11-24T20:50:11.645662+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:50:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 148.811702ms)"
+2026-11-24T20:50:21.646381+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:50:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 165.889501ms)"
+2026-11-24T20:50:31.646470+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:50:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 209.745599ms)"
+2026-11-24T20:50:41.646571+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:50:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 209.788771ms)"
+2026-11-24T20:50:51.646568+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:50:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 209.748379ms)"
+2026-11-24T20:51:01.646539+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:51:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 209.660952ms)"
+2026-11-24T20:51:11.646298+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:51:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 184.720906ms)"
+2026-11-24T20:51:31.646975+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:51:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 234.094581ms)"
+2026-11-24T20:51:41.648176+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:51:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 182.142209ms)"
+2026-11-24T20:51:51.646270+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:51:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 182.203228ms)"
+2026-11-24T20:52:01.646284+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:52:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 182.13328ms)"
+2026-11-24T20:52:11.647637+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:52:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 182.159391ms)"
+2026-11-24T20:52:21.647645+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:52:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 182.151855ms)"
+2026-11-24T20:52:41.648302+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:52:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 165.485101ms)"
+2026-11-24T20:53:01.649343+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:53:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 134.3338ms)"
+2026-11-24T20:53:21.647395+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:53:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 134.435174ms)"
+2026-11-24T20:53:41.645777+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:53:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 860.680135ms)"
+2026-11-24T20:53:51.647779+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:53:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 208.275801ms)"
+2026-11-24T20:54:11.646550+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:54:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.669795ms)"
+2026-11-24T20:54:31.646720+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:54:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.678502ms)"
+2026-11-24T20:54:51.647821+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:54:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 209.930103ms)"
+2026-11-24T20:55:01.645622+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:55:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 125.267118ms)"
+2026-11-24T20:55:11.646271+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:55:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 125.410843ms)"
+2026-11-24T20:55:21.646250+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:55:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 125.468878ms)"
+2026-11-24T20:55:31.646344+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:55:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 125.25751ms)"
+2026-11-24T20:55:41.646350+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:55:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 125.3804ms)"
+2026-11-24T20:55:51.647101+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:55:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.008632ms)"
+2026-11-24T20:56:11.646326+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:56:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.670866ms)"
+2026-11-24T20:56:31.646509+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:56:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.718263ms)"
+2026-11-24T20:56:51.645726+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:56:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 184.908886ms)"
+2026-11-24T20:57:01.646809+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:57:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 178.817541ms)"
+2026-11-24T20:57:11.648392+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:57:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 178.91371ms)"
+2026-11-24T20:57:21.646811+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:57:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 178.79723ms)"
+2026-11-24T20:57:31.647032+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:57:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 159.583438ms)"
+2026-11-24T20:57:51.645934+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:57:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 148.995089ms)"
+2026-11-24T20:58:01.645634+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:58:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 136.679573ms)"
+2026-11-24T20:58:11.646460+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:58:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 136.824575ms)"
+2026-11-24T20:58:21.646783+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:58:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 136.693795ms)"
+2026-11-24T20:58:31.646435+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:58:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 136.846426ms)"
+2026-11-24T20:58:41.646462+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:58:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 118.90409ms)"
+2026-11-24T20:59:01.646381+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:59:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 180.656625ms)"
+2026-11-24T20:59:11.645847+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:59:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 130.523512ms)"
+2026-11-24T20:59:21.646380+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:59:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 130.491843ms)"
+2026-11-24T20:59:31.646391+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:59:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 130.51732ms)"
+2026-11-24T20:59:41.646363+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T20:59:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 130.471686ms)"
+2026-11-24T21:00:01.647981+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:00:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 167.915068ms)"
+2026-11-24T21:00:21.648297+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:00:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 177.949726ms)"
+2026-11-24T21:00:41.647473+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:00:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 177.986144ms)"
+2026-11-24T21:01:01.646564+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:01:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 177.944674ms)"
+2026-11-24T21:01:21.647902+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:01:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 157.16573ms)"
+2026-11-24T21:01:41.650374+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:01:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 153.601807ms)"
+2026-11-24T21:02:01.648134+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:02:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 153.579742ms)"
+2026-11-24T21:02:11.647804+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:02:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 199.962524ms)"
+2026-11-24T21:02:21.645942+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:02:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 197.914699ms)"
+2026-11-24T21:02:41.647947+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:02:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.70401ms)"
+2026-11-24T21:03:01.647425+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:03:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.660842ms)"
+2026-11-24T21:03:21.647267+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:03:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 135.068326ms)"
+2026-11-24T21:03:41.645725+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:03:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 138.575685ms)"
+2026-11-24T21:04:01.647024+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:04:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 137.039629ms)"
+2026-11-24T21:04:21.647488+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:04:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 136.540598ms)"
+2026-11-24T21:04:41.646513+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:04:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 130.383072ms)"
+2026-11-24T21:05:01.647745+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:05:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 130.413666ms)"
+2026-11-24T21:05:21.648093+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:05:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 130.356801ms)"
+2026-11-24T21:05:41.648033+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:05:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 168.329375ms)"
+2026-11-24T21:06:01.648029+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:06:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 169.451883ms)"
+2026-11-24T21:06:21.647728+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:06:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 149.307963ms)"
+2026-11-24T21:06:41.648175+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:06:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.624446ms)"
+2026-11-24T21:07:01.646278+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:07:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 136.030013ms)"
+2026-11-24T21:07:21.647723+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:07:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 131.558896ms)"
+2026-11-24T21:07:41.646495+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:07:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.565093ms)"
+2026-11-24T21:08:01.641884+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:08:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 138.812705ms)"
+2026-11-24T21:08:21.617449+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:08:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 158.689088ms)"
+2026-11-24T21:08:41.609617+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:08:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.418856ms)"
+2026-11-24T21:09:01.608128+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:09:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 140.948488ms)"
+2026-11-24T21:09:21.607025+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:09:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 139.656951ms)"
+2026-11-24T21:09:41.606631+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:09:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 138.730661ms)"
+2026-11-24T21:09:51.608627+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:09:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 119.572915ms)"
+2026-11-24T21:10:11.606500+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:10:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.858161ms)"
+2026-11-24T21:10:31.607273+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:10:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.911663ms)"
+2026-11-24T21:10:51.606255+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:10:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.963272ms)"
+2026-11-24T21:11:11.606453+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:11:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 134.210365ms)"
+2026-11-24T21:11:31.608289+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:11:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 134.425907ms)"
+2026-11-24T21:11:51.605922+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:11:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 134.210202ms)"
+2026-11-24T21:12:11.607323+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:12:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 132.76451ms)"
+2026-11-24T21:12:31.606433+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:12:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 132.754947ms)"
+2026-11-24T21:12:51.606232+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:12:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 132.750006ms)"
+2026-11-24T21:13:01.605367+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:13:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 104.822592ms)"
+2026-11-24T21:13:21.606764+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:13:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 148.848669ms)"
+2026-11-24T21:13:41.606630+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:13:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.888034ms)"
+2026-11-24T21:14:01.605605+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:14:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.801364ms)"
+2026-11-24T21:14:21.604938+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:14:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.865831ms)"
+2026-11-24T21:14:41.606408+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:14:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 134.242333ms)"
+2026-11-24T21:15:01.603473+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:15:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.461819ms)"
+2026-11-24T21:15:21.603993+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:15:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 140.973813ms)"
+2026-11-24T21:15:41.604022+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:15:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.828729ms)"
+2026-11-24T21:16:01.604229+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:16:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.913863ms)"
+2026-11-24T21:16:21.603716+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:16:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.928523ms)"
+2026-11-24T21:16:41.602259+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:16:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.620214ms)"
+2026-11-24T21:17:01.603370+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:17:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.686613ms)"
+2026-11-24T21:17:21.601774+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:17:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 138.936679ms)"
+2026-11-24T21:17:41.603406+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:17:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 139.939516ms)"
+2026-11-24T21:18:01.603123+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:18:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 140.105008ms)"
+2026-11-24T21:18:21.603330+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:18:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 140.52132ms)"
+2026-11-24T21:18:41.602421+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:18:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.60528ms)"
+2026-11-24T21:19:01.602232+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:19:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.603041ms)"
+2026-11-24T21:19:21.601835+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:19:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.386595ms)"
+2026-11-24T21:19:41.602082+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:19:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.065702ms)"
+2026-11-24T21:20:01.602772+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:20:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.875234ms)"
+2026-11-24T21:20:21.602499+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:20:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 133.875911ms)"
+2026-11-24T21:20:41.602808+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:20:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.865192ms)"
+2026-11-24T21:21:01.603129+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:21:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 150.587893ms)"
+2026-11-24T21:21:21.602139+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:21:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 150.493505ms)"
+2026-11-24T21:21:41.602377+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:21:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 147.439557ms)"
+2026-11-24T21:22:01.602924+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:22:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.362783ms)"
+2026-11-24T21:22:21.602184+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:22:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.388958ms)"
+2026-11-24T21:22:41.602187+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:22:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.313799ms)"
+2026-11-24T21:23:01.601297+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:23:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.293686ms)"
+2026-11-24T21:23:21.601552+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:23:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.264718ms)"
+2026-11-24T21:23:41.602231+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:23:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.027328ms)"
+2026-11-24T21:24:01.600771+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:24:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.839846ms)"
+2026-11-24T21:24:21.600738+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:24:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 146.290092ms)"
+2026-11-24T21:24:41.600527+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:24:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 146.177465ms)"
+2026-11-24T21:25:01.600265+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:25:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.162476ms)"
+2026-11-24T21:25:21.599862+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:25:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.946722ms)"
+2026-11-24T21:25:41.598312+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:25:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.031559ms)"
+2026-11-24T21:26:01.599845+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:26:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.792703ms)"
+2026-11-24T21:26:21.600256+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:26:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.481359ms)"
+2026-11-24T21:26:41.600280+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:26:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.496069ms)"
+2026-11-24T21:27:01.599589+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:27:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.370005ms)"
+2026-11-24T21:27:21.599152+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:27:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.858221ms)"
+2026-11-24T21:27:41.599000+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:27:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.822886ms)"
+2026-11-24T21:28:01.598469+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:28:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.832179ms)"
+2026-11-24T21:28:21.599141+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:28:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.159423ms)"
+2026-11-24T21:28:41.597460+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:28:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 140.978061ms)"
+2026-11-24T21:29:01.598464+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:29:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.089946ms)"
+2026-11-24T21:29:21.596701+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:29:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.644801ms)"
+2026-11-24T21:29:41.598357+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:29:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.35784ms)"
+2026-11-24T21:30:01.596720+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:30:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.715181ms)"
+2026-11-24T21:30:21.596975+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:30:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.158437ms)"
+2026-11-24T21:30:41.597990+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:30:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.490318ms)"
+2026-11-24T21:31:01.596399+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:31:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.48102ms)"
+2026-11-24T21:31:21.597472+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:31:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.239417ms)"
+2026-11-24T21:31:41.596678+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:31:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.444951ms)"
+2026-11-24T21:32:01.596508+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:32:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.605465ms)"
+2026-11-24T21:32:21.595638+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:32:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.361217ms)"
+2026-11-24T21:32:41.595688+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:32:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.976507ms)"
+2026-11-24T21:33:01.594602+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:33:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.867708ms)"
+2026-11-24T21:33:21.596725+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:33:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.023391ms)"
+2026-11-24T21:33:41.596809+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:33:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 162.581506ms)"
+2026-11-24T21:34:01.594270+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:34:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.037321ms)"
+2026-11-24T21:34:21.596417+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:34:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.986915ms)"
+2026-11-24T21:34:41.594394+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:34:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.081582ms)"
+2026-11-24T21:35:01.595690+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:35:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.114548ms)"
+2026-11-24T21:35:21.595372+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:35:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.182083ms)"
+2026-11-24T21:35:41.595365+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:35:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.043011ms)"
+2026-11-24T21:36:01.595204+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:36:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.163872ms)"
+2026-11-24T21:36:21.594956+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:36:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.227727ms)"
+2026-11-24T21:36:41.593186+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:36:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.176291ms)"
+2026-11-24T21:37:01.595052+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:37:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.27594ms)"
+2026-11-24T21:37:21.594352+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:37:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.145058ms)"
+2026-11-24T21:37:41.594549+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:37:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.21826ms)"
+2026-11-24T21:38:01.594832+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:38:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.191194ms)"
+2026-11-24T21:38:21.593527+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:38:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.030789ms)"
+2026-11-24T21:38:41.593981+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:38:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.401307ms)"
+2026-11-24T21:39:01.593565+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:39:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 152.526454ms)"
+2026-11-24T21:39:21.593767+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:39:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 145.573007ms)"
+2026-11-24T21:39:41.595043+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:39:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.227033ms)"
+2026-11-24T21:40:01.592478+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:40:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.404372ms)"
+2026-11-24T21:40:21.587045+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:40:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 148.799971ms)"
+2026-11-24T21:40:41.580940+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:40:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 147.807573ms)"
+2026-11-24T21:41:01.578743+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:41:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.50304ms)"
+2026-11-24T21:41:21.579279+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:41:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 136.862249ms)"
+2026-11-24T21:41:41.578334+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:41:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.484703ms)"
+2026-11-24T21:42:01.576109+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:42:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 145.060199ms)"
+2026-11-24T21:42:21.577117+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:42:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 140.487271ms)"
+2026-11-24T21:42:41.579148+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:42:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.035263ms)"
+2026-11-24T21:43:01.577720+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:43:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.093572ms)"
+2026-11-24T21:43:21.576314+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:43:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.775388ms)"
+2026-11-24T21:43:41.576438+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:43:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.14675ms)"
+2026-11-24T21:44:01.577002+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:44:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.113505ms)"
+2026-11-24T21:44:21.575721+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:44:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.98285ms)"
+2026-11-24T21:44:41.576278+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:44:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.025533ms)"
+2026-11-24T21:45:01.577048+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:45:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.556736ms)"
+2026-11-24T21:45:21.576078+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:45:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.251435ms)"
+2026-11-24T21:45:41.574161+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:45:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.956041ms)"
+2026-11-24T21:46:01.576439+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:46:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.076385ms)"
+2026-11-24T21:46:21.575825+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:46:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.056119ms)"
+2026-11-24T21:46:41.575104+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:46:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.477598ms)"
+2026-11-24T21:47:01.574139+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:47:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.530329ms)"
+2026-11-24T21:47:21.576369+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:47:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.562575ms)"
+2026-11-24T21:47:41.573169+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:47:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.434975ms)"
+2026-11-24T21:48:01.574309+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:48:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 145.002055ms)"
+2026-11-24T21:48:21.573914+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:48:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.970868ms)"
+2026-11-24T21:48:41.572038+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:48:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.19317ms)"
+2026-11-24T21:49:01.573599+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:49:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.466227ms)"
+2026-11-24T21:49:21.572293+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:49:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.356017ms)"
+2026-11-24T21:49:41.575704+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:49:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.364805ms)"
+2026-11-24T21:50:01.573314+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:50:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.234053ms)"
+2026-11-24T21:50:21.572821+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:50:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.254189ms)"
+2026-11-24T21:50:41.573067+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:50:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.22287ms)"
+2026-11-24T21:51:01.573437+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:51:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.905602ms)"
+2026-11-24T21:51:21.572029+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:51:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.89725ms)"
+2026-11-24T21:51:41.571896+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:51:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.847662ms)"
+2026-11-24T21:52:01.572369+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:52:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.910213ms)"
+2026-11-24T21:52:21.571696+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:52:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.886749ms)"
+2026-11-24T21:52:41.571521+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:52:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.942914ms)"
+2026-11-24T21:53:01.571014+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:53:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 146.101164ms)"
+2026-11-24T21:53:21.571272+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:53:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 147.348781ms)"
+2026-11-24T21:53:41.569599+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:53:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 147.382377ms)"
+2026-11-24T21:54:01.569730+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:54:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.869471ms)"
+2026-11-24T21:54:21.570762+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:54:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.963906ms)"
+2026-11-24T21:54:41.570205+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:54:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.041366ms)"
+2026-11-24T21:55:01.568302+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:55:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.129475ms)"
+2026-11-24T21:55:21.570380+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:55:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.267354ms)"
+2026-11-24T21:55:41.569228+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:55:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.191529ms)"
+2026-11-24T21:56:01.568633+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:56:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.218486ms)"
+2026-11-24T21:56:21.568599+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:56:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.122276ms)"
+2026-11-24T21:56:41.568525+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:56:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.123714ms)"
+2026-11-24T21:57:01.569662+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:57:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.079513ms)"
+2026-11-24T21:57:21.568515+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:57:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.100633ms)"
+2026-11-24T21:57:41.567895+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:57:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.07262ms)"
+2026-11-24T21:58:01.567854+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:58:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.123284ms)"
+2026-11-24T21:58:21.567460+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:58:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.597253ms)"
+2026-11-24T21:58:41.565798+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:58:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 145.097253ms)"
+2026-11-24T21:59:01.567382+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:59:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 145.988877ms)"
+2026-11-24T21:59:21.565861+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:59:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.789113ms)"
+2026-11-24T21:59:41.570137+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T21:59:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 147.847361ms)"
+2026-11-24T22:00:01.566086+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:00:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.134183ms)"
+2026-11-24T22:00:21.565563+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:00:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 145.31822ms)"
+2026-11-24T22:00:41.565963+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:00:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.506129ms)"
+2026-11-24T22:01:01.565390+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:01:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.575018ms)"
+2026-11-24T22:01:21.565691+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:01:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.487829ms)"
+2026-11-24T22:01:41.564343+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:01:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.438961ms)"
+2026-11-24T22:02:01.565415+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:02:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.4879ms)"
+2026-11-24T22:02:21.564877+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:02:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.354687ms)"
+2026-11-24T22:02:41.564761+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:02:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.657677ms)"
+2026-11-24T22:03:01.564293+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:03:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.02978ms)"
+2026-11-24T22:03:21.564354+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:03:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.917591ms)"
+2026-11-24T22:03:41.563655+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:03:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.94135ms)"
+2026-11-24T22:04:01.563971+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:04:01+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 141.972144ms)"
+2026-11-24T22:04:21.563431+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:04:21+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.051529ms)"
+2026-11-24T22:04:41.563313+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:04:41+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.161205ms)"
+2026-11-24T22:05:11.614285+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:05:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 163.603094ms)"
+2026-11-24T22:05:31.612597+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:05:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.716042ms)"
+2026-11-24T22:05:51.612981+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:05:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.730015ms)"
+2026-11-24T22:06:11.614080+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:06:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.847628ms)"
+2026-11-24T22:06:31.612296+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:06:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.682255ms)"
+2026-11-24T22:06:51.614011+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:06:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.774762ms)"
+2026-11-24T22:07:11.613573+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:07:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.707692ms)"
+2026-11-24T22:07:31.613675+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:07:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.733273ms)"
+2026-11-24T22:07:51.612890+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:07:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.716948ms)"
+2026-11-24T22:08:11.614608+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:08:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.006802ms)"
+2026-11-24T22:08:31.614572+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:08:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.613315ms)"
+2026-11-24T22:08:51.613793+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:08:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.663605ms)"
+2026-11-24T22:09:11.614140+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:09:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 149.45598ms)"
+2026-11-24T22:09:31.613637+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:09:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 150.732652ms)"
+2026-11-24T22:09:51.613588+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:09:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 150.661537ms)"
+2026-11-24T22:10:11.614085+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:10:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 152.412373ms)"
+2026-11-24T22:10:31.613643+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:10:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 153.536314ms)"
+2026-11-24T22:10:51.613046+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:10:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 153.474993ms)"
+2026-11-24T22:11:11.613625+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:11:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 148.025684ms)"
+2026-11-24T22:11:31.613656+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:11:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.484315ms)"
+2026-11-24T22:11:51.614297+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:11:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.398945ms)"
+2026-11-24T22:12:11.613703+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:12:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.403958ms)"
+2026-11-24T22:12:31.613690+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:12:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.911458ms)"
+2026-11-24T22:12:51.613515+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:12:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.983593ms)"
+2026-11-24T22:13:11.614083+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:13:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.951349ms)"
+2026-11-24T22:13:31.614616+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:13:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 127.596794ms)"
+2026-11-24T22:13:51.613513+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:13:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 126.330561ms)"
+2026-11-24T22:14:11.613573+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:14:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.03182ms)"
+2026-11-24T22:14:31.613688+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:14:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.04248ms)"
+2026-11-24T22:14:51.615362+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:14:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.248603ms)"
+2026-11-24T22:15:11.613548+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:15:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.855626ms)"
+2026-11-24T22:15:31.613561+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:15:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.025647ms)"
+2026-11-24T22:15:51.613485+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:15:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.041186ms)"
+2026-11-24T22:16:11.613457+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:16:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.999316ms)"
+2026-11-24T22:16:31.613479+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:16:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.997089ms)"
+2026-11-24T22:16:51.613556+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:16:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.038014ms)"
+2026-11-24T22:17:11.613196+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:17:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.985635ms)"
+2026-11-24T22:17:31.613928+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:17:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.973698ms)"
+2026-11-24T22:17:51.611692+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:17:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.001739ms)"
+2026-11-24T22:18:11.613594+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:18:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.979187ms)"
+2026-11-24T22:18:31.614391+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:18:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.020873ms)"
+2026-11-24T22:18:51.612044+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:18:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.312269ms)"
+2026-11-24T22:19:11.613445+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:19:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.492497ms)"
+2026-11-24T22:19:31.611831+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:19:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.440808ms)"
+2026-11-24T22:19:51.615042+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:19:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.829926ms)"
+2026-11-24T22:20:11.613533+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:20:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 146.240856ms)"
+2026-11-24T22:20:31.614144+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:20:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 145.743479ms)"
+2026-11-24T22:20:51.612000+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:20:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 146.340156ms)"
+2026-11-24T22:21:11.613172+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:21:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 145.953151ms)"
+2026-11-24T22:21:31.612136+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:21:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.050457ms)"
+2026-11-24T22:21:51.613957+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:21:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.197786ms)"
+2026-11-24T22:22:11.614678+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:22:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.89192ms)"
+2026-11-24T22:22:31.612510+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:22:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.988881ms)"
+2026-11-24T22:22:51.611565+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:22:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 142.846715ms)"
+2026-11-24T22:23:11.611921+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:23:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.000167ms)"
+2026-11-24T22:23:31.613679+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:23:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.113524ms)"
+2026-11-24T22:23:51.613308+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:23:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 144.195385ms)"
+2026-11-24T22:24:11.611666+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:24:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.788514ms)"
+2026-11-24T22:24:31.613498+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:24:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.700645ms)"
+2026-11-24T22:24:51.613868+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:24:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.696684ms)"
+2026-11-24T22:25:11.613352+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:25:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.529837ms)"
+2026-11-24T22:25:31.612975+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:25:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.444329ms)"
+2026-11-24T22:25:51.613476+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:25:51+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.125095ms)"
+2026-11-24T22:26:11.627347+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:26:11+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.192532ms)"
+2026-11-24T22:26:31.617509+01:00 lima-mf-compute-fork lima-guestagent[886]: time="2026-11-24T22:26:31+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 143.255218ms)"

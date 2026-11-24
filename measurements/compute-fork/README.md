@@ -4,7 +4,30 @@
 
 ## Results
 
-The results are in `results/summary.md`, with `results/summary.json` and the raw `results/samples.jsonl` they are computed from. They come from the final full run of `run.sh`; `results/versions.txt` names its commit, its start and end times, the host and the software versions. This README describes the method only and quotes no figure, so that it cannot disagree with the run.
+The results are in `results/summary.md`, with `results/summary.json` and the raw `results/samples.jsonl` they are computed from. They come from one full run of `run.sh` on 2026-11-24; `results/versions.txt` names its commit, its start and end times, the host (Apple M4 Max, on mains power at start and end, no sleep during the measurement) and the software versions, and `results/lima-machines-during-run.txt` shows no other `mf-*` machine running during it. The run ended with 0 failed checks, 0 failed copies, 0 missing diagnostic readings and 0 pins lost (`summary.md`, first paragraph). Every figure below is copied from the `summary.md` section named in its row; times are median [minimum–maximum] (n).
+
+| What | Podman + CRIU, go | Podman + CRIU, python | Firecracker, go | Firecracker, python | `summary.md` section |
+|---|---|---|---|---|---|
+| Cold start to first answer, caches warm | 163 ms [159–167] (5) | 179 ms [173–191] (5) | 11,615 ms [9,288–13,628] (5) | 15,802 ms [14,242–22,860] (5) | Time from command to first successful response |
+| Restore to first answer, caches warm | 183 ms [174–192] (5) | 200 ms [185–212] (5) | 192 ms [161–283] (5) | 241 ms [224–262] (5) | same |
+| Restore to first answer, caches dropped | 204 ms [193–215] (5) | 225 ms [221–232] (5) | 241 ms [203–250] (5) | 260 ms [251–280] (5) | same |
+| Restore command returned, caches warm | 200 ms [190–211] (5) | 226 ms [206–230] (5) | 6 ms [6–8] (5) | 8 ms [6–15] (5) | Time from restore command to the command returning |
+| Copies of one snapshot reached per series (target 50, 4 GiB VM) | 14 in all 5 | 13, 13, 14, 14, 14 | 50 in all 5 | 50 in all 5 | Many copies of one snapshot |
+| Copy to first answer (headline: CRIU copies; Firecracker *plain* series) | 193 ms [161–321] (70) | 195 ms [167–265] (68) | 215 ms [149–1,312] (250) | 311 ms [224–1,429] (250) | same, line under the table |
+| Copies of 1,000 ms or more, same copies | 0 of 70 | 0 of 68 | 10 of 250 | 17 of 250 | same |
+| Copies with a pinned neighbour entry: 1,000 ms or more | not run | not run | 0 of 250 | 2 of 250 | Firecracker copies with the guest's neighbour entry pinned |
+| Copies keeping their state (counter, instance, SHA-256, `/verify`) | 108 of 108 | 106 of 106 | 1,038 of 1,038 | 1,038 of 1,038 | State kept |
+| PSS of all copies at 10 copies | 2,028 MiB [2,027–2,028] (5) | 2,104 MiB [2,103–2,105] (5) | 277 MiB [275–279] (5) | 277 MiB [277–277] (5) | At equal copy counts |
+| PSS each further copy adds, after reads only | 202.4 MiB [202.4–202.4] (5) | 209.8 MiB [209.6–209.9] (5) | 4.3 MiB [4.3–4.4] (5) | 3.6 MiB [3.6–3.6] (5) | same |
+| PSS added per copy when 8 copies each write 64 MiB | 64.1 MiB [64.1–64.1] (3) | 64.0 MiB [64.0–64.0] (3) | 68.4 MiB [68.3–68.5] (3) | 68.4 MiB [67.9–68.6] (3) | Memory after writes |
+| Snapshot on disk | 202.1 MiB [202.1–202.2] (5) | 209.0 MiB [209.0–209.0] (5) | 512.0 MiB [512.0–512.0] (5) | 512.0 MiB [512.0–512.0] (5) | Snapshot on disk |
+| Time to create the snapshot | 700 ms [614–745] (5) | 730 ms [716–761] (5) | 278 ms [263–280] (5) | 248 ms [170–276] (5) | same |
+| `/verify` re-hash of 200 MiB after a restore, all builds | 71 ms [69–112] (214) | (both builds) | 2,025 ms [1,527–5,753] (2,076) | (both builds) | What a cold start is made of |
+
+What the slow Firecracker copies show (`summary.md`, sections *Firecracker copies with the guest's neighbour entry pinned* and *Address resolution in the traced copies*):
+
+- Every slow copy of the *during* and *plain* series had a tap0 TX drop, and all but two had a rise in the ARP table's unresolved discards; no copy of the *after* series was slow. Of the 10 traced slow copies of the *during* series, 9 carry the label *resolution delay*: the first ARP solicitation after Firecracker attached tap0 was dropped, and the guest's address was resolved about one retransmission interval (about 1 s) later.
+- With the guest's neighbour entry pinned, 0 of 250 go copies were slow (against 11 of 250 in *during*). 2 of 250 python copies were still slow, at 1,132 and 1,128 ms: copies 49 and 50 of series 2 (`samples.jsonl`), with no ARP discard and their entry permanent. The traced one, copy 49, carries the label *vCPU wait*: its vCPU thread was runnable but not running for 577 ms, while 48 other copies used 3,241 ms of CPU (*What had the CPUs*). The two other slow copies without an ARP discard are python too: *during* copy 49 of series 1, traced and also labelled *vCPU wait*, and one untraced *plain* copy.
 
 ## Method
 
@@ -146,7 +169,10 @@ To recompute the summaries from the samples without measuring again, run `vm/sum
 
 ## What this does not cover
 
-- **Bare-metal KVM.** The microVM runs under nested virtualisation (Firecracker inside a Lima VM on Apple silicon). Its cold boot and every touch of a restored guest's memory pay for the nesting, and `summary.md`'s diagnostics table shows how much slower guest work is than the same work in the VM. How much of a restore's time is nesting cost was not separated, so the Firecracker restore times cannot be set against CRIU's as they would compare on a KVM host.
+- **Bare-metal KVM.** The microVM runs under nested virtualisation (Firecracker inside a Lima VM on Apple silicon). Its cold boot and every touch of a restored guest's memory pay for the nesting: in `summary.md`'s *What a cold start is made of*, the SHA-256 of the data set takes 63 ms [63–71] in the Lima VM and 2,656 ms [1,429–3,013] in the microVM guest, and reading it from disk 20 ms [20–21] against 10,787 ms [8,858–16,252]. How much of a restore's time is nesting cost was not separated, so the Firecracker restore and cold-boot times cannot be set against CRIU's as they would compare on a KVM host.
+- **More CRIU copies.** CRIU stopped at 13 or 14 copies in every series, at the 400 MiB MemAvailable reserve of the 4 GiB VM, because each copy holds its own 202–210 MiB. Firecracker reached the 50-copy target. Neither method was measured beyond these counts, nor in a larger VM.
+- **Why some slow copies were slow.** The *plain* series, which give the Firecracker headline, carry no diagnostic, so their slow copies are not labelled; that they match the traced *during* copies (a tap0 drop and an ARP discard in 26 of 27) is a correlation from counters. The python copies slow without an ARP discard are labelled *vCPU wait* when traced, which says which wait brings them under the line, not what caused it. Steal read 0 in every reading, so whether the host's CPUs were shared with something else cannot be seen from inside the VM.
+- **Memory once copies run.** The PSS per further copy is measured after reads only. Writes make pages private: each 64 MiB written adds 64.0–73.0 MiB of PSS per copy (medians) in both methods (`summary.md`, *Memory after writes*), so a copy that rewrites its state loses Firecracker's sharing in proportion. The kernel memory each copy adds (page tables, KVM's stage-2 tables, stacks, slab: 1.5–2.1 MiB per Firecracker copy and 0.2–0.8 MiB per CRIU copy, medians, same section) is outside PSS.
 - **A truly cold disk.** "Caches dropped" empties the Lima VM's page cache only; the VM's disk is a file on macOS, whose cache can still serve the read.
 - **CRIU without Podman.** Every CRIU figure includes Podman's and crun's own work (container creation, network setup, port publishing). CRIU's own restore time is listed separately but was not measured on its own with `criu restore`.
 - **Lazy restore.** Neither CRIU's lazy pages nor Firecracker's userfaultfd memory backend was tried; both restore methods map or copy the whole image up front.
