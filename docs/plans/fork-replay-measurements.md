@@ -93,7 +93,7 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 3. Mode 2 plus an injected clock and injected random sources.
 4. Chromium's own virtual time and frame control through the DevTools protocol, in the `chrome-headless-shell` build.
 
-**Measure.** 100 runs per page per mode. Compare the screenshot hash, the hash of the serialised page, the ordered list of network requests and the console output. Report the share of runs identical to the first, and what differed in the others. Record which browser build each control works in.
+**Measure.** 100 runs per page per mode. Compare the screenshot hash, the hash of the serialised page, the ordered list of network requests and the console output. For each signal, report the number of distinct outcomes among the 100 runs, the size of the largest group of identical runs, and the share identical to the first run, and say what differed between the groups. The share identical to the first run is not enough alone: it drops to 1 in 100 whenever the first run is the odd one. Record which browser build each control works in.
 
 ## Order and status
 
