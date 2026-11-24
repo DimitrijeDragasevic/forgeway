@@ -13,6 +13,18 @@ set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$SELF")"
 
+# For test/exits.sh only, which runs the host side without a VM: RR_TEST_VM is
+# a directory that stands in for the VM's home (and holds the results),
+# RR_TEST_BENCH replaces the bench command (no single quotes), RR_TEST_PMSET_LOG
+# replaces the output of pmset -g log, RR_TEST_LIMIT_S the time limit. A real
+# run must not have its sleep check or time limit changed by a stray variable,
+# so any of them without RR_TEST_VM is refused.
+stray=$(compgen -e | grep '^RR_TEST_' || true)
+if [ -z "${RR_TEST_VM:-}" ] && [ -n "$stray" ]; then
+  echo "refusing to run: $(echo $stray) set without RR_TEST_VM; these variables are for test/exits.sh only" >&2
+  exit 2
+fi
+
 # Keep the host awake: while the host sleeps the VM is paused, and a run that
 # straddles a sleep mixes a pause into its timings.
 if [ -z "${RR_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
@@ -26,10 +38,6 @@ LIMIT_S=5400 # the bench is abandoned after this long (a full run takes about 25
 if [ "${1:-}" = "--quick" ]; then QUICK=--quick; DEST=results-quick; LIMIT_S=1200; fi
 DEST="$PWD/$DEST"
 
-# For test/exits.sh only, which runs the host side without a VM: RR_TEST_VM is
-# a directory that stands in for the VM's home (and holds the results),
-# RR_TEST_BENCH replaces the bench command (no single quotes), RR_TEST_PMSET_LOG
-# replaces the output of pmset -g log, RR_TEST_LIMIT_S the time limit.
 FAKE=${RR_TEST_VM:-}
 LIMIT_S=${RR_TEST_LIMIT_S:-$LIMIT_S}
 BENCH=${RR_TEST_BENCH:-"python3 ~/rr/vm/bench.py --out ~/rr/out $QUICK"}
@@ -52,6 +60,8 @@ fi
 
 START=$(date '+%Y-%m-%d %H:%M:%S')
 BATT_START=$(pmset -g batt 2>/dev/null || true)
+# Which machines run beside this one: the record shows whether the run was alone.
+VMS_START=$(limactl list 2>/dev/null || true)
 
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - src vm |
   in_vm 'mkdir -p ~/rr && rm -rf ~/rr/src ~/rr/vm && tar -xf - -C ~/rr'
@@ -63,33 +73,39 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf - src vm |
 # it do not include the pause.
 # Only the setsid command goes in the background (the braces): backgrounding
 # the whole && list would leave a shell holding the session open until the
-# bench ends.
-in_vm "rm -rf ~/rr/out && mkdir -p ~/rr/out && { setsid nohup bash -c '{ $BENCH; } > ~/rr/out/console.log 2>&1; echo \$? > ~/rr/out/exit-status' >/dev/null 2>&1 < /dev/null & }"
+# bench ends. setsid makes the bench's shell lead its own process group, whose
+# number it writes to bench.pid; a bench past its limit is stopped by that group
+# alone, so nothing else is hit.
+in_vm "rm -rf ~/rr/out && mkdir -p ~/rr/out && { setsid nohup bash -c 'echo \$\$ > ~/rr/out/bench.pid; { $BENCH; } > ~/rr/out/console.log 2>&1; echo \$? > ~/rr/out/exit-status' >/dev/null 2>&1 < /dev/null & }"
 shown=0
 began=$SECONDS
+timed_out=
 until in_vm 'test -f ~/rr/out/exit-status' 2>/dev/null; do
   if [ $((SECONDS - began)) -gt "$LIMIT_S" ]; then
-    echo "the bench did not finish within ${LIMIT_S}s; stopping it" >&2
-    in_vm 'pkill -f "rr/vm/bench.py" || true' || true
-    exit 4
+    timed_out=1
+    in_vm 'kill -TERM -- -"$(cat ~/rr/out/bench.pid)" 2>/dev/null || true' || true
+    break
   fi
   sleep 15
   n=$(in_vm "wc -l < ~/rr/out/console.log" 2>/dev/null || echo "$shown")
   if [ "$n" -gt "$shown" ]; then in_vm "sed -n '$((shown + 1)),${n}p' ~/rr/out/console.log" 2>/dev/null && shown=$n; fi
 done
 in_vm "sed -n '$((shown + 1)),\$p' ~/rr/out/console.log" || true
-status=$(in_vm 'cat ~/rr/out/exit-status')
+status=$(in_vm 'cat ~/rr/out/exit-status 2>/dev/null' || true)
 
 END=$(date '+%Y-%m-%d %H:%M:%S')
 
 # The output lands in a staging directory and replaces $DEST only once the
-# sleep check has accepted it, so a rejected run never sits in results/.
+# sleep check and the time limit have accepted it, so a rejected run never sits
+# in results/.
 STAGE="$DEST.incoming"
 rm -rf "$STAGE" && mkdir -p "$STAGE"
 in_vm 'tar -C ~/rr/out -cf - .' | tar -xf - -C "$STAGE"
 
-# The host, its power source and every host sleep during the run. A run that
-# overlaps a sleep is not accepted: exit 3.
+# The host, its power source, the machines beside it and every host sleep
+# during the run. A run that overlaps a sleep is not accepted (exit 3), and
+# that is checked before the time limit, since a long host sleep also passes
+# the limit.
 slept=
 {
   echo "host model: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo unknown), $(sysctl -n hw.ncpu 2>/dev/null) cores, $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 )) GiB"
@@ -98,16 +114,23 @@ slept=
   echo "run start $START"; echo "run end   $END"
   echo "power at start:"; echo "$BATT_START"
   echo "power at end:"; pmset -g batt 2>/dev/null || true
+  echo "limactl list at start:"; echo "$VMS_START"
+  echo "limactl list at end:"; limactl list 2>/dev/null || true
   echo "host sleep entries between start and end (pmset -g log):"
   if [ -n "${RR_TEST_PMSET_LOG:-}" ] || command -v pmset >/dev/null; then
     slept=$({ if [ -n "${RR_TEST_PMSET_LOG:-}" ]; then cat "$RR_TEST_PMSET_LOG"; else pmset -g log; fi; } |
       awk -v s="$START" -v e="$END" '{t = $1 " " $2} t >= s && t <= e && $4 == "Sleep" {print}')
   fi
   echo "${slept:-none}"
+  [ -z "$timed_out" ] || echo "the bench passed the time limit of ${LIMIT_S}s and was stopped"
 } > "$STAGE/host.txt"
 if [ -n "$slept" ]; then
   echo "the host slept during the run; output kept in $STAGE, not in $DEST" >&2
   exit 3
+fi
+if [ -n "$timed_out" ]; then
+  echo "the bench did not finish within ${LIMIT_S}s and was stopped; output kept in $STAGE, not in $DEST" >&2
+  exit 4
 fi
 rm -rf "$DEST" && mv "$STAGE" "$DEST"
 echo "results in $DEST (bench exit $status)"
