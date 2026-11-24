@@ -108,6 +108,20 @@ type probeResult struct {
 	EndMonoNS         int64   `json:"end_mono_ns"`
 	EndWallNS         int64   `json:"end_wall_ns"`
 	ClockOffsetMoveMS float64 `json:"clock_offset_change_ms"`
+	// CPU time (user + system) the probe itself used, and the command's once it
+	// has returned (it is the only child waited for; a process it leaves running,
+	// such as Firecracker, is not in it).
+	ProbeCPUMS   float64 `json:"probe_cpu_ms"`
+	CommandCPUMS float64 `json:"command_cpu_ms"`
+}
+
+// cpuMS is the user + system CPU time of who (RUSAGE_SELF or RUSAGE_CHILDREN) in ms.
+func cpuMS(who int) float64 {
+	var ru syscall.Rusage
+	if syscall.Getrusage(who, &ru) != nil {
+		return -1
+	}
+	return float64(ru.Utime.Nano()+ru.Stime.Nano()) / 1e6
 }
 
 // prober sends GET requests to url, a new one every interval with no cap on
@@ -239,6 +253,7 @@ func runProbe(cmd *exec.Cmd, p *prober, after bool, timeout, wait time.Duration)
 		res.Refused, res.TimedOut = p.refused.Load(), p.timedOut.Load()
 		res.OtherErrors, res.Non200 = p.otherErrs.Load(), p.non200.Load()
 		res.MaxInflight = p.maxInflight.Load()
+		res.ProbeCPUMS, res.CommandCPUMS = cpuMS(syscall.RUSAGE_SELF), cpuMS(syscall.RUSAGE_CHILDREN)
 		return res
 	}
 	if err := cmd.Start(); err != nil {
@@ -359,6 +374,7 @@ func fcRestore(args []string) {
 	logPath := fs.String("log", "/dev/null", "firecracker output")
 	pidPath := fs.String("pidfile", "", "write firecracker pid here")
 	timesPath := fs.String("times", "", "write clock readings (start, API socket up, load returned) here as JSON")
+	metricsPath := fs.String("metrics", "", "have Firecracker write its metrics here (configured before the load)")
 	fs.Parse(args)
 	times := map[string]clockPair{"start": readClocks()}
 	os.Remove(*sock)
@@ -381,22 +397,32 @@ func fcRestore(args []string) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", *sock)
 		},
 	}}
-	body, _ := json.Marshal(map[string]any{
+	put := func(path string, v any) {
+		body, _ := json.Marshal(v)
+		req, _ := http.NewRequest("PUT", "http://localhost"+path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			fail(path + ": " + err.Error())
+		}
+		msg, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			fail(fmt.Sprintf("%s: %d %s", path, resp.StatusCode, msg))
+		}
+	}
+	if *metricsPath != "" {
+		// Firecracker opens the file without creating it.
+		if err := os.WriteFile(*metricsPath, nil, 0o644); err != nil {
+			fail(err.Error())
+		}
+		put("/metrics", map[string]string{"metrics_path": *metricsPath})
+	}
+	put("/snapshot/load", map[string]any{
 		"snapshot_path": *snap,
 		"mem_backend":   map[string]string{"backend_type": "File", "backend_path": *mem},
 		"resume_vm":     true,
 	})
-	req, _ := http.NewRequest("PUT", "http://localhost/snapshot/load", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		fail("snapshot/load: " + err.Error())
-	}
-	msg, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		fail(fmt.Sprintf("snapshot/load: %d %s", resp.StatusCode, msg))
-	}
 	times["loaded"] = readClocks()
 	if *timesPath != "" {
 		raw, _ := json.Marshal(times)

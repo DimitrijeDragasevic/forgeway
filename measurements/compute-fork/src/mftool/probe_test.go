@@ -81,3 +81,21 @@ func TestProbeCountsRefusedAndTimesOut(t *testing.T) {
 		t.Errorf("no refused attempts counted: %+v", res)
 	}
 }
+
+// The probe reports the CPU time the command used (once it has returned) and
+// its own, so the restore command's and the probe's share of a restore can be
+// told apart from the copy's.
+func TestProbeReportsTheCommandsCPUTime(t *testing.T) {
+	srv := stallingServer(t, 0)
+	spin := exec.Command("sh", "-c", `i=0; while [ $i -lt 300000 ]; do i=$((i + 1)); done`)
+	res := runProbe(spin, newProber(srv.URL, 2*time.Millisecond), true, 30*time.Second, time.Second)
+	if !res.OK {
+		t.Fatalf("probe failed: %+v", res)
+	}
+	if res.CommandCPUMS < 50 {
+		t.Errorf("command CPU %.1f ms for a command that spun for %.0f ms", res.CommandCPUMS, *res.CmdExitMS)
+	}
+	if res.ProbeCPUMS <= 0 {
+		t.Errorf("probe CPU %.1f ms", res.ProbeCPUMS)
+	}
+}
