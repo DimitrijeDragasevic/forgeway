@@ -1,8 +1,9 @@
 // Usage (on the host or in the VM; needs node and diff): node test/analyze-cells.js
-// Proves analyze.js's verdict on a made-up full run, no browser: a run whose only gap is a cell the tryout left out
-// (every try failed the same way) is accepted and reports that cell on its own row; a missing cell the tryout did not
-// leave out rejects the run; a cell whose failures are not uniform goes to its long cell and is judged by the
-// failure-rate check. Exits 1 at the first failed case.
+// Proves analyze.js's verdict on a made-up full run, no browser, one check per case: the cells the tryout left out
+// (every try stalled; modes 4v, 4 and 5 only) are absent and the run is accepted, with their own row and the spread
+// over recordings in table.md; a missing cell, a cell not expected, a cell short of runs, a full run asking for other
+// than 100 runs per cell, a failed release-gap series, a page that did not vary in its no-control mode, and a cell over
+// the failure-rate limit each reject it. Exits 1 at the first failed case.
 const assert = require('assert'), cp = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-cells-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -22,32 +23,36 @@ const C = require('../harness/cells');
 let passed = 0;
 const pass = msg => { passed++; console.log('ok:', msg); };
 
-const pages = Object.keys(L.PAGES), N = L.FULL_RUNS;
+const pages = Object.keys(L.PAGES);
+const orders = recs => recs.map(([rec, cls, count]) => ({ rec, class: cls, count, visits: [0], order: [], features: [] }));
 const recordings = { visits: 40, pages: Object.fromEntries(pages.map(p => [p, p === 'app'
-  ? { classes: { none: 30, R: 0, X: 10, 'R+X': 0 }, chosen: [{ rec: 'r1', class: 'none' }, { rec: 'r2', class: 'X' }] }
-  : { classes: { none: 40, R: 0, X: 0, 'R+X': 0 }, chosen: [{ rec: 'r1', class: 'none' }] }])) };
+  ? { classes: { none: 30, R: 0, X: 10, 'R+X': 0 }, chosen: [{ rec: 'r1', class: 'none' }, { rec: 'r2', class: 'X' }], orders: orders([['r1', 'none', 30], ['r2', 'X', 10]]) }
+  : { classes: { none: 40, R: 0, X: 0, 'R+X': 0 }, chosen: [{ rec: 'r1', class: 'none' }], orders: orders([['r1', 'none', 40]]) }])) };
 const gap = (build, recording) => ({ build, recording, gapMs: L.RELEASE_GAP_MS, runs: 200, failed: 0, failures: [], consumedInReleaseOrder: 200, releasedInRecordedOrder: 200 });
 const controls = { gapSeries: ['full', 'shell'].flatMap(b => ['r1', 'made-up'].map(r => gap(b, r))) };
 const cells = C.cellsOf(recordings, pages, L.MODE_KEYS);
 const STALL = 'replay: GET http://127.0.0.1:8080/app/learn.json not released after 5000 ms';
-const isExcluded = c => c.page === 'app' && c.rec === 'r2' && L.MODES[c.mode].vt;   // the cells the tryout leaves out
-const tryout = { runs: 3, cells: C.judgeTryout(cells, Object.fromEntries(cells.filter(c => c.rec !== 'live').map(c =>
-  [C.cellId(c), [0, 1, 2].map(run => ({ ...c, run, ...(isExcluded(c) ? { error: STALL } : { shot: 'h' }) }))]))) };
+// the cells whose tries all stall: app's X recording in the modes that hold answers in recorded order under virtual time
+const stalls = c => c.page === 'app' && c.rec === 'r2' && C.STALL_MODES.includes(c.mode);
+const tried = C.tryCells(recordings, pages, L.MODE_KEYS);
+const tryout = { runs: 3, cells: C.judgeTryout(tried, Object.fromEntries(tried.map(c =>
+  [C.cellId(c), [0, 1, 2].map(run => ({ ...c, run, ...(stalls(c) ? { error: STALL, errorKind: 'stall' } : { shot: 'h' }) }))]))) };
 
-// one made-up full run: every cell the tryout did not leave out, N runs each; mode 1 and 1s vary as each page is built to
-function fixture(name, { drop = [], failures = {} } = {}) {
+// one made-up full run: every cell the tryout did not leave out, N runs each; mode 1 and 1s vary as each page is built
+// to. drop: cells left out; extra: cells added; short: { cell: runs }; failures: { cell: failed runs }; flat: no variation.
+function fixture(name, { N = L.FULL_RUNS, drop = [], extra = [], short = {}, failures = {}, flat = false, gaps = controls } = {}) {
   const dir = path.join(TMP, name), IN = path.join(dir, 'out'), OUT = path.join(dir, 'res');
   fs.mkdirSync(path.join(OUT, 'har'), { recursive: true }); fs.mkdirSync(IN, { recursive: true });
   fs.writeFileSync(path.join(OUT, 'har', 'recordings.json'), JSON.stringify(recordings));
   fs.writeFileSync(path.join(OUT, 'tryout.json'), JSON.stringify(tryout));
-  fs.writeFileSync(path.join(OUT, 'controls.json'), JSON.stringify(controls));
+  fs.writeFileSync(path.join(OUT, 'controls.json'), JSON.stringify(gaps));
   const rows = [];
-  for (const c of C.expectedCells(cells, tryout.cells)) {
+  for (const c of [...C.expectedCells(cells, tryout.cells), ...extra]) {
     if (drop.includes(C.cellId(c))) continue;
     const base = c.rec === 'live';
-    for (let run = 0; run < N; run++) {
-      if (run < (failures[C.cellId(c)] || 0)) { rows.push({ ...c, run, error: 'page did not load: empty body' }); continue; }
-      const v = sig => (base && L.PAGES[c.page].varies.includes(sig) ? `${sig}-${run % 2}` : sig);
+    for (let run = 0; run < (short[C.cellId(c)] ?? N); run++) {
+      if (run < (failures[C.cellId(c)] || 0)) { rows.push({ ...c, run, error: 'page did not load: empty body', errorKind: 'error' }); continue; }
+      const v = sig => (base && !flat && L.PAGES[c.page].varies.includes(sig) ? `${sig}-${run % 2}` : sig);
       const r = { ...c, run, shot: v('shot'), dom: v('dom'), requests: v('requests'), console: v('console') };
       if (base) { // the files analyze reads for a signal that varies: examples and the tolerant screenshot column
         const d = path.join(IN, `${c.page}-${c.mode}-${c.rec}`, String(run).padStart(3, '0')); fs.mkdirSync(d, { recursive: true });
@@ -62,26 +67,51 @@ function fixture(name, { drop = [], failures = {} } = {}) {
   return { status: p.status, stderr: p.stderr, checks: p.status === null || !fs.existsSync(path.join(OUT, 'checks.txt')) ? '' : read('checks.txt'), table: fs.existsSync(path.join(OUT, 'table.md')) ? read('table.md') : '' };
 }
 const failedLines = r => r.checks.split('\n').filter(l => l.startsWith('CHECK FAILED'));
+// a rejected run: exit 1 and exactly one failed check, matching re
+const rejectedBy = (r, re) => { assert.strictEqual(r.status, 1, r.stderr); const f = failedLines(r); assert.strictEqual(f.length, 1, f.join('\n')); assert.match(f[0], re); };
 
 { // the cells the tryout left out are absent: the run is accepted, and they are reported on their own row
   const r = fixture('complete');
   assert.strictEqual(r.status, 0, r.stderr + failedLines(r).join('\n'));
-  assert.match(r.checks, /check ok: full run has the \d+ cells .* less the 4 excluded after the tryout/);
-  assert.match(r.checks, /excluded after the tryout \(all 3 tries failed the same way\): app mode 4v recording r2 \(class X\)/);
-  assert.match(r.table, /\| app \| r2 \(X\) \| 4v, 4, 5, 5h \| replay: GET .*learn\.json not released after 5000 ms \| 10 of 40 \|/);
-  assert.match(r.table, /\| app \| 4v \| r1 \(none\) \| 100 \(0\) \|/);
-  pass('a run missing only the cells the tryout left out is accepted, and the left-out pair has its own row');
+  assert.match(r.checks, /check ok: full run has the \d+ cells .* less the 3 left out after the tryout/);
+  assert.match(r.checks, /left out after the tryout \(every one of 3 tries ended in the ordered replay's stall\): app mode 4v recording r2 \(class X\)/);
+  assert.match(r.table, /\| app \| r2 \(X\) \| 4v, 4, 5 \| replay: GET .*learn\.json not released after 5000 ms \| 10 of 40 \|/);
+  assert.match(r.table, /\| app \| 5h \| r2 \(X\) \| 100 \(0\) \|/);
+  // spread over recordings: app has two recordings in mode 2's long cells, both with one outcome in every run
+  assert.match(r.table, /\| app \| 2 \| 2 \| 2 of 2; 100–100 \| 2 of 2; 100–100 \| 2 of 2; 100–100 \| 2 of 2; 100–100 \| 2 of 2; 100–100 \|/);
+  assert.match(r.table, /\| app \| 4v \| X \| 1 \| 1 \| 0 \| 0 \|/);
+  pass('a run missing only the cells left out after the tryout (4v, 4 and 5) is accepted; table.md has their row, the spread and the order series');
 }
-{ // a cell missing that the tryout did not leave out rejects the run
-  const r = fixture('missing', { drop: ['app|2os|r2'] });
-  assert.strictEqual(r.status, 1);
-  assert.deepStrictEqual(failedLines(r).map(l => /missing: (.*)\)$/.exec(l)?.[1]), ['app|2os|r2']);
+{
+  rejectedBy(fixture('missing', { drop: ['app|2os|r2'] }), /missing: app\|2os\|r2\)$/);
   pass('a missing cell that the tryout did not leave out rejects the run');
 }
-{ // failures that were not uniform in the tryout reach the long cell, where the failure-rate check judges them
-  const r = fixture('failure-rate', { failures: { 'app|2os|r2': 6, 'app|2os|r1': 5 } });
+{
+  rejectedBy(fixture('extra', { extra: [{ page: 'app', mode: '4v', rec: 'r2', class: 'X' }] }), /not expected: app\|4v\|r2\)$/);
+  pass('a cell that is not expected (here one the tryout left out) rejects the run');
+}
+{
+  rejectedBy(fixture('short', { short: { 'slow|2|r1': 99 } }), /^CHECK FAILED: slow mode 2 recording r1 has exactly runs 0\.\.99 \(has 99:/);
+  pass('a cell short of one run rejects the run');
+}
+{
+  rejectedBy(fixture('fifty', { N: 50 }), /^CHECK FAILED: full run asks for 100 runs per cell \(asked: 50\)$/);
+  pass('a full run with another run count than 100 per cell is rejected');
+}
+{
+  const bad = { gapSeries: controls.gapSeries.map(g => (g.build === 'shell' && g.recording === 'r1' ? { ...g, consumedInReleaseOrder: 199 } : g)) };
+  rejectedBy(fixture('gap', { gaps: bad }), /shell build, r1 recording, release gap 5 ms: of 200 runs with a result, .* consumed in release order 199/);
+  pass('a release-gap series that did not keep order in every run rejects the run');
+}
+{
+  const r = fixture('flat', { flat: true });
   assert.strictEqual(r.status, 1);
-  assert.deepStrictEqual(failedLines(r), ['CHECK FAILED: app mode 2os recording r2 failed 6 of 100 runs (limit max(1, 5%))']);
+  assert.ok(failedLines(r).length > 0 && failedLines(r).every(l => / mode 1s? varies in /.test(l)), failedLines(r).join('\n'));
+  assert.ok(failedLines(r).some(l => l.startsWith('CHECK FAILED: app mode 1 varies in dom (1 distinct values')));
+  pass('a page that did not vary where it is built to rejects the run');
+}
+{ // failures reach the long cell, where the failure-rate check judges them
+  rejectedBy(fixture('failure-rate', { failures: { 'app|2os|r2': 6, 'app|2os|r1': 5 } }), /^CHECK FAILED: app mode 2os recording r2 failed 6 of 100 runs \(limit max\(1, 5%\)\)$/);
   pass('a cell over the failure-rate limit rejects the run; one at the limit does not');
 }
 console.log(`${passed} cases passed`);

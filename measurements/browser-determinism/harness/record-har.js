@@ -1,8 +1,9 @@
 // Usage: node harness/record-har.js --out DIR --visits N --work DIR
 // Records N live visits per page (full build, no controls, the same flow as the runs) against the local server, one
 // visit at a time and interleaved (visit 0 of every page, then visit 1, ...), into WORK/<page>/vNNN.har. Then, per page,
-// chooses the recordings the long cells replay (recordings.js, choose) and copies them to DIR/<page>/r1.har, r2.har, ...,
-// with DIR/recordings.json and DIR/recordings.md describing the whole series. The server's random delays become
+// names every distinct recorded order and chooses the recordings the long cells replay (recordings.js, choose), and
+// copies the first visit of every order to DIR/<page>/r1.har, r2.har, ..., with DIR/recordings.json and
+// DIR/recordings.md describing the whole series. The server's random delays become
 // recorded durations and its nonces are frozen. Playwright's HAR replay ignores the durations; the ordered replay
 // releases answers in recorded order, each after its recorded duration (lib.js, orderedReplay).
 // Recorded order is the order of Playwright's response events during the visit (an answer's status and headers
@@ -63,9 +64,9 @@ if (require.main === module) (async () => {
   for (const [name, vs] of Object.entries(series)) {
     const c = R.choose(vs);
     fs.mkdirSync(path.join(out, name), { recursive: true });
-    for (const x of c.chosen) fs.copyFileSync(vs[x.visit].file, path.join(out, name, x.rec + '.har'));
+    for (const o of c.orders) fs.copyFileSync(vs[o.visits[0]].file, path.join(out, name, o.rec + '.har'));
     rec.pages[name] = c;
-    console.log(`recorded ${name}: ${visits} visits, ${c.orders.length} distinct orders, chosen ${c.chosen.map(x => `${x.rec} (visit ${x.visit}, class ${x.class})`).join(', ')}; classes that did not occur: ${c.missing.join(', ') || 'none'}`);
+    console.log(`recorded ${name}: ${visits} visits, ${c.orders.length} distinct orders, chosen for the long cells ${c.chosen.map(x => `${x.rec} (visit ${x.visit}, class ${x.class})`).join(', ')}. ${R.missingText(c.missing)}`);
   }
   fs.writeFileSync(path.join(out, 'recordings.json'), JSON.stringify(rec, null, 1) + '\n');
   fs.writeFileSync(path.join(out, 'recordings.md'), R.renderRecordings(rec));

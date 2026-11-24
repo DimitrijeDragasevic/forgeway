@@ -156,7 +156,9 @@ function vtDriver(page, cdp, ticksBase, frames) {
 // either order (controls.json, release-gap series). When a page-made and a renderer-made answer are both releasable, the
 // one earlier in recorded order goes first.
 // A request that is not in the recording fails the run, and so does an answer that has waited ORDER_WAIT_MS since its
-// delay passed for a request recorded before it that has not been made (failure() returns the reason).
+// delay passed for a request recorded before it that has not been made: the stall. failure() returns the first
+// failure's reason and failureKind() its kind, set here where it is raised: 'stall', 'unrecorded' (a request not in
+// the recording) or 'fulfil' (a fulfil that failed). The tryout leaves a cell out only on the kind 'stall' (cells.js).
 function orderedReplay(harFile, { total = false, gapMs = RELEASE_GAP_MS } = {}) {
   const har = JSON.parse(fs.readFileSync(harFile, 'utf8'));
   const all = har.log.entries.map((e, i) => {
@@ -166,8 +168,8 @@ function orderedReplay(harFile, { total = false, gapMs = RELEASE_GAP_MS } = {}) 
       route: null, ready: false, readyAt: 0, released: false };
   }).sort((a, b) => a.seq - b.seq);
   const entries = all.filter(x => !x.renderer), rendered = all.filter(x => x.renderer);
-  let next = 0, failure = null, watchdog = null, busy = false;
-  const fail = msg => { if (!failure) failure = msg; };
+  let next = 0, failure = null, kind = null, watchdog = null, busy = false;
+  const fail = (msg, k) => { if (!failure) { failure = msg; kind = k; } };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   async function respond(x) {
     x.released = true;
@@ -175,7 +177,7 @@ function orderedReplay(harFile, { total = false, gapMs = RELEASE_GAP_MS } = {}) 
     const headers = {};
     for (const h of r.headers || []) if (!/^(content-length|transfer-encoding|connection|keep-alive|date)$/i.test(h.name)) headers[h.name] = h.value;
     const body = c.text === undefined ? '' : Buffer.from(c.text, c.encoding === 'base64' ? 'base64' : 'utf8');
-    await x.route.fulfill({ status: r.status, headers, body }).catch(err => fail('replay: fulfil failed for ' + x.key + ': ' + err.message.split('\n')[0]));
+    await x.route.fulfill({ status: r.status, headers, body }).catch(err => fail('replay: fulfil failed for ' + x.key + ': ' + err.message.split('\n')[0], 'fulfil'));
   }
   // the next answer that may go out: the next page-made one in recorded order if it is ready, and the earliest-recorded
   // pending renderer-made one if it is ready; of the two, the one earlier in recorded order
@@ -204,19 +206,19 @@ function orderedReplay(harFile, { total = false, gapMs = RELEASE_GAP_MS } = {}) 
       const h = blocked();
       if (!h.length || Math.min(...h.map(x => x.readyAt)) + ORDER_WAIT_MS > performance.now()) return arm();
       const n = entries[next];
-      fail(`replay: ${n.key} (${n.type}), next in recorded order, was not requested within ${ORDER_WAIT_MS} ms while ${h.length} answer(s) waited for it`);
+      fail(`replay: ${n.key} (${n.type}), next in recorded order, was not requested within ${ORDER_WAIT_MS} ms while ${h.length} answer(s) waited for it`, 'stall');
       for (const x of h) { x.released = true; x.route.abort().catch(() => {}); }
     }, Math.max(0, since + ORDER_WAIT_MS - performance.now()));
   }
   const handler = (route, request) => {
     const key = request.method() + ' ' + request.url();
     const x = all.find(y => !y.route && y.key === key);
-    if (!x || failure) { fail(failure || 'replay: request not in the recording: ' + key); return route.abort(); }
+    if (!x || failure) { fail('replay: request not in the recording: ' + key, 'unrecorded'); return route.abort(); }
     x.route = route;
     setTimeout(() => { x.ready = true; x.readyAt = performance.now(); pump(); }, x.delay);
     pump();
   };
-  return { handler, failure: () => failure, stop: () => { clearTimeout(watchdog); watchdog = null; } };
+  return { handler, failure: () => failure, failureKind: () => kind, stop: () => { clearTimeout(watchdog); watchdog = null; } };
 }
 
 const INJECT = `(() => {

@@ -115,16 +115,18 @@ for (const [page, P] of Object.entries(L.PAGES)) for (const base of ['1', '1s'])
   for (const c of P.varies) check(s.groups[c].length > 1, `${page} mode ${base} varies in ${c} (${s.groups[c].length} distinct values over ${s.runs - s.failed} successful runs)`);
 }
 // A full run has every cell of every page and mode, FULL_RUNS runs each (a missing run is caught by the first check
-// above): every chosen recording in every replay mode, except the cells the tryout excluded, and no other cell.
-const excluded = tryout.cells.filter(t => t.excluded);
+// above): every chosen recording in every replay mode, except the cells the tryout left out, and no other cell.
+const left = C.leftOut(tryout.cells);
 if (TAG === 'full') {
   check(RUNS === L.FULL_RUNS, `full run asks for ${L.FULL_RUNS} runs per cell (asked: ${RUNS})`);
   const want = C.expectedCells(C.cellsOf(recordings, Object.keys(L.PAGES), L.MODE_KEYS), tryout.cells).map(C.cellId);
   const missing = want.filter(k => !combos[k]), extra = Object.keys(combos).filter(k => !want.includes(k));
-  check(!missing.length && !extra.length, `full run has the ${want.length} cells of all ${Object.keys(L.PAGES).length} pages in all ${L.MODE_KEYS.length} modes with every chosen recording, less the ${excluded.length} excluded after the tryout` +
+  check(!missing.length && !extra.length, `full run has the ${want.length} cells of all ${Object.keys(L.PAGES).length} pages in all ${L.MODE_KEYS.length} modes with every chosen recording, less the ${left.length} left out after the tryout` +
     (missing.length ? ` (missing: ${missing.join(', ')})` : '') + (extra.length ? ` (not expected: ${extra.join(', ')})` : ''));
 }
-for (const t of excluded) checks.push(`excluded after the tryout (all ${t.tries} tries failed the same way): ${t.page} mode ${t.mode} recording ${t.rec} (class ${t.class}): ${t.reason}`);
+// run.js stops before the long cells when a long cell neither passed nor stalled in every try; a tryout.json with such a cell is not a run's
+check(!C.stops(tryout.cells).length, `the tryout has no long cell that neither passed nor stalled in every try` + C.stops(tryout.cells).map(t => ` (${C.cellId(t)}: ${C.countsText(t)})`).join(''));
+for (const t of left) checks.push(`left out after the tryout (every one of ${t.tries} tries ended in the ordered replay's stall): ${t.page} mode ${t.mode} recording ${t.rec} (class ${t.class}): ${t.reasons[0]}`);
 // The replay's release gap held on this host (controls-check.js; also judged before the runs by vm/measure.sh).
 for (const c of gapChecks(JSON.parse(fs.readFileSync(path.join(OUT, 'controls.json'), 'utf8')))) check(c.ok, c.msg);
 // A failure rate above max(1, 5%) means the harness, not the browser, decided the outcome.

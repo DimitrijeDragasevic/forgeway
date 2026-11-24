@@ -6,7 +6,7 @@
 // the run's own r1 and on the made-up recording of made-up.js); on app, made-up recorded orders that no live visit
 // decides, --stall-runs runs each: the image answered third in one total order and in the separate orders, and an XHR
 // answered before a later script, in real time and under virtual time; and --vt-visits recordings of app made under
-// virtual time, each replayed under virtual time.
+// virtual time, each replayed in modes 4v, 4 and 5.
 const fs = require('fs'), os = require('os'), path = require('path');
 const L = require('./lib');
 const MU = require('./made-up');
@@ -44,26 +44,28 @@ async function pausedVT(page, ctx) {
 }
 async function addTodo(page) { await page.fill('#new-todo', 'a'); await page.press('#new-todo', 'Enter'); }
 // One app run on the shell build under the ordered replay of harFile, driven as mode modeKey drives it (2os: real
-// time; 4v: virtual time; 4: virtual time with frame control): 'no stall', the replay's failure, or 'other error: ...'.
+// time; 4v: virtual time; 4: virtual time with frame control; 5: 4 with injected random sources). Returns { text, kind }:
+// text 'no stall', the replay's failure, or 'other error: ...'; kind null, the replay's failure kind (lib.js,
+// orderedReplay: 'stall' is the replay's own stall), or 'other'.
 async function appTry(harFile, modeKey, total = false) {
   const M = L.MODES[modeKey];
   return within(withPage(M.build, L.modeArgs(M), async (page, ctx) => {
+    if (M.inject) await page.addInitScript(L.INJECT);
     const rp = L.orderedReplay(harFile, { total });
     await page.route(/127\.0\.0\.1/, rp.handler);
     let t;
     if (M.vt) { const { cdp, ticksBase } = await pausedVT(page, ctx); t = L.vtDriver(page, cdp, ticksBase, !!M.frames); }
     else t = L.realDriver(page);
     try { await t.nav(L.BASE + L.PAGES.app.path); await L.PAGES.app.flow(page, t, L.forceClicks(M)); await t.adv(L.PAGES.app.settle); }
-    catch (e) { if (!rp.failure()) return 'other error: ' + err(e); }
+    catch (e) { if (!rp.failure()) return { text: 'other error: ' + err(e), kind: 'other' }; }
     finally { rp.stop(); }
-    return rp.failure() || 'no stall';
-  }), APP_RUN_LIMIT_MS, 'app run').catch(e => 'other error: ' + err(e));
+    return rp.failure() ? { text: rp.failure(), kind: rp.failureKind() } : { text: 'no stall', kind: null };
+  }), APP_RUN_LIMIT_MS, 'app run').catch(e => ({ text: 'other error: ' + err(e), kind: 'other' }));
 }
-// n app runs: how many stalled (the replay's bounded wait ended them), and each distinct outcome with its count
+// n app runs: how many ended in the replay's own stall (its bounded wait), and each distinct outcome with its count
 async function appSeries(harFile, modeKey, total, n) {
-  const outcomes = new Map();
-  for (let i = 0; i < n; i++) { const o = await appTry(harFile, modeKey, total); outcomes.set(o, (outcomes.get(o) || 0) + 1); }
-  const stalled = [...outcomes].filter(([o]) => o.startsWith('replay:')).reduce((k, [, c]) => k + c, 0);
+  const outcomes = new Map(); let stalled = 0;
+  for (let i = 0; i < n; i++) { const o = await appTry(harFile, modeKey, total); if (o.kind === 'stall') stalled++; outcomes.set(o.text, (outcomes.get(o.text) || 0) + 1); }
   return `stalled ${stalled} of ${n}; ` + [...outcomes].map(([o, c]) => `${c} x ${o}`).join('; ');
 }
 
@@ -132,7 +134,7 @@ async function appSeries(harFile, modeKey, total, n) {
     }
 
     // --- app under made-up recorded orders (made-up.js), so that these rows read the same whatever order the run's
-    // own visits recorded; each row states how often the order occurred in the run's live series (recordings.json)
+    // own visits recorded; each row states how often the order occurred in the recorded live series (recordings.json)
     if (b === 'shell') {
       const liveApp = JSON.parse(fs.readFileSync(r1('app'), 'utf8'));
       const series_ = JSON.parse(fs.readFileSync(path.join(HAR_DIR, 'recordings.json'), 'utf8')), rec = series_.pages.app;
@@ -142,24 +144,30 @@ async function appSeries(harFile, modeKey, total, n) {
       const imageThird = writeHar('app-image-third', MU.appInOrder(liveApp, 'image-third'));
       const image = MU.APP_ORDERS['image-third'][2];
       if (!image.endsWith('bg.png')) throw new Error('made-up order image-third does not answer bg.png third');
-      const freqImage = `in this run's live series bg.png was answered third in ${live(o => paths(o)[2] === '/app/' + image)}, and the whole order occurred in ${exactly('image-third')}`;
+      const freqImage = `in the recorded live series (har/recordings.json) bg.png was answered third in ${live(o => paths(o)[2] === '/app/' + image)}, and the whole order occurred in ${exactly('image-third')}`;
       for (const [total, mode] of [[true, 'one total order (mode 2ot\'s replay)'], [false, 'the separate orders (mode 4\'s replay)']])
         await row(build, `app, made-up order with bg.png answered third of ${MU.APP_ORDERS['image-third'].length} (${freqImage}), ${mode}, virtual time with frame control, ${STALL_RUNS} runs: runs stalled, and each outcome`,
           () => appSeries(imageThird, '4', total, STALL_RUNS));
       const xhr = writeHar('app-xhr-before-script', MU.appInOrder(liveApp, 'xhr-before-script'));
-      const freqX = `in this run's live series a fetch or XHR answer came before a script answer (class X or R+X) in ${live(o => o.class === 'X' || o.class === 'R+X')}, and the whole order occurred in ${exactly('xhr-before-script')}`;
+      const freqX = `in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in ${live(o => o.class === 'X' || o.class === 'R+X')}, and the whole order occurred in ${exactly('xhr-before-script')}`;
       for (const m of ['2os', '4v', '4'])
         await row(build, `app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (${freqX}), mode ${m}'s replay and time, ${STALL_RUNS} runs: runs stalled, and each outcome`,
           () => appSeries(xhr, m, false, STALL_RUNS));
-      const VT_TRIES = 3;
-      await row(build, `app recorded under virtual time without frame control (mode 4v's time, shell build), ${VT_VISITS} visits: the class of each recorded order; each recording replayed under mode 4v, ${VT_TRIES} runs: runs that failed, and each outcome`, async () => {
-        const classes = [], outcomes = new Map(); let failed = 0;
+      const VT_TRIES = 3, VT_MODES = ['4v', '4', '5'];
+      await row(build, `app recorded under virtual time without frame control (mode 4v's time, shell build), ${VT_VISITS} visits: per recording, its class and, replayed ${VT_TRIES} runs in each of modes ${VT_MODES.join(', ')}, the runs that stalled; then each outcome`, async () => {
+        const recs = [], outcomes = new Map();
         for (let v = 0; v < VT_VISITS; v++) {
           const f = path.join(TMP, `app-vt-${v}.har`);
-          classes.push(classOf(featuresOf(await within(recordVisit('app', f, { build: 'shell', vt: true }), APP_RUN_LIMIT_MS, 'recording'))));
-          for (let i = 0; i < VT_TRIES; i++) { const o = await appTry(f, '4v'); if (o !== 'no stall') failed++; outcomes.set(o, (outcomes.get(o) || 0) + 1); }
+          const cls = classOf(featuresOf(await within(recordVisit('app', f, { build: 'shell', vt: true }), APP_RUN_LIMIT_MS, 'recording')));
+          const stalled = [];
+          for (const m of VT_MODES) {
+            let k = 0;
+            for (let i = 0; i < VT_TRIES; i++) { const o = await appTry(f, m); if (o.kind === 'stall') k++; outcomes.set(o.text, (outcomes.get(o.text) || 0) + 1); }
+            stalled.push(`${m} ${k} of ${VT_TRIES}`);
+          }
+          recs.push(`visit ${v} class ${cls}: stalled ${stalled.join(', ')}`);
         }
-        return `classes: ${classes.join(', ')}; failed ${failed} of ${VT_VISITS * VT_TRIES}; ` + [...outcomes].map(([o, c]) => `${c} x ${o}`).join('; ');
+        return recs.join('; ') + '; outcomes: ' + [...outcomes].map(([o, c]) => `${c} x ${o}`).join('; ');
       });
     }
 

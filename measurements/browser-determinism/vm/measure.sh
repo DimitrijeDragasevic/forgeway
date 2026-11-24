@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Runs INSIDE the VM. Usage: measure.sh quick|full [RECORDINGS_DIR]
 # Writes ~/bd/res/<tag>/: replay-queue-test.txt, replay-order-test.txt, har/ (the recordings: recordings.json,
-# recordings.md, <page>/rK.har), controls.json, controls-checks.txt, versions.txt, tryout.json, summary.json, table.md,
-# checks.txt, runs.jsonl and examples/. Raw per-run files stay in ~/bd/out/<tag>/. run.sh keeps this script's output as
-# measure.log. With RECORDINGS_DIR (a har/ directory of an earlier run; run.sh --repeat), that run's recordings are
-# copied into har/ and replayed, and no live series is recorded.
+# recordings.md, <page>/rK.har), har-hash.json (the SHA-256 of each file of har/ and one over them all), controls.json,
+# controls-checks.txt, versions.txt, tryout.json, summary.json, table.md, checks.txt, runs.jsonl and examples/. Raw
+# per-run files stay in ~/bd/out/<tag>/. run.sh keeps this script's output as measure.log.
+# With RECORDINGS_DIR (the har/ directory of an earlier run, next to that run's har-hash.json and tryout.json; run.sh
+# --repeat): before anything else runs, every recording that its recordings.json names must exist and every file must
+# have the SHA-256 of that run's har-hash.json (recordings.js --verify), or the script exits 2. Then that run's
+# recordings are copied into har/ and replayed, no live series is recorded, and run.js stops after the tryout if the
+# cells it leaves out are not that run's.
 # Exit status: 0 when every step ran and every check passed, 1 when a check failed or a step failed, 2 on a usage error
-# (a full run with RUNS, MODES or CONC set: a full run has fixed numbers). run.sh copies res/<tag> out in every case.
+# (a full run with RUNS, MODES or CONC set: a full run has fixed numbers), on recordings that are not the earlier run's,
+# or outside the VM. run.sh copies res/<tag> out in every case.
 set -euo pipefail
 TAG=${1:?quick|full}
 FROM=${2:-}
@@ -23,7 +28,13 @@ case "$TAG" in
   full)  RUNS=$(node -p "require('./harness/lib').FULL_RUNS"); VISITS=40; TRY_RUNS=3; GAP_RUNS=200; STALL_RUNS=10; VT_VISITS=5 ;;
   *) echo "usage: measure.sh quick|full [RECORDINGS_DIR]" >&2; exit 2 ;;
 esac
-[ -z "$FROM" ] || [ -f "$FROM/recordings.json" ] || { echo "measure.sh: $FROM/recordings.json not found" >&2; exit 2; }
+if [ -n "$FROM" ]; then
+  [ -f "$FROM/recordings.json" ] || { echo "measure.sh: $FROM/recordings.json not found" >&2; exit 2; }
+  FIRST=$(dirname "$FROM")
+  node harness/recordings.js --verify "$FROM" --record "$FIRST/har-hash.json" || { echo "measure.sh: the recordings in $FROM are not the ones the earlier run recorded; nothing was run" >&2; exit 2; }
+fi
+# Everything below stops processes and deletes output: only inside the VM.
+[ "$(uname -s)" = Linux ] || { echo "measure.sh runs inside the VM (uname: $(uname -s))" >&2; exit 2; }
 MODES=${MODES:-$(node -p "require('./harness/lib').MODE_KEYS.join(',')")}
 CONC=${CONC:-2}
 pkill -9 -f "node harness/" || true   # a run abandoned earlier must not keep writing into this output
@@ -40,6 +51,7 @@ node test/replay-order.js --runs 20 | tee "$RES/replay-order-test.txt"
 bash vm/server.sh start
 if [ -n "$FROM" ]; then cp -R "$FROM/." "$RES/har/"; echo "recordings: copied from $FROM"
 else node harness/record-har.js --out "$RES/har" --visits "$VISITS" --work "$RUN/visits"; fi
+node harness/recordings.js --hash "$RES/har" > "$RES/har-hash.json"
 
 {
   echo "date: $(date -u +%FT%TZ)"
@@ -63,5 +75,6 @@ node -e "const c=require('$RES/controls.json');for(const [k,v] of Object.entries
 # the controls the runs depend on are judged now, before the runs (analyze.js judges them again)
 node harness/controls-check.js --controls "$RES/controls.json" --out "$RES/controls-checks.txt"
 
-node harness/run.js --modes "$MODES" --runs "$RUNS" --conc "$CONC" --out "$RUN" --har "$RES/har" --tryout-runs "$TRY_RUNS" --tryout-out "$RES/tryout.json"
+node harness/run.js --modes "$MODES" --runs "$RUNS" --conc "$CONC" --out "$RUN" --har "$RES/har" --tryout-runs "$TRY_RUNS" --tryout-out "$RES/tryout.json" \
+  ${FROM:+--first-tryout "$FIRST/tryout.json"}
 node harness/analyze.js --in "$RUN" --out "$RES" --runs "$RUNS" --tag "$TAG"

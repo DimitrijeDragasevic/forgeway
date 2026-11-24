@@ -1,6 +1,7 @@
 // One run of one cell (cells.js): a fresh browser process and a fresh context, the page driven by its mode, the four
 // signals hashed. Raw artefacts go under outRoot/<page>-<mode>-<rec>/<run>/. Returns the hashes, or the error of a
-// failed run.
+// failed run with its kind: the ordered replay's own kind when the replay failed (lib.js, orderedReplay: 'stall',
+// 'unrecorded', 'fulfil'), 'error' for any other failure (launch, load, a flow check, a wait, a missing recording).
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const L = require('./lib');
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
@@ -58,7 +59,7 @@ async function runOne({ page: pageName, mode: modeName, rec, class: recClass, ru
   } catch (e) {
     const reason = (replay && replay.failure()) || String(e.message).split('\n')[0];
     fs.writeFileSync(path.join(dir, 'error.txt'), reason + '\n' + String(e.stack || e) + '\n');
-    return { ...id, error: reason };
+    return { ...id, error: reason, errorKind: (replay && replay.failureKind()) || 'error' };
   } finally {
     if (replay) replay.stop();
     if (time) await time.stop();

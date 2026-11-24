@@ -1,7 +1,8 @@
 // Usage (on the host, from a clean checkout; needs only node): node test/replay-queue.js
 // Proves the ordered replay's queue (harness/lib.js orderedReplay) with stand-in routes and made-up recordings, no
 // browser: answers go out in recorded order, one at a time, each after the previous fulfil resolved plus the release
-// gap, no earlier than their recorded delay; the bounded wait; how renderer-made answers are ordered; and the refusals.
+// gap, no earlier than their recorded delay; the bounded wait (failure kind stall); how renderer-made answers are ordered;
+// and the refusals (an unrecorded request: kind unrecorded).
 // Exits 1 at the first failed case.
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path');
 // lib.js loads playwright for its browser helpers; the queue does not use it, so a stand-in is enough here.
@@ -60,6 +61,7 @@ const har = harOf('t.har', [entry('http://h/A', 1, 100), entry('http://h/B', 0, 
     assert.strictEqual(rp.failure(), null, 'failed before the answer had waited ORDER_WAIT_MS: ' + rp.failure());
     await sleep(300); rp.stop();
     assert.match(rp.failure() || '', new RegExp(`GET http://h/B \\(fetch\\), next in recorded order, was not requested within ${L.ORDER_WAIT_MS} ms while 1 answer\\(s\\) waited for it`));
+    assert.strictEqual(rp.failureKind(), 'stall');
     assert.deepStrictEqual(log.map(x => x[0]), ['abort']); assert(log[0][2] >= 300 + L.ORDER_WAIT_MS, 'aborted at ' + log[0][2]);
     pass('bounded wait from the start of the wait ->', rp.failure(), '@', log[0][2]);
   }
@@ -78,7 +80,7 @@ const har = harOf('t.har', [entry('http://h/A', 1, 100), entry('http://h/B', 0, 
   { // the same recording with total: true (mode 2ot) keeps the image in the one order: the script waits, the run fails
     const rp = L.orderedReplay(path.join(TMP, 't2.har'), { total: true }), log = [];
     rp.handler(...fake('http://h/S', log, Date.now())); await sleep(60 + L.ORDER_WAIT_MS + 300); rp.stop();
-    assert.match(rp.failure() || '', /GET http:\/\/h\/I \(image\), next in recorded order, was not requested/);
+    assert.match(rp.failure() || '', /GET http:\/\/h\/I \(image\), next in recorded order, was not requested/); assert.strictEqual(rp.failureKind(), 'stall');
     pass('total order keeps the image in order ->', rp.failure());
   }
   { // renderer answers pending together go out in recorded order, not in order of their delays: J (_arrival 0, delay 30)
@@ -109,7 +111,7 @@ const har = harOf('t.har', [entry('http://h/A', 1, 100), entry('http://h/B', 0, 
   { // a request not in the recording is aborted and fails the run
     const rp = L.orderedReplay(har), log = [], t0 = Date.now();
     rp.handler(...fake('http://h/X', log, t0)); rp.stop();
-    assert.match(rp.failure(), /not in the recording: GET http:\/\/h\/X/); assert.deepStrictEqual(log.map(x => x[0]), ['abort']);
+    assert.match(rp.failure(), /not in the recording: GET http:\/\/h\/X/); assert.strictEqual(rp.failureKind(), 'unrecorded'); assert.deepStrictEqual(log.map(x => x[0]), ['abort']);
     pass('unknown request ->', rp.failure());
   }
   { // only B requested: released; A and C never requested and nothing waits for them, so no failure

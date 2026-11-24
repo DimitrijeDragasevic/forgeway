@@ -9,7 +9,7 @@
 # its end, and when every one of those listings succeeded. Only an accepted run replaces the destination; any other
 # run is kept in .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
 # (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed) or 6 (state left by an interrupted
-# run, or an acceptance that could not finish). An interrupted run exits 130 (INT) or 143 (TERM). Keeps the host from idle sleep while it runs (caffeinate). Creates the
+# run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT) or 143 (TERM). Keeps the host from idle sleep while it runs (caffeinate). Creates the
 # Lima VM mf-browser-determinism if missing, reuses it otherwise, and stops again a VM it had to start. Nothing is
 # installed on the host.
 set -euo pipefail
@@ -80,6 +80,8 @@ $DIRTY"; fi
 if [ -n "$REPEAT" ]; then
   [ -f "$HERE/results/summary.json" ] || refuse 2 "a repeat needs an accepted full run in results/"
   [ -f "$HERE/results/har/recordings.json" ] || refuse 2 "a repeat replays the recordings of the full run, and results/har/recordings.json is missing"
+  [ -f "$HERE/results/har-hash.json" ] || refuse 2 "a repeat checks the recordings against the full run's record of them, and results/har-hash.json is missing"
+  [ -f "$HERE/results/tryout.json" ] || refuse 2 "a repeat compares its left-out cells with the full run's, and results/tryout.json is missing"
   first_hash=$(sed -n 's/^sources hash[^:]*: //p' "$HERE/results/source.txt" 2>/dev/null)
   [ "$first_hash" = "$SRC_HASH" ] || refuse 2 "the sources differ from those of the full run in results/ (${first_hash:-no hash} against $SRC_HASH); a repeat runs the same sources"
 fi
@@ -143,11 +145,12 @@ set +e
   "$HERE/vm/sync.sh" &&
   limactl shell "$VM" -- bash -c 'bash "$HOME/bd/vm/provision.sh"' &&
   if [ -n "$REPEAT" ]; then
-    # the first run's summary and recordings; measure.sh replays these recordings instead of recording its own
-    COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$HERE/results" -cf - summary.json har |
+    # the first run's summary, recordings, record of the recordings' hashes and tryout; measure.sh checks the recordings
+    # against that record, replays them instead of recording its own, and stops if its left-out cells differ
+    COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$HERE/results" -cf - summary.json har har-hash.json tryout.json |
       limactl shell "$VM" -- bash -c 'rm -rf "$HOME/bd/first" && mkdir -p "$HOME/bd/first" && tar -C "$HOME/bd/first" -xf -' &&
     limactl shell "$VM" -- bash -c "bash \"\$HOME/bd/vm/exec.sh\" bash vm/measure.sh $MODE first/har" &&
-    limactl shell "$VM" -- bash -c "bash \"\$HOME/bd/vm/exec.sh\" node harness/compare.js --first first/summary.json --repeat res/$MODE/summary.json --first-har first/har --repeat-har res/$MODE/har --out res/$MODE/comparison.md"
+    limactl shell "$VM" -- bash -c "bash \"\$HOME/bd/vm/exec.sh\" node harness/compare.js --first first --repeat res/$MODE --out res/$MODE/comparison.md"
   else
     limactl shell "$VM" -- bash -c "bash \"\$HOME/bd/vm/exec.sh\" bash vm/measure.sh $MODE"
   fi
@@ -197,7 +200,13 @@ if [ ${#reasons[@]} -gt 0 ]; then
   echo "RUN REJECTED ($reason): output kept in $(keep_rejected "$reason"); $HERE/$DEST is unchanged" >&2
   exit 3
 fi
-echo "$DEST" > "$JOURNAL.tmp" && mv "$JOURNAL.tmp" "$JOURNAL"
+# A journal that cannot be written: the acceptance has not begun, the destination is untouched, and the output is kept
+# as a rejected run.
+if ! { echo "$DEST" > "$JOURNAL.tmp" && mv "$JOURNAL.tmp" "$JOURNAL"; }; then
+  rm -f "$JOURNAL.tmp"
+  echo "RUN NOT ACCEPTED (journal-failed): the acceptance journal could not be written; output kept in $(keep_rejected journal-failed); $HERE/$DEST is unchanged" >&2
+  exit 6
+fi
 finish_accept || { echo "the acceptance did not finish; nothing was deleted; run again to finish it" >&2; exit 6; }
 echo "results in $HERE/$DEST"
 cat "$HERE/$DEST/table.md" "$HERE/$DEST/checks.txt"

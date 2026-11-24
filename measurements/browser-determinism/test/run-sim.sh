@@ -4,7 +4,8 @@
 # slice in a temporary directory, with stand-ins for limactl, pmset and caffeinate: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
-# sent and run.sh; a repeat replays the first run's recordings. Exits 1 if any scenario fails.
+# sent and run.sh; a repeat replays the first run's recordings, checked against the first run's record of them before
+# anything runs (vm/measure.sh), and needs that record and the first run's tryout. Exits 1 if any scenario fails.
 unset BD_TEST_SAMPLE_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX"); trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/bin"
@@ -31,10 +32,12 @@ case "$1" in
           others) touch $F/others ;;
           others-briefly) touch $F/others; sleep 3; rm -f $F/others ;;
           list-fails-briefly) touch $F/listfail; sleep 3; rm -f $F/listfail ;;
+          list-fails-after) touch $F/listfail ;;  # from here on: the end listing fails, no sample falls in the run
           replaced) mkdir -p "$STUB_HERE/.replaced" ;;
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
         esac
         mkdir -p $F/out/har; echo new > $F/out/table.md; echo '[]' > $F/out/summary.json; echo '{}' > $F/out/har/recordings.json
+        echo '{}' > $F/out/har-hash.json; echo '{}' > $F/out/tryout.json
         case "${STUB_CHECKS:-ok}" in
           fail) echo "CHECK FAILED: x" > $F/out/checks.txt; exit 1 ;;
           controls-fail) rm -f $F/out/checks.txt; echo "CHECK FAILED: x" > $F/out/controls-checks.txt; exit 1 ;;  # measure.sh stops before analyze
@@ -60,12 +63,14 @@ cat > "$W/bin/caffeinate" <<'EOF'
 echo "$3" > $STUB/runsh-pid
 EOF
 chmod +x "$W/bin/"*
-# a stand-in mv, put first on the path by the scenarios that need it: fails the acceptance's step STUB_MV_FAIL (2: the
-# destination moved to .replaced; 3: .staging moved to the destination) and moves everything else
+# a stand-in mv, put first on the path by the scenarios that need it: fails the acceptance's step STUB_MV_FAIL (journal:
+# the journal renamed from its temporary name; 2: the destination moved to .replaced; 3: .staging moved to the
+# destination) and moves everything else
 mkdir -p "$W/mvfail"
 cat > "$W/mvfail/mv" <<'EOF'
 #!/usr/bin/env bash
-if { [ "$STUB_MV_FAIL" = 2 ] && [[ "$2" == */.replaced ]]; } || { [ "$STUB_MV_FAIL" = 3 ] && [[ "$1" == */.staging ]] && [[ "$2" != */.rejected/* ]]; }; then
+if { [ "$STUB_MV_FAIL" = journal ] && [[ "$1" == */.accepting.tmp ]]; } || { [ "$STUB_MV_FAIL" = 2 ] && [[ "$2" == */.replaced ]]; } ||
+   { [ "$STUB_MV_FAIL" = 3 ] && [[ "$1" == */.staging ]] && [[ "$2" != */.rejected/* ]]; }; then
   echo "mv: stand-in failure" >&2; exit 1
 fi
 exec /bin/mv "$@"
@@ -88,7 +93,7 @@ run() { # name expected-exit arg env...
   if [ "$got" = "$want" ]; then echo "ok: $name exit $got"; else echo "FAILED: $name exit $got, wanted $want"; tail -5 "$W/$name.out"; fails=$((fails+1)); fi
 }
 expect() { if eval "$1"; then :; else echo "  FAILED: $name: $1"; fails=$((fails+1)); fi; }
-old_results() { mkdir -p "$H/results/har"; echo old > "$H/results/table.md"; echo '[]' > "$H/results/summary.json"; echo '{}' > "$H/results/har/recordings.json"; }
+old_results() { mkdir -p "$H/results/har"; echo old > "$H/results/table.md"; echo '[]' > "$H/results/summary.json"; echo '{}' > "$H/results/har/recordings.json"; echo '{}' > "$H/results/har-hash.json"; echo '{}' > "$H/results/tryout.json"; }
 rejected() { ls "$H/.rejected" 2>/dev/null | sed 's/^[0-9]*-[0-9]*-//' | paste -sd' ' -; }
 vm_started() { grep -q '^limactl start' "$F/calls" 2>/dev/null; }
 clean() { [ ! -e "$H/.staging" ] && [ ! -e "$H/.replaced" ] && [ ! -e "$H/.accepting" ]; }
@@ -149,7 +154,8 @@ name=repeat-other-sources; setup_repo $name; old_results; echo "sources hash (x)
 expect 'grep -q "sources differ" $W/$name.out && ! vm_started'
 name=repeat-accepted; setup_repo $name; run full-first 0 ""; rm -f $F/calls; run $name 0 --repeat
 expect '[ "$(cat $H/results/repeat/table.md)" = new ] && [ -f $H/results/summary.json ] && [ -f $H/results/source.txt ] && [ "$(cat $F/compare)" = compared ] && clean'
-expect 'tar -tf $F/first.tar | grep -q "har/recordings.json" && grep -q "measure.sh full first/har" $F/calls && grep -q -- "--first-har first/har --repeat-har res/full/har" $F/compare-args'
+expect 'tar -tf $F/first.tar | grep -q "har/recordings.json" && tar -tf $F/first.tar | grep -qx "har-hash.json" && tar -tf $F/first.tar | grep -qx "tryout.json" && grep -q "measure.sh full first/har" $F/calls'
+expect 'grep -q -- "compare.js --first first --repeat res/full --out res/full/comparison.md" $F/compare-args'
 name=full-replaces-repeat; run $name 0 ""
 expect '[ ! -e $H/results/repeat ] && [ "$(cat $H/results/table.md)" = new ]'
 # a listing of the machines that fails is a failed sample: a full run refuses at its start and is rejected after one
@@ -157,6 +163,9 @@ name=list-fails-at-start; setup_repo $name; old_results; touch $F/listfail; run 
 expect '! vm_started && grep -q "could not list the machines" $W/$name.out'
 name=list-fails-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=list-fails-briefly BD_TEST_SAMPLE_S=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = sample-failed ] && grep -q "^[0-9:]* sample failed$" $H/.rejected/*/host-power.txt'
+# only the listing at the end fails, every sample succeeded: still a failed sample
+name=list-fails-at-end; setup_repo $name; old_results; run $name 3 "" STUB_DURING=list-fails-after
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = sample-failed ] && ! grep -q "sample failed" $H/.rejected/*/host-power.txt'
 # the journal is written under a temporary name; a stale temporary journal never stops a run, a journal naming
 # something other than a destination is refused with nothing moved
 name=stale-journal-tmp; setup_repo $name; echo results > $H/.accepting.tmp; run $name 0 --quick
@@ -173,6 +182,12 @@ for step in 2 3; do
   rm -f $F/calls; run $name-then-recovered 6 ""
   expect '[ "$(cat $H/results/table.md)" = new ] && clean && ! vm_started'
 done
+# the journal cannot be renamed into place: the acceptance never began, the destination is unchanged, the output is
+# kept as rejected, and no journal is left for the next start to act on
+name=journal-write-fails; setup_repo $name; old_results
+(cd "$H"; env PATH="$W/mvfail:$W/bin:$PATH" STUB="$F" STUB_HERE="$H" STUB_MV_FAIL=journal bash ./run.sh < /dev/null) > "$W/$name.out" 2>&1; got=$?
+if [ "$got" = 6 ]; then echo "ok: $name exit 6"; else echo "FAILED: $name exit $got, wanted 6"; tail -5 "$W/$name.out"; fails=$((fails+1)); fi
+expect '[ "$(cat $H/results/table.md)" = old ] && clean && [ ! -e $H/.accepting.tmp ] && [ "$(rejected)" = journal-failed ] && grep -q "RUN NOT ACCEPTED (journal-failed)" $W/$name.out && ! grep -q "run again to finish" $W/$name.out'
 name=all-four-present; setup_repo $name; old_results; mkdir $H/.staging $H/.replaced; echo results > $H/.accepting; run $name 6 ""
 expect '[ -e $H/.staging ] && [ -e $H/.replaced ] && [ -e $H/.accepting ] && [ "$(cat $H/results/table.md)" = old ] && grep -q "all exist; sort them out by hand" $W/$name.out && ! vm_started'
 # a full run has fixed numbers: measure.sh refuses RUNS, MODES and CONC before it touches anything
@@ -187,4 +202,27 @@ name=repeat-run-sh-changed; setup_repo $name; run full-first-$name 0 ""; echo "#
 expect 'grep -q "sources differ" $W/$name.out && ! vm_started'
 name=repeat-needs-recordings; setup_repo $name; old_results; rm -rf $H/results/har; run $name 2 --repeat
 expect 'grep -q "replays the recordings of the full run" $W/$name.out && ! vm_started'
+name=repeat-needs-har-hash; setup_repo $name; old_results; rm $H/results/har-hash.json; run $name 2 --repeat
+expect 'grep -q "results/har-hash.json is missing" $W/$name.out && ! vm_started'
+name=repeat-needs-tryout; setup_repo $name; old_results; rm $H/results/tryout.json; run $name 2 --repeat
+expect 'grep -q "results/tryout.json is missing" $W/$name.out && ! vm_started'
+# measure.sh with an earlier run's recordings checks them against that run's har-hash.json before anything else: a
+# changed or a missing recording exits 2 with nothing deleted, started or created; the same recordings pass the check
+# (and, on this host, stop at the guard that keeps the rest of the script inside the VM)
+M=$W/measure-home; mkdir -p "$M/bd/first/har/app" "$M/bd/res"; cp -R "$SLICE/harness" "$M/bd/"; echo keep > "$M/bd/res/marker"
+printf '%s\n' "const Module = require('module'), load = Module._load;" "Module._load = function (req, ...a) { return req === 'playwright' ? { chromium: {} } : load.call(this, req, ...a); };" > "$W/pw-stub.js"
+echo '{"visits":1,"pages":{"app":{"orders":[{"rec":"r1"},{"rec":"r2"}]}}}' > "$M/bd/first/har/recordings.json"; echo one > "$M/bd/first/har/app/r1.har"; echo two > "$M/bd/first/har/app/r2.har"
+(cd "$M/bd" && NODE_OPTIONS="--require $W/pw-stub.js" node harness/recordings.js --hash first/har > first/har-hash.json)
+measure_from() { (env HOME="$M" NODE_OPTIONS="--require $W/pw-stub.js" bash "$SLICE/vm/measure.sh" full first/har) > "$W/$name.out" 2>&1; }
+for change in changed missing; do
+  name=measure-refuses-$change-recording
+  if [ $change = changed ]; then echo TWO > "$M/bd/first/har/app/r2.har"; else rm "$M/bd/first/har/app/r2.har"; fi
+  measure_from; got=$?
+  if [ "$got" = 2 ]; then echo "ok: $name exit 2"; else echo "FAILED: $name exit $got, wanted 2"; tail -3 "$W/$name.out"; fails=$((fails+1)); fi
+  expect 'grep -q "not the ones the earlier run recorded; nothing was run" $W/$name.out && grep -q "app/r2.har" $W/$name.out && [ "$(cat $M/bd/res/marker)" = keep ] && [ ! -e $M/bd/out ]'
+  echo two > "$M/bd/first/har/app/r2.har"
+done
+name=measure-accepts-same-recordings; measure_from; got=$?
+if [ "$got" = 2 ] && grep -q "recordings: the first run's" "$W/$name.out" && grep -q "runs inside the VM" "$W/$name.out"; then echo "ok: $name"; else echo "FAILED: $name exit $got"; tail -3 "$W/$name.out"; fails=$((fails+1)); fi
+expect '[ "$(cat $M/bd/res/marker)" = keep ]'
 echo "failures: $fails"; exit $((fails > 0))
