@@ -1,3 +1,5 @@
 .quick-results/
-.run-logs/
 .staging/
+.rejected/
+.replaced/
+results-repeat/

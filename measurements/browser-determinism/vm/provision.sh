@@ -29,10 +29,13 @@ if ! ls "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null | grep -q headless_shell || ! ls
 fi
 mkdir -p site/vendor
 cp node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2 site/vendor/inter-400.woff2
-if [ ! -d site/vendor/todomvc ]; then
-  rm -rf /tmp/tm && mkdir -p /tmp/tm && cd /tmp/tm && npm pack $TODOMVC_PKG >/dev/null 2>&1
-  tar xzf todomvc-*.tgz package/examples/vanillajs && mkdir -p "$ROOT/site/vendor/todomvc" \
-    && cp -r package/examples/vanillajs/index.html package/examples/vanillajs/js package/examples/vanillajs/bower_components "$ROOT/site/vendor/todomvc/"
+# TodoMVC's vanillajs example as published, plus the package's learn.json, which the example's base.js requests
+# from the page's own folder (/app/learn.json) to draw its sidebar.
+if [ ! -f site/vendor/todomvc/learn.json ] || [ "$(cat site/vendor/todomvc/VERSION 2>/dev/null)" != "$TODOMVC_PKG" ]; then
+  rm -rf site/vendor/todomvc /tmp/tm && mkdir -p /tmp/tm site/vendor/todomvc
+  (cd /tmp/tm && npm pack $TODOMVC_PKG >/dev/null && tar xzf todomvc-*.tgz package/examples/vanillajs package/learn.json)
+  cp -r /tmp/tm/package/examples/vanillajs/index.html /tmp/tm/package/examples/vanillajs/js \
+    /tmp/tm/package/examples/vanillajs/bower_components /tmp/tm/package/learn.json site/vendor/todomvc/
+  echo "$TODOMVC_PKG" > site/vendor/todomvc/VERSION
 fi
-echo "$TODOMVC_PKG" > site/vendor/todomvc/VERSION
 echo provisioned
