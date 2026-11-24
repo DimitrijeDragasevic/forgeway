@@ -1,10 +1,6 @@
-ARG REPOSITORY=ghcr.io/neondatabase
-ARG COMPUTE_IMAGE=compute-node-v14
-ARG TAG=latest
-
-FROM $REPOSITORY/${COMPUTE_IMAGE}:$TAG
-
-ARG COMPUTE_IMAGE
+# Origin: github.com/neondatabase/neon, docker-compose/compute_wrapper/Dockerfile at commit 59e393aef35f (Apache-2.0, see LICENSE and NOTICE in this directory).
+# Changed for this measurement: the base image is pinned by digest (PostgreSQL 17) instead of being chosen by build arguments.
+FROM ghcr.io/neondatabase/compute-node-v17@sha256:13ab146d3e7bbabb25a8532f315ac443e7512351d1ede0bab586def5c70e26c3
 
 USER root
 RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries && \

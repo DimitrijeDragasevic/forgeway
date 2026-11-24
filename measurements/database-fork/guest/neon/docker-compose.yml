@@ -1,24 +1,32 @@
-# Adapted from the docker-compose setup in the Neon source tree (Apache-2.0):
-# the MinIO object store is replaced by the pageserver's local-directory remote storage (MinIO no longer
-# publishes its images to a public registry), and the safekeepers keep their WAL on local disk only.
+# Origin: github.com/neondatabase/neon, docker-compose/docker-compose.yml at commit 59e393aef35f (Apache-2.0, see LICENSE and NOTICE in this directory).
+# Changed for this measurement:
+# - MinIO and its bucket job are removed; the pageserver uses its local-directory remote storage (pageserver.toml),
+#   because the MinIO images named upstream can no longer be pulled (README.md has the commands).
+# - Images are pinned by digest instead of the :latest tag; the compute build has no arguments (Dockerfile).
+# - Pageserver and safekeeper data are bind mounts on the btrfs data disk (/mnt/data/neon) instead of
+#   container-internal storage, so their allocated bytes can be read; the safekeepers publish their HTTP port.
 services:
   pageserver:
     restart: always
-    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
     ports:
       - 9898:9898 # http endpoints
     volumes:
-      - ./pageserver_config:/data/.neon/
+      - /mnt/data/neon/pageserver:/data/.neon/
     depends_on:
       - storage_broker
 
   safekeeper1:
     restart: always
-    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
     environment:
       - SAFEKEEPER_ADVERTISE_URL=safekeeper1:5454
       - SAFEKEEPER_ID=1
       - BROKER_ENDPOINT=http://storage_broker:50051
+    ports:
+      - 7671:7676 # http endpoints (timeline deletion)
+    volumes:
+      - /mnt/data/neon/sk1:/data
     entrypoint:
       - "/bin/sh"
       - "-c"
@@ -29,11 +37,15 @@ services:
 
   safekeeper2:
     restart: always
-    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
     environment:
       - SAFEKEEPER_ADVERTISE_URL=safekeeper2:5454
       - SAFEKEEPER_ID=2
       - BROKER_ENDPOINT=http://storage_broker:50051
+    ports:
+      - 7672:7676 # http endpoints (timeline deletion)
+    volumes:
+      - /mnt/data/neon/sk2:/data
     entrypoint:
       - "/bin/sh"
       - "-c"
@@ -44,11 +56,15 @@ services:
 
   safekeeper3:
     restart: always
-    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
     environment:
       - SAFEKEEPER_ADVERTISE_URL=safekeeper3:5454
       - SAFEKEEPER_ID=3
       - BROKER_ENDPOINT=http://storage_broker:50051
+    ports:
+      - 7673:7676 # http endpoints (timeline deletion)
+    volumes:
+      - /mnt/data/neon/sk3:/data
     entrypoint:
       - "/bin/sh"
       - "-c"
@@ -59,7 +75,7 @@ services:
 
   storage_broker:
     restart: always
-    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon:${TAG:-latest}
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
     ports:
       - 50051:50051
     command:
@@ -70,10 +86,6 @@ services:
     restart: always
     build:
       context: ./compute_wrapper/
-      args:
-        - REPOSITORY=${REPOSITORY:-ghcr.io/neondatabase}
-        - COMPUTE_IMAGE=compute-node-v${PG_VERSION:-16}
-        - TAG=${COMPUTE_TAG:-${TAG:-latest}}
     image: built-compute
     environment:
       - PG_VERSION=${PG_VERSION:-16}

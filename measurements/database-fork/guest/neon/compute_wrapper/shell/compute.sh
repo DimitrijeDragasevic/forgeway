@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Origin: github.com/neondatabase/neon, docker-compose/compute_wrapper/shell/compute.sh at commit 59e393aef35f (Apache-2.0, see LICENSE and NOTICE in this directory). Unchanged.
 set -eux
 
 # Generate a random tenant or timeline ID
