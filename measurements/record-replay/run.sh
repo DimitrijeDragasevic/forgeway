@@ -4,7 +4,7 @@
 # output back. Nothing is installed on the host and no host directory is
 # mounted in the VM: sources go in and results come out through limactl shell.
 #
-#   run.sh           full run (about 30 minutes)  -> results/
+#   run.sh           full run (about 25 minutes)  -> results/
 #   run.sh --quick   every method once, 3 replays per cell (a few minutes) -> results-quick/
 #
 # Either form works from any directory. The VM is stopped when the script
@@ -22,7 +22,7 @@ fi
 VM=mf-record-replay
 QUICK=
 DEST=results
-LIMIT_S=5400 # the bench is abandoned after this long (a full run takes about 30 minutes)
+LIMIT_S=5400 # the bench is abandoned after this long (a full run takes about 25 minutes)
 if [ "${1:-}" = "--quick" ]; then QUICK=--quick; DEST=results-quick; LIMIT_S=1200; fi
 
 vms=$(limactl list -q 2>/dev/null || true)
@@ -48,7 +48,10 @@ in_vm 'bash ~/rr/vm/provision.sh'
 # status, so a dropped SSH session (the host sleeping, for one) does not end
 # the run. The VM's clock stops while the host sleeps, so timings taken inside
 # it do not include the pause.
-in_vm "rm -rf ~/rr/out && mkdir -p ~/rr/out && setsid nohup bash -c 'python3 ~/rr/vm/bench.py --out ~/rr/out $QUICK > ~/rr/out/console.log 2>&1; echo \$? > ~/rr/out/exit-status' >/dev/null 2>&1 < /dev/null &"
+# Only the setsid command goes in the background (the braces): backgrounding
+# the whole && list would leave a shell holding the session open until the
+# bench ends.
+in_vm "rm -rf ~/rr/out && mkdir -p ~/rr/out && { setsid nohup bash -c 'python3 ~/rr/vm/bench.py --out ~/rr/out $QUICK > ~/rr/out/console.log 2>&1; echo \$? > ~/rr/out/exit-status' >/dev/null 2>&1 < /dev/null & }"
 shown=0
 began=$SECONDS
 until in_vm 'test -f ~/rr/out/exit-status' 2>/dev/null; do
