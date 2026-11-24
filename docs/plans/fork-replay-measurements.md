@@ -116,6 +116,13 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 Stage A is built while slices 1 to 4 finish. Stages B to D start after those slices are merged, because they reuse their methods and what they found.
 
+## Follow-up measurements
+
+Questions that the slices raised and do not answer. None is started.
+
+- **Exact replay for Go and under concurrency.** Slice 3 reaches identical replays only for the Python build with one request in flight at a time. What it takes for a Go binary (whose driver's startup traffic follows the random bytes the kernel hands the process) and for 16 requests in flight.
+- **Fork cost on other filesystems.** Slice 1 measures block-sharing forks on Btrfs, which keeps a partly overwritten extent allocated. The same methods on XFS with reflink and on ZFS, to see which gives the lowest disk cost after writes.
+
 ## Order and status
 
 Slices 1 to 4 touch different directories and are built in parallel in separate worktrees. Each hand-back is reviewed before its final full run, because a review finding that changes the harness makes an earlier full run void. The slice then fixes the findings, makes its final full run alone, and is merged, in the order they finish. Slice 5 follows the same steps once for stage A and once for stages B to D. After the last merge, `measurements/README.md` is written as the index of results.
