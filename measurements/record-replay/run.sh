@@ -33,6 +33,9 @@ trap 'limactl stop "$VM" >/dev/null 2>&1 || true' EXIT
 
 in_vm() { limactl shell --workdir=/ "$VM" bash -c "$1"; }
 
+START=$(date '+%Y-%m-%d %H:%M:%S')
+BATT_START=$(pmset -g batt 2>/dev/null || true)
+
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - src vm |
   in_vm 'mkdir -p ~/rr && rm -rf ~/rr/src ~/rr/vm && tar -xf - -C ~/rr'
 in_vm 'bash ~/rr/vm/provision.sh'
@@ -51,7 +54,25 @@ done
 in_vm "sed -n '$((shown + 1)),\$p' ~/rr/out/console.log" || true
 status=$(in_vm 'cat ~/rr/out/exit-status')
 
+END=$(date '+%Y-%m-%d %H:%M:%S')
+
 rm -rf "$DEST" && mkdir -p "$DEST"
 in_vm 'tar -C ~/rr/out -cf - .' | tar -xf - -C "$DEST"
+
+# The host's power source and every host sleep during the run. A run that
+# overlaps a sleep is not accepted: exit 3.
+slept=
+{
+  echo "run start $START"; echo "run end   $END"
+  echo "power at start:"; echo "$BATT_START"
+  echo "power at end:"; pmset -g batt 2>/dev/null || true
+  echo "host sleep entries between start and end (pmset -g log):"
+  if command -v pmset >/dev/null; then
+    slept=$(pmset -g log | awk -v s="$START" -v e="$END" \
+      '{t = $1 " " $2} t >= s && t <= e && $4 == "Sleep" {print}')
+  fi
+  echo "${slept:-none}"
+} > "$DEST/host.txt"
 echo "results in $(pwd)/$DEST (bench exit $status)"
+if [ -n "$slept" ]; then echo "the host slept during the run; see $DEST/host.txt" >&2; exit 3; fi
 exit "$status"
