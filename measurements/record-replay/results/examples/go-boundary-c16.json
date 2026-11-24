@@ -2,47 +2,38 @@
  "cell": "go-boundary-c16",
  "first_differing_replay_examples": [
   {
-   "idx": 1,
-   "recorded": "{\"seq\":1,\"order_id\":\"5e4108ff-8987-41b8-aaa7-45c316cf13e6\",\"customer\":\"c00\",\"item\":\"widget-1\",\"qty\":2,\"warehouse\":\"ams\",\"quote_id\":\"q-3636f6b21927\",\"unit_cents\":999,\"total_cents\":1998,\"created_at\":\"2026-11-24T03:48:47.522419Z\",\"quoted_at\":\"2026-11-24T03:48:47.531093Z\"}",
-   "replayed": "{\"seq\":2,\"order_id\":\"f3ed1874-3684-41c8-8ef0-e868ad6d3c2a\",\"customer\":\"c00\",\"item\":\"widget-1\",\"qty\":2,\"warehouse\":\"sin\",\"quote_id\":\"q-ab5a99ed07ee\",\"unit_cents\":745,\"total_cents\":1490,\"created_at\":\"2026-11-24T03:48:48.412595Z\",\"quoted_at\":\"2026-11-24T03:48:47.523074Z\"}",
+   "idx": 5,
+   "recorded": "{\"seq\":5,\"order_id\":\"51f3cf50-b75b-4c04-bae3-037b27aca376\",\"customer\":\"c04\",\"item\":\"widget-0\",\"qty\":5,\"warehouse\":\"ams\",\"quote_id\":\"q-9819dfc087e8\",\"unit_cents\":646,\"total_cents\":3230,\"created_at\":\"2026-11-24T04:47:18.422215Z\",\"quoted_at\":\"2026-11-24T04:47:18.422636Z\"}",
+   "replayed": "{\"seq\":3,\"order_id\":\"73d34ed0-3805-4881-bf0d-b15d83b248b7\",\"customer\":\"c04\",\"item\":\"widget-0\",\"qty\":5,\"warehouse\":\"ams\",\"quote_id\":\"q-81e66f4a19d4\",\"unit_cents\":133,\"total_cents\":665,\"created_at\":\"2026-11-24T04:47:19.396439Z\",\"quoted_at\":\"2026-11-24T04:47:18.422736Z\"}",
    "classes": [
     "created_at:new",
     "order_id:new",
     "quote_id:reordered",
     "quoted_at:reordered",
     "seq:reordered",
-    "total_cents:new",
-    "unit_cents:reordered",
+    "total_cents:reordered",
+    "unit_cents:reordered"
+   ]
+  },
+  {
+   "idx": 6,
+   "recorded": "{\"seq\":1,\"order_id\":\"bf052374-7999-422e-bfc9-e52ba20a903f\",\"customer\":\"c03\",\"item\":\"widget-4\",\"qty\":4,\"warehouse\":\"sin\",\"quote_id\":\"q-ab5c4c976268\",\"unit_cents\":235,\"total_cents\":940,\"created_at\":\"2026-11-24T04:47:18.422131Z\",\"quoted_at\":\"2026-11-24T04:47:18.422772Z\"}",
+   "replayed": "{\"seq\":4,\"order_id\":\"54dcef3a-810f-4e96-ac2e-422e2903acd8\",\"customer\":\"c03\",\"item\":\"widget-4\",\"qty\":4,\"warehouse\":\"sfo\",\"quote_id\":\"q-ab5c4c976268\",\"unit_cents\":235,\"total_cents\":940,\"created_at\":\"2026-11-24T04:47:19.396476Z\",\"quoted_at\":\"2026-11-24T04:47:18.422772Z\"}",
+   "classes": [
+    "created_at:new",
+    "order_id:new",
+    "seq:reordered",
     "warehouse:changed"
    ]
   },
   {
-   "idx": 17,
-   "recorded": "{\"seq\":3,\"order_id\":\"fa3a0a39-cc49-4584-9c64-5366f74ad84b\",\"customer\":\"c47\",\"item\":\"widget-19\",\"qty\":5,\"warehouse\":\"sin\",\"quote_id\":\"q-a86a719cbbd0\",\"unit_cents\":676,\"total_cents\":3380,\"created_at\":\"2026-11-24T03:48:47.533400Z\",\"quoted_at\":\"2026-11-24T03:48:47.533573Z\"}",
-   "replayed": "{\"seq\":4,\"order_id\":\"fe6aec3e-50f8-43f0-af4c-ba8bf9563804\",\"customer\":\"c47\",\"item\":\"widget-19\",\"qty\":5,\"warehouse\":\"ams\",\"quote_id\":\"q-cfa8f0f01139\",\"unit_cents\":176,\"total_cents\":880,\"created_at\":\"2026-11-24T03:48:48.415832Z\",\"quoted_at\":\"2026-11-24T03:48:47.534000Z\"}",
+   "idx": 11,
+   "recorded": "{\"seq\":2,\"order_id\":\"c44a7a70-383c-4777-888a-a1672066a295\",\"customer\":\"c16\",\"item\":\"widget-8\",\"qty\":3,\"warehouse\":\"iad\",\"quote_id\":\"q-18d67c961f60\",\"unit_cents\":698,\"total_cents\":2094,\"created_at\":\"2026-11-24T04:47:18.422095Z\",\"quoted_at\":\"2026-11-24T04:47:18.422717Z\"}",
+   "replayed": "{\"seq\":7,\"order_id\":\"a0b30daf-6566-4873-8fbe-2a827f8d0213\",\"customer\":\"c16\",\"item\":\"widget-8\",\"qty\":3,\"warehouse\":\"fra\",\"quote_id\":\"q-18d67c961f60\",\"unit_cents\":698,\"total_cents\":2094,\"created_at\":\"2026-11-24T04:47:19.396376Z\",\"quoted_at\":\"2026-11-24T04:47:18.422717Z\"}",
    "classes": [
     "created_at:new",
     "order_id:new",
-    "quote_id:reordered",
-    "quoted_at:reordered",
     "seq:reordered",
-    "total_cents:new",
-    "unit_cents:reordered",
-    "warehouse:changed"
-   ]
-  },
-  {
-   "idx": 9,
-   "recorded": "{\"seq\":4,\"order_id\":\"b6b01add-88b9-4020-a643-2ad7d64ef0ea\",\"customer\":\"c41\",\"item\":\"widget-5\",\"qty\":4,\"warehouse\":\"sin\",\"quote_id\":\"q-aba33711fbf4\",\"unit_cents\":940,\"total_cents\":3760,\"created_at\":\"2026-11-24T03:48:47.522637Z\",\"quoted_at\":\"2026-11-24T03:48:47.530425Z\"}",
-   "replayed": "{\"seq\":11,\"order_id\":\"dc62994e-fedd-48d3-a96b-93cfd20090e8\",\"customer\":\"c41\",\"item\":\"widget-5\",\"qty\":4,\"warehouse\":\"ams\",\"quote_id\":\"q-3636f6b21927\",\"unit_cents\":999,\"total_cents\":3996,\"created_at\":\"2026-11-24T03:48:48.412821Z\",\"quoted_at\":\"2026-11-24T03:48:47.531093Z\"}",
-   "classes": [
-    "created_at:new",
-    "order_id:new",
-    "quote_id:reordered",
-    "quoted_at:reordered",
-    "seq:reordered",
-    "total_cents:new",
-    "unit_cents:reordered",
     "warehouse:changed"
    ]
   }

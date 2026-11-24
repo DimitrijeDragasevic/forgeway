@@ -9,7 +9,7 @@ $ nproc
 [exit 0]
 $ free -m | head -2
                total        used        free      shared  buff/cache   available
-Mem:            3895         521        3094          18         445        3374
+Mem:            3895         510        3082          18         468        3384
 [exit 0]
 $ grep -m1 -E 'CPU implementer' /proc/cpuinfo; grep -m1 'CPU part' /proc/cpuinfo
 CPU implementer	: 0x61
@@ -36,13 +36,14 @@ ldd (Ubuntu GLIBC 2.43-2ubuntu2.7) 2.43
 $ gcc --version | head -1
 gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
 [exit 0]
-$ /home/dimitrijedragasevic.guest/rr/bin/gvisor/runsc --version
+$ ~/rr/bin/gvisor/runsc --version
 runsc version release-20261116.0
 spec: 1.2.1
 [exit 0]
 $ rr --version
 rr version 5.9.0 
 [exit 0]
-$ file /home/dimitrijedragasevic.guest/rr/bin/service-go
-/home/dimitrijedragasevic.guest/rr/bin/service-go: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, Go BuildID=3VEiJJy0kg0LLGWKTeJ_/5v_VMHQh3JJs_1K_wyKI/hVY4uAifNksC3N0bq8MZ/3D7v-SPwNmrcoNo8W7lp, BuildID[sha1]=68466b81b94c9c5ec890594d4c69f28758389c81, with debug_info, not stripped
+$ cd ~/rr/bin && file service-go
+service-go: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, Go BuildID=-WHAEpDdoHLzChY5rT5W/AtFKSDxajuvgKU6UP4Pr/ti8Eo0qD5Mjrphno8iP9/nhSSitETtTzJgNVS0WT_, BuildID[sha1]=20c6eeda8e50c89e8796fad70bc83d192b2abfae, with debug_info, not stripped
 [exit 0]
+runsc flags used for every runsc run: --platform=systrap --network=host --ignore-cgroups

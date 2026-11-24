@@ -1,0 +1,11 @@
+{
+ "what": "py recorded once through the inbound proxy, once with the load sent straight to the service",
+ "through_inbound_proxy": {
+  "connections": 16,
+  "terminate_messages": 0
+ },
+ "load_straight_to_service": {
+  "connections": 16,
+  "terminate_messages": 16
+ }
+}

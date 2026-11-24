@@ -1,10 +1,13 @@
-run start 2026-11-24 04:42:03
-run end   2026-11-24 05:03:36
+host model: Apple M4 Max, 14 cores, 36 GiB
+host OS: macOS 26.6.2 (Darwin 25.6.0)
+lima: limactl version 2.3.0
+run start 2026-11-24 05:38:44
+run end   2026-11-24 05:59:08
 power at start:
 Now drawing from 'Battery Power'
- -InternalBattery-0 (id=22282339)	97%; discharging; (no estimate) present: true
+ -InternalBattery-0 (id=22282339)	70%; discharging; 2:22 remaining present: true
 power at end:
 Now drawing from 'Battery Power'
- -InternalBattery-0 (id=22282339)	87%; discharging; 2:56 remaining present: true
+ -InternalBattery-0 (id=22282339)	58%; discharging; 1:46 remaining present: true
 host sleep entries between start and end (pmset -g log):
 none
