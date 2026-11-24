@@ -6,6 +6,7 @@ Every number in summary.md is computed here from samples.jsonl; nothing is
 typed in by hand.
 """
 import json
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -64,8 +65,28 @@ for m, label in METHODS:
         summary["timing"][f"{m}/{b}"] = cells
         md.append(f"| {label} | {b} | {fmt(cells['start_warm'])} | {fmt(cells['start_dropcache'])} | "
                   f"{fmt(cells['restore_warm'])} | {fmt(cells['restore_dropcache'])} |")
-md.append("\nCold start for the Podman + CRIU row is method 1, `podman run` of the image. "
+md.append("\nThis is the headline time: from the start or restore command to the first HTTP 200. "
+          "Cold start for the Podman + CRIU row is method 1, `podman run` of the image. "
           "Cold start for Firecracker is a boot of the microVM from its kernel and root filesystem.\n")
+
+md.append("## Time from restore command to the command returning\n")
+md.append("The same restores as above, timed to when the restore command exited. Gap: command returned minus first "
+          "response, per restore; positive means the copy answered before its restore command had finished.\n")
+md.append("| Method | Build | Command returned, caches warm | Command returned, caches dropped | Gap, caches warm | Gap, caches dropped |")
+md.append("|---|---|---|---|---|---|")
+for m, label in METHODS:
+    for b in BUILDS:
+        cells = {}
+        for v in ("warm", "dropcache"):
+            rs = sel(kind="restore", method=m, build=b, variant=v)
+            cells[f"returned_{v}"] = stats(field(rs, "cmd_exit_ms"))
+            cells[f"gap_{v}"] = stats([r["cmd_exit_ms"] - r["first_response_ms"] for r in rs
+                                       if r.get("cmd_exit_ms") is not None and r.get("first_response_ms") is not None])
+        summary["timing"][f"{m}/{b}"].update(cells)
+        md.append(f"| {label} | {b} | {fmt(cells['returned_warm'])} | {fmt(cells['returned_dropcache'])} | "
+                  f"{fmt(cells['gap_warm'])} | {fmt(cells['gap_dropcache'])} |")
+md.append("\nFor Firecracker the command is `mftool fc-restore`, which returns once the `/snapshot/load` call has "
+          "answered. For Podman it is `podman container restore`, which also sets up the copy's network and port.\n")
 
 # --- where the time goes ----------------------------------------------------------
 md.append("## Where the time goes (caches warm)\n")
@@ -154,26 +175,144 @@ for m, label in METHODS:
             md.append(f"| {label} | {b} | {', '.join(r['files'])} | {r['apparent_bytes'] / 2**20:.1f} MiB | "
                       f"{r['allocated_bytes'] / 2**20:.1f} MiB | {r['create_ms']} ms |")
 md.append("")
+for r in sel(kind="snapshot", method="criu"):
+    socks = r.get("source_tcp_sockets_at_checkpoint")
+    if socks is None:
+        continue
+    by_state = {}
+    for line in socks:
+        st = line.split()[0]
+        by_state[st] = by_state.get(st, 0) + 1
+    md.append(f"- CRIU {r['build']}: checkpoint taken without `--tcp-established`; TCP sockets in the source's "
+              f"network namespace just before it: " + ", ".join(f"{n} {s}" for s, n in sorted(by_state.items())) + ".")
+md.append("")
 
 # --- state ----------------------------------------------------------------------
 md.append("## State kept\n")
-md.append(f"Before each snapshot the source's counter was advanced to {config['counter_target']}. A restored copy passes when "
-          "its first response has that counter, the source's instance id and the data set's SHA-256, its /verify "
-          "re-hash of the 200 MiB it holds matches, and the restore command exited 0. Cold starts pass with counter 0.\n")
-md.append("| Method | Build | Restores and copies passing | Cold starts passing | Copies independent (series passing) |")
-md.append("|---|---|---|---|---|")
+vt = next((r["verify_timeout_s"] for r in rows if "verify_timeout_s" in r), None)
+md.append(f"Before each snapshot the source's counter was advanced to {config['counter_target']}. A restored copy keeps "
+          "its state when its first response has that counter, the source's instance id and the data set's SHA-256, "
+          "the restore command exited 0, and its later /verify re-hash of the 200 MiB it holds either matches or does "
+          f"not answer within {vt} s. A copy that kept its state but did not answer /verify in time is counted as "
+          "wedged. Cold starts are checked the same way with counter 0. Independence: one copy that is not wedged "
+          "is advanced by one, and two others (the next one and the last one that are not wedged) must still "
+          "return the snapshot's counter.\n")
+md.append("| Method | Build | Restores and copies keeping state | of which wedged afterwards | Cold starts passing | Copies independent (series passing) |")
+md.append("|---|---|---|---|---|---|")
 for m, label in METHODS:
     for b in BUILDS:
         rs = [r for r in rows if r["kind"] in ("restore", "copy") and r["method"] == m and r["build"] == b]
         cs = sel(kind="start", method=COLD_OF[m], build=b)
         ind = sel(kind="independence", method=m, build=b)
         st = {"restored_ok": sum(r["state_ok"] for r in rs), "restored": len(rs),
+              "wedged": sum(bool(r.get("wedged")) for r in rs),
               "cold_ok": sum(r["state_ok"] for r in cs), "cold": len(cs),
               "independent_ok": sum(r["ok"] for r in ind), "independent": len(ind)}
         summary["state"][f"{m}/{b}"] = st
-        md.append(f"| {label} | {b} | {st['restored_ok']} of {st['restored']} | {st['cold_ok']} of {st['cold']} | "
-                  f"{st['independent_ok']} of {st['independent']} |")
+        md.append(f"| {label} | {b} | {st['restored_ok']} of {st['restored']} | {st['wedged']} | "
+                  f"{st['cold_ok']} of {st['cold']} | {st['independent_ok']} of {st['independent']} |")
 md.append("")
+
+wedged = [r for r in rows if r.get("wedged") and r["kind"] != "wedge_trial"]
+summary["wedged"] = wedged
+if wedged:
+    md.append("### Wedged copies\n")
+    md.append("| Method | Build | Kind | Series | Copy | First response | Restore command returned | /verify waited |")
+    md.append("|---|---|---|---|---|---|---|---|")
+    for r in wedged:
+        md.append(f"| {r['method']} | {r['build']} | {r['kind']} | {r.get('series', '-')} | {r['copy']} | "
+                  f"{r['first_response_ms']:.0f} ms | {r['cmd_exit_ms']:.0f} ms | {r['verify_ms']} ms |")
+    md.append("")
+
+# --- wedge comparison -------------------------------------------------------------
+trials = sel(kind="wedge_trial")
+if trials:
+    # conntrack -E -o timestamp lines: "[1732420000.123456]\t [DESTROY] tcp 6 src=... dst=..."
+    events = []
+    ct_path = out / "conntrack-events.txt"
+    if ct_path.exists():
+        for line in ct_path.read_text(errors="replace").splitlines():
+            if not line.startswith("["):
+                continue
+            try:
+                ts = float(line[1:line.index("]")]) * 1000
+                ev = line[line.index("]") + 1:].split("]")[0].strip().lstrip("[")
+            except ValueError:
+                continue
+            events.append((ts, ev, line))
+
+    TCP_STATE = re.compile(r"\btcp\s+6\s+(?:\d+\s+)?([A-Z_]+)\s")
+
+    def destroyed_during_restore(r):
+        """conntrack entries naming the copy's address that were destroyed between the restore command starting
+        and returning, as (unanswered, finished, open): entries still marked [UNREPLIED] (the copy never answered
+        the connection attempt); answered entries whose connection had already closed (state CLOSE or TIME_WAIT);
+        and answered entries of a connection still open (any other state, such as ESTABLISHED)."""
+        if not r.get("copy_ip") or r.get("cmd_exit_ms") is None:
+            return None
+        restore = r["restore_cmd_ms"] if r["variant"] == "after" else r["cmd_exit_ms"]
+        if restore is None:
+            return None
+        lo, hi = r["trial_start_epoch_ms"], r["trial_start_epoch_ms"] + restore
+        ip = r["copy_ip"]
+        hits = [line for ts, ev, line in events
+                if ev == "DESTROY" and lo <= ts <= hi and (f"src={ip} " in line or f"dst={ip} " in line)]
+        unanswered = finished = 0
+        for line in hits:
+            m = TCP_STATE.search(line)
+            if "[UNREPLIED]" in line:
+                unanswered += 1
+            elif m and m.group(1) in ("CLOSE", "TIME_WAIT"):
+                finished += 1
+        return unanswered, finished, len(hits) - unanswered - finished
+
+    md.append("## Probing during the restore against probing after it\n")
+    md.append("One CRIU copy at a time is restored from the checkpoint, checked as above, and removed. *During*: the "
+              "probe starts with `podman container restore` (as in every other table). *After*: the restore command "
+              "runs to completion first and the probe starts when it has returned. Modes alternate trial by trial. "
+              "The three conntrack columns count connection-tracking entries for the copy's address that were "
+              "destroyed between the restore command starting and returning (from `conntrack-events.txt`, recorded "
+              "with `conntrack -E` during this phase): connection attempts the copy never answered ([UNREPLIED]); "
+              "answered connections that had already closed (CLOSE or TIME_WAIT); and answered connections still open "
+              "(any other state). In *after* mode nothing connects to the copy before the restore returns, so all "
+              "three are 0 there by construction.\n")
+    md.append("| Build | Mode | Trials | Kept state | Wedged | First response (from probe start) | Restore command "
+              "| Unanswered attempts removed during restore (total) | Closed connections removed during restore "
+              "(total, trials) | Trials with an open connection removed during restore |")
+    md.append("|---|---|---|---|---|---|---|---|---|---|")
+    summary["wedge_comparison"] = {}
+    for b in BUILDS:
+        for mode in ("during", "after"):
+            rs = sel(kind="wedge_trial", build=b, variant=mode)
+            if not rs:
+                continue
+            restore = stats([r["cmd_exit_ms"] if mode == "during" else r.get("restore_cmd_ms") for r in rs])
+            d = [destroyed_during_restore(r) or (0, 0, 0) for r in rs]
+            opened = [x[2] > 0 for x in d]
+            g = {"trials": len(rs), "kept_state": sum(r["state_ok"] for r in rs),
+                 "wedged": sum(bool(r.get("wedged")) for r in rs),
+                 "first_response_ms": stats(field(rs, "first_response_ms")), "restore_cmd_ms": restore,
+                 "conntrack_unanswered_removed_total": sum(x[0] for x in d) if events else None,
+                 "conntrack_closed_removed_total": sum(x[1] for x in d) if events else None,
+                 "trials_with_closed_connection_removed": sum(x[1] > 0 for x in d) if events else None,
+                 "trials_with_open_connection_removed": sum(opened) if events else None,
+                 "wedged_trials_with_open_connection_removed":
+                     sum(1 for r, o in zip(rs, opened) if r.get("wedged") and o) if events else None}
+            summary["wedge_comparison"][f"{b}/{mode}"] = g
+            if events:
+                ct_cells = (f"{g['conntrack_unanswered_removed_total']} | "
+                            f"{g['conntrack_closed_removed_total']} in {g['trials_with_closed_connection_removed']} "
+                            f"of {len(rs)} trials | {g['trials_with_open_connection_removed']} of {len(rs)}")
+            else:
+                ct_cells = " | ".join(["no conntrack events recorded"] * 3)
+            md.append(f"| {b} | {mode} | {g['trials']} | {g['kept_state']} | {g['wedged']} | "
+                      f"{fmt(g['first_response_ms'])} | {fmt(restore)} | {ct_cells} |")
+    md.append("")
+    for k, g in summary["wedge_comparison"].items():
+        if g["wedged"] and g["wedged_trials_with_open_connection_removed"] is not None:
+            md.append(f"- {k}: {g['wedged_trials_with_open_connection_removed']} of {g['wedged']} wedged trials "
+                      "had an open connection's conntrack entry removed during the restore.")
+    md.append("")
 
 diag = sel(kind="diag")
 if diag:
@@ -204,7 +343,8 @@ for r in sel(kind="network_setup"):
     md.append(f"Network namespaces for the microVM copies were created before the clock started: {r['namespaces']} in "
               f"{r['total_ms']} ms ({r['per_namespace_ms']:.1f} ms each).\n")
 end = next((r for r in rows if r["kind"] == "end"), None)
-md.append(f"Failed checks: {end['failed_checks'] if end else 'run did not finish'}.\n")
+md.append(f"Failed checks: {end['failed_checks'] if end else 'run did not finish'}. "
+          f"Wedged copies (all tables, comparison trials included): {sum(bool(r.get('wedged')) for r in rows)}.\n")
 
 (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
 (out / "summary.md").write_text("\n".join(md))

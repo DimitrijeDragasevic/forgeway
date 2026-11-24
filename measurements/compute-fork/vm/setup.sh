@@ -11,7 +11,7 @@ mkdir -p "$STATE"/{bin,dl,build}
 log() { printf '[setup] %s\n' "$*" >&2; }
 
 # --- packages -------------------------------------------------------------
-PKGS=(podman criu golang-go squashfs-tools e2fsprogs jq curl iproute2 iptables util-linux openssl)
+PKGS=(podman criu golang-go squashfs-tools e2fsprogs jq curl iproute2 iptables util-linux openssl conntrack)
 missing=()
 for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
 if ((${#missing[@]})); then
