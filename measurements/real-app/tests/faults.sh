@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Fault tests: inject one fault at a time and expect the named check to fail.
+#
+#   tests/faults.sh        the host-side rules, offline: dirty tree, failed machine
+#                          sample, a planted name, a word outside the vocabulary
+#   tests/faults.sh --vm   also four quick runs of the sample in the VM, each with one
+#                          fault: wrong item count, failing prepare hook, a write outside
+#                          the profile's tables, the route left open
+#
+# Prints one "PASS|FAIL <fault>: <expectation>" line per test; exits 1 if any failed.
+set -uo pipefail
+SLICE=$(cd "$(dirname "$0")/.." && pwd -P)
+# shellcheck source=../lib.sh
+. "$SLICE/lib.sh"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/mf-faults.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+failures=0
+result() {  # ok label
+  if [[ $1 == 1 ]]; then echo "PASS $2"; else echo "FAIL $2"; failures=$((failures + 1)); fi
+}
+has() { grep -qx "$1" <<<"$2" && echo 1 || echo 0; }
+
+# ------------------------------------------------------------------ acceptance rules
+good() {  # the facts of a run that is accepted
+  MODE=full STAGE_RC=0 LEAK_RC=0 VOCAB_RC=0 SLEPT=none POWER_END=ac SAMPLES=$WORK/samples-good VM=mf-real-app \
+    DIRTY_START=0 DIRTY_END=0 FAULT='' "$@"
+}
+printf '10:00:00 ok power=ac mf-real-app=Running mf-compute-fork=Stopped\n10:00:30 ok power=ac mf-real-app=Running\n' > "$WORK/samples-good"
+r=$(good reject_reasons)
+result "$([[ -z $r ]] && echo 1 || echo 0)" "no fault: a clean full run is accepted"
+
+r=$(good env DIRTY_START=1 bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$(has slice_not_committed "$r")" "dirty tree: a full run with uncommitted slice files is rejected (slice_not_committed)"
+
+# A fresh repository whose slice holds only an ignored file is clean, with no commit.
+repo=$WORK/repo; mkdir -p "$repo/s"; git -C "$repo" init -q; echo f > "$repo/.gitignore"; echo a > "$repo/s/f"
+n0=$(SLICE=$repo/s slice_dirty); echo b > "$repo/s/new"; n1=$(SLICE=$repo/s slice_dirty)
+result "$([[ $n0 == 0 && $n1 == 1 ]] && echo 1 || echo 0)" "dirty tree: an untracked slice file counts as uncommitted"
+
+printf '10:00:00 ok power=ac mf-real-app=Running\n10:00:30 failed power=ac\n' > "$WORK/samples-failed"
+r=$(good env SAMPLES="$WORK/samples-failed" bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$(has machine_sample_failed "$r")" "failed machine sample: a full run is rejected (machine_sample_failed)"
+
+printf '10:00:00 ok power=ac mf-real-app=Stopped\n' > "$WORK/samples-notrunning"
+r=$(good env SAMPLES="$WORK/samples-notrunning" bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$(has machine_not_running "$r")" "machine sample without the VM Running: rejected (machine_not_running)"
+
+printf '10:00:00 ok power=ac mf-real-app=Running mf-database-fork=Running\n' > "$WORK/samples-other"
+r=$(good env SAMPLES="$WORK/samples-other" bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$(has other_machine_running "$r")" "another machine Running: rejected (other_machine_running)"
+
+# ------------------------------------------------------------------ leak check
+names=$WORK/names; mkdir "$names"
+printf 'qzxwidget_vault\nkind\nqzx_spared_col\n' > "$names/catalog.txt"
+printf 'api\n' > "$names/profile.txt"
+printf 'Kestrelmoor\n' > "$names/private.txt"
+printf 'kestrelmoor\nQzxSpared-Col\n' > "$names/allow.txt"   # never covers a private name
+manifest() { for f in catalog profile private allow; do
+  echo "$f.txt $(grep -c '' "$names/$f.txt") $(shasum -a 256 "$names/$f.txt" | cut -c1-64)"; done > "$names/manifest.txt"; }
+manifest
+mkdir "$WORK/scan"
+echo "plain words: kind, api, the price of a widget" > "$WORK/scan/clean.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && echo 1 || echo 0)" "no planted name: the leak check passes"
+
+echo "a line with xxQzxWidget-Vaultyy inside" > "$WORK/scan/planted.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" "name planted inside other letters: the leak check fails"
+rm "$WORK/scan/planted.txt"
+
+echo "a line with qzxsparedcol inside" > "$WORK/scan/spared.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && echo 1 || echo 0)" "catalog name on the allow list in another spelling: not a hit"
+rm "$WORK/scan/spared.txt"
+
+echo "seen at kestrelmoor today" > "$WORK/scan/private.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" "private name planted, though on the allow list: the leak check fails"
+rm "$WORK/scan/private.txt"
+
+echo "planted" > "$WORK/scan/locked.txt"; chmod 000 "$WORK/scan/locked.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'unreadable files: 1' "$WORK/out" && echo 1 || echo 0)" "unreadable file: the leak check fails"
+chmod 600 "$WORK/scan/locked.txt"; rm "$WORK/scan/locked.txt"
+
+echo "extra" >> "$names/catalog.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -q "do not match" "$WORK/out" && echo 1 || echo 0)" "names copy differs from the machine's manifest: the leak check fails"
+manifest
+
+# ------------------------------------------------------------------ vocabulary
+mkdir "$WORK/res"
+printf 'restore time (s) | 12.5 (11.0 to 13.1, n=5)\nsha256 %s\n' "$(printf x | shasum -a 256 | cut -c1-64)" > "$WORK/res/ok.txt"
+"$SLICE/vocab-check.sh" files "$WORK/res" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && echo 1 || echo 0)" "vocabulary words, numbers and a hash: the vocabulary check passes"
+echo "restore time for zebrafish (s)" > "$WORK/res/bad.txt"
+"$SLICE/vocab-check.sh" files "$WORK/res" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'words outside the vocabulary: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "word outside the vocabulary in results: the vocabulary check fails"
+got=$(printf 'restore time\nzebrafish time\n' | "$SLICE/vocab-check.sh" filter)
+result "$([[ $got == $'restore time\n[line withheld]' ]] && echo 1 || echo 0)" "word outside the vocabulary on the terminal: the line is withheld"
+
+# ------------------------------------------------------------------ in the VM
+if [[ ${1:-} == --vm ]]; then
+  stamp=$(date '+%Y%m%d-%H%M%S')
+  variants=$SLICE/.runs/faults-$stamp
+  variant() {  # name jq-filter
+    local d=$variants/$1
+    mkdir -p "$d"
+    cp -R "$SLICE/sample/profile/." "$d/"
+    jq --arg src "$SLICE/sample/app" ".source = \$src | $2" "$SLICE/sample/profile/profile.json" > "$d/profile.json"
+    echo "$d"
+  }
+  vm_fault() {  # label check profile-dir [env...]
+    local label=$1 check=$2 prof=$3; shift 3
+    local id=fault-$label-$stamp
+    env MF_RUN_NAME="$id" "$@" "$SLICE/run.sh" --quick --profile "$prof" > "$variants/$label.log" 2>&1
+    local rc=$?
+    local checks=$SLICE/.runs/$id/out/checks.txt
+    result "$([[ $rc != 0 ]] && grep -q "^FAIL $check " "$checks" 2>/dev/null && echo 1 || echo 0)" \
+      "$label: the run is rejected and $check fails"
+  }
+  mkdir -p "$variants"
+  vm_fault wrong-count session_steps "$(variant wrong-count '.session.steps[0].items.expect += 1')"
+  d=$(variant failing-hook '.prepare = "fail-prepare.sh"')
+  printf '#!/usr/bin/env bash\necho "result applied=0"\nexit 3\n' > "$d/fail-prepare.sh"
+  vm_fault failing-hook prepare_exit "$d"
+  vm_fault outside-write writes_login_only "$(variant outside-write '.login_tables = []')"
+  vm_fault route-open route_closed_start "$SLICE/sample/profile" MF_FAULT=route_open
+fi
+
+echo "faults: $failures failed"
+((failures == 0))

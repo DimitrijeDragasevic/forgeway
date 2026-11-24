@@ -1,0 +1,155 @@
+#!/bin/bash
+# The full-run path of run.sh, executed by /bin/bash (on a Mac, bash 3.2) against
+# stand-ins for the host's machine tools (tests/fake-host.sh): scenarios that reach
+# acceptance, and one for each refusal and each rejection, so that nothing a full run
+# does is executed for the first time in a full run. No VM and no network: the slice is
+# copied into a scratch git repository and run there.
+#
+#   tests/fullrun.sh
+#
+# Prints one "PASS|FAIL <scenario>: <expectation>" line per scenario; exits 1 if any failed.
+set -uo pipefail
+SRC=$(cd "$(dirname "$0")/.." && pwd -P)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/mf-fullrun.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+failures=0
+result() {  # ok label
+  if [[ $1 == 1 ]]; then echo "PASS $2"; else echo "FAIL $2"; failures=$((failures + 1)); fi
+}
+echo "# /bin/bash $(/bin/bash -c 'echo $BASH_VERSION')"
+
+# ------------------------------------------------------------------ the slice, committed in a scratch repository
+REPO=$WORK/repo S=$WORK/repo/s
+mkdir -p "$S"
+git -C "$SRC" ls-files -z --cached --others --exclude-standard -- . | tar -C "$SRC" --null -T - -cf - | tar -C "$S" -xf -
+git -C "$REPO" init -q
+git -C "$REPO" add -A
+# The commit is written by fast-import from the index, so that no git identity is needed.
+{ printf 'commit refs/heads/fixture\ncommitter t <t@t> 0 +0000\ndata 7\nfixture\n'
+  git -C "$REPO" ls-files -s | awk -F '\t' '{ split($1, m, " "); print "M " m[1] " " m[2] " " $2 }'
+} | git -C "$REPO" fast-import --quiet
+git -C "$REPO" symbolic-ref HEAD refs/heads/fixture
+SLICE=$S
+# shellcheck source=../lib.sh
+. "$S/lib.sh"
+[[ $(slice_dirty) == 0 ]] || { echo "FAIL setup: the slice copy is not clean"; exit 1; }
+
+mkdir "$WORK/bin"
+for t in limactl caffeinate pmset sleep; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
+
+# Profiles outside the slice: one that is accepted (a source archive and a dump, so the
+# list of folders the leak check skips is empty), and one for each profile refusal.
+P=$WORK/profiles NOTES=$WORK/notes
+mkdir -p "$P/outside" "$P/badname" "$P/nosource" "$P/nodump" "$P/nodumpnamed" "$P/nonotes" "$P/notsample" "$NOTES"
+echo source > "$P/outside/source.tar.gz"; echo dump > "$P/outside/data.dump"
+echo '{"name":"outside","source":"source.tar.gz","dump":"data.dump","notes_dir":"'"$NOTES"'"}' > "$P/outside/profile.json"
+echo '{"name":"Bad_Name"}' > "$P/badname/profile.json"
+echo '{"name":"x","source":"absent"}' > "$P/nosource/profile.json"
+echo '{"name":"x","source":"'"$WORK"'","dump":"absent"}' > "$P/nodump/profile.json"
+echo '{"name":"x","source":"'"$WORK"'"}' > "$P/nodumpnamed/profile.json"
+echo '{"name":"x","source":"'"$WORK"'","dump_sql":"data.sql"}' > "$P/nonotes/profile.json"
+echo '{"name":"x","source":"'"$WORK"'","dump_sql":"data.sql","notes_dir":"'"$NOTES"'"}' > "$P/notsample/profile.json"
+
+# fullrun LABEL [VAR=VALUE]... [-- RUN.SH ARG...]: one run of the copy's run.sh, full mode,
+# named LABEL, with the stand-ins first on PATH. Sets RC, TERM_OUT (its terminal output),
+# PRIVATE (its private folder) and VM_END (the fake VM's state at the end).
+fullrun() {
+  local label=$1 vars=() args=()
+  shift
+  while (($#)) && [[ $1 != -- ]]; do vars+=("$1"); shift; done
+  if (($#)); then shift; args=("$@"); fi
+  FAKE=$WORK/fake/$label
+  mkdir -p "$FAKE"
+  env PATH="$WORK/bin:$PATH" FAKE="$FAKE" FAKE_SLICE="$S" MF_RUN_NAME="$label" ${vars[@]+"${vars[@]}"} \
+    /bin/bash "$S/run.sh" ${args[@]+"${args[@]}"} > "$FAKE/terminal.txt" 2>&1
+  RC=$?
+  TERM_OUT=$(cat "$FAKE/terminal.txt")
+  if [[ ${args[*]+"${args[*]}"} == *"$P/outside"* ]]; then PRIVATE=$NOTES/$label; else PRIVATE=$S/.runs/$label; fi
+  VM_END=$(cat "$FAKE/state/vm-status" 2>/dev/null || echo absent)
+  # Nothing in the run may fail for a reason other than the scenario's: no shell error
+  # and no command the stand-ins do not know.
+  if grep -rqsE 'unbound variable|bad substitution|syntax error|command not found|not handled|not understood' \
+      "$FAKE/terminal.txt" "$PRIVATE"/*.log; then
+    result 0 "$label: the run hit a shell error or an unknown command"
+  fi
+  # Only run.sh's fixed messages and the VM's time-stamped lines reach the terminal.
+  if grep -vqE '^(\[run\] |[0-9]{2}:[0-9]{2}:[0-9]{2} )' "$FAKE/terminal.txt"; then
+    result 0 "$label: a line other than a fixed message reached the terminal"
+  fi
+}
+refused() {  # label message: exit 1 with the message, the VM stopped again
+  result "$([[ $RC == 1 && $TERM_OUT == *"$2"* && $VM_END != Running ]] && echo 1 || echo 0)" \
+    "$1: refused (\"$2\"), the VM stopped"
+}
+rejected() {  # label reason: exit 1, the reason in the private acceptance file, the VM stopped again
+  result "$([[ $RC == 1 && $TERM_OUT == *"rejected:"* && $VM_END != Running ]] \
+    && grep -qx "  $2" "$PRIVATE/acceptance.txt" 2>/dev/null && echo 1 || echo 0)" "$1: rejected ($2), the VM stopped"
+}
+
+# ------------------------------------------------------------------ acceptance
+fullrun created FAKE_VM=absent FAKE_SETUP=needed FAKE_INSTALL=needed
+ok=$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/full"* && $VM_END == Stopped \
+  && -s $S/results/sample/full/checks.txt && $(cat "$PRIVATE/acceptance.txt") == accepted ]] && echo 1 || echo 0)
+result "$ok" "created: a VM that does not exist is created, set up and installed; the run is accepted and copied to results/sample/full"
+windows=$(cat "$S/results/sample/full/route-windows.txt" 2>/dev/null)
+result "$([[ $windows == *"setup: window destinations 2"* && $windows == *"install: window destinations 2"* ]] && echo 1 || echo 0)" \
+  "created: the setup and install windows are counted in route-windows.txt"
+rm -rf "$S/results/sample/full"
+
+fullrun reused FAKE_VM=running FAKE_VM_DIR="$WORK/fake/created/vm"
+windows=$(cat "$S/results/sample/full/route-windows.txt" 2>/dev/null)
+result "$([[ $RC == 0 && $VM_END == Running && $windows == "install, earlier run: window destinations 2" ]] && echo 1 || echo 0)" \
+  "reused: a second run on a running VM reuses the install, reports its window and leaves the VM running"
+rm -rf "$S/results/sample/full"
+
+fullrun outside -- --profile "$P/outside"
+result "$([[ $RC == 0 && $VM_END == Stopped && -s $S/results/outside/full/checks.txt && -s $NOTES/outside/out/checks.txt \
+  && -s $WORK/fake/outside/vm/data/dumps/outside.dump && -s $WORK/fake/outside/vm/data/profile/outside/source.tar.gz ]] && echo 1 || echo 0)" \
+  "outside: a profile outside the slice (no folder to skip) is accepted; the dump and source archive reach the VM"
+rm -rf "$S/results/outside"
+
+# ------------------------------------------------------------------ refusals
+fullrun not-ac FAKE_POWER=battery; refused not-ac "not on AC power"
+fullrun bad-name -- --profile "$P/badname"; refused bad-name "the profile name must be"
+fullrun no-source -- --profile "$P/nosource"; refused no-source "the profile's source does not exist"
+fullrun no-dump -- --profile "$P/nodump"; refused no-dump "the profile's dump does not exist"
+fullrun no-dump-named -- --profile "$P/nodumpnamed"; refused no-dump-named "names neither dump nor dump_sql"
+fullrun no-notes -- --profile "$P/nonotes"; refused no-notes "must name notes_dir"
+fullrun unknown-fault MF_FAULT=other; refused unknown-fault "unknown fault"
+fullrun fault-not-sample MF_FAULT=route_open -- --profile "$P/notsample"; refused fault-not-sample "faults run with the sample only"
+fullrun bad-run-name MF_RUN_NAME=Bad_Run; refused bad-run-name "the run id must be"
+touch "$S/untracked"
+fullrun dirty; refused dirty "refusing a full run: the slice has uncommitted changes"
+rm -f "$S/untracked"
+mkdir -p "$S/.runs/private-exists"
+fullrun private-exists; refused private-exists "the run's private folder exists already"
+fullrun yq-fail FAKE_LIMA=yq_fail; refused yq-fail "reading lima.yaml failed"
+fullrun edit-fail FAKE_LIMA=edit_fail; refused edit-fail "updating the VM's boot provision failed"
+fullrun start-fail FAKE_LIMA=start_fail; refused start-fail "the VM did not start"
+fullrun setup-fail FAKE_SETUP=fail; refused setup-fail "setup failed"
+fullrun install-fail FAKE_INSTALL=fail; refused install-fail "install failed"
+fullrun close-fail FAKE_NET=close_fail; refused close-fail "closing the route failed"
+fullrun route-open FAKE_NET=open; refused route-open "the route out is not closed"
+fullrun busy FAKE_BUSY=yes; refused busy "an earlier stage is still running"
+fullrun no-exit FAKE_STAGE=no_exit; refused no-exit "the stage ended without an exit file"
+fullrun foreign-exit FAKE_STAGE=foreign_exit; refused foreign-exit "the exit file belongs to another run"
+
+# ------------------------------------------------------------------ rejections
+fullrun stage-failed FAKE_STAGE=failed; rejected stage-failed stage_failed
+fullrun planted FAKE_STAGE=planted; rejected planted leak_check_failed
+fullrun no-names FAKE_STAGE=no_names; rejected no-names leak_check_failed
+fullrun word FAKE_STAGE=word; rejected word vocabulary_check_failed
+fullrun sample-failed FAKE_SAMPLE=failed; rejected sample-failed machine_sample_failed
+fullrun vm-not-running FAKE_SAMPLE=stopped; rejected vm-not-running machine_not_running
+fullrun other-machine FAKE_SAMPLE=other; rejected other-machine other_machine_running
+fullrun power-end FAKE_POWER_END=battery
+rejected power-end not_on_ac_power; rejected power-end not_on_ac_power_during_run
+fullrun slept FAKE_SLEEP=yes; rejected slept host_sleep_yes
+fullrun changed FAKE_STAGE=stray; rejected changed slice_not_committed
+rm -f "$S/stray"
+fullrun fault MF_FAULT=route_open; rejected fault fault_injected
+
+result "$([[ ! -e $S/results/sample/full ]] && echo 1 || echo 0)" "no refused or rejected run wrote results/sample/full"
+
+((failures == 0)) || { echo "$failures failed"; exit 1; }
+echo "all passed"

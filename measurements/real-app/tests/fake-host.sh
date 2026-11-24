@@ -1,0 +1,181 @@
+#!/bin/bash
+# Stand-ins for the host tools run.sh calls, for tests/fullrun.sh: limactl (with a fake
+# VM whose files live in a folder), pmset, caffeinate and sleep. tests/fullrun.sh links
+# this file under each tool's name; it acts by the name it was called as. A VM command
+# it does not know fails with "not handled", which tests/fullrun.sh looks for.
+#
+# Read from the environment (set by the test, one scenario at a time):
+#   FAKE            the scenario's folder: state/ and calls.log
+#   FAKE_VM_DIR     the fake VM's files (default FAKE/vm); shared to model a second run
+#   FAKE_SLICE      the slice copy (for the "slice changed during the run" scenario)
+#   FAKE_VM         stopped (default), running or absent: the VM before the run
+#   FAKE_LIMA       yq_fail, edit_fail or start_fail
+#   FAKE_SETUP      done (default), needed or fail
+#   FAKE_INSTALL    reuse (default), needed or fail
+#   FAKE_NET        close_fail: closing the route fails; open: the route check fails
+#   FAKE_BUSY       yes: an earlier stage unit is active
+#   FAKE_STAGE      ok (default), failed, planted, word, no_names, no_exit, foreign_exit, stray
+#   FAKE_POWER      ac (default) or battery: power at the start of the run
+#   FAKE_POWER_END  battery: power turns to battery while the stage runs
+#   FAKE_SLEEP      yes: the power log holds a sleep during the stage
+#   FAKE_SAMPLE     failed: machine samples fail; other: another machine runs;
+#                   stopped: samples show the VM stopped
+set -uo pipefail
+me=$(basename "$0")
+st=$FAKE/state
+VMD=${FAKE_VM_DIR:-$FAKE/vm}
+mkdir -p "$st" "$VMD"
+echo "$me $*" >> "$FAKE/calls.log"
+
+# The first call of a run (caffeinate) sets the VM up as the scenario says.
+if [[ ! -e $st/init ]]; then
+  touch "$st/init"
+  case ${FAKE_VM:-stopped} in
+    stopped) echo Stopped > "$st/vm-status" ;;
+    running) echo Running > "$st/vm-status" ;;
+  esac
+  if [[ ${FAKE_SETUP:-done} == done ]]; then mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"; fi
+fi
+
+# A VM path in the fake VM's folder; also maps the paths inside a shell string.
+map() { local s=$1 p; for p in /data /opt/mf /var/lib/mf /var/log; do s=${s//$p/$VMD$p}; done; printf '%s' "$s"; }
+power() { if [[ -e $st/power-battery ]]; then echo battery; else echo "${FAKE_POWER:-ac}"; fi; }
+status() { cat "$st/vm-status" 2>/dev/null; }
+
+case $me in
+  caffeinate)
+    [[ $1 == -i ]] && shift
+    exec /bin/bash "$@" ;;
+  sleep)
+    exec /bin/sleep 0.2 ;;
+  pmset)
+    case "$*" in
+      "-g batt")
+        if [[ $(power) == ac ]]; then echo "Now drawing from 'AC Power'"; else echo "Now drawing from 'Battery Power'"; fi ;;
+      "-g log")
+        if [[ ${FAKE_SLEEP:-} == yes && -e $st/stage-time ]]; then
+          printf '%s +0000 Sleep                \tEntering Sleep state\n' "$(cat "$st/stage-time")"
+        fi ;;
+      *) echo "fake-host: pmset $* is not handled" >&2; exit 97 ;;
+    esac
+    exit 0 ;;
+  limactl) ;;
+  *) echo "fake-host: $me is not handled" >&2; exit 97 ;;
+esac
+
+case $1 in
+  --version) echo "limactl version 2.3.0"; exit 0 ;;
+  list)
+    if [[ $3 == *'{{.Name}}'* ]]; then
+      [[ ${FAKE_SAMPLE:-} != failed ]] || exit 1
+      if [[ ${FAKE_SAMPLE:-} == stopped ]]; then echo "mf-real-app=Stopped"; else echo "mf-real-app=$(status)"; fi
+      [[ ${FAKE_SAMPLE:-} != other ]] || echo "mf-database-fork=Running"
+    else
+      status
+    fi
+    exit 0 ;;
+  disk) exit 0 ;;
+  create) echo Stopped > "$st/vm-status"; exit 0 ;;
+  yq) [[ ${FAKE_LIMA:-} != yq_fail ]] || exit 1; echo '[]'; exit 0 ;;
+  edit) [[ ${FAKE_LIMA:-} != edit_fail ]]; exit ;;
+  start) [[ ${FAKE_LIMA:-} != start_fail ]] || exit 1; echo Running > "$st/vm-status"; exit 0 ;;
+  stop) echo Stopped > "$st/vm-status"; exit 0 ;;
+  shell) ;;
+  *) echo "fake-host: limactl $1 is not handled" >&2; exit 97 ;;
+esac
+
+# limactl shell --workdir / VM -- COMMAND...
+shift 4; [[ ${1:-} == -- ]] && shift
+[[ $(status) == Running ]] || { echo "fake-host: the VM is not running" >&2; exit 98; }
+[[ $1 == sudo ]] && shift
+cmd=$1; shift
+
+# The stage unit: writes what mf.py stage-a leaves behind. The planted catalog name is
+# put together here, so that no slice file holds it and the tree scan stays clean.
+stage() {
+  local line=$1 vr=$2 name run mode rc=0 out priv n planted=qzx
+  local re='stage-a /data/profile/([a-z0-9-]+) (full|quick) ([0-9a-z-]+)'
+  planted+=gadget; planted+=_ledger
+  [[ $line =~ $re ]] || { echo "fake-host: stage line not understood" >&2; exit 96; }
+  name=${BASH_REMATCH[1]} mode=${BASH_REMATCH[2]} run=${BASH_REMATCH[3]}
+  out=$VMD/data/out/$name/$run priv=$VMD/data/private/$name/$run vr=$(map "$vr")
+  mkdir -p "$out" "$priv/names" "$vr"
+  date '+%Y-%m-%d %H:%M:%S' > "$st/stage-time"
+  [[ ${FAKE_POWER_END:-} != battery ]] || touch "$st/power-battery"
+  echo "PASS run_completed mode=$mode" > "$out/checks.txt"
+  echo "Stage A, $mode run: every check passed." > "$out/summary.md"
+  case ${FAKE_STAGE:-ok} in
+    failed) rc=1 ;;
+    planted) echo "a table named $planted" >> "$out/summary.md" ;;
+    word) echo "a zeppelin" >> "$out/summary.md" ;;
+    stray) touch "$FAKE_SLICE/stray" ;;
+  esac
+  if [[ ${FAKE_STAGE:-ok} != no_names ]]; then
+    echo "$planted" > "$priv/names/catalog.txt"
+    echo api > "$priv/names/profile.txt"
+    : > "$priv/names/private.txt"; : > "$priv/names/allow.txt"
+    for n in catalog profile private allow; do
+      echo "$n.txt $(grep -c '' "$priv/names/$n.txt") $(shasum -a 256 "$priv/names/$n.txt" | cut -c1-64)"
+    done > "$priv/names/manifest.txt"
+  fi
+  printf '10:00:00 phase restore\n10:00:01 check PASS run_completed\n' > "$vr/stdout"
+  case ${FAKE_STAGE:-ok} in
+    no_exit) ;;
+    foreign_exit) echo "another-run 0" > "$vr/exit" ;;
+    *) echo "$run $rc" > "$vr/exit" ;;
+  esac
+}
+
+case $cmd in
+  mkdir|chmod|rm|test|cat|tail)
+    args=(); for a in "$@"; do args+=("$(map "$a")"); done
+    "$cmd" "${args[@]}" ;;
+  tar)
+    dir='' x=0
+    while (($#)); do case $1 in -C) dir=$2; shift ;; -xf) x=1 ;; esac; shift; done
+    if ((x)); then mkdir -p "$(map "$dir")"; tar -C "$(map "$dir")" -xf -; else tar -C "$(map "$dir")" -cf - .; fi ;;
+  sh)
+    [[ $1 == -c ]] || exit 97
+    sh -c "$(map "$2")" ;;
+  python3)
+    case $3 in
+      scrub) exit 0 ;;
+      install-needed) [[ ${FAKE_INSTALL:-reuse} != reuse ]] ;;
+      *) echo "fake-host: mf.py $3 is not handled" >&2; exit 97 ;;
+    esac ;;
+  bash)
+    if [[ $1 == -c ]]; then   # setup, the route fault and its repair
+      if [[ $2 == *setup.sh* ]]; then
+        [[ ${FAKE_SETUP:-} != fail ]] || exit 1
+        mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"
+      fi
+      exit 0
+    fi
+    case $2 in
+      state) echo closed ;;
+      open) : ;;
+      close) [[ ${FAKE_NET:-} != close_fail ]] || exit 1; [[ -z ${3:-} ]] || echo "window destinations 2" ;;
+      check) echo "route closed: probes blocked 16"; [[ ${FAKE_NET:-} != open ]] ;;
+      *) echo "fake-host: net.sh $2 is not handled" >&2; exit 97 ;;
+    esac ;;
+  systemctl)
+    case $1 in
+      list-units) [[ ${FAKE_BUSY:-} != yes ]] || echo "mf-stage-a-earlier.service loaded active running" ;;
+      is-active) exit 3 ;;
+      stop) : ;;
+      *) echo "fake-host: systemctl $1 is not handled" >&2; exit 97 ;;
+    esac ;;
+  systemd-run)
+    unit='' outfile=''
+    for a in "$@"; do case $a in --unit=*) unit=${a#--unit=} ;; StandardOutput=file:*) outfile=${a#StandardOutput=file:} ;; esac; done
+    case $unit in
+      mf-netwin-install)
+        [[ ${FAKE_INSTALL:-} != fail ]] || exit 1
+        gp=${@: -2:1}   # ... mf.py install /data/profile/NAME RUN_NAME
+        mkdir -p "$(dirname "$(map "$outfile")")" "$VMD/data/app/$(basename "$gp")"
+        echo "10:00:00 install done" > "$(map "$outfile")" ;;
+      mf-stage-a-*) stage "${*: -1}" "$(dirname "$outfile")" ;;
+      *) echo "fake-host: unit $unit is not handled" >&2; exit 97 ;;
+    esac ;;
+  *) echo "fake-host: VM command $cmd is not handled" >&2; exit 97 ;;
+esac
