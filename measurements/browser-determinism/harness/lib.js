@@ -105,8 +105,10 @@ function frameDriver(page, cdp) {
     async stop() { pumping = false; await pump; },
   };
 }
-// Virtual time, policy pauseIfNetworkFetchesPending: virtual time stands still while any request is pending, so the
-// page sees replayed answers in the order they are released but with no virtual time passing for their delay.
+// Virtual time, policy pauseIfNetworkFetchesPending: no virtual time passes while the replay holds an answer, so the
+// page sees replayed answers in the order they are released but with no virtual time passing for their delay. Two
+// things seen only in traces (not committed; README, "Virtual time and the recorded order"): a budget ended while
+// fetches were still pending, and an answered script did not run until no other fetch was pending.
 // With frame control a frame is issued by beginFrame after each 16 ms budget; without it the compositor runs in real time.
 function vtDriver(page, cdp, ticksBase, frames) {
   let ticks = 0;

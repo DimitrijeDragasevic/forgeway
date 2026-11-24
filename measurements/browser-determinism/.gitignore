@@ -3,6 +3,7 @@
 .rejected/
 .replaced/
 .accepting
+.accepting.tmp
 results/repeat/runs.jsonl
 results/repeat/har/
 results/repeat/examples/

@@ -1,14 +1,22 @@
-// Usage: HAR_DIR=DIR node harness/controls.js --out FILE [--gap-runs N] [--stall-runs N]
+// Usage: HAR_DIR=DIR node harness/controls.js --out FILE [--gap-runs N] [--stall-runs N] [--vt-visits N]
 // Tries each control in each build, one flag at a time where flags are involved, and records what happened:
 // "result" is the observed value or the exact error. Writes JSON; the README's controls section is read from it.
-// Two rows are series: the ordered replay's release gap on the slow page (gapSeries, --gap-runs runs per gap and
-// build) and one total recorded order under virtual time with frame control on app (--stall-runs runs).
-const fs = require('fs'), path = require('path');
+// HAR_DIR holds the run's recordings (record-har.js): <page>/r1.har and recordings.json.
+// Series rows: the ordered replay's release gap on slow (gapSeries; --gap-runs runs per gap, build and recording, on
+// the run's own r1 and on the made-up recording of made-up.js); on app, made-up recorded orders that no live visit
+// decides, --stall-runs runs each: the image answered third in one total order and in the separate orders, and an XHR
+// answered before a later script, in real time and under virtual time; and --vt-visits recordings of app made under
+// virtual time, each replayed under virtual time.
+const fs = require('fs'), os = require('os'), path = require('path');
 const L = require('./lib');
+const MU = require('./made-up');
+const { recordVisit } = require('./record-har');
+const { classOf, featuresOf } = require('./recordings');
 const { series } = require('./consume');
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
 const BUILDS = { 'chromium (full, new headless)': 'full', 'chrome-headless-shell': 'shell' };
 const HAR_DIR = process.env.HAR_DIR || 'har';
+const r1 = page => path.join(HAR_DIR, page, 'r1.har');
 const err = e => String(e.message || e).split('\n')[0];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (p, ms, what) => Promise.race([p, new Promise((_, j) => setTimeout(() => j(new Error(`${what} did not return in ${ms / 1000} s`)), ms))]);
@@ -16,7 +24,10 @@ const FLAG_SETS = [[], ['--enable-begin-frame-control'], ['--run-all-compositor-
   ['--enable-begin-frame-control', '--run-all-compositor-stages-before-draw'], ['--deterministic-mode']];
 const flagName = f => (f.length ? f.join(' ') : 'no flags');
 const GAPS_MS = [0, 1, 2, 5, 10, 20];
-const GAP_RUNS = +arg('gap-runs', 200), STALL_RUNS = +arg('stall-runs', 10);
+const GAP_RUNS = +arg('gap-runs', 200), STALL_RUNS = +arg('stall-runs', 10), VT_VISITS = +arg('vt-visits', 5);
+const APP_RUN_LIMIT_MS = 90000; // one whole app run (load, flow, settle) in the series rows below
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'controls-'));
+const writeHar = (name, har) => { const f = path.join(TMP, name + '.har'); fs.writeFileSync(f, JSON.stringify(har)); return f; };
 
 async function withPage(build, args, fn) {
   const browser = await L.chromium.launch(L.launchOptions(build, args));
@@ -32,6 +43,29 @@ async function pausedVT(page, ctx) {
   return { cdp, ticksBase: r.virtualTimeTicksBase };
 }
 async function addTodo(page) { await page.fill('#new-todo', 'a'); await page.press('#new-todo', 'Enter'); }
+// One app run on the shell build under the ordered replay of harFile, driven as mode modeKey drives it (2os: real
+// time; 4v: virtual time; 4: virtual time with frame control): 'no stall', the replay's failure, or 'other error: ...'.
+async function appTry(harFile, modeKey, total = false) {
+  const M = L.MODES[modeKey];
+  return within(withPage(M.build, L.modeArgs(M), async (page, ctx) => {
+    const rp = L.orderedReplay(harFile, { total });
+    await page.route(/127\.0\.0\.1/, rp.handler);
+    let t;
+    if (M.vt) { const { cdp, ticksBase } = await pausedVT(page, ctx); t = L.vtDriver(page, cdp, ticksBase, !!M.frames); }
+    else t = L.realDriver(page);
+    try { await t.nav(L.BASE + L.PAGES.app.path); await L.PAGES.app.flow(page, t, L.forceClicks(M)); await t.adv(L.PAGES.app.settle); }
+    catch (e) { if (!rp.failure()) return 'other error: ' + err(e); }
+    finally { rp.stop(); }
+    return rp.failure() || 'no stall';
+  }), APP_RUN_LIMIT_MS, 'app run').catch(e => 'other error: ' + err(e));
+}
+// n app runs: how many stalled (the replay's bounded wait ended them), and each distinct outcome with its count
+async function appSeries(harFile, modeKey, total, n) {
+  const outcomes = new Map();
+  for (let i = 0; i < n; i++) { const o = await appTry(harFile, modeKey, total); outcomes.set(o, (outcomes.get(o) || 0) + 1); }
+  const stalled = [...outcomes].filter(([o]) => o.startsWith('replay:')).reduce((k, [, c]) => k + c, 0);
+  return `stalled ${stalled} of ${n}; ` + [...outcomes].map(([o, c]) => `${c} x ${o}`).join('; ');
+}
 
 (async () => {
   const rows = [], versions = {}, gapSeries = [];
@@ -67,11 +101,11 @@ async function addTodo(page) { await page.fill('#new-todo', 'a'); await page.pre
 
     // --- replay layers and the favicon request
     await row(build, 'routeFromHAR: static page title', () => withPage(b, [], async page => {
-      await page.routeFromHAR(path.join(HAR_DIR, 'static.har'), { url: /127\.0\.0\.1/, notFound: 'abort' });
+      await page.routeFromHAR(r1('static'), { url: /127\.0\.0\.1/, notFound: 'abort' });
       await page.goto(L.BASE + '/static.html'); return page.title();
     }));
     await row(build, 'ordered replay: static page title, replay failure', () => withPage(b, [], async page => {
-      const rp = L.orderedReplay(path.join(HAR_DIR, 'static.har')); await page.route(/127\.0\.0\.1/, rp.handler);
+      const rp = L.orderedReplay(r1('static')); await page.route(/127\.0\.0\.1/, rp.handler);
       await page.goto(L.BASE + '/static.html'); const t = await page.title(); rp.stop(); return t + ', ' + (rp.failure() || 'none');
     }));
     await row(build, 'favicon under routeFromHAR: server hits / in request event / seen by page.route', async () => {
@@ -80,40 +114,54 @@ async function addTodo(page) { await page.fill('#new-todo', 'a'); await page.pre
       await withPage(b, [], async page => {
         page.on('request', r => { if (r.url().includes('favicon')) seen++; });
         await page.route(/favicon/, route => { routed++; return route.fallback(); });
-        await page.routeFromHAR(path.join(HAR_DIR, 'static.har'), { url: /127\.0\.0\.1/, notFound: 'abort' });
+        await page.routeFromHAR(r1('static'), { url: /127\.0\.0\.1/, notFound: 'abort' });
         await page.goto(L.BASE + '/static.html'); await page.waitForTimeout(1000);
       });
       return `${(await count()) - before} / ${seen} / ${routed}`;
     });
 
     // --- release gap of the ordered replay: does the page consume answers in the order they are released? Gap 0 is
-    // one answer at a time with no wait after the fulfil.
-    for (const gapMs of GAPS_MS) {
-      await row(build, `ordered replay on slow, release gap ${gapMs} ms, ${GAP_RUNS} runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed`, async () => {
-        const g = await series(b, path.join(HAR_DIR, 'slow.har'), gapMs, GAP_RUNS, 2);
+    // one answer at a time with no wait after the fulfil. On the run's own recording of slow and on the made-up one,
+    // in which all eight first answers are ready at once (the harder case).
+    for (const [recording, harFile] of [['r1', r1('slow')], ['made-up', writeHar('slow-made-up', MU.slowReverse())]]) for (const gapMs of GAPS_MS) {
+      await row(build, `ordered replay on slow, ${recording} recording, release gap ${gapMs} ms, ${GAP_RUNS} runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed`, async () => {
+        const g = { recording, ...(await series(b, harFile, gapMs, GAP_RUNS, 2)) };
         gapSeries.push(g);
         return `${g.consumedInReleaseOrder} / ${g.releasedInRecordedOrder} / ${g.distinctConsoleOrders} / ${g.largestGroup} / ${g.failed}` + (g.failures.length ? ' (' + g.failures.join('; ') + ')' : '');
       });
     }
 
-    // --- one total recorded order (mode 2ot's replay) under virtual time with frame control (mode 4's time), on app
-    if (b === 'shell') await row(build, `ordered replay in one total order, virtual time with frame control, app, ${STALL_RUNS} runs: runs stalled, and the request each stall waited for`, async () => {
-      const outcomes = new Map();
-      for (let i = 0; i < STALL_RUNS; i++) {
-        const o = await within(withPage(b, L.modeArgs({ frames: true }), async (page, ctx) => {
-          const rp = L.orderedReplay(path.join(HAR_DIR, 'app.har'), { total: true });
-          await page.route(/127\.0\.0\.1/, rp.handler);
-          const { cdp, ticksBase } = await pausedVT(page, ctx), t = L.vtDriver(page, cdp, ticksBase, true);
-          try { await t.nav(L.BASE + L.PAGES.app.path); await L.PAGES.app.flow(page, t, true); await t.adv(L.PAGES.app.settle); }
-          catch (e) { if (!rp.failure()) return 'other error: ' + err(e); }
-          finally { rp.stop(); }
-          return rp.failure() || 'no stall';
-        }), 90000, 'app run').catch(e => 'other error: ' + err(e));
-        outcomes.set(o, (outcomes.get(o) || 0) + 1);
-      }
-      const stalled = [...outcomes].filter(([o]) => o.startsWith('replay:')).reduce((n, [, c]) => n + c, 0);
-      return `stalled ${stalled} of ${STALL_RUNS}; ` + [...outcomes].map(([o, c]) => `${c} x ${o}`).join('; ');
-    });
+    // --- app under made-up recorded orders (made-up.js), so that these rows read the same whatever order the run's
+    // own visits recorded; each row states how often the order occurred in the run's live series (recordings.json)
+    if (b === 'shell') {
+      const liveApp = JSON.parse(fs.readFileSync(r1('app'), 'utf8'));
+      const series_ = JSON.parse(fs.readFileSync(path.join(HAR_DIR, 'recordings.json'), 'utf8')), rec = series_.pages.app;
+      const paths = o => o.order.map(x => x.split(' ')[1]);
+      const live = pred => `${rec.orders.filter(pred).reduce((n, o) => n + o.count, 0)} of ${series_.visits} visits`;
+      const exactly = name => live(o => JSON.stringify(paths(o)) === JSON.stringify(MU.APP_ORDERS[name].map(p => '/app/' + p)));
+      const imageThird = writeHar('app-image-third', MU.appInOrder(liveApp, 'image-third'));
+      const image = MU.APP_ORDERS['image-third'][2];
+      if (!image.endsWith('bg.png')) throw new Error('made-up order image-third does not answer bg.png third');
+      const freqImage = `in this run's live series bg.png was answered third in ${live(o => paths(o)[2] === '/app/' + image)}, and the whole order occurred in ${exactly('image-third')}`;
+      for (const [total, mode] of [[true, 'one total order (mode 2ot\'s replay)'], [false, 'the separate orders (mode 4\'s replay)']])
+        await row(build, `app, made-up order with bg.png answered third of ${MU.APP_ORDERS['image-third'].length} (${freqImage}), ${mode}, virtual time with frame control, ${STALL_RUNS} runs: runs stalled, and each outcome`,
+          () => appSeries(imageThird, '4', total, STALL_RUNS));
+      const xhr = writeHar('app-xhr-before-script', MU.appInOrder(liveApp, 'xhr-before-script'));
+      const freqX = `in this run's live series a fetch or XHR answer came before a script answer (class X or R+X) in ${live(o => o.class === 'X' || o.class === 'R+X')}, and the whole order occurred in ${exactly('xhr-before-script')}`;
+      for (const m of ['2os', '4v', '4'])
+        await row(build, `app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (${freqX}), mode ${m}'s replay and time, ${STALL_RUNS} runs: runs stalled, and each outcome`,
+          () => appSeries(xhr, m, false, STALL_RUNS));
+      const VT_TRIES = 3;
+      await row(build, `app recorded under virtual time without frame control (mode 4v's time, shell build), ${VT_VISITS} visits: the class of each recorded order; each recording replayed under mode 4v, ${VT_TRIES} runs: runs that failed, and each outcome`, async () => {
+        const classes = [], outcomes = new Map(); let failed = 0;
+        for (let v = 0; v < VT_VISITS; v++) {
+          const f = path.join(TMP, `app-vt-${v}.har`);
+          classes.push(classOf(featuresOf(await within(recordVisit('app', f, { build: 'shell', vt: true }), APP_RUN_LIMIT_MS, 'recording'))));
+          for (let i = 0; i < VT_TRIES; i++) { const o = await appTry(f, '4v'); if (o !== 'no stall') failed++; outcomes.set(o, (outcomes.get(o) || 0) + 1); }
+        }
+        return `classes: ${classes.join(', ')}; failed ${failed} of ${VT_VISITS * VT_TRIES}; ` + [...outcomes].map(([o, c]) => `${c} x ${o}`).join('; ');
+      });
+    }
 
     // --- virtual time without frame control
     await row(build, 'virtual time, no frame control: readyState, setInterval count, rAF count after 1024 virtual ms on timers', () => withPage(b, [], async (page, ctx) => {
@@ -169,4 +217,5 @@ async function addTodo(page) { await page.fill('#new-todo', 'a'); await page.pre
     });
   }
   fs.writeFileSync(arg('out', 'controls.json'), JSON.stringify({ playwright: require('playwright/package.json').version, builds: versions, gapSeries, rows }, null, 2) + '\n');
+  fs.rmSync(TMP, { recursive: true, force: true });
 })().catch(e => { console.error(e); process.exit(1); });
