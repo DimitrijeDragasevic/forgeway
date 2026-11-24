@@ -5,7 +5,14 @@
  *   R <hex>          bytes handed out by a random source (getrandom & co.)
  *   A <hex>          the 16 AT_RANDOM bytes the kernel put on the stack (tracer only)
  * In replay, wall-clock reads are answered from the W lines in order and
- * random reads from the concatenated R bytes in order, whatever thread asks.
+ * random reads from the concatenated R bytes in order, whatever thread asks:
+ * one log in global order, not one per thread.
+ *
+ * Trace (CTL_TRACE, both modes, never read back): one line per controlled
+ * read, in the order the reads were answered:
+ *   <W|R> <thread ordinal> <thread id> <call> <bytes>
+ * The ordinal numbers threads by their first controlled read, so a record
+ * and a replay trace can be compared position by position.
  *
  * Stats: a file of CTL_NSTATS little-endian uint64 counters, mapped shared
  * and updated live, so they survive however the process ends.

@@ -9,7 +9,7 @@ mkdir -p "$BIN"
 if ! command -v pg_ctlcluster >/dev/null || ! command -v go >/dev/null || ! python3 -c 'import psycopg2' 2>/dev/null; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get update -q
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
-    postgresql golang-go python3-psycopg2 gcc libc6-dev jq curl ca-certificates strace file >/dev/null
+    postgresql golang-go python3-psycopg2 gcc libc6-dev curl ca-certificates file >/dev/null
 fi
 
 # rr: from the distribution if it is packaged for arm64 here, recorded otherwise.
@@ -17,11 +17,11 @@ if ! command -v rr >/dev/null; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends rr >"$BIN/rr-install.log" 2>&1 || true
 fi
 
-# gVisor runsc, official arm64 build (the release tarball, checked against
-# its published sha512). The version used is written to results/versions.txt.
-if [ ! -x "$BIN/gvisor/runsc" ]; then
+# gVisor runsc release-20261116.0, official arm64 build (the release tarball, checked against
+# its published sha512). The version is also written to results/versions.txt.
+if ! "$BIN/gvisor/runsc" --version 2>/dev/null | grep -q "release-20261116.0"; then
   mkdir -p "$BIN/gvisor"
-  U=https://storage.googleapis.com/gvisor/releases/release/latest/aarch64
+  U=https://storage.googleapis.com/gvisor/releases/release/20261116.0/aarch64
   (cd "$BIN/gvisor" && curl -fsSLO "$U/gvisor.tar.zstd" && curl -fsSLO "$U/gvisor.tar.zstd.sha512" &&
      sha512sum -c gvisor.tar.zstd.sha512 && tar --zstd -xf gvisor.tar.zstd && rm -f gvisor.tar.zstd)
 fi
@@ -50,6 +50,7 @@ cd "$SRC/go"
 CGO_ENABLED=0 go build -trimpath -o "$BIN/service-go" ./cmd/service
 CGO_ENABLED=0 go build -trimpath -o "$BIN/pricing" ./cmd/pricing
 CGO_ENABLED=0 go build -trimpath -o "$BIN/boundary" ./cmd/boundary
+CGO_ENABLED=0 go build -trimpath -o "$BIN/randprobe" ./cmd/randprobe
 gcc -O2 -Wall -fPIC -shared -U_FORTIFY_SOURCE -o "$BIN/libctl.so" "$SRC/ctl/preload.c" -ldl -lpthread
 gcc -O2 -Wall -o "$BIN/tracer" "$SRC/ctl/tracer.c"
 cp "$SRC/py/service.py" "$BIN/service.py"

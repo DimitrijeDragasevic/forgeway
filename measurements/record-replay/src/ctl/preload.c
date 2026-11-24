@@ -12,6 +12,7 @@
  *
  * Negative controls for the harness: CTL_CLOCK=pass or CTL_RANDOM=pass leave
  * that source real in replay mode, to show that the comparison notices.
+ * CTL_TRACE=path writes one line per controlled read (format in ctl.h).
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -32,7 +33,8 @@
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-static int mode_replay, clock_on = 1, random_on = 1, log_fd = -1;
+static int mode_replay, clock_on = 1, random_on = 1, log_fd = -1, trace_fd = -1, next_ordinal;
+static __thread int my_ordinal;
 static volatile uint64_t *stats;
 static uint64_t dummy_stats[CTL_NSTATS];
 
@@ -103,6 +105,8 @@ static void init(void) {
 			if (p != MAP_FAILED) stats = p;
 		}
 	}
+	const char *tp = getenv("CTL_TRACE");
+	if (tp) trace_fd = (int)real_syscall(SYS_openat, AT_FDCWD, tp, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
 	if (!lp) return;
 	if (mode_replay) load_log(lp);
 	else log_fd = (int)real_syscall(SYS_openat, AT_FDCWD, lp, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
@@ -113,58 +117,67 @@ __attribute__((constructor)) static void ctor(void) { pthread_once(&once, init);
 
 static int is_wall(clockid_t id) { return id == CLOCK_REALTIME || id == CLOCK_REALTIME_COARSE || id == CLOCK_TAI; }
 
-static void wall(struct timespec *ts) {
-	BUMP(ST_WALL_READS, 1);
-	if (mode_replay && clock_on) {
-		pthread_mutex_lock(&mu);
-		if (wall_pos < nwalls) { *ts = walls[wall_pos++]; BUMP(ST_WALL_REPLAYED, 1); }
-		else { ts->tv_sec = 0; ts->tv_nsec = 0; BUMP(ST_WALL_EXHAUSTED, 1); }
-		pthread_mutex_unlock(&mu);
-		return;
-	}
-	raw_clock(CLOCK_REALTIME, ts);
-	BUMP(ST_WALL_REAL, 1);
-	if (log_fd >= 0 && !mode_replay) {
-		char line[64];
-		int n = snprintf(line, sizeof line, "W %lld %ld\n", (long long)ts->tv_sec, ts->tv_nsec);
-		pthread_mutex_lock(&mu);
-		write(log_fd, line, (size_t)n);
-		pthread_mutex_unlock(&mu);
-	}
+/* Called with mu held. */
+static void trace(char kind, const char *call, size_t n) {
+	if (trace_fd < 0) return;
+	if (!my_ordinal) my_ordinal = ++next_ordinal;
+	char line[96];
+	int k = snprintf(line, sizeof line, "%c %d %ld %s %zu\n", kind, my_ordinal, real_syscall(SYS_gettid), call, n);
+	write(trace_fd, line, (size_t)k);
 }
 
-static void fill_random(unsigned char *b, size_t n, unsigned flags) {
+/* The read, its log line and its trace line happen under one lock, so the
+ * log order is the order in which reads were answered. */
+static void wall(struct timespec *ts, const char *call) {
+	BUMP(ST_WALL_READS, 1);
+	pthread_mutex_lock(&mu);
+	if (mode_replay && clock_on) {
+		if (wall_pos < nwalls) { *ts = walls[wall_pos++]; BUMP(ST_WALL_REPLAYED, 1); }
+		else { ts->tv_sec = 0; ts->tv_nsec = 0; BUMP(ST_WALL_EXHAUSTED, 1); }
+	} else {
+		raw_clock(CLOCK_REALTIME, ts);
+		BUMP(ST_WALL_REAL, 1);
+		if (log_fd >= 0 && !mode_replay) {
+			char line[64];
+			int n = snprintf(line, sizeof line, "W %lld %ld\n", (long long)ts->tv_sec, ts->tv_nsec);
+			write(log_fd, line, (size_t)n);
+		}
+	}
+	trace('W', call, 1);
+	pthread_mutex_unlock(&mu);
+}
+
+static void fill_random(unsigned char *b, size_t n, unsigned flags, const char *call) {
 	BUMP(ST_RANDOM_CALLS, 1);
+	pthread_mutex_lock(&mu);
 	if (mode_replay && random_on) {
-		pthread_mutex_lock(&mu);
 		size_t k = nrbytes - rpos < n ? nrbytes - rpos : n;
 		memcpy(b, rbytes + rpos, k);
 		rpos += k;
-		pthread_mutex_unlock(&mu);
 		if (k < n) { memset(b + k, 0, n - k); BUMP(ST_RANDOM_EXHAUSTED, n - k); }
 		BUMP(ST_RANDOM_REPLAYED, k);
-		return;
+	} else {
+		for (size_t got = 0; got < n;) {
+			long r = raw_getrandom(b + got, n - got, flags & ~GRND_NONBLOCK);
+			if (r > 0) got += (size_t)r;
+		}
+		BUMP(ST_RANDOM_REAL, n);
+		if (log_fd >= 0 && !mode_replay) {
+			char *line = malloc(n * 2 + 4);
+			line[0] = 'R'; line[1] = ' ';
+			for (size_t i = 0; i < n; i++) sprintf(line + 2 + 2 * i, "%02x", b[i]);
+			line[2 + 2 * n] = '\n';
+			write(log_fd, line, n * 2 + 3);
+			free(line);
+		}
 	}
-	for (size_t got = 0; got < n;) {
-		long r = raw_getrandom(b + got, n - got, flags & ~GRND_NONBLOCK);
-		if (r > 0) got += (size_t)r;
-	}
-	BUMP(ST_RANDOM_REAL, n);
-	if (log_fd >= 0 && !mode_replay) {
-		char *line = malloc(n * 2 + 4);
-		line[0] = 'R'; line[1] = ' ';
-		for (size_t i = 0; i < n; i++) sprintf(line + 2 + 2 * i, "%02x", b[i]);
-		line[2 + 2 * n] = '\n';
-		pthread_mutex_lock(&mu);
-		write(log_fd, line, n * 2 + 3);
-		pthread_mutex_unlock(&mu);
-		free(line);
-	}
+	trace('R', call, n);
+	pthread_mutex_unlock(&mu);
 }
 
 int clock_gettime(clockid_t id, struct timespec *ts) {
 	INIT();
-	if (is_wall(id)) { wall(ts); return 0; }
+	if (is_wall(id)) { wall(ts, "clock_gettime"); return 0; }
 	BUMP(ST_OTHER_CLOCK_READS, 1);
 	return raw_clock(id, ts);
 }
@@ -173,7 +186,7 @@ int gettimeofday(struct timeval *restrict tv, void *restrict tz) {
 	struct timeval *volatile tvp = tv; /* glibc marks tv nonnull; callers may still pass NULL */
 	INIT();
 	struct timespec ts;
-	wall(&ts);
+	wall(&ts, "gettimeofday");
 	if (tvp) { tvp->tv_sec = ts.tv_sec; tvp->tv_usec = ts.tv_nsec / 1000; }
 	if (tz) memset(tz, 0, 8);
 	return 0;
@@ -182,7 +195,7 @@ int gettimeofday(struct timeval *restrict tv, void *restrict tz) {
 time_t time(time_t *t) {
 	INIT();
 	struct timespec ts;
-	wall(&ts);
+	wall(&ts, "time");
 	if (t) *t = ts.tv_sec;
 	return ts.tv_sec;
 }
@@ -190,25 +203,25 @@ time_t time(time_t *t) {
 int timespec_get(struct timespec *ts, int base) {
 	INIT();
 	if (base != TIME_UTC) return 0;
-	wall(ts);
+	wall(ts, "timespec_get");
 	return base;
 }
 
 ssize_t getrandom(void *buf, size_t n, unsigned flags) {
 	INIT();
-	fill_random(buf, n, flags);
+	fill_random(buf, n, flags, "getrandom");
 	return (ssize_t)n;
 }
 
 int getentropy(void *buf, size_t n) {
 	INIT();
 	if (n > 256) { errno = EIO; return -1; }
-	fill_random(buf, n, 0);
+	fill_random(buf, n, 0, "getentropy");
 	return 0;
 }
 
-void arc4random_buf(void *buf, size_t n) { INIT(); fill_random(buf, n, 0); }
-uint32_t arc4random(void) { uint32_t v; INIT(); fill_random((unsigned char *)&v, 4, 0); return v; }
+void arc4random_buf(void *buf, size_t n) { INIT(); fill_random(buf, n, 0, "arc4random_buf"); }
+uint32_t arc4random(void) { uint32_t v; INIT(); fill_random((unsigned char *)&v, 4, 0, "arc4random"); return v; }
 uint32_t arc4random_uniform(uint32_t upper) {
 	if (upper < 2) return 0;
 	uint32_t min = -upper % upper, r;
@@ -223,7 +236,7 @@ long syscall(long n, ...) {
 	long a[6];
 	for (int i = 0; i < 6; i++) a[i] = va_arg(ap, long);
 	va_end(ap);
-	if (n == SYS_getrandom) { fill_random((void *)a[0], (size_t)a[1], (unsigned)a[2]); return a[1]; }
+	if (n == SYS_getrandom) { fill_random((void *)a[0], (size_t)a[1], (unsigned)a[2], "syscall_getrandom"); return a[1]; }
 	if (n == SYS_clock_gettime) return clock_gettime((clockid_t)a[0], (struct timespec *)a[1]);
 	return real_syscall(n, a[0], a[1], a[2], a[3], a[4], a[5]);
 }

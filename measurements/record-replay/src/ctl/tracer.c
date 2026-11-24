@@ -16,8 +16,9 @@
  * skips the system call; openat is only checked for /dev/(u)random.
  * Monotonic clock reads are let through to the kernel; --count-mono stops
  * them too, only to count them.
- * Log and stats formats are in ctl.h; CTL_CLOCK=pass and CTL_RANDOM=pass are
- * the same negative controls as in preload.c.
+ * Log, trace and stats formats are in ctl.h; CTL_CLOCK=pass and CTL_RANDOM=pass
+ * are the same negative controls as in preload.c. CTL_ATRANDOM=pass leaves only
+ * the AT_RANDOM bytes real in replay, to test whether replaying them matters.
  */
 #define _GNU_SOURCE
 #include <elf.h>
@@ -48,7 +49,7 @@
 #define NT_ARM_SYSTEM_CALL 0x404
 #endif
 
-static int mode_replay, clock_on = 1, random_on = 1, keep_vdso, count_mono, log_fd = -1;
+static int mode_replay, clock_on = 1, random_on = 1, atrandom_on = 1, keep_vdso, count_mono, log_fd = -1, trace_fd = -1;
 static volatile uint64_t *stats;
 static uint64_t dummy_stats[CTL_NSTATS];
 static struct timespec *walls;
@@ -58,6 +59,7 @@ static size_t nrbytes, rpos;
 static int have_at_random;
 static pid_t child;
 static unsigned char *seen;
+static int *ordinal, next_ordinal;
 #define MAXTID (1 << 22)
 
 static void die(const char *m) { perror(m); exit(111); }
@@ -99,6 +101,15 @@ static void log_hex(char tag, const unsigned char *b, size_t n) {
 	line[2 + 2 * n] = '\n';
 	if (write(log_fd, line, n * 2 + 3) < 0) die("log write");
 	free(line);
+}
+
+/* One trace line per controlled read, in the order the reads were answered. */
+static void trace(char kind, pid_t tid, const char *call, size_t n) {
+	if (trace_fd < 0) return;
+	int o = tid < MAXTID ? (ordinal[tid] ? ordinal[tid] : (ordinal[tid] = ++next_ordinal)) : 0;
+	char line[96];
+	int k = snprintf(line, sizeof line, "%c %d %d %s %zu\n", kind, o, (int)tid, call, n);
+	if (write(trace_fd, line, (size_t)k) < 0) die("trace write");
 }
 
 static int peek(pid_t pid, uint64_t addr, void *buf, size_t n) {
@@ -156,7 +167,7 @@ static void handle_exec(pid_t pid) {
 			if (poke(pid, a + 8, &zero, 8)) die("clear AT_SYSINFO_EHDR");
 			stats[ST_VDSO_REMOVED] = 1;
 		}
-		if (kv[0] == AT_RANDOM && random_on) {
+		if (kv[0] == AT_RANDOM && random_on && (atrandom_on || !mode_replay)) {
 			if (mode_replay) {
 				if (have_at_random) {
 					if (poke(pid, kv[1], at_random, 16)) die("write AT_RANDOM");
@@ -185,6 +196,7 @@ static void handle_syscall(pid_t pid) {
 		if (!arg[1] || (mode_replay && !clock_on)) { stats[ST_WALL_READS]++; stats[ST_WALL_REAL]++; return; }
 		struct timespec ts;
 		wall(&ts);
+		trace('W', pid, "clock_gettime", 1);
 		if (poke(pid, arg[1], &ts, sizeof ts)) { skip_with(pid, -EFAULT); return; }
 		skip_with(pid, 0);
 		return;
@@ -193,6 +205,7 @@ static void handle_syscall(pid_t pid) {
 		if (!arg[0] || (mode_replay && !clock_on)) { stats[ST_WALL_READS]++; stats[ST_WALL_REAL]++; return; }
 		struct timespec ts;
 		wall(&ts);
+		trace('W', pid, "gettimeofday", 1);
 		struct { int64_t s, us; } tv = {ts.tv_sec, ts.tv_nsec / 1000};
 		poke(pid, arg[0], &tv, sizeof tv);
 		skip_with(pid, 0);
@@ -217,6 +230,7 @@ static void handle_syscall(pid_t pid) {
 			stats[ST_RANDOM_REAL] += n;
 			log_hex('R', b, n);
 		}
+		trace('R', pid, "getrandom", n);
 		poke(pid, arg[0], b, n);
 		free(b);
 		skip_with(pid, (long)n);
@@ -269,10 +283,13 @@ int main(int argc, char **argv) {
 	}
 	if (i >= argc) { fprintf(stderr, "usage: tracer [--keep-vdso] [--count-mono] -- cmd args...\n"); return 2; }
 	const char *m = getenv("CTL_MODE"), *lp = getenv("CTL_LOG"), *sp = getenv("CTL_STATS");
-	const char *c = getenv("CTL_CLOCK"), *r = getenv("CTL_RANDOM");
+	const char *c = getenv("CTL_CLOCK"), *r = getenv("CTL_RANDOM"), *ar = getenv("CTL_ATRANDOM"), *tp = getenv("CTL_TRACE");
 	mode_replay = m && !strcmp(m, "replay");
 	if (c && !strcmp(c, "pass")) clock_on = 0;
 	if (r && !strcmp(r, "pass")) random_on = 0;
+	if (ar && !strcmp(ar, "pass")) atrandom_on = 0;
+	ordinal = calloc(MAXTID, sizeof *ordinal);
+	if (tp && (trace_fd = open(tp, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644)) < 0) die("open trace");
 	stats = dummy_stats;
 	if (sp) {
 		int fd = open(sp, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
