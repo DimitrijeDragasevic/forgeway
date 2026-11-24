@@ -1,0 +1,764 @@
+#!/usr/bin/env python3
+"""Guest-side benchmark: ways to fork a PostgreSQL database, measured on one btrfs data disk.
+
+usage: bench.py OUTDIR SUBJECT [--quick] [--no-neon]
+  SUBJECT is pgbench:<name>:<scale>, dump:<name>:<path to a custom-format pg_dump file> or
+  synthetic:<name>:<rows> (a small dump made in the VM). OUTDIR gets raw.csv, summary.md, checks.txt,
+  versions.txt, disk-after-clean.txt and, for a dump, leakcheck.txt. Exit 0 only when the run finished and
+  every check passed. Methods (README.md has the table): dump, wal_log, file_copy, file_clone, snap, cpreflink, neon.
+"""
+import argparse
+import glob
+import hashlib
+import os
+import re
+import secrets
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import time
+
+import psycopg
+
+import common as C
+from common import Fatal, Server, Target, log, mono_ns, ms, run, sudo
+
+DB_METHODS = ("dump", "wal_log", "file_copy", "file_clone")
+CLUSTER_METHODS = ("snap", "cpreflink")
+COPYING = ("dump", "wal_log", "file_copy")       # a fork costs a full copy of the data
+IDLE_METHODS = ["dump", "wal_log", "file_copy", "file_clone", "snap"]
+LOADED_METHODS = ["dump", "wal_log", "file_clone", "snap", "cpreflink"]
+SERIES = [("dump", "fan"), ("dump", "chain"), ("wal_log", "fan"), ("wal_log", "chain"),
+          ("file_copy", "fan"), ("file_copy", "chain"), ("file_clone", "fan"), ("file_clone", "chain"),
+          ("snap", "fan_running"), ("snap", "fan_stopped"), ("snap", "chain")]
+VERIFY_AT = (1, 2, 10)                          # and the last fork of a series
+DISK_AT = (1, 10, 100)                          # and the last fork of a series
+DISK_RESERVE = 3_000_000_000                    # bytes kept free for metadata, WAL and the source's own growth
+COPY_FACTOR = 1.3                               # a copy may be larger than pg_database_size of the source
+REF_MIN_S = 6                                   # seconds of load before the fork, beyond the ramp, at least
+MEM_FLOOR = 700_000_000                         # MemAvailable below this stops a series of running forks
+
+FULL = dict(reps=5, write_s=60, dirty_s=10, ramp_s=10, series_max=100, harness_reps=20, min_n=5)
+QUICK = dict(reps=2, write_s=10, dirty_s=3, ramp_s=3, series_max=11, harness_reps=5, min_n=2)
+
+
+class Fork:
+    def __init__(self, method, target, files, datadir=None, proc=None, logfile=None):
+        self.method, self.target, self.files, self.datadir, self.proc, self.logfile = \
+            method, target, files, datadir, proc, logfile
+
+    @property
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+
+def pg_error_text(e):
+    d = e.diag if isinstance(e, psycopg.Error) else None
+    if d is not None and d.message_primary:
+        return d.message_primary + (f" ({d.message_detail})" if d.message_detail else "")
+    return str(e)
+
+
+class Bench:
+    def __init__(self, out, subject, kind, arg, p):
+        self.out, self.subject, self.kind, self.arg, self.p = out, subject, kind, arg, p
+        self.base = f"{C.MNT}/mf/{subject}"
+        self.golden, self.src_dir = f"{self.base}/golden", f"{self.base}/src"
+        self.forks_dir, self.logs = f"{self.base}/forks", f"{self.base}/logs"
+        self.errdir = f"{C.MNT}/mf/guest-only/{subject}"   # never copied out of the VM
+        os.makedirs(out, exist_ok=True)
+        os.makedirs(self.logs, exist_ok=True)
+        self.rec = C.Rec(f"{out}/raw.csv", subject, kind in ("dump", "synthetic"), self.errdir)
+        self.src = Server(C.SRC_PORT, datadir=self.src_dir, logfile=f"{self.logs}/src.log")
+        self.srcT = Target(self.src, C.DB, "source")
+        self.forks = []           # cluster forks that exist on disk (for WAL accounting and cleanup)
+        self.driver = None
+        self.next_port = C.SRC_PORT + 1
+        self.db_bytes = 0
+        self.idle_median = {}
+
+    # ------------------------------------------------------------ clusters
+    def start_cluster(self, datadir, logfile):
+        r = run([C.pgbin("pg_ctl"), "-D", datadir, "-l", logfile, "-w", "-t", "600", "-s", "start"], check=False)
+        if r.returncode != 0:
+            raise Fatal(f"server in {datadir} did not start")
+
+    def stop_cluster(self, datadir):
+        if os.path.exists(f"{datadir}/postmaster.pid"):
+            run([C.pgbin("pg_ctl"), "-D", datadir, "-m", "fast", "-w", "-t", "600", "-s", "stop"], check=False)
+
+    def stop_fork(self, f):
+        if f.proc is not None:
+            if f.proc.poll() is None:
+                f.proc.send_signal(signal.SIGINT)     # fast shutdown
+                try:
+                    f.proc.wait(600)
+                except subprocess.TimeoutExpired:
+                    f.proc.kill()
+                    f.proc.wait()
+            f.proc = None
+
+    def start_fork(self, f):
+        """Restart a stopped cluster fork (verification of a series)."""
+        if f.running:
+            return
+        f.proc = subprocess.Popen([C.pgbin("postgres"), "-D", f.datadir, "-p", str(f.target.server.port)],
+                                  stdout=open(f.logfile, "a"), stderr=subprocess.STDOUT, start_new_session=True)
+        if C.first_answer(f.target, mono_ns() + 600 * 10**9, alive=lambda: f.proc.poll() is None) is None:
+            raise Fatal(f"fork {f.target.name} did not restart")
+
+    def drop(self, f):
+        if f.method in DB_METHODS:
+            self.wait_idle(self.src, f.target.db)
+            self.src.q("postgres", f'DROP DATABASE "{f.target.db}"')
+        else:
+            self.stop_fork(f)
+            if f.method == "snap":
+                sudo("btrfs", "subvolume", "delete", f.datadir)
+            else:
+                shutil.rmtree(f.datadir)
+            self.forks.remove(f)
+
+    def servers(self):
+        return [self.src] + [f.target.server for f in self.forks if f.running]
+
+    def datadirs(self):
+        return [self.src_dir] + [f.datadir for f in self.forks]
+
+    def reading(self):
+        return C.alloc_reading(self.servers(), self.datadirs())
+
+    def kill_all(self):
+        for f in list(self.forks):
+            self.stop_fork(f)
+        run(["pkill", "-u", str(os.getuid()), "-x", "pgbench"], check=False)
+        self.close_driver()
+        for d in glob.glob(f"{self.forks_dir}/*") + [self.src_dir]:
+            self.stop_cluster(d)
+        run(["pkill", "-u", str(os.getuid()), "-x", "postgres"], check=False)
+        time.sleep(0.5)
+        for d in glob.glob(f"{self.forks_dir}/*"):
+            if sudo("btrfs", "subvolume", "show", d, check=False).returncode == 0:
+                sudo("btrfs", "subvolume", "delete", d)
+            else:
+                shutil.rmtree(d)
+        self.forks = []
+        self.next_port = C.SRC_PORT + 1
+
+    def close_driver(self):
+        if self.driver is not None:
+            try:
+                self.driver.close()
+            except Exception:
+                pass
+            self.driver = None
+
+    def new_subvol(self, path):
+        sudo("btrfs", "subvolume", "create", path)
+        sudo("chown", f"{os.getuid()}:{os.getgid()}", path)
+        os.chmod(path, 0o700)
+
+    # ------------------------------------------------------------ golden copy and source
+    def build_golden(self):
+        t0 = mono_ns()
+        self.new_subvol(self.golden)
+        run([C.pgbin("initdb"), "-D", self.golden, "-U", "postgres", "--auth=trust"])
+        with open(f"{self.golden}/postgresql.conf", "a") as f:
+            f.write(f"port = {C.SRC_PORT}\nlisten_addresses = ''\nunix_socket_directories = '{C.SOCK}'\n"
+                    "shared_buffers = 512MB\nmax_wal_size = 2GB\nmax_connections = 50\n"
+                    "checkpoint_timeout = 1h\n")
+        glog = f"{self.logs}/golden.log"
+        self.start_cluster(self.golden, glog)
+        g = Server(C.SRC_PORT)
+        g.q("postgres", f"CREATE DATABASE {C.DB}")
+        env = g.env()
+        if self.kind == "pgbench":
+            scale = int(self.arg)
+            run([C.pgbin("pgbench"), "-i", "-s", str(scale), "-q", C.DB], env=env)
+        else:
+            if self.kind == "synthetic":
+                self.arg = self.make_synthetic(g, int(self.arg))
+            r = run([C.pgbin("pg_restore"), "-d", C.DB, "--no-owner", "--no-privileges", self.arg], check=False, env=env)
+            os.makedirs(self.errdir, exist_ok=True)
+            with open(f"{self.errdir}/pg_restore.txt", "w") as f:
+                f.write(r.stderr)
+            n_err = sum(1 for line in r.stderr.splitlines() if "error:" in line)
+            self.rec("-", "setup", "-", "restore_errors", n_err, "count",
+                     "pg_restore error lines; their text stays in the VM")
+            self.write_names(g)
+            self.check_restore(g)
+            if g.q(C.DB, "SELECT count(*) FROM pg_class WHERE relname LIKE 'pgbench\\_%'") != 0:
+                raise Fatal("the dump already has relations named pgbench_*")
+            run([C.pgbin("pgbench"), "-i", "-s", str(C.PGBENCH_SCALE_IN_DUMP), "-q", C.DB], env=env)
+            self.rec("-", "setup", "-", "pgbench_scale_added", C.PGBENCH_SCALE_IN_DUMP, "scale",
+                     "pgbench tables added to the restored database for the write and load tests")
+        g.q(C.DB, "CREATE TABLE fork_marker(tag text)")
+        g.q(C.DB, "VACUUM ANALYZE")
+        g.checkpoint()
+        self.rec("-", "setup", "-", "db_bytes", g.q("postgres", f"SELECT pg_database_size('{C.DB}')"), "bytes", "")
+        self.rec("-", "setup", "-", "tables", g.q(C.DB, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid ="
+                 " c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema')"),
+                 "count", "user tables including pgbench_* and fork_marker")
+        self.rec("-", "setup", "-", "data_checksums", g.q("postgres", "SHOW data_checksums"), "setting", "")
+        self.rec("-", "setup", "-", "server_version", g.q("postgres", "SHOW server_version_num"), "version", "")
+        self.stop_cluster(self.golden)
+        self.rec("-", "setup", "-", "golden_build_s", f"{(mono_ns() - t0) / 1e9:.1f}", "s", "")
+
+    def make_synthetic(self, g, rows):
+        """A custom-format dump with the features of an application database (an extension, foreign keys, a
+        trigger, an enum, a GIN index on an operator class the extension owns), made in a scratch database of the golden cluster and dropped again.
+        Used by the quick run so that the dump path is exercised without a real application dump."""
+        g.q("postgres", "CREATE DATABASE synth_src")
+        # names get a random prefix so that they occur nowhere in this source code (see leakcheck.py)
+        sql = """
+            CREATE EXTENSION btree_gin;
+            CREATE TYPE @P@state AS ENUM ('@P@open', '@P@closed');
+            CREATE TABLE @P@client (@P@client_id bigint PRIMARY KEY, @P@label text NOT NULL, @P@mail text);
+            CREATE TABLE @P@booking (@P@booking_id bigint PRIMARY KEY, @P@client_ref bigint REFERENCES @P@client,
+                                     @P@status @P@state, @P@memo text, @P@touched timestamptz);
+            CREATE FUNCTION @P@touch() RETURNS trigger LANGUAGE plpgsql AS
+                $$ BEGIN NEW.@P@touched := now(); RETURN NEW; END $$;
+            CREATE TRIGGER @P@booking_touch BEFORE UPDATE ON @P@booking FOR EACH ROW EXECUTE FUNCTION @P@touch();
+            INSERT INTO @P@client SELECT i, md5(i::text), md5(i::text) || '@example.org' FROM generate_series(1, @ROWS@) i;
+            INSERT INTO @P@booking SELECT i, 1 + i % @ROWS@, '@P@open', repeat(md5(i::text), 2), now()
+                FROM generate_series(1, 2 * @ROWS@) i;
+            CREATE INDEX @P@client_label_gin ON @P@client USING gin (@P@label text_ops);
+            CREATE INDEX @P@booking_client ON @P@booking (@P@client_ref);"""
+        g.q("synth_src", sql.replace("@P@", "q" + secrets.token_hex(4)).replace("@ROWS@", str(rows)))
+        path = f"{self.errdir}/synthetic.dump"
+        os.makedirs(self.errdir, exist_ok=True)
+        run([C.pgbin("pg_dump"), "-Fc", "-f", path, "synth_src"], env=g.env())
+        g.q("postgres", "DROP DATABASE synth_src")
+        self.rec("-", "setup", "-", "synthetic_dump_bytes", os.path.getsize(path), "bytes",
+                 f"made in the VM: 2 tables of {rows} and {2 * rows} rows, foreign key, trigger, enum, btree_gin index")
+        return path
+
+    def write_names(self, g):
+        """Object names of the restored database and the dump's table of contents (database name, owners),
+        for leakcheck.py. Written only inside the VM."""
+        sql = """
+            SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
+            UNION SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+            UNION SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE a.attnum > 0 AND NOT a.attisdropped AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+            UNION SELECT conname FROM pg_constraint co JOIN pg_namespace n ON n.oid = co.connamespace
+                  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+            UNION SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND NOT EXISTS
+                  (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+            UNION SELECT t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+                  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND NOT EXISTS
+                  (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+            UNION SELECT tgname FROM pg_trigger WHERE NOT tgisinternal
+            UNION SELECT enumlabel FROM pg_enum
+            UNION SELECT polname FROM pg_policy"""
+        with g.conn(C.DB) as c:
+            names = {r[0] for r in c.execute(sql).fetchall()}
+        toc = run([C.pgbin("pg_restore"), "-l", self.arg]).stdout
+        for line in toc.splitlines():
+            m = re.match(r";\s+Dbname:\s+(\S+)", line)
+            if m:
+                names.add(m.group(1))
+            elif line and not line.startswith(";"):
+                names.update(line.split()[-1:])      # the owner role ends every entry
+        with open(f"{self.errdir}/names.txt", "w") as f:
+            f.write("\n".join(sorted(names)) + "\n")
+        self.rec("-", "setup", "-", "catalog_names", len(names), "count", "object names kept in the VM for the leak check")
+
+    def check_restore(self, g):
+        """The restore is complete when the restored catalog has, for every object type, as many objects as the
+        dump's table of contents lists (comment entries excluded). Nothing is hard-coded: the dump is the reference.
+        Read before the pgbench tables are added; every fork is then compared with its parent (verify)."""
+        expect = C.toc_counts(run([C.pgbin("pg_restore"), "-l", self.arg]).stdout)
+        got = C.structure(Target(g, C.DB))
+        for k in C.STRUCTURE_TYPES:
+            key = k.lower().replace(" ", "_")
+            self.rec("-", "setup", "-", f"toc_{key}", expect[k], "count", "entries in the dump's table of contents, comments excluded")
+            self.rec("-", "setup", "-", f"restored_{key}", got.get(k, 0), "count", "the same type counted in the restored catalog")
+        same = all(expect[k] == got.get(k, 0) for k in C.STRUCTURE_TYPES)
+        self.rec("-", "setup", "-", "complete", int(same), "flag",
+                 "restored catalog counts equal the table of contents" if same else "restored catalog counts differ from the table of contents")
+
+    def fresh_source(self):
+        """The starting state of every unit: a real copy (no shared blocks) of the golden cluster, page cache
+        dropped, server started, every table scanned once."""
+        self.kill_all()
+        if os.path.exists(self.src_dir):
+            sudo("btrfs", "subvolume", "delete", self.src_dir)
+            sudo("btrfs", "subvolume", "sync", C.MNT)
+        self.new_subvol(self.src_dir)
+        run(["cp", "-a", "--reflink=never", f"{self.golden}/.", f"{self.src_dir}/"])
+        os.makedirs(self.forks_dir, exist_ok=True)
+        C.fs_sync()
+        sudo("sh", "-c", "echo 3 > /proc/sys/vm/drop_caches")
+        self.start_cluster(self.src_dir, self.src.logfile)
+        self.driver = self.src.conn("postgres")
+
+    def prep(self, scan=True, ckpt=True):
+        self.fresh_source()
+        if scan:
+            C.rowcount_hash(self.srcT)
+        if ckpt:
+            self.src.checkpoint()
+
+    def wait_idle(self, server, db, timeout=120):
+        """No backend may be connected to the database a template fork copies (CREATE DATABASE would wait
+        up to 5 s for it, and the wait would be counted as the method's). Outside the clock."""
+        deadline = time.monotonic() + timeout
+        while server.q("postgres", "SELECT count(*) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()", (db,)):
+            if time.monotonic() > deadline:
+                raise Fatal(f"sessions stayed connected to {db}")
+            time.sleep(0.05)
+
+    # ------------------------------------------------------------ the fork itself
+    def fork(self, method, parent, name, deadline_s=1800, parent_fork=None):
+        """Fork `parent` by `method`. Timed from just before the method's first action to the first answer of
+        a new connection to the fork; the driver holds its connection to the `postgres` database already.
+        Returns (Fork or None, elapsed ns or None, error text or None)."""
+        if method in DB_METHODS:
+            drv = self.driver
+            if method in ("file_copy", "file_clone"):
+                drv.execute(f"SET file_copy_method = {'clone' if method == 'file_clone' else 'copy'}")
+            t = Target(self.src, name, name)
+            t0 = mono_ns()
+            try:
+                if method == "dump":
+                    drv.execute(f'CREATE DATABASE "{name}"')
+                    env = self.src.env()
+                    errf = f"{self.logs}/dump-err.txt"
+                    with open(errf, "w") as ef:
+                        p1 = subprocess.Popen([C.pgbin("pg_dump"), "-Fc", parent.db], stdout=subprocess.PIPE, stderr=ef, env=env)
+                        p2 = subprocess.Popen([C.pgbin("pg_restore"), "-d", name, "--no-owner", "--no-privileges"],
+                                              stdin=p1.stdout, stderr=ef, env=env)
+                        p1.stdout.close()
+                        rc2, rc1 = p2.wait(), p1.wait()
+                    if rc1 or rc2:
+                        return Fork(method, t, []), None, f"pg_dump exit {rc1}, pg_restore exit {rc2}: " + open(errf).read()
+                else:
+                    drv.execute(f'CREATE DATABASE "{name}" TEMPLATE "{parent.db}" STRATEGY '
+                                f'{"WAL_LOG" if method == "wal_log" else "FILE_COPY"}')
+            except psycopg.Error as e:
+                return None, None, pg_error_text(e)
+            t1 = C.first_answer(t, t0 + deadline_s * 10**9)
+            oid = self.src.q("postgres", "SELECT oid FROM pg_database WHERE datname = %s", (name,))
+            f = Fork(method, t, [f"{self.src_dir}/base/{oid}"])
+            return f, (t1 - t0 if t1 else None), (None if t1 else "no answer before the deadline")
+        # cluster methods: a second server on a copy of the parent's data directory
+        pdir = parent_fork.datadir if parent_fork else self.src_dir
+        d, port = f"{self.forks_dir}/{name}", self.next_port
+        self.next_port += 1
+        logfile = f"{self.logs}/{name}.log"
+        t = Target(Server(port, datadir=d, logfile=logfile), C.DB, name, datadir=d)
+        t0 = mono_ns()
+        if method == "snap":
+            r = run(["btrfs", "subvolume", "snapshot", pdir, d], check=False)
+        else:
+            os.mkdir(d, 0o700)
+            r = run(["cp", "-a", "--reflink=always", f"{pdir}/.", f"{d}/"], check=False)
+        if r.returncode != 0:
+            return None, None, r.stderr
+        f = Fork(method, t, [], datadir=d, logfile=logfile)
+        self.forks.append(f)
+        try:
+            os.remove(f"{d}/postmaster.pid")     # names the parent's server; the copy refuses to start with it
+        except FileNotFoundError:
+            pass
+        f.proc = subprocess.Popen([C.pgbin("postgres"), "-D", d, "-p", str(port)], stdout=open(logfile, "w"),
+                                  stderr=subprocess.STDOUT, start_new_session=True)
+        t1 = C.first_answer(t, t0 + deadline_s * 10**9, alive=lambda: f.proc.poll() is None)
+        f.files = [os.path.join(d, e) for e in os.listdir(d) if e != "pg_wal"]
+        if t1 is None:
+            return f, None, self.server_log_reason(logfile)
+        return f, t1 - t0, None
+
+    def server_log_reason(self, logfile):
+        lines = [l for l in open(logfile, errors="replace").read().splitlines() if any(w in l for w in ("FATAL", "PANIC"))]
+        return "server did not answer: " + (lines[-1] if lines else "no FATAL or PANIC line in its log")
+
+    def wal_since(self, f, lsn0):
+        """WAL written by all servers involved since lsn0 (the parent's position before the fork)."""
+        total = self.src.lsn() - lsn0
+        if f.method in CLUSTER_METHODS and f.running:
+            total += f.target.server.lsn() - lsn0
+        return total
+
+    # ------------------------------------------------------------ verification
+    def verify(self, f, parent, exp, rep, k=""):
+        ok_rows = C.rowcount_hash(f.target) == C.rowcount_hash(parent)
+        ok_obj = C.structure(f.target) == C.structure(parent)
+        why = [w for w, ok in (("row counts differ from the parent's", ok_rows), ("object counts differ from the parent's", ok_obj)) if not ok]
+        self.rec(f.method, exp, rep, "complete", int(ok_rows and ok_obj), "flag",
+                 "; ".join(why) or "row count of every table and object count of every type equal the parent's", k=k)
+        ind = C.independent(f.target, parent, f"{exp}-{rep}-{k}-{f.target.name}")
+        self.rec(f.method, exp, rep, "independent", int(ind == "ok"), "flag", self.rec.err_note(ind) if ind != "ok" else "", k=k)
+
+    def write_test(self, t, method, exp, rep):
+        w0 = t.server.lsn()
+        tps, out = C.pgbench(t, ["-n", "-c", "4", "-j", "4", "-T", str(self.p["write_s"])], f"{self.logs}/pgbench.txt")
+        if tps is None:
+            self.rec(method, exp, rep, "failed", 1, "flag", "write test: " + self.rec.err_note(out[-300:]))
+            return
+        self.rec(method, exp, rep, "write_tps", tps, "tps", f"pgbench -n -c4 -j4 -T{self.p['write_s']}")
+        self.rec(method, exp, rep, "wal_writes_bytes", t.server.lsn() - w0, "bytes", "LSN advance during the write test")
+
+    def rec_alloc(self, method, exp, rep, metric, a, b, note="", k=""):
+        self.rec(method, exp, rep, f"alloc_data_{metric}_bytes", b["data"] - a["data"], "bytes", note, k=k)
+        self.rec(method, exp, rep, f"alloc_meta_{metric}_bytes", b["meta"] - a["meta"], "bytes", note, k=k)
+
+    # ------------------------------------------------------------ experiments
+    def harness(self):
+        """Fixed cost of the timing path itself: the same first-answer poll against the source, no fork."""
+        self.prep()
+        for r in range(1, self.p["harness_reps"] + 1):
+            t0 = mono_ns()
+            t1 = C.first_answer(self.srcT, t0 + 60 * 10**9)
+            self.rec("harness", "harness", r, "time_to_answer_ms", ms(t1 - t0), "ms", "first-answer poll against the source")
+
+    def baseline(self, rep):
+        """The source never forked, with the same preparation and steps as a fork unit."""
+        exp = "idle_ckpt"
+        self.prep()
+        u0 = self.reading()
+        u0b = self.reading()
+        self.rec_alloc("source", "control", rep, "control", u0, u0b, "two readings with nothing in between")
+        C.rowcount_hash(self.srcT)
+        self.src.q(C.DB, "INSERT INTO fork_marker VALUES ('baseline') RETURNING 1")
+        self.write_test(self.srcT, "source", exp, rep)
+        u1 = self.reading()
+        self.rec_alloc("source", exp, rep, "after_writes", u0, u1, "growth of a database that was never forked")
+
+    def idle_unit(self, method, rep, cond, rec=True):
+        exp = f"idle_{cond}"
+        R = self.rec if rec else (lambda *a, **k: None)
+        disk = cond == "ckpt"
+        self.prep(scan=cond != "pristine")
+        if disk:
+            u0 = self.reading()
+            u0b = self.reading()
+            if rec:
+                self.rec_alloc(method, "control", rep, "control", u0, u0b, "two readings with nothing in between")
+        if cond == "dirty":
+            C.pgbench(self.srcT, ["-n", "-c", "4", "-j", "4", "-T", str(self.p["dirty_s"])], f"{self.logs}/dirty.txt")
+        self.wait_idle(self.src, C.DB)
+        lsn0 = self.src.lsn()
+        f, el, err = self.fork(method, self.srcT, f"f_{method}_{cond}_{rep}")
+        if el is None:
+            R(method, exp, rep, "failed", 1, "flag", self.rec.err_note(err))
+            if f is not None:
+                self.drop(f)
+            return
+        R(method, exp, rep, "time_to_answer_ms", ms(el), "ms", "")
+        R(method, exp, rep, "wal_at_fork_bytes", self.wal_since(f, lsn0), "bytes", "LSN advance on every server involved")
+        if disk and rec:
+            uf = self.reading()
+            ex = C.exclusive_bytes(f.files)
+            self.rec_alloc(method, exp, rep, "at_fork", u0, uf)
+            self.rec(method, exp, rep, "excl_at_fork_bytes", ex, "bytes", "btrfs filesystem du exclusive, fork data files, WAL excluded")
+            C.fs_sync()
+            self.rec(method, "control", rep, "control_excl_bytes", C.exclusive_bytes(f.files) - ex, "bytes",
+                     "exclusive bytes read twice with nothing in between")
+        if rec:
+            self.verify(f, self.srcT, exp, rep)
+        if disk and rec:
+            self.write_test(f.target, method, exp, rep)
+            u1 = self.reading()
+            self.rec(method, exp, rep, "excl_after_writes_bytes", C.exclusive_bytes(f.files), "bytes", "")
+            self.rec_alloc(method, exp, rep, "after_writes", u0, u1, "growth from before the fork to after the write test")
+        self.drop(f)
+        if disk and rec:
+            u2 = self.reading()
+            self.rec_alloc(method, exp, rep, "freed_on_drop", u2, u1, "allocation released by dropping the fork")
+        if cond == "ckpt" and rec:
+            self.idle_median.setdefault(method, []).append(el)
+
+    def loaded_unit(self, method, rep):
+        exp = "loaded"
+        self.prep()
+        u0 = self.reading()
+        med = statistics.median(self.idle_median.get(method, [10**9])) / 1e9
+        ramp = self.p["ramp_s"]
+        wait = ramp + max(1.5 * med, REF_MIN_S)   # room for a reference window as long as a refusal's 5 s wait
+        total = int(wait + max(5 * med, 10) + 10)
+        prefix = f"{self.logs}/pgl"
+        for old in glob.glob(prefix + ".*"):
+            os.remove(old)
+        shift0 = time.time_ns() - time.monotonic_ns()
+        start_mono = mono_ns()
+        pb = subprocess.Popen([C.pgbin("pgbench"), "-n", "-c", "4", "-j", "4", "-T", str(total), "-l", f"--log-prefix={prefix}", C.DB],
+                              env=self.src.env(), stdout=subprocess.DEVNULL, stderr=open(f"{self.logs}/loaded.txt", "w"),
+                              cwd=self.logs)
+        time.sleep(wait)
+        lsn0 = self.src.lsn()
+        t0 = mono_ns()
+        f, el, err = self.fork(method, self.srcT, f"f_{method}_loaded_{rep}")
+        t1 = mono_ns()
+        shift1 = time.time_ns() - time.monotonic_ns()
+        pb.wait()
+        ended_first = pb.returncode is not None and el is not None and (t0 + el) > start_mono + total * 10**9
+        if el is None and f is None and C.REFUSAL_RE.match(" ".join((err or "").split())):
+            self.rec(method, exp, rep, "refused", 1, "flag", self.rec.err_note(err))
+        elif el is None:
+            self.rec(method, exp, rep, "failed", 1, "flag", self.rec.err_note(err))
+        else:
+            self.rec(method, exp, rep, "time_to_answer_ms", ms(el), "ms",
+                     "load ended before the fork answered" if ended_first else "source running pgbench -c4 -j4 during the fork")
+            self.rec(method, exp, rep, "wal_at_fork_bytes", self.wal_since(f, lsn0), "bytes", "includes the load's own WAL")
+            inv = C.invariant(f.target)
+            self.rec(method, exp, rep, "consistent", int(inv == "ok"), "flag", "" if inv == "ok" else inv)
+        if f is not None:
+            u1 = self.reading()
+            self.drop(f)
+            u2 = self.reading()
+            self.rec_alloc(method, exp, rep, "after_load", u0, u1, "growth from before the load to after it, fork still present")
+            self.rec_alloc(method, exp, rep, "freed_on_drop", u2, u1, "")
+            self.rec_alloc(method, exp, rep, "left_on_source", u0, u2, "allocation remaining after the fork is gone")
+        end = t0 + (el if el is not None else t1 - t0)
+        self.window(method, exp, rep, prefix, (t0 + shift0) // 1000, (end + shift0) // 1000, (start_mono + shift0) // 1000 + ramp * 10**6)
+        if abs(shift1 - shift0) > 10**6:
+            self.rec(method, exp, rep, "clock_step_us", (shift1 - shift0) // 1000, "us", "wall clock moved against the monotonic clock")
+
+    def window(self, method, exp, rep, prefix, a, b, ramp_end):
+        """The source's transactions during the fork [a, b) against an equal window just before it (epoch us)."""
+        tx, bad = [], 0
+        for path in glob.glob(prefix + ".*"):
+            for line in open(path):
+                f = line.split()
+                try:
+                    lat, end = int(f[2]), int(f[4]) * 10**6 + int(f[5])
+                except (ValueError, IndexError):
+                    bad += 1
+                    continue
+                tx.append((end - lat, end, lat))
+        L = max(b - a, 1)
+        ra, rb = max(a - L, ramp_end), a
+        def stats(x, y):
+            done = sum(1 for s, e, l in tx if x <= e < y)
+            worst = max((l for s, e, l in tx if s < y and e > x), default=0)
+            return done, worst
+        n_w, max_w = stats(a, b)
+        n_r, max_r = stats(ra, rb)
+        self.rec(method, exp, rep, "src_window_ms", f"{L / 1000:.3f}", "ms", "fork window")
+        self.rec(method, exp, rep, "src_ref_window_ms", f"{(rb - ra) / 1000:.3f}", "ms", "reference window just before the fork, after the ramp")
+        self.rec(method, exp, rep, "src_tps_window", f"{n_w / (L / 1e6):.1f}", "tps", "source transactions completed in the fork window")
+        self.rec(method, exp, rep, "src_tps_ref", f"{n_r / max((rb - ra) / 1e6, 1e-6):.1f}", "tps", "")
+        self.rec(method, exp, rep, "src_max_latency_window_ms", f"{max_w / 1000:.3f}", "ms", "slowest source transaction overlapping the fork window")
+        self.rec(method, exp, rep, "src_max_latency_ref_ms", f"{max_r / 1000:.3f}", "ms", "")
+        if bad:
+            self.rec(method, exp, rep, "src_unparsed_log_lines", bad, "count", "failed or skipped transactions")
+
+    def limit(self, method, mode):
+        """A physical limit that stops a series before the next fork, or None."""
+        free = C.fs_free()
+        need = int(COPY_FACTOR * self.db_bytes) + DISK_RESERVE if method in COPYING else DISK_RESERVE
+        if free < need:
+            return (f"limit: disk: {free} bytes free (btrfs filesystem usage -b, Free (estimated)) < {need} needed"
+                    f" ({'%.1f x %d database bytes + ' % (COPY_FACTOR, self.db_bytes) if method in COPYING else ''}{DISK_RESERVE} reserve)")
+        if method in CLUSTER_METHODS + ("neon",) and mode in ("fan_running",):
+            mem = C.mem_available()
+            if mem < MEM_FLOOR:
+                return f"limit: memory: MemAvailable {mem} bytes (/proc/meminfo) < {MEM_FLOOR} floor"
+        return None
+
+    def series(self, method, mode, rep):
+        exp = f"series_{mode}"
+        self.prep()
+        forks, parent, parent_fork, stop = [], self.srcT, None, None
+        for k in range(1, self.p["series_max"] + 1):
+            stop = self.limit(method, mode)
+            if stop:
+                break
+            if method in DB_METHODS:
+                self.wait_idle(self.src, parent.db)
+            f, el, err = self.fork(method, parent, f"s_{method}_{mode}_{rep}_{k}", parent_fork=parent_fork)
+            if el is None:
+                self.rec(method, exp, rep, "failed", 1, "flag", self.rec.err_note(err), k=k)
+                stop = f"error: fork {k} failed"
+                if f is not None:
+                    self.drop(f)
+                break
+            self.rec(method, exp, rep, "time_to_answer_ms", ms(el), "ms", "", k=k)
+            forks.append(f)
+            if mode == "fan_stopped":
+                self.stop_fork(f)
+            if mode == "chain":
+                if parent_fork is not None and method in CLUSTER_METHODS:
+                    self.stop_fork(parent_fork)
+                parent, parent_fork = f.target, f
+        n = len(forks)
+        self.rec(method, exp, rep, "forks_made", n, "forks", stop or f"planned: all {self.p['series_max']} forks made", k=n)
+        # second pass: verification, then disk, then reverse drop
+        for k in sorted({*VERIFY_AT, n} & set(range(1, n + 1))):
+            f = forks[k - 1]
+            p = forks[k - 2] if mode == "chain" and k > 1 else None
+            for x in (f, p):
+                if x is not None and x.method in CLUSTER_METHODS:
+                    self.start_fork(x)
+            self.verify(f, p.target if p else self.srcT, exp, rep, k=k)
+            if mode != "fan_running":
+                for x in (f, p):
+                    if x is not None and x.method in CLUSTER_METHODS and not (mode == "chain" and x is forks[-1]):
+                        self.stop_fork(x)
+        marks = sorted({*DISK_AT, n} & set(range(1, n + 1)))
+        C.settle_disk(self.servers())
+        for k in marks:
+            self.rec(method, exp, rep, "excl_total_bytes", C.exclusive_bytes([p for f in forks[:k] for p in f.files]), "bytes",
+                     f"sum of btrfs exclusive bytes of forks 1..{k} (a lower bound for a chain)", k=k)
+        readings = {n: self.reading()}
+        for i in range(n - 1, -1, -1):
+            self.drop(forks[i])
+            if i in marks or i == 0:
+                readings[i] = self.reading()
+        for k in marks:
+            self.rec_alloc(method, exp, rep, "remaining", readings[0], readings[k], f"allocation with forks 1..{k} present, against none", k=k)
+
+    # ------------------------------------------------------------ driver
+    def run_all(self, neon_env):
+        self.kill_all()
+        self.build_golden()
+        self.prep()
+        self.db_bytes = self.src.q("postgres", f"SELECT pg_database_size('{C.DB}')")
+        log(f"{self.subject}: warm-up")
+        self.idle_unit("dump", 0, "ckpt", rec=False)
+        log(f"{self.subject}: harness overhead")
+        self.harness()
+        R = self.p["reps"]
+        units = ["source"] + IDLE_METHODS
+        for r in range(1, R + 1):
+            for i in range(len(units)):
+                u = units[(i + r - 1) % len(units)]
+                log(f"{self.subject}: idle_ckpt {u} {r}/{R}")
+                self.baseline(r) if u == "source" else self.idle_unit(u, r, "ckpt")
+        for r in range(1, R + 1):
+            for i in range(len(IDLE_METHODS)):
+                u = IDLE_METHODS[(i + r - 1) % len(IDLE_METHODS)]
+                log(f"{self.subject}: idle_dirty {u} {r}/{R}")
+                self.idle_unit(u, r, "dirty")
+        for m in IDLE_METHODS:
+            log(f"{self.subject}: pristine control {m}")
+            self.idle_unit(m, 1, "pristine")
+        for r in range(1, R + 1):
+            for i in range(len(LOADED_METHODS)):
+                u = LOADED_METHODS[(i + r - 1) % len(LOADED_METHODS)]
+                log(f"{self.subject}: loaded {u} {r}/{R}")
+                self.loaded_unit(u, r)
+        for r in range(1, R + 1):
+            for i in range(len(SERIES)):
+                m, mode = SERIES[(i + r - 1) % len(SERIES)]
+                log(f"{self.subject}: series {m} {mode} {r}/{R}")
+                self.series(m, mode, r)
+        self.kill_all()
+        if neon_env is not None:
+            neon_env.run_subject(self)
+        self.kill_all()
+
+
+def mount_data_disk():
+    if run(["mountpoint", "-q", C.MNT], check=False).returncode != 0:
+        out = run(["lsblk", "-b", "-dn", "-o", "NAME,SIZE,TYPE"]).stdout.split("\n")
+        dev = next((f"/dev/{l.split()[0]}" for l in out if l.split() and l.split()[2] == "disk" and int(l.split()[1]) > 50e9), None)
+        if not dev:
+            raise Fatal("no data disk larger than 50 GB found")
+        if "btrfs" not in sudo("blkid", dev, check=False).stdout:
+            sudo("mkfs.btrfs", "-q", "-f", "-L", "mfdata", "-m", "single", "-d", "single", dev)
+        sudo("mkdir", "-p", C.MNT)
+        sudo("mount", "-o", "noatime", dev, C.MNT)
+    sudo("chown", f"{os.getuid()}:{os.getgid()}", C.MNT)
+    os.makedirs(C.SOCK, exist_ok=True)
+
+
+def clean_data_disk(out):
+    """Everything on the data disk belongs to this benchmark: stop its servers and containers, delete every
+    subvolume and file, and record the state after cleaning."""
+    run(["pkill", "-u", str(os.getuid()), "-x", "postgres"], check=False)
+    run(["pkill", "-u", str(os.getuid()), "-x", "pgbench"], check=False)
+    if shutil.which("docker"):
+        ids = run(["sudo", "-n", "docker", "ps", "-aq"], check=False).stdout.split()
+        if ids:
+            sudo("docker", "rm", "-f", *ids, check=False)
+    time.sleep(1)
+    subs = sudo("btrfs", "subvolume", "list", "-o", C.MNT).stdout.splitlines()
+    paths = sorted((f"{C.MNT}/{l.split(' path ')[1]}" for l in subs), key=len, reverse=True)
+    for p in paths:
+        sudo("btrfs", "subvolume", "delete", p, check=False)
+    for e in os.listdir(C.MNT):
+        sudo("rm", "-rf", f"{C.MNT}/{e}")
+    sudo("btrfs", "subvolume", "sync", C.MNT)
+    C.fs_sync()
+    with open(f"{out}/disk-after-clean.txt", "w") as f:
+        f.write(f"subvolumes: {len(sudo('btrfs', 'subvolume', 'list', C.MNT).stdout.splitlines())}\n")
+        f.write(f"entries: {len(os.listdir(C.MNT))}\n")
+        f.write(sudo("btrfs", "filesystem", "usage", "-b", C.MNT).stdout)
+    sudo("chown", f"{os.getuid()}:{os.getgid()}", C.MNT)
+
+
+def versions(out):
+    with open(f"{out}/versions.txt", "w") as f:
+        for cmd in (["uname", "-srm"], ["sh", "-c", "lscpu | grep -E 'Model name|^CPU\\(s\\)'"], ["sh", "-c", "free -b | sed -n 2p"],
+                    [C.pgbin("postgres"), "--version"], [C.pgbin("pgbench"), "--version"], ["btrfs", "--version"],
+                    ["python3", "--version"], ["findmnt", "-no", "SOURCE,FSTYPE,OPTIONS", C.MNT]):
+            r = run(cmd, check=False)
+            f.write(f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out", help="output directory of this subject")
+    ap.add_argument("subject", help="pgbench:NAME:SCALE, dump:NAME:PATH or synthetic:NAME:ROWS")
+    ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--no-neon", action="store_true")
+    ap.add_argument("--test-fail", action="store_true", help="test use: record the arguments and exit 1 without measuring")
+    a = ap.parse_args()
+    if a.test_fail:
+        os.makedirs(a.out, exist_ok=True)
+        with open(f"{a.out}/argv.txt", "w") as f:
+            f.write("\n".join(sys.argv[1:]) + "\n")
+        sys.exit(1)
+    p = QUICK if a.quick else FULL
+    kind, name, arg = a.subject.split(":", 2)
+    if kind not in ("pgbench", "dump", "synthetic"):
+        raise SystemExit(f"unknown subject kind {kind}")
+    out = a.out
+    os.makedirs(out, exist_ok=True)
+    mount_data_disk()
+    clean_data_disk(out)
+    versions(out)
+    here = os.path.dirname(os.path.abspath(__file__))
+    b = Bench(out, name, kind, arg, p)
+    status = 1
+    try:
+        neon_env = None
+        if not a.no_neon:
+            import neon
+            neon_env = neon.NeonEnv(out, p)
+        b.run_all(neon_env)
+        status = 0
+    except Exception as e:
+        log(f"{name}: run stopped: {type(e).__name__}")
+        b.rec("-", "run", "-", "failed", 1, "flag", b.rec.err_note(f"{type(e).__name__}: {e}"))
+    finally:
+        try:
+            b.kill_all()
+        except Exception:
+            pass
+    with open(f"{out}/summary.md", "w") as f:
+        run([sys.executable, f"{here}/summarize.py", out], stdout=f, check=False)
+    chk = run([sys.executable, f"{here}/check.py", out, "--min-n", str(p["min_n"])] + (["--no-neon"] if a.no_neon else []), check=False)
+    with open(f"{out}/checks.txt", "w") as f:
+        f.write(chk.stdout)
+    log(f"{name}: checks exit {chk.returncode}")
+    status = status or chk.returncode
+    if kind in ("dump", "synthetic"):
+        lk = run([sys.executable, f"{here}/leakcheck.py", f"{b.errdir}/names.txt", "--", out], check=False)
+        with open(f"{out}/leakcheck.txt", "w") as f:
+            f.write(lk.stdout)
+        log(f"{name}: leak check exit {lk.returncode}")
+        status = status or lk.returncode
+    sys.exit(status)
+
+
+if __name__ == "__main__":
+    main()
