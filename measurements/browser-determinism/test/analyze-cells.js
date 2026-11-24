@@ -45,8 +45,8 @@ const tryout = tryoutOf();
 
 // one made-up full run: every cell the tryout did not leave out, N runs each; mode 1 and 1s vary as each page is built
 // to. drop: cells left out; extra: cells added; short: { cell: runs }; failures: { cell: failed runs }; flat: no variation;
-// odd: cells whose run 0 has a screenshot unlike the other runs'; tried: the tryout.json.
-function fixture(name, { N = L.FULL_RUNS, drop = [], extra = [], short = {}, failures = {}, flat = false, odd = [], tried = tryout, gaps = controls } = {}) {
+// odd: cells whose run 0 has a screenshot unlike the other runs'; tried: the tryout.json; tag: analyze.js --tag.
+function fixture(name, { N = L.FULL_RUNS, drop = [], extra = [], short = {}, failures = {}, flat = false, odd = [], tried = tryout, gaps = controls, tag = 'full' } = {}) {
   const dir = path.join(TMP, name), IN = path.join(dir, 'out'), OUT = path.join(dir, 'res');
   fs.mkdirSync(path.join(OUT, 'har'), { recursive: true }); fs.mkdirSync(IN, { recursive: true });
   fs.writeFileSync(path.join(OUT, 'har', 'recordings.json'), JSON.stringify(recordings));
@@ -68,7 +68,7 @@ function fixture(name, { N = L.FULL_RUNS, drop = [], extra = [], short = {}, fai
     }
   }
   fs.writeFileSync(path.join(IN, 'runs.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
-  const p = cp.spawnSync(process.execPath, ['-r', STUB, path.join(__dirname, '../harness/analyze.js'), '--in', IN, '--out', OUT, '--runs', String(N), '--tag', 'full'], { encoding: 'utf8' });
+  const p = cp.spawnSync(process.execPath, ['-r', STUB, path.join(__dirname, '../harness/analyze.js'), '--in', IN, '--out', OUT, '--runs', String(N), '--tag', tag], { encoding: 'utf8' });
   const read = f => fs.readFileSync(path.join(OUT, f), 'utf8');
   return { status: p.status, stderr: p.stderr, checks: p.status === null || !fs.existsSync(path.join(OUT, 'checks.txt')) ? '' : read('checks.txt'), table: fs.existsSync(path.join(OUT, 'table.md')) ? read('table.md') : '' };
 }
@@ -129,6 +129,19 @@ const rejectedBy = (r, re) => { assert.strictEqual(r.status, 1, r.stderr); const
   assert.ok(failedLines(r).length > 0 && failedLines(r).every(l => / mode 1s? varies in /.test(l)), failedLines(r).join('\n'));
   assert.ok(failedLines(r).some(l => l.startsWith('CHECK FAILED: app mode 1 varies in dom (1 distinct values')));
   pass('a page that did not vary where it is built to rejects the run');
+}
+{ // the same in a quick run (5 runs): a note per signal, which neither fails nor reads as a check
+  const r = fixture('flat-quick', { flat: true, N: 5, tag: 'quick' });
+  assert.strictEqual(r.status, 0, r.stderr + failedLines(r).join('\n'));
+  const notes = r.checks.split('\n').filter(l => l.startsWith('note: '));
+  assert.ok(notes.includes('note: app mode 1s shows 1 value in requests over 5 successful runs; a quick run is too few runs to require more than one'), notes.join('\n'));
+  assert.strictEqual(notes.length, Object.values(L.PAGES).reduce((n, P) => n + 2 * P.varies.length, 0));
+  assert.doesNotMatch(r.checks, / varies in /);
+  pass('in a quick run, a page that did not vary where it is built to is noted, and the run is not rejected for it');
+}
+{ // a quick run with those notes still fails on a check of another kind
+  rejectedBy(fixture('flat-quick-failure', { flat: true, N: 5, tag: 'quick', failures: { 'app|2os|r2': 2 } }), /^CHECK FAILED: app mode 2os recording r2 failed 2 of 5 runs \(limit max\(1, 5%\)\)$/);
+  pass('in a quick run, the notes on variation do not hide a failed check of another kind');
 }
 { // failures reach the long cell, where the failure-rate check judges them
   rejectedBy(fixture('failure-rate', { failures: { 'app|2os|r2': 6, 'app|2os|r1': 5 } }), /^CHECK FAILED: app mode 2os recording r2 failed 6 of 100 runs \(limit max\(1, 5%\)\)$/);

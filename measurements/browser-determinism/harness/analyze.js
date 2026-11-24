@@ -1,7 +1,7 @@
 // Usage: node harness/analyze.js --in RUNDIR --out RESULTSDIR --runs N --tag quick|full
 // Groups the runs of each cell (page, mode, recording; cells.js) by exact value of each signal (hashes of the
 // screenshot file, the serialised page, the ordered request list and the console output; nothing masked), writes
-// summary.json, table.md, checks.txt and examples, and exits 1 if any check fails. A failed run is an outcome of its
+// summary.json, table.md, checks.txt (with the notes of a quick run) and examples, and exits 1 if any check fails. A failed run is an outcome of its
 // own (table.js). Reads RESULTSDIR/controls.json, RESULTSDIR/tryout.json and RESULTSDIR/har/recordings.json.
 const fs = require('fs'), path = require('path'), cp = require('child_process');
 const { PNG } = require('pngjs');
@@ -109,10 +109,16 @@ for (const id of Object.keys(combos).sort()) {
 }
 
 // The pages vary where they are built to vary, in each build with no controls; otherwise a full score means nothing.
+// A full run requires it. A quick run notes a single value instead: some variation is rare (app's request order varied
+// in 4 of 20 quick-run runs in modes 1 and 1s), so 5 runs often show one value, while 100 runs almost never do.
 for (const [page, P] of Object.entries(L.PAGES)) for (const base of ['1', '1s']) {
   const s = summary.find(x => x.page === page && x.mode === base && x.rec === 'live');
   if (!s) continue;
-  for (const c of P.varies) check(s.groups[c].length > 1, `${page} mode ${base} varies in ${c} (${s.groups[c].length} distinct values over ${s.runs - s.failed} successful runs)`);
+  for (const c of P.varies) {
+    const n = s.groups[c].length, ok = s.runs - s.failed;
+    if (TAG === 'quick' && n < 2) checks.push(`note: ${page} mode ${base} shows ${n} value in ${c} over ${ok} successful runs; a quick run is too few runs to require more than one`);
+    else check(n > 1, `${page} mode ${base} varies in ${c} (${n} distinct values over ${ok} successful runs)`);
+  }
 }
 // A full run has every cell of every page and mode, FULL_RUNS runs each (a missing run is caught by the first check
 // above): every chosen recording in every replay mode, except the cells the tryout left out, and no other cell.
