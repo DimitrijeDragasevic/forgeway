@@ -1,11 +1,18 @@
-// Shared definitions: pages, modes, and the three ways of letting page time pass.
+// Shared definitions: pages, modes, the replay layers and the ways of letting page time pass.
 const { chromium } = require('playwright');
 const fs = require('fs'), path = require('path');
 
 const BASE = process.env.BASE || 'http://127.0.0.1:8765';
 const VIEWPORT = { width: 800, height: 600 };
+const CONTEXT = { viewport: VIEWPORT, deviceScaleFactor: 1, timezoneId: 'UTC', locale: 'en-US' }; // every mode, and the recording
 const FIXED_EPOCH_MS = Date.UTC(2026, 0, 1, 12, 0, 0); // the pretend "now" for modes that control time
-const FRAME_MS = 16;
+const FRAME_MS = 16;      // one frame of page time in the frame-driven modes
+const STEP_MS = 50;       // page time given after each action of a flow
+const NAV_VT_MS = 1024;   // virtual time granted for navigation and load (64 frames)
+const READY_VT_MS = 512;  // virtual time within which a page's completion flag must be set
+const WAIT_REAL_MS = 20000;       // real-time limit for any wait in the real-time modes
+const ORDER_WAIT_MS = 5000;       // ordered replay: how long the next answer in recorded order may stay unrequested
+const RENDERER_TYPES = new Set(['image', 'font', 'media']); // ordered replay: renderer-made answers, kept in their own order
 
 function browserPaths() {
   const root = process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -13,103 +20,203 @@ function browserPaths() {
   const shell = path.join(root, shellDir, 'chrome-headless-shell-linux-arm64', 'chrome-headless-shell');
   return { shell };
 }
+const launchOptions = (build, args = []) => (build === 'shell' ? { executablePath: browserPaths().shell, args } : { channel: 'chromium', args });
 
-// Every mode is a set of switches; each mode below adds to an earlier one.
-const SHELL_FLAGS = ['--deterministic-mode', '--enable-begin-frame-control', '--run-all-compositor-stages-before-draw'];
-const MODES = {
-  '1':  { desc: 'Chromium (full build), no controls', build: 'full' },
-  '2':  { desc: '1 + network answered from HAR', build: 'full', har: true },
-  '3':  { desc: '2 + injected clock and seeded random sources (Playwright clock API + init script)', build: 'full', har: true, clock: true, inject: true },
-  '4':  { desc: 'chrome-headless-shell + HAR + virtual time + beginFrame + deterministic flags + V8 --random-seed', build: 'shell', har: true, vt: true, flags: SHELL_FLAGS, v8seed: true },
-  // attribution rows: what the build alone, and each Chromium-side control, add
-  '1s': { desc: 'chrome-headless-shell, no controls', build: 'shell' },
-  '2s': { desc: '1s + network answered from HAR', build: 'shell', har: true },
-  '3s': { desc: '2s + injected clock and seeded random sources', build: 'shell', har: true, clock: true, inject: true },
-  // --deterministic-mode is left out here: with it page.screenshot() never returns (see controls.json)
-  '4n': { desc: '2s + --run-all-compositor-stages-before-draw and V8 --random-seed, no virtual time (real time, normal screenshots)', build: 'shell', har: true, flags: ['--run-all-compositor-stages-before-draw'], v8seed: true },
-  '5':  { desc: '4 + injected seeded crypto/Math.random (clock left to virtual time)', build: 'shell', har: true, vt: true, flags: SHELL_FLAGS, v8seed: true, inject: true },
-};
+// Each mode names the mode it builds on and what it adds. Fields:
+//   build: 'full' (Chromium, new headless) or 'shell' (chrome-headless-shell)
+//   replay: null (live server), 'har' (Playwright routeFromHAR), 'ordered' (orderedReplay below)
+//   total: the ordered replay keeps renderer-made requests in the one recorded order too
+//   clock: Playwright page.clock, set up with one pauseAt call; inject: INJECT (seeded Math.random and crypto)
+//   vt: Chromium virtual time (Emulation.setVirtualTimePolicy); frames: frame control (--deterministic-mode, beginFrame)
+// Listed as pairs because JavaScript orders integer-like object keys ('1', '4') first; MODE_KEYS keeps this order.
+const MODE_LIST = [
+  ['1',   { build: 'full',  base: null, adds: 'Chromium (full build, new headless) with Playwright\'s default launch flags; no controls' }],
+  ['2',   { build: 'full',  base: '1',   replay: 'har', adds: 'network answered by Playwright\'s HAR replay (routeFromHAR)' }],
+  ['2o',  { build: 'full',  base: '1',   replay: 'ordered', adds: 'network answered by the ordered replay (recorded order and recorded delay)' }],
+  ['2ot', { build: 'full',  base: '2o',  replay: 'ordered', total: true, adds: 'every answer in recorded order, renderer-made requests (image, font, media) included' }],
+  ['3h',  { build: 'full',  base: '2',   replay: 'har', clock: true, inject: true, adds: 'injected clock (Playwright page.clock) and injected random sources' }],
+  ['3',   { build: 'full',  base: '2o',  replay: 'ordered', clock: true, inject: true, adds: 'injected clock (Playwright page.clock) and injected random sources' }],
+  ['1s',  { build: 'shell', base: '1',   adds: 'chrome-headless-shell build instead of the full build' }],
+  ['2os', { build: 'shell', base: '1s',  replay: 'ordered', adds: 'network answered by the ordered replay' }],
+  ['3s',  { build: 'shell', base: '2os', replay: 'ordered', clock: true, inject: true, adds: 'injected clock (Playwright page.clock) and injected random sources' }],
+  ['4v',  { build: 'shell', base: '2os', replay: 'ordered', vt: true, adds: 'Chromium virtual time, without frame control' }],
+  ['4f',  { build: 'shell', base: '2os', replay: 'ordered', frames: true, adds: 'frame control (--deterministic-mode, frames issued by beginFrame every 16 ms of real time), without virtual time' }],
+  ['4',   { build: 'shell', base: '2os', replay: 'ordered', vt: true, frames: true, adds: 'virtual time and frame control together (4v + 4f)' }],
+  ['5',   { build: 'shell', base: '4',   replay: 'ordered', vt: true, frames: true, inject: true, adds: 'injected random sources (the clock stays with virtual time)' }],
+  ['5h',  { build: 'shell', base: '5',   replay: 'har', vt: true, frames: true, inject: true, adds: 'Playwright\'s HAR replay instead of the ordered replay' }],
+];
+const MODES = Object.fromEntries(MODE_LIST), MODE_KEYS = MODE_LIST.map(([k]) => k);
+const FRAME_FLAGS = ['--deterministic-mode'];
+const modeArgs = M => (M.frames ? FRAME_FLAGS : []);
+// Playwright's actionability wait needs rendered frames; under virtual time with frame control the harness issues
+// frames only between actions, so the wait never ends. Only those modes click with force (see controls.json).
+const forceClicks = M => !!(M.vt && M.frames);
 
-// Page-time driver. adv(ms) lets ms of page time pass; until(fn) waits for a page condition.
-// "real": wall-clock. "clock": Playwright fake clock. "vt": CDP virtual time driven frame by frame.
+// ---- page time drivers. Interface: nav(url), adv(ms), after(cond, vtMs), capture() -> { shot, dom }, stop().
+// after(cond): real-time drivers wait until cond holds and then give STEP_MS; virtual-time drivers give a fixed
+// budget and then require cond, so every capture happens at a fixed virtual time.
+
+async function pollUntil(page, fn, tick) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < WAIT_REAL_MS) { if (await page.evaluate(fn)) return; await tick(); }
+  throw new Error('condition not met within ' + WAIT_REAL_MS + ' ms: ' + String(fn));
+}
+const realNav = page => url => page.goto(url, { waitUntil: 'load', timeout: WAIT_REAL_MS });
+// The serialised page is taken first: Playwright's screenshot is told not to touch the caret (caret: 'initial').
+const realCapture = page => async () => { const dom = await page.content(); const shot = await page.screenshot({ caret: 'initial', timeout: 15000 }); return { shot, dom }; };
+
 function realDriver(page) {
+  const wait = ms => page.waitForTimeout(ms);
   return {
-    async adv(ms) { await page.waitForTimeout(ms); },
-    async until(fn) { await page.waitForFunction(fn, null, { timeout: 20000, polling: 10 }); },
-    async capture() { return page.screenshot({ timeout: 15000 }); },
+    nav: realNav(page), adv: wait, capture: realCapture(page), stop() {},
+    async after(cond) { await pollUntil(page, cond, () => wait(10)); await wait(STEP_MS); },
   };
 }
+// Playwright clock, paused: the page reads fake time only. Real time passes as in the real-time modes, and the fake
+// clock is moved forward by the same amount in 10 ms slices so that the page's timers run.
 function clockDriver(page) {
+  const adv = async ms => { for (let t = 0; t < ms; t += 10) { const s = Math.min(10, ms - t); await page.clock.runFor(s); await page.waitForTimeout(s); } };
   return {
-    async adv(ms) { await page.clock.runFor(ms); },
-    async until(fn) {
-      for (let i = 0; i < 4000; i++) {
-        if (await page.evaluate(fn)) return;
-        await page.clock.runFor(10); await new Promise(r => setTimeout(r, 5));
-      }
-      throw new Error('until: timeout');
-    },
-    async capture() { return page.screenshot(); },
+    nav: realNav(page), adv, capture: realCapture(page), stop() {},
+    async after(cond) { await pollUntil(page, cond, () => adv(10)); await adv(STEP_MS); },
   };
 }
-function vtDriver(page, cdp, base) {
-  let ticks = 0, lastShot = null;
+// Frame control in real time: a pump issues a frame every 16 ms of real time from page creation to capture.
+function frameDriver(page, cdp) {
+  let pumping = true;
+  const pump = (async () => { while (pumping) { await cdp.send('HeadlessExperimental.beginFrame', {}).catch(() => {}); await new Promise(r => setTimeout(r, FRAME_MS)); } })();
+  const wait = ms => page.waitForTimeout(ms);
+  return {
+    nav: realNav(page), adv: wait,
+    async after(cond) { await pollUntil(page, cond, () => wait(10)); await wait(STEP_MS); },
+    // the frame that carries the screenshot runs the page's animation frame; the serialised page is taken right after it
+    async capture() { pumping = false; await pump; const r = await cdp.send('HeadlessExperimental.beginFrame', { screenshot: { format: 'png' } });
+      if (!r.screenshotData) throw new Error('beginFrame returned no screenshot'); return { shot: Buffer.from(r.screenshotData, 'base64'), dom: await page.content() }; },
+    async stop() { pumping = false; await pump; },
+  };
+}
+// Virtual time, policy pauseIfNetworkFetchesPending: virtual time stands still while any request is pending, so the
+// page sees replayed answers in the order they are released but with no virtual time passing for their delay.
+// With frame control a frame is issued by beginFrame after each 16 ms budget; without it the compositor runs in real time.
+function vtDriver(page, cdp, ticksBase, frames) {
+  let ticks = 0;
   async function frame(ms, shot) {
     const expired = new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error('virtualTimeBudgetExpired timeout')), 20000);
+      const t = setTimeout(() => rej(new Error('virtualTimeBudgetExpired not received in 20 s')), 20000);
       cdp.once('Emulation.virtualTimeBudgetExpired', () => { clearTimeout(t); res(); });
     });
     await cdp.send('Emulation.setVirtualTimePolicy', { policy: 'pauseIfNetworkFetchesPending', budget: ms });
     await expired;
     ticks += ms;
-    const r = await cdp.send('HeadlessExperimental.beginFrame',
-      { frameTimeTicks: base + ticks, interval: ms, ...(shot ? { screenshot: { format: 'png' } } : {}) });
-    if (shot) lastShot = Buffer.from(r.screenshotData, 'base64');
+    if (!frames) return null;
+    const r = await cdp.send('HeadlessExperimental.beginFrame', { frameTimeTicks: ticksBase + ticks, interval: ms, ...(shot ? { screenshot: { format: 'png' } } : {}) });
+    if (shot && !r.screenshotData) throw new Error('beginFrame returned no screenshot');
+    return shot ? Buffer.from(r.screenshotData, 'base64') : null;
   }
+  const adv = async ms => { for (let t = 0; t < ms; t += FRAME_MS) await frame(Math.min(FRAME_MS, ms - t)); };
+  const require_ = async (cond, what) => { if (!(await page.evaluate(cond))) throw new Error(what + ': ' + String(cond)); };
   return {
-    async adv(ms) { for (let t = 0; t < ms; t += FRAME_MS) await frame(Math.min(FRAME_MS, ms - t)); },
-    async until(fn) {
-      for (let i = 0; i < 2000; i++) {
-        if (await page.evaluate(fn)) return;
-        await frame(FRAME_MS);
-      }
-      throw new Error('until: timeout');
+    async nav(url) {
+      await cdp.send('Page.navigate', { url });
+      await adv(NAV_VT_MS);
+      await require_(() => document.readyState === 'complete', `page not loaded after ${NAV_VT_MS} ms of virtual time`);
     },
-    // the frame that carries the screenshot also advances one frame of page time
-    async capture() { await frame(FRAME_MS, true); return lastShot; },
+    adv,
+    async after(cond, vtMs = STEP_MS) { await adv(vtMs); await require_(cond, `condition not met after ${vtMs} ms of virtual time`); },
+    async capture() {
+      if (frames) { const shot = await frame(FRAME_MS, true); return { shot, dom: await page.content() }; }
+      return realCapture(page)(); // virtual time is paused here, so no page timer runs between the two captures
+    },
+    stop() {},
   };
+}
+
+// Ordered replay: answers come from the recording, released in the order the recording received them, each no
+// earlier than its recorded duration after the page asked for it. Answers to requests the renderer makes during
+// style and layout (RENDERER_TYPES) are kept out of that order: under frame control such a request is sent only
+// when a frame is issued, so holding script answers for it deadlocks. They are ordered among themselves, but only
+// against those already requested: one waits for an earlier-recorded renderer answer that is pending, never for a
+// request that has not been made. total: true puts every answer in the one order (mode 2ot). A request that is not
+// in the recording, or an answer that cannot be released because the request recorded before it does not arrive
+// within ORDER_WAIT_MS, fails the run (failure() returns the reason). Returns the route handler.
+function orderedReplay(harFile, { total = false } = {}) {
+  const har = JSON.parse(fs.readFileSync(harFile, 'utf8'));
+  const all = har.log.entries.map((e, i) => ({ e, i, key: e.request.method + ' ' + e.request.url,
+    renderer: !total && RENDERER_TYPES.has(e._resourceType),
+    end: Date.parse(e.startedDateTime) + e.time, delay: Math.max(0, Math.round(e.time)), route: null, ready: false, released: false }))
+    .sort((a, b) => a.end - b.end || a.i - b.i);
+  const entries = all.filter(x => !x.renderer), rendered = all.filter(x => x.renderer);
+  let next = 0, failure = null, watchdog = null;
+  const fail = msg => { if (!failure) failure = msg; };
+  const respond = x => {
+    x.released = true;
+    const r = x.e.response, c = r.content || {};
+    const headers = {};
+    for (const h of r.headers || []) if (!/^(content-length|transfer-encoding|connection|keep-alive|date)$/i.test(h.name)) headers[h.name] = h.value;
+    const body = c.text === undefined ? '' : Buffer.from(c.text, c.encoding === 'base64' ? 'base64' : 'utf8');
+    x.route.fulfill({ status: r.status, headers, body }).catch(err => fail('replay: fulfil failed for ' + x.key + ': ' + err.message.split('\n')[0]));
+  };
+  function pump() {
+    while (next < entries.length && entries[next].ready) respond(entries[next++]);
+    for (const x of rendered) { if (!x.route || x.released) continue; if (!x.ready) break; respond(x); }
+    clearTimeout(watchdog);
+    const held = entries.filter(x => x.route && !x.released);
+    if (held.length && next < entries.length && !entries[next].route) {
+      watchdog = setTimeout(() => {
+        fail(`replay: ${entries[next].key}, next in recorded order, was not requested within ${ORDER_WAIT_MS} ms while ${held.length} answer(s) waited for it`);
+        for (const x of held) if (!x.released) { x.released = true; x.route.abort().catch(() => {}); }
+      }, ORDER_WAIT_MS);
+    }
+  }
+  const handler = (route, request) => {
+    const key = request.method() + ' ' + request.url();
+    const x = all.find(y => !y.route && y.key === key);
+    if (!x || failure) { fail(failure || 'replay: request not in the recording: ' + key); return route.abort(); }
+    x.route = route;
+    setTimeout(() => { x.ready = true; pump(); }, x.delay);
+    pump();
+  };
+  return { handler, failure: () => failure, stop: () => clearTimeout(watchdog) };
 }
 
 const INJECT = `(() => {
   let s = 0x9E3779B9;
   const rnd = () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   Math.random = rnd;
-  const gv = a => { for (let i = 0; i < a.length; i++) a[i] = Math.floor(rnd() * 256) & 255; return a; };
+  const gv = a => { const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < b.length; i++) b[i] = Math.floor(rnd() * 256); return a; };
   crypto.getRandomValues = gv;
   crypto.randomUUID = () => { const b = gv(new Uint8Array(16)); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128;
     const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
     return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20); };
 })();`;
 
-// Scripted flow for the real application (TodoMVC). step() lets a little page time pass after each action.
-async function appFlow(page, step) {
-  const add = async t => { await page.fill('#new-todo', t); await page.press('#new-todo', 'Enter'); await step(); };
-  await add('Buy milk'); await add('Walk the dog'); await add('Write the report');
-  // click() with force: Playwright's "stable" check waits for animation frames, which never come under begin-frame control
-  const F = { force: true };
-  await page.click('#todo-list li:nth-child(2) .toggle', F); await step();
-  await page.dblclick('#todo-list li:nth-child(3) label', F); await step();
-  await page.fill('#todo-list li:nth-child(3) .edit', 'Write the final report'); await page.press('#todo-list li:nth-child(3) .edit', 'Enter'); await step();
-  await page.click('#filters a[href="#/active"]', F); await step();
-  await page.click('#filters a[href="#/"]', F); await step();
+// Scripted flow for the real application (TodoMVC). Each action is followed by a check that it took effect, so an
+// action that does not land fails the run instead of producing a different outcome.
+async function appFlow(page, t, force) {
+  const C = force ? { force: true } : {};
+  const count = n => `document.querySelectorAll('#todo-list li').length === ${n}`; // an expression string, evaluated in the page
+  const add = async (text, n) => { await page.fill('#new-todo', text); await page.press('#new-todo', 'Enter'); await t.after(count(n)); };
+  await add('Buy milk', 1); await add('Walk the dog', 2); await add('Write the report', 3);
+  await page.click('#todo-list li:nth-child(2) .toggle', C);
+  await t.after(() => document.querySelector('#todo-list li:nth-child(2)').classList.contains('completed'));
+  await page.dblclick('#todo-list li:nth-child(3) label', C);
+  await t.after(() => document.querySelector('#todo-list li:nth-child(3)').classList.contains('editing'));
+  await page.fill('#todo-list li:nth-child(3) .edit', 'Write the final report'); await page.press('#todo-list li:nth-child(3) .edit', 'Enter');
+  await t.after(() => { const li = document.querySelector('#todo-list li:nth-child(3)'); return !li.classList.contains('editing') && li.querySelector('label').textContent === 'Write the final report'; });
+  await page.click('#filters a[href="#/active"]', C);
+  await t.after(() => location.hash === '#/active' && document.querySelector('#filters a.selected').getAttribute('href') === '#/active' && document.querySelectorAll('#todo-list li').length === 2);
+  await page.click('#filters a[href="#/"]', C);
+  await t.after(() => location.hash === '#/' && document.querySelector('#filters a.selected').getAttribute('href') === '#/' && document.querySelectorAll('#todo-list li').length === 3);
 }
 
+// varies: the signals the page is built to vary on with no controls; the analysis checks each one in modes 1 and 1s.
 const PAGES = {
-  static: { path: '/static.html', title: 'static', settle: 300 },
-  timers: { path: '/timers.html', title: 'timers', settle: 1000 },
-  random: { path: '/random.html', title: 'random', settle: 300 },
-  slow:   { path: '/slow.html', title: 'slow', settle: 100, ready: () => window.__ready === true },
-  app:    { path: '/app/', title: 'VanillaJS \u2022 TodoMVC', settle: 300, flow: appFlow },
+  static: { path: '/static.html', title: 'static', settle: 300, varies: [] },
+  timers: { path: '/timers.html', title: 'timers', settle: 1000, varies: ['shot', 'dom'] },
+  random: { path: '/random.html', title: 'random', settle: 300, varies: ['shot', 'dom', 'console'] },
+  slow:   { path: '/slow.html', title: 'slow', settle: 100, ready: () => window.__ready === true, varies: ['dom', 'requests', 'console'] },
+  app:    { path: '/app/', title: 'VanillaJS • TodoMVC', settle: 300, flow: appFlow, varies: ['dom'] },
 };
 
-module.exports = { chromium, BASE, VIEWPORT, FIXED_EPOCH_MS, FRAME_MS, browserPaths, MODES, PAGES, INJECT, realDriver, clockDriver, vtDriver };
+module.exports = { chromium, BASE, CONTEXT, FIXED_EPOCH_MS, FRAME_MS, STEP_MS, NAV_VT_MS, READY_VT_MS, ORDER_WAIT_MS, RENDERER_TYPES, browserPaths, launchOptions, MODES, MODE_KEYS, modeArgs, forceClicks,
+  PAGES, INJECT, realDriver, clockDriver, frameDriver, vtDriver, orderedReplay };
