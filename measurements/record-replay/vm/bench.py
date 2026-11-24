@@ -5,9 +5,20 @@
 
 Writes into DIR: versions.txt, runs.jsonl (one line per run), probes/,
 nondeterminism.json, canaries.json, examples/, summary.json, summary.md.
+
+Two kinds of run, kept apart:
+- timing: a warm-up of TIMING_WARMUP requests that is not timed, then
+  TIMING_N timed requests; every method in every repetition, the order of
+  methods rotated from one repetition to the next so that no method always
+  runs first;
+- identity: the fixed 1,000 requests, recorded REPS times and replayed
+  REPLAYS times, replay i against recording i % REPS.
+
 Exits non-zero if a check that gives the numbers their meaning fails: the
 subject is not non-deterministic without controls, a replay reached the real
-downstream service, or a negative control did not show up as a difference.
+downstream service, a negative control did not show up as a difference, a
+control replay read a real clock or real random bytes, a load had an error,
+or the database did not end with one row per create request.
 """
 
 import argparse
@@ -55,15 +66,11 @@ SOURCES = {
     "seq": "database sequence (insert order)",
 }
 
-log_fh = None
+TIMING_WARMUP, TIMING_N = 300, 2000
 
 
 def log(*a):
-    msg = time.strftime("%H:%M:%S ") + " ".join(str(x) for x in a)
-    print(msg, flush=True)
-    if log_fh:
-        log_fh.write(msg + "\n")
-        log_fh.flush()
+    print(time.strftime("%H:%M:%S ") + " ".join(str(x) for x in a), flush=True)
 
 
 # ---------------------------------------------------------------- processes
@@ -160,9 +167,9 @@ def db_state():
 
 # ---------------------------------------------------------------- the subject
 
-def requests_file(path, n):
+def requests_file(path, n, seed=20261124):
     """The fixed request mix: 70% create, 20% read recent orders, 10% read totals."""
-    rnd = random.Random(20261124)
+    rnd = random.Random(seed)
     with open(path, "w") as f:
         for i in range(n):
             r = rnd.random()
@@ -177,6 +184,10 @@ def requests_file(path, n):
             f.write(json.dumps(q) + "\n")
 
 
+def creates_in(path):
+    return sum(1 for l in open(path) if json.loads(l)["method"] == "POST")
+
+
 def service_cmd(build, method, mode, out, rec, canary, proxied):
     env = {"PATH": os.environ["PATH"], "HOME": HOME, "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
            "LISTEN": f"127.0.0.1:{P_SERVICE}",
@@ -184,11 +195,14 @@ def service_cmd(build, method, mode, out, rec, canary, proxied):
            "DOWNSTREAM_URL": f"http://127.0.0.1:{P_DOWN_PROXY if proxied and canary != 'downstream' else P_PRICING}"}
     cmd = [f"{BIN}/service-go"] if build == "go" else ["python3", f"{BIN}/service.py"]
     if method.startswith("control"):
-        env.update(CTL_MODE=mode, CTL_LOG=f"{rec if mode == 'replay' else out}/ctl.log", CTL_STATS=f"{out}/ctl.stats")
+        env.update(CTL_MODE=mode, CTL_LOG=f"{rec if mode == 'replay' else out}/ctl.log", CTL_STATS=f"{out}/ctl.stats",
+                   CTL_TRACE=f"{out}/ctl.trace")
         if canary == "clock":
             env["CTL_CLOCK"] = "pass"
         if canary == "random":
             env["CTL_RANDOM"] = "pass"
+        if canary == "atrandom":
+            env["CTL_ATRANDOM"] = "pass"
         if build == "py":
             env["LD_PRELOAD"] = f"{BIN}/libctl.so"
         else:
@@ -216,8 +230,10 @@ def runsc_wrap(cmd, env, out):
     with open(f"{bundle}/config.json", "w") as f:
         json.dump(spec, f)
     cid = f"rr-{os.getpid()}-{time.monotonic_ns()}"
-    return ["sudo", RUNSC, f"--root={RUNSC_ROOT}", "--network=host", "--ignore-cgroups", "run",
-            "-bundle", bundle, cid], cid
+    return ["sudo", RUNSC, f"--root={RUNSC_ROOT}"] + RUNSC_FLAGS + ["run", "-bundle", bundle, cid], cid
+
+
+RUNSC_FLAGS = ["--platform=systrap", "--network=host", "--ignore-cgroups"]
 
 
 def load_requests_from_recording(rec, path, order):
@@ -237,9 +253,11 @@ def read_stats(path):
     return dict(zip(STAT_NAMES, vals))
 
 
-def one_run(build, method, mode, clients, out, reqfile=None, rec=None, order="idx", canary=None):
+def one_run(build, method, mode, clients, out, reqfile=None, rec=None, order="idx", canary=None, warmup=0,
+            direct=False):
     """One service lifetime: reset the database, start everything, send the load, stop, hash."""
     os.makedirs(out, exist_ok=True)
+    t_start = time.time()
     reset_db()
     proxied = method in ("boundary", "control", "control-serial")
     Pricing.ensure(mode != "replay" or canary == "downstream")
@@ -265,11 +283,13 @@ def one_run(build, method, mode, clients, out, reqfile=None, rec=None, order="id
         if mode == "replay":
             load_requests_from_recording(rec, f"{out}/requests.jsonl", order)
             reqfile = f"{out}/requests.jsonl"
-        target = P_INBOUND if proxied and mode == "record" else P_SERVICE
+        # direct: send the load straight to the service even when recording (terminate probe only)
+        target = P_INBOUND if proxied and mode == "record" and not direct else P_SERVICE
         r = subprocess.run([f"{BIN}/boundary", "load", "-requests", reqfile, "-target", f"http://127.0.0.1:{target}",
-                            "-clients", str(clients), "-out", f"{out}/responses.jsonl"],
+                            "-clients", str(clients), "-warmup", str(warmup), "-out", f"{out}/responses.jsonl"],
                            capture_output=True, text=True, check=True)
         load = json.loads(r.stdout)
+        expected_rows = creates_in(reqfile)
         real_downstream_listening = listening(P_PRICING)
     finally:
         for name, p in procs:
@@ -286,8 +306,8 @@ def one_run(build, method, mode, clients, out, reqfile=None, rec=None, order="id
     if mode == "replay" and canary != "downstream" and (real_downstream_listening or listening(P_PRICING)):
         raise RuntimeError("the real downstream service was listening during a replay")
     return {"build": build, "method": method, "mode": mode, "clients": clients, "order": order, "canary": canary,
-            "load": load, "db": db_state(), "ctl": read_stats(f"{out}/ctl.stats"),
-            "real_downstream_listening": real_downstream_listening}
+            "t_start": t_start, "t_end": time.time(), "load": load, "db": db_state(), "expected_rows": expected_rows,
+            "ctl": read_stats(f"{out}/ctl.stats"), "real_downstream_listening": real_downstream_listening}
 
 
 # ---------------------------------------------------------------- comparison
@@ -364,10 +384,21 @@ def masked(body):
     return json.dumps(j, sort_keys=True).encode()
 
 
+def warehouse(body):
+    try:
+        j = json.loads(body)
+    except ValueError:
+        return None
+    return j.get("warehouse") if isinstance(j, dict) and "order_id" in j else None
+
+
 def compare(ref, ref_db, got, got_db, ref_vals):
     classes = collections.Counter()
     ndiff = nmasked = 0
     examples = []
+    # creates whose warehouse is the recorded one; chance is 1 in 5
+    wh_same = sum(1 for idx, (st, body) in ref.items()
+                  if warehouse(body) is not None and warehouse(body) == warehouse(got.get(idx, (None, b""))[1]))
     for idx, (st, body) in ref.items():
         gst, gbody = got.get(idx, (None, b""))
         if (st, body) == (gst, gbody):
@@ -389,7 +420,7 @@ def compare(ref, ref_db, got, got_db, ref_vals):
     db_masked_same = ref_db["masked"] == got_db["masked"]
     return {"differing_requests": ndiff, "identical": ndiff == 0 and db_same,
             "identical_masked": nmasked == 0 and db_masked_same, "db_identical": db_same,
-            "classes": dict(classes), "examples": examples}
+            "warehouse_same": wh_same, "classes": dict(classes), "examples": examples}
 
 
 def pg_messages(path, direction):
@@ -401,20 +432,65 @@ def pg_messages(path, direction):
     return c
 
 
+def sym_diff_by_type(a, b):
+    """Messages in one multiset and not the other, both ways, counted by message type."""
+    out = collections.Counter()
+    for (t, _), n in ((a - b) + (b - a)).items():
+        out[t] += n
+    return out
+
+
+TEARDOWN = {"X"}  # Terminate, sent when a connection is closed
+
+
 def outbound(rec, out):
-    """What the replayed service sent outward, against the recording."""
+    """What the replayed service sent outward, against the recording. Database
+    traffic is split into the query traffic (everything the client sends but
+    Terminate) and the teardown (Terminate); both comparisons are symmetric, so
+    a replay that sends fewer messages does not count as identical."""
     match = collections.Counter(json.loads(l)["match"] for l in open(f"{out}/downstream.jsonl"))
     rc, oc = pg_messages(f"{rec}/pg.jsonl", "C"), pg_messages(f"{out}/pg.jsonl", "C")
     rs, os_ = pg_messages(f"{rec}/pg.jsonl", "S"), pg_messages(f"{out}/pg.jsonl", "S")
-    server_types, client_types = collections.Counter(), collections.Counter()
-    for (t, _), n in (os_ - rs).items():
-        server_types[t] += n
-    for (t, _), n in ((oc - rc) + (rc - oc)).items():
-        client_types[t] += n
-    return {"downstream": dict(match), "db_client_messages_not_in_recording": sum((oc - rc).values()),
-            "db_client_messages_differing_by_type": dict(client_types),
-            "db_client_messages_total": sum(oc.values()),
-            "db_server_messages_not_in_recording_by_type": dict(server_types)}
+    client = sym_diff_by_type(oc, rc)
+    server = sym_diff_by_type(os_, rs)
+    count = lambda c, types: sum(n for (t, _), n in c.items() if t in types)
+    return {"downstream": dict(match),
+            "db_client_differing_by_type": dict(client),
+            "db_query_traffic_identical": sum(n for t, n in client.items() if t not in TEARDOWN) == 0,
+            "db_teardown_identical": sum(n for t, n in client.items() if t in TEARDOWN) == 0,
+            "db_teardown_messages": {"recording": count(rc, TEARDOWN), "replay": count(oc, TEARDOWN)},
+            "db_server_differing_by_type": dict(server)}
+
+
+def trace_lines(path):
+    if not os.path.exists(path):
+        return None
+    out = []
+    for l in open(path):
+        kind, ordinal, tid, call, n = l.split()
+        out.append((kind, int(ordinal), call, int(n)))
+    return out
+
+
+def compare_trace(rec_trace, got_trace):
+    """Position by position within each kind of read (W: wall clock, R: random
+    bytes), since each kind is answered from its own stream in log order: did
+    the read at the same position come from the same call, and from the same
+    thread (threads numbered by their first controlled read)?"""
+    if rec_trace is None or got_trace is None:
+        return None
+    res = {}
+    for kind in ("W", "R"):
+        a = [x for x in rec_trace if x[0] == kind]
+        b = [x for x in got_trace if x[0] == kind]
+        n = min(len(a), len(b))
+        res[kind] = {"recorded": len(a), "replayed": len(b),
+                     "same_call": sum(a[i][2] == b[i][2] for i in range(n)),
+                     "same_thread": sum(a[i][1] == b[i][1] for i in range(n)),
+                     "same_call_and_size": sum(a[i][2:] == b[i][2:] for i in range(n)),
+                     "threads": len({x[1] for x in b}),
+                     "calls": dict(collections.Counter(x[2] for x in b))}
+    return res
 
 
 # ---------------------------------------------------------------- phases
@@ -430,30 +506,89 @@ class Bench:
         self.reps = 1 if quick else 5
         self.replays = 3 if quick else 100
         self.canary_reps = 1 if quick else 3
+        self.atrandom_reps = 1 if quick else 10
+        self.t_warmup, self.t_n = (100, 400) if quick else (TIMING_WARMUP, TIMING_N)
         self.runs = open(f"{out}/runs.jsonl", "w")
         self.reqfile = f"{WORK}/requests.jsonl"
         requests_file(self.reqfile, self.n_req)
+        self.treqfile = f"{WORK}/requests-timing.jsonl"
+        requests_file(self.treqfile, self.t_warmup + self.t_n, seed=20261125)
         self.failures = []
 
-    def record_run(self, row):
+    def check(self, row, where):
+        """Checks every run must pass, whatever it is for."""
+        load, ctl, canary = row["load"], row["ctl"], row.get("canary")
+        if load["errors"]:
+            self.failures.append(f"{where}: {load['errors']} load errors")
+        if row["db"]["rows"] != row["expected_rows"]:
+            self.failures.append(f"{where}: {row['db']['rows']} rows, expected {row['expected_rows']}")
+        if ctl:
+            if ctl["random_dev_opens"]:
+                self.failures.append(f"{where}: /dev/(u)random opened {ctl['random_dev_opens']} times")
+            if row["mode"] == "replay":
+                if ctl["wall_real"] and canary != "clock":
+                    self.failures.append(f"{where}: {ctl['wall_real']} real wall-clock reads in a control replay")
+                if ctl["random_real"] and canary != "random":
+                    self.failures.append(f"{where}: {ctl['random_real']} real random bytes in a control replay")
+
+    def record_run(self, row, where):
+        self.check(row, where)
         self.runs.write(json.dumps(row) + "\n")
         self.runs.flush()
 
+    def warm_vm(self):
+        """Untimed runs of both builds after provisioning, before anything is measured."""
+        for build in BUILDS:
+            d = f"{WORK}/warmup/{build}"
+            shutil.rmtree(d, ignore_errors=True)
+            row = one_run(build, "baseline", "plain", 16, d, self.treqfile)
+            row.update(phase="warmup")
+            self.record_run(row, f"warmup {build}")
+        log("warm-up done")
+
+    def timing(self):
+        """Every method, each repetition in a rotated order. Record and replay of
+        one method run back to back, the replay against the recording just made."""
+        combos = [(b, c) for b in BUILDS for c in (1, 16)]
+        for rep in range(self.reps):
+            for k in range(len(combos)):
+                build, c = combos[(k + rep) % len(combos)]
+                units = ["baseline", "runsc", "boundary", "control"] + (["control-serial"] if c == 16 else [])
+                units = units[rep % len(units):] + units[:rep % len(units)]
+                done = []
+                for method in units:
+                    base = f"{WORK}/timing/{build}-{method}-c{c}/rep{rep}"
+                    shutil.rmtree(base, ignore_errors=True)
+                    if method in ("baseline", "runsc"):
+                        row = one_run(build, method, "plain", c, f"{base}/plain", self.treqfile, warmup=self.t_warmup)
+                        row.update(phase="timing", rep=rep)
+                        self.record_run(row, f"timing {build}-{method}-c{c} rep{rep}")
+                        done.append(f"{method} {row['load']['rps']:.0f}")
+                        continue
+                    row = one_run(build, method, "record", c, f"{base}/rec", self.treqfile, warmup=self.t_warmup)
+                    row.update(phase="timing", rep=rep)
+                    self.record_run(row, f"timing {build}-{method}-c{c} rep{rep} record")
+                    rc, order = (1, "arrival") if method == "control-serial" else (c, "idx")
+                    row2 = one_run(build, method, "replay", rc, f"{base}/replay", rec=f"{base}/rec", order=order,
+                                   warmup=self.t_warmup)
+                    row2.update(phase="timing", rep=rep)
+                    self.record_run(row2, f"timing {build}-{method}-c{c} rep{rep} replay")
+                    done.append(f"{method} {row['load']['rps']:.0f}/{row2['load']['rps']:.0f}")
+                    shutil.rmtree(base, ignore_errors=True)
+                shutil.rmtree(f"{WORK}/timing/{build}-baseline-c{c}/rep{rep}", ignore_errors=True)
+                log(f"timing rep{rep} {build} c{c} rps:", ", ".join(done))
+
     def baseline(self):
-        res = {}
+        """Plain runs of the 1,000 requests, for the non-determinism check."""
         for build in BUILDS:
             for c in (1, 16):
-                rows = []
                 for rep in range(max(self.reps, 2)):
                     d = f"{WORK}/baseline/{build}/c{c}/rep{rep}"
                     shutil.rmtree(d, ignore_errors=True)
                     row = one_run(build, "baseline", "plain", c, d, self.reqfile)
-                    row["rep"] = rep
-                    rows.append(row)
-                    self.record_run(row)
-                res[(build, c)] = rows
-                log(f"baseline {build} c{c}: rps", [round(r["load"]["rps"]) for r in rows])
-        return res
+                    row.update(phase="identity", rep=rep)
+                    self.record_run(row, f"baseline {build} c{c} rep{rep}")
+        log("baseline plain runs done")
 
     def nondeterminism(self):
         """Two plain runs of the same requests must differ in every generated field."""
@@ -467,8 +602,7 @@ class Bench:
                 if a[idx] != b[idx]:
                     ndiff += 1
                     fields.update(k.split(":")[0] for k in diff_classes(a[idx][1], b[idx][1], collections.defaultdict(set)))
-            posts = sum(1 for l in open(self.reqfile) if json.loads(l)["method"] == "POST")
-            out[build] = {"requests": len(a), "create_requests": posts, "differing_requests": ndiff,
+            out[build] = {"requests": len(a), "create_requests": creates_in(self.reqfile), "differing_requests": ndiff,
                           "differing_by_field": dict(fields)}
             for f in ("created_at", "order_id", "warehouse", "quote_id", "quoted_at", "unit_cents"):
                 if fields[f] == 0:
@@ -477,88 +611,83 @@ class Bench:
             json.dump(out, f, indent=1)
         log("nondeterminism", json.dumps(out))
 
-    def runsc(self):
-        for build in BUILDS:
-            for c in (1, 16):
-                for rep in range(self.reps):
-                    d = f"{WORK}/runsc/{build}/c{c}/rep{rep}"
-                    shutil.rmtree(d, ignore_errors=True)
-                    row = one_run(build, "runsc", "plain", c, d, self.reqfile)
-                    row["rep"] = rep
-                    self.record_run(row)
-                log(f"runsc {build} c{c}: rps {row['load']['rps']:.0f}")
-
     def cell(self, build, method, rec_clients, replay_clients, order):
-        """Record self.reps times; replay the first recording self.replays times."""
+        """Record self.reps times; replay i replays recording i % self.reps."""
         name = f"{build}-{method}-c{rec_clients}"
-        recs = []
+        refs = []
         for rep in range(self.reps):
             d = f"{WORK}/rec/{name}/rep{rep}"
             shutil.rmtree(d, ignore_errors=True)
             row = one_run(build, method, "record", rec_clients, d, self.reqfile)
-            row["rep"] = rep
-            row["cell"] = name
+            row.update(phase="identity", rep=rep, cell=name)
             # The proxy must hand the client exactly what it recorded.
             if responses(f"{d}/responses.jsonl") != recorded_responses(d):
                 self.failures.append(f"{name} rep{rep}: inbound proxy changed a response")
-            recs.append(row)
-            self.record_run(row)
-        rec = f"{WORK}/rec/{name}/rep0"
-        ref, ref_db = recorded_responses(rec), recs[0]["db"]
-        ref_vals = field_values(ref)
+            self.record_run(row, f"{name} record rep{rep}")
+            with open(f"{d}/db.json", "w") as f:
+                json.dump(row["db"], f)
+            ref = recorded_responses(d)
+            refs.append((d, ref, row["db"], field_values(ref), trace_lines(f"{d}/ctl.trace")))
         rows = []
         first_examples = None
         for i in range(self.replays):
+            rec, ref, ref_db, ref_vals, ref_trace = refs[i % self.reps]
             d = f"{WORK}/replay/{name}/r{i:03d}"
             shutil.rmtree(d, ignore_errors=True)
             row = one_run(build, method, "replay", replay_clients, d, rec=rec, order=order)
-            row.update(rep=i, cell=name, rec_clients=rec_clients)
+            row.update(phase="identity", rep=i, cell=name, rec_clients=rec_clients, recording=i % self.reps)
             cmp_ = compare(ref, ref_db, responses(f"{d}/responses.jsonl"), row["db"], ref_vals)
             row["compare"] = {k: v for k, v in cmp_.items() if k != "examples"}
             row["outbound"] = outbound(rec, d)
+            row["trace"] = compare_trace(ref_trace, trace_lines(f"{d}/ctl.trace"))
             if cmp_["examples"] and first_examples is None:
                 first_examples = cmp_["examples"]
-            self.record_run(row)
+            self.record_run(row, f"{name} replay {i}")
             rows.append(row)
             if i >= 2:  # keep the first replays for inspection; the rest are summarised in runs.jsonl
                 shutil.rmtree(d, ignore_errors=True)
         ident = sum(r["compare"]["identical"] for r in rows)
-        log(f"{name}: record rps {statistics.median(r['load']['rps'] for r in recs):.0f}, "
-            f"replay rps {statistics.median(r['load']['rps'] for r in rows):.0f}, identical {ident}/{len(rows)}")
+        log(f"{name}: identical {ident}/{len(rows)} over {self.reps} recordings")
         os.makedirs(f"{self.out}/examples", exist_ok=True)
         with open(f"{self.out}/examples/{name}.json", "w") as f:
             json.dump({"cell": name, "first_differing_replay_examples": first_examples}, f, indent=1)
-        return recs, rows
 
     def canaries(self):
-        """Negative controls: each one lets a real source through on purpose and must be caught."""
+        """Negative controls: each one lets a real source through on purpose and must be caught.
+        'atrandom' (go only) leaves only the AT_RANDOM bytes real; it is an experiment, not a
+        canary, because go control replays differ anyway: what it reports is how many warehouse
+        choices still match the recording."""
         res = []
         plan = [(b, "clock") for b in BUILDS] + [(b, "random") for b in BUILDS] + [("go", "vdso")] + \
-               [(b, "downstream") for b in BUILDS]
+               [(b, "downstream") for b in BUILDS] + [("go", "atrandom")]
         for build, canary in plan:
             rec = f"{WORK}/rec/{build}-control-c1/rep0"
             ref, ref_db = recorded_responses(rec), json.loads(open(f"{rec}/db.json").read())
-            for i in range(self.canary_reps):
+            n = self.atrandom_reps if canary == "atrandom" else self.canary_reps
+            for i in range(n):
                 d = f"{WORK}/canary/{build}-{canary}/r{i}"
                 shutil.rmtree(d, ignore_errors=True)
                 row = one_run(build, "control", "replay", 1, d, rec=rec, canary=canary)
                 cmp_ = compare(ref, ref_db, responses(f"{d}/responses.jsonl"), row["db"], field_values(ref))
-                row.update(rep=i, cell=f"{build}-canary-{canary}", compare={k: v for k, v in cmp_.items() if k != "examples"})
-                self.record_run(row)
+                row.update(phase="canary", rep=i, cell=f"{build}-canary-{canary}", recording=0,
+                           compare={k: v for k, v in cmp_.items() if k != "examples"})
+                self.record_run(row, f"canary {build}/{canary} {i}")
                 res.append({"build": build, "canary": canary, "rep": i, "caught": not cmp_["identical"],
-                            "classes": cmp_["classes"], "ctl": row["ctl"]})
-                if cmp_["identical"]:
+                            "warehouse_same": cmp_["warehouse_same"], "classes": cmp_["classes"], "ctl": row["ctl"]})
+                if cmp_["identical"] and canary != "atrandom":
                     self.failures.append(f"canary {build}/{canary} replay {i} was identical: the check does not see it")
-            log(f"canary {build}/{canary}: caught {sum(r['caught'] for r in res if r['build'] == build and r['canary'] == canary)}"
-                f"/{self.canary_reps}")
+            mine = [r for r in res if r["build"] == build and r["canary"] == canary]
+            log(f"canary {build}/{canary}: caught {sum(r['caught'] for r in mine)}/{n}, "
+                f"warehouse same as recorded: {[r['warehouse_same'] for r in mine]}")
         with open(f"{self.out}/canaries.json", "w") as f:
             json.dump(res, f, indent=1)
 
     def run(self):
         t0 = time.time()
-        base = self.baseline()
+        self.warm_vm()
+        self.timing()
+        self.baseline()
         self.nondeterminism()
-        self.runsc()
         cells = []
         for method in ("boundary", "control"):
             for build in BUILDS:
@@ -566,25 +695,21 @@ class Bench:
                     cells.append((build, method, c, c, "idx"))
         for build in BUILDS:
             cells.append((build, "control-serial", 16, 1, "arrival"))
-        results = {}
         for build, method, rc, pc, order in cells:
-            recs, rows = self.cell(build, method, rc, pc, order)
-            with open(f"{WORK}/rec/{build}-{method}-c{rc}/rep0/db.json", "w") as f:
-                json.dump(recs[0]["db"], f)
-            results[(build, method, rc)] = (recs, rows)
+            self.cell(build, method, rc, pc, order)
         self.canaries()
-        # One recording per build as it was replayed, for inspection.
+        # The first control recording per build at 1 client, for inspection.
         subprocess.run(["tar", "-C", f"{WORK}/rec", "-czf", f"{self.out}/examples/recordings-control-c1.tar.gz",
                         "--exclude=bundle", "py-control-c1/rep0", "go-control-c1/rep0"], check=True)
         log(f"all phases done in {time.time() - t0:.0f}s")
-        return base, results
 
 
 # ---------------------------------------------------------------- probes and versions
 
 def sh(cmd):
+    """Run a command; the home directory is written as ~ in what is kept."""
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    return f"$ {cmd}\n{r.stdout}{r.stderr}[exit {r.returncode}]\n"
+    return f"$ {cmd}\n{r.stdout}{r.stderr}[exit {r.returncode}]\n".replace(HOME, "~")
 
 
 def versions(out):
@@ -593,10 +718,32 @@ def versions(out):
             "go version", "python3 --version", "python3 -c 'import psycopg2; print(\"psycopg2\", psycopg2.__version__)'",
             "psql --version", "psql -h 127.0.0.1 -U bench bench -tAc 'SELECT version()'",
             "ldd --version | head -1", "gcc --version | head -1", f"{RUNSC} --version", "rr --version",
-            f"file {BIN}/service-go"]
+            f"cd {BIN} && file service-go"]
     with open(f"{out}/versions.txt", "w") as f:
         for c in cmds:
             f.write(sh(c))
+        f.write(f"runsc flags used for every runsc run: {' '.join(RUNSC_FLAGS)}\n")
+
+
+def terminate_probe(out):
+    """Why py recordings hold no Terminate (X) messages while py replays do: record
+    py once as usual, through the inbound proxy, which keeps its connections to the
+    service open, and once with the load sent straight to the service, which the
+    load tool closes before the service is stopped. Count X in each."""
+    d = f"{WORK}/probe-terminate"
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    reqs = f"{d}/requests.jsonl"
+    requests_file(reqs, 50)
+    res = {"what": "py recorded once through the inbound proxy, once with the load sent straight to the service"}
+    for name, direct in (("through_inbound_proxy", False), ("load_straight_to_service", True)):
+        one_run("py", "boundary", "record", 1, f"{d}/{name}", reqs, direct=direct)
+        c = pg_messages(f"{d}/{name}/pg.jsonl", "C")
+        res[name] = {"connections": len({json.loads(l)["conn"] for l in open(f"{d}/{name}/pg.jsonl")}),
+                     "terminate_messages": sum(n for (t, _), n in c.items() if t == "X")}
+    with open(f"{out}/probes/terminate.json", "w") as f:
+        json.dump(res, f, indent=1)
+    log("terminate probe", json.dumps(res))
 
 
 def probes(out):
@@ -636,6 +783,23 @@ def probes(out):
     res["kernel_vdso_symbols"] = sh("python3 - <<'EOF'\n" + VDSO_SYMS + "EOF")
     with open(f"{out}/probes/vdso.json", "w") as f:
         json.dump(res, f, indent=1)
+    # AT_RANDOM: does replaying the 16 bytes reproduce math/rand/v2 draws on one goroutine?
+    d = f"{WORK}/probe-atrandom"
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+
+    def draws(mode, extra=None):
+        env = {"PATH": os.environ["PATH"], "CTL_MODE": mode, "CTL_LOG": f"{d}/ctl.log", **(extra or {})}
+        return subprocess.run([f"{BIN}/tracer", "--", f"{BIN}/randprobe"], env=env, capture_output=True,
+                              text=True, check=True).stdout.strip()
+    ar = {"what": "32 draws of rand.IntN(5) on the main goroutine of a Go program under the tracer",
+          "plain": [subprocess.run([f"{BIN}/randprobe"], capture_output=True, text=True, check=True).stdout.strip()
+                    for _ in range(2)],
+          "recorded": draws("record")}
+    ar["replayed_with_at_random"] = [draws("replay") for _ in range(3)]
+    ar["replayed_with_real_at_random"] = [draws("replay", {"CTL_ATRANDOM": "pass"}) for _ in range(3)]
+    with open(f"{out}/probes/atrandom.json", "w") as f:
+        json.dump(ar, f, indent=1)
 
 
 VDSO_SYMS = r'''
@@ -653,23 +817,24 @@ print(sorted(set(re.findall(rb"__kernel_[a-z_]+", img))))
 
 def summarize(out, quick):
     rows = [json.loads(l) for l in open(f"{out}/runs.jsonl")]
-    S = {"quick": quick, "timing": {}, "replay": {}, "sources": {}}
+    S = {"quick": quick, "timing": {}, "replay": {}, "atrandom_experiment": None}
 
     def key(r):
         return f"{r['build']}|{r['method']}|c{r['clients']}|{r['mode']}"
 
     groups = collections.defaultdict(list)
     for r in rows:
-        if r.get("canary"):
-            continue
-        groups[key(r)].append(r)
+        if r.get("phase") == "timing":
+            groups[key(r)].append(r)
     for k, rs in sorted(groups.items()):
         S["timing"][k] = {"rps": stats3([r["load"]["rps"] for r in rs]),
                           "p99_ms": stats3([r["load"]["p99_ms"] for r in rs]),
+                          "max_ms": stats3([r["load"]["max_ms"] for r in rs]),
+                          "timed_requests": rs[0]["load"]["requests"], "warmup": rs[0]["load"]["warmup"],
                           "errors": sum(r["load"]["errors"] for r in rs)}
     cells = collections.defaultdict(list)
     for r in rows:
-        if r["mode"] == "replay" and not r.get("canary"):
+        if r.get("phase") == "identity" and r["mode"] == "replay":
             cells[r["cell"]].append(r)
     for cell, rs in cells.items():
         src = collections.defaultdict(lambda: [0, 0])
@@ -684,23 +849,41 @@ def summarize(out, quick):
         if rs[0]["ctl"]:
             for f in STAT_NAMES:
                 ctl[f] = {"min": min(r["ctl"][f] for r in rs), "max": max(r["ctl"][f] for r in rs)}
+        trace = None
+        if rs[0].get("trace"):
+            trace = {}
+            for kind in ("W", "R"):
+                t = [r["trace"][kind] for r in rs]
+                trace[kind] = {f: stats3([x[f] for x in t]) for f in
+                               ("recorded", "replayed", "same_call", "same_thread", "same_call_and_size", "threads")}
+                trace[kind]["calls_in_first_replay"] = t[0]["calls"]
+        by_rec = collections.Counter(r["recording"] for r in rs)
+        ident_by_rec = collections.Counter(r["recording"] for r in rs if r["compare"]["identical"])
         S["replay"][cell] = {
             "replays": len(rs), "replay_clients": rs[0]["clients"], "order": rs[0]["order"],
+            "recordings": {str(k): {"replays": by_rec[k], "identical": ident_by_rec[k]} for k in sorted(by_rec)},
             "identical": sum(r["compare"]["identical"] for r in rs),
             "identical_masked": sum(r["compare"]["identical_masked"] for r in rs),
             "db_identical": sum(r["compare"]["db_identical"] for r in rs),
             "differing_requests": stats3([r["compare"]["differing_requests"] for r in rs]),
+            "warehouse_same": stats3([r["compare"]["warehouse_same"] for r in rs]),
             "sources": {k: {"replays": v[0], "requests": v[1]} for k, v in sorted(src.items())},
             "downstream_matches": dict(down),
-            "db_client_messages_not_in_recording": stats3([r["outbound"]["db_client_messages_not_in_recording"] for r in rs]),
-            "replays_with_db_traffic_identical": sum(r["outbound"]["db_client_messages_not_in_recording"] == 0 for r in rs),
-            "db_server_message_types_differing": sorted({t for r in rs for t in r["outbound"]["db_server_messages_not_in_recording_by_type"]}),
-            "ctl": ctl,
+            "replays_with_db_query_traffic_identical": sum(r["outbound"]["db_query_traffic_identical"] for r in rs),
+            "replays_with_db_teardown_identical": sum(r["outbound"]["db_teardown_identical"] for r in rs),
+            "db_teardown_messages_recording": collections.Counter(r["outbound"]["db_teardown_messages"]["recording"] for r in rs),
+            "db_teardown_messages_replay": collections.Counter(r["outbound"]["db_teardown_messages"]["replay"] for r in rs),
+            "db_client_message_types_differing": dict(collections.Counter(
+                t for r in rs for t in r["outbound"]["db_client_differing_by_type"])),
+            "db_server_message_types_differing": dict(collections.Counter(
+                t for r in rs for t in r["outbound"]["db_server_differing_by_type"])),
+            "ctl": ctl, "trace": trace,
         }
     # baseline: how often a plain re-run matches the first plain run
     for build in BUILDS:
         for c in (1, 16):
-            rs = [r for r in rows if r["method"] == "baseline" and r["build"] == build and r["clients"] == c]
+            rs = [r for r in rows if r.get("phase") == "identity" and r["method"] == "baseline"
+                  and r["build"] == build and r["clients"] == c]
             ref = responses(f"{WORK}/baseline/{build}/c{c}/rep0/responses.jsonl")
             same = 0
             for r in rs[1:]:
@@ -708,6 +891,16 @@ def summarize(out, quick):
                 same += got == ref and r["db"]["full"] == rs[0]["db"]["full"]
             S["replay"][f"{build}-baseline-c{c}"] = {"replays": len(rs) - 1, "identical": same,
                                                      "note": "plain re-runs compared with the first plain run"}
+    ar = [r for r in rows if r.get("cell") == "go-canary-atrandom"]
+    if ar:
+        S["atrandom_experiment"] = {"replays": len(ar), "warehouse_same": stats3([r["compare"]["warehouse_same"] for r in ar]),
+                                    "compare_with": "replay.go-control-c1.warehouse_same"}
+    S["checks"] = {"runs": len(rows), "load_errors": sum(r["load"]["errors"] for r in rows),
+                   "runs_with_unexpected_rows": sum(r["db"]["rows"] != r["expected_rows"] for r in rows),
+                   "control_replays_with_real_wall_reads": sum(1 for r in rows if r["ctl"] and r["mode"] == "replay"
+                                                               and r.get("canary") != "clock" and r["ctl"]["wall_real"]),
+                   "control_replays_with_real_random_bytes": sum(1 for r in rows if r["ctl"] and r["mode"] == "replay"
+                                                                 and r.get("canary") != "random" and r["ctl"]["random_real"])}
     with open(f"{out}/summary.json", "w") as f:
         json.dump(S, f, indent=1)
     with open(f"{out}/summary.md", "w") as f:
@@ -722,8 +915,12 @@ def fmt(s, digits=0):
 
 def render_md(S):
     T = S["timing"]
-    lines = ["# Results", "", "Requests per second and 99th-percentile latency in ms: median (min-max) over the runs; "
-             "identical: replays whose 1,000 response bodies and database content are byte-identical to the recording.", ""]
+    t0 = next(iter(T.values()), {})
+    lines = ["# Results", "",
+             f"Timing: requests per second and 99th-percentile latency in ms, median (min-max) over the repetitions; "
+             f"each run sends {t0.get('warmup')} untimed warm-up requests, then {t0.get('timed_requests')} timed ones. "
+             "Identical: replays whose 1,000 response bodies and database content are byte-identical to the "
+             "recording; replay i replays recording i mod the number of recordings.", ""]
     lines.append("| build | method | clients | rps | p99 ms | record rps | record p99 ms | replay rps | replay p99 ms | identical | identical if service-generated fields were masked |")
     lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
     for build in BUILDS:
@@ -736,8 +933,7 @@ def render_md(S):
                 cellname = f"{build}-{method}-c{c}"
                 rp = S["replay"].get(cellname, {})
                 rpc = rp.get("replay_clients", c)
-                rep = T.get(f"{build}|{method}|c{rpc}|replay", {}) if method != "control-serial" else \
-                    T.get(f"{build}|{method}|c1|replay", {})
+                rep = T.get(f"{build}|{method}|c{rpc}|replay", {})
                 ident = f"{rp['identical']}/{rp['replays']}" if rp else "n/a"
                 identm = f"{rp['identical_masked']}/{rp['replays']}" if rp.get("identical_masked") is not None else "n/a"
                 lines.append(f"| {build} | {method} | {c} | {fmt(plain.get('rps'))} | {fmt(plain.get('p99_ms'), 2)} | "
@@ -754,10 +950,24 @@ def render_md(S):
         lines.append("")
         for k, v in r["sources"].items():
             lines.append(f"- {k}: {v['replays']} replays, {v['requests']} requests")
+        lines.append(f"- recordings replayed (recording: replays, identical): "
+                     + ", ".join(f"{k}: {v['replays']}, {v['identical']}" for k, v in r["recordings"].items()))
+        lines.append(f"- creates whose warehouse equals the recorded one, per replay: {fmt(r['warehouse_same'])}")
         lines.append(f"- downstream requests matched: {r['downstream_matches']}")
-        lines.append(f"- replays whose database traffic from the service matched the recording message for message: "
-                     f"{r['replays_with_db_traffic_identical']}/{r['replays']}")
-        lines.append(f"- server-side database message types that differed: {r['db_server_message_types_differing']}")
+        lines.append(f"- replays whose database query traffic (all client messages but Terminate) matched the "
+                     f"recording message for message, both ways: {r['replays_with_db_query_traffic_identical']}/{r['replays']}")
+        lines.append(f"- replays whose connection teardown (Terminate messages) matched: "
+                     f"{r['replays_with_db_teardown_identical']}/{r['replays']}; Terminate messages per recording "
+                     f"{dict(r['db_teardown_messages_recording'])}, per replay {dict(r['db_teardown_messages_replay'])} "
+                     "(count: replays)")
+        lines.append(f"- database client message types that differed (type: replays): {r['db_client_message_types_differing']}")
+        lines.append(f"- database server message types that differed (type: replays): {r['db_server_message_types_differing']}")
+        if r.get("trace"):
+            for kind, label in (("W", "wall-clock reads"), ("R", "random reads")):
+                t = r["trace"][kind]
+                lines.append(f"- {label}, position by position against the recording: recorded {fmt(t['recorded'])}, "
+                             f"replayed {fmt(t['replayed'])}, same call {fmt(t['same_call'])}, same thread "
+                             f"{fmt(t['same_thread'])}, threads {fmt(t['threads'])}; calls {t['calls_in_first_replay']}")
         if r["ctl"]:
             c = r["ctl"]
             lines.append(f"- control counters (min-max per replay): wall reads replayed {c['wall_replayed']['min']}-{c['wall_replayed']['max']}, "
@@ -770,7 +980,6 @@ def render_md(S):
 
 
 def main():
-    global log_fh
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--quick", action="store_true")
@@ -781,12 +990,12 @@ def main():
     if a.summarize_only:
         summarize(a.out, a.quick)
         return
-    log_fh = open(f"{a.out}/bench.log", "w")
     subprocess.run(["sudo", "mkdir", "-p", RUNSC_ROOT], check=True)
     versions(a.out)
     b = Bench(a.out, a.quick)
     try:
         probes(a.out)
+        terminate_probe(a.out)
         b.run()
     finally:
         Pricing.ensure(False)

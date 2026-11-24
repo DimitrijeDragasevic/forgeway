@@ -73,6 +73,19 @@ func main() {
 	}
 	db.SetMaxOpenConns(16)
 	db.SetMaxIdleConns(16)
+	// Open all 16 connections before serving, as the Python build's pool
+	// does, so no timed request waits for a connection to be set up.
+	var conns []*sql.Conn
+	for i := 0; i < 16; i++ {
+		c, err := db.Conn(context.Background())
+		if err != nil {
+			log.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+	for _, c := range conns {
+		c.Close()
+	}
 	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 16}}
 
 	mux := http.NewServeMux()

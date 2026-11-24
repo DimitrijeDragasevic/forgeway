@@ -450,57 +450,74 @@ func load(args []string) {
 	reqFile := fs.String("requests", "", "requests (JSON lines)")
 	target := fs.String("target", "http://127.0.0.1:8080", "base URL")
 	clients := fs.Int("clients", 1, "concurrent clients")
+	warmup := fs.Int("warmup", 0, "the first N requests are sent and finished before the timer starts and are not timed")
 	outFile := fs.String("out", "", "responses (JSON lines)")
 	fs.Parse(args)
 
 	reqs := readJSONL[loadReq](*reqFile)
 	resps := make([]loadResp, len(reqs))
-	var next atomic.Int64
 	var errors atomic.Int64
-	var wg sync.WaitGroup
-	t0 := time.Now()
-	for c := 0; c < *clients; c++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cl := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 1, DisableCompression: true}, Timeout: 30 * time.Second}
-			for {
-				i := int(next.Add(1)) - 1
-				if i >= len(reqs) {
-					return
-				}
-				q := reqs[i]
-				r, _ := http.NewRequest(q.Method, *target+q.Path, bytes.NewReader(q.Body))
-				if q.Method == "POST" {
-					r.Header.Set("Content-Type", "application/json")
-				}
-				r.Header.Set("X-Req-Idx", strconv.Itoa(q.Idx))
-				start := time.Now()
-				resp, err := cl.Do(r)
-				lr := loadResp{Idx: q.Idx, Start: start.UnixNano()}
-				if err != nil {
-					lr.Status, lr.Body = 599, []byte(err.Error())
-					errors.Add(1)
-				} else {
-					lr.Body, _ = io.ReadAll(resp.Body)
-					resp.Body.Close()
-					lr.Status = resp.StatusCode
-					if resp.StatusCode != 200 {
-						errors.Add(1)
-					}
-				}
-				lr.End = time.Now().UnixNano()
-				resps[i] = lr
-			}
-		}()
+	cls := make([]*http.Client, *clients)
+	for c := range cls {
+		cls[c] = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 1, DisableCompression: true}, Timeout: 30 * time.Second}
 	}
-	wg.Wait()
+	// send runs reqs[from:to] on all clients and returns when every one has finished.
+	send := func(from, to int) {
+		var next atomic.Int64
+		next.Store(int64(from))
+		var wg sync.WaitGroup
+		for c := 0; c < *clients; c++ {
+			wg.Add(1)
+			go func(cl *http.Client) {
+				defer wg.Done()
+				for {
+					i := int(next.Add(1)) - 1
+					if i >= to {
+						return
+					}
+					q := reqs[i]
+					r, _ := http.NewRequest(q.Method, *target+q.Path, bytes.NewReader(q.Body))
+					if q.Method == "POST" {
+						r.Header.Set("Content-Type", "application/json")
+					}
+					r.Header.Set("X-Req-Idx", strconv.Itoa(q.Idx))
+					start := time.Now()
+					resp, err := cl.Do(r)
+					lr := loadResp{Idx: q.Idx, Start: start.UnixNano()}
+					if err != nil {
+						lr.Status, lr.Body = 599, []byte(err.Error())
+						errors.Add(1)
+					} else {
+						lr.Body, _ = io.ReadAll(resp.Body)
+						resp.Body.Close()
+						lr.Status = resp.StatusCode
+						if resp.StatusCode != 200 {
+							errors.Add(1)
+						}
+					}
+					lr.End = time.Now().UnixNano()
+					resps[i] = lr
+				}
+			}(cls[c])
+		}
+		wg.Wait()
+	}
+	w0 := min(*warmup, len(reqs))
+	send(0, w0)
+	t0 := time.Now()
+	send(w0, len(reqs))
 	wall := time.Since(t0).Seconds()
 
-	lat := make([]float64, len(resps))
-	for i, r := range resps {
+	timed := resps[w0:]
+	lat := make([]float64, len(timed))
+	slowest := 0
+	for i, r := range timed {
 		lat[i] = float64(r.End-r.Start) / 1e6
+		if lat[i] > lat[slowest] {
+			slowest = i
+		}
 	}
+	slowestStart := float64(timed[slowest].Start-t0.UnixNano()) / 1e9
 	sort.Float64s(lat)
 	pct := func(p float64) float64 { return lat[int(math.Ceil(p*float64(len(lat))))-1] }
 
@@ -516,7 +533,8 @@ func load(args []string) {
 	w.Flush()
 	f.Close()
 	json.NewEncoder(os.Stdout).Encode(map[string]any{
-		"requests": len(reqs), "clients": *clients, "errors": errors.Load(), "wall_s": wall,
-		"rps": float64(len(reqs)) / wall, "p50_ms": pct(0.50), "p99_ms": pct(0.99), "max_ms": lat[len(lat)-1],
+		"requests": len(timed), "warmup": w0, "clients": *clients, "errors": errors.Load(), "wall_s": wall,
+		"t0_unix_ns": t0.UnixNano(), "slowest_start_s": slowestStart,
+		"rps": float64(len(timed)) / wall, "p50_ms": pct(0.50), "p99_ms": pct(0.99), "max_ms": lat[len(lat)-1],
 	})
 }
