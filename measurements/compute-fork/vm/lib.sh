@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Helpers shared by measure.sh (sourced, not run).
 
 # Network for microVM copy $1: namespace mf$1 holds tap0 (172.16.0.1/30, the
@@ -65,3 +66,12 @@ fc_api() { # copy method path [json]
 }
 
 meminfo_kb() { awk -v k="$1:" '$1==k {print $2}' /proc/meminfo; }
+
+# The /proc/meminfo fields the memory samples keep, as one JSON object (kB).
+# SecPageTables holds the stage-2 page tables KVM keeps for each guest.
+meminfo_json() {
+  awk 'BEGIN { printf "{" }
+    $1 ~ /^(MemTotal|MemFree|MemAvailable|Cached|Mapped|AnonPages|Shmem|Slab|SUnreclaim|KernelStack|PageTables|SecPageTables):$/ {
+      sub(":", "", $1); printf "%s\"%s\":%s", (n++ ? "," : ""), $1, $2 }
+    END { print "}" }' /proc/meminfo
+}

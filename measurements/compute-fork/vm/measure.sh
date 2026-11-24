@@ -6,13 +6,16 @@
 #
 # Methods:
 #   container  cold `podman run` of the image (method 1, the baseline)
-#   criu       `podman container checkpoint --export` once, then
+#   criu       `podman container checkpoint --export`, then
 #              `podman container restore --import` (CRIU underneath) (method 2)
 #   microvm    Firecracker: cold boot, and snapshot load (method 3)
 #
-# Every timing is taken by `mftool probe`: the clock starts just before the
-# start or restore command is executed and stops when GET /state first
-# answers 200.
+# Every start and restore is timed by `mftool probe`: the clock starts just
+# before the command is executed and stops when GET /state first answers 200.
+# The probe sends a new request every 2 ms, with no limit on how many are in
+# flight, until one is answered. Every duration in the samples is a difference
+# of readings of the monotonic clock; wall-clock readings are kept only to
+# place a moment against wall-clock logs (conntrack events, packet captures).
 set -euo pipefail
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 source "$SRC/vm/config.sh"
@@ -28,19 +31,32 @@ while (($#)); do
   shift
 done
 [[ -n $OUT ]] || { echo "--out is required" >&2; exit 2; }
-if ((QUICK)); then RUNS=1 SERIES=1 COPIES=10 TRIALS=3; else RUNS=5 SERIES=5 COPIES=50 TRIALS=20; fi
+# RUNS: timed cold starts and restores per build and cache state. SERIES: copy
+# series per build and probe mode. SNAPS: snapshot creations per build.
+# WRITE_REPS: repetitions of the write-load memory measurement at each count
+# in WRITE_COPIES.
+if ((QUICK)); then
+  RUNS=1 SERIES=1 COPIES=10 TRIALS=3 SNAPS=2 WRITE_REPS=1 WRITE_COPIES=(1 3)
+else
+  RUNS=5 SERIES=5 COPIES=50 TRIALS=20 SNAPS=5 WRITE_REPS=3 WRITE_COPIES=(1 8)
+fi
 BUILDS=(go python)
 RUN=/run/mf-compute-fork
 MFT=$STATE/bin/mftool
 EXPECTED=$(<"$STATE/dataset.sha256")
 # Stop adding copies when MemAvailable would fall below this after one more.
 RESERVE_KB=$((400 * 1024))
+# Memory each copy writes in the write-load measurement (POST /dirty).
+DIRTY_MIB=64
+# Packet capture on copies 1, 1+PCAP_EVERY, 1+2*PCAP_EVERY, ... of every
+# Firecracker series.
+PCAP_EVERY=5
 SAMPLES=$OUT/samples.jsonl
 FAILS=0
 # A copy that answered its first request with the right state but then does not
 # answer /verify within VERIFY_TIMEOUT is counted as wedged, not failed: the
 # single-threaded Python server has no read timeout, so a half-open connection
-# blocks it for good. Normal /verify takes at most ~2 s (restored microVM).
+# blocks it for good.
 WEDGED=0 LAST_WEDGED=0
 declare -A CRIU_INSTANCE=()
 VERIFY_TIMEOUT=30
@@ -48,13 +64,26 @@ VERIFY_TIMEOUT=30
 HTTP_TIMEOUT=10
 hcurl() { curl -fsS --max-time "$HTTP_TIMEOUT" "$@"; }
 
-mkdir -p "$OUT" "$RUN"
+mkdir -p "$OUT" "$OUT/pcap" "$RUN"
 : >"$SAMPLES"
 
 say() { printf '[measure] %s\n' "$*" >&2; }
-now_ns() { date +%s%N; }
 drop_caches() { sync; echo 3 >/proc/sys/vm/drop_caches; }
 emit() { jq -cn "$@" >>"$SAMPLES"; }
+fail_check() { say "FAILED: $*"; FAILS=$((FAILS + 1)); }
+
+# Clocks. mono_ns reads CLOCK_MONOTONIC (shared by every process in the VM);
+# clocks_json reads it together with the wall clock.
+mono_ns() { local m w; read -r m w < <("$MFT" now); echo "$m"; }
+clocks_json() { local m w; read -r m w < <("$MFT" now); echo "{\"mono_ns\":$m,\"wall_ns\":$w}"; }
+# elapsed START_MONO_NS LABEL: sets ELAPSED_MS and ELAPSED_US since START. A
+# negative duration cannot happen on the monotonic clock; if one appears, the
+# measurement is broken and the run fails its checks.
+elapsed() {
+  local d=$(($(mono_ns) - $1))
+  ELAPSED_MS=$((d / 1000000)) ELAPSED_US=$((d / 1000))
+  ((d >= 0)) || fail_check "negative duration $d ns ($2)"
+}
 
 cleanup() {
   local ids
@@ -63,10 +92,11 @@ cleanup() {
   pkill -9 -x mftool 2>/dev/null || true
   pkill -9 -x firecracker 2>/dev/null || true
   pkill -x conntrack 2>/dev/null || true
+  pkill -x tcpdump 2>/dev/null || true
   for ns in $(ip netns list 2>/dev/null | awk '$1 ~ /^mf[0-9]+$/ {print $1}'); do
     fc_net_down "${ns#mf}"
   done
-  rm -f "$RUN"/fc*.sock "$RUN"/fc*.pid
+  rm -f "$RUN"/fc*.sock "$RUN"/fc*.pid "$RUN"/cap*
 }
 trap cleanup EXIT
 # A dropped SSH session (the host side killed or the host asleep) sends HUP;
@@ -75,70 +105,78 @@ trap 'exit 129' HUP INT TERM
 
 # record KIND METHOD BUILD VARIANT RUN COPY PROBE_JSON WANT_COUNTER WANT_INSTANCE URL [EXTRA_JSON]
 # Checks the first response against the expected state, asks the service to
-# re-hash the data it holds (/verify), and appends one sample.
+# re-hash the data it holds (/verify), and appends one sample. The probe's own
+# figures (attempts, the answered request's number and send time, how the other
+# requests ended, clock readings) are kept under "probe".
 record() {
   local kind=$1 method=$2 build=$3 variant=$4 run=$5 copy=$6 res=$7 wc=$8 wi=$9 url=${10} extra=${11:-'{}'}
   [[ -n $res ]] || res='{"ok":false,"error":"probe printed nothing"}'
-  local t0 vsum vms line vrc=0
-  t0=$(now_ns)
+  local t0 vsum vns line vrc=0
+  t0=$(mono_ns)
   vsum=$(curl -fsS --max-time "$VERIFY_TIMEOUT" "$url/verify") || vrc=$?
   if ((vrc == 28)); then vsum=timeout
   elif ((vrc)); then vsum=error
   else vsum=$(jq -r .checksum <<<"$vsum" 2>/dev/null) || vsum=error
   fi
-  vms=$((($(now_ns) - t0) / 1000000))
+  vns=$(($(mono_ns) - t0))
   line=$(jq -cn --argjson r "$res" --argjson x "$extra" \
     --arg kind "$kind" --arg method "$method" --arg build "$build" --arg variant "$variant" \
     --argjson run "$run" --argjson copy "$copy" --argjson wc "$wc" --arg wi "$wi" \
-    --arg exp "$EXPECTED" --arg vsum "$vsum" --argjson vms "$vms" '
+    --arg exp "$EXPECTED" --arg vsum "$vsum" --argjson vns "$vns" '
     ($r.body // {}) as $s
     | {kind: $kind, method: $method, build: $build, variant: $variant, run: $run, copy: $copy,
        ok: ($r.ok == true), error: $r.error,
        first_response_ms: $r.first_response_ms, cmd_exit_ms: $r.cmd_exit_ms, cmd_rc: $r.cmd_rc,
+       probe: ($r | del(.ok, .error, .body, .first_response_ms, .cmd_exit_ms, .cmd_rc)),
        counter: $s.counter, instance: $s.instance,
        counter_ok: ($s.counter == $wc),
        checksum_ok: ($s.checksum == $exp),
        instance_ok: (if $wi == "" then ($s.instance != null) else ($s.instance == $wi) end),
-       verify_ok: ($vsum == $exp), verify_ms: $vms, verify_timeout_s: '"$VERIFY_TIMEOUT"'}
+       verify_ok: ($vsum == $exp), verify_ms: (($vns / 1000 | floor) / 1000),
+       verify_timeout_s: '"$VERIFY_TIMEOUT"'}
+    | .durations_ok = ([.first_response_ms, .cmd_exit_ms, .verify_ms, .probe.answered_sent_ms,
+                        .probe.probe_start_ms, .probe.first_response_from_cmd_start_ms]
+                       | map(select(. != null)) | all(. >= 0))
     | .wedged = (.ok and $vsum == "timeout")
-    | .state_ok = (.ok and .cmd_rc == 0 and .counter_ok and .checksum_ok and .instance_ok and (.verify_ok or .wedged))
+    | .state_ok = (.ok and .cmd_rc == 0 and .counter_ok and .checksum_ok and .instance_ok
+                   and (.verify_ok or .wedged) and .durations_ok)
     | . + $x')
   echo "$line" >>"$SAMPLES"
   local fr sok
   fr=$(jq -r '.first_response_ms // "-"' <<<"$line")
   sok=$(jq -r .state_ok <<<"$line")
   say "$method $build $kind $variant run=$run copy=$copy first_response_ms=$fr state_ok=$sok"
-  LAST_WEDGED=0
+  LAST_WEDGED=0 LAST_SAMPLE=$line
   if [[ $(jq -r .wedged <<<"$line") == true ]]; then
     LAST_WEDGED=1 WEDGED=$((WEDGED + 1))
     say "WEDGED (answered with its state, then no answer to /verify within ${VERIFY_TIMEOUT} s): $line"
   fi
-  if [[ $sok != true ]]; then
-    FAILS=$((FAILS + 1))
-    say "FAILED: $line"
-  fi
+  [[ $(jq -r .durations_ok <<<"$line") == true ]] || say "negative duration in: $line"
+  [[ $sok == true ]] || fail_check "$line"
 }
 
-# mem_sample METHOD BUILD VARIANT SERIES COPIES BASE_AVAIL_KB "MAIN_PIDS" ["OVERHEAD_PIDS"]
+# mem_sample METHOD BUILD VARIANT SERIES COPIES BASE_MEMINFO_JSON "MAIN_PIDS" ["OVERHEAD_PIDS"]
 # Proportional set size of the processes that hold each copy (MAIN), plus
-# per-copy helper processes (OVERHEAD, e.g. conmon) kept separate.
+# per-copy helper processes (OVERHEAD, e.g. conmon) kept separate, and the
+# change of the kept /proc/meminfo fields since BASE.
 mem_sample() {
   local method=$1 build=$2 variant=$3 series=$4 n=$5 base=$6 main=$7 over=${8:-}
-  local pm po='{}' avail
+  local pm po='{}'
   pm=$($MFT pss $main)
   [[ -z $over ]] || po=$($MFT pss $over)
-  avail=$(meminfo_kb MemAvailable)
   emit --argjson pm "$pm" --argjson po "$po" --arg method "$method" --arg build "$build" \
     --arg variant "$variant" --argjson series "$series" --argjson n "$n" \
-    --argjson base "$base" --argjson avail "$avail" '
+    --argjson base "$base" --argjson now "$(meminfo_json)" '
     def sum(f): [.[] | f] | add // 0;
     {kind: "memory", method: $method, build: $build, variant: $variant, series: $series, copies: $n,
      processes: ($pm | length),
      pss_kb: ($pm | sum(.Pss)), pss_anon_kb: ($pm | sum(.Pss_Anon)), pss_file_kb: ($pm | sum(.Pss_File)),
      rss_kb: ($pm | sum(.Rss)), private_kb: ($pm | sum(.Private_Clean + .Private_Dirty)),
+     private_dirty_kb: ($pm | sum(.Private_Dirty)),
      overhead_pss_kb: ($po | sum(.Pss)),
-     memavailable_kb: $avail, memavailable_drop_kb: ($base - $avail)}'
-  say "$method $build memory copies=$n pss_mb=$(( $(jq -r '[.[].Pss]|add' <<<"$pm") / 1024 ))"
+     meminfo_kb: $now, meminfo_change_kb: ($now | with_entries(.value -= $base[.key])),
+     memavailable_kb: $now.MemAvailable, memavailable_drop_kb: ($base.MemAvailable - $now.MemAvailable)}'
+  say "$method $build memory $variant copies=$n pss_mb=$(( $(jq -r '[.[].Pss]|add' <<<"$pm") / 1024 ))"
 }
 
 # room_for_one_more BASE_AVAIL_KB COPIES_SO_FAR: is there memory for another copy?
@@ -151,10 +189,11 @@ room_for_one_more() {
   ((avail - per > RESERVE_KB))
 }
 
-# independence METHOD BUILD SERIES N URL_FN: advance copy 1, read copies 2 and N.
+# independence METHOD BUILD SERIES N MODE URL_FN COPIES...: advance the first
+# copy, read the next one and the last one.
 independence() {
-  local method=$1 build=$2 series=$3 n=$4 urlfn=$5
-  shift 5
+  local method=$1 build=$2 series=$3 n=$4 mode=$5 urlfn=$6
+  shift 6
   local u=("$@") # copies that are not wedged, in restore order
   ((${#u[@]} >= 2)) || return 0
   local a=${u[0]} p=${u[1]} z=${u[${#u[@]} - 1]} ca cp cz
@@ -164,13 +203,22 @@ independence() {
   ca=${ca:-null} cp=${cp:-null} cz=${cz:-null}
   local ok=false
   [[ $ca == $((COUNTER_TARGET + 1)) && $cp == "$COUNTER_TARGET" && $cz == "$COUNTER_TARGET" ]] && ok=true
-  emit --arg method "$method" --arg build "$build" --argjson series "$series" --argjson n "$n" \
+  emit --arg method "$method" --arg build "$build" --argjson series "$series" --argjson n "$n" --arg mode "$mode" \
     --argjson a "$a" --argjson p "$p" --argjson z "$z" \
     --argjson ca "$ca" --argjson cp "$cp" --argjson cz "$cz" --argjson ok "$ok" \
-    '{kind: "independence", method: $method, build: $build, series: $series, copies: $n,
+    '{kind: "independence", method: $method, build: $build, series: $series, probe_mode: $mode, copies: $n,
       advanced_copy: $a, advanced_counter: $ca, read_copies: [$p, $z], read_counters: [$cp, $cz], ok: $ok}'
   say "$method $build independence: copy$a=$ca after inc, copy$p=$cp copy$z=$cz ok=$ok"
-  [[ $ok == true ]] || FAILS=$((FAILS + 1))
+  [[ $ok == true ]] || fail_check "$method $build series $series ($mode): copies not independent"
+}
+
+# dirty_all URL...: the write load, POST /dirty?mib=DIRTY_MIB to every copy.
+dirty_all() {
+  local u d
+  for u in "$@"; do
+    d=$(hcurl -X POST "$u/dirty?mib=$DIRTY_MIB" | jq .dirty_mib) || d=
+    [[ $d == "$DIRTY_MIB" ]] || fail_check "write load: $u answered '$d' to /dirty?mib=$DIRTY_MIB"
+  done
 }
 
 advance_counter() { # url
@@ -192,6 +240,16 @@ podman_load_ms() { # container: the service's own load time from its log
   podman logs "$1" 2>&1 | sed -n 's/.*mf: loaded [0-9]* bytes and hashed them in \([0-9]*\) ms.*/\1/p' | tail -1
 }
 
+# listen_counters CONTAINER: TCP listen-queue counters of the container's own
+# network namespace (connection attempts the listener's queue had no room for).
+listen_counters() {
+  local pid out
+  pid=$(podman inspect -f '{{.State.Pid}}' "$1" 2>/dev/null) || { echo null; return; }
+  out=$(nsenter -t "$pid" -n nstat -asz TcpExtListenOverflows TcpExtListenDrops 2>/dev/null |
+    awk 'BEGIN { printf "{" } /^TcpExt/ { printf "%s\"%s\":%s", (n++ ? "," : ""), $1, $2 } END { print "}" }')
+  echo "${out:-null}"
+}
+
 # ---------------------------------------------------------------- method 1 --
 container_cold() { # build variant run
   local b=$1 v=$2 r=$3 name=mf-cold url=http://127.0.0.1:18080 res load pids
@@ -203,14 +261,14 @@ container_cold() { # build variant run
   record start container "$b" "$v" "$r" 1 "$res" 0 "" "$url" "{\"service_load_ms\":${load:-null}}"
   if [[ $v == warm && $r == 1 ]]; then
     pids=$(podman inspect -f '{{.State.Pid}} {{.State.ConmonPid}}' "$name")
-    mem_sample container "$b" cold 0 1 "$(meminfo_kb MemAvailable)" "${pids% *}" "${pids#* }"
+    mem_sample container "$b" cold 0 1 "$(meminfo_json)" "${pids% *}" "${pids#* }"
   fi
   podman rm -f -t 0 "$name" >/dev/null
 }
 
 # ---------------------------------------------------------------- method 2 --
-criu_snapshot() { # build -> sets SRC_INSTANCE
-  local b=$1 url=http://127.0.0.1:18080 st t0 ms stats
+criu_snapshot() { # build rep -> sets SRC_INSTANCE; each rep replaces the checkpoint
+  local b=$1 rep=$2 url=http://127.0.0.1:18080 st t0 stats socks
   podman rm -f -t 0 mf-src >/dev/null 2>&1 || true
   $MFT probe -url "$url/state" -- podman run -d --name mf-src -p 127.0.0.1:18080:8080 "localhost/mf-svc-$b" >/dev/null
   st=$(advance_counter "$url")
@@ -219,24 +277,22 @@ criu_snapshot() { # build -> sets SRC_INSTANCE
   # The source's TCP sockets just before the checkpoint. It is taken without
   # --tcp-established, so CRIU would refuse to dump an established connection;
   # the list shows what the image can hold (expected: the listening socket only).
-  local socks
   socks=$(nsenter -t "$(podman inspect -f '{{.State.Pid}}' mf-src)" -n ss -tanH | jq -Rsc 'split("\n") | map(select(length > 0))')
-  t0=$(now_ns)
+  t0=$(mono_ns)
   stats=$(podman container checkpoint --export "$STATE/ckpt-$b.tar" --compress none --print-stats mf-src)
-  ms=$((($(now_ns) - t0) / 1000000))
-  emit --arg build "$b" --argjson ms "$ms" --argjson st "$st" --argjson sz "$(file_sizes "$STATE/ckpt-$b.tar")" \
-    --argjson stats "$stats" --argjson socks "$socks" \
-    '{kind: "snapshot", method: "criu", build: $build, create_ms: $ms, source_state: $st,
+  elapsed "$t0" "criu checkpoint"
+  emit --arg build "$b" --argjson rep "$rep" --argjson ms "$ELAPSED_MS" --argjson st "$st" \
+    --argjson sz "$(file_sizes "$STATE/ckpt-$b.tar")" --argjson stats "$stats" --argjson socks "$socks" \
+    '{kind: "snapshot", method: "criu", build: $build, rep: $rep, create_ms: $ms, source_state: $st,
       files: ["checkpoint tar (podman --export, --compress none)"], podman_stats: $stats,
       checkpoint_tcp_established_option: false, source_tcp_sockets_at_checkpoint: $socks} + $sz'
-  say "criu $b checkpoint: ${ms} ms, $(stat -c %s "$STATE/ckpt-$b.tar") bytes"
+  say "criu $b checkpoint $rep: ${ELAPSED_MS} ms, $(stat -c %s "$STATE/ckpt-$b.tar") bytes"
   # TIME-WAIT entries (from the /inc calls) belong to the kernel, not to the
   # process, so there is nothing of them in the image; any other state than
   # those and the listener would be a connection the image could carry.
   if jq -e '(map(select(startswith("LISTEN"))) | length) != 1
             or any(.[]; (startswith("LISTEN") or startswith("TIME-WAIT")) | not)' <<<"$socks" >/dev/null; then
-    say "FAILED: at checkpoint the source held a TCP socket other than its listener (and kernel TIME-WAIT entries): $socks"
-    FAILS=$((FAILS + 1))
+    fail_check "at checkpoint the source held a TCP socket other than its listener (and kernel TIME-WAIT entries): $socks"
   fi
   podman rm -f -t 0 mf-src >/dev/null
 }
@@ -256,19 +312,29 @@ criu_restore() { # kind build variant run copy name port [extra-json]
       criu_pages_restored: .container_statistics[0].criu_statistics.pages_restored}' 2>/dev/null) || stats='{}'
   [[ -n $stats ]] || stats='{}'
   record "$kind" criu "$b" "$v" "$r" "$k" "$res" "$COUNTER_TARGET" "$SRC_INSTANCE" "$url" \
-    "$(jq -cn --argjson a "$stats" --argjson b "$extra" '$a + $b')"
+    "$(jq -cn --argjson a "$stats" --argjson b "$extra" '{probe_mode: "during"} + $a + $b')"
 }
 
 criu_url() { echo "http://127.0.0.1:$((19000 + $1))"; }
 
+criu_pids() { # n -> sets MAIN_PIDS and OVER_PIDS of copies 1..n
+  local i pids
+  MAIN_PIDS='' OVER_PIDS=''
+  for ((i = 1; i <= $1; i++)); do
+    pids=$(podman inspect -f '{{.State.Pid}} {{.State.ConmonPid}}' "mf-cp$i")
+    MAIN_PIDS+="${pids% *} " OVER_PIDS+="${pids#* } "
+  done
+}
+
 criu_series() { # build series
-  local b=$1 s=$2 base n=0 k pids main over usable=()
-  base=$(meminfo_kb MemAvailable)
+  local b=$1 s=$2 base base_avail n=0 k usable=()
+  base=$(meminfo_json)
+  base_avail=$(jq .MemAvailable <<<"$base")
   for ((k = 1; k <= COPIES; k++)); do
-    if ! room_for_one_more "$base" "$n"; then
+    if ! room_for_one_more "$base_avail" "$n"; then
       emit --arg build "$b" --argjson s "$s" --argjson n "$n" --argjson avail "$(meminfo_kb MemAvailable)" \
-        '{kind: "limit", method: "criu", build: $build, series: $s, copies_reached: $n, memavailable_kb: $avail,
-          reason: "MemAvailable would fall below the 400 MiB reserve with one more copy"}'
+        '{kind: "limit", method: "criu", build: $build, series: $s, probe_mode: "during", copies_reached: $n,
+          memavailable_kb: $avail, reason: "MemAvailable would fall below the 400 MiB reserve with one more copy"}'
       say "criu $b series $s: memory full after $n copies"
       break
     fi
@@ -276,23 +342,31 @@ criu_series() { # build series
     ((LAST_WEDGED)) || usable+=("$k")
     n=$k
     if ((k == 1 || k == 10 || k == 50 || k == COPIES)); then
-      main= over=
-      for ((i = 1; i <= k; i++)); do
-        pids=$(podman inspect -f '{{.State.Pid}} {{.State.ConmonPid}}' "mf-cp$i")
-        main+="${pids% *} " over+="${pids#* } "
-      done
-      mem_sample criu "$b" copies "$s" "$k" "$base" "$main" "$over"
+      criu_pids "$k"
+      mem_sample criu "$b" copies "$s" "$k" "$base" "$MAIN_PIDS" "$OVER_PIDS"
     fi
   done
   if ((n != 1 && n != 10 && n != 50 && n != COPIES && n > 0)); then
-    main= over=
-    for ((i = 1; i <= n; i++)); do
-      pids=$(podman inspect -f '{{.State.Pid}} {{.State.ConmonPid}}' "mf-cp$i")
-      main+="${pids% *} " over+="${pids#* } "
-    done
-    mem_sample criu "$b" copies "$s" "$n" "$base" "$main" "$over"
+    criu_pids "$n"
+    mem_sample criu "$b" copies "$s" "$n" "$base" "$MAIN_PIDS" "$OVER_PIDS"
   fi
-  independence criu "$b" "$s" "$n" criu_url "${usable[@]}"
+  independence criu "$b" "$s" "$n" during criu_url "${usable[@]}"
+  for ((k = 1; k <= n; k++)); do podman rm -f -t 0 "mf-cp$k" >/dev/null; done
+}
+
+# criu_write REP N: restore N copies, sample memory, make every copy write
+# DIRTY_MIB, sample again.
+criu_write() { # build rep n
+  local b=$1 rep=$2 n=$3 base k urls=()
+  base=$(meminfo_json)
+  for ((k = 1; k <= n; k++)); do
+    criu_restore write_copy "$b" warm "$rep" "$k" "mf-cp$k" $((19000 + k)) "{\"series\":$rep,\"write_copies\":$n}"
+    urls+=("$(criu_url "$k")")
+  done
+  criu_pids "$n"
+  mem_sample criu "$b" before_write "$rep" "$n" "$base" "$MAIN_PIDS" "$OVER_PIDS"
+  dirty_all "${urls[@]}"
+  mem_sample criu "$b" after_write "$rep" "$n" "$base" "$MAIN_PIDS" "$OVER_PIDS"
   for ((k = 1; k <= n; k++)); do podman rm -f -t 0 "mf-cp$k" >/dev/null; done
 }
 
@@ -312,13 +386,13 @@ microvm_cold() { # build variant run
   load=$(fc_guest_load_ms 0)
   record start microvm "$b" "$v" "$r" 1 "$res" 0 "" "$url" "{\"service_load_ms\":${load:-null}}"
   if [[ $v == warm && $r == 1 ]]; then
-    mem_sample microvm "$b" cold 0 1 "$(meminfo_kb MemAvailable)" "$(<"$RUN/fc0.pid")"
+    mem_sample microvm "$b" cold 0 1 "$(meminfo_json)" "$(<"$RUN/fc0.pid")"
   fi
   fc_kill 0
 }
 
-microvm_snapshot() { # build -> sets SRC_INSTANCE
-  local b=$1 url st t0 ms cfg
+microvm_snapshot() { # build rep -> sets SRC_INSTANCE; each rep replaces the snapshot
+  local b=$1 rep=$2 url st t0 cfg
   url=$(fc_url 0)
   cfg=$(fc_config "$b")
   fc_kill 0
@@ -327,59 +401,129 @@ microvm_snapshot() { # build -> sets SRC_INSTANCE
   st=$(advance_counter "$url")
   SRC_INSTANCE=$(jq -r .instance <<<"$st")
   rm -f "$STATE/$b.vmstate" "$STATE/$b.mem"
-  t0=$(now_ns)
+  t0=$(mono_ns)
   fc_api 0 PATCH /vm '{"state":"Paused"}'
   fc_api 0 PUT /snapshot/create \
     "{\"snapshot_type\":\"Full\",\"snapshot_path\":\"$STATE/$b.vmstate\",\"mem_file_path\":\"$STATE/$b.mem\"}"
-  ms=$((($(now_ns) - t0) / 1000000))
-  emit --arg build "$b" --argjson ms "$ms" --argjson st "$st" \
+  elapsed "$t0" "microvm snapshot"
+  emit --arg build "$b" --argjson rep "$rep" --argjson ms "$ELAPSED_MS" --argjson st "$st" \
     --argjson sz "$(file_sizes "$STATE/$b.vmstate" "$STATE/$b.mem")" \
     --argjson mem "$(file_sizes "$STATE/$b.mem")" --argjson mib "$FC_MEM_MIB" \
-    '{kind: "snapshot", method: "microvm", build: $build, create_ms: $ms, source_state: $st,
+    '{kind: "snapshot", method: "microvm", build: $build, rep: $rep, create_ms: $ms, source_state: $st,
       files: ["vm state", "guest memory (\($mib) MiB guest)"], memory_file: $mem} + $sz'
-  say "microvm $b snapshot: ${ms} ms"
+  say "microvm $b snapshot $rep: ${ELAPSED_MS} ms"
   fc_kill 0
 }
 
-microvm_restore() { # kind build variant run copy [extra-json]
-  local kind=$1 b=$2 v=$3 r=$4 k=$5 extra=${6:-'{}'} url res load_us
+# Packet capture in copy k's network namespace, on every interface (tap0 to
+# the guest, veth0 from the client), headers only.
+pcap_start() { # copy
+  local k=$1 i
+  rm -f "$RUN/cap$k.pcap" "$RUN/cap$k.err"
+  # tcpdump with -i any writes LINUX_SLL2 frames, which pcap_summary.py reads.
+  ip netns exec "mf$k" tcpdump -i any -nn -U -s 160 -Z root -w "$RUN/cap$k.pcap" 2>"$RUN/cap$k.err" &
+  echo $! >"$RUN/cap$k.pid"
+  for ((i = 0; i < 300; i++)); do
+    grep -q 'listening on' "$RUN/cap$k.err" 2>/dev/null && return 0
+    sleep 0.01
+  done
+  fail_check "tcpdump did not start in mf$k: $(cat "$RUN/cap$k.err")"
+}
+
+pcap_stop() { # copy
+  local pid
+  pid=$(<"$RUN/cap$1.pid")
+  sleep 0.05 # the packets of the first answer reach the file
+  kill -INT "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  rm -f "$RUN/cap$1.pid"
+}
+
+# microvm_restore KIND BUILD VARIANT RUN COPY MODE [EXTRA_JSON]
+# MODE during: the probe starts with the restore command. MODE after: the
+# probe starts once the restore command has returned.
+microvm_restore() {
+  local kind=$1 b=$2 v=$3 r=$4 k=$5 mode=$6 extra=${7:-'{}'} url res load_us times neigh cap=0 after=
   url=$(fc_url "$k")
   fc_kill "$k"
   [[ $v != dropcache ]] || drop_caches
-  res=$($MFT probe -url "$url/state" -- \
+  [[ $mode == after ]] && after=-after
+  [[ $kind == copy ]] && (((k - 1) % PCAP_EVERY == 0)) && cap=1
+  # The namespace's neighbour entry for the guest address before this restore.
+  neigh=$(ip -n "mf$k" neigh show to 172.16.0.2 dev tap0 2>/dev/null | head -1) || neigh=
+  rm -f "$RUN/fc$k.times"
+  ((cap)) && pcap_start "$k"
+  res=$($MFT probe $after -url "$url/state" -- \
     "$MFT" fc-restore -ns "mf$k" -sock "$RUN/fc$k.sock" -snap "$STATE/$b.vmstate" -mem "$STATE/$b.mem" \
-    -log "$RUN/fc$k.log" -pidfile "$RUN/fc$k.pid") || true
+    -log "$RUN/fc$k.log" -pidfile "$RUN/fc$k.pid" -times "$RUN/fc$k.times") || true
+  ((cap)) && pcap_stop "$k"
   load_us=$(sed -n "s/.*'load snapshot' API request took \([0-9]*\) us.*/\1/p" "$RUN/fc$k.log" | tail -1)
+  times=$(cat "$RUN/fc$k.times" 2>/dev/null) || times=
   record "$kind" microvm "$b" "$v" "$r" "$k" "$res" "$COUNTER_TARGET" "$SRC_INSTANCE" "$url" \
-    "$(jq -cn --argjson x "$extra" --argjson l "${load_us:-null}" '{snapshot_load_api_ms: (if $l then $l / 1000 else null end)} + $x')"
+    "$(jq -cn --argjson x "$extra" --argjson l "${load_us:-null}" --argjson t "${times:-null}" \
+      --arg mode "$mode" --arg neigh "$neigh" --argjson cap "$cap" '
+      {probe_mode: $mode, snapshot_load_api_ms: (if $l then $l / 1000 else null end),
+       fc_restore_clocks: $t, neigh_before: $neigh, pcap: ($cap == 1)} + $x')"
+  if ((cap)); then
+    local ps
+    ps=$(python3 "$SRC/vm/pcap_summary.py" "$RUN/cap$k.pcap" <(ip -n "mf$k" -j link) <<<"$LAST_SAMPLE") ||
+      ps='{"error":"pcap_summary.py failed"}'
+    emit --argjson p "$ps" --arg build "$b" --argjson s "$r" --argjson k "$k" --arg mode "$mode" \
+      '{kind: "pcap", method: "microvm", build: $build, series: $s, copy: $k, probe_mode: $mode} + $p'
+    # Keep the raw capture of a copy that took longer than a second.
+    if jq -e '(.probe.first_response_from_cmd_start_ms // 0) > 1000' <<<"$LAST_SAMPLE" >/dev/null; then
+      cp "$RUN/cap$k.pcap" "$OUT/pcap/$b-series$r-copy$k-$mode.pcap"
+    fi
+    rm -f "$RUN/cap$k.pcap" "$RUN/cap$k.err"
+  fi
 }
 
-microvm_series() { # build series
-  local b=$1 s=$2 base n=0 k main usable=()
-  base=$(meminfo_kb MemAvailable)
+fc_pids() { # n -> MAIN_PIDS of copies 1..n
+  local i
+  MAIN_PIDS=
+  for ((i = 1; i <= $1; i++)); do MAIN_PIDS+="$(<"$RUN/fc$i.pid") "; done
+}
+
+microvm_series() { # build series mode
+  local b=$1 s=$2 mode=$3 base base_avail n=0 k usable=()
+  base=$(meminfo_json)
+  base_avail=$(jq .MemAvailable <<<"$base")
   for ((k = 1; k <= COPIES; k++)); do
-    if ! room_for_one_more "$base" "$n"; then
-      emit --arg build "$b" --argjson s "$s" --argjson n "$n" --argjson avail "$(meminfo_kb MemAvailable)" \
-        '{kind: "limit", method: "microvm", build: $build, series: $s, copies_reached: $n, memavailable_kb: $avail,
-          reason: "MemAvailable would fall below the 400 MiB reserve with one more copy"}'
-      say "microvm $b series $s: memory full after $n copies"
+    if ! room_for_one_more "$base_avail" "$n"; then
+      emit --arg build "$b" --argjson s "$s" --argjson n "$n" --arg mode "$mode" \
+        --argjson avail "$(meminfo_kb MemAvailable)" \
+        '{kind: "limit", method: "microvm", build: $build, series: $s, probe_mode: $mode, copies_reached: $n,
+          memavailable_kb: $avail, reason: "MemAvailable would fall below the 400 MiB reserve with one more copy"}'
+      say "microvm $b series $s ($mode): memory full after $n copies"
       break
     fi
-    microvm_restore copy "$b" warm "$s" "$k" "{\"series\":$s}"
+    microvm_restore copy "$b" warm "$s" "$k" "$mode" "{\"series\":$s}"
     ((LAST_WEDGED)) || usable+=("$k")
     n=$k
-    if ((k == 1 || k == 10 || k == 50 || k == COPIES)); then
-      main=
-      for ((i = 1; i <= k; i++)); do main+="$(<"$RUN/fc$i.pid") "; done
-      mem_sample microvm "$b" copies "$s" "$k" "$base" "$main"
+    if [[ $mode == during ]] && ((k == 1 || k == 10 || k == 50 || k == COPIES)); then
+      fc_pids "$k"
+      mem_sample microvm "$b" copies "$s" "$k" "$base" "$MAIN_PIDS"
     fi
   done
-  if ((n != 1 && n != 10 && n != 50 && n != COPIES && n > 0)); then
-    main=
-    for ((i = 1; i <= n; i++)); do main+="$(<"$RUN/fc$i.pid") "; done
-    mem_sample microvm "$b" copies "$s" "$n" "$base" "$main"
+  if [[ $mode == during ]] && ((n != 1 && n != 10 && n != 50 && n != COPIES && n > 0)); then
+    fc_pids "$n"
+    mem_sample microvm "$b" copies "$s" "$n" "$base" "$MAIN_PIDS"
   fi
-  independence microvm "$b" "$s" "$n" fc_url "${usable[@]}"
+  independence microvm "$b" "$s" "$n" "$mode" fc_url "${usable[@]}"
+  for ((k = 1; k <= n; k++)); do fc_kill "$k"; done
+}
+
+microvm_write() { # build rep n
+  local b=$1 rep=$2 n=$3 base k urls=()
+  base=$(meminfo_json)
+  for ((k = 1; k <= n; k++)); do
+    microvm_restore write_copy "$b" warm "$rep" "$k" during "{\"series\":$rep,\"write_copies\":$n}"
+    urls+=("$(fc_url "$k")")
+  done
+  fc_pids "$n"
+  mem_sample microvm "$b" before_write "$rep" "$n" "$base" "$MAIN_PIDS"
+  dirty_all "${urls[@]}"
+  mem_sample microvm "$b" after_write "$rep" "$n" "$base" "$MAIN_PIDS"
   for ((k = 1; k <= n; k++)); do fc_kill "$k"; done
 }
 
@@ -401,8 +545,7 @@ diagnostics() { # run
   if [[ -n $line ]]; then
     emit --argjson d "$line" --argjson r "$r" '{kind: "diag", run: $r} + $d'
   else
-    say "FAILED: guest diagnostic printed nothing"
-    FAILS=$((FAILS + 1))
+    fail_check "guest diagnostic printed nothing"
   fi
   say "diagnostics run $r done"
 }
@@ -413,27 +556,27 @@ diagnostics() { # run
 # and removes it. Mode "during": the usual probe, which starts with the restore
 # command. Mode "after": the restore command runs to completion first, then the
 # probe starts (its first_response_ms counts from then). conntrack -E runs for
-# the whole phase, so connection-tracking entries destroyed during a restore
-# can be matched to a trial by time and the copy's address.
+# the whole phase (its timestamps are wall clock), so connection-tracking
+# entries destroyed during a restore can be matched to a trial by time and the
+# copy's address; both clocks are read at the start and end of each trial, and
+# a trial in which the wall clock moved against the monotonic one is marked
+# clock_ok=false and left out of that matching.
 wedge_trial() { # build mode trial
-  local b=$1 mode=$2 t=$3 port=18090 url=http://127.0.0.1:18090 res t0 restore_ms=null ip
+  local b=$1 mode=$2 t=$3 port=18090 url=http://127.0.0.1:18090 res c0 c1 ip after='' lc
   podman rm -f -t 0 mf-w >/dev/null 2>&1 || true
-  t0=$(now_ns)
-  if [[ $mode == during ]]; then
-    res=$($MFT probe -url "$url/state" -- \
-      podman container restore --import "$STATE/ckpt-$b.tar" --name mf-w --publish "127.0.0.1:$port:8080") || true
-  else
-    if podman container restore --import "$STATE/ckpt-$b.tar" --name mf-w --publish "127.0.0.1:$port:8080" >/dev/null; then
-      restore_ms=$((($(now_ns) - t0) / 1000000))
-      res=$($MFT probe -url "$url/state" -- true) || true
-    else
-      res='{"ok":false,"error":"podman container restore failed"}'
-    fi
-  fi
+  [[ $mode == after ]] && after=-after
+  c0=$(clocks_json)
+  res=$($MFT probe $after -url "$url/state" -- \
+    podman container restore --import "$STATE/ckpt-$b.tar" --name mf-w --publish "127.0.0.1:$port:8080") || true
+  c1=$(clocks_json)
   ip=$(podman inspect -f '{{.NetworkSettings.IPAddress}}' mf-w 2>/dev/null) || ip=
+  lc=$(listen_counters mf-w)
   record wedge_trial criu "$b" "$mode" "$t" 1 "$res" "$COUNTER_TARGET" "$SRC_INSTANCE" "$url" \
-    "$(jq -cn --arg ip "$ip" --argjson t0 "$((t0 / 1000000))" --argjson rm "$restore_ms" \
-      '{copy_ip: $ip, trial_start_epoch_ms: $t0, restore_cmd_ms: $rm}')"
+    "$(jq -cn --arg ip "$ip" --argjson c0 "$c0" --argjson c1 "$c1" --argjson lc "$lc" --arg mode "$mode" '
+      {probe_mode: $mode, copy_ip: $ip, trial_clocks: {start: $c0, end: $c1},
+       clock_offset_change_ms: ((($c1.wall_ns - $c1.mono_ns) - ($c0.wall_ns - $c0.mono_ns)) / 1e6),
+       listen_counters_after_first_response: $lc}
+      | .clock_ok = ((.clock_offset_change_ms | if . < 0 then -. else . end) < 1)')"
   podman rm -f -t 0 mf-w >/dev/null 2>&1 || true
 }
 
@@ -455,11 +598,16 @@ wedge_compare() {
 # ------------------------------------------------------------------- main --
 cleanup
 emit --argjson quick "$QUICK" --argjson runs "$RUNS" --argjson series "$SERIES" --argjson copies "$COPIES" \
+  --argjson trials "$TRIALS" --argjson snaps "$SNAPS" --argjson wreps "$WRITE_REPS" \
+  --argjson wcopies "$(printf '%s\n' "${WRITE_COPIES[@]}" | jq -sc .)" --argjson dirty "$DIRTY_MIB" \
+  --argjson pcap_every "$PCAP_EVERY" \
   --arg expected "$EXPECTED" --argjson target "$COUNTER_TARGET" --argjson bytes "$DATASET_BYTES" \
   --argjson fcmem "$FC_MEM_MIB" --argjson fcvcpu "$FC_VCPUS" --arg started "$(date -u +%FT%TZ)" \
-  '{kind: "config", quick: ($quick == 1), runs: $runs, series: $series, copies: $copies,
+  --argjson clocks "$(clocks_json)" \
+  '{kind: "config", quick: ($quick == 1), runs: $runs, series: $series, copies: $copies, trials: $trials,
+    snapshot_reps: $snaps, write_reps: $wreps, write_copies: $wcopies, dirty_mib: $dirty, pcap_every: $pcap_every,
     dataset_bytes: $bytes, dataset_sha256: $expected, counter_target: $target,
-    microvm_mem_mib: $fcmem, microvm_vcpus: $fcvcpu, started: $started}'
+    microvm_mem_mib: $fcmem, microvm_vcpus: $fcvcpu, started: $started, clocks: $clocks}'
 
 # Timed cold starts and restores of a build are interleaved, and the order
 # alternates from run to run (odd runs: cold start first; even runs: restore
@@ -478,38 +626,57 @@ criu_restore_one() { # build variant run
   podman rm -f -t 0 mf-r >/dev/null
 }
 microvm_restore_one() { # build variant run
-  microvm_restore restore "$1" "$2" "$3" 1
+  microvm_restore restore "$1" "$2" "$3" 1 during
   fc_kill 1
 }
 
 for b in "${BUILDS[@]}"; do
   say "== container (cold podman run) and criu (podman checkpoint/restore), $b"
-  criu_snapshot "$b"
+  for ((i = 1; i <= SNAPS; i++)); do criu_snapshot "$b" "$i"; done
   CRIU_INSTANCE[$b]=$SRC_INSTANCE
   container_cold "$b" warmup 0
   criu_restore_one "$b" warmup 0
   for v in warm dropcache; do interleave "$v" container_cold criu_restore_one "$b"; done
   for ((s = 1; s <= SERIES; s++)); do criu_series "$b" "$s"; done
+  for ((i = 1; i <= WRITE_REPS; i++)); do
+    for n in "${WRITE_COPIES[@]}"; do criu_write "$b" "$i" "$n"; done
+  done
 done
 
 say "== microvm (Firecracker)"
-t0=$(now_ns)
-for ((k = 0; k <= COPIES; k++)); do fc_net_up "$k"; done
-emit --argjson n "$((COPIES + 1))" --argjson ms "$((($(now_ns) - t0) / 1000000))" \
-  '{kind: "network_setup", method: "microvm", namespaces: $n, total_ms: $ms, per_namespace_ms: ($ms / $n)}'
+# Each copy's namespace, tap and DNAT rule is set up before its clock starts;
+# the time this takes is recorded per namespace so it can be set beside the
+# Podman figures, which include their network setup.
+net_us=()
+for ((k = 0; k <= COPIES; k++)); do
+  t0=$(mono_ns)
+  fc_net_up "$k"
+  elapsed "$t0" "network setup mf$k"
+  net_us+=("$ELAPSED_US")
+done
+emit --argjson n "$((COPIES + 1))" --argjson us "$(printf '%s\n' "${net_us[@]}" | jq -sc .)" \
+  '{kind: "network_setup", method: "microvm", namespaces: $n, per_namespace_ms: ($us | map(. / 1000))}'
 for ((r = 1; r <= RUNS; r++)); do diagnostics "$r"; done
 for b in "${BUILDS[@]}"; do
   say "== microvm cold boot and snapshot restore, $b"
-  microvm_snapshot "$b"
+  for ((i = 1; i <= SNAPS; i++)); do microvm_snapshot "$b" "$i"; done
   microvm_cold "$b" warmup 0
   microvm_restore_one "$b" warmup 0
   for v in warm dropcache; do interleave "$v" microvm_cold microvm_restore_one "$b"; done
-  for ((s = 1; s <= SERIES; s++)); do microvm_series "$b" "$s"; done
+  # A series probed during the restore and one probed only after it, in turn.
+  for ((s = 1; s <= SERIES; s++)); do
+    microvm_series "$b" "$s" during
+    microvm_series "$b" "$s" after
+  done
+  for ((i = 1; i <= WRITE_REPS; i++)); do
+    for n in "${WRITE_COPIES[@]}"; do microvm_write "$b" "$i" "$n"; done
+  done
 done
 
 wedge_compare
 
-emit --arg done "$(date -u +%FT%TZ)" --argjson fails "$FAILS" --argjson wedged "$WEDGED" \
-  '{kind: "end", finished: $done, failed_checks: $fails, wedged_copies: $wedged}'
+emit --arg "done" "$(date -u +%FT%TZ)" --argjson fails "$FAILS" --argjson wedged "$WEDGED" \
+  --argjson clocks "$(clocks_json)" \
+  '{kind: "end", finished: $done, failed_checks: $fails, wedged_copies: $wedged, clocks: $clocks}'
 say "finished with $FAILS failed checks and $WEDGED wedged copies"
 ((FAILS == 0))
