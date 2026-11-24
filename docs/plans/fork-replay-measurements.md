@@ -132,6 +132,6 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | database-fork | reviewed; fix round; final full run not yet made |
 | compute-fork | reviewed; fix round, which added a series with the address entry pinned and a kernel trace per copy; second review before its final full run |
 | record-replay | merged; results of the final full run in `measurements/record-replay/results/` |
-| browser-determinism | second fix round done (the ordered replay releases one answer at a time with a measured gap); third review; final full run not yet made |
+| browser-determinism | third review: the ordered replay holds, but three results on the `app` page depend on which live recording a run makes; third fix round (the recording becomes a kept, measured input); fourth review before its final full run |
 | real-app | stage A built, quick runs pass; in review; its full run not yet made; stages B to D wait for slices 1 to 4 |
 | Final runs alone, index written | not started |
