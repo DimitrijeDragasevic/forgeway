@@ -1,11 +1,15 @@
-// Usage: node harness/run.js --modes 1,2 --runs N --out DIR --har DIR --tryout-runs T --tryout-out FILE [--first-tryout FILE] [--pages a,b] [--conc 2]
-// First the tryout (cells.js): every long replay cell and every cell of the order series is run T times, and
-// tryout.json records each cell's tries per kind and its verdict. The run stops here, exit 1, when a long cell neither
-// passed nor stalled in every try, naming each such cell with its counts per kind; and, with --first-tryout (a repeat:
-// the first run's tryout.json), when the left-out cells are not the first run's. Then the long cells: every cell that
-// is not left out, N runs each, interleaved (run 0 of every cell, then run 1, ...). Each run is a fresh browser
-// process and a fresh context. Raw artefacts go under DIR/<page>-<mode>-<rec>/<run>/ (tryout: DIR/tryout/...) and one
-// JSON line per run (hashes, or the error of a failed run) to DIR/runs.jsonl. Nothing is masked or normalised.
+// Usage: node harness/run.js tryout --modes 1,2 --out DIR --har DIR --tryout-runs T --tryout-out FILE --stop-out FILE [--first-tryout FILE] [--pages a,b] [--conc 2]
+//        node harness/run.js long --modes 1,2 --runs N --out DIR --har DIR --tryout FILE [--pages a,b] [--conc 2]
+// tryout (cells.js): every long replay cell and every cell of the order series is run T times; a cell with a try that
+// failed in another way than the stall is run T times more, and that second set decides. tryout.json records each
+// cell's tries per kind, its verdict and, for a cell tried twice, its first set. The tryout stops the run, exit 1 with
+// the reason in --stop-out (vm/measure.sh, run.sh: tryout-stopped), when a long cell is neither passed nor left out
+// (cells.js stopReason), naming each such cell with its counts per kind; and, with --first-tryout (a repeat: the first
+// run's tryout.json), when the left-out cells are not the first run's. long: every cell that the tryout in --tryout did
+// not leave out, N runs each, interleaved (run 0 of every cell, then run 1, ...). Each run is a fresh browser process
+// and a fresh context. Raw artefacts go under DIR/<page>-<mode>-<rec>/<run>/ (tryout: DIR/tryout/..., its second set
+// DIR/tryout-2/...) and one JSON line per long run (hashes, or the error of a failed run) to DIR/runs.jsonl. Nothing is
+// masked or normalised.
 const fs = require('fs'), path = require('path');
 const L = require('./lib');
 const C = require('./cells');
@@ -18,39 +22,50 @@ async function runAll(jobs, conc, onDone) {
   await Promise.all(Array.from({ length: conc }, async () => { while (next < jobs.length) { const j = jobs[next++]; onDone(await runOne(j)); } }));
 }
 
+const stopRun = text => { console.error(text); fs.writeFileSync(arg('stop-out'), text + '\n'); process.exit(1); };
+
 (async () => {
+  const phase = process.argv[2];
+  if (phase !== 'tryout' && phase !== 'long') throw new Error('the first argument is tryout or long');
   const pages = arg('pages', Object.keys(L.PAGES).join(',')).split(',');
   const modes = arg('modes', L.MODE_KEYS.join(',')).split(',');
   for (const m of modes) if (!L.MODES[m]) throw new Error('unknown mode ' + m);
-  const runs = +arg('runs'), conc = +arg('conc', 2), tryRuns = +arg('tryout-runs');
+  const conc = +arg('conc', 2);
   const out = path.resolve(arg('out')), har = path.resolve(arg('har'));
   const rec = JSON.parse(fs.readFileSync(path.join(har, 'recordings.json'), 'utf8'));
   const harFile = c => (c.rec === 'live' ? null : path.join(har, c.page, c.rec + '.har'));
   fs.mkdirSync(out, { recursive: true });
 
-  const tried = C.tryCells(rec, pages, modes), tries = {}, t0 = Date.now();
-  const tryJobs = [];
-  for (let r = 0; r < tryRuns; r++) for (const c of tried) tryJobs.push({ ...c, run: r, outRoot: path.join(out, 'tryout'), harFile: harFile(c) });
-  await runAll(tryJobs, conc, res => (tries[C.cellId(res)] ||= []).push(res));
-  const tryout = C.judgeTryout(tried, tries);
-  fs.writeFileSync(arg('tryout-out'), JSON.stringify({ runs: tryRuns, cells: tryout }, null, 1) + '\n');
-  const left = C.leftOut(tryout), stop = C.stops(tryout);
-  console.log(`tryout: ${tryJobs.length} runs of ${tried.length} cells in ${Math.round((Date.now() - t0) / 1000)}s; left out: ${left.map(t => `${C.cellId(t)} (${t.reasons[0]})`).join('; ') || 'none'}`);
-  if (stop.length) {
-    console.error(`tryout: the run stops: ${stop.length} long cell(s) where neither every try passed nor every try stalled: ` +
-      stop.map(t => `${C.cellId(t)} (${C.countsText(t)}${t.reasons.length ? '; first reason: ' + t.reasons[0] : ''})`).join('; '));
-    process.exit(1);
-  }
-  const firstTryout = arg('first-tryout', '');
-  if (firstTryout) {
-    const d = C.leftOutDiff(JSON.parse(fs.readFileSync(firstTryout, 'utf8')).cells, tryout);
-    if (d) {
-      console.error(`tryout: the run stops: the left-out cells differ from the first run's (${firstTryout}): only in the first run: ${d.onlyFirst.join(', ') || 'none'}; only in this run: ${d.onlyRepeat.join(', ') || 'none'}`);
-      process.exit(1);
+  if (phase === 'tryout') {
+    const tryRuns = +arg('tryout-runs'), t0 = Date.now();
+    const trySet = async (cells, dir) => {
+      const got = {}, jobs = [];
+      for (let r = 0; r < tryRuns; r++) for (const c of cells) jobs.push({ ...c, run: r, outRoot: path.join(out, dir), harFile: harFile(c) });
+      await runAll(jobs, conc, res => (got[C.cellId(res)] ||= []).push(res));
+      return { got, n: jobs.length };
+    };
+    const tried = C.tryCells(rec, pages, modes);
+    const first = await trySet(tried, 'tryout');
+    const again = tried.filter(c => C.needsRetry(first.got[C.cellId(c)]));
+    const second = await trySet(again, 'tryout-2');
+    const tryout = C.judgeTryout(tried, first.got, second.got);
+    fs.writeFileSync(arg('tryout-out'), JSON.stringify({ runs: tryRuns, cells: tryout }, null, 1) + '\n');
+    const left = C.leftOut(tryout), stop = C.stops(tryout);
+    console.log(`tryout: ${first.n + second.n} runs of ${tried.length} cells in ${Math.round((Date.now() - t0) / 1000)}s; tried a second time: ` +
+      `${again.map(C.cellId).join(', ') || 'none'}; left out: ${left.map(t => `${C.cellId(t)} (${t.reasons[0]})`).join('; ') || 'none'}`);
+    if (stop.length) stopRun(`tryout: the run stops: ${stop.length} long cell(s) neither measured nor left out: ` +
+      stop.map(t => `${C.cellId(t)} (${C.stopReason(t)}; ${C.countsText(t)}${t.reasons.length ? '; first reason: ' + t.reasons[0] : ''})`).join('; '));
+    const firstTryout = arg('first-tryout', '');
+    if (firstTryout) {
+      const d = C.leftOutDiff(JSON.parse(fs.readFileSync(firstTryout, 'utf8')).cells, tryout);
+      if (d) stopRun(`tryout: the run stops: the left-out cells differ from the first run's (${firstTryout}): only in the first run: ${d.onlyFirst.join(', ') || 'none'}; only in this run: ${d.onlyRepeat.join(', ') || 'none'}`);
+      console.log(`tryout: the same left-out cells as the first run (${left.length})`);
     }
-    console.log(`tryout: the same left-out cells as the first run (${left.length})`);
+    return;
   }
 
+  const runs = +arg('runs'), tryout = JSON.parse(fs.readFileSync(arg('tryout'), 'utf8')).cells;
+  if (C.stops(tryout).length) throw new Error(`the tryout in ${arg('tryout')} stops the run; no long cell is run`);
   const long = C.expectedCells(C.cellsOf(rec, pages, modes), tryout), jobs = [];
   for (let r = 0; r < runs; r++) for (const c of long) jobs.push({ ...c, run: r, outRoot: out, harFile: harFile(c) });
   const log = fs.createWriteStream(path.join(out, 'runs.jsonl'), { flags: 'a' });

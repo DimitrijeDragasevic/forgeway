@@ -44,6 +44,7 @@ case "$1" in
         case "${STUB_CHECKS:-ok}" in
           fail) echo "CHECK FAILED: x" > $F/out/checks.txt; exit 1 ;;
           controls-fail) rm -f $F/out/checks.txt; echo "CHECK FAILED: x" > $F/out/controls-checks.txt; exit 1 ;;  # measure.sh stops before analyze
+          tryout-stop) rm -f $F/out/checks.txt $F/out/table.md; echo "tryout: the run stops: x" > $F/out/tryout-stopped.txt; exit 1 ;;  # stops before the controls
           *) echo "check ok: x" > $F/out/checks.txt ;;
         esac
         exit "${STUB_STATUS:-0}" ;;
@@ -110,6 +111,8 @@ name=step-failed; setup_repo $name; old_results; run $name 3 "" STUB_STATUS=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = step-failed ] && clean && [ "$(cat $F/state)" = Stopped ]'
 name=checks-failed; setup_repo $name; old_results; run $name 3 "" STUB_CHECKS=fail
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = checks-failed ]'
+name=tryout-stopped; setup_repo $name; old_results; run $name 3 "" STUB_CHECKS=tryout-stop
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = tryout-stopped ]'
 name=controls-checks-failed; setup_repo $name; old_results; run $name 3 "" STUB_CHECKS=controls-fail
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = checks-failed ]'
 name=host-slept; setup_repo $name; old_results; run $name 3 "" STUB_SLEPT=1

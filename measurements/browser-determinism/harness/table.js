@@ -69,19 +69,20 @@ function renderTable(summary, { tryout, recordings }) {
   md.push('', 'Spread over recordings: per page and replay mode with more than one recording in the long cells, for each signal: how many of the',
     'recordings gave one outcome in every run; and the smallest and largest size of the largest group over those recordings.', '',
     '| page | mode | recordings | screenshot | serialised page | request order | console | all four |', '|---|---|---|---|---|---|---|---|', ...(spread.length ? spread : ['| — | — | — | — | — | — | — | — |']));
-  // the left-out cells: every tryout run ended in the ordered replay's own stall (cells.js)
+  // the left-out cells: every try of the deciding set ended in the ordered replay's own stall (cells.js)
   const byPair = new Map();
   for (const t of C.leftOut(tryout.cells)) { const k = [t.page, t.rec].join('|'); if (!byPair.has(k)) byPair.set(k, { ...t, modes: [] }); byPair.get(k).modes.push(t.mode); }
-  md.push('', `Cells left out of the long runs: every one of the ${tryout.runs} tryout runs of the cell ended in the ordered replay's own stall (its bounded wait for the next recorded answer). The last column counts the visits of the recorded live series (${recordings.visits} per page) whose recorded order is of the same class.`, '',
+  const twice = C.triedTwice(tryout.cells);
+  md.push('', `Cells left out of the long runs: every one of the ${tryout.runs} tryout runs of the cell ended in the ordered replay's own stall (its bounded wait for the next recorded answer); only cells of modes ${C.STALL_MODES.join(', ')} are left out, a stall in another mode stops the run. A cell with a try that failed in another way was tried ${tryout.runs} times more, and that second set decided; ${twice.length} of the ${tryout.cells.length} tried cells were (tryout.json, first)${twice.length ? ': ' + twice.map(C.cellId).join(', ') : ''}. The last column counts the visits of the recorded live series (${recordings.visits} per page) whose recorded order is of the same class.`, '',
     '| page | recording | modes | first reason | visits of this class |', '|---|---|---|---|---|');
   if (!byPair.size) md.push('| — | — | — | none | — |');
   for (const x of byPair.values()) md.push(`| ${x.page} | ${x.rec} (${x.class}) | ${x.modes.join(', ')} | ${x.reasons[0].replace(/\|/g, '\\|')} | ${recordings.pages[x.page].classes[x.class]} of ${recordings.visits} |`);
   // the order series: every recorded order tried in the modes that can stall (cells.js, STALL_MODES)
-  md.push('', `Order series: every distinct recorded order of each page tried ${tryout.runs} times in modes ${C.STALL_MODES.join(', ')}, counted per class: the recordings whose every try stalled, whose every try passed, and any other.`, '',
-    '| page | mode | class | recordings | every try stalled | every try passed | other |', '|---|---|---|---|---|---|---|');
+  md.push('', `Order series: every distinct recorded order of each page tried ${tryout.runs} times in modes ${C.STALL_MODES.join(', ')} (a second time after a failure of another kind), counted per class: the recordings whose every try stalled, whose every try passed, whose tries only stalled and passed, both, and whose tries had a failure of another kind.`, '',
+    '| page | mode | class | recordings | every try stalled | every try passed | stalls and passes | failure of another kind |', '|---|---|---|---|---|---|---|---|');
   const series = C.stallSeries(tryout.cells).sort((a, b) => PAGE_ORDER.indexOf(a.page) - PAGE_ORDER.indexOf(b.page) || MODE_ORDER.indexOf(a.mode) - MODE_ORDER.indexOf(b.mode) || CLASSES.indexOf(a.class) - CLASSES.indexOf(b.class));
-  if (!series.length) md.push('| — | — | — | 0 | — | — | — |');
-  for (const r of series) md.push(`| ${r.page} | ${r.mode} | ${r.class} | ${r.recordings} | ${r.stalled} | ${r.passed} | ${r.other} |`);
+  if (!series.length) md.push('| — | — | — | 0 | — | — | — | — |');
+  for (const r of series) md.push(`| ${r.page} | ${r.mode} | ${r.class} | ${r.recordings} | ${r.stalled} | ${r.passed} | ${r.mixed} | ${r.other} |`);
   md.push('', '| mode | base | what it adds to its base | what else changes in how the page is driven |', '|---|---|---|---|');
   for (const m of MODE_ORDER) if (summary.some(s => s.mode === m)) md.push(`| ${m} | ${L.MODES[m].base || '—'} | ${L.MODES[m].adds} | ${L.alsoChanges(L.MODES[m])} |`);
   return md.join('\n') + '\n';

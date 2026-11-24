@@ -124,9 +124,10 @@ if (TAG === 'full') {
   check(!missing.length && !extra.length, `full run has the ${want.length} cells of all ${Object.keys(L.PAGES).length} pages in all ${L.MODE_KEYS.length} modes with every chosen recording, less the ${left.length} left out after the tryout` +
     (missing.length ? ` (missing: ${missing.join(', ')})` : '') + (extra.length ? ` (not expected: ${extra.join(', ')})` : ''));
 }
-// run.js stops before the long cells when a long cell neither passed nor stalled in every try; a tryout.json with such a cell is not a run's
-check(!C.stops(tryout.cells).length, `the tryout has no long cell that neither passed nor stalled in every try` + C.stops(tryout.cells).map(t => ` (${C.cellId(t)}: ${C.countsText(t)})`).join(''));
-for (const t of left) checks.push(`left out after the tryout (every one of ${t.tries} tries ended in the ordered replay's stall): ${t.page} mode ${t.mode} recording ${t.rec} (class ${t.class}): ${t.reasons[0]}`);
+// the tryout stops the run before the long cells when a long cell is neither measured nor left out (cells.js
+// stopReason); a tryout.json with such a cell is not a run's
+check(!C.stops(tryout.cells).length, `the tryout has no long cell that is neither measured nor left out` + C.stops(tryout.cells).map(t => ` (${C.cellId(t)}: ${C.stopReason(t)}; ${C.countsText(t)})`).join(''));
+for (const t of left) checks.push(`left out after the tryout (every one of ${t.tries} tries${t.first ? ' of the second set' : ''} ended in the ordered replay's stall): ${t.page} mode ${t.mode} recording ${t.rec} (class ${t.class}): ${t.reasons[0]}`);
 // The replay's release gap held on this host (controls-check.js; also judged before the runs by vm/measure.sh).
 for (const c of gapChecks(JSON.parse(fs.readFileSync(path.join(OUT, 'controls.json'), 'utf8')))) check(c.ok, c.msg);
 // A failure rate above max(1, 5%) means the harness, not the browser, decided the outcome.

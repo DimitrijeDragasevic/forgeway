@@ -198,7 +198,9 @@ end_listed=1; others_end=$(others_running) || { end_listed=; others_end=; }
 
 reasons=()
 if [ "$status" -ne 0 ]; then
-  if grep -qs '^CHECK FAILED' "$STAGE/checks.txt" "$STAGE/controls-checks.txt"; then reasons+=(checks-failed); else reasons+=(step-failed); fi
+  # the tryout's stop (vm/measure.sh writes tryout-stopped.txt with its reason), a failed check, or any other failed step
+  if [ -e "$STAGE/tryout-stopped.txt" ]; then reasons+=(tryout-stopped)
+  elif grep -qs '^CHECK FAILED' "$STAGE/checks.txt" "$STAGE/controls-checks.txt"; then reasons+=(checks-failed); else reasons+=(step-failed); fi
 fi
 [ "$copied" -eq 0 ] || reasons+=(copy-failed)
 awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt" | grep -q . && reasons+=(host-slept)

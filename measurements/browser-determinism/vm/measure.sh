@@ -2,13 +2,16 @@
 # Runs INSIDE the VM. Usage: measure.sh quick|full [RECORDINGS_DIR]
 # Writes ~/bd/res/<tag>/: replay-queue-test.txt, replay-order-test.txt, har/ (the recordings: recordings.json,
 # recordings.md, <page>/rK.har), har-hash.json (the SHA-256 of each file of har/ and one over them all), controls.json,
-# controls-checks.txt, versions.txt, tryout.json, summary.json, table.md, checks.txt, runs.jsonl and examples/. Raw
-# per-run files stay in ~/bd/out/<tag>/. run.sh keeps this script's output as measure.log.
+# versions.txt, tryout.json, controls.json, controls-checks.txt, summary.json, table.md, checks.txt, runs.jsonl and
+# examples/; and tryout-stopped.txt, with the reason, when the tryout stopped the run. Raw per-run files stay in
+# ~/bd/out/<tag>/. run.sh keeps this script's output as measure.log.
 # With RECORDINGS_DIR (the har/ directory of an earlier run, next to that run's har-hash.json and tryout.json; run.sh
 # --repeat): before anything else runs, every recording that its recordings.json names must exist and every file must
 # have the SHA-256 of that run's har-hash.json (recordings.js --verify), or the script exits 2. Then that run's
-# recordings are copied into har/ and replayed, no live series is recorded, and run.js stops after the tryout if the
-# cells it leaves out are not that run's.
+# recordings are copied into har/ and replayed, no live series is recorded, and the tryout stops the run if the cells
+# it leaves out are not that run's.
+# The tryout (run.js tryout) runs right after the recordings, before the controls: it needs only the recordings and
+# the server, so a run it stops ends before the long control series.
 # Exit status: 0 when every step ran and every check passed, 1 when a check failed or a step failed, 2 on a usage error
 # (a full run with RUNS, MODES or CONC set: a full run has fixed numbers), on recordings that are not the earlier run's,
 # or outside the VM. run.sh copies res/<tag> out in every case.
@@ -69,12 +72,14 @@ node harness/recordings.js --hash "$RES/har" > "$RES/har-hash.json"
   node -p "const L=require('./harness/lib');L.MODE_KEYS.map(k=>[k,L.MODES[k]]).map(([k,m])=>'mode '+k+' (base '+(m.base||'none')+', flags: '+(L.modeArgs(m).join(' ')||'none')+'): '+m.adds).join('\n')"
 } > "$RES/versions.txt"
 
+node harness/run.js tryout --modes "$MODES" --conc "$CONC" --out "$RUN" --har "$RES/har" --tryout-runs "$TRY_RUNS" --tryout-out "$RES/tryout.json" \
+  --stop-out "$RES/tryout-stopped.txt" ${FROM:+--first-tryout "$FIRST/tryout.json"}
+
 HAR_DIR="$RES/har" node harness/controls.js --out "$RES/controls.json" --gap-runs "$GAP_RUNS" --stall-runs "$STALL_RUNS" --vt-visits "$VT_VISITS"
 node -e "const c=require('$RES/controls.json');for(const [k,v] of Object.entries(c.builds))console.log('browser '+k+': '+v);
   for(const g of c.gapSeries)console.log('release gap series, '+g.build+' build, '+g.recording+' recording, gap '+g.gapMs+' ms, '+g.runs+' runs of slow: consumed in release order '+g.consumedInReleaseOrder+', distinct console orders '+g.distinctConsoleOrders+', largest group '+g.largestGroup+', failed '+g.failed)" >> "$RES/versions.txt"
 # the controls the runs depend on are judged now, before the runs (analyze.js judges them again)
 node harness/controls-check.js --controls "$RES/controls.json" --out "$RES/controls-checks.txt"
 
-node harness/run.js --modes "$MODES" --runs "$RUNS" --conc "$CONC" --out "$RUN" --har "$RES/har" --tryout-runs "$TRY_RUNS" --tryout-out "$RES/tryout.json" \
-  ${FROM:+--first-tryout "$FIRST/tryout.json"}
+node harness/run.js long --modes "$MODES" --runs "$RUNS" --conc "$CONC" --out "$RUN" --har "$RES/har" --tryout "$RES/tryout.json"
 node harness/analyze.js --in "$RUN" --out "$RES" --runs "$RUNS" --tag "$TAG"
