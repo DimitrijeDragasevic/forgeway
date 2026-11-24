@@ -27,6 +27,8 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 **Shared machine.** The slices run at the same time while they are being built, so timings taken then are provisional. The final numbers come from running each `run.sh` alone, one after another, after the slices are merged.
 
+**Host awake.** The virtual machines pause whenever the Mac sleeps, and a Mac on battery that has idle-slept keeps returning to sleep even while `caffeinate -i` is held. A full run counts only if `pmset -g log` shows no `Sleep` entry between its start and its end; a run that overlaps one is discarded and repeated. `results/` records the run's start and end time and the power source (`pmset -g batt`).
+
 **Gate.** `measurements/<slice>/run.sh --quick` exits 0 from a clean checkout, and the full `run.sh` has completed once with its output committed in `results/`.
 
 **Hand-back.** The virtual machine is left in place and stopped, so the final run does not have to rebuild it.
