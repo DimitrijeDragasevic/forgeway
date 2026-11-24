@@ -3,12 +3,15 @@
 // The tryout (run.js) runs a set of T tries of every long replay cell, and of every recorded order of each page in the
 // modes that hold answers in recorded order under virtual time (STALL_MODES: the order series). A cell with a try that
 // failed in another way than the ordered replay's own stall (the failure kind 'stall', lib.js orderedReplay) gets a
-// second set of T tries, and that set decides; tryout.json keeps what the first set showed (first). The deciding set
-// is 'passed' when every try passed, 'stalled' when every try stalled, 'mixed' when it has only stalls and passes, both,
-// and 'other' in any other case: a failure of another kind, or no tries at all. For a long cell: passed, the cell is
-// measured; stalled in a mode of STALL_MODES, the cell is left out of the long runs and reported as a result
-// (table.md); anything else (mixed, other, or stalled in another mode) stops the run after the tryout, which is then
-// not accepted (run.js). A cell of the order series only is counted (table.md), never a reason to stop.
+// second set of T tries; tryout.json keeps what the first set showed (first). A set is 'passed' when every try passed,
+// 'stalled' when every try stalled, 'mixed' when it has only stalls and passes, both, and 'other' in any other case: a
+// failure of another kind, or no tries at all. A cell tried once is what its set is. A cell tried twice is 'other' when
+// its second set is; otherwise it is judged on the stalls and passes of both sets together: both seen, 'mixed'; only
+// stalls, 'stalled'; only passes, 'passed'. A stall or a pass of the first set is evidence about the cell, so the second
+// set never hides it. For a long cell: passed, the cell is measured; stalled in a mode of STALL_MODES, the cell is left
+// out of the long runs and reported as a result (table.md); anything else (mixed, other, or stalled in another mode)
+// stops the run after the tryout, which is then not accepted (run.js). A cell of the order series only is counted
+// (table.md), never a reason to stop.
 const L = require('./lib');
 
 const cellId = c => `${c.page}|${c.mode}|${c.rec}`;
@@ -42,20 +45,28 @@ function judgeSet(rows) {
 }
 // A set with a try that failed in another way than the stall: the cell is tried a second time.
 const needsRetry = rows => (rows || []).some(r => r.error && (r.errorKind || 'error') !== 'stall');
+// The verdict of a cell tried twice: the second set's when that is 'other', else from the stalls and passes of both.
+function judgeBoth(first, second) {
+  if (second.tried === 'other') return 'other';
+  const n = k => (first.counts[k] || 0) + (second.counts[k] || 0);
+  return n('stall') && n('passed') ? 'mixed' : n('stall') ? 'stalled' : 'passed';
+}
 // tries: { cellId: [row, ...] } of the first set; retries: the same of the second set, for the cells needsRetry names.
-// Returns one entry per cell with the deciding set's counts, verdict and errors, and, for a cell tried twice, first:
-// the first set's.
+// Returns one entry per cell with its verdict (tried), and the counts and errors of its last set; for a cell tried
+// twice, first holds the first set's counts, verdict and errors.
 function judgeTryout(cells, tries, retries = {}) {
   return cells.map(c => {
     const id = cellId(c), first = judgeSet(tries[id] || []);
-    return retries[id] ? { ...c, ...judgeSet(retries[id]), first } : { ...c, ...first };
+    if (!retries[id]) return { ...c, ...first };
+    const second = judgeSet(retries[id]);
+    return { ...c, ...second, tried: judgeBoth(first, second), first };
   });
 }
 // Why a long cell stops the run, or null when it does not.
 function stopReason(t) {
   if (!t.long || t.tried === 'passed') return null;
-  if (t.tried === 'stalled') return STALL_MODES.includes(t.mode) ? null : `every try stalled, in a mode outside ${STALL_MODES.join(', ')}`;
-  if (t.tried === 'mixed') return 'stalls and passes mixed';
+  if (t.tried === 'stalled') return STALL_MODES.includes(t.mode) ? null : `every try ${t.first ? 'of the two sets that stalled or passed ' : ''}stalled, in a mode outside ${STALL_MODES.join(', ')}`;
+  if (t.tried === 'mixed') return t.first ? 'stalls and passes mixed over the two sets' : 'stalls and passes mixed';
   return t.first ? 'a failure of another kind than the stall in the second set too' : t.tries ? 'a failure of another kind than the stall' : 'no tries';
 }
 const leftOut = tryout => tryout.filter(t => t.long && t.tried === 'stalled' && STALL_MODES.includes(t.mode));

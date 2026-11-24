@@ -1,7 +1,8 @@
 // Usage: node harness/run.js tryout --modes 1,2 --out DIR --har DIR --tryout-runs T --tryout-out FILE --stop-out FILE [--first-tryout FILE] [--pages a,b] [--conc 2]
 //        node harness/run.js long --modes 1,2 --runs N --out DIR --har DIR --tryout FILE [--pages a,b] [--conc 2]
 // tryout (cells.js): every long replay cell and every cell of the order series is run T times; a cell with a try that
-// failed in another way than the stall is run T times more, and that second set decides. tryout.json records each
+// failed in another way than the stall is run T times more and judged on the stalls and passes of both sets (cells.js
+// judgeTryout). tryout.json records each
 // cell's tries per kind, its verdict and, for a cell tried twice, its first set. The tryout stops the run, exit 1 with
 // the reason in --stop-out (vm/measure.sh, run.sh: tryout-stopped), when a long cell is neither passed nor left out
 // (cells.js stopReason), naming each such cell with its counts per kind; and, with --first-tryout (a repeat: the first

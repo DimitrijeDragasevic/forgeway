@@ -2,10 +2,12 @@
 // Proves the tryout (cells.js, run.js) with made-up tries and stand-in browsers, no real browser: the outcomes of a
 // long cell (every try passed: measured; every try stalled in 4v, 4 or 5: left out; mixed stalls and passes, a failure
 // of another kind, no tries, or every try stalled in another mode: the run stops); the second set for a cell with a
-// failure of another kind, which decides, and what tryout.json keeps of the first; run.js tryout stopping the run,
+// failure of another kind, with the cell judged on the stalls and passes of both sets, what tryout.json keeps of the
+// first and table.md's list of the cells tried twice; run.js tryout stopping the run,
 // with the reason in its stop file, when a recording file is missing (ENOENT), when every replay cell fails at browser
 // launch, and when a cell stalls outside 4v, 4 and 5; a passing second set letting the run go on; a repeat's tryout
-// stopping when its left-out cells are not the first run's; the cells of the order series; and the order series table
+// stopping when its left-out cells are not the first run's; run.js long refusing a tryout that stops the run; the cells
+// of the order series; and the order series table
 // per class. Exits 1 at the first failed case.
 const assert = require('assert'), cp = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tryout-'));
@@ -42,7 +44,7 @@ const tries = (c, ...rows) => ({ [C.cellId(c)]: rows.map((r, run) => ({ ...c, ru
   assert.deepStrictEqual([C.leftOut(s).length, C.stops(s).length], [0, 0]);
   pass('tryout: passed is measured, stalled in 4v/4/5 is left out; mixed, another failure, no tries or a stall in another mode stops the run');
 }
-{ // a failure of another kind than the stall: a second set, which decides; tryout.json keeps the first
+{ // a failure of another kind than the stall: a second set; the cell is judged on both; tryout.json keeps the first
   const ERR = { error: 'page did not load: empty body', errorKind: 'error' }, unrec = { error: 'replay: request not in the recording: GET http://h/x', errorKind: 'unrecorded' };
   assert.deepStrictEqual([[STALL, 'ok'], [STALL, STALL], ['ok', ERR], [STALL, unrec], [], undefined].map(rows => C.needsRetry(rows && rows.map(r => (r === 'ok' ? {} : r)))),
     [false, false, true, true, false, false]);
@@ -56,7 +58,24 @@ const tries = (c, ...rows) => ({ [C.cellId(c)]: rows.map((r, run) => ({ ...c, ru
   assert.deepStrictEqual(C.leftOut(t).map(x => x.rec), ['stalls']);
   assert.deepStrictEqual(C.stops(t).map(x => [x.rec, C.stopReason(x)]), [['again', 'a failure of another kind than the stall in the second set too']]);
   assert.deepStrictEqual(C.triedTwice(t).map(x => x.rec), ['recovers', 'stalls', 'again']);
-  pass('tryout: a cell with a failure of another kind is tried a second time, that set decides, and the first set is kept');
+  // table.md names the cells tried twice, counted against all tried cells
+  const md = renderTable([], { tryout: { runs: 3, cells: t }, recordings: { visits: 6, pages: { app: { classes: { X: 1 } } } } });
+  assert.match(md, / 3 of the 4 tried cells were tried twice \(tryout\.json, first\): app\|4v\|recovers, app\|4v\|stalls, app\|4v\|again\./);
+  pass('tryout: a cell with a failure of another kind is tried a second time, the first set is kept, and table.md lists it');
+}
+{ // a cell tried twice is judged on the stalls and passes of both sets: the second set never hides what the first showed
+  const ERR = { error: 'page did not load: empty body', errorKind: 'error' };
+  const cell = rec => ({ page: 'app', mode: '4', rec, class: 'X', long: true });
+  const cs = ['stall-then-passes', 'passes-then-stalls', 'stalls-then-stalls', 'errors-then-passes'].map(cell), [a, b, c, d] = cs;
+  const t = C.judgeTryout(cs, { ...tries(a, STALL, ERR, 'ok'), ...tries(b, 'ok', 'ok', ERR), ...tries(c, STALL, STALL, ERR), ...tries(d, ERR, ERR, ERR) },
+    { ...tries(a, 'ok', 'ok', 'ok'), ...tries(b, STALL, STALL, STALL), ...tries(c, STALL, STALL, STALL), ...tries(d, 'ok', 'ok', 'ok') });
+  assert.deepStrictEqual(t.map(x => [x.rec, x.tried]), [['stall-then-passes', 'mixed'], ['passes-then-stalls', 'mixed'], ['stalls-then-stalls', 'stalled'], ['errors-then-passes', 'passed']]);
+  assert.deepStrictEqual(C.stops(t).map(x => [x.rec, C.stopReason(x)]), [['stall-then-passes', 'stalls and passes mixed over the two sets'], ['passes-then-stalls', 'stalls and passes mixed over the two sets']]);
+  assert.deepStrictEqual(C.leftOut(t).map(x => x.rec), ['stalls-then-stalls']);
+  // the same in a mode outside 4v, 4, 5: only stalls over the two sets stops the run
+  const o = C.judgeTryout([{ ...c, mode: '2o' }], tries({ ...c, mode: '2o' }, STALL, STALL, ERR), tries({ ...c, mode: '2o' }, STALL, STALL, STALL));
+  assert.deepStrictEqual(C.stops(o).map(C.stopReason), ['every try of the two sets that stalled or passed stalled, in a mode outside 4v, 4, 5']);
+  pass('tryout: a cell tried twice mixing stalls and passes over the two sets stops the run; only stalls is left out; only passes is measured');
 }
 { // the long cells are the measured ones: every cell less the left-out ones; the order series adds every other order
   const recs = { pages: { app: { chosen: [{ rec: 'r1', class: 'none' }, { rec: 'r2', class: 'X' }], orders: [{ rec: 'r1', class: 'none' }, { rec: 'r2', class: 'X' }, { rec: 'r3', class: 'R+X' }] } } };
@@ -143,6 +162,14 @@ function runJs(name, stubFile, modes, extra = [], env = {}) {
   assert.match(r.stopped, /static\|2o\|r1 \(every try stalled, in a mode outside 4v, 4, 5; 2 tries: stall 2/);
   assert.strictEqual(r.long, false);
   pass('run.js: a long cell that stalls outside 4v, 4 and 5 stops the run instead of being left out');
+}
+{ // run.js long refuses a tryout that stops the run, so no long cell runs on it even when the stop was not acted on
+  const r = runJs('stall-2o-long', RUN_ONE, '2o', [], { STALLS: 'static|2o|r1' });
+  const l = cp.spawnSync(process.execPath, ['-r', RUN_ONE, path.join(__dirname, '../harness/run.js'), 'long', '--runs', '2', '--tryout', r.tryout, '--pages', 'static', '--modes', '2o', '--out', path.join(TMP, 'stall-2o-long'), '--har', harDir], { encoding: 'utf8' });
+  assert.strictEqual(l.status, 1, l.stdout);
+  assert.match(l.stderr, /the tryout in .* stops the run; no long cell is run/);
+  assert.strictEqual(fs.existsSync(path.join(TMP, 'stall-2o-long', 'runs.jsonl')), false);
+  pass('run.js long: a tryout that stops the run is refused and no long cell runs');
 }
 { // a repeat stops when its left-out cells are not the first run's; with the same ones it goes on to the long cells
   const first = runJs('first', RUN_ONE, '2o,4v', [], { STALLS: 'static|4v|r1' });
