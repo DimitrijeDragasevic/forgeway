@@ -1,4 +1,6 @@
 # Shared settings for setup.sh and measure.sh (sourced, not run).
+# The variables are used by the scripts that source this file.
+# shellcheck shell=bash disable=SC2034
 STATE=/var/lib/mf-compute-fork
 
 # Data set held in memory by the service: 200 MiB.
