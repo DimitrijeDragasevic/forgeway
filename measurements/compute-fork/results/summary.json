@@ -1,0 +1,1306 @@
+{
+ "config": {
+  "kind": "config",
+  "quick": false,
+  "runs": 5,
+  "series": 5,
+  "copies": 50,
+  "dataset_bytes": 209715200,
+  "dataset_sha256": "2c0ab3500cd5343993941d34b78e60d9079d4bc8f12d5a135e538ce1bafa8a9d",
+  "counter_target": 42,
+  "microvm_mem_mib": 512,
+  "microvm_vcpus": 1,
+  "started": "2026-11-24T04:32:57Z"
+ },
+ "timing": {
+  "criu/go": {
+   "start_warm": {
+    "median": 223.59,
+    "min": 171.088,
+    "max": 325.2,
+    "n": 5
+   },
+   "start_dropcache": {
+    "median": 207.98,
+    "min": 195.704,
+    "max": 5210.51,
+    "n": 5
+   },
+   "restore_warm": {
+    "median": 202.786,
+    "min": 191.383,
+    "max": 390.546,
+    "n": 5
+   },
+   "restore_dropcache": {
+    "median": 240.586,
+    "min": 235.936,
+    "max": 271.977,
+    "n": 5
+   },
+   "returned_warm": {
+    "median": 266.705,
+    "min": 218.6,
+    "max": 415.057,
+    "n": 5
+   },
+   "gap_warm": {
+    "median": 24.511000000000024,
+    "min": 15.813999999999993,
+    "max": 119.51599999999999,
+    "n": 5
+   },
+   "returned_dropcache": {
+    "median": 344.318,
+    "min": 255.633,
+    "max": 378.312,
+    "n": 5
+   },
+   "gap_dropcache": {
+    "median": 103.73199999999997,
+    "min": 19.697000000000003,
+    "max": 139.00300000000001,
+    "n": 5
+   }
+  },
+  "criu/python": {
+   "start_warm": {
+    "median": 201.663,
+    "min": 185.097,
+    "max": 207.969,
+    "n": 5
+   },
+   "start_dropcache": {
+    "median": 263.916,
+    "min": 237.987,
+    "max": 636.573,
+    "n": 5
+   },
+   "restore_warm": {
+    "median": 218.322,
+    "min": 207.882,
+    "max": 264.204,
+    "n": 5
+   },
+   "restore_dropcache": {
+    "median": 326.842,
+    "min": 242.702,
+    "max": 372.671,
+    "n": 5
+   },
+   "returned_warm": {
+    "median": 236.842,
+    "min": 226.202,
+    "max": 347.132,
+    "n": 5
+   },
+   "gap_warm": {
+    "median": 24.394000000000005,
+    "min": 18.055000000000007,
+    "max": 83.32300000000001,
+    "n": 5
+   },
+   "returned_dropcache": {
+    "median": 344.477,
+    "min": 261.824,
+    "max": 478.827,
+    "n": 5
+   },
+   "gap_dropcache": {
+    "median": 19.998999999999967,
+    "min": 17.63499999999999,
+    "max": 106.156,
+    "n": 5
+   }
+  },
+  "microvm/go": {
+   "start_warm": {
+    "median": 16629.819,
+    "min": 14576.558,
+    "max": 19560.781,
+    "n": 5
+   },
+   "start_dropcache": {
+    "median": 18814.079,
+    "min": 18291.544,
+    "max": 19347.326,
+    "n": 5
+   },
+   "restore_warm": {
+    "median": 255.735,
+    "min": 198.467,
+    "max": 284.305,
+    "n": 5
+   },
+   "restore_dropcache": {
+    "median": 278.765,
+    "min": 244.29,
+    "max": 288.01,
+    "n": 5
+   },
+   "returned_warm": {
+    "median": 8.078,
+    "min": 6.683,
+    "max": 12.254,
+    "n": 5
+   },
+   "gap_warm": {
+    "median": -248.66400000000002,
+    "min": -276.22700000000003,
+    "max": -189.26600000000002,
+    "n": 5
+   },
+   "returned_dropcache": {
+    "median": 20.068,
+    "min": 16.721,
+    "max": 35.162,
+    "n": 5
+   },
+   "gap_dropcache": {
+    "median": -250.653,
+    "min": -267.942,
+    "max": -225.554,
+    "n": 5
+   }
+  },
+  "microvm/python": {
+   "start_warm": {
+    "median": 22006.684,
+    "min": 20617.774,
+    "max": 22760.521,
+    "n": 5
+   },
+   "start_dropcache": {
+    "median": 20182.514,
+    "min": 20026.797,
+    "max": 21777.291,
+    "n": 5
+   },
+   "restore_warm": {
+    "median": 229.724,
+    "min": 213.457,
+    "max": 252.476,
+    "n": 5
+   },
+   "restore_dropcache": {
+    "median": 282.828,
+    "min": 258.031,
+    "max": 290.877,
+    "n": 5
+   },
+   "returned_warm": {
+    "median": 8.838,
+    "min": 8.532,
+    "max": 20.307,
+    "n": 5
+   },
+   "gap_warm": {
+    "median": -216.393,
+    "min": -238.149,
+    "max": -204.92499999999998,
+    "n": 5
+   },
+   "returned_dropcache": {
+    "median": 30.843,
+    "min": 17.001,
+    "max": 43.099,
+    "n": 5
+   },
+   "gap_dropcache": {
+    "median": -249.23700000000002,
+    "min": -265.77299999999997,
+    "max": -237.127,
+    "n": 5
+   }
+  }
+ },
+ "copies": {
+  "criu/go": {
+   "reached": [
+    12
+   ],
+   "1": {
+    "median": 208.995,
+    "min": 187.998,
+    "max": 260.179,
+    "n": 5
+   },
+   "10": {
+    "median": 242.964,
+    "min": 228.944,
+    "max": 368.623,
+    "n": 5
+   },
+   "50": null
+  },
+  "criu/python": {
+   "reached": [
+    12
+   ],
+   "1": {
+    "median": 207.635,
+    "min": 190.044,
+    "max": 318.484,
+    "n": 5
+   },
+   "10": {
+    "median": 241.37,
+    "min": 219.721,
+    "max": 309.638,
+    "n": 5
+   },
+   "50": null
+  },
+  "microvm/go": {
+   "reached": [
+    50
+   ],
+   "1": {
+    "median": 246.282,
+    "min": 234.01,
+    "max": 287.512,
+    "n": 5
+   },
+   "10": {
+    "median": 260.449,
+    "min": 237.086,
+    "max": 1239.208,
+    "n": 5
+   },
+   "50": {
+    "median": 310.046,
+    "min": 257.956,
+    "max": 1337.129,
+    "n": 5
+   }
+  },
+  "microvm/python": {
+   "reached": [
+    50
+   ],
+   "1": {
+    "median": 220.4,
+    "min": 204.23,
+    "max": 227.041,
+    "n": 5
+   },
+   "10": {
+    "median": 236.136,
+    "min": 219.598,
+    "max": 1232.504,
+    "n": 5
+   },
+   "50": {
+    "median": 238.772,
+    "min": 235.535,
+    "max": 260.35,
+    "n": 5
+   }
+  }
+ },
+ "memory": {
+  "criu/go": {
+   "1 (cold start)": {
+    "pss_total_mb": {
+     "median": 206.22265625,
+     "min": 206.22265625,
+     "max": 206.22265625,
+     "n": 1
+    },
+    "pss_per_copy_mb": {
+     "median": 206.22265625,
+     "min": 206.22265625,
+     "max": 206.22265625,
+     "n": 1
+    },
+    "anon_per_copy_mb": {
+     "median": 201.58984375,
+     "min": 201.58984375,
+     "max": 201.58984375,
+     "n": 1
+    },
+    "file_total_mb": {
+     "median": 4.6328125,
+     "min": 4.6328125,
+     "max": 4.6328125,
+     "n": 1
+    },
+    "overhead_total_mb": {
+     "median": 0.5458984375,
+     "min": 0.5458984375,
+     "max": 0.5458984375,
+     "n": 1
+    },
+    "memavailable_drop_mb": null
+   },
+   "1": {
+    "pss_total_mb": {
+     "median": 206.4453125,
+     "min": 206.27734375,
+     "max": 206.453125,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 206.4453125,
+     "min": 206.27734375,
+     "max": 206.453125,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 202.4140625,
+     "min": 202.24609375,
+     "max": 202.421875,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 4.03125,
+     "min": 4.03125,
+     "max": 4.03125,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 0.48046875,
+     "min": 0.48046875,
+     "max": 0.48046875,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 192.45703125,
+     "min": 183.6015625,
+     "max": 248.58984375,
+     "n": 5
+    }
+   },
+   "10": {
+    "pss_total_mb": {
+     "median": 2027.8876953125,
+     "min": 2027.310546875,
+     "max": 2027.9443359375,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 202.78876953125,
+     "min": 202.7310546875,
+     "max": 202.79443359375,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 202.386328125,
+     "min": 202.328515625,
+     "max": 202.391796875,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 4.0263671875,
+     "min": 4.0244140625,
+     "max": 4.029296875,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 3.095703125,
+     "min": 3.0947265625,
+     "max": 3.095703125,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 2013.1640625,
+     "min": 1988.703125,
+     "max": 2099.62109375,
+     "n": 5
+    }
+   },
+   "12": {
+    "pss_total_mb": {
+     "median": 2432.458984375,
+     "min": 2432.0556640625,
+     "max": 2432.568359375,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 202.70491536458334,
+     "min": 202.67130533854166,
+     "max": 202.71402994791666,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 202.36946614583334,
+     "min": 202.33561197916666,
+     "max": 202.37858072916666,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 4.025390625,
+     "min": 4.0234375,
+     "max": 4.0283203125,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 3.6201171875,
+     "min": 3.6162109375,
+     "max": 3.62109375,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 2404.77734375,
+     "min": 2362.4296875,
+     "max": 2481.88671875,
+     "n": 5
+    }
+   }
+  },
+  "criu/python": {
+   "1 (cold start)": {
+    "pss_total_mb": {
+     "median": 218.5234375,
+     "min": 218.5234375,
+     "max": 218.5234375,
+     "n": 1
+    },
+    "pss_per_copy_mb": {
+     "median": 218.5234375,
+     "min": 218.5234375,
+     "max": 218.5234375,
+     "n": 1
+    },
+    "anon_per_copy_mb": {
+     "median": 208.8671875,
+     "min": 208.8671875,
+     "max": 208.8671875,
+     "n": 1
+    },
+    "file_total_mb": {
+     "median": 9.65625,
+     "min": 9.65625,
+     "max": 9.65625,
+     "n": 1
+    },
+    "overhead_total_mb": {
+     "median": 0.5458984375,
+     "min": 0.5458984375,
+     "max": 0.5458984375,
+     "n": 1
+    },
+    "memavailable_drop_mb": null
+   },
+   "1": {
+    "pss_total_mb": {
+     "median": 215.53125,
+     "min": 213.4609375,
+     "max": 215.53125,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 215.53125,
+     "min": 213.4609375,
+     "max": 215.53125,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 209.828125,
+     "min": 208.88671875,
+     "max": 209.828125,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 5.703125,
+     "min": 4.57421875,
+     "max": 5.703125,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 0.5458984375,
+     "min": 0.48046875,
+     "max": 0.5498046875,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 200.6640625,
+     "min": 174.23828125,
+     "max": 248.83203125,
+     "n": 5
+    }
+   },
+   "10": {
+    "pss_total_mb": {
+     "median": 2101.154296875,
+     "min": 2101.150390625,
+     "max": 2103.9765625,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 210.1154296875,
+     "min": 210.1150390625,
+     "max": 210.39765625,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 209.5453125,
+     "min": 209.544921875,
+     "max": 209.82734375,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 5.701171875,
+     "min": 5.701171875,
+     "max": 5.70703125,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 3.365234375,
+     "min": 3.3349609375,
+     "max": 5.3310546875,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 2080.8359375,
+     "min": 2025.296875,
+     "max": 2160.43359375,
+     "n": 5
+    }
+   },
+   "12": {
+    "pss_total_mb": {
+     "median": 2520.8037109375,
+     "min": 2519.8671875,
+     "max": 2523.625,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 210.06697591145834,
+     "min": 209.98893229166666,
+     "max": 210.30208333333334,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 209.59212239583334,
+     "min": 209.51334635416666,
+     "max": 209.82747395833334,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 5.70703125,
+     "min": 5.6953125,
+     "max": 5.70703125,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 3.916015625,
+     "min": 3.8701171875,
+     "max": 5.8701171875,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 2472.67578125,
+     "min": 2447.33984375,
+     "max": 2550.83984375,
+     "n": 5
+    }
+   }
+  },
+  "microvm/go": {
+   "1 (cold start)": {
+    "pss_total_mb": {
+     "median": 452.87109375,
+     "min": 452.87109375,
+     "max": 452.87109375,
+     "n": 1
+    },
+    "pss_per_copy_mb": {
+     "median": 452.87109375,
+     "min": 452.87109375,
+     "max": 452.87109375,
+     "n": 1
+    },
+    "anon_per_copy_mb": {
+     "median": 450.49609375,
+     "min": 450.49609375,
+     "max": 450.49609375,
+     "n": 1
+    },
+    "file_total_mb": {
+     "median": 2.37109375,
+     "min": 2.37109375,
+     "max": 2.37109375,
+     "n": 1
+    },
+    "overhead_total_mb": {
+     "median": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 1
+    },
+    "memavailable_drop_mb": null
+   },
+   "1": {
+    "pss_total_mb": {
+     "median": 238.296875,
+     "min": 238.234375,
+     "max": 238.42578125,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 238.296875,
+     "min": 238.234375,
+     "max": 238.42578125,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 3.2109375,
+     "min": 3.06640625,
+     "max": 3.3828125,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 235.1640625,
+     "min": 234.91015625,
+     "max": 235.2265625,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": -1.171875,
+     "min": -3.29296875,
+     "max": 7.55859375,
+     "n": 5
+    }
+   },
+   "10": {
+    "pss_total_mb": {
+     "median": 269.1884765625,
+     "min": 268.61328125,
+     "max": 269.5087890625,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 26.91884765625,
+     "min": 26.861328125,
+     "max": 26.95087890625,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 3.289453125,
+     "min": 3.2625,
+     "max": 3.340625,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 236.0810546875,
+     "min": 235.9423828125,
+     "max": 236.4189453125,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 41.0234375,
+     "min": 33.44921875,
+     "max": 44.71875,
+     "n": 5
+    }
+   },
+   "50": {
+    "pss_total_mb": {
+     "median": 409.861328125,
+     "min": 407.337890625,
+     "max": 411.833984375,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 8.1972265625,
+     "min": 8.1467578125,
+     "max": 8.2366796875,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 3.440703125,
+     "min": 3.389140625,
+     "max": 3.480625,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 237.630859375,
+     "min": 237.607421875,
+     "max": 237.71875,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 255.05859375,
+     "min": 249.8984375,
+     "max": 260.0234375,
+     "n": 5
+    }
+   }
+  },
+  "microvm/python": {
+   "1 (cold start)": {
+    "pss_total_mb": {
+     "median": 468.32421875,
+     "min": 468.32421875,
+     "max": 468.32421875,
+     "n": 1
+    },
+    "pss_per_copy_mb": {
+     "median": 468.32421875,
+     "min": 468.32421875,
+     "max": 468.32421875,
+     "n": 1
+    },
+    "anon_per_copy_mb": {
+     "median": 465.94921875,
+     "min": 465.94921875,
+     "max": 465.94921875,
+     "n": 1
+    },
+    "file_total_mb": {
+     "median": 2.37109375,
+     "min": 2.37109375,
+     "max": 2.37109375,
+     "n": 1
+    },
+    "overhead_total_mb": {
+     "median": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 1
+    },
+    "memavailable_drop_mb": null
+   },
+   "1": {
+    "pss_total_mb": {
+     "median": 244.28125,
+     "min": 244.23046875,
+     "max": 244.3046875,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 244.28125,
+     "min": 244.23046875,
+     "max": 244.3046875,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 3.24609375,
+     "min": 3.21875,
+     "max": 3.26953125,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 241.0234375,
+     "min": 240.9921875,
+     "max": 241.0390625,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": -0.0859375,
+     "min": -3.0234375,
+     "max": 13.78515625,
+     "n": 5
+    }
+   },
+   "10": {
+    "pss_total_mb": {
+     "median": 275.103515625,
+     "min": 274.953125,
+     "max": 275.2001953125,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 27.5103515625,
+     "min": 27.4953125,
+     "max": 27.52001953125,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 3.325390625,
+     "min": 3.3171875,
+     "max": 3.33203125,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 241.810546875,
+     "min": 241.7421875,
+     "max": 241.8544921875,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 45.8984375,
+     "min": 37.875,
+     "max": 185.5234375,
+     "n": 5
+    }
+   },
+   "50": {
+    "pss_total_mb": {
+     "median": 411.0986328125,
+     "min": 410.7529296875,
+     "max": 412.859375,
+     "n": 5
+    },
+    "pss_per_copy_mb": {
+     "median": 8.22197265625,
+     "min": 8.21505859375,
+     "max": 8.2571875,
+     "n": 5
+    },
+    "anon_per_copy_mb": {
+     "median": 3.372890625,
+     "min": 3.367421875,
+     "max": 3.39953125,
+     "n": 5
+    },
+    "file_total_mb": {
+     "median": 242.2509765625,
+     "min": 242.185546875,
+     "max": 242.6875,
+     "n": 5
+    },
+    "overhead_total_mb": {
+     "median": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "memavailable_drop_mb": {
+     "median": 264.28515625,
+     "min": 123.73046875,
+     "max": 474.44140625,
+     "n": 5
+    }
+   }
+  }
+ },
+ "snapshots": {
+  "criu/go": {
+   "kind": "snapshot",
+   "method": "criu",
+   "build": "go",
+   "create_ms": 721,
+   "source_state": {
+    "build": "go",
+    "bytes": 209715200,
+    "checksum": "2c0ab3500cd5343993941d34b78e60d9079d4bc8f12d5a135e538ce1bafa8a9d",
+    "counter": 42,
+    "instance": "8777e34ab9b98291"
+   },
+   "files": [
+    "checkpoint tar (podman --export, --compress none)"
+   ],
+   "podman_stats": {
+    "podman_checkpoint_duration": 705655,
+    "container_statistics": [
+     {
+      "Id": "5b6904929e58d9d665fad973303a2726cb1cd0988f5ebdbae07de313b394b0ee",
+      "runtime_checkpoint_duration": 103541,
+      "criu_statistics": {
+       "freezing_time": 474,
+       "frozen_time": 89878,
+       "memdump_time": 27640,
+       "memwrite_time": 22487,
+       "pages_scanned": 51809,
+       "pages_written": 51724
+      }
+     }
+    ]
+   },
+   "checkpoint_tcp_established_option": false,
+   "source_tcp_sockets_at_checkpoint": [
+    "LISTEN    0      4096                      *:8080                  *:*    ",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38906",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38962",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38918",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38798",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38748",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38700",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38730",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:39060",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38970",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38818",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38776",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38714",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38928",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38774",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38764",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38686",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38740",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:39068",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38864",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:39030",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38914",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:39042",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38984",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:39082",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38716",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:39078",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:39046",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38808",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38888",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38880",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38840",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:39020",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38992",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38916",
+    "TIME-WAIT 0      0      [::ffff:10.88.2.127]:8080 [::ffff:10.88.0.1]:38944"
+   ],
+   "apparent_bytes": 211959808,
+   "allocated_bytes": 211963904
+  },
+  "criu/python": {
+   "kind": "snapshot",
+   "method": "criu",
+   "build": "python",
+   "create_ms": 828,
+   "source_state": {
+    "build": "python",
+    "counter": 42,
+    "checksum": "2c0ab3500cd5343993941d34b78e60d9079d4bc8f12d5a135e538ce1bafa8a9d",
+    "instance": "5af8ee84c1720428",
+    "bytes": 209715200
+   },
+   "files": [
+    "checkpoint tar (podman --export, --compress none)"
+   ],
+   "podman_stats": {
+    "podman_checkpoint_duration": 810843,
+    "container_statistics": [
+     {
+      "Id": "f3e3c53d0b225e66105b23def6e21fc2b3b3941a8cb0c002beef0dc82bf1e74e",
+      "runtime_checkpoint_duration": 168249,
+      "criu_statistics": {
+       "freezing_time": 100727,
+       "frozen_time": 59844,
+       "memdump_time": 29245,
+       "memwrite_time": 22222,
+       "pages_scanned": 53559,
+       "pages_written": 53476
+      }
+     }
+    ]
+   },
+   "checkpoint_tcp_established_option": false,
+   "source_tcp_sockets_at_checkpoint": [
+    "LISTEN    0      5          0.0.0.0:8080   0.0.0.0:*    ",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46494",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46374",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46216",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46324",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46242",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46296",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46200",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46454",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46388",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46478",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46514",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46220",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46464",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46394",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46304",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46184",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46338",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46206",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46332",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46254",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46222",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46436",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46148",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46278",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46448",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46290",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46418",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46414",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46384",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46510",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46174",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46248",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46462",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46400",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46228",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46140",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46432",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46268",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46312",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46356",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46272",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46342",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46368",
+    "TIME-WAIT 0      0      10.88.2.210:8080 10.88.0.1:46158"
+   ],
+   "apparent_bytes": 219128832,
+   "allocated_bytes": 219131904
+  },
+  "microvm/go": {
+   "kind": "snapshot",
+   "method": "microvm",
+   "build": "go",
+   "create_ms": 606,
+   "source_state": {
+    "build": "go",
+    "bytes": 209715200,
+    "checksum": "2c0ab3500cd5343993941d34b78e60d9079d4bc8f12d5a135e538ce1bafa8a9d",
+    "counter": 42,
+    "instance": "509570c4d08694cb"
+   },
+   "files": [
+    "vm state",
+    "guest memory (512 MiB guest)"
+   ],
+   "memory_file": {
+    "apparent_bytes": 536870912,
+    "allocated_bytes": 536870912
+   },
+   "apparent_bytes": 536877218,
+   "allocated_bytes": 536879104
+  },
+  "microvm/python": {
+   "kind": "snapshot",
+   "method": "microvm",
+   "build": "python",
+   "create_ms": 475,
+   "source_state": {
+    "build": "python",
+    "counter": 42,
+    "checksum": "2c0ab3500cd5343993941d34b78e60d9079d4bc8f12d5a135e538ce1bafa8a9d",
+    "instance": "4c0fa6f8e90e68e9",
+    "bytes": 209715200
+   },
+   "files": [
+    "vm state",
+    "guest memory (512 MiB guest)"
+   ],
+   "memory_file": {
+    "apparent_bytes": 536870912,
+    "allocated_bytes": 536870912
+   },
+   "apparent_bytes": 536877222,
+   "allocated_bytes": 536879104
+  }
+ },
+ "state": {
+  "criu/go": {
+   "restored_ok": 71,
+   "restored": 71,
+   "wedged": 0,
+   "cold_ok": 11,
+   "cold": 11,
+   "independent_ok": 5,
+   "independent": 5
+  },
+  "criu/python": {
+   "restored_ok": 71,
+   "restored": 71,
+   "wedged": 0,
+   "cold_ok": 11,
+   "cold": 11,
+   "independent_ok": 5,
+   "independent": 5
+  },
+  "microvm/go": {
+   "restored_ok": 261,
+   "restored": 261,
+   "wedged": 0,
+   "cold_ok": 11,
+   "cold": 11,
+   "independent_ok": 5,
+   "independent": 5
+  },
+  "microvm/python": {
+   "restored_ok": 261,
+   "restored": 261,
+   "wedged": 0,
+   "cold_ok": 11,
+   "cold": 11,
+   "independent_ok": 5,
+   "independent": 5
+  }
+ },
+ "wedged": [],
+ "wedge_comparison": {
+  "go/during": {
+   "trials": 20,
+   "kept_state": 20,
+   "wedged": 0,
+   "first_response_ms": {
+    "median": 190.2085,
+    "min": 172.827,
+    "max": 221.145,
+    "n": 20
+   },
+   "restore_cmd_ms": {
+    "median": 209.2475,
+    "min": 194.141,
+    "max": 239.672,
+    "n": 20
+   },
+   "conntrack_unanswered_removed_total": 313,
+   "conntrack_closed_removed_total": 27,
+   "trials_with_closed_connection_removed": 1,
+   "trials_with_open_connection_removed": 0,
+   "wedged_trials_with_open_connection_removed": 0
+  },
+  "go/after": {
+   "trials": 20,
+   "kept_state": 20,
+   "wedged": 0,
+   "first_response_ms": {
+    "median": 3.3355,
+    "min": 3.163,
+    "max": 3.706,
+    "n": 20
+   },
+   "restore_cmd_ms": {
+    "median": 212.5,
+    "min": 193,
+    "max": 230,
+    "n": 20
+   },
+   "conntrack_unanswered_removed_total": 0,
+   "conntrack_closed_removed_total": 0,
+   "trials_with_closed_connection_removed": 0,
+   "trials_with_open_connection_removed": 0,
+   "wedged_trials_with_open_connection_removed": 0
+  },
+  "python/during": {
+   "trials": 20,
+   "kept_state": 20,
+   "wedged": 0,
+   "first_response_ms": {
+    "median": 195.524,
+    "min": 181.979,
+    "max": 210.268,
+    "n": 20
+   },
+   "restore_cmd_ms": {
+    "median": 213.52100000000002,
+    "min": 201.223,
+    "max": 224.974,
+    "n": 20
+   },
+   "conntrack_unanswered_removed_total": 336,
+   "conntrack_closed_removed_total": 0,
+   "trials_with_closed_connection_removed": 0,
+   "trials_with_open_connection_removed": 0,
+   "wedged_trials_with_open_connection_removed": 0
+  },
+  "python/after": {
+   "trials": 20,
+   "kept_state": 20,
+   "wedged": 0,
+   "first_response_ms": {
+    "median": 3.3315,
+    "min": 3.054,
+    "max": 3.63,
+    "n": 20
+   },
+   "restore_cmd_ms": {
+    "median": 216.5,
+    "min": 202,
+    "max": 243,
+    "n": 20
+   },
+   "conntrack_unanswered_removed_total": 0,
+   "conntrack_closed_removed_total": 0,
+   "trials_with_closed_connection_removed": 0,
+   "trials_with_open_connection_removed": 0,
+   "wedged_trials_with_open_connection_removed": 0
+  }
+ },
+ "diag": {
+  "Lima VM (caches dropped first)": {
+   "read_from_disk_ms": {
+    "median": 18,
+    "min": 15,
+    "max": 39,
+    "n": 5
+   },
+   "read_from_page_cache_ms": {
+    "median": 11,
+    "min": 11,
+    "max": 13,
+    "n": 5
+   },
+   "sha256_ms": {
+    "median": 72,
+    "min": 65,
+    "max": 81,
+    "n": 5
+   },
+   "zeroed_alloc_ms": {
+    "median": 4,
+    "min": 3,
+    "max": 4,
+    "n": 5
+   },
+   "cpu_loop_20m_ms": {
+    "median": 96,
+    "min": 93,
+    "max": 108,
+    "n": 5
+   }
+  },
+  "microvm guest (nested)": {
+   "read_from_disk_ms": {
+    "median": 15806,
+    "min": 15483,
+    "max": 19270,
+    "n": 5
+   },
+   "read_from_page_cache_ms": {
+    "median": 5896,
+    "min": 4066,
+    "max": 8775,
+    "n": 5
+   },
+   "sha256_ms": {
+    "median": 3214,
+    "min": 1588,
+    "max": 3422,
+    "n": 5
+   },
+   "zeroed_alloc_ms": {
+    "median": 3690,
+    "min": 1494,
+    "max": 4673,
+    "n": 5
+   },
+   "cpu_loop_20m_ms": {
+    "median": 182,
+    "min": 175,
+    "max": 185,
+    "n": 5
+   }
+  }
+ },
+ "network_setup": {
+  "kind": "network_setup",
+  "method": "microvm",
+  "namespaces": 51,
+  "total_ms": 978,
+  "per_namespace_ms": 19.176470588235293
+ }
+}

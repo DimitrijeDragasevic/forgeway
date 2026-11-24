@@ -1,0 +1,899 @@
+[measure] == container (cold podman run) and criu (podman checkpoint/restore), go
+[measure] criu go checkpoint: 721 ms, 211959808 bytes
+[measure] container go start warmup run=0 copy=1 first_response_ms=187.518 state_ok=true
+[measure] criu go restore warmup run=0 copy=1 first_response_ms=254.097 state_ok=true
+[measure] container go start warm run=1 copy=1 first_response_ms=223.59 state_ok=true
+[measure] container go memory copies=1 pss_mb=206
+[measure] criu go restore warm run=1 copy=1 first_response_ms=191.383 state_ok=true
+[measure] criu go restore warm run=2 copy=1 first_response_ms=202.786 state_ok=true
+[measure] container go start warm run=2 copy=1 first_response_ms=171.088 state_ok=true
+[measure] container go start warm run=3 copy=1 first_response_ms=301.473 state_ok=true
+[measure] criu go restore warm run=3 copy=1 first_response_ms=206.903 state_ok=true
+[measure] criu go restore warm run=4 copy=1 first_response_ms=197.788 state_ok=true
+[measure] container go start warm run=4 copy=1 first_response_ms=177.186 state_ok=true
+[measure] container go start warm run=5 copy=1 first_response_ms=325.2 state_ok=true
+[measure] criu go restore warm run=5 copy=1 first_response_ms=390.546 state_ok=true
+[measure] container go start dropcache run=1 copy=1 first_response_ms=5210.51 state_ok=true
+[measure] criu go restore dropcache run=1 copy=1 first_response_ms=271.977 state_ok=true
+[measure] criu go restore dropcache run=2 copy=1 first_response_ms=235.936 state_ok=true
+[measure] container go start dropcache run=2 copy=1 first_response_ms=195.704 state_ok=true
+[measure] container go start dropcache run=3 copy=1 first_response_ms=207.98 state_ok=true
+[measure] criu go restore dropcache run=3 copy=1 first_response_ms=240.586 state_ok=true
+[measure] criu go restore dropcache run=4 copy=1 first_response_ms=244.375 state_ok=true
+[measure] container go start dropcache run=4 copy=1 first_response_ms=244.004 state_ok=true
+[measure] container go start dropcache run=5 copy=1 first_response_ms=207.748 state_ok=true
+[measure] criu go restore dropcache run=5 copy=1 first_response_ms=239.309 state_ok=true
+[measure] criu go copy warm run=1 copy=1 first_response_ms=187.998 state_ok=true
+[measure] criu go memory copies=1 pss_mb=206
+[measure] criu go copy warm run=1 copy=2 first_response_ms=223.698 state_ok=true
+[measure] criu go copy warm run=1 copy=3 first_response_ms=203.572 state_ok=true
+[measure] criu go copy warm run=1 copy=4 first_response_ms=192.64 state_ok=true
+[measure] criu go copy warm run=1 copy=5 first_response_ms=198.646 state_ok=true
+[measure] criu go copy warm run=1 copy=6 first_response_ms=217.354 state_ok=true
+[measure] criu go copy warm run=1 copy=7 first_response_ms=213.967 state_ok=true
+[measure] criu go copy warm run=1 copy=8 first_response_ms=204.116 state_ok=true
+[measure] criu go copy warm run=1 copy=9 first_response_ms=233.671 state_ok=true
+[measure] criu go copy warm run=1 copy=10 first_response_ms=242.964 state_ok=true
+[measure] criu go memory copies=10 pss_mb=2027
+[measure] criu go copy warm run=1 copy=11 first_response_ms=244.423 state_ok=true
+[measure] criu go copy warm run=1 copy=12 first_response_ms=312.902 state_ok=true
+[measure] criu go series 1: memory full after 12 copies
+[measure] criu go memory copies=12 pss_mb=2432
+[measure] criu go independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] criu go copy warm run=2 copy=1 first_response_ms=260.179 state_ok=true
+[measure] criu go memory copies=1 pss_mb=206
+[measure] criu go copy warm run=2 copy=2 first_response_ms=218.59 state_ok=true
+[measure] criu go copy warm run=2 copy=3 first_response_ms=211.438 state_ok=true
+[measure] criu go copy warm run=2 copy=4 first_response_ms=202.344 state_ok=true
+[measure] criu go copy warm run=2 copy=5 first_response_ms=205.339 state_ok=true
+[measure] criu go copy warm run=2 copy=6 first_response_ms=222.751 state_ok=true
+[measure] criu go copy warm run=2 copy=7 first_response_ms=196.91 state_ok=true
+[measure] criu go copy warm run=2 copy=8 first_response_ms=323.254 state_ok=true
+[measure] criu go copy warm run=2 copy=9 first_response_ms=227.38 state_ok=true
+[measure] criu go copy warm run=2 copy=10 first_response_ms=271.937 state_ok=true
+[measure] criu go memory copies=10 pss_mb=2027
+[measure] criu go copy warm run=2 copy=11 first_response_ms=246.101 state_ok=true
+[measure] criu go copy warm run=2 copy=12 first_response_ms=252.047 state_ok=true
+[measure] criu go series 2: memory full after 12 copies
+[measure] criu go memory copies=12 pss_mb=2432
+[measure] criu go independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] criu go copy warm run=3 copy=1 first_response_ms=217.124 state_ok=true
+[measure] criu go memory copies=1 pss_mb=206
+[measure] criu go copy warm run=3 copy=2 first_response_ms=187.351 state_ok=true
+[measure] criu go copy warm run=3 copy=3 first_response_ms=194.682 state_ok=true
+[measure] criu go copy warm run=3 copy=4 first_response_ms=182.137 state_ok=true
+[measure] criu go copy warm run=3 copy=5 first_response_ms=178.82 state_ok=true
+[measure] criu go copy warm run=3 copy=6 first_response_ms=207.456 state_ok=true
+[measure] criu go copy warm run=3 copy=7 first_response_ms=208.65 state_ok=true
+[measure] criu go copy warm run=3 copy=8 first_response_ms=215.471 state_ok=true
+[measure] criu go copy warm run=3 copy=9 first_response_ms=214.837 state_ok=true
+[measure] criu go copy warm run=3 copy=10 first_response_ms=368.623 state_ok=true
+[measure] criu go memory copies=10 pss_mb=2027
+[measure] criu go copy warm run=3 copy=11 first_response_ms=232.186 state_ok=true
+[measure] criu go copy warm run=3 copy=12 first_response_ms=243.41 state_ok=true
+[measure] criu go series 3: memory full after 12 copies
+[measure] criu go memory copies=12 pss_mb=2432
+[measure] criu go independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] criu go copy warm run=4 copy=1 first_response_ms=208.995 state_ok=true
+[measure] criu go memory copies=1 pss_mb=206
+[measure] criu go copy warm run=4 copy=2 first_response_ms=199.202 state_ok=true
+[measure] criu go copy warm run=4 copy=3 first_response_ms=188.075 state_ok=true
+[measure] criu go copy warm run=4 copy=4 first_response_ms=207.67 state_ok=true
+[measure] criu go copy warm run=4 copy=5 first_response_ms=193.921 state_ok=true
+[measure] criu go copy warm run=4 copy=6 first_response_ms=191.159 state_ok=true
+[measure] criu go copy warm run=4 copy=7 first_response_ms=211.107 state_ok=true
+[measure] criu go copy warm run=4 copy=8 first_response_ms=228.402 state_ok=true
+[measure] criu go copy warm run=4 copy=9 first_response_ms=222.289 state_ok=true
+[measure] criu go copy warm run=4 copy=10 first_response_ms=228.944 state_ok=true
+[measure] criu go memory copies=10 pss_mb=2027
+[measure] criu go copy warm run=4 copy=11 first_response_ms=229.382 state_ok=true
+[measure] criu go copy warm run=4 copy=12 first_response_ms=244.785 state_ok=true
+[measure] criu go series 4: memory full after 12 copies
+[measure] criu go memory copies=12 pss_mb=2432
+[measure] criu go independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] criu go copy warm run=5 copy=1 first_response_ms=190.086 state_ok=true
+[measure] criu go memory copies=1 pss_mb=206
+[measure] criu go copy warm run=5 copy=2 first_response_ms=179.026 state_ok=true
+[measure] criu go copy warm run=5 copy=3 first_response_ms=175.287 state_ok=true
+[measure] criu go copy warm run=5 copy=4 first_response_ms=202.275 state_ok=true
+[measure] criu go copy warm run=5 copy=5 first_response_ms=185.752 state_ok=true
+[measure] criu go copy warm run=5 copy=6 first_response_ms=214.93 state_ok=true
+[measure] criu go copy warm run=5 copy=7 first_response_ms=232.885 state_ok=true
+[measure] criu go copy warm run=5 copy=8 first_response_ms=234.793 state_ok=true
+[measure] criu go copy warm run=5 copy=9 first_response_ms=235.651 state_ok=true
+[measure] criu go copy warm run=5 copy=10 first_response_ms=237.456 state_ok=true
+[measure] criu go memory copies=10 pss_mb=2027
+[measure] criu go copy warm run=5 copy=11 first_response_ms=233.174 state_ok=true
+[measure] criu go copy warm run=5 copy=12 first_response_ms=255.409 state_ok=true
+[measure] criu go series 5: memory full after 12 copies
+[measure] criu go memory copies=12 pss_mb=2432
+[measure] criu go independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] == container (cold podman run) and criu (podman checkpoint/restore), python
+[measure] criu python checkpoint: 828 ms, 219128832 bytes
+[measure] container python start warmup run=0 copy=1 first_response_ms=227.804 state_ok=true
+[measure] criu python restore warmup run=0 copy=1 first_response_ms=255.225 state_ok=true
+[measure] container python start warm run=1 copy=1 first_response_ms=201.663 state_ok=true
+[measure] container python memory copies=1 pss_mb=218
+[measure] criu python restore warm run=1 copy=1 first_response_ms=212.448 state_ok=true
+[measure] criu python restore warm run=2 copy=1 first_response_ms=246.234 state_ok=true
+[measure] container python start warm run=2 copy=1 first_response_ms=207.969 state_ok=true
+[measure] container python start warm run=3 copy=1 first_response_ms=185.097 state_ok=true
+[measure] criu python restore warm run=3 copy=1 first_response_ms=218.322 state_ok=true
+[measure] criu python restore warm run=4 copy=1 first_response_ms=207.882 state_ok=true
+[measure] container python start warm run=4 copy=1 first_response_ms=195.492 state_ok=true
+[measure] container python start warm run=5 copy=1 first_response_ms=205.617 state_ok=true
+[measure] criu python restore warm run=5 copy=1 first_response_ms=264.204 state_ok=true
+[measure] container python start dropcache run=1 copy=1 first_response_ms=636.573 state_ok=true
+[measure] criu python restore dropcache run=1 copy=1 first_response_ms=372.671 state_ok=true
+[measure] criu python restore dropcache run=2 copy=1 first_response_ms=272.93 state_ok=true
+[measure] container python start dropcache run=2 copy=1 first_response_ms=263.916 state_ok=true
+[measure] container python start dropcache run=3 copy=1 first_response_ms=243.467 state_ok=true
+[measure] criu python restore dropcache run=3 copy=1 first_response_ms=353.186 state_ok=true
+[measure] criu python restore dropcache run=4 copy=1 first_response_ms=242.702 state_ok=true
+[measure] container python start dropcache run=4 copy=1 first_response_ms=265.7 state_ok=true
+[measure] container python start dropcache run=5 copy=1 first_response_ms=237.987 state_ok=true
+[measure] criu python restore dropcache run=5 copy=1 first_response_ms=326.842 state_ok=true
+[measure] criu python copy warm run=1 copy=1 first_response_ms=200.337 state_ok=true
+[measure] criu python memory copies=1 pss_mb=215
+[measure] criu python copy warm run=1 copy=2 first_response_ms=202.064 state_ok=true
+[measure] criu python copy warm run=1 copy=3 first_response_ms=232.006 state_ok=true
+[measure] criu python copy warm run=1 copy=4 first_response_ms=241.54 state_ok=true
+[measure] criu python copy warm run=1 copy=5 first_response_ms=228.161 state_ok=true
+[measure] criu python copy warm run=1 copy=6 first_response_ms=282.012 state_ok=true
+[measure] criu python copy warm run=1 copy=7 first_response_ms=284.421 state_ok=true
+[measure] criu python copy warm run=1 copy=8 first_response_ms=266.294 state_ok=true
+[measure] criu python copy warm run=1 copy=9 first_response_ms=236.368 state_ok=true
+[measure] criu python copy warm run=1 copy=10 first_response_ms=309.638 state_ok=true
+[measure] criu python memory copies=10 pss_mb=2103
+[measure] criu python copy warm run=1 copy=11 first_response_ms=270.006 state_ok=true
+[measure] criu python copy warm run=1 copy=12 first_response_ms=330.212 state_ok=true
+[measure] criu python series 1: memory full after 12 copies
+[measure] criu python memory copies=12 pss_mb=2523
+[measure] criu python independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] criu python copy warm run=2 copy=1 first_response_ms=248.688 state_ok=true
+[measure] criu python memory copies=1 pss_mb=215
+[measure] criu python copy warm run=2 copy=2 first_response_ms=209.947 state_ok=true
+[measure] criu python copy warm run=2 copy=3 first_response_ms=225.897 state_ok=true
+[measure] criu python copy warm run=2 copy=4 first_response_ms=216.826 state_ok=true
+[measure] criu python copy warm run=2 copy=5 first_response_ms=197.777 state_ok=true
+[measure] criu python copy warm run=2 copy=6 first_response_ms=245.85 state_ok=true
+[measure] criu python copy warm run=2 copy=7 first_response_ms=260.421 state_ok=true
+[measure] criu python copy warm run=2 copy=8 first_response_ms=288.466 state_ok=true
+[measure] criu python copy warm run=2 copy=9 first_response_ms=240.969 state_ok=true
+[measure] criu python copy warm run=2 copy=10 first_response_ms=233.102 state_ok=true
+[measure] criu python memory copies=10 pss_mb=2102
+[measure] criu python copy warm run=2 copy=11 first_response_ms=304.387 state_ok=true
+[measure] criu python copy warm run=2 copy=12 first_response_ms=261.861 state_ok=true
+[measure] criu python series 2: memory full after 12 copies
+[measure] criu python memory copies=12 pss_mb=2521
+[measure] criu python independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] criu python copy warm run=3 copy=1 first_response_ms=207.635 state_ok=true
+[measure] criu python memory copies=1 pss_mb=213
+[measure] criu python copy warm run=3 copy=2 first_response_ms=197.92 state_ok=true
+[measure] criu python copy warm run=3 copy=3 first_response_ms=214.033 state_ok=true
+[measure] criu python copy warm run=3 copy=4 first_response_ms=210.14 state_ok=true
+[measure] criu python copy warm run=3 copy=5 first_response_ms=260.816 state_ok=true
+[measure] criu python copy warm run=3 copy=6 first_response_ms=236.564 state_ok=true
+[measure] criu python copy warm run=3 copy=7 first_response_ms=218.955 state_ok=true
+[measure] criu python copy warm run=3 copy=8 first_response_ms=247.133 state_ok=true
+[measure] criu python copy warm run=3 copy=9 first_response_ms=237.338 state_ok=true
+[measure] criu python copy warm run=3 copy=10 first_response_ms=219.721 state_ok=true
+[measure] criu python memory copies=10 pss_mb=2101
+[measure] criu python copy warm run=3 copy=11 first_response_ms=251.137 state_ok=true
+[measure] criu python copy warm run=3 copy=12 first_response_ms=264.062 state_ok=true
+[measure] criu python series 3: memory full after 12 copies
+[measure] criu python memory copies=12 pss_mb=2519
+[measure] criu python independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] criu python copy warm run=4 copy=1 first_response_ms=190.044 state_ok=true
+[measure] criu python memory copies=1 pss_mb=215
+[measure] criu python copy warm run=4 copy=2 first_response_ms=196.372 state_ok=true
+[measure] criu python copy warm run=4 copy=3 first_response_ms=210.099 state_ok=true
+[measure] criu python copy warm run=4 copy=4 first_response_ms=189.7 state_ok=true
+[measure] criu python copy warm run=4 copy=5 first_response_ms=195.619 state_ok=true
+[measure] criu python copy warm run=4 copy=6 first_response_ms=236.273 state_ok=true
+[measure] criu python copy warm run=4 copy=7 first_response_ms=212.396 state_ok=true
+[measure] criu python copy warm run=4 copy=8 first_response_ms=227.264 state_ok=true
+[measure] criu python copy warm run=4 copy=9 first_response_ms=244.86 state_ok=true
+[measure] criu python copy warm run=4 copy=10 first_response_ms=249.203 state_ok=true
+[measure] criu python memory copies=10 pss_mb=2101
+[measure] criu python copy warm run=4 copy=11 first_response_ms=253.505 state_ok=true
+[measure] criu python copy warm run=4 copy=12 first_response_ms=255.086 state_ok=true
+[measure] criu python series 4: memory full after 12 copies
+[measure] criu python memory copies=12 pss_mb=2520
+[measure] criu python independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] criu python copy warm run=5 copy=1 first_response_ms=318.484 state_ok=true
+[measure] criu python memory copies=1 pss_mb=215
+[measure] criu python copy warm run=5 copy=2 first_response_ms=192.988 state_ok=true
+[measure] criu python copy warm run=5 copy=3 first_response_ms=182.781 state_ok=true
+[measure] criu python copy warm run=5 copy=4 first_response_ms=202.233 state_ok=true
+[measure] criu python copy warm run=5 copy=5 first_response_ms=201.201 state_ok=true
+[measure] criu python copy warm run=5 copy=6 first_response_ms=211.169 state_ok=true
+[measure] criu python copy warm run=5 copy=7 first_response_ms=203.859 state_ok=true
+[measure] criu python copy warm run=5 copy=8 first_response_ms=217.929 state_ok=true
+[measure] criu python copy warm run=5 copy=9 first_response_ms=317.654 state_ok=true
+[measure] criu python copy warm run=5 copy=10 first_response_ms=241.37 state_ok=true
+[measure] criu python memory copies=10 pss_mb=2101
+[measure] criu python copy warm run=5 copy=11 first_response_ms=311.627 state_ok=true
+[measure] criu python copy warm run=5 copy=12 first_response_ms=242.351 state_ok=true
+[measure] criu python series 5: memory full after 12 copies
+[measure] criu python memory copies=12 pss_mb=2519
+[measure] criu python independence: copy1=43 after inc, copy2=42 copy12=42 ok=true
+[measure] == microvm (Firecracker)
+[measure] diagnostics run 1 done
+[measure] diagnostics run 2 done
+[measure] diagnostics run 3 done
+[measure] diagnostics run 4 done
+[measure] diagnostics run 5 done
+[measure] == microvm cold boot and snapshot restore, go
+[measure] microvm go snapshot: 606 ms
+[measure] microvm go start warmup run=0 copy=1 first_response_ms=18005.927 state_ok=true
+[measure] microvm go restore warmup run=0 copy=1 first_response_ms=253.008 state_ok=true
+[measure] microvm go start warm run=1 copy=1 first_response_ms=15793.343 state_ok=true
+[measure] microvm go memory copies=1 pss_mb=452
+[measure] microvm go restore warm run=1 copy=1 first_response_ms=199.883 state_ok=true
+[measure] microvm go restore warm run=2 copy=1 first_response_ms=198.467 state_ok=true
+[measure] microvm go start warm run=2 copy=1 first_response_ms=14576.558 state_ok=true
+[measure] microvm go start warm run=3 copy=1 first_response_ms=16629.819 state_ok=true
+[measure] microvm go restore warm run=3 copy=1 first_response_ms=276.821 state_ok=true
+[measure] microvm go restore warm run=4 copy=1 first_response_ms=284.305 state_ok=true
+[measure] microvm go start warm run=4 copy=1 first_response_ms=19270.13 state_ok=true
+[measure] microvm go start warm run=5 copy=1 first_response_ms=19560.781 state_ok=true
+[measure] microvm go restore warm run=5 copy=1 first_response_ms=255.735 state_ok=true
+[measure] microvm go start dropcache run=1 copy=1 first_response_ms=18291.544 state_ok=true
+[measure] microvm go restore dropcache run=1 copy=1 first_response_ms=278.765 state_ok=true
+[measure] microvm go restore dropcache run=2 copy=1 first_response_ms=244.29 state_ok=true
+[measure] microvm go start dropcache run=2 copy=1 first_response_ms=19347.326 state_ok=true
+[measure] microvm go start dropcache run=3 copy=1 first_response_ms=18814.079 state_ok=true
+[measure] microvm go restore dropcache run=3 copy=1 first_response_ms=288.01 state_ok=true
+[measure] microvm go restore dropcache run=4 copy=1 first_response_ms=255.767 state_ok=true
+[measure] microvm go start dropcache run=4 copy=1 first_response_ms=19022.612 state_ok=true
+[measure] microvm go start dropcache run=5 copy=1 first_response_ms=18543.501 state_ok=true
+[measure] microvm go restore dropcache run=5 copy=1 first_response_ms=285.815 state_ok=true
+[measure] microvm go copy warm run=1 copy=1 first_response_ms=287.512 state_ok=true
+[measure] microvm go memory copies=1 pss_mb=238
+[measure] microvm go copy warm run=1 copy=2 first_response_ms=167.454 state_ok=true
+[measure] microvm go copy warm run=1 copy=3 first_response_ms=285.071 state_ok=true
+[measure] microvm go copy warm run=1 copy=4 first_response_ms=260.628 state_ok=true
+[measure] microvm go copy warm run=1 copy=5 first_response_ms=274.589 state_ok=true
+[measure] microvm go copy warm run=1 copy=6 first_response_ms=240.899 state_ok=true
+[measure] microvm go copy warm run=1 copy=7 first_response_ms=246.263 state_ok=true
+[measure] microvm go copy warm run=1 copy=8 first_response_ms=255.334 state_ok=true
+[measure] microvm go copy warm run=1 copy=9 first_response_ms=232.093 state_ok=true
+[measure] microvm go copy warm run=1 copy=10 first_response_ms=260.449 state_ok=true
+[measure] microvm go memory copies=10 pss_mb=269
+[measure] microvm go copy warm run=1 copy=11 first_response_ms=196.615 state_ok=true
+[measure] microvm go copy warm run=1 copy=12 first_response_ms=260.67 state_ok=true
+[measure] microvm go copy warm run=1 copy=13 first_response_ms=200.547 state_ok=true
+[measure] microvm go copy warm run=1 copy=14 first_response_ms=225.975 state_ok=true
+[measure] microvm go copy warm run=1 copy=15 first_response_ms=240.364 state_ok=true
+[measure] microvm go copy warm run=1 copy=16 first_response_ms=273.107 state_ok=true
+[measure] microvm go copy warm run=1 copy=17 first_response_ms=243.793 state_ok=true
+[measure] microvm go copy warm run=1 copy=18 first_response_ms=243.793 state_ok=true
+[measure] microvm go copy warm run=1 copy=19 first_response_ms=226.23 state_ok=true
+[measure] microvm go copy warm run=1 copy=20 first_response_ms=255.348 state_ok=true
+[measure] microvm go copy warm run=1 copy=21 first_response_ms=244.189 state_ok=true
+[measure] microvm go copy warm run=1 copy=22 first_response_ms=222.253 state_ok=true
+[measure] microvm go copy warm run=1 copy=23 first_response_ms=236.468 state_ok=true
+[measure] microvm go copy warm run=1 copy=24 first_response_ms=260.603 state_ok=true
+[measure] microvm go copy warm run=1 copy=25 first_response_ms=236.008 state_ok=true
+[measure] microvm go copy warm run=1 copy=26 first_response_ms=267.202 state_ok=true
+[measure] microvm go copy warm run=1 copy=27 first_response_ms=184.155 state_ok=true
+[measure] microvm go copy warm run=1 copy=28 first_response_ms=1257.818 state_ok=true
+[measure] microvm go copy warm run=1 copy=29 first_response_ms=213.581 state_ok=true
+[measure] microvm go copy warm run=1 copy=30 first_response_ms=234.437 state_ok=true
+[measure] microvm go copy warm run=1 copy=31 first_response_ms=268.319 state_ok=true
+[measure] microvm go copy warm run=1 copy=32 first_response_ms=1289.717 state_ok=true
+[measure] microvm go copy warm run=1 copy=33 first_response_ms=201.033 state_ok=true
+[measure] microvm go copy warm run=1 copy=34 first_response_ms=284.955 state_ok=true
+[measure] microvm go copy warm run=1 copy=35 first_response_ms=281.878 state_ok=true
+[measure] microvm go copy warm run=1 copy=36 first_response_ms=217.997 state_ok=true
+[measure] microvm go copy warm run=1 copy=37 first_response_ms=222.362 state_ok=true
+[measure] microvm go copy warm run=1 copy=38 first_response_ms=204.882 state_ok=true
+[measure] microvm go copy warm run=1 copy=39 first_response_ms=1250.845 state_ok=true
+[measure] microvm go copy warm run=1 copy=40 first_response_ms=318.429 state_ok=true
+[measure] microvm go copy warm run=1 copy=41 first_response_ms=249.442 state_ok=true
+[measure] microvm go copy warm run=1 copy=42 first_response_ms=203.207 state_ok=true
+[measure] microvm go copy warm run=1 copy=43 first_response_ms=241.53 state_ok=true
+[measure] microvm go copy warm run=1 copy=44 first_response_ms=240.123 state_ok=true
+[measure] microvm go copy warm run=1 copy=45 first_response_ms=193.977 state_ok=true
+[measure] microvm go copy warm run=1 copy=46 first_response_ms=244.153 state_ok=true
+[measure] microvm go copy warm run=1 copy=47 first_response_ms=259.07 state_ok=true
+[measure] microvm go copy warm run=1 copy=48 first_response_ms=1196.862 state_ok=true
+[measure] microvm go copy warm run=1 copy=49 first_response_ms=240.941 state_ok=true
+[measure] microvm go copy warm run=1 copy=50 first_response_ms=276.324 state_ok=true
+[measure] microvm go memory copies=50 pss_mb=411
+[measure] microvm go independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] microvm go copy warm run=2 copy=1 first_response_ms=234.01 state_ok=true
+[measure] microvm go memory copies=1 pss_mb=238
+[measure] microvm go copy warm run=2 copy=2 first_response_ms=244.052 state_ok=true
+[measure] microvm go copy warm run=2 copy=3 first_response_ms=251.416 state_ok=true
+[measure] microvm go copy warm run=2 copy=4 first_response_ms=249.181 state_ok=true
+[measure] microvm go copy warm run=2 copy=5 first_response_ms=249.404 state_ok=true
+[measure] microvm go copy warm run=2 copy=6 first_response_ms=228.598 state_ok=true
+[measure] microvm go copy warm run=2 copy=7 first_response_ms=230.836 state_ok=true
+[measure] microvm go copy warm run=2 copy=8 first_response_ms=215.111 state_ok=true
+[measure] microvm go copy warm run=2 copy=9 first_response_ms=257.615 state_ok=true
+[measure] microvm go copy warm run=2 copy=10 first_response_ms=1239.208 state_ok=true
+[measure] microvm go memory copies=10 pss_mb=269
+[measure] microvm go copy warm run=2 copy=11 first_response_ms=239.544 state_ok=true
+[measure] microvm go copy warm run=2 copy=12 first_response_ms=203.21 state_ok=true
+[measure] microvm go copy warm run=2 copy=13 first_response_ms=251.261 state_ok=true
+[measure] microvm go copy warm run=2 copy=14 first_response_ms=262.793 state_ok=true
+[measure] microvm go copy warm run=2 copy=15 first_response_ms=259.198 state_ok=true
+[measure] microvm go copy warm run=2 copy=16 first_response_ms=263.804 state_ok=true
+[measure] microvm go copy warm run=2 copy=17 first_response_ms=246.081 state_ok=true
+[measure] microvm go copy warm run=2 copy=18 first_response_ms=264.288 state_ok=true
+[measure] microvm go copy warm run=2 copy=19 first_response_ms=172.191 state_ok=true
+[measure] microvm go copy warm run=2 copy=20 first_response_ms=254.646 state_ok=true
+[measure] microvm go copy warm run=2 copy=21 first_response_ms=232.03 state_ok=true
+[measure] microvm go copy warm run=2 copy=22 first_response_ms=291.743 state_ok=true
+[measure] microvm go copy warm run=2 copy=23 first_response_ms=1239.705 state_ok=true
+[measure] microvm go copy warm run=2 copy=24 first_response_ms=247.899 state_ok=true
+[measure] microvm go copy warm run=2 copy=25 first_response_ms=274.481 state_ok=true
+[measure] microvm go copy warm run=2 copy=26 first_response_ms=245.892 state_ok=true
+[measure] microvm go copy warm run=2 copy=27 first_response_ms=171.119 state_ok=true
+[measure] microvm go copy warm run=2 copy=28 first_response_ms=239.904 state_ok=true
+[measure] microvm go copy warm run=2 copy=29 first_response_ms=241.295 state_ok=true
+[measure] microvm go copy warm run=2 copy=30 first_response_ms=289.313 state_ok=true
+[measure] microvm go copy warm run=2 copy=31 first_response_ms=217.362 state_ok=true
+[measure] microvm go copy warm run=2 copy=32 first_response_ms=214.142 state_ok=true
+[measure] microvm go copy warm run=2 copy=33 first_response_ms=267.251 state_ok=true
+[measure] microvm go copy warm run=2 copy=34 first_response_ms=256.916 state_ok=true
+[measure] microvm go copy warm run=2 copy=35 first_response_ms=222.937 state_ok=true
+[measure] microvm go copy warm run=2 copy=36 first_response_ms=247.375 state_ok=true
+[measure] microvm go copy warm run=2 copy=37 first_response_ms=184.061 state_ok=true
+[measure] microvm go copy warm run=2 copy=38 first_response_ms=259.161 state_ok=true
+[measure] microvm go copy warm run=2 copy=39 first_response_ms=285.433 state_ok=true
+[measure] microvm go copy warm run=2 copy=40 first_response_ms=296.46 state_ok=true
+[measure] microvm go copy warm run=2 copy=41 first_response_ms=253.441 state_ok=true
+[measure] microvm go copy warm run=2 copy=42 first_response_ms=220.399 state_ok=true
+[measure] microvm go copy warm run=2 copy=43 first_response_ms=307.019 state_ok=true
+[measure] microvm go copy warm run=2 copy=44 first_response_ms=243.921 state_ok=true
+[measure] microvm go copy warm run=2 copy=45 first_response_ms=229.518 state_ok=true
+[measure] microvm go copy warm run=2 copy=46 first_response_ms=241.157 state_ok=true
+[measure] microvm go copy warm run=2 copy=47 first_response_ms=275.837 state_ok=true
+[measure] microvm go copy warm run=2 copy=48 first_response_ms=239.967 state_ok=true
+[measure] microvm go copy warm run=2 copy=49 first_response_ms=313.009 state_ok=true
+[measure] microvm go copy warm run=2 copy=50 first_response_ms=310.046 state_ok=true
+[measure] microvm go memory copies=50 pss_mb=408
+[measure] microvm go independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] microvm go copy warm run=3 copy=1 first_response_ms=245.828 state_ok=true
+[measure] microvm go memory copies=1 pss_mb=238
+[measure] microvm go copy warm run=3 copy=2 first_response_ms=237.834 state_ok=true
+[measure] microvm go copy warm run=3 copy=3 first_response_ms=262.565 state_ok=true
+[measure] microvm go copy warm run=3 copy=4 first_response_ms=236.683 state_ok=true
+[measure] microvm go copy warm run=3 copy=5 first_response_ms=246.935 state_ok=true
+[measure] microvm go copy warm run=3 copy=6 first_response_ms=1207.954 state_ok=true
+[measure] microvm go copy warm run=3 copy=7 first_response_ms=181.237 state_ok=true
+[measure] microvm go copy warm run=3 copy=8 first_response_ms=251.756 state_ok=true
+[measure] microvm go copy warm run=3 copy=9 first_response_ms=199.556 state_ok=true
+[measure] microvm go copy warm run=3 copy=10 first_response_ms=237.086 state_ok=true
+[measure] microvm go memory copies=10 pss_mb=269
+[measure] microvm go copy warm run=3 copy=11 first_response_ms=249.294 state_ok=true
+[measure] microvm go copy warm run=3 copy=12 first_response_ms=248.708 state_ok=true
+[measure] microvm go copy warm run=3 copy=13 first_response_ms=253.553 state_ok=true
+[measure] microvm go copy warm run=3 copy=14 first_response_ms=256 state_ok=true
+[measure] microvm go copy warm run=3 copy=15 first_response_ms=280.953 state_ok=true
+[measure] microvm go copy warm run=3 copy=16 first_response_ms=258.8 state_ok=true
+[measure] microvm go copy warm run=3 copy=17 first_response_ms=245.988 state_ok=true
+[measure] microvm go copy warm run=3 copy=18 first_response_ms=295.01 state_ok=true
+[measure] microvm go copy warm run=3 copy=19 first_response_ms=192.682 state_ok=true
+[measure] microvm go copy warm run=3 copy=20 first_response_ms=252.993 state_ok=true
+[measure] microvm go copy warm run=3 copy=21 first_response_ms=271.053 state_ok=true
+[measure] microvm go copy warm run=3 copy=22 first_response_ms=208.894 state_ok=true
+[measure] microvm go copy warm run=3 copy=23 first_response_ms=259.24 state_ok=true
+[measure] microvm go copy warm run=3 copy=24 first_response_ms=210.46 state_ok=true
+[measure] microvm go copy warm run=3 copy=25 first_response_ms=242.153 state_ok=true
+[measure] microvm go copy warm run=3 copy=26 first_response_ms=262.782 state_ok=true
+[measure] microvm go copy warm run=3 copy=27 first_response_ms=239.742 state_ok=true
+[measure] microvm go copy warm run=3 copy=28 first_response_ms=220.607 state_ok=true
+[measure] microvm go copy warm run=3 copy=29 first_response_ms=1240.942 state_ok=true
+[measure] microvm go copy warm run=3 copy=30 first_response_ms=235.842 state_ok=true
+[measure] microvm go copy warm run=3 copy=31 first_response_ms=239.347 state_ok=true
+[measure] microvm go copy warm run=3 copy=32 first_response_ms=228.203 state_ok=true
+[measure] microvm go copy warm run=3 copy=33 first_response_ms=236.683 state_ok=true
+[measure] microvm go copy warm run=3 copy=34 first_response_ms=254.701 state_ok=true
+[measure] microvm go copy warm run=3 copy=35 first_response_ms=253.101 state_ok=true
+[measure] microvm go copy warm run=3 copy=36 first_response_ms=291.816 state_ok=true
+[measure] microvm go copy warm run=3 copy=37 first_response_ms=300.819 state_ok=true
+[measure] microvm go copy warm run=3 copy=38 first_response_ms=309.387 state_ok=true
+[measure] microvm go copy warm run=3 copy=39 first_response_ms=296.647 state_ok=true
+[measure] microvm go copy warm run=3 copy=40 first_response_ms=314.501 state_ok=true
+[measure] microvm go copy warm run=3 copy=41 first_response_ms=219.618 state_ok=true
+[measure] microvm go copy warm run=3 copy=42 first_response_ms=202.419 state_ok=true
+[measure] microvm go copy warm run=3 copy=43 first_response_ms=226.333 state_ok=true
+[measure] microvm go copy warm run=3 copy=44 first_response_ms=237.132 state_ok=true
+[measure] microvm go copy warm run=3 copy=45 first_response_ms=247.488 state_ok=true
+[measure] microvm go copy warm run=3 copy=46 first_response_ms=261.187 state_ok=true
+[measure] microvm go copy warm run=3 copy=47 first_response_ms=176.534 state_ok=true
+[measure] microvm go copy warm run=3 copy=48 first_response_ms=216.926 state_ok=true
+[measure] microvm go copy warm run=3 copy=49 first_response_ms=300.784 state_ok=true
+[measure] microvm go copy warm run=3 copy=50 first_response_ms=257.956 state_ok=true
+[measure] microvm go memory copies=50 pss_mb=409
+[measure] microvm go independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] microvm go copy warm run=4 copy=1 first_response_ms=246.282 state_ok=true
+[measure] microvm go memory copies=1 pss_mb=238
+[measure] microvm go copy warm run=4 copy=2 first_response_ms=247.775 state_ok=true
+[measure] microvm go copy warm run=4 copy=3 first_response_ms=354.411 state_ok=true
+[measure] microvm go copy warm run=4 copy=4 first_response_ms=256.47 state_ok=true
+[measure] microvm go copy warm run=4 copy=5 first_response_ms=230.66 state_ok=true
+[measure] microvm go copy warm run=4 copy=6 first_response_ms=223.14 state_ok=true
+[measure] microvm go copy warm run=4 copy=7 first_response_ms=253.615 state_ok=true
+[measure] microvm go copy warm run=4 copy=8 first_response_ms=254.467 state_ok=true
+[measure] microvm go copy warm run=4 copy=9 first_response_ms=242.693 state_ok=true
+[measure] microvm go copy warm run=4 copy=10 first_response_ms=254.526 state_ok=true
+[measure] microvm go memory copies=10 pss_mb=269
+[measure] microvm go copy warm run=4 copy=11 first_response_ms=244.964 state_ok=true
+[measure] microvm go copy warm run=4 copy=12 first_response_ms=265.784 state_ok=true
+[measure] microvm go copy warm run=4 copy=13 first_response_ms=252.219 state_ok=true
+[measure] microvm go copy warm run=4 copy=14 first_response_ms=199.501 state_ok=true
+[measure] microvm go copy warm run=4 copy=15 first_response_ms=259.112 state_ok=true
+[measure] microvm go copy warm run=4 copy=16 first_response_ms=179.213 state_ok=true
+[measure] microvm go copy warm run=4 copy=17 first_response_ms=240.262 state_ok=true
+[measure] microvm go copy warm run=4 copy=18 first_response_ms=244.743 state_ok=true
+[measure] microvm go copy warm run=4 copy=19 first_response_ms=259.134 state_ok=true
+[measure] microvm go copy warm run=4 copy=20 first_response_ms=192.466 state_ok=true
+[measure] microvm go copy warm run=4 copy=21 first_response_ms=181.215 state_ok=true
+[measure] microvm go copy warm run=4 copy=22 first_response_ms=214.407 state_ok=true
+[measure] microvm go copy warm run=4 copy=23 first_response_ms=167.851 state_ok=true
+[measure] microvm go copy warm run=4 copy=24 first_response_ms=232.127 state_ok=true
+[measure] microvm go copy warm run=4 copy=25 first_response_ms=321.787 state_ok=true
+[measure] microvm go copy warm run=4 copy=26 first_response_ms=243.556 state_ok=true
+[measure] microvm go copy warm run=4 copy=27 first_response_ms=241.724 state_ok=true
+[measure] microvm go copy warm run=4 copy=28 first_response_ms=230 state_ok=true
+[measure] microvm go copy warm run=4 copy=29 first_response_ms=236.369 state_ok=true
+[measure] microvm go copy warm run=4 copy=30 first_response_ms=257.628 state_ok=true
+[measure] microvm go copy warm run=4 copy=31 first_response_ms=221.509 state_ok=true
+[measure] microvm go copy warm run=4 copy=32 first_response_ms=256.278 state_ok=true
+[measure] microvm go copy warm run=4 copy=33 first_response_ms=271.634 state_ok=true
+[measure] microvm go copy warm run=4 copy=34 first_response_ms=292.304 state_ok=true
+[measure] microvm go copy warm run=4 copy=35 first_response_ms=273.829 state_ok=true
+[measure] microvm go copy warm run=4 copy=36 first_response_ms=269.692 state_ok=true
+[measure] microvm go copy warm run=4 copy=37 first_response_ms=288.277 state_ok=true
+[measure] microvm go copy warm run=4 copy=38 first_response_ms=270.397 state_ok=true
+[measure] microvm go copy warm run=4 copy=39 first_response_ms=262.083 state_ok=true
+[measure] microvm go copy warm run=4 copy=40 first_response_ms=307.384 state_ok=true
+[measure] microvm go copy warm run=4 copy=41 first_response_ms=333.984 state_ok=true
+[measure] microvm go copy warm run=4 copy=42 first_response_ms=228.263 state_ok=true
+[measure] microvm go copy warm run=4 copy=43 first_response_ms=263.208 state_ok=true
+[measure] microvm go copy warm run=4 copy=44 first_response_ms=211.267 state_ok=true
+[measure] microvm go copy warm run=4 copy=45 first_response_ms=308.011 state_ok=true
+[measure] microvm go copy warm run=4 copy=46 first_response_ms=211.956 state_ok=true
+[measure] microvm go copy warm run=4 copy=47 first_response_ms=221.267 state_ok=true
+[measure] microvm go copy warm run=4 copy=48 first_response_ms=323.148 state_ok=true
+[measure] microvm go copy warm run=4 copy=49 first_response_ms=261.196 state_ok=true
+[measure] microvm go copy warm run=4 copy=50 first_response_ms=1302.806 state_ok=true
+[measure] microvm go memory copies=50 pss_mb=407
+[measure] microvm go independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] microvm go copy warm run=5 copy=1 first_response_ms=250.775 state_ok=true
+[measure] microvm go memory copies=1 pss_mb=238
+[measure] microvm go copy warm run=5 copy=2 first_response_ms=261.923 state_ok=true
+[measure] microvm go copy warm run=5 copy=3 first_response_ms=248.884 state_ok=true
+[measure] microvm go copy warm run=5 copy=4 first_response_ms=239.233 state_ok=true
+[measure] microvm go copy warm run=5 copy=5 first_response_ms=267.095 state_ok=true
+[measure] microvm go copy warm run=5 copy=6 first_response_ms=233.836 state_ok=true
+[measure] microvm go copy warm run=5 copy=7 first_response_ms=286.643 state_ok=true
+[measure] microvm go copy warm run=5 copy=8 first_response_ms=278.211 state_ok=true
+[measure] microvm go copy warm run=5 copy=9 first_response_ms=259.003 state_ok=true
+[measure] microvm go copy warm run=5 copy=10 first_response_ms=295.475 state_ok=true
+[measure] microvm go memory copies=10 pss_mb=268
+[measure] microvm go copy warm run=5 copy=11 first_response_ms=222.282 state_ok=true
+[measure] microvm go copy warm run=5 copy=12 first_response_ms=222.811 state_ok=true
+[measure] microvm go copy warm run=5 copy=13 first_response_ms=218.631 state_ok=true
+[measure] microvm go copy warm run=5 copy=14 first_response_ms=241.704 state_ok=true
+[measure] microvm go copy warm run=5 copy=15 first_response_ms=202.209 state_ok=true
+[measure] microvm go copy warm run=5 copy=16 first_response_ms=282.779 state_ok=true
+[measure] microvm go copy warm run=5 copy=17 first_response_ms=1245.87 state_ok=true
+[measure] microvm go copy warm run=5 copy=18 first_response_ms=276.276 state_ok=true
+[measure] microvm go copy warm run=5 copy=19 first_response_ms=269.384 state_ok=true
+[measure] microvm go copy warm run=5 copy=20 first_response_ms=236.047 state_ok=true
+[measure] microvm go copy warm run=5 copy=21 first_response_ms=289.323 state_ok=true
+[measure] microvm go copy warm run=5 copy=22 first_response_ms=232.975 state_ok=true
+[measure] microvm go copy warm run=5 copy=23 first_response_ms=280.36 state_ok=true
+[measure] microvm go copy warm run=5 copy=24 first_response_ms=308.438 state_ok=true
+[measure] microvm go copy warm run=5 copy=25 first_response_ms=336.252 state_ok=true
+[measure] microvm go copy warm run=5 copy=26 first_response_ms=308.463 state_ok=true
+[measure] microvm go copy warm run=5 copy=27 first_response_ms=218.497 state_ok=true
+[measure] microvm go copy warm run=5 copy=28 first_response_ms=218.428 state_ok=true
+[measure] microvm go copy warm run=5 copy=29 first_response_ms=256.598 state_ok=true
+[measure] microvm go copy warm run=5 copy=30 first_response_ms=328.957 state_ok=true
+[measure] microvm go copy warm run=5 copy=31 first_response_ms=258.129 state_ok=true
+[measure] microvm go copy warm run=5 copy=32 first_response_ms=293.022 state_ok=true
+[measure] microvm go copy warm run=5 copy=33 first_response_ms=282.467 state_ok=true
+[measure] microvm go copy warm run=5 copy=34 first_response_ms=276.146 state_ok=true
+[measure] microvm go copy warm run=5 copy=35 first_response_ms=254.479 state_ok=true
+[measure] microvm go copy warm run=5 copy=36 first_response_ms=263.683 state_ok=true
+[measure] microvm go copy warm run=5 copy=37 first_response_ms=320.848 state_ok=true
+[measure] microvm go copy warm run=5 copy=38 first_response_ms=324.526 state_ok=true
+[measure] microvm go copy warm run=5 copy=39 first_response_ms=299.241 state_ok=true
+[measure] microvm go copy warm run=5 copy=40 first_response_ms=250.371 state_ok=true
+[measure] microvm go copy warm run=5 copy=41 first_response_ms=294.622 state_ok=true
+[measure] microvm go copy warm run=5 copy=42 first_response_ms=245.08 state_ok=true
+[measure] microvm go copy warm run=5 copy=43 first_response_ms=285.936 state_ok=true
+[measure] microvm go copy warm run=5 copy=44 first_response_ms=254.844 state_ok=true
+[measure] microvm go copy warm run=5 copy=45 first_response_ms=276.999 state_ok=true
+[measure] microvm go copy warm run=5 copy=46 first_response_ms=267.262 state_ok=true
+[measure] microvm go copy warm run=5 copy=47 first_response_ms=296.762 state_ok=true
+[measure] microvm go copy warm run=5 copy=48 first_response_ms=282.217 state_ok=true
+[measure] microvm go copy warm run=5 copy=49 first_response_ms=526.254 state_ok=true
+[measure] microvm go copy warm run=5 copy=50 first_response_ms=1337.129 state_ok=true
+[measure] microvm go memory copies=50 pss_mb=410
+[measure] microvm go independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] == microvm cold boot and snapshot restore, python
+[measure] microvm python snapshot: 475 ms
+[measure] microvm python start warmup run=0 copy=1 first_response_ms=25047.057 state_ok=true
+[measure] microvm python restore warmup run=0 copy=1 first_response_ms=270.545 state_ok=true
+[measure] microvm python start warm run=1 copy=1 first_response_ms=22760.521 state_ok=true
+[measure] microvm python memory copies=1 pss_mb=468
+[measure] microvm python restore warm run=1 copy=1 first_response_ms=246.746 state_ok=true
+[measure] microvm python restore warm run=2 copy=1 first_response_ms=225.231 state_ok=true
+[measure] microvm python start warm run=2 copy=1 first_response_ms=20905.586 state_ok=true
+[measure] microvm python start warm run=3 copy=1 first_response_ms=22569.761 state_ok=true
+[measure] microvm python restore warm run=3 copy=1 first_response_ms=252.476 state_ok=true
+[measure] microvm python restore warm run=4 copy=1 first_response_ms=213.457 state_ok=true
+[measure] microvm python start warm run=4 copy=1 first_response_ms=20617.774 state_ok=true
+[measure] microvm python start warm run=5 copy=1 first_response_ms=22006.684 state_ok=true
+[measure] microvm python restore warm run=5 copy=1 first_response_ms=229.724 state_ok=true
+[measure] microvm python start dropcache run=1 copy=1 first_response_ms=21777.291 state_ok=true
+[measure] microvm python restore dropcache run=1 copy=1 first_response_ms=283.876 state_ok=true
+[measure] microvm python restore dropcache run=2 copy=1 first_response_ms=282.828 state_ok=true
+[measure] microvm python start dropcache run=2 copy=1 first_response_ms=20795.63 state_ok=true
+[measure] microvm python start dropcache run=3 copy=1 first_response_ms=20026.797 state_ok=true
+[measure] microvm python restore dropcache run=3 copy=1 first_response_ms=280.226 state_ok=true
+[measure] microvm python restore dropcache run=4 copy=1 first_response_ms=258.031 state_ok=true
+[measure] microvm python start dropcache run=4 copy=1 first_response_ms=20182.514 state_ok=true
+[measure] microvm python start dropcache run=5 copy=1 first_response_ms=20063.076 state_ok=true
+[measure] microvm python restore dropcache run=5 copy=1 first_response_ms=290.877 state_ok=true
+[measure] microvm python copy warm run=1 copy=1 first_response_ms=227.041 state_ok=true
+[measure] microvm python memory copies=1 pss_mb=244
+[measure] microvm python copy warm run=1 copy=2 first_response_ms=210.544 state_ok=true
+[measure] microvm python copy warm run=1 copy=3 first_response_ms=251.073 state_ok=true
+[measure] microvm python copy warm run=1 copy=4 first_response_ms=247.388 state_ok=true
+[measure] microvm python copy warm run=1 copy=5 first_response_ms=261.84 state_ok=true
+[measure] microvm python copy warm run=1 copy=6 first_response_ms=241.372 state_ok=true
+[measure] microvm python copy warm run=1 copy=7 first_response_ms=222.363 state_ok=true
+[measure] microvm python copy warm run=1 copy=8 first_response_ms=205.223 state_ok=true
+[measure] microvm python copy warm run=1 copy=9 first_response_ms=250.76 state_ok=true
+[measure] microvm python copy warm run=1 copy=10 first_response_ms=247.668 state_ok=true
+[measure] microvm python memory copies=10 pss_mb=275
+[measure] microvm python copy warm run=1 copy=11 first_response_ms=256.167 state_ok=true
+[measure] microvm python copy warm run=1 copy=12 first_response_ms=255.452 state_ok=true
+[measure] microvm python copy warm run=1 copy=13 first_response_ms=257.402 state_ok=true
+[measure] microvm python copy warm run=1 copy=14 first_response_ms=274.989 state_ok=true
+[measure] microvm python copy warm run=1 copy=15 first_response_ms=248.849 state_ok=true
+[measure] microvm python copy warm run=1 copy=16 first_response_ms=216.05 state_ok=true
+[measure] microvm python copy warm run=1 copy=17 first_response_ms=217.889 state_ok=true
+[measure] microvm python copy warm run=1 copy=18 first_response_ms=210.455 state_ok=true
+[measure] microvm python copy warm run=1 copy=19 first_response_ms=250.687 state_ok=true
+[measure] microvm python copy warm run=1 copy=20 first_response_ms=232.203 state_ok=true
+[measure] microvm python copy warm run=1 copy=21 first_response_ms=255.277 state_ok=true
+[measure] microvm python copy warm run=1 copy=22 first_response_ms=265.283 state_ok=true
+[measure] microvm python copy warm run=1 copy=23 first_response_ms=226.795 state_ok=true
+[measure] microvm python copy warm run=1 copy=24 first_response_ms=243.588 state_ok=true
+[measure] microvm python copy warm run=1 copy=25 first_response_ms=269.383 state_ok=true
+[measure] microvm python copy warm run=1 copy=26 first_response_ms=252.308 state_ok=true
+[measure] microvm python copy warm run=1 copy=27 first_response_ms=239.789 state_ok=true
+[measure] microvm python copy warm run=1 copy=28 first_response_ms=240.155 state_ok=true
+[measure] microvm python copy warm run=1 copy=29 first_response_ms=239.524 state_ok=true
+[measure] microvm python copy warm run=1 copy=30 first_response_ms=228.858 state_ok=true
+[measure] microvm python copy warm run=1 copy=31 first_response_ms=256.331 state_ok=true
+[measure] microvm python copy warm run=1 copy=32 first_response_ms=260.924 state_ok=true
+[measure] microvm python copy warm run=1 copy=33 first_response_ms=253.865 state_ok=true
+[measure] microvm python copy warm run=1 copy=34 first_response_ms=282.476 state_ok=true
+[measure] microvm python copy warm run=1 copy=35 first_response_ms=260.958 state_ok=true
+[measure] microvm python copy warm run=1 copy=36 first_response_ms=276.892 state_ok=true
+[measure] microvm python copy warm run=1 copy=37 first_response_ms=228.957 state_ok=true
+[measure] microvm python copy warm run=1 copy=38 first_response_ms=271.028 state_ok=true
+[measure] microvm python copy warm run=1 copy=39 first_response_ms=264.731 state_ok=true
+[measure] microvm python copy warm run=1 copy=40 first_response_ms=468.195 state_ok=true
+[measure] microvm python copy warm run=1 copy=41 first_response_ms=304.731 state_ok=true
+[measure] microvm python copy warm run=1 copy=42 first_response_ms=549.341 state_ok=true
+[measure] microvm python copy warm run=1 copy=43 first_response_ms=292.839 state_ok=true
+[measure] microvm python copy warm run=1 copy=44 first_response_ms=268.187 state_ok=true
+[measure] microvm python copy warm run=1 copy=45 first_response_ms=4108.469 state_ok=true
+[measure] microvm python copy warm run=1 copy=46 first_response_ms=11596.152 state_ok=true
+[measure] microvm python copy warm run=1 copy=47 first_response_ms=1323.274 state_ok=true
+[measure] microvm python copy warm run=1 copy=48 first_response_ms=275.79 state_ok=true
+[measure] microvm python copy warm run=1 copy=49 first_response_ms=291.57 state_ok=true
+[measure] microvm python copy warm run=1 copy=50 first_response_ms=237.885 state_ok=true
+[measure] microvm python memory copies=50 pss_mb=412
+[measure] microvm python independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] microvm python copy warm run=2 copy=1 first_response_ms=222.136 state_ok=true
+[measure] microvm python memory copies=1 pss_mb=244
+[measure] microvm python copy warm run=2 copy=2 first_response_ms=224.157 state_ok=true
+[measure] microvm python copy warm run=2 copy=3 first_response_ms=1188.892 state_ok=true
+[measure] microvm python copy warm run=2 copy=4 first_response_ms=214.285 state_ok=true
+[measure] microvm python copy warm run=2 copy=5 first_response_ms=224.461 state_ok=true
+[measure] microvm python copy warm run=2 copy=6 first_response_ms=230.482 state_ok=true
+[measure] microvm python copy warm run=2 copy=7 first_response_ms=219.681 state_ok=true
+[measure] microvm python copy warm run=2 copy=8 first_response_ms=219.847 state_ok=true
+[measure] microvm python copy warm run=2 copy=9 first_response_ms=219.835 state_ok=true
+[measure] microvm python copy warm run=2 copy=10 first_response_ms=219.598 state_ok=true
+[measure] microvm python memory copies=10 pss_mb=275
+[measure] microvm python copy warm run=2 copy=11 first_response_ms=224.495 state_ok=true
+[measure] microvm python copy warm run=2 copy=12 first_response_ms=222.409 state_ok=true
+[measure] microvm python copy warm run=2 copy=13 first_response_ms=240.973 state_ok=true
+[measure] microvm python copy warm run=2 copy=14 first_response_ms=214.677 state_ok=true
+[measure] microvm python copy warm run=2 copy=15 first_response_ms=220.573 state_ok=true
+[measure] microvm python copy warm run=2 copy=16 first_response_ms=227.982 state_ok=true
+[measure] microvm python copy warm run=2 copy=17 first_response_ms=234.774 state_ok=true
+[measure] microvm python copy warm run=2 copy=18 first_response_ms=234.369 state_ok=true
+[measure] microvm python copy warm run=2 copy=19 first_response_ms=1167.96 state_ok=true
+[measure] microvm python copy warm run=2 copy=20 first_response_ms=233.164 state_ok=true
+[measure] microvm python copy warm run=2 copy=21 first_response_ms=230.83 state_ok=true
+[measure] microvm python copy warm run=2 copy=22 first_response_ms=223.337 state_ok=true
+[measure] microvm python copy warm run=2 copy=23 first_response_ms=236.367 state_ok=true
+[measure] microvm python copy warm run=2 copy=24 first_response_ms=253.721 state_ok=true
+[measure] microvm python copy warm run=2 copy=25 first_response_ms=244.966 state_ok=true
+[measure] microvm python copy warm run=2 copy=26 first_response_ms=222.469 state_ok=true
+[measure] microvm python copy warm run=2 copy=27 first_response_ms=213.72 state_ok=true
+[measure] microvm python copy warm run=2 copy=28 first_response_ms=254.605 state_ok=true
+[measure] microvm python copy warm run=2 copy=29 first_response_ms=1227.375 state_ok=true
+[measure] microvm python copy warm run=2 copy=30 first_response_ms=267.503 state_ok=true
+[measure] microvm python copy warm run=2 copy=31 first_response_ms=235.503 state_ok=true
+[measure] microvm python copy warm run=2 copy=32 first_response_ms=240.307 state_ok=true
+[measure] microvm python copy warm run=2 copy=33 first_response_ms=242.41 state_ok=true
+[measure] microvm python copy warm run=2 copy=34 first_response_ms=234.908 state_ok=true
+[measure] microvm python copy warm run=2 copy=35 first_response_ms=271.492 state_ok=true
+[measure] microvm python copy warm run=2 copy=36 first_response_ms=242.448 state_ok=true
+[measure] microvm python copy warm run=2 copy=37 first_response_ms=254.852 state_ok=true
+[measure] microvm python copy warm run=2 copy=38 first_response_ms=265.949 state_ok=true
+[measure] microvm python copy warm run=2 copy=39 first_response_ms=265.329 state_ok=true
+[measure] microvm python copy warm run=2 copy=40 first_response_ms=236.68 state_ok=true
+[measure] microvm python copy warm run=2 copy=41 first_response_ms=239.805 state_ok=true
+[measure] microvm python copy warm run=2 copy=42 first_response_ms=266.579 state_ok=true
+[measure] microvm python copy warm run=2 copy=43 first_response_ms=258.362 state_ok=true
+[measure] microvm python copy warm run=2 copy=44 first_response_ms=274.445 state_ok=true
+[measure] microvm python copy warm run=2 copy=45 first_response_ms=228.094 state_ok=true
+[measure] microvm python copy warm run=2 copy=46 first_response_ms=247.22 state_ok=true
+[measure] microvm python copy warm run=2 copy=47 first_response_ms=256.741 state_ok=true
+[measure] microvm python copy warm run=2 copy=48 first_response_ms=257.722 state_ok=true
+[measure] microvm python copy warm run=2 copy=49 first_response_ms=273.982 state_ok=true
+[measure] microvm python copy warm run=2 copy=50 first_response_ms=260.35 state_ok=true
+[measure] microvm python memory copies=50 pss_mb=410
+[measure] microvm python independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] microvm python copy warm run=3 copy=1 first_response_ms=216.495 state_ok=true
+[measure] microvm python memory copies=1 pss_mb=244
+[measure] microvm python copy warm run=3 copy=2 first_response_ms=217.514 state_ok=true
+[measure] microvm python copy warm run=3 copy=3 first_response_ms=208.322 state_ok=true
+[measure] microvm python copy warm run=3 copy=4 first_response_ms=222.846 state_ok=true
+[measure] microvm python copy warm run=3 copy=5 first_response_ms=206.412 state_ok=true
+[measure] microvm python copy warm run=3 copy=6 first_response_ms=216.618 state_ok=true
+[measure] microvm python copy warm run=3 copy=7 first_response_ms=227.482 state_ok=true
+[measure] microvm python copy warm run=3 copy=8 first_response_ms=216.616 state_ok=true
+[measure] microvm python copy warm run=3 copy=9 first_response_ms=217.95 state_ok=true
+[measure] microvm python copy warm run=3 copy=10 first_response_ms=1232.504 state_ok=true
+[measure] microvm python memory copies=10 pss_mb=275
+[measure] microvm python copy warm run=3 copy=11 first_response_ms=206.833 state_ok=true
+[measure] microvm python copy warm run=3 copy=12 first_response_ms=216.745 state_ok=true
+[measure] microvm python copy warm run=3 copy=13 first_response_ms=236.484 state_ok=true
+[measure] microvm python copy warm run=3 copy=14 first_response_ms=207.5 state_ok=true
+[measure] microvm python copy warm run=3 copy=15 first_response_ms=226.152 state_ok=true
+[measure] microvm python copy warm run=3 copy=16 first_response_ms=229.717 state_ok=true
+[measure] microvm python copy warm run=3 copy=17 first_response_ms=209.578 state_ok=true
+[measure] microvm python copy warm run=3 copy=18 first_response_ms=208.608 state_ok=true
+[measure] microvm python copy warm run=3 copy=19 first_response_ms=219.28 state_ok=true
+[measure] microvm python copy warm run=3 copy=20 first_response_ms=234.986 state_ok=true
+[measure] microvm python copy warm run=3 copy=21 first_response_ms=233.476 state_ok=true
+[measure] microvm python copy warm run=3 copy=22 first_response_ms=241.396 state_ok=true
+[measure] microvm python copy warm run=3 copy=23 first_response_ms=235.268 state_ok=true
+[measure] microvm python copy warm run=3 copy=24 first_response_ms=238.311 state_ok=true
+[measure] microvm python copy warm run=3 copy=25 first_response_ms=230.765 state_ok=true
+[measure] microvm python copy warm run=3 copy=26 first_response_ms=230.581 state_ok=true
+[measure] microvm python copy warm run=3 copy=27 first_response_ms=1191.44 state_ok=true
+[measure] microvm python copy warm run=3 copy=28 first_response_ms=249.339 state_ok=true
+[measure] microvm python copy warm run=3 copy=29 first_response_ms=227.665 state_ok=true
+[measure] microvm python copy warm run=3 copy=30 first_response_ms=248.72 state_ok=true
+[measure] microvm python copy warm run=3 copy=31 first_response_ms=231.501 state_ok=true
+[measure] microvm python copy warm run=3 copy=32 first_response_ms=252.326 state_ok=true
+[measure] microvm python copy warm run=3 copy=33 first_response_ms=250.228 state_ok=true
+[measure] microvm python copy warm run=3 copy=34 first_response_ms=253.867 state_ok=true
+[measure] microvm python copy warm run=3 copy=35 first_response_ms=251.459 state_ok=true
+[measure] microvm python copy warm run=3 copy=36 first_response_ms=256.445 state_ok=true
+[measure] microvm python copy warm run=3 copy=37 first_response_ms=256.956 state_ok=true
+[measure] microvm python copy warm run=3 copy=38 first_response_ms=264.903 state_ok=true
+[measure] microvm python copy warm run=3 copy=39 first_response_ms=262.077 state_ok=true
+[measure] microvm python copy warm run=3 copy=40 first_response_ms=266.484 state_ok=true
+[measure] microvm python copy warm run=3 copy=41 first_response_ms=256.234 state_ok=true
+[measure] microvm python copy warm run=3 copy=42 first_response_ms=280.383 state_ok=true
+[measure] microvm python copy warm run=3 copy=43 first_response_ms=240.003 state_ok=true
+[measure] microvm python copy warm run=3 copy=44 first_response_ms=256.369 state_ok=true
+[measure] microvm python copy warm run=3 copy=45 first_response_ms=261.255 state_ok=true
+[measure] microvm python copy warm run=3 copy=46 first_response_ms=256.046 state_ok=true
+[measure] microvm python copy warm run=3 copy=47 first_response_ms=238.812 state_ok=true
+[measure] microvm python copy warm run=3 copy=48 first_response_ms=256.739 state_ok=true
+[measure] microvm python copy warm run=3 copy=49 first_response_ms=290.832 state_ok=true
+[measure] microvm python copy warm run=3 copy=50 first_response_ms=244.193 state_ok=true
+[measure] microvm python memory copies=50 pss_mb=410
+[measure] microvm python independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] microvm python copy warm run=4 copy=1 first_response_ms=204.23 state_ok=true
+[measure] microvm python memory copies=1 pss_mb=244
+[measure] microvm python copy warm run=4 copy=2 first_response_ms=200.351 state_ok=true
+[measure] microvm python copy warm run=4 copy=3 first_response_ms=198.169 state_ok=true
+[measure] microvm python copy warm run=4 copy=4 first_response_ms=196.688 state_ok=true
+[measure] microvm python copy warm run=4 copy=5 first_response_ms=194.207 state_ok=true
+[measure] microvm python copy warm run=4 copy=6 first_response_ms=199.739 state_ok=true
+[measure] microvm python copy warm run=4 copy=7 first_response_ms=194.75 state_ok=true
+[measure] microvm python copy warm run=4 copy=8 first_response_ms=206.113 state_ok=true
+[measure] microvm python copy warm run=4 copy=9 first_response_ms=207.131 state_ok=true
+[measure] microvm python copy warm run=4 copy=10 first_response_ms=223.674 state_ok=true
+[measure] microvm python memory copies=10 pss_mb=274
+[measure] microvm python copy warm run=4 copy=11 first_response_ms=198.7 state_ok=true
+[measure] microvm python copy warm run=4 copy=12 first_response_ms=194.495 state_ok=true
+[measure] microvm python copy warm run=4 copy=13 first_response_ms=198.339 state_ok=true
+[measure] microvm python copy warm run=4 copy=14 first_response_ms=198.642 state_ok=true
+[measure] microvm python copy warm run=4 copy=15 first_response_ms=195.925 state_ok=true
+[measure] microvm python copy warm run=4 copy=16 first_response_ms=195.822 state_ok=true
+[measure] microvm python copy warm run=4 copy=17 first_response_ms=235.969 state_ok=true
+[measure] microvm python copy warm run=4 copy=18 first_response_ms=204.436 state_ok=true
+[measure] microvm python copy warm run=4 copy=19 first_response_ms=1212.091 state_ok=true
+[measure] microvm python copy warm run=4 copy=20 first_response_ms=1214.465 state_ok=true
+[measure] microvm python copy warm run=4 copy=21 first_response_ms=206.682 state_ok=true
+[measure] microvm python copy warm run=4 copy=22 first_response_ms=228.415 state_ok=true
+[measure] microvm python copy warm run=4 copy=23 first_response_ms=202.355 state_ok=true
+[measure] microvm python copy warm run=4 copy=24 first_response_ms=212.526 state_ok=true
+[measure] microvm python copy warm run=4 copy=25 first_response_ms=243.015 state_ok=true
+[measure] microvm python copy warm run=4 copy=26 first_response_ms=243.151 state_ok=true
+[measure] microvm python copy warm run=4 copy=27 first_response_ms=239.897 state_ok=true
+[measure] microvm python copy warm run=4 copy=28 first_response_ms=237.209 state_ok=true
+[measure] microvm python copy warm run=4 copy=29 first_response_ms=231.661 state_ok=true
+[measure] microvm python copy warm run=4 copy=30 first_response_ms=211.339 state_ok=true
+[measure] microvm python copy warm run=4 copy=31 first_response_ms=247.475 state_ok=true
+[measure] microvm python copy warm run=4 copy=32 first_response_ms=224.254 state_ok=true
+[measure] microvm python copy warm run=4 copy=33 first_response_ms=272.75 state_ok=true
+[measure] microvm python copy warm run=4 copy=34 first_response_ms=254.086 state_ok=true
+[measure] microvm python copy warm run=4 copy=35 first_response_ms=240.346 state_ok=true
+[measure] microvm python copy warm run=4 copy=36 first_response_ms=318.421 state_ok=true
+[measure] microvm python copy warm run=4 copy=37 first_response_ms=247.722 state_ok=true
+[measure] microvm python copy warm run=4 copy=38 first_response_ms=227.36 state_ok=true
+[measure] microvm python copy warm run=4 copy=39 first_response_ms=269.212 state_ok=true
+[measure] microvm python copy warm run=4 copy=40 first_response_ms=239.909 state_ok=true
+[measure] microvm python copy warm run=4 copy=41 first_response_ms=253.985 state_ok=true
+[measure] microvm python copy warm run=4 copy=42 first_response_ms=233.648 state_ok=true
+[measure] microvm python copy warm run=4 copy=43 first_response_ms=261.489 state_ok=true
+[measure] microvm python copy warm run=4 copy=44 first_response_ms=298.266 state_ok=true
+[measure] microvm python copy warm run=4 copy=45 first_response_ms=278.047 state_ok=true
+[measure] microvm python copy warm run=4 copy=46 first_response_ms=275.639 state_ok=true
+[measure] microvm python copy warm run=4 copy=47 first_response_ms=241.814 state_ok=true
+[measure] microvm python copy warm run=4 copy=48 first_response_ms=265.512 state_ok=true
+[measure] microvm python copy warm run=4 copy=49 first_response_ms=1213.652 state_ok=true
+[measure] microvm python copy warm run=4 copy=50 first_response_ms=235.535 state_ok=true
+[measure] microvm python memory copies=50 pss_mb=411
+[measure] microvm python independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] microvm python copy warm run=5 copy=1 first_response_ms=220.4 state_ok=true
+[measure] microvm python memory copies=1 pss_mb=244
+[measure] microvm python copy warm run=5 copy=2 first_response_ms=214.995 state_ok=true
+[measure] microvm python copy warm run=5 copy=3 first_response_ms=280.414 state_ok=true
+[measure] microvm python copy warm run=5 copy=4 first_response_ms=229.817 state_ok=true
+[measure] microvm python copy warm run=5 copy=5 first_response_ms=222.509 state_ok=true
+[measure] microvm python copy warm run=5 copy=6 first_response_ms=213.189 state_ok=true
+[measure] microvm python copy warm run=5 copy=7 first_response_ms=208.755 state_ok=true
+[measure] microvm python copy warm run=5 copy=8 first_response_ms=221.635 state_ok=true
+[measure] microvm python copy warm run=5 copy=9 first_response_ms=223.346 state_ok=true
+[measure] microvm python copy warm run=5 copy=10 first_response_ms=236.136 state_ok=true
+[measure] microvm python memory copies=10 pss_mb=275
+[measure] microvm python copy warm run=5 copy=11 first_response_ms=221.953 state_ok=true
+[measure] microvm python copy warm run=5 copy=12 first_response_ms=215.232 state_ok=true
+[measure] microvm python copy warm run=5 copy=13 first_response_ms=220.407 state_ok=true
+[measure] microvm python copy warm run=5 copy=14 first_response_ms=221.278 state_ok=true
+[measure] microvm python copy warm run=5 copy=15 first_response_ms=223.803 state_ok=true
+[measure] microvm python copy warm run=5 copy=16 first_response_ms=224.677 state_ok=true
+[measure] microvm python copy warm run=5 copy=17 first_response_ms=222.791 state_ok=true
+[measure] microvm python copy warm run=5 copy=18 first_response_ms=202.595 state_ok=true
+[measure] microvm python copy warm run=5 copy=19 first_response_ms=214.667 state_ok=true
+[measure] microvm python copy warm run=5 copy=20 first_response_ms=223.36 state_ok=true
+[measure] microvm python copy warm run=5 copy=21 first_response_ms=227.929 state_ok=true
+[measure] microvm python copy warm run=5 copy=22 first_response_ms=233.455 state_ok=true
+[measure] microvm python copy warm run=5 copy=23 first_response_ms=222.419 state_ok=true
+[measure] microvm python copy warm run=5 copy=24 first_response_ms=243.221 state_ok=true
+[measure] microvm python copy warm run=5 copy=25 first_response_ms=234.972 state_ok=true
+[measure] microvm python copy warm run=5 copy=26 first_response_ms=233.022 state_ok=true
+[measure] microvm python copy warm run=5 copy=27 first_response_ms=225.306 state_ok=true
+[measure] microvm python copy warm run=5 copy=28 first_response_ms=222.592 state_ok=true
+[measure] microvm python copy warm run=5 copy=29 first_response_ms=233.62 state_ok=true
+[measure] microvm python copy warm run=5 copy=30 first_response_ms=236.167 state_ok=true
+[measure] microvm python copy warm run=5 copy=31 first_response_ms=236.939 state_ok=true
+[measure] microvm python copy warm run=5 copy=32 first_response_ms=1206.309 state_ok=true
+[measure] microvm python copy warm run=5 copy=33 first_response_ms=235.246 state_ok=true
+[measure] microvm python copy warm run=5 copy=34 first_response_ms=237.187 state_ok=true
+[measure] microvm python copy warm run=5 copy=35 first_response_ms=236.477 state_ok=true
+[measure] microvm python copy warm run=5 copy=36 first_response_ms=206.84 state_ok=true
+[measure] microvm python copy warm run=5 copy=37 first_response_ms=205.764 state_ok=true
+[measure] microvm python copy warm run=5 copy=38 first_response_ms=214.114 state_ok=true
+[measure] microvm python copy warm run=5 copy=39 first_response_ms=1237.322 state_ok=true
+[measure] microvm python copy warm run=5 copy=40 first_response_ms=226.321 state_ok=true
+[measure] microvm python copy warm run=5 copy=41 first_response_ms=204.318 state_ok=true
+[measure] microvm python copy warm run=5 copy=42 first_response_ms=220.334 state_ok=true
+[measure] microvm python copy warm run=5 copy=43 first_response_ms=227.435 state_ok=true
+[measure] microvm python copy warm run=5 copy=44 first_response_ms=220.27 state_ok=true
+[measure] microvm python copy warm run=5 copy=45 first_response_ms=228.844 state_ok=true
+[measure] microvm python copy warm run=5 copy=46 first_response_ms=259.694 state_ok=true
+[measure] microvm python copy warm run=5 copy=47 first_response_ms=220.321 state_ok=true
+[measure] microvm python copy warm run=5 copy=48 first_response_ms=206.561 state_ok=true
+[measure] microvm python copy warm run=5 copy=49 first_response_ms=230.063 state_ok=true
+[measure] microvm python copy warm run=5 copy=50 first_response_ms=238.772 state_ok=true
+[measure] microvm python memory copies=50 pss_mb=411
+[measure] microvm python independence: copy1=43 after inc, copy2=42 copy50=42 ok=true
+[measure] == wedge comparison, criu go: 20 trials per mode
+[measure] criu go wedge_trial during run=1 copy=1 first_response_ms=207.289 state_ok=true
+[measure] criu go wedge_trial after run=1 copy=1 first_response_ms=3.533 state_ok=true
+[measure] criu go wedge_trial during run=2 copy=1 first_response_ms=199.991 state_ok=true
+[measure] criu go wedge_trial after run=2 copy=1 first_response_ms=3.607 state_ok=true
+[measure] criu go wedge_trial during run=3 copy=1 first_response_ms=221.145 state_ok=true
+[measure] criu go wedge_trial after run=3 copy=1 first_response_ms=3.163 state_ok=true
+[measure] criu go wedge_trial during run=4 copy=1 first_response_ms=196.106 state_ok=true
+[measure] criu go wedge_trial after run=4 copy=1 first_response_ms=3.184 state_ok=true
+[measure] criu go wedge_trial during run=5 copy=1 first_response_ms=182.684 state_ok=true
+[measure] criu go wedge_trial after run=5 copy=1 first_response_ms=3.591 state_ok=true
+[measure] criu go wedge_trial during run=6 copy=1 first_response_ms=178.552 state_ok=true
+[measure] criu go wedge_trial after run=6 copy=1 first_response_ms=3.263 state_ok=true
+[measure] criu go wedge_trial during run=7 copy=1 first_response_ms=199.221 state_ok=true
+[measure] criu go wedge_trial after run=7 copy=1 first_response_ms=3.315 state_ok=true
+[measure] criu go wedge_trial during run=8 copy=1 first_response_ms=182.022 state_ok=true
+[measure] criu go wedge_trial after run=8 copy=1 first_response_ms=3.706 state_ok=true
+[measure] criu go wedge_trial during run=9 copy=1 first_response_ms=181.497 state_ok=true
+[measure] criu go wedge_trial after run=9 copy=1 first_response_ms=3.297 state_ok=true
+[measure] criu go wedge_trial during run=10 copy=1 first_response_ms=190.277 state_ok=true
+[measure] criu go wedge_trial after run=10 copy=1 first_response_ms=3.326 state_ok=true
+[measure] criu go wedge_trial during run=11 copy=1 first_response_ms=186.393 state_ok=true
+[measure] criu go wedge_trial after run=11 copy=1 first_response_ms=3.37 state_ok=true
+[measure] criu go wedge_trial during run=12 copy=1 first_response_ms=193.034 state_ok=true
+[measure] criu go wedge_trial after run=12 copy=1 first_response_ms=3.345 state_ok=true
+[measure] criu go wedge_trial during run=13 copy=1 first_response_ms=182.753 state_ok=true
+[measure] criu go wedge_trial after run=13 copy=1 first_response_ms=3.191 state_ok=true
+[measure] criu go wedge_trial during run=14 copy=1 first_response_ms=172.827 state_ok=true
+[measure] criu go wedge_trial after run=14 copy=1 first_response_ms=3.44 state_ok=true
+[measure] criu go wedge_trial during run=15 copy=1 first_response_ms=192.546 state_ok=true
+[measure] criu go wedge_trial after run=15 copy=1 first_response_ms=3.291 state_ok=true
+[measure] criu go wedge_trial during run=16 copy=1 first_response_ms=198.554 state_ok=true
+[measure] criu go wedge_trial after run=16 copy=1 first_response_ms=3.672 state_ok=true
+[measure] criu go wedge_trial during run=17 copy=1 first_response_ms=192.671 state_ok=true
+[measure] criu go wedge_trial after run=17 copy=1 first_response_ms=3.219 state_ok=true
+[measure] criu go wedge_trial during run=18 copy=1 first_response_ms=189.413 state_ok=true
+[measure] criu go wedge_trial after run=18 copy=1 first_response_ms=3.644 state_ok=true
+[measure] criu go wedge_trial during run=19 copy=1 first_response_ms=190.14 state_ok=true
+[measure] criu go wedge_trial after run=19 copy=1 first_response_ms=3.249 state_ok=true
+[measure] criu go wedge_trial during run=20 copy=1 first_response_ms=182.925 state_ok=true
+[measure] criu go wedge_trial after run=20 copy=1 first_response_ms=3.369 state_ok=true
+[measure] == wedge comparison, criu python: 20 trials per mode
+[measure] criu python wedge_trial during run=1 copy=1 first_response_ms=210.268 state_ok=true
+[measure] criu python wedge_trial after run=1 copy=1 first_response_ms=3.146 state_ok=true
+[measure] criu python wedge_trial during run=2 copy=1 first_response_ms=193.005 state_ok=true
+[measure] criu python wedge_trial after run=2 copy=1 first_response_ms=3.344 state_ok=true
+[measure] criu python wedge_trial during run=3 copy=1 first_response_ms=195.51 state_ok=true
+[measure] criu python wedge_trial after run=3 copy=1 first_response_ms=3.545 state_ok=true
+[measure] criu python wedge_trial during run=4 copy=1 first_response_ms=202.05 state_ok=true
+[measure] criu python wedge_trial after run=4 copy=1 first_response_ms=3.328 state_ok=true
+[measure] criu python wedge_trial during run=5 copy=1 first_response_ms=204.964 state_ok=true
+[measure] criu python wedge_trial after run=5 copy=1 first_response_ms=3.277 state_ok=true
+[measure] criu python wedge_trial during run=6 copy=1 first_response_ms=204.638 state_ok=true
+[measure] criu python wedge_trial after run=6 copy=1 first_response_ms=3.556 state_ok=true
+[measure] criu python wedge_trial during run=7 copy=1 first_response_ms=184.778 state_ok=true
+[measure] criu python wedge_trial after run=7 copy=1 first_response_ms=3.63 state_ok=true
+[measure] criu python wedge_trial during run=8 copy=1 first_response_ms=196.963 state_ok=true
+[measure] criu python wedge_trial after run=8 copy=1 first_response_ms=3.335 state_ok=true
+[measure] criu python wedge_trial during run=9 copy=1 first_response_ms=202.653 state_ok=true
+[measure] criu python wedge_trial after run=9 copy=1 first_response_ms=3.515 state_ok=true
+[measure] criu python wedge_trial during run=10 copy=1 first_response_ms=201.647 state_ok=true
+[measure] criu python wedge_trial after run=10 copy=1 first_response_ms=3.228 state_ok=true
+[measure] criu python wedge_trial during run=11 copy=1 first_response_ms=190.858 state_ok=true
+[measure] criu python wedge_trial after run=11 copy=1 first_response_ms=3.108 state_ok=true
+[measure] criu python wedge_trial during run=12 copy=1 first_response_ms=195.538 state_ok=true
+[measure] criu python wedge_trial after run=12 copy=1 first_response_ms=3.054 state_ok=true
+[measure] criu python wedge_trial during run=13 copy=1 first_response_ms=181.979 state_ok=true
+[measure] criu python wedge_trial after run=13 copy=1 first_response_ms=3.218 state_ok=true
+[measure] criu python wedge_trial during run=14 copy=1 first_response_ms=197.349 state_ok=true
+[measure] criu python wedge_trial after run=14 copy=1 first_response_ms=3.505 state_ok=true
+[measure] criu python wedge_trial during run=15 copy=1 first_response_ms=191.119 state_ok=true
+[measure] criu python wedge_trial after run=15 copy=1 first_response_ms=3.29 state_ok=true
+[measure] criu python wedge_trial during run=16 copy=1 first_response_ms=193.382 state_ok=true
+[measure] criu python wedge_trial after run=16 copy=1 first_response_ms=3.463 state_ok=true
+[measure] criu python wedge_trial during run=17 copy=1 first_response_ms=202.745 state_ok=true
+[measure] criu python wedge_trial after run=17 copy=1 first_response_ms=3.224 state_ok=true
+[measure] criu python wedge_trial during run=18 copy=1 first_response_ms=192.937 state_ok=true
+[measure] criu python wedge_trial after run=18 copy=1 first_response_ms=3.342 state_ok=true
+[measure] criu python wedge_trial during run=19 copy=1 first_response_ms=185.085 state_ok=true
+[measure] criu python wedge_trial after run=19 copy=1 first_response_ms=3.181 state_ok=true
+[measure] criu python wedge_trial during run=20 copy=1 first_response_ms=191.557 state_ok=true
+[measure] criu python wedge_trial after run=20 copy=1 first_response_ms=3.4 state_ok=true
+[measure] finished with 0 failed checks and 0 wedged copies

@@ -1,0 +1,59 @@
+Observation from an earlier run, not from the accepted full run in this directory.
+
+What: one wedged CRIU copy of the Python build, seen once.
+Run: a full run of run.sh started 2026-11-24 04:41 (host local time). It was stopped by hand after
+this copy hung the harness (the harness then had no time limit on its independence requests). Its
+other output was discarded; the lines below are copied from its console log and from commands run in
+the VM while the copy was still up.
+Harness then: as in this directory, except that /verify had a 120 s limit, other requests had none,
+and timed cold starts and restores ran in blocks (all cold starts, then all restores) rather than
+alternating.
+Host then: the same Mac on battery. Another measurement slice's run.sh (in its own Lima VM) was
+started within the same second as this run (seen in `ps` at 04:41:54); four measurement VMs, each
+with 4 CPUs and 4 GiB, were reported busy on the host at that time. The host's load was not recorded
+by this harness, then or during the accepted full run in this directory (05:32 to 06:13).
+
+1. The copy's sample (series 1, copy 2 of the CRIU Python series), from the console log:
+
+curl: (28) Operation timed out after 120000 milliseconds with 0 bytes received
+[measure] criu python copy warm run=1 copy=2 first_response_ms=306.658 state_ok=false
+[measure] FAILED: {"kind":"copy","method":"criu","build":"python","variant":"warm","run":1,"copy":2,"ok":true,"error":null,"first_response_ms":306.658,"cmd_exit_ms":1984.323,"cmd_rc":0,"counter":42,"instance":"aafc6f5a36c9da17","counter_ok":true,"checksum_ok":true,"instance_ok":true,"verify_ok":false,"verify_ms":120101,"state_ok":false,"podman_restore_ms":1963.55,"runtime_restore_ms":132.278,"criu_restore_ms":68.34,"criu_pages_restored":53476,"series":1}
+
+   The copy answered GET /state with the snapshot's state (counter 42, the source's instance id, the
+   data set's SHA-256) 307 ms after `podman container restore` started, while the command itself
+   returned only at 1,984 ms (podman's own figure: 1,964 ms, of which crun's restore 132 ms and
+   CRIU's 68 ms). The /verify that followed got no answer in 120 s. The other 11 copies of the series
+   (copy 1 and copies 3 to 12) answered /verify normally.
+
+2. After the series (12 copies up), in the VM: `ss -tan` in each copy's network namespace and the
+   kernel function the service's process was waiting in (/proc/<pid>/wchan):
+
+== mf-cp1 pid 74153
+State Recv-Q Send-Q Local Address:Port Peer Address:Port
+poll_schedule_timeout.constprop.0
+== mf-cp2 pid 74257
+State      Recv-Q Send-Q Local Address:Port Peer Address:Port
+CLOSE-WAIT 86     0        10.88.1.126:8080    10.88.0.1:53968
+ESTAB      84     0        10.88.1.126:8080    10.88.0.1:33220
+ESTAB      0      0        10.88.1.126:8080    10.88.0.1:53844
+ESTAB      0      0        10.88.1.126:8080    10.88.0.1:53782
+wait_woken
+== mf-cp3 pid 74347
+State Recv-Q Send-Q Local Address:Port Peer Address:Port
+poll_schedule_timeout.constprop.0
+
+   mf-cp2 (address 10.88.1.126) was the wedged copy. Healthy copies wait in poll (the server's
+   accept loop); the wedged one waits in a socket read (wait_woken). It holds two accepted connections
+   from the host side of the bridge (10.88.0.1) with nothing queued (Recv-Q 0), one ESTABLISHED
+   connection with 84 bytes queued (the /verify request, never read), and one CLOSE-WAIT connection
+   with 86 bytes queued (a request whose client had given up). The Python server is single-threaded
+   and has no read timeout, so a read on a connection whose request never arrives blocks it for good,
+   and every later connection waits in the accept queue.
+   The container was still running ("running restored=true"). /proc/net/nf_conntrack does not exist
+   in that kernel, so connection-tracking entries could not be read after the fact; conntrack -E was
+   added to the harness for the comparison phase after this observation.
+
+3. Not established: why the two accepted connections never received their request. The working
+   hypothesis was that they were accepted while `podman container restore` was still setting up the
+   copy's network and that the connection-tracking entries for them were removed, so the client's
+   request and FIN never reached the copy. Nothing in this observation shows that.

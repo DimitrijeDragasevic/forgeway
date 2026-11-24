@@ -1,0 +1,25 @@
+host: Mac16,5, Apple M4 Max, 14 CPUs, 36 GiB
+host OS: macOS 26.6.2 (25G83)
+host Lima: limactl version 2.3.0
+host power at start: Now drawing from 'Battery Power'
+host power at end: Now drawing from 'Battery Power' (52%; discharging; 2:43 remaining present: true)
+measurement ran: 2026-11-24 05:32:57 to 2026-11-24 06:13:46 (host local time)
+host Sleep entries in pmset -g log during the measurement: none
+date: 2026-11-24T05:13:48Z
+os: Ubuntu 26.04.1 LTS
+kernel: 7.0.0-38-generic
+cpus: 4
+memtotal_kb: 3988764
+dev_kvm: crw-rw---- 1 root kvm 10, 232 Nov 24 06:13 /dev/kvm
+kvm_dmesg:
+podman: podman version 5.7.0
+crun: crun version 1.21 (+SYSTEMD +SELINUX +APPARMOR +CAP +SECCOMP +EBPF +CRIU +WASM:wasmedge +YAJL)
+criu: Version: 4.2 
+go: go version go1.26.8 linux/arm64
+firecracker: Firecracker v1.18.0
+firecracker_tgz_sha256: 2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2
+guest_kernel: http://spec.ccfc.min.s3.amazonaws.com/firecracker-ci/v1.15/aarch64/vmlinux-6.1.155 sha256=e3544b10603acbf3db492cb52e000d22ba202cb4b63b9add027565683e11c591
+guest_rootfs: http://spec.ccfc.min.s3.amazonaws.com/firecracker-ci/v1.15/aarch64/ubuntu-24.04.squashfs sha256=0efb6a3ff2982baa6ca7e3d940966516ba7ddd2df5deb3e6c2161d369a15d608
+guest_python: Python 3.12.3
+dataset_sha256: 2c0ab3500cd5343993941d34b78e60d9079d4bc8f12d5a135e538ce1bafa8a9d bytes=209715200
+criu_check: Looks good.
