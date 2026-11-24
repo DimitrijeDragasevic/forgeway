@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Reproduces the compute-fork measurement.
 #
-#   ./run.sh          full run, raw output to results/
+#   ./run.sh          full run, raw output to results/ (needs mains power)
 #   ./run.sh --quick  every method once, output to quick-results/ (not committed)
 #
 # Creates the Lima VM mf-compute-fork from lima.yaml when it is missing,
 # reuses it when it exists, and leaves it in the state it found it (a VM that
 # was stopped is stopped again). Nothing is installed on the host: scripts are
-# copied into the VM, and results are copied back out, first into a temporary
-# directory, which replaces the output directory only when the host did not
-# sleep during the measurement.
+# copied into the VM, and results are copied back out into a temporary staging
+# directory. The staging directory replaces the output directory only when the
+# run is clean: every check passed, every output file arrived, the host did not
+# sleep (and its sleep log could be read), and the output names neither the
+# local user nor the battery. Otherwise the output stays in staging, the
+# output directory is left as it was, and the exit status is 1.
 set -euo pipefail
 # A sleeping Mac pauses the VM, and every timing taken across the pause is
 # wrong, so the run holds the host awake (caffeinate is part of macOS).
@@ -29,8 +32,19 @@ case ${1:-} in
 esac
 
 command -v limactl >/dev/null || { echo "limactl not found: install Lima first" >&2; exit 1; }
+# A Mac on battery that has idle-slept keeps returning to sleep even while
+# caffeinate is held, so a full run starts only on mains power.
+power_start=$(pmset -g batt | head -1)
+if [[ -z $QUICK && $power_start != *"'AC Power'"* ]]; then
+  echo "[run] a full run needs mains power; pmset says: $power_start" >&2
+  exit 1
+fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
+# Every Lima machine and its state, without the directory column (which holds
+# the home directory, and so the user name).
+machines() { limactl list --format '{{.Name}} {{.Status}} {{.VMType}} {{.Arch}} cpus={{.CPUs}} memory={{.Memory}}'; }
 
+machines_start=$(machines)
 status=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
 if [[ -z $status ]]; then
   echo "[run] creating VM $VM"
@@ -57,13 +71,21 @@ STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mf-compute-fork.XXXXXX")
 echo "[run] measuring (log: $STAGE/measure.log)"
 rc=0
 t_start=$(date '+%Y-%m-%d %H:%M:%S')
-power_start=$(pmset -g batt | head -1)
 vm sudo bash "$GUEST_SRC/vm/measure.sh" --out "$GUEST_OUT" $QUICK 2>&1 | tee "$STAGE/measure.log" || rc=$?
 t_end=$(date '+%Y-%m-%d %H:%M:%S')
+((rc == 0)) || echo "[run] measure.sh exited $rc (failed checks or an error)" >&2
+machines_end=$(machines)
 
 # Any host sleep between start and end paused the VM in the middle of timings.
-slept=$(pmset -g log | awk -v s="$t_start" -v e="$t_end" \
-  'substr($0,1,19) >= s && substr($0,1,19) <= e && $4 == "Sleep"' || true)
+# A sleep log that cannot be read cannot show there was none.
+slept='' sleeplog_ok=1
+if pmlog=$(pmset -g log); then
+  slept=$(awk -v s="$t_start" -v e="$t_end" \
+    'substr($0,1,19) >= s && substr($0,1,19) <= e && $4 == "Sleep"' <<<"$pmlog")
+else
+  sleeplog_ok=0
+  echo "[run] pmset -g log failed, so a host sleep during the run cannot be ruled out" >&2
+fi
 {
   echo "host: $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) CPUs, $(($(sysctl -n hw.memsize) / 1073741824)) GiB"
   echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
@@ -71,28 +93,52 @@ slept=$(pmset -g log | awk -v s="$t_start" -v e="$t_end" \
   echo "host power at start: $power_start"
   echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"
   echo "measurement ran: $t_start to $t_end (host local time)"
-  echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
-  vm sudo bash "$GUEST_SRC/vm/versions.sh"
+  if ((sleeplog_ok)); then
+    echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
+  else
+    echo "host Sleep entries in pmset -g log during the measurement: unknown (pmset -g log failed)"
+  fi
+  echo "Lima machines at start:"
+  sed 's/^/  /' <<<"$machines_start"
+  echo "Lima machines at end:"
+  sed 's/^/  /' <<<"$machines_end"
 } >"$STAGE/versions.txt"
-vm sudo python3 "$GUEST_SRC/vm/summarize.py" "$GUEST_OUT" >/dev/null || rc=1
+vm sudo bash "$GUEST_SRC/vm/versions.sh" >>"$STAGE/versions.txt" || { echo "[run] versions.sh failed" >&2; rc=1; }
+# The VM's clock services, to show whether and when its wall clock was set
+# during the run (durations use the monotonic clock; the wall clock places
+# conntrack events and packet captures).
+vm sudo journalctl -b --no-pager -o short-iso-precise -u chrony.service -u systemd-timesyncd.service \
+  >"$STAGE/timesync-journal.txt" 2>&1 || true
+vm sudo journalctl -b --no-pager -o short-iso-precise -u lima-guestagent.service --grep '(?i)time|clock' \
+  >>"$STAGE/timesync-journal.txt" 2>&1 || true
+vm sudo python3 "$GUEST_SRC/vm/summarize.py" "$GUEST_OUT" >/dev/null || { echo "[run] summarize.py failed" >&2; rc=1; }
 for f in samples.jsonl summary.json summary.md conntrack-events.txt; do
   limactl copy "$VM:$GUEST_OUT/$f" "$STAGE/$f" || { echo "[run] $f is missing in the VM" >&2; rc=1; }
 done
+limactl copy -r "$VM:$GUEST_OUT/pcap" "$STAGE/" || { echo "[run] pcap/ is missing in the VM" >&2; rc=1; }
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's).
+# VM's user after the host's) nor carry the battery's id.
 if grep -rqiF "$(id -un)" "$STAGE"; then
   echo "[run] the output contains the local user name:" >&2
   grep -rliF "$(id -un)" "$STAGE" >&2
   rc=1
 fi
+if grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
+  echo "[run] the output contains the battery's id" >&2
+  rc=1
+fi
 if [[ -n $slept ]]; then
-  echo "[run] the host slept during the measurement; its timings are not valid, so the output stays in $STAGE:" >&2
+  echo "[run] the host slept during the measurement; its timings are not valid:" >&2
   echo "$slept" >&2
+  rc=1
+fi
+((sleeplog_ok)) || rc=1
+if ((rc != 0)); then
+  echo "[run] the run is not clean, so ${OUTDIR#$HERE/}/ is unchanged; output stays in $STAGE" >&2
   exit 1
 fi
 # Notes kept from earlier runs (earlier-run-*) are not output of this run; carry them over.
 for f in "$OUTDIR"/earlier-run-*; do [[ -e $f ]] && mv "$f" "$STAGE/"; done
 rm -rf "$OUTDIR"
 mv "$STAGE" "$OUTDIR"
-echo "[run] results in ${OUTDIR#$HERE/}/ (summary.md); exit $rc"
-exit "$rc"
+echo "[run] results in ${OUTDIR#$HERE/}/ (summary.md)"
