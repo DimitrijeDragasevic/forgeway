@@ -109,8 +109,8 @@ for (const id of Object.keys(combos).sort()) {
 }
 
 // The pages vary where they are built to vary, in each build with no controls; otherwise a full score means nothing.
-// A full run requires it. A quick run notes a single value instead: some variation is rare (app's request order varied
-// in 4 of 20 quick-run runs in modes 1 and 1s), so 5 runs often show one value, while 100 runs almost never do.
+// A full run requires it. A quick run notes a single value instead: some variation is rare enough that a quick run's few
+// runs can all show one value (the README's results give how often app's request order varied in modes 1 and 1s).
 for (const [page, P] of Object.entries(L.PAGES)) for (const base of ['1', '1s']) {
   const s = summary.find(x => x.page === page && x.mode === base && x.rec === 'live');
   if (!s) continue;
