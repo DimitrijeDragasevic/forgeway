@@ -424,6 +424,13 @@ screenshot, the serialised page, the request order, the console and all four: th
 runs identical to the first, the largest group of identical runs, and the number of
 distinct outcomes. A failed run is an outcome of its own.
 
+A command of `stage_d.cjs` that fails exits with the kind of its failure (listed at
+the top of the file: a request failed during a recorded visit, a HAR entry with no
+response event, an answered request missing from the HAR, the login answered with
+another status, a time-out), and that exit code, in the check and the `node` sample,
+is all the outputs say about it: its message may hold a path, so it stays in the
+command's log in the bulk folder.
+
 ## Deviation: the dump is older than the source
 
 The development database records fewer of the source's migration files than the
@@ -695,7 +702,9 @@ VM. Every acceptance rule of stages C and D has a passing case and one failing c
 per condition. The stand-in is run over real sockets: the recorded answers and a
 message past the recording's end, the SSL request, a connection following the
 recorded one with the same first message, a connection with none left, and a
-connection still open at its stop. Both stages then run their
+connection still open at its stop. With `node` on the path, `stage_d.cjs` itself is
+loaded against a stand-in harness: the login it accepts (an opaque redirect only when
+the profile states a redirect) and the exit code of each kind of failure. Both stages then run their
 phases against stand-ins for the boundary, the server, the clock and random library's
 counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
 their summaries read what their phases write, that every line of both summaries is

@@ -789,6 +789,35 @@ class Pieces(unittest.TestCase):
         # the counters stage C reads are the ones the preload writes
         self.assertEqual([n for n in stage_cd.CTL_COUNTERS if n not in b.STAT_NAMES], [])
 
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_stage_d_cjs_accepts_the_stated_login_and_exits_with_the_kind_of_failure(self):
+        # stage_d.cjs's failure messages may hold a path and stay in the bulk folder; its
+        # exit code is all the outputs say about them, so each kind must keep its code
+        h = os.path.join(self.root, "harness")
+        os.makedirs(h)
+        with open(os.path.join(h, "lib.js"), "w") as f:
+            f.write("module.exports={PAGES:{},launchOptions:()=>({}),"
+                    "chromium:{launch:async()=>({close:async()=>{}})}};\n")
+        cfg = os.path.join(self.root, "cfg.json")
+        with open(cfg, "w") as f:
+            json.dump({"base": "http://127.0.0.1:1", "harness": h, "pages": []}, f)
+        probe = """
+const [cfg, out, js] = process.argv.slice(1);
+process.argv = [process.argv[0], js, cfg, 'discover', out];
+const m = require(js), t = new Error('x'); t.name = 'TimeoutError';
+const msgs = ['A: request failed during the recording: GET u', 'A: HAR entry GET u has no response event',
+  'A: 2 answered request(s) missing from the HAR', 'login answered with status 401', 'other'];
+console.log(JSON.stringify({ exits: [...msgs.map(s => m.exitCodeOf(new Error(s))), m.exitCodeOf(t), m.exitCodeOf(undefined)],
+  login: [[200, 200], [401, 200], [300, 302], [300, 200], [-1, 200], [302, 302]].map(([s, e]) => m.loginAccepted(s, e)) }));
+"""
+        r = subprocess.run(["node", "-e", probe, cfg, os.path.join(self.root, "out.json"),
+                            os.path.join(SLICE, "guest", "stage_d.cjs")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(got["exits"], [3, 4, 5, 6, 1, 7, 1])
+        # an opaque redirect (300) is accepted only when the profile states a redirect
+        self.assertEqual(got["login"], [True, False, True, False, False, True])
+
     def test_every_check_a_stage_records_is_one_it_names(self):
         tree = ast.parse(open(os.path.join(SLICE, "guest", "stage_cd.py")).read())
         classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}

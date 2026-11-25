@@ -10,6 +10,9 @@
 // login page (A, no target), and each page of the session (target: its path), reached by logging in from the login
 // page and then navigating to the target. Everything written goes to the run's bulk folder; OUT of table holds counts,
 // letters, mode keys, recording names and classes only.
+// A command that fails exits with the kind of its failure, since its message may hold a path and stays in the bulk
+// folder: 3 a request failed during a recorded visit, 4 a HAR entry with no response event, 5 an answered request
+// missing from the HAR, 6 the login answered with another status, 7 a Playwright time-out, 1 anything else.
 'use strict';
 const fs = require('fs'), path = require('path');
 
@@ -139,6 +142,10 @@ const commands = {
   table: () => table(rest[0], rest[1], rest[2], rest[3]),
 };
 if (!commands[command]) { console.error('usage: stage_d.cjs CONFIG discover|record|run|table ...'); process.exit(2); }
-Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(1); });
+const FAILURE_KINDS = [[/request failed during the recording/, 3], [/has no response event/, 4],
+  [/missing from the HAR/, 5], [/^login answered with status/, 6]];
+const exitCodeOf = e => (e && e.name === 'TimeoutError' ? 7
+  : (FAILURE_KINDS.find(([re]) => re.test(String(e && e.message))) || [null, 1])[1]);
+Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(exitCodeOf(e)); });
 
-module.exports = { loginAccepted };
+module.exports = { loginAccepted, exitCodeOf };
