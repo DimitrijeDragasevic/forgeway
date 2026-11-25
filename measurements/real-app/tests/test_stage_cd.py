@@ -566,7 +566,7 @@ elif cmd == "record":
         open(os.path.join(har, x, "r1.har"), "w").write("{}")
     json.dump({"visits": cfg["visits"], "pages": {x: {"visits": cfg["visits"], "orders": [{"rec": "r1", "visits": [0]}],
               "chosen": ["r1"], "classes": {"none": cfg["visits"] - 1, "R": 1}} for x in letters},
-               "icons": {x: {"full": [{"rec": "r1", "before_target": 1, "total": 1}],
+               "icons": {x: {"full": [{"rec": "r1", "before_target": 1, "total": 1, "moved": 1}],
                              "shell": [{"visit": 1, "before_target": 0, "total": 0}]} for x in letters}},
               open(os.path.join(har, "recordings.json"), "w"))
 elif cmd == "run":
@@ -918,9 +918,10 @@ class StageDFlow(Fakes):
         cells = [s for s in st.samples if s["kind"] == "cell"]
         self.assertEqual([(c["page"], c["rec"], c["rec_class"]) for c in cells],
                          [("A", "live", "live"), ("A", "r1", "R"), ("B", "live", "live"), ("B", "r1", "R")])
-        self.assertEqual([(s["page"], s["build"], s["number"], s["before_target"], s["total"])
+        self.assertEqual([(s["page"], s["build"], s["number"], s["before_target"], s["total"], s["moved"])
                           for s in st.samples if s["kind"] == "recording_icons"],
-                         [("A", "full", 1, 1, 1), ("A", "shell", 1, 0, 0), ("B", "full", 1, 1, 1), ("B", "shell", 1, 0, 0)])
+                         [("A", "full", 1, 1, 1, 1), ("A", "shell", 1, 0, 0, -1), ("B", "full", 1, 1, 1, 1),
+                          ("B", "shell", 1, 0, 0, -1)])
         self.assertFalse(os.path.exists(stage_cd.D_CONFIG))
         self.assertTrue(st.server.stopped)
         st.pg.stop.assert_called()
@@ -1032,7 +1033,7 @@ class StageDFlow(Fakes):
 
     def test_the_tryout_groups_reach_samples_as_numbers_of_known_pages_and_modes_only(self):
         st = self.st
-        ok = {"cause": 1, "net": -3, "type": 8, "part": 1, "icon": 0, "tries": 2}
+        ok = {"cause": 1, "net": -3, "type": 8, "part": 1, "icon": 0, "match": 1, "wait": 2, "error": 3, "tries": 2}
         many = [ok] * (stage_cd.TRYOUT_FAILED_MAX + 3)
         st.tryout_groups([{"page": "A", "mode": "1", "cells": "x", "verdicts": {"passed": 1}, "kinds": {"stall": 2},
                            "failures": [ok, {"cause": "a word", "tries": None}, "not a row"]},
@@ -1046,22 +1047,24 @@ class StageDFlow(Fakes):
         rows = [s for s in st.samples if s["kind"] == "tryout_failed"]
         self.assertEqual(len(rows), stage_cd.TRYOUT_FAILED_MAX)
         self.assertEqual([{k: s[k] for k in ok} for s in rows[:3]],
-                         [ok, {"cause": -1, "net": -1, "type": -1, "part": -1, "icon": -1, "tries": -1}, {k: -1 for k in ok}])
+                         [ok, {k: -1 for k in ok}, {k: -1 for k in ok}])
         self.assertEqual({s["page"] for s in rows[3:]}, {"B"})
 
     def test_each_recordings_and_shell_visits_icon_requests_reach_samples_as_numbers_of_known_pages_only(self):
         st = self.st
         st.pages = [{"letter": "A"}, {"letter": "B"}, {"letter": "C"}]
         many = [{"visit": 1, "before_target": 0, "total": 0}] * (stage_cd.RECORDING_ICONS_MAX + 3)
-        st.recording_icons({"A": {"full": [{"rec": "r2", "before_target": 1, "total": 2}, {"rec": "x", "total": "a word"}, "no"],
-                                  "shell": [{"visit": 1, "before_target": -1, "total": -1}]},
+        st.recording_icons({"A": {"full": [{"rec": "r2", "before_target": 1, "total": 2, "moved": 1}, {"rec": "x", "total": "a word"},
+                                           "no"],
+                                  "shell": [{"visit": 1, "before_target": -1, "total": -1, "moved": 3}]},
                             "visit-a.har": {"full": [{"rec": "r1", "before_target": 1, "total": 1}]},  # not a page letter
                             "B": "not a page's counts",
                             "C": {"shell": many}})
-        rows = [(s["page"], s["build"], s["number"], s["before_target"], s["total"])
+        rows = [(s["page"], s["build"], s["number"], s["before_target"], s["total"], s["moved"])
                 for s in st.samples if s["kind"] == "recording_icons"]
-        self.assertEqual(rows[:5], [("A", "full", 2, 1, 2), ("A", "full", -1, -1, -1), ("A", "full", -1, -1, -1),
-                                    ("A", "shell", 1, -1, -1), ("C", "shell", 1, 0, 0)])
+        # a shell visit's icon requests are never moved, whatever its counts say
+        self.assertEqual(rows[:5], [("A", "full", 2, 1, 2, 1), ("A", "full", -1, -1, -1, -1), ("A", "full", -1, -1, -1, -1),
+                                    ("A", "shell", 1, -1, -1, -1), ("C", "shell", 1, 0, 0, -1)])
         self.assertEqual(len(rows), stage_cd.RECORDING_ICONS_MAX)
         self.assertEqual({r[0] for r in rows}, {"A", "C"})
 
@@ -1360,16 +1363,17 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
                                       " if (++n === 4) throw new Error(name + ': request failed during the recording: GET u');"
                                       " const c = await (await L.chromium.launch()).newContext();"
                                       " c.emit('requestfailed', { url: () => 'http://b/', resourceType: () => 'other',"
-                                      " failure: () => ({ errorText: 'net::ERR_ABORTED' }) }); return {}; } };\n",
+                                      " failure: () => ({ errorText: 'net::ERR_ABORTED' }) }); return { log: { entries: [] } }; } };\n",
                      "recordings.js": "module.exports = { FEATURES: [], choose: () => ({ orders: [] }) };\n"})
         self.assertEqual(got["exit"], 3)
         self.assertEqual(json.loads(got["failed"]), {"page": "B", "visit": 1, "requests": []})
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_record_counts_the_icon_requests_of_each_recording_and_of_shell_visits_made_after_it(self):
-        # the recorded visits (full build) are chosen as before; then every page is visited twice with the shell
-        # build, for its icon requests only: those visits are not chosen, and one that fails counts -1 without failing
-        # the recording or naming a failed visit
+        # the recorded visits (full build) are chosen as before, each with its icon requests counted on the recorded
+        # order and then moved to the end of it; then every page is visited twice with the shell build, for its icon
+        # requests only: those visits are not chosen, and one that fails counts -1 without failing the recording or
+        # naming a failed visit
         failed = os.path.join(self.root, "record-failed.json")
         u = "http://127.0.0.1:1"
         fake = """
@@ -1392,31 +1396,96 @@ module.exports = { calls, recordVisit: async (name, file, o = {}) => {
   return har;
 } };
 """ % u
+        # the stand-in choice records each visit's order (by _arrival) as it sees it
         got = self.stage_d_cjs("""
 process.exit = c => console.log(JSON.stringify({ exit: c }));
 m.ran.then(() => {
   const H = JSON.parse(require('fs').readFileSync(cfg, 'utf8')).harness, p = require('path');
+  const file = f => JSON.parse(require('fs').readFileSync(p.join(out, f), 'utf8'));
   console.log(JSON.stringify({ calls: require(p.join(H, 'record-har')).calls, chose: require(p.join(H, 'recordings')).seen,
-    rec: JSON.parse(require('fs').readFileSync(p.join(out, 'recordings.json'), 'utf8')), failed: require('fs').existsSync(%r) }));
+    rec: file('recordings.json'), b1: file('B/r1.har').log.entries.map(e => [e._arrival, e.request.url.slice(%d)]),
+    failed: require('fs').existsSync(%r) }));
 });
-""" % failed, command="record", visits=2, record_failed=failed,
+""" % (len(u), failed), command="record", visits=2, record_failed=failed,
             pages=[{"letter": "A", "path": "/in"}, {"letter": "B", "path": "/in", "target": "/b"}],
             modules={"record-har.js": fake,
                      "recordings.js": "const seen = []; module.exports = { seen, FEATURES: [], choose: vs => {"
-                                      " seen.push(vs.length); return { orders: vs.filter(v => v.har.log.entries.length)"
+                                      " seen.push(vs.map(v => v.har.log.entries.slice().sort((a, b) => a._arrival - b._arrival)"
+                                      ".map(e => new URL(e.request.url).pathname)));"
+                                      " return { orders: vs.filter(v => v.har.log.entries.length)"
                                       ".map(v => ({ rec: 'r' + (v.visit + 1), visits: [v.visit] })) }; } };\n"})
         self.assertEqual(got["calls"], ["A full 0", "B full 0", "A full 1", "B full 1",
                                         "A shell 0", "B shell 0", "A shell 1", "B shell 1"])
-        self.assertEqual(got["chose"], [2, 2])  # only the recorded visits are chosen from
+        # only the recorded visits are chosen from, each with its icon requests at the end of its order, in their own
+        # order, every other request keeping its order
+        self.assertEqual(got["chose"], [[["/in", "/favicon.ico"], []],
+                                        [["/in", "/b", "/favicon.ico", "/i.png", "/favicon.ico"], ["/in", "/i.png"]]])
+        # the chosen recording's file holds the new order: every entry, in the file's own order, renumbered
+        self.assertEqual(got["b1"], [[4, "/favicon.ico"], [1, "/b"], [3, "/i.png"], [2, "/favicon.ico"], [0, "/in"]])
         self.assertFalse(got["failed"])
         c = lambda before, total, **k: {**k, "before_target": before, "total": total}
         self.assertEqual(got["rec"]["icons"], {
-            # A has no target: every icon request counts as before it; A's second visit recorded nothing, so the
-            # stand-in's choice gives it no recording
-            "A": {"full": [c(1, 1, rec="r1")], "shell": [c(0, 0, visit=1), c(0, 0, visit=2)]},
-            # B: the default and the declared icon before the target, the default once more after it; its second
-            # recording has no target document
-            "B": {"full": [c(2, 3, rec="r1"), c(-1, 1, rec="r2")], "shell": [c(0, 0, visit=1), c(-1, -1, visit=2)]}})
+            # A has no target: every icon request counts as before it; its one icon request was last already, so none
+            # moved; A's second visit recorded nothing, so the stand-in's choice gives it no recording
+            "A": {"full": [c(1, 1, rec="r1", moved=0)], "shell": [c(0, 0, visit=1), c(0, 0, visit=2)]},
+            # B, counted on the recorded order: the default and the declared icon before the target (both moved), the
+            # default once more after it (last already); its second recording has no target document
+            "B": {"full": [c(2, 3, rec="r1", moved=2), c(-1, 1, rec="r2", moved=0)],
+                  "shell": [c(0, 0, visit=1), c(-1, -1, visit=2)]}})
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_with_icons_moved_to_the_end_the_ordered_replay_does_not_wait_for_icons_the_browser_asks_for_late(self):
+        # slice 4's own ordered replay (its lib.js, on a stepped clock as its tests use) answers a recording where the
+        # browser asked for its icons between the page's own requests. A browser that never asks for them stalls the
+        # replay on the recorded order and passes once they are at the end; one that asks for them early passes both
+        # ways, with every request answered
+        lib_js = os.path.join(SLICE, "..", "browser-determinism", "harness", "lib.js")
+        got = self.stage_d_cjs("""
+process.exit = () => {};
+const Module = require('module'), load = Module._load;
+Module._load = function (r, ...a) { return r === 'playwright' ? { chromium: {} } : load.call(this, r, ...a); };
+const R = require(%r), fs = require('fs'), u = 'http://127.0.0.1:1';
+const e = (a, t, p, text) => ({ _arrival: a, _resourceType: t, time: 10, request: { method: 'GET', url: u + p },
+  response: { status: 200, headers: [], content: text ? { text } : {} } });
+const recorded = () => ({ log: { entries: [e(0, 'document', '/in', '<link rel=icon href=/i.png>'), e(1, 'other', '/favicon.ico'),
+  e(2, 'script', '/app.js'), e(3, 'other', '/i.png'), e(4, 'document', '/b')] } });
+function steppedClock() {  // as slice 4's test/replay-queue.js
+  let now = 0, ids = 0; const timers = new Map();
+  const clock = { now: () => now, setTimeout: (fn, ms) => { const id = ++ids; timers.set(id, { at: now + Math.max(0, ms || 0), fn, id }); return id; }, clearTimeout: id => timers.delete(id) };
+  const settle = () => new Promise(r => setImmediate(r));
+  async function run(ms) {
+    const end = now + ms; await settle();
+    for (let t; (t = [...timers.values()].filter(x => x.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0]); ) { timers.delete(t.id); now = t.at; t.fn(); await settle(); }
+    now = end;
+  }
+  return { clock, run };
+}
+// the stand-in browser: the login page, then its script (and, early, both icons), then the target once the script runs
+async function replay(har, early) {
+  const f = out + '.har'; fs.writeFileSync(f, JSON.stringify(har));
+  const k = steppedClock(), rp = R.orderedReplay(f, { clock: k.clock }), got = [];
+  const after = { '/in': () => { if (early) { ask('/favicon.ico'); ask('/i.png'); } ask('/app.js'); }, '/app.js': () => ask('/b') };
+  const ask = p => rp.handler({ fulfill: async () => { got.push(p); if (after[p]) after[p](); }, abort: async () => { got.push('abort ' + p); } },
+    { method: () => 'GET', url: () => u + p });
+  ask('/in');
+  await k.run(3 * R.ORDER_WAIT_MS); rp.stop();
+  return { kind: rp.failureKind(), got };
+}
+(async () => {
+  const moved = recorded(), n = m.moveIcons(moved), r = {};
+  for (const early of [false, true]) r[early ? 'early' : 'never'] = { recorded: await replay(recorded(), early), moved: await replay(moved, early) };
+  console.log(JSON.stringify({ n, r }));
+})();
+""" % lib_js)
+        self.assertEqual(got["n"], 2)
+        never, early = got["r"]["never"], got["r"]["early"]
+        self.assertEqual(never["recorded"], {"kind": "stall", "got": ["/in", "abort /app.js"]})
+        self.assertEqual(never["moved"], {"kind": None, "got": ["/in", "/app.js", "/b"]})
+        for how in ("recorded", "moved"):
+            self.assertIsNone(early[how]["kind"])
+            self.assertEqual(sorted(early[how]["got"]), ["/app.js", "/b", "/favicon.ico", "/i.png", "/in"])
+        # moved, the icons are answered last, after the page's own requests
+        self.assertEqual(early["moved"]["got"], ["/in", "/app.js", "/b", "/favicon.ico", "/i.png"])
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_a_failed_visit_records_each_failed_request_as_numbers_and_whether_its_context_was_closing(self):
@@ -1437,7 +1506,7 @@ m.ran.then(() => {
                " c.emit('requestfailed', L.req('http://203.0.113.9/x', 'script', 'net::ERR_ADDRESS_UNREACHABLE'));"
                " c.emit('requestfailed', L.req('not a url', 'unknown', 'something else')); }"
                " await c.close(); await b.close();"
-               " if (n === 2) throw new Error(name + ': request failed during the recording: GET u'); return {}; } };\n")
+               " if (n === 2) throw new Error(name + ': request failed during the recording: GET u'); return { log: { entries: [] } }; } };\n")
         got = self.stage_d_cjs("""
 process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').readFileSync(%r, 'utf8') }));
 """ % failed, lib=lib, command="record", visits=2, record_failed=failed,
@@ -1459,7 +1528,8 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
         # Chromium error code, and the type and part (before or after the target's document) of the request it names,
         # and whether that request is one of the browser's own icon requests: Chromium's default one, or one the
         # recorded login page declares (in any attribute order and quoting, its href resolved), and not another
-        # <link> of the page
+        # <link> of the page. An unrecorded request says how it stands to the recorded ones with its method and path,
+        # a Playwright time-out which wait it was, and a line no cause names its kind of error
         with open(os.path.join(SLICE, "..", "browser-determinism", "harness", "cells.js")) as f:
             cells_js = f.read()
         lib = ("module.exports = { PAGES: {}, BASE: 'http://b', NAV_VT_MS: 1, launchOptions: () => ({}),"
@@ -1502,7 +1572,29 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
                           ("tryout/B-4v-r1/000", "a request of the login page still in flight after 5000 ms"),
                           ("tryout/B-4v-r1/001", "something no cause names"),
                           ("tryout-2/B-4v-r1/000", f"page.goto: net::ERR_ABORTED at {u}/b"),
-                          ("tryout-2/B-4v-r1/001", f"replay: request not in the recording: GET {u}/new")):
+                          ("tryout-2/B-4v-r1/001", f"replay: request not in the recording: GET {u}/new"),
+                          # an unrecorded request: only the query differs (the type and part of the recorded one), the
+                          # same URL once more than recorded, another method on a recorded path
+                          ("tryout-2/B-4v-r1/002", f"replay: request not in the recording: GET {u}/api?x=1"),
+                          ("tryout-2/B-4v-r1/003", f"replay: request not in the recording: GET {u}/b"),
+                          ("tryout-2/B-4v-r1/004", f"replay: request not in the recording: POST {u}/api"),
+                          # time-outs: the first navigation, the one to the target (its mark in the stack), the
+                          # screenshot, another call, none named
+                          ("tryout-2/B-4v-r1/005", "page.goto: Timeout 15000ms exceeded."),
+                          ("tryout-2/B-4v-r1/006", "page.goto: Timeout 15000ms exceeded.\nTimeoutError: page.goto: Timeout"
+                                                   " 15000ms exceeded.\n    at leaveFor\nstage_d: during the navigation to the target"),
+                          ("tryout-2/B-4v-r1/007", "page.screenshot: Timeout 15000ms exceeded."),
+                          ("tryout-2/B-4v-r1/008", "locator.click: Timeout 5000ms exceeded."),
+                          ("tryout-2/B-4v-r1/009", "Timeout 100ms exceeded."),
+                          # lines no cause names, one per kind of error, and the empty one
+                          ("tryout-2/B-4v-r1/010", "virtualTimeBudgetExpired not received in 20 s"),
+                          ("tryout-2/B-4v-r1/011", "beginFrame returned no screenshot"),
+                          ("tryout-2/B-4v-r1/012", "page not loaded after 1000 ms of virtual time: () => x"),
+                          ("tryout-2/B-4v-r1/013", "condition not met after 50 ms of virtual time: () => x"),
+                          ("tryout-2/B-4v-r1/014", "condition not met within 15000 ms: () => x"),
+                          ("tryout-2/B-4v-r1/015", "login answered with status 0"),
+                          ("tryout-2/B-4v-r1/016", "cdpSession.send: Protocol error (Emulation.x): y"),
+                          ("tryout-2/B-4v-r1/017", "")):
             write(os.path.join(runs, rel, "error.txt"), line + "\nError: at somewhere\n")
         os.makedirs(os.path.join(runs, "tryout", "A-2o-r1", "000"))  # a try that passed: no error.txt
         os.makedirs(os.path.join(runs, "tryout", "notes"))           # not a cell
@@ -1520,8 +1612,9 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
                                modules={"cells.js": cells_js, "table.js": "module.exports = { stats: () => ({}) };\n",
                                         "run.js": ""},
                                pages=[{"letter": "A", "path": "/login"}, {"letter": "B", "path": "/login", "target": "/b"}])
-        f = lambda cause, net, type_, part, icon, tries: {"cause": cause, "net": net, "type": type_, "part": part, "icon": icon,
-                                                          "tries": tries}
+        f = lambda cause, net, type_, part, icon, tries, match=-1, wait=-1, error=-1: {
+            "cause": cause, "net": net, "type": type_, "part": part, "icon": icon, "match": match, "wait": wait, "error": error,
+            "tries": tries}
         g = lambda page, mode, left_out, stops, verdicts, kinds, failures: {
             "page": page, "mode": mode, "cells": 1, "left_out": left_out, "stops": stops, "verdicts": verdicts,
             "kinds": kinds, "failures": failures}
@@ -1531,7 +1624,10 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
             g("B", "2o", 0, 1, {"stalled": 1}, {"stall": 2}, [f(1, 0, 2, 0, 0, 1), f(1, 0, 8, 1, 0, 1), f(1, 0, 13, 0, 1, 2),
                                                                f(1, 0, 13, 0, 0, 1)]),
             g("B", "4v", 0, 1, {"other": 1}, {"error": 3, "unrecorded": 1},
-              [f(5, 0, 0, -1, -1, 1), f(0, 0, 0, -1, -1, 1), f(9, -3, 0, -1, -1, 1), f(2, 0, 0, -1, 0, 1)])])
+              [f(5, 0, 0, -1, -1, 1), f(0, 0, 0, -1, -1, 1, error=0), f(9, -3, 0, -1, -1, 1), f(2, 0, 0, -1, 0, 2, match=0),  # with the other method's
+               f(2, 0, 8, 1, 0, 1, match=1), f(2, 0, 1, 1, 0, 1, match=2),
+               *[f(8, 0, 0, -1, -1, 1, wait=w) for w in (1, 2, 3, 4, 0)],
+               *[f(0, 0, 0, -1, -1, 1, error=k) for k in (1, 2, 3, 4, 5, 6, 7, 8)]])])
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_a_flow_leaves_the_login_page_only_once_its_own_requests_are_done_and_times_out_otherwise(self):
@@ -1599,6 +1695,34 @@ const visit = () => {
         # a request still in flight past the bound is a time-out (exit 7) and the flow never leaves
         self.assertEqual((got["timedOut"]["exit"], got["timedOut"]["navs"]), (7, 0))
         self.assertGreaterEqual(got["timedOut"]["ms"], 5000)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_a_time_out_of_the_navigation_to_the_target_is_told_apart_from_one_of_the_first_navigation(self):
+        # run-one.js writes the first line of the message and the stack; a Playwright time-out of the flow's navigation
+        # to its target (leaveFor) is wait 2, the same time-out of the page's first navigation wait 1, and the mark
+        # changes neither the message nor the time-out's exit
+        session = os.path.join(self.root, "session.json")
+        with open(session, "w") as f:
+            json.dump([], f)
+        got = self.stage_d_cjs("""
+process.exit = () => {};
+const { EventEmitter } = require('events');
+const L = require(require('path').join(JSON.parse(require('fs').readFileSync(cfg, 'utf8')).harness, 'lib'));
+const timeout = () => { const e = new Error('page.goto: Timeout 15000ms exceeded.\\nCall log:\\n  - navigating'); e.name = 'TimeoutError'; return e; };
+const errorTxt = e => String(e.message).split('\\n')[0] + '\\n' + String(e.stack) + '\\n';  // as run-one.js writes it
+(async () => {
+  const ctx = new EventEmitter(); ctx.addCookies = async () => {}; ctx.close = async () => {};
+  m.watchContext(ctx);
+  const t = { nav: async () => { throw timeout(); } };
+  const e = await L.PAGES.B.flow({ context: () => ctx }, t, false).then(() => null, e => e), first = timeout();
+  console.log(JSON.stringify({ target: m.tryFailure(errorTxt(e), 'no recording', '/b'), first: m.tryFailure(errorTxt(first), 'no recording', '/b'),
+    message: e.message === first.message, exit: m.exitCodeOf(e) === m.exitCodeOf(first) }));
+})();
+""", pages=[{"letter": "A", "path": "/in"}, {"letter": "B", "path": "/in", "target": "/b"}], session_file=session)
+        self.assertEqual((got["target"]["cause"], got["target"]["wait"]), (8, 2))
+        self.assertEqual((got["first"]["cause"], got["first"]["wait"]), (8, 1))
+        self.assertTrue(got["message"])
+        self.assertTrue(got["exit"])
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_stage_d_cjs_accepts_the_stated_login_and_exits_with_the_kind_of_failure(self):

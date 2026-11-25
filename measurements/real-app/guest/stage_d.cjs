@@ -180,10 +180,16 @@ async function untilQuiet(page) {
     await new Promise(r => setTimeout(r, QUIET_POLL_MS));
   }
 }
+// A navigation to the target that fails has TARGET_NAV added to its error's stack (the end of run-one.js's error.txt),
+// so the tryout can tell it from the page's first navigation (tryFailure, WAITS); its message stays as it was.
+const TARGET_NAV = 'stage_d: during the navigation to the target';
 async function leaveFor(page, t, target) {
   await untilQuiet(page);
   watched.get(page.context()).leaving = 1;
-  await t.nav(L.BASE + target);
+  try { await t.nav(L.BASE + target); } catch (e) {
+    if (e instanceof Error) e.stack = String(e.stack) + '\n' + TARGET_NAV;
+    throw e;
+  }
 }
 
 const SHELL_VISITS = 2;
@@ -207,7 +213,10 @@ async function record(harDir, work) {
       }
       throw e;
     }
-    series[name].push({ visit: v, file, har });
+    // its icon requests are counted on the recorded order, then moved to the end of it (moveIcons)
+    const icons = iconCounts(har, targetOf(name)), moved = moveIcons(har);
+    if (moved) fs.writeFileSync(file, JSON.stringify(har, null, 2) + '\n');
+    series[name].push({ visit: v, file, har, icons: { ...icons, moved } });
   }
   // SHELL_VISITS more visits of every page, recorded the same way with the headless shell build, for their icon
   // requests only (below); they are not chosen or replayed, and one that fails counts -1 (its message goes to the log).
@@ -226,9 +235,9 @@ async function record(harDir, work) {
     fs.mkdirSync(path.join(harDir, name), { recursive: true });
     for (const o of c.orders) fs.copyFileSync(vs[o.visits[0]].file, path.join(harDir, name, o.rec + '.har'));
     rec.pages[name] = c;
-    // per page, as numbers: the icon requests (iconCounts) of each recording (full build) and of each shell visit
-    rec.icons[name] = { full: c.orders.map(o => ({ rec: o.rec, ...iconCounts(vs[o.visits[0]].har, targetOf(name)) })),
-      shell: shell[name] };
+    // per page, as numbers: the icon requests (iconCounts, on the recorded order) of each recording (full build) with
+    // how many were moved (moveIcons), and of each shell visit
+    rec.icons[name] = { full: c.orders.map(o => ({ rec: o.rec, ...vs[o.visits[0]].icons })), shell: shell[name] };
   }
   fs.writeFileSync(path.join(harDir, 'recordings.json'), JSON.stringify(rec, null, 1) + '\n');
 }
@@ -261,22 +270,56 @@ const TRY_KEYS = [/^replay: (\S+ \S+) \(([^)]*)\), next in recorded order/, /^re
   /^replay: fulfil failed for (\S+ \S+):/, /^replay: request failed: FAILED (\S+ \S+) /];
 // The tryout's failed tries also say whether the request they name is one of the browser's own icon requests of the
 // recording (iconUrls): 1 it is, 0 it is not, -1 no request named or no recording to look in.
-function tryFailure(line, harFile, target) {
+// For a request not in the recording (cause 2), match: how it stands to the recording's entries with its method and
+// path (origin and path, the query left out): 1 such an entry exists and only its query differs, 2 an entry with the
+// same method and URL exists (the request was made more times than it was recorded: the ordered replay answers each
+// entry once), 0 none has its method and path; -1 for another cause or no recording to look in. A body cannot make a
+// request unrecorded: the ordered replay looks a request up by method and URL only. With match 1, the type and part
+// are those of the first such entry in recorded order.
+// For a Playwright time-out (cause 8), wait: which wait timed out (WAITS, by the call the line starts with; the
+// target's navigation is told apart by TARGET_NAV in the error's stack), 0 a call not in WAITS; -1 for another cause.
+// For a line no cause names (cause 0), error: the first of ERROR_KINDS it matches, 0 for none; -1 for another cause.
+const WAITS = [
+  (call, text) => call === 'page.goto' && !text.includes(TARGET_NAV), // 1 the page's first navigation (run-one.js)
+  (call, text) => call === 'page.goto' && text.includes(TARGET_NAV),  // 2 the flow's navigation to the target (leaveFor)
+  call => call === 'page.screenshot',                                 // 3 the capture's screenshot (lib.js, realCapture)
+  call => !!call,                                                     // 4 another call named
+];
+const ERROR_KINDS = [
+  /^virtualTimeBudgetExpired not received /,           // 1 a virtual-time budget that never ended (lib.js, vtDriver)
+  /^beginFrame returned no screenshot/,                // 2 a frame without its screenshot (lib.js)
+  /^page not loaded after \d+ ms of virtual time/,     // 3 a load not done within its virtual-time budget (lib.js)
+  /^condition not met after \d+ ms of virtual time/,   // 4 a condition not met within its virtual-time budget (lib.js)
+  /^condition not met within \d+ ms/,                  // 5 a condition not met in real time (lib.js, pollUntil)
+  /^login answered with status /,                      // 6 the login's own check (loginFlow)
+  /^[A-Za-z]+\.[A-Za-z]+: /,                           // 7 another failure of a named Playwright or CDP call
+  /^$/,                                                // 8 an empty message
+];
+const pathOf = u => { try { const x = new URL(u); return x.origin + x.pathname; } catch (e) { return null; } };
+function tryFailure(text, harFile, target) {
+  const line = text.split('\n')[0];
   const cause = TRY_CAUSES.findIndex(re => re.test(line)) + 1, net = /net::ERR_([A-Z_]+)/.exec(line);
   const key = TRY_KEYS.map(re => re.exec(line)).find(Boolean);
-  let type = key && key[2] ? RESOURCE_TYPES.indexOf(key[2]) + 1 : 0, part = -1, icon = -1;
+  let type = key && key[2] ? RESOURCE_TYPES.indexOf(key[2]) + 1 : 0, part = -1, icon = -1, match = -1;
   if (key) {
     try {
       const es = byArrival(JSON.parse(fs.readFileSync(harFile, 'utf8')));
-      const at = es.findIndex(e => e.request.method + ' ' + e.request.url === key[1]), doc = targetDoc(es, target);
-      icon = iconUrls(es).has(hrefOf(key[1].slice(key[1].indexOf(' ') + 1))) ? 1 : 0;
+      const sp = key[1].indexOf(' '), method = key[1].slice(0, sp), url = key[1].slice(sp + 1), p = pathOf(url);
+      let at = es.findIndex(e => e.request.method + ' ' + e.request.url === key[1]);
+      const samePath = es.findIndex(e => e.request.method === method && p !== null && pathOf(e.request.url) === p);
+      if (cause === 2) { match = at >= 0 ? 2 : samePath >= 0 ? 1 : 0; if (at < 0) at = samePath; }
+      const doc = targetDoc(es, target);
+      icon = iconUrls(es).has(hrefOf(url)) ? 1 : 0;
       if (at >= 0) {
         if (!type) type = RESOURCE_TYPES.indexOf(es[at]._resourceType) + 1;
         part = target && doc < 0 ? -1 : target && at >= doc ? 1 : 0;
       }
-    } catch (e) { /* no recording to look in: part and icon stay -1 */ }
+    } catch (e) { /* no recording to look in: part, icon and match stay -1 */ }
   }
-  return { cause, net: (net && NET_ERRORS[net[1]]) || 0, type, part, icon };
+  const call = (/^([A-Za-z]+\.[A-Za-z]+): /.exec(line) || [])[1];
+  const wait = cause === 8 ? WAITS.findIndex(w => w(call, text)) + 1 : -1;
+  const error = cause === 0 ? ERROR_KINDS.findIndex(re => re.test(line)) + 1 : -1;
+  return { cause, net: (net && NET_ERRORS[net[1]]) || 0, type, part, icon, match, wait, error };
 }
 
 // The browser's own icon requests of a recording, as URLs: Chromium's default one (ICON_DEFAULT at the origin of each
@@ -315,6 +358,19 @@ function iconCounts(har, target) {
   const at = es.map((e, i) => (icons.has(hrefOf(e.request.url)) ? i : -1)).filter(i => i >= 0);
   return { before_target: target && doc < 0 ? -1 : at.filter(i => doc < 0 || i < doc).length, total: at.length };
 }
+// Moves a recorded visit's icon requests (iconUrls) to the end of its recorded order, in their own recorded order, the
+// order of every other entry kept, by numbering _arrival 0..n-1 in the new order. The browser makes its icon requests
+// on its own schedule, not the page's: in the recorded order one waits among the page's requests, and a replay that
+// asks for it later stalls on it. At the end an icon answer is held only until the browser asks for it; it can add a
+// stall that names an icon request the replay never made, never hide one of the page's own requests. No entry is
+// removed, and the entries stay in the file's order (Playwright's HAR replay reads that, not _arrival). Returns how
+// many were moved: the icon requests recorded before some other entry.
+function moveIcons(har) {
+  const es = byArrival(har), icons = iconUrls(es), isIcon = e => icons.has(hrefOf(e.request.url));
+  const lastOther = es.map(e => !isIcon(e)).lastIndexOf(true);
+  es.filter(e => !isIcon(e)).concat(es.filter(isIcon)).forEach((e, i) => { e._arrival = i; });
+  return es.filter((e, i) => isIcon(e) && i < lastOther).length;
+}
 // Per page and mode: the tryout's cells, verdicts, stops and left-out cells, its tries per kind (both sets), and its
 // failed tries per cause (tryFailure), each with how many tries had it.
 function tryoutGroups(C, tr, runsDir, harDir) {
@@ -340,8 +396,8 @@ function tryoutGroups(C, tr, runsDir, harDir) {
       for (const run of fs.readdirSync(path.join(dir, cell)).sort()) {
         const f = path.join(dir, cell, run, 'error.txt');
         if (!fs.existsSync(f)) continue;
-        const x = tryFailure(fs.readFileSync(f, 'utf8').split('\n')[0], path.join(harDir, m[1], m[3] + '.har'), targets[m[1]]);
-        const seen = group(m[1], m[2]).failures, k = [x.cause, x.net, x.type, x.part, x.icon].join('|');
+        const x = tryFailure(fs.readFileSync(f, 'utf8'), path.join(harDir, m[1], m[3] + '.har'), targets[m[1]]);
+        const seen = group(m[1], m[2]).failures, k = [x.cause, x.net, x.type, x.part, x.icon, x.match, x.wait, x.error].join('|');
         seen.set(k, { ...x, tries: ((seen.get(k) || {}).tries || 0) + 1 });
       }
     }
@@ -401,4 +457,4 @@ const exitCodeOf = e => (e && e.name === 'TimeoutError' ? 7
   : (FAILURE_KINDS.find(([re]) => re.test(String(e && e.message))) || [null, 1])[1]);
 const ran = Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(exitCodeOf(e)); });
 
-module.exports = { loginAccepted, exitCodeOf, loginFlow, watchContext, untilQuiet, table, ran };
+module.exports = { loginAccepted, exitCodeOf, loginFlow, watchContext, untilQuiet, moveIcons, tryFailure, table, ran };

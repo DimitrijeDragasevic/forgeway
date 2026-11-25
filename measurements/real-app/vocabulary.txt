@@ -269,6 +269,7 @@ mode
 modes
 modified
 more
+moved
 ms
 must
 name
@@ -520,6 +521,7 @@ visible
 visitor
 visits
 vm
+wait
 wall
 warm
 was

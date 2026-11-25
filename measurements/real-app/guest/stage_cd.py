@@ -1001,8 +1001,10 @@ class StageD(StageCD):
     def recording_icons(self, icons):
         """Per page (stage_d.cjs, record): a recording_icons sample for each recording (build
         full, its number) and each shell visit (build shell, its number) with its icon
-        requests before the target's document and in all, the first RECORDING_ICONS_MAX in
-        all. A page that is not the stage's is left out; a value that is not a number is -1."""
+        requests before the target's document and in all, in recorded order, and how many
+        of them were moved to the end of it (a shell visit's are not: -1), the first
+        RECORDING_ICONS_MAX in all. A page that is not the stage's is left out; a value that
+        is not a number is -1."""
         letters, rows = {p["letter"] for p in self.pages}, 0
         for letter, by in (icons if isinstance(icons, dict) else {}).items():
             if letter not in letters or not isinstance(by, dict):
@@ -1016,7 +1018,8 @@ class StageD(StageCD):
                     n = c.get(key)
                     self.sample("recording_icons", page=letter, build=build,
                                 number=num(n[1:] if isinstance(n, str) and n.startswith("r") else n),
-                                before_target=num(c.get("before_target")), total=num(c.get("total")))
+                                before_target=num(c.get("before_target")), total=num(c.get("total")),
+                                moved=num(c.get("moved")) if build == "full" else -1)
 
     def record_failed_sample(self, rc):
         """The visit the recording failed in: its page's letter, the visits of that page
@@ -1098,7 +1101,8 @@ class StageD(StageCD):
                 rows += 1
                 f = f if isinstance(f, dict) else {}
                 self.sample("tryout_failed", page=g["page"], mode=g["mode"],
-                            **{k: num(f.get(k)) for k in ("cause", "net", "type", "part", "icon", "tries")})
+                            **{k: num(f.get(k)) for k in ("cause", "net", "type", "part", "icon", "match", "wait", "error",
+                                                          "tries")})
 
     def table(self):
         """stage_d.cjs's counts of the tryout and the long runs, as samples. Returns the
