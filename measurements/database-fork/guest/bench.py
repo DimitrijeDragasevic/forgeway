@@ -83,7 +83,7 @@ class Bench:
         shutil.rmtree(self.logs, ignore_errors=True)
         os.makedirs(self.logs)
         self.rec = C.Rec(f"{out}/raw.csv", subject, kind in ("dump", "synthetic"), self.errdir)
-        self.src = Server(C.SRC_PORT, datadir=self.src_dir, logfile=f"{self.logs}/src.log")
+        self.src = Server(C.SRC_PORT, datadir=self.src_dir, logfile=f"{self.logs}/src.log", role="source")
         self.srcT = Target(self.src, C.DB, "source")
         self.forks = []           # cluster forks that exist on disk (for WAL accounting and cleanup)
         self.driver = None
@@ -192,7 +192,10 @@ class Bench:
         with open(f"{self.golden}/postgresql.conf", "a") as f:
             f.write(f"port = {C.SRC_PORT}\nlisten_addresses = ''\nunix_socket_directories = '{C.SOCK}'\n"
                     "shared_buffers = 512MB\nmax_wal_size = 2GB\nmax_connections = 50\n"
-                    "checkpoint_timeout = 1h\n")
+                    "checkpoint_timeout = 1h\n"
+                    # no background maintenance in any cluster made from the golden copy (README.md, Background
+                    # maintenance): its writes move a disk reading and are no part of a fork's cost
+                    "autovacuum = off\n")
         glog = f"{self.logs}/golden.log"
         self.start_cluster(self.golden, glog)
         g = Server(C.SRC_PORT)
@@ -219,8 +222,10 @@ class Bench:
             self.rec("-", "setup", "-", "pgbench_scale_added", C.PGBENCH_SCALE_IN_DUMP, "scale",
                      "pgbench tables added to the restored database for the write and load tests")
         g.q(C.DB, "CREATE TABLE fork_marker(tag text)")
-        g.q(C.DB, "VACUUM ANALYZE")
+        g.q(C.DB, "VACUUM (FREEZE, ANALYZE)")     # settled: nothing left for maintenance in the copies made of it
         g.checkpoint()
+        self.rec("-", "setup", "-", "autovacuum", g.q("postgres", "SHOW autovacuum"), "setting",
+                 "in the golden copy and every cluster made from it")
         self.rec("-", "setup", "-", "db_bytes", g.q("postgres", f"SELECT pg_database_size('{C.DB}')"), "bytes", "")
         self.rec("-", "setup", "-", "tables", g.q(C.DB, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid ="
                  " c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema')"),
@@ -376,7 +381,7 @@ class Bench:
         d, port = f"{self.forks_dir}/{name}", self.next_port
         self.next_port += 1
         logfile = f"{self.logs}/{name}.log"
-        t = Target(Server(port, datadir=d, logfile=logfile), C.DB, name, datadir=d)
+        t = Target(Server(port, datadir=d, logfile=logfile, role="fork"), C.DB, name, datadir=d)
         t0 = mono_ns()
         if method == "snap":
             r = run(["btrfs", "subvolume", "snapshot", pdir, d], check=False)

@@ -131,8 +131,10 @@ class NeonEnv:
                   "pg_restore error lines into the PostgreSQL 17 compute; their text stays in the VM")
             run([C.pgbin("pgbench"), "-i", "-s", str(C.PGBENCH_SCALE_IN_DUMP), "-q", DB], env=env)
         ms_.q(DB, "CREATE TABLE fork_marker(tag text)")
-        ms_.q(DB, "VACUUM ANALYZE")
+        ms_.q(DB, "VACUUM (FREEZE, ANALYZE)")     # settled as the golden copy of the other methods
         ms_.checkpoint()
+        b.rec("neon", "setup", "-", "autovacuum", ms_.q("postgres", "SHOW autovacuum"), "setting",
+              "in every compute (the compute's config.json)")
         b.rec("neon", "setup", "-", "db_bytes", ms_.q("postgres", f"SELECT pg_database_size('{DB}')"), "bytes",
               "PostgreSQL 17 compute")
         self.settle([(ms_, self.golden)])
@@ -175,6 +177,8 @@ class NeonEnv:
         self.start_compute(f)
         if C.first_answer(f.target, mono_ns() + 300 * 10**9, alive=lambda: self.alive(f)) is None:
             raise Fatal("neon source compute never answered")
+        if f.target.server.q("postgres", "SHOW autovacuum") != "off":
+            raise Fatal("a neon compute runs with autovacuum on; config.json sets it off (README.md, Background maintenance)")
         C.rowcount_hash(f.target)
         f.target.server.checkpoint()
         return f

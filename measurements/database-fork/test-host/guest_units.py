@@ -197,9 +197,10 @@ class Disk:
     def __init__(self, write_on_walk=0, held=(), always_moving=False):
         self.alloc, self.files, self.pending = 3_000_000, 3_000_000, 0
         self.write_on_walk, self.held, self.always_moving = write_on_walk, list(held), always_moving
-        self.syncs, self.sleeps, self.logs, self.now = 0, [], [], 0.0
+        self.syncs, self.sleeps, self.logs, self.now, self.reads = 0, [], [], 0.0, 0
 
     def btrfs_alloc(self):
+        self.reads += 1
         if self.always_moving:
             self.alloc += 4096
         return self.alloc, 1_000_000
@@ -229,19 +230,27 @@ src = tempfile.mkdtemp()
 for e in ("base", "pg_wal", "global") + C.XACT_DIRS:
     os.mkdir(os.path.join(src, e))
 saved = {k: getattr(C, k) for k in ("settle_disk", "fs_sync", "btrfs_alloc", "compsize_bytes", "wal_bytes",
-                                    "held_deleted", "time", "log")}
+                                    "held_deleted", "time", "log", "maintenance_state")}
+IDLE = {"autovacuum_on": False, "workers": 0, "vacuums": 0, "analyzes": 0}
 
 
-def reading(disk, **limits):
+def busy(**k):
+    return dict(IDLE, **k)
+
+
+def reading(disk, servers=(), states=(), **limits):
+    """states: what maintenance_state answers, call by call (IDLE once the list is used up)."""
     for k in ("btrfs_alloc", "fs_sync", "compsize_bytes", "held_deleted"):
         setattr(C, k, getattr(disk, k))
     C.settle_disk, C.wal_bytes, C.log = (lambda s: None), (lambda dd: 100_000), disk.logs.append
+    states = list(states)
+    C.maintenance_state = lambda s: states.pop(0) if states else IDLE
     C.time = types.SimpleNamespace(monotonic=lambda: disk.now, sleep=disk.sleep)
     old = {k: getattr(C, k) for k in limits}
     for k, v in limits.items():
         setattr(C, k, v)
     try:
-        return C.alloc_reading([], [], src)
+        return C.alloc_reading(list(servers), [], src)
     except C.Stop as e:
         return e
     finally:
@@ -276,6 +285,39 @@ disk = Disk(held=[[("backend", seg)]] * 1000)
 r = reading(disk, HELD_LIMIT_S=2)
 report("a removed file held past the limit stops the run with the file and its holder",
        isinstance(r, C.Stop) and f"{seg} held by backend" in str(r) and "waited 2 s" in str(r), r)
+
+# ---- common.check_maintenance: no reading while background maintenance could write (README.md, Background maintenance)
+report("clusters with autovacuum off and no maintenance running let a reading run",
+       C.maintenance_problems([("source", IDLE), ("fork", IDLE)]) == [])
+for key, n, words in (("autovacuum_on", True, "1 with autovacuum on"), ("workers", 3, "3 autovacuum workers"),
+                      ("vacuums", 2, "2 VACUUM running"), ("analyzes", 1, "1 ANALYZE running")):
+    p = C.maintenance_problems([("source", IDLE), ("fork", busy(**{key: n}))])
+    report(f"maintenance found ({key}) is named by the cluster's role and its count only", p == [f"fork (1 cluster): {words}"], p)
+p = C.maintenance_problems([("fork", busy(workers=1)), ("fork", busy(workers=2, autovacuum_on=True)), ("source", IDLE)])
+report("the counts of clusters with one role are summed",
+       p == ["fork (2 clusters): 1 with autovacuum on, 3 autovacuum workers"], p)
+SRC = [types.SimpleNamespace(role="source")]
+disk = Disk()
+r = reading(disk, SRC, [busy(workers=3, vacuums=3)])
+report("a reading does not start while maintenance runs, and the stop says where and how much",
+       isinstance(r, C.Stop) and disk.reads == 0 and "before it started: source (1 cluster): 3 autovacuum workers, "
+       "3 VACUUM running" in str(r), (r, disk.reads))
+disk = Disk()
+r = reading(disk, SRC, [busy(autovacuum_on=True)])
+report("autovacuum on stops a reading even with no worker running yet",
+       isinstance(r, C.Stop) and disk.reads == 0 and "source (1 cluster): 1 with autovacuum on" in str(r), r)
+disk = Disk()
+r = reading(disk, SRC, [IDLE, IDLE, busy(analyzes=1)])
+report("maintenance that started while a try was read stops the run even when the allocation did not move",
+       isinstance(r, C.Stop) and disk.reads == 2 and "during try 1" in str(r), (r, disk.reads))
+disk = Disk(always_moving=True)
+r = reading(disk, SRC, [IDLE, IDLE, IDLE, busy(workers=1)])
+report("maintenance found before a further try stops the run before that try reads the disk",
+       isinstance(r, C.Stop) and disk.reads == 2 and "before try 2" in str(r), (r, disk.reads))
+disk = Disk()
+r = reading(disk, SRC + [types.SimpleNamespace(role="fork")])
+report("with no maintenance in any live cluster the reading is taken as before",
+       isinstance(r, dict) and r["data"] == 2_900_000 and disk.reads == 2 and not disk.logs, (r, disk.logs))
 for k, v in saved.items():
     setattr(C, k, v)
 

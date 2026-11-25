@@ -10,7 +10,9 @@
 #      intact, and a failed guest run (MF_TEST_GUEST_FAIL=1) leaves the accepted results in place; then a probe of the
 #      data disk prints what btrfs filesystem df and compsize each show of a small file written and fsynced, before
 #      and after a sync (the reason common.py's alloc_reading syncs before it compares); then the real start of a
-#      subject on a cleaned data disk (Bench, the golden copy at pgbench scale 1, the source). Skipped with --no-vm.
+#      subject on a cleaned data disk (Bench, the golden copy at pgbench scale 1, the source); then that a dump fork
+#      of that source gets no autovacuum or autoanalyze run and a reading after it is accepted at once. Skipped with
+#      --no-vm.
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NOVM=0; [ "${1:-}" = --no-vm ] && NOVM=1
@@ -201,5 +203,41 @@ finally:
 PY
 )
 echo "$REAL" | grep -q '^real start: ' && ok "$(echo "$REAL" | grep '^real start: ')" || bad "real start of a subject on a cleaned data disk: $(echo "$REAL" | tail -2 | tr '\n' ' ')"
+# No background maintenance in a cluster made from the golden copy (README.md, Background maintenance): a dump fork of
+# a source made from it, whose restored tables are past autovacuum's thresholds, gets no autovacuum or autoanalyze run
+# in 15 s with autovacuum's wake-up shortened to 1 s (from 60 s, only to keep the test short), and a reading after
+# them is accepted at its first try. The guest code folder under ~ is the argument (the one run.sh copied: mf).
+MAINT=$(limactl shell mf-database-fork -- python3 - mf 2>&1 <<'PY'
+import os, sys, tempfile, time
+sys.path.insert(0, os.path.expanduser("~/" + sys.argv[1]))
+import bench, common as C
+out = tempfile.mkdtemp()
+bench.mount_data_disk()
+bench.clean_data_disk(out)
+b = bench.Bench(out, "mf-maintenance-check", "pgbench", "1", bench.QUICK)
+moved = []
+log = C.log
+C.log = lambda m: (moved.append(m) if m.startswith("disk reading") else None, log(m))
+try:
+    b.kill_all()
+    b.build_golden()
+    b.prep()
+    b.src.q("postgres", "ALTER SYSTEM SET autovacuum_naptime = 1")
+    b.src.q("postgres", "SELECT pg_reload_conf()")
+    f, el, err = b.fork("dump", b.srcT, "f_maintenance")
+    assert err is None and el is not None, "the dump fork did not answer"
+    time.sleep(15)
+    runs = b.src.q("f_maintenance", "SELECT sum(autovacuum_count + autoanalyze_count) FROM pg_stat_user_tables")
+    setting = b.src.q("postgres", "SHOW autovacuum")
+    b.reading()
+    print(f"maintenance check: autovacuum {setting}; {runs} autovacuum and autoanalyze runs in a restored fork in 15 s; "
+          f"{len(moved)} reading tries moved or waited")
+finally:
+    b.kill_all()
+    bench.clean_data_disk(out)
+PY
+)
+echo "$MAINT" | grep -qx 'maintenance check: autovacuum off; 0 autovacuum and autoanalyze runs in a restored fork in 15 s; 0 reading tries moved or waited' &&
+  ok "$(echo "$MAINT" | grep '^maintenance check: ')" || bad "background maintenance in a dump fork: $(echo "$MAINT" | tail -2 | tr '\n' ' ')"
 limactl stop mf-database-fork >/dev/null 2>&1
 exit $FAIL

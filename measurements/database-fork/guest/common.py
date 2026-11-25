@@ -175,6 +175,7 @@ class Server:
     password: str = None
     datadir: str = None          # set for a server whose data directory we own
     logfile: str = None
+    role: str = "cluster"        # what the cluster is to the harness ("source", "fork"); the only name a stop prints
 
     def conn(self, db="postgres", timeout=30):
         return psycopg.connect(host=self.host, port=self.port, dbname=db, user=self.user, password=self.password,
@@ -461,6 +462,46 @@ def wait_released():
     return first, time.monotonic() - t0
 
 
+def maintenance_state(server):
+    """What could write to a live cluster's files while a reading runs, as counts: whether autovacuum is on, and the
+    autovacuum workers and the VACUUM and ANALYZE commands running (the views cover every database of the cluster)."""
+    with server.conn("postgres") as c:
+        q = lambda sql: c.execute(sql).fetchone()[0]
+        return {"autovacuum_on": q("SHOW autovacuum") == "on",
+                "workers": q("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'"),
+                "vacuums": q("SELECT count(*) FROM pg_stat_progress_vacuum"),
+                "analyzes": q("SELECT count(*) FROM pg_stat_progress_analyze")}
+
+
+def maintenance_problems(states):
+    """states: [(role, maintenance_state)]. Returns one text per role whose clusters have autovacuum on (it would start
+    workers at any time) or maintenance running, with counts only; empty when a reading may run."""
+    by_role = {}
+    for role, s in states:
+        t = by_role.setdefault(role, {"clusters": 0, "autovacuum_on": 0, "workers": 0, "vacuums": 0, "analyzes": 0})
+        t["clusters"] += 1
+        t["autovacuum_on"] += int(s["autovacuum_on"])
+        for k in ("workers", "vacuums", "analyzes"):
+            t[k] += s[k]
+    out = []
+    for role, t in by_role.items():
+        parts = [f"{n} {what}" for n, what in ((t["autovacuum_on"], "with autovacuum on"),
+                                                (t["workers"], "autovacuum workers"),
+                                                (t["vacuums"], "VACUUM running"),
+                                                (t["analyzes"], "ANALYZE running")) if n]
+        if parts:
+            out.append(f"{role} ({t['clusters']} cluster{'s' if t['clusters'] > 1 else ''}): {', '.join(parts)}")
+    return out
+
+
+def check_maintenance(servers, when):
+    """Stop the run when background maintenance could write to a live cluster during a reading (README.md, Background
+    maintenance): such writes move the allocation and are no part of what a fork costs."""
+    problems = maintenance_problems([(s.role, maintenance_state(s)) for s in servers])
+    if problems:
+        raise Stop(f"a disk reading found background maintenance {when}: {'; '.join(problems)}")
+
+
 def alloc_reading(servers, datadirs, src_dir=None):
     """One allocation reading: {'data': data bytes without WAL, 'meta': metadata bytes}. With src_dir, the data
     allocation is also accounted for by file, every extent whole and once (compsize):
@@ -474,10 +515,14 @@ def alloc_reading(servers, datadirs, src_dir=None):
     Each try first waits until no removed file is held open (wait_released). A try is accepted when the allocation
     after a sync equals the one read before the walks: a write made while the walks ran is in the walks at once but
     in the allocation only after btrfs processes it, which the sync forces, so such a write makes the try differ
-    and it is taken again after READ_PAUSE_S. Every reading that was taken more than once, or waited, is logged."""
+    and it is taken again after READ_PAUSE_S. Every reading that was taken more than once, or waited, is logged.
+    No reading starts, and no try is accepted or taken again, while a live cluster has autovacuum on or maintenance
+    running (check_maintenance): that stops the run."""
+    check_maintenance(servers, "before it started")
     settle_disk(servers)
     seen = []
     for i in range(1, READ_TRIES + 1):
+        check_maintenance(servers, f"before try {i}")
         held, waited = wait_released()
         if held:
             log(f"disk reading: waited {waited:.1f} s until removed files still open on the data disk were closed: "
@@ -493,6 +538,7 @@ def alloc_reading(servers, datadirs, src_dir=None):
             r.update(unacc=data - files, src_xact=xact, src_other=other, elsewhere=files - wal - xact - other)
         fs_sync()
         after = btrfs_alloc()
+        check_maintenance(servers, f"during try {i}")
         if after == (data, meta):
             if i > 1:
                 log(f"disk reading: accepted at try {i} of {READ_TRIES}; earlier tries moved: {'; '.join(seen)}")

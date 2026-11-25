@@ -26,6 +26,11 @@
                     "vartype": "bool"
                 },
                 {
+                    "name": "autovacuum",
+                    "value": "off",
+                    "vartype": "bool"
+                },
+                {
                     "name": "wal_level",
                     "value": "logical",
                     "vartype": "enum"
