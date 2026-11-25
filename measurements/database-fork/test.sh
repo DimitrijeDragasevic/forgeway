@@ -1,9 +1,11 @@
 #!/bin/bash
 # Proofs for run.sh and the guest checks that need no measurement.
-#   1. check.py: every rule fails on its bad case (check.py --selftest, on the host)
+#   1. on the host: check.py: every rule fails on its bad case (check.py --selftest); the clock-step repeats and the
+#      summary's counts (test-host/guest_units.py)
 #   2. the full-run path of run.sh, under /bin/bash (3.2 on macOS), on a committed copy of this directory in a scratch
 #      git repository, against stand-ins for limactl and pmset (test-host/): every refusal before the VM is touched,
-#      every rejection, and acceptance of all three subjects. No VM; about 3 minutes.
+#      every rejection, and acceptance of all three subjects; then that results/ holds no subjects accepted at
+#      different commits or source hashes. No VM; about 6 minutes.
 #   3. with the VM: both sizes of --sizes "1gb 10gb" and the dump subject reach the real guest with their arguments
 #      intact, and a failed guest run (MF_TEST_GUEST_FAIL=1) leaves the accepted results in place. Skipped with --no-vm.
 set -u -o pipefail
@@ -15,6 +17,8 @@ bad() { echo "FAIL $*"; FAIL=1; }
 
 # ---- 1
 python3 "$HERE/guest/check.py" --selftest >/dev/null && ok "check.py: every rule fails on its bad case" || bad "check.py --selftest"
+GU=$(python3 -B "$HERE/test-host/guest_units.py" "$HERE/guest" 2>/dev/null) || FAIL=1
+echo "$GU" | grep -E '^(ok|MISS)'; echo "$GU" | grep -q '^MISS' && FAIL=1
 
 # ---- 2
 FP=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-fullpath.XXXXXX")
@@ -27,6 +31,13 @@ git -C "$FP/repo" init -q && git -C "$FP/repo" add -A &&
   git -C "$FP/repo" -c user.name=test -c user.email=test@invalid commit -qm base || bad "scratch repository"
 printf 'not a real dump\n' > "$FP/a dump.dump"
 CASE=
+results_consistent() { # DIR: every subject in it was accepted at one commit with one source hash; prints the mismatch
+  local c h
+  c=$(sed -n 's/^commit: //p' "$1"/*/run-info.txt 2>/dev/null | sort -u)
+  h=$(sed -n 's/^source hash[^:]*: //p' "$1"/*/run-info.txt 2>/dev/null | sort -u)
+  [ "$(printf '%s' "$c" | grep -c .)" -le 1 ] && [ "$(printf '%s' "$h" | grep -c .)" -le 1 ] && return 0
+  echo "commits: $(echo $c); source hashes: $(echo $h)"; return 1
+}
 # full NAME WANT_RC [VAR=value...] -- [run.sh args...]: one full run under /bin/bash against the stand-ins
 full() {
   CASE=$1; local want=$2; shift 2
@@ -50,16 +61,31 @@ touch "$REPO/guest/uncommitted.py"
 full refuse-uncommitted 4 -- --sizes 1gb --no-dump && { has "refusing a full run: 1 uncommitted change"; vm_untouched; }
 full refuse-running-at-start 4 MF_STUB_RUNNING_AT=1 -- --sizes 1gb --no-dump && { has "refusing a full run: other machines are running: mf-other$"; vm_untouched; }
 full refuse-listing-failed-at-start 4 MF_STUB_LIST_FAIL_AT=1 -- --sizes 1gb --no-dump && { has "refusing a full run: limactl list failed"; vm_untouched; }
+full refuse-vm-not-plain 4 MF_STUB_PLAIN=false -- --sizes 1gb --no-dump && { has "refusing a full run: mf-database-fork was made without Lima's plain mode"; vm_untouched; }
+nothing_measured() { [ ! -e "$FP/stub/home/mf-out" ] && ok "$CASE: nothing was measured" || bad "$CASE: the guest run was started"; }
+full reject-guest-code-differs 3 MF_STUB_HASH_MISMATCH=1 -- --sizes 1gb --no-dump &&
+  { has "REJECTED: the code in the VM differs from the host's"; nothing_measured; sentinel; }
+full reject-edited-while-copying 3 "MF_STUB_EDIT_AT_COPY=$REPO/late.txt" -- --sizes 1gb --no-dump &&
+  { has "REJECTED: 1 uncommitted change(s) in measurements/database-fork when the code was copied"; nothing_measured; sentinel; }
 
 # listing calls: 1 at the start, then one sample about every 30 s during the run, then one at the end
 full reject-running-at-sample 3 MF_STUB_GUEST_S=40 MF_STUB_RUNNING_AT=2 -- --sizes 1gb --no-dump &&
   { has "REJECTED (other machines ran during the run: mf-other)"; sentinel
-    grep -qE '^[0-9:]+ mf-other$' "$(last_rejected pgbench-1gb)/vm-samples.txt" && ok "$CASE: the sample during the run is in vm-samples.txt" || bad "$CASE: vm-samples.txt"; }
+    grep -qE '^[0-9:]+ mf-other; AC Power$' "$(last_rejected pgbench-1gb)/vm-samples.txt" && ok "$CASE: the sample during the run is in vm-samples.txt" || bad "$CASE: vm-samples.txt"; }
 full reject-running-at-end 3 MF_STUB_RUNNING_AT=2 -- --sizes 1gb --no-dump &&
   { has "REJECTED (other machines ran during the run: mf-other)"; sentinel
-    grep -qE '^[0-9:]+ mf-other \(end\)$' "$(last_rejected pgbench-1gb)/vm-samples.txt" && ok "$CASE: the end sample is in vm-samples.txt" || bad "$CASE: vm-samples.txt"; }
+    grep -qE '^[0-9:]+ mf-other; AC Power \(end\)$' "$(last_rejected pgbench-1gb)/vm-samples.txt" && ok "$CASE: the end sample is in vm-samples.txt" || bad "$CASE: vm-samples.txt"; }
 full reject-listing-failed 3 MF_STUB_LIST_FAIL_AT=2 -- --sizes 1gb --no-dump &&
   { has "REJECTED (a machine listing failed during the run)"; sentinel; }
+# pmset -g batt calls: 1 for the refusal, 2 for the power line at the start, then one with each machine sample
+full reject-battery-at-sample 3 MF_STUB_GUEST_S=40 MF_STUB_BATTERY_FROM=4 -- --sizes 1gb --no-dump &&
+  { has "REJECTED (the host drew from 'Battery Power' during the run)"; sentinel
+    grep -qE '^[0-9:]+ none; Battery Power$' "$(last_rejected pgbench-1gb)/vm-samples.txt" && ok "$CASE: the power source is in each sample" || bad "$CASE: vm-samples.txt"; }
+full reject-deadline-passed 3 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=40 -- --sizes 1gb --no-dump && { has "REJECTED (the deadline of 1 s passed)"; sentinel; }
+full reject-copy-out-failed 3 MF_STUB_COPY=fail -- --sizes 1gb --no-dump && { has "REJECTED (the copy out of the VM failed (exit 1))"; sentinel; }
+full reject-copy-out-partial 3 MF_STUB_COPY=partial -- --sizes 1gb --no-dump &&
+  { has "REJECTED (the files that arrived differ from the guest's (4 written, 3 arrived, 1 differ))"; sentinel; }
+full reject-no-clock-record 3 MF_STUB_NO_CLOCK=1 -- --sizes 1gb --no-dump && { has "REJECTED (the guest's clock-step record is missing)"; sentinel; }
 full reject-sleep 3 MF_STUB_SLEEP=1 -- --sizes "1gb 10gb" --no-dump &&
   { has "REJECTED (the host slept during the run)"; sentinel
     ! grep -q "== pgbench-10gb" "$FP/$CASE.out" && ok "$CASE: no further subject runs after a sleep" || bad "$CASE: ran on after a sleep"; }
@@ -69,7 +95,7 @@ full reject-user-name-and-battery-id 3 MF_STUB_PLANT=1 -- --sizes 1gb --no-dump 
 full reject-guest-failed-and-sleep 3 MF_STUB_GUEST_RC=1 MF_STUB_SLEEP=1 -- --sizes 1gb --no-dump &&
   { has "REJECTED (guest exit status 1 (checks: 1 failures); the host slept during the run)" "every reason is kept"; sentinel; }
 
-full accept-all-subjects 0 -- --dump "$FP/a dump.dump" && {
+full accept-all-subjects 0 MF_STUB_STEPS=2 -- --dump "$FP/a dump.dump" && {
   [ "$(grep -c '^accepted: ' "$FP/$CASE.out")" = 3 ] && ok "$CASE: pgbench-1gb, pgbench-10gb and dump accepted" || bad "$CASE: $(grep -E 'accepted|REJECTED' "$FP/$CASE.out" | tr '\n' ' ')"
   [ ! -e "$RES/pgbench-1gb/sentinel" ] && ok "$CASE: the accepted subject replaced the earlier one" || bad "$CASE: results/pgbench-1gb not replaced"
   for want in "pgbench-1gb pgbench:pgbench-1gb:68" "pgbench-10gb pgbench:pgbench-10gb:680" "dump dump:dump:/var/tmp/mf-dump/subject.dump"; do
@@ -78,12 +104,19 @@ full accept-all-subjects 0 -- --dump "$FP/a dump.dump" && {
   done
   I=$RES/pgbench-1gb/run-info.txt
   grep -q '^power source at start: AC Power; .*%' "$I" && ! grep -q 'id=' "$I" && ok "$CASE: power line recorded without the battery id" || bad "$CASE: power line: $(grep power "$I")"
-  grep -qE '^[0-9:]+ none \(end\)$' "$RES/pgbench-1gb/vm-samples.txt" && ok "$CASE: vm-samples.txt recorded" || bad "$CASE: vm-samples.txt"
+  grep -qE '^[0-9:]+ none; AC Power \(end\)$' "$RES/pgbench-1gb/vm-samples.txt" && ok "$CASE: vm-samples.txt recorded" || bad "$CASE: vm-samples.txt"
   grep -q '^dump file: 16 bytes, sha256 ' "$RES/dump/run-info.txt" && ok "$CASE: dump size and hash recorded" || bad "$CASE: dump line"
-  grep -qx 'guest clock steps by the Lima time sync during the run: 2' "$I" && ok "$CASE: guest clock steps counted" || bad "$CASE: $(grep 'clock steps' "$I")"
+  grep -qx 'guest clock steps recorded in the guest during the run (clock-steps.csv): 2' "$I" && ok "$CASE: guest clock steps counted" || bad "$CASE: $(grep 'clock steps' "$I")"
+  grep -qx 'copy out of the VM: every file arrived with the hash the guest computed' "$I" && ok "$CASE: copy out checked" || bad "$CASE: $(grep 'copy out' "$I")"
   grep -qx 'shell mf-database-fork -- sudo timedatectl set-ntp false' "$FP/stub/limactl-calls.txt" && ok "$CASE: NTP turned off in the guest" || bad "$CASE: no set-ntp false call"
+  results_consistent "$RES" && ok "$CASE: subjects accepted in one run pass the consistency check" || bad "$CASE: consistency check rejects one run's subjects"
+  cp -R "$RES" "$FP/mixed" && sed -i '' 's/^commit: .*/commit: 0000000/' "$FP/mixed/dump/run-info.txt"
+  ! results_consistent "$FP/mixed" >/dev/null && ok "consistency check: a subject accepted at another commit is caught" || bad "consistency check missed a commit mismatch"
+  rm -rf "$FP/mixed"; cp -R "$RES" "$FP/mixed" && sed -i '' 's/^\(source hash[^:]*\): .*/\1: 0000/' "$FP/mixed/dump/run-info.txt"
+  ! results_consistent "$FP/mixed" >/dev/null && ok "consistency check: a subject accepted with another source hash is caught" || bad "consistency check missed a source hash mismatch"
 }
 rm -rf "$FP"
+results_consistent "$HERE/results" && ok "results/: every subject accepted at one commit with one source hash" || bad "results/ holds subjects accepted at different commits or source hashes (README.md, Run)"
 
 # ---- 3
 [ $NOVM = 1 ] && { echo "skip step 3 (--no-vm)"; exit $FAIL; }

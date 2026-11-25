@@ -9,12 +9,16 @@
 #   dump             a custom-format pg_dump given with --dump, restored in the VM and used as the golden copy
 #   dump-synthetic   --quick without --dump: a small dump made in the VM with the features of an application schema
 # A full run writes results/<subject>/ and a quick run results-quick/<subject>/ (not committed). A subject's
-# output replaces the accepted one only when the guest run and its checks passed, the host did not sleep, and the
-# sleep log could be read throughout; otherwise it is moved to rejected/ (not committed). A full run refuses to
-# start on battery power, with uncommitted changes in this directory, or while another mf-* machine runs, and is
-# rejected when any sample of `limactl list` taken during it shows another mf-* machine running or fails.
-# Test-only input, which can only make a run fail: MF_TEST_GUEST_FAIL=1 (the guest records its arguments and exits 1
-# without measuring). test.sh runs the full-run path against stand-ins for limactl and pmset (test-host/).
+# output replaces the accepted one only when the guest run and its checks passed, the host did not sleep, the
+# sleep log could be read throughout, and the results arrived on the host as the guest wrote them; otherwise it is
+# moved to rejected/ (not committed). Any run stops before measuring when the guest code differs from the host's.
+# A full run refuses to start on battery power, with uncommitted changes in this directory (before the VM is
+# touched and again when the code is copied), while another mf-* machine runs, or on a VM made without Lima's
+# plain mode, and is rejected when any sample taken during it shows another mf-* machine running, a failed
+# listing, or power other than mains.
+# Test-only inputs, which can only make a run fail: MF_TEST_GUEST_FAIL=1 (the guest records its arguments and exits
+# 1 without measuring); MF_TEST_DEADLINE_S=N (a shorter deadline). test.sh runs the full-run path against
+# stand-ins for limactl and pmset (test-host/).
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 VM=mf-database-fork
@@ -33,6 +37,7 @@ while [ $# -gt 0 ]; do
 done
 if [ $QUICK = 1 ]; then RESULTS=$HERE/results-quick; SIZES=${SIZES-}; [ -n "$SIZES" ] || SIZES="q1 q2"; DEADLINE_S=$((4 * 3600))
 else RESULTS=$HERE/results; [ -n "$SIZES" ] || SIZES="1gb 10gb"; DEADLINE_S=$((48 * 3600)); fi
+case ${MF_TEST_DEADLINE_S:-} in ''|*[!0-9]*) ;; *) [ "$MF_TEST_DEADLINE_S" -lt $DEADLINE_S ] && DEADLINE_S=$MF_TEST_DEADLINE_S ;; esac
 REJECTED=$HERE/rejected
 
 SUBJECTS=()     # name<TAB>guest subject spec (the dump path is filled in after the copy)
@@ -74,11 +79,15 @@ command -v limactl >/dev/null || { echo "limactl not found (brew install lima)" 
 limactl disk ls 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$DISK" || limactl disk create "$DISK" --size 110GiB --format raw -y || exit 1
 STATUS=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null)
 LIMALOG=${TMPDIR:-/tmp}/mf-database-fork-lima.log; : > "$LIMALOG"
+# Plain mode runs no Lima guest agent, so nothing steps the guest clock to the host's (the agent does so whenever
+# the two differ by more than 100 ms). The guest is reached over ssh only; it needs no mounts or port forwards.
 if [ -z "$STATUS" ]; then
-  limactl create -y --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 --mount-none --containerd=none \
+  limactl create -y --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 --mount-none --containerd=none --plain \
     --set ".additionalDisks=[{\"name\":\"$DISK\",\"format\":false}]" template:ubuntu-24.04 >>"$LIMALOG" 2>&1 || { echo "limactl create failed: $LIMALOG" >&2; exit 1; }
   STATUS=Stopped
 fi
+PLAIN=$(limactl list --format '{{.Config.Plain}}' "$VM" 2>/dev/null)
+[ $QUICK = 1 ] || [ "$PLAIN" = true ] || { echo "refusing a full run: $VM was made without Lima's plain mode, whose guest agent steps the guest clock; delete it (limactl delete $VM; the data disk is kept) and run.sh makes it again" >&2; exit 4; }
 [ "$STATUS" = Running ] || limactl start "$VM" >>"$LIMALOG" 2>&1 || { echo "limactl start failed: $LIMALOG" >&2; exit 1; }
 stop_vm() { limactl stop "$VM" >/dev/null 2>&1; }
 sh_vm() { limactl shell "$VM" -- "$@"; }
@@ -98,9 +107,8 @@ sh_vm bash -c 'test -x /usr/lib/postgresql/18/bin/postgres && command -v mkfs.bt
     grep -q "^create_main_cluster = false" /etc/postgresql-common/createcluster.conf || echo "create_main_cluster = false" | sudo tee -a /etc/postgresql-common/createcluster.conf >/dev/null
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18
     sudo systemctl disable --now postgresql || true' >/dev/null || { echo "VM provisioning failed" >&2; stop_vm; exit 1; }
-# The Lima host agent steps the guest clock to the host clock whenever they differ by more than 100 ms. With NTP on,
-# the guest follows an NTP server the host clock can be ~0.1 s away from, and the two corrections step the clock
-# about every 30 s; with NTP off the guest follows the host alone.
+# NTP off as well, so that nothing in the guest steps or slews its clock (the guest records any step it sees anyway:
+# clock-steps.csv, README.md "Clock").
 sh_vm sudo timedatectl set-ntp false || { echo "could not turn off NTP in the VM" >&2; stop_vm; exit 1; }
 sh_vm bash -c 'sudo systemctl start docker &&sudo chmod 666 /var/run/docker.sock && { [ ! -d ~/.docker ] || sudo chown -R "$(id -u):$(id -g)" ~/.docker; }' || { echo "docker did not start in the VM" >&2; stop_vm; exit 1; }
 sh_vm pgrep -f 'mf/bench\.py' >/dev/null && { echo "a benchmark is already running in $VM" >&2; stop_vm; exit 1; }
@@ -111,9 +119,10 @@ COPYFILE_DISABLE=1 tar --no-xattrs --exclude __pycache__ --exclude .DS_Store -C 
   sh_vm bash -c 'rm -rf ~/mf && mkdir ~/mf && tar -xf - -C ~/mf' || { stop_vm; exit 1; }
 HOST_HASH=$(src_hash "$HERE/guest")
 GUEST_HASH=$(sh_vm bash -c 'cd ~/mf && find . -type f ! -path "*/__pycache__/*" | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum | cut -c1-64')
-[ "$HOST_HASH" = "$GUEST_HASH" ] || echo "note: source hash differs between host ($HOST_HASH) and guest ($GUEST_HASH)" >&2
+[ "$HOST_HASH" = "$GUEST_HASH" ] || { echo "REJECTED: the code in the VM differs from the host's (source hash host ${HOST_HASH:-none}, guest ${GUEST_HASH:-none}); nothing was measured" >&2; stop_vm; exit 3; }
 COMMIT=$(git -C "$HERE" rev-parse HEAD)
 DIRTY=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
+[ $QUICK = 1 ] || [ "$DIRTY" = 0 ] || { echo "REJECTED: $DIRTY uncommitted change(s) in measurements/database-fork when the code was copied into the VM; nothing was measured" >&2; stop_vm; exit 3; }
 
 if [ -n "$DUMP" ]; then
   DUMP_SHA=$(shasum -a 256 "$DUMP" | cut -c1-64); DUMP_BYTES=$(stat -f %z "$DUMP")
@@ -127,10 +136,11 @@ sleep_entries() { # since "YYYY-MM-DD HH:MM:SS": prints Sleep entries; exit 1 wh
   [ -n "$out" ] || return 1
   printf '%s\n' "$out" | awk -v s="$1" '($1" "$2) >= s && $4 == "Sleep"'
 }
-sample() { # one line in $SAMPLES: the other mf-* machines running now, or that the listing failed ($1: a suffix)
-  local o
+sample() { # one line in $SAMPLES: the other mf-* machines running now (or that the listing failed) and the power source ($1: a suffix)
+  local o p
   if o=$(others_running); then [ -n "$o" ] && NOT_ALONE="${NOT_ALONE:-$o}"; else o="listing failed"; LIST_FAILED=1; fi
-  echo "$(date '+%H:%M:%S') ${o:-none}$1" >> "$SAMPLES"
+  p=$(power_source); [ "$p" = "AC Power" ] || NOT_MAINS="${NOT_MAINS:-${p:-unreadable}}"
+  echo "$(date '+%H:%M:%S') ${o:-none}; ${p:-power source unreadable}$1" >> "$SAMPLES"
 }
 vm_list() { limactl list --format '{{.Name}} {{.Status}} cpus={{.CPUs}} memory={{.Memory}}'; }
 
@@ -141,7 +151,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   echo "== $NAME"
   START=$(date '+%Y-%m-%d %H:%M:%S'); START_S=$(date +%s)
   POWER_START="$(power_source); $(power_line)"; LIST_START=$(vm_list)
-  SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-database-fork-samples.XXXXXX"); NOT_ALONE=; LIST_FAILED=0; NEXT_SAMPLE=0
+  SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-database-fork-samples.XXXXXX"); NOT_ALONE=; LIST_FAILED=0; NOT_MAINS=; NEXT_SAMPLE=0
   ARGS=(python3 "~/mf/bench.py" "~/mf-out/$NAME" "$SPEC")
   [ $QUICK = 1 ] && ARGS+=(--quick)
   [ $NONEON = 1 ] && ARGS+=(--no-neon)
@@ -178,11 +188,16 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   END=$(date '+%Y-%m-%d %H:%M:%S')
   sample " (end)"
   if E=$(sleep_entries "$START"); then READS=$((READS + 1)); [ -n "$E" ] && SLEPT=$E; else READ_FAIL=1; fi
-  if J=$(sh_vm sudo journalctl -u lima-guestagent --since "@$START_S" --no-pager -o cat 2>/dev/null); then
-    STEPS=$(printf '%s\n' "$J" | grep -c 'SyncTime: system time synchronized')
-  else STEPS="the guest journal could not be read"; fi
+  # the copy out is accepted only when both ends of the pipe succeeded and every file arrived with the guest's hash
   STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mf-database-fork.XXXXXX")
-  sh_vm tar -C "mf-out/$NAME" -cf - . | tar -xf - -C "$STAGE"
+  MANIFEST=$(sh_vm bash -c 'cd mf-out/'"$NAME"' && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done'); MRC=$?
+  sh_vm tar -C "mf-out/$NAME" -cf - . | tar -xf - -C "$STAGE"; CRC=$?
+  ARRIVED=$(cd "$STAGE" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do shasum -a 256 "$f"; done)
+  COPY_BAD=
+  if [ $MRC != 0 ] || [ -z "$MANIFEST" ]; then COPY_BAD="the guest's file list could not be read (exit $MRC)"
+  elif [ $CRC != 0 ]; then COPY_BAD="the copy out of the VM failed (exit $CRC)"
+  elif [ "$MANIFEST" != "$ARRIVED" ]; then COPY_BAD="the files that arrived differ from the guest's ($(printf '%s\n' "$MANIFEST" | wc -l | tr -d ' ') written, $(printf '%s\n' "$ARRIVED" | grep -c .) arrived, $(printf '%s\n' "$MANIFEST" "$ARRIVED" | sort | uniq -u | awk '{print $2}' | sort -u | wc -l | tr -d ' ') differ)"; fi
+  if [ -f "$STAGE/clock-steps.csv" ]; then STEPS=$(($(wc -l < "$STAGE/clock-steps.csv") - 1)); else STEPS=; fi
   {
     echo "subject: $NAME"
     echo "start: $START"
@@ -195,23 +210,30 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
     echo "host: $(sw_vers -productName) $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string), $(limactl --version)"
     echo "power source at start: $POWER_START"
     echo "power source at end: $(power_source); $(power_line)"
+    echo "power source sampled with each machine sample (vm-samples.txt): $([ -n "$NOT_MAINS" ] && echo "not mains at least once ($NOT_MAINS)" || echo 'AC Power throughout')"
     echo "limactl list at start:"; printf '%s\n' "$LIST_START" | sed 's/^/  /'
     echo "limactl list at end:"; vm_list | sed 's/^/  /'
     echo "other mf-* machines running, sampled about every 30 s and at the end ($(wc -l < "$SAMPLES" | tr -d ' ') samples, vm-samples.txt): ${NOT_ALONE:-none}$([ $LIST_FAILED = 1 ] && echo '; the listing failed at least once')"
     if [ $READ_FAIL = 1 ]; then echo "sleep log: could not be read; the run is not accepted"
     elif [ -n "$SLEPT" ]; then echo "sleep log: read $READS time(s); a Sleep entry was found after the start"
     else echo "sleep log (pmset -g log): read $READS time(s) during and after the run; no Sleep entry between start and end"; fi
-    echo "guest clock steps by the Lima time sync during the run: $STEPS"
+    if [ -n "$STEPS" ]; then echo "guest clock steps recorded in the guest during the run (clock-steps.csv): $STEPS"
+    else echo "guest clock steps: no record (clock-steps.csv missing); the run is not accepted"; fi
+    echo "copy out of the VM: ${COPY_BAD:-every file arrived with the hash the guest computed}"
     echo "guest exit status: ${GUEST_RC:-none}"
   } > "$STAGE/run-info.txt"
   mv "$SAMPLES" "$STAGE/vm-samples.txt"
   WHY=
-  [ "$GUEST_RC" = 0 ] || WHY="guest exit status ${GUEST_RC:-none} (checks: $(grep -c 'FAILED' "$STAGE/checks.txt" 2>/dev/null || echo 'not run') failures)"
+  if [ "$GUEST_RC" = deadline ]; then WHY="the deadline of $DEADLINE_S s passed"
+  else [ "$GUEST_RC" = 0 ] || WHY="guest exit status ${GUEST_RC:-none} (checks: $(grep -c 'FAILED' "$STAGE/checks.txt" 2>/dev/null || echo 'not run') failures)"; fi
+  [ -n "$COPY_BAD" ] && WHY="${WHY:+$WHY; }$COPY_BAD"
+  [ -n "$STEPS" ] || [ -n "$COPY_BAD" ] || WHY="${WHY:+$WHY; }the guest's clock-step record is missing"
   [ -n "$SLEPT" ] && WHY="${WHY:+$WHY; }the host slept during the run"
   [ $READ_FAIL = 1 ] && WHY="${WHY:+$WHY; }the sleep log could not be read"
   if [ $QUICK = 0 ]; then   # a full run is made alone
     [ -n "$NOT_ALONE" ] && WHY="${WHY:+$WHY; }other machines ran during the run: $NOT_ALONE"
     [ $LIST_FAILED = 1 ] && WHY="${WHY:+$WHY; }a machine listing failed during the run"
+    [ -n "$NOT_MAINS" ] && WHY="${WHY:+$WHY; }the host drew from '$NOT_MAINS' during the run"
   fi
   # no user name or battery id may leave this script in a result
   for w in "$(id -un)" "$(sh_vm id -un 2>/dev/null)"; do

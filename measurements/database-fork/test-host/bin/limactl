@@ -3,9 +3,13 @@
 #   list --format '{{.Name}} {{.Status}}'   the machine listing run.sh samples; call n (counted in $MF_STUB_DIR/list.n)
 #                                           fails when n is in MF_STUB_LIST_FAIL_AT and lists mf-other as Running
 #                                           when n is in MF_STUB_RUNNING_AT
+#   list --format '{{.Config.Plain}}'       MF_STUB_PLAIN (true by default)
 #   shell VM -- CMD...                      runs CMD on the host in a stand-in guest home ($MF_STUB_DIR/home) with
 #                                           test-host/guest-bin first on PATH; package installs, pgrep and pkill are
-#                                           not run, id -un answers mfguest
+#                                           not run, id -un answers mfguest. When the guest code is copied in,
+#                                           MF_STUB_HASH_MISMATCH=1 changes a copied file and MF_STUB_EDIT_AT_COPY=PATH
+#                                           creates PATH on the host. When results are copied out (tar -C mf-out/...),
+#                                           MF_STUB_COPY=fail fails and MF_STUB_COPY=partial leaves out checks.txt.
 set -u
 : "${MF_STUB_DIR:?}"
 in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
@@ -22,13 +26,25 @@ case "${1:-}" in
         echo "default Running"; echo "mf-database-fork Running"; echo "mf-idle Stopped"
         if in_list $n "${MF_STUB_RUNNING_AT:-}"; then echo "mf-other Running"; fi ;;
       '{{.Status}}') echo Stopped ;;
+      '{{.Config.Plain}}') echo "${MF_STUB_PLAIN:-true}" ;;
       *) echo "mf-database-fork Running cpus=4 memory=4GiB" ;;
     esac ;;
   shell)
     shift 3   # shell VM --
     case "$*" in *postgresql/18*) exit 0 ;; esac
     case "${1:-}" in pgrep) exit 1 ;; pkill) exit 0 ;; id) echo mfguest; exit 0 ;; esac
+    if [ "${1:-}" = tar ] && [ "${2:-}" = -C ] && [ "${4:-}" = -cf ]; then
+      case ${MF_STUB_COPY:-} in
+        fail) echo "stub: copy failed" >&2; exit 1 ;;
+        partial) cd "$MF_STUB_DIR/home" && exec tar -C "$3" --exclude ./checks.txt -cf - . ;;
+      esac
+    fi
     mkdir -p "$MF_STUB_DIR/home"; cd "$MF_STUB_DIR/home" || exit 1
-    HOME=$MF_STUB_DIR/home PATH="$(cd "$(dirname "$0")/../guest-bin" && pwd):$PATH" exec "$@" ;;
+    HOME=$MF_STUB_DIR/home PATH="$(cd "$(dirname "$0")/../guest-bin" && pwd):$PATH" "$@"; rc=$?
+    case "$*" in *'tar -xf - -C ~/mf'*)
+      [ "${MF_STUB_HASH_MISMATCH:-0}" = 1 ] && echo "# changed in the guest" >> "$MF_STUB_DIR/home/mf/bench.py"
+      [ -n "${MF_STUB_EDIT_AT_COPY:-}" ] && echo "# edited while the code was copied" > "$MF_STUB_EDIT_AT_COPY" ;;
+    esac
+    exit $rc ;;
   *) echo "stub limactl: unexpected call: $*" >&2; exit 1 ;;
 esac
