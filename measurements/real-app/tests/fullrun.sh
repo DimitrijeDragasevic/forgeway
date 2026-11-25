@@ -178,12 +178,31 @@ result "$([[ $RC == 130 && $TERM_OUT == *"stopped early"* && $VM_END == Stopped 
   && $(cleanup_order "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
   "interrupt-twice: a second signal during the cleanup's scrub is ignored; the VM is still stopped and the exit is 130"
 # A cleanup command that hangs is ended at the cleanup's time limit: the run goes on to
-# stop the VM and exits 130, long before the hung command would have ended.
+# stop the VM, long before the hung command would have ended. A cleanup that did not
+# complete is stated on the terminal and in the private cleanup.log, and exits 3.
+# incomplete WHAT: 1 when WHAT is stated on the terminal and in cleanup.log, and the exit is 3.
+incomplete() {
+  [[ $RC == 3 && $TERM_OUT == *"[run] $1"* && $TERM_OUT == *"[run] the cleanup did not complete"* ]] \
+    && grep -qF "$1" "$PRIVATE/cleanup.log" 2>/dev/null && echo 1 || echo 0
+}
 t0=$SECONDS
 fullrun interrupt-hang FAKE_STAGE=interrupt_hang MF_CLEANUP_LIMIT=2
-result "$([[ $RC == 130 && $((SECONDS - t0)) -lt 30 && $TERM_OUT == *"scrub in the VM failed"* && $VM_END == Stopped \
-  && $(cleanup_order "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
-  "interrupt-hang: a hung scrub in the cleanup is ended at its time limit; the VM is still stopped and the exit is 130"
+result "$([[ $(incomplete "the scrub in the VM was ended at the cleanup's time limit") == 1 && $((SECONDS - t0)) -lt 30 \
+  && $TERM_OUT == *"stopped early"* && $VM_END == Stopped && $(cleanup_order "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
+  "interrupt-hang: a hung scrub in the cleanup is ended at its time limit and stated; the VM is still stopped and the exit is 3"
+# A scrub that fails after an accepted run: the run stays accepted, the failure is stated.
+fullrun scrub-fail FAKE_CLEANUP=scrub_fail
+result "$([[ $(incomplete "the scrub in the VM failed (exit 1)") == 1 && -s $S/results/sample/full/checks.txt \
+  && $(cat "$PRIVATE/acceptance.txt") == accepted && $VM_END == Stopped ]] && echo 1 || echo 0)" \
+  "scrub-fail: a failed scrub after an accepted run is stated; the run stays accepted, the VM is stopped and the exit is 3"
+rm -rf "$S/results/sample/full"
+# Stopping the VM that hangs is ended at the limit: the VM may still run, and that is said.
+t0=$SECONDS
+fullrun stop-hang FAKE_CLEANUP=stop_hang MF_CLEANUP_LIMIT=2
+result "$([[ $(incomplete "stopping the VM was ended at the cleanup's time limit") == 1 && $((SECONDS - t0)) -lt 30 \
+  && $TERM_OUT == *"limactl stop mf-real-app"* && -s $S/results/sample/full/checks.txt && $VM_END == Running ]] \
+  && echo 1 || echo 0)" "stop-hang: a hung stop of the VM is ended at its time limit and stated with the command to stop it; the exit is 3"
+rm -rf "$S/results/sample/full"
 # A check for an install that fails (neither answer) stops a quick run before any install.
 fullrun install-check-fails FAKE_INSTALL=crash -- --quick
 refused install-check-fails "checking whether an install is needed failed (exit 1)"

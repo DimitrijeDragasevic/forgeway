@@ -57,12 +57,20 @@ for a full run, with uncommitted changes in this directory (untracked files
 included). It starts the VM if it is stopped, stops it again at the end, and samples
 `limactl list` and the power source every 30 s. On an interrupt (INT or TERM) it
 stops the stage's unit in the VM, then removes every copy of the subject's data from
-the VM, then stops the VM, and exits 130. A second interrupt during that cleanup is
-ignored. Each command of the cleanup is ended after 300 s (`MF_CLEANUP_LIMIT`), so
-a hung one cannot keep the cleanup from going on to stop the VM. A scrub ended that
-way prints `scrub in the VM failed` and can leave the subject's data on the stopped
-VM's disk, which the next run's own scrub removes before it copies anything in; a
-`limactl stop` ended that way leaves the VM running.
+the VM, then stops the VM, and exits 130 (3 when the cleanup did not complete,
+below). A second interrupt during that cleanup is ignored. Each command of the
+cleanup is ended after 300 s (`MF_CLEANUP_LIMIT`), so a hung one cannot keep the
+cleanup from going on to stop the VM.
+
+A cleanup that did not complete is stated on stderr and in `cleanup.log` in the run's
+private folder, and `run.sh` then exits 3, whether the run was accepted, rejected or
+interrupted; the acceptance and the copy to `results/` do not change. Two steps count:
+
+- a scrub that failed or was ended at the limit can leave the subject's data on the
+  VM's disks, which the next run's first scrub removes before it copies anything in;
+- a `limactl stop` that failed or was ended at the limit can leave the VM running;
+  the message gives the command that stops it. A later run finds it running, so it
+  does not stop it at its end either.
 
 A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these holds
 (`reject_reasons` in `lib.sh`):
@@ -472,6 +480,9 @@ outside one. Its scenarios:
   `results/`; a second TERM during the cleanup's scrub is ignored and the VM is still
   stopped; a cleanup scrub that hangs is ended at the cleanup's time limit, and the VM
   is still stopped;
+- cleanup not complete, each stated on the terminal and in `cleanup.log` with exit 3:
+  the hung scrub above; a scrub that fails after an accepted run, which stays
+  accepted; a `limactl stop` that hangs, ended at the limit with the VM left running;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
   a bad run name, uncommitted slice files, an existing private folder, `lima.yaml`

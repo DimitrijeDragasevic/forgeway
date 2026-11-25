@@ -164,8 +164,19 @@ open_route() {
   OPEN=1
 }
 
+# unfinished STEP EXIT AFTERMATH: a step of the cleanup that did not complete (EXIT 137 is
+# the time limit's kill), stated on stderr and in the private cleanup.log.
+unfinished() {
+  local how="failed (exit $2)" line
+  [[ $2 != 137 ]] || how="was ended at the cleanup's time limit"
+  line="$1 $how; $3"
+  echo "[run] $line" >&2
+  echo "$(date '+%Y-%m-%d %H:%M:%S') $line" >> "$PRIV/cleanup.log"
+  INCOMPLETE=1
+}
+INCOMPLETE=0
 finish() {
-  local rc=$?
+  local rc=$? r
   # A second Ctrl-C or kill during the cleanup is ignored: it must not leave the
   # subject's data or a running VM behind. Each command is ended after CLEANUP_LIMIT
   # seconds instead, so that a hung one cannot keep the VM from being stopped.
@@ -179,17 +190,24 @@ finish() {
   if ((OPEN)); then vm sudo bash /opt/mf/net.sh close >/dev/null 2>&1 || true; fi
   if ((TOUCHED)); then
     ((FETCHED)) || fetch_outputs || true
-    vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null || echo "[run] scrub in the VM failed" >&2
+    r=0; vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null || r=$?
+    ((r == 0)) || unfinished "the scrub in the VM" "$r" \
+      "the subject's data may stay on the VM's disks until the next run's first scrub"
     vm sudo rm -rf "$VR" || true
   fi
   # Waited for, so that the shell prints no job notice for it.
   if [[ -n $SAMPLER ]]; then kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; fi
   if ((STARTED_HERE)); then
     say "stopping the VM"
-    limited "$LIMIT" limactl stop "$VM" >>"$PRIV/limactl.log" 2>&1 || true
+    r=0; limited "$LIMIT" limactl stop "$VM" >>"$PRIV/limactl.log" 2>&1 || r=$?
+    ((r == 0)) || unfinished "stopping the VM" "$r" "the VM may still be running; stop it with: limactl stop $VM"
   fi
   ((DONE)) || echo "[run] stopped early; the run's files are in its private folder" >&2
   [[ -z $GATE_MSG ]] || say "$GATE_MSG"
+  if ((INCOMPLETE)); then
+    echo "[run] the cleanup did not complete (see cleanup.log in the run's private folder); exit 3" >&2
+    exit 3
+  fi
   exit "$rc"
 }
 trap finish EXIT

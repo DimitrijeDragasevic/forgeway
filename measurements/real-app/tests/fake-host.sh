@@ -24,6 +24,8 @@
 #   FAKE_SLEEP      yes: the power log holds a sleep during the stage
 #   FAKE_SAMPLE     failed: machine samples fail; other: another machine runs;
 #                   stopped: samples show the VM stopped
+#   FAKE_CLEANUP    scrub_fail: a scrub after the stage fails; stop_hang: stopping the VM
+#                   hangs for 60 s and leaves it running
 set -uo pipefail
 me=$(basename "$0")
 st=$FAKE/state
@@ -86,7 +88,7 @@ case $1 in
   yq) [[ ${FAKE_LIMA:-} != yq_fail ]] || exit 1; echo '[]'; exit 0 ;;
   edit) [[ ${FAKE_LIMA:-} != edit_fail ]]; exit ;;
   start) [[ ${FAKE_LIMA:-} != start_fail ]] || exit 1; echo Running > "$st/vm-status"; exit 0 ;;
-  stop) echo Stopped > "$st/vm-status"; exit 0 ;;
+  stop) [[ ${FAKE_CLEANUP:-} != stop_hang ]] || exec /bin/sleep 60; echo Stopped > "$st/vm-status"; exit 0 ;;
   shell) ;;
   *) echo "fake-host: limactl $1 is not handled" >&2; exit 97 ;;
 esac
@@ -159,6 +161,7 @@ case $cmd in
         fi
         # A cleanup's scrub that hangs, until its time limit ends it.
         if [[ -e $st/hang-scrub ]]; then rm -f "$st/hang-scrub"; exec /bin/sleep 60; fi
+        [[ ${FAKE_CLEANUP:-} != scrub_fail || ! -e $st/stage-time ]] || exit 1
         exit 0 ;;
       install-needed)   # 10 needed, 11 current, as mf.py answers
         case ${FAKE_INSTALL:-reuse} in
