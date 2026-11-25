@@ -491,7 +491,8 @@ report("the summary prints what an idle unit left in the source cluster, both pa
 report("the summary lists an attempt stopped by an exception", "- dump loaded_repeated stopped: Stop: a reason" in out, out)
 
 # Bench on an empty data disk (clean_data_disk leaves nothing on it): it makes the subject's base folder, the parent
-# that `btrfs subvolume create` needs for the golden copy; the home folder is a temporary one, so nothing of the host's
+# that `btrfs subvolume create` needs for the golden copy. HOME points at a temporary folder, so that the logs folder
+# Bench makes under it is not made in the host's home.
 disk, home = tempfile.mkdtemp(), tempfile.mkdtemp()
 mnt_saved, home_saved = C.MNT, os.environ.get("HOME")
 C.MNT, os.environ["HOME"] = disk, home
