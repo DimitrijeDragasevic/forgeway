@@ -31,7 +31,7 @@ tests/faults.sh [--vm]              # the fault tests (below)
 tests/fullrun.sh                    # run.sh's full-run path against stand-ins (below)
 python3 -I tests/test_diffclass.py  # the comparison's tests
 python3 -I tests/test_states.py     # the tests of the comparison between restores
-python3 -I tests/test_stage.py      # the tests of the install record and of the stage's end
+python3 -I tests/test_stage.py      # the install record, the stage's end, the summary's words
 ./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
 ```
 
@@ -341,8 +341,9 @@ under `results/`, and the run's output. It skips only the sample's own profile a
 application, which define the names they use. A file it cannot read fails it. Before
 scanning, it plants a checked name inside other letters, in upper case, and a private
 name as a token, and must find each once, and nothing in a line of English words. It
-reports counts only (`leak-check.txt`). A hit goes to the private folder as file,
-line and the name's position in its list, never the name.
+reports counts only (`leak-check.txt`), in words of the vocabulary, since that file
+is part of the run's output. A hit goes to the private folder as file, line and the
+name's position in its list, never the name.
 
 `leak-check.sh NAMES_DIR range BASE..TIP` scans every commit in a range the same
 way: its author's and committer's names and addresses, its message, every diff read
@@ -371,7 +372,11 @@ private list was filled.
   - a name planted in results, inside other letters, and a private name on the allow
     list (the leak check fails);
   - an unreadable file, names lists that differ from the VM's manifest, a names
-    folder without a manifest, and a manifest that leaves a list out;
+    folder without a manifest, and a manifest that leaves a list out; each line the
+    leak check prints in these cases, and when it passes, is in the vocabulary;
+  - this directory scanned as `run.sh` scans it after a sample run, with the sample's
+    names (`sample/profile/leak-names.txt`, inside the folder the scan skips): no
+    hit; the same scan with one of those names planted in a file it reads fails;
   - the commit check, in a scratch repository: a private name in a commit message, as
     a commit's author and in its committer's address; a name in a diff and in a
     binary file, each taken out by a later commit; a name in an uncommitted results
@@ -416,7 +421,15 @@ counters, a counter without a number, a missing counter and an end check that ca
 run each end the stage with failed checks and its outputs written, in the vocabulary;
 and `build_measured_in_run` fails a full run on another run's install, passes on its
 own (also for a build without network, on the record the install wrote), and is not
-checked in a quick run.
+checked in a quick run. It also puts the summary through the vocabulary check: five
+sets of samples and checks (every kind of sample; a build that needs the route out; a
+reused build; identical prepared copies, a control not seeded and not ready, no
+listed header differing; nothing at all) make `summary_md` write every sentence it
+can, and together run each of its lines, so a sentence on a new line fails until a
+set writes it; and every fixed string `mf.py` writes into the output or onto the
+terminal (the strings of `summary_md`, both arms of a choice, the text of `say()`,
+the ids, kinds, keys and text values of checks and samples) is in the vocabulary,
+which is shown to find a word planted in each of those places.
 
 `tests/fullrun.sh` runs `run.sh` without `--quick`, under `/bin/bash` (bash 3.2 on a
 Mac), so that no line of a full run executes for the first time in a full run. It
@@ -459,6 +472,10 @@ database has an extension, a view, a sequence, a trigger and its function, and a
 index over the extension's type. Its dump records one of its two migration files,
 so the schema check and prepare have work to do. Its profile is a complete example of
 the format.
+`sample/profile/leak-names.txt` holds the names lists a sample run writes, for the
+offline leak test (fault tests, below), each name in hexadecimal: the commit check
+scans this folder with another application's names, which may share one with the
+sample. Refresh it from a new sample run when the sample's schema or paths change.
 
 ## Profile format
 
@@ -507,6 +524,9 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
 - The VM's setup script (`guest/setup.sh`) is run only in the VM, while the VM does
   not carry its marker (`/var/lib/mf/setup-v2`); no offline test runs it, and the
   planned runs do not either, because the VM already carries the marker.
+- Two output files hold text that only the machines produce: `versions.txt` (the
+  VM's software and version strings) and the host's model and processor lines in
+  `host.txt`. No offline test puts them through the vocabulary check; a run does.
 - The leak check finds names, not content written without them (for example a
   number copied from a page). The vocabulary check limits output to the harness's
   own words, numbers and hashes; it cannot tell a number copied from a page from a

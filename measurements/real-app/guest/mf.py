@@ -1348,9 +1348,9 @@ def summary_md(samples, checks, mode, network_build):
     if ps:
         p = ps[0]
         out += [f"Prepared copies compared, each with the first, over {p['restores']} restores: "
-                f"tables identical over every column {p['identical_all']} of {p['tables']}; "
+                f"tables identical over all columns {p['identical_all']} of {p['tables']}; "
                 f"with the date and time columns left out {p['identical_without_time']} of {p['tables']}; "
-                f"the profile states that {p['expected_differing_all']} differ over every column; "
+                f"the profile states that {p['expected_differing_all']} differ over all columns; "
                 f"catalog counts identical {p['catalogs_identical']} of {p['restores']}.", ""]
     pr = by["prepare"]
     if pr:

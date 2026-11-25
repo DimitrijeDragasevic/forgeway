@@ -3,7 +3,8 @@
 #
 #   tests/faults.sh        the host-side rules, offline: dirty tree, failed machine
 #                          sample, a planted name, the names folder's manifest, the
-#                          commit check, the slice hash, a word outside the vocabulary
+#                          slice scanned with the sample's names, the commit check,
+#                          the slice hash, a word outside the vocabulary
 #   tests/faults.sh --vm   also six quick runs of the sample in the VM, each with one
 #                          fault: wrong item count, failing prepare hook, a write outside
 #                          the profile's tables, a wrong count of tables that differ in
@@ -61,10 +62,15 @@ printf 'kestrelmoor\nQzxSpared-Col\n' > "$names/allow.txt"   # never covers a pr
 manifest() { local d=${1:-$names} f; for f in catalog profile private allow; do
   echo "$f.txt $(grep -c '' "$d/$f.txt") $(shasum -a 256 "$d/$f.txt" | cut -c1-64)"; done > "$d/manifest.txt"; }
 manifest
+# The leak check's own lines go into a run's output folder (run.sh keeps all but the
+# "unreadable" ones), so each line it prints must be in the vocabulary.
+in_vocab() { grep -v '^unreadable' "$WORK/out" > "$WORK/out.kept"
+  "$SLICE/vocab-check.sh" files "$WORK/out.kept" > /dev/null 2>&1 && echo 1 || echo 0; }
 mkdir "$WORK/scan"
 echo "plain words: kind, api, the price of a widget" > "$WORK/scan/clean.txt"
 "$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
-result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && echo 1 || echo 0)" "no planted name: the leak check passes"
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" \
+  "no planted name: the leak check passes, its lines in the vocabulary"
 
 echo "a line with xxQzxWidget-Vaultyy inside" > "$WORK/scan/planted.txt"
 "$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
@@ -88,18 +94,43 @@ chmod 600 "$WORK/scan/locked.txt"; rm "$WORK/scan/locked.txt"
 
 echo "extra" >> "$names/catalog.txt"
 "$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
-result "$([[ $? == 1 ]] && grep -q "do not match" "$WORK/out" && echo 1 || echo 0)" "names copy differs from the machine's manifest: the leak check fails"
+result "$([[ $? == 1 ]] && grep -qx "names lists: the copies differ from the machine's manifest" "$WORK/out" \
+  && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" "names copy differs from the machine's manifest: the leak check fails, its line in the vocabulary"
 manifest
 
 # A names folder without a manifest, or with one that leaves a list out, is refused.
 mv "$names/manifest.txt" "$WORK/manifest.kept"
 "$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
-result "$([[ $? == 1 ]] && grep -q "no manifest" "$WORK/out" && echo 1 || echo 0)" "names folder without a manifest: the leak check fails"
+result "$([[ $? == 1 ]] && grep -qx "names lists: no manifest" "$WORK/out" && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" \
+  "names folder without a manifest: the leak check fails, its line in the vocabulary"
 grep -v '^allow.txt ' "$WORK/manifest.kept" > "$names/manifest.txt"
 "$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
-result "$([[ $? == 1 ]] && grep -q "does not name each list once" "$WORK/out" && echo 1 || echo 0)" \
-  "manifest that leaves a list out: the leak check fails"
+result "$([[ $? == 1 ]] && grep -qx "names lists: not each of the lists is named exactly once in the manifest" "$WORK/out" \
+  && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" "manifest that leaves a list out: the leak check fails, its line in the vocabulary"
 mv "$WORK/manifest.kept" "$names/manifest.txt"
+
+# The slice scanned as run.sh scans it after a sample run, with the sample's profile
+# and application excluded, holds none of the sample's names. The names are decoded
+# from sample/profile/leak-names.txt (hexadecimal, in the excluded folder), so no name
+# has to be written anywhere a scan reads it as text.
+sn=$WORK/sample-names; mkdir "$sn"
+for f in catalog profile private allow; do
+  perl -lane 'BEGIN { $k = shift } print pack("H*", $F[1]) if @F == 2 && $F[0] eq $k' "$f" \
+    "$SLICE/sample/profile/leak-names.txt" > "$sn/$f.txt"
+done
+manifest "$sn"
+sample_tree() { "$SLICE/leak-check.sh" --exclude "$SLICE/sample/profile" --exclude "$SLICE/sample/app" "$sn" tree "$@" \
+  > "$WORK/out" 2> "$WORK/hits"; }
+sample_tree
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -q '^database catalog names: [1-9]' "$WORK/out" \
+  && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" "the slice with the sample's names: no hit outside the sample's profile and application"
+sed 's/^/  hit at /' "$WORK/hits"
+# The same scan finds the sample's longest name planted in a file it reads.
+mkdir "$WORK/scan-sample"
+awk 'length > length(n) { n = $0 } END { print "a line with x" toupper(n) "y inside" }' "$sn/catalog.txt" \
+  > "$WORK/scan-sample/planted.txt"
+sample_tree "$WORK/scan-sample"
+result "$([[ $? == 1 ]] && grep -q '^hits: [1-9]' "$WORK/out" && echo 1 || echo 0)" "a sample name planted in a scanned file: the same scan fails"
 
 # ------------------------------------------------------------------ commit check
 # A scratch repository with the two checks in its slice: main holds them, the branch
@@ -264,10 +295,19 @@ if [[ ${1:-} == --vm ]]; then
   # differs, or a prepare hook that also writes a random value elsewhere, fails the
   # comparison between restores (which a quick run makes, with two restores).
   vm_fault clock-count end_states_identical "$(variant clock-count '.prepared_tables_differing_all_columns = 0')"
-  d=$(variant random-write '.prepare = "random-prepare.sh"')
-  printf '#!/usr/bin/env bash\nset -e\nbash "$(dirname "$0")/prepare.sh"\n"$PSQL" -XAtq -c "UPDATE demo_ledger SET digest = md5(random()::text)" >/dev/null\n' \
-    > "$d/random-prepare.sh"
-  vm_fault random-write end_states_identical "$d"
+  # The record's table and its column that is not the clock are read from the sample's
+  # hook (its "INSERT INTO TABLE (FILE, SUM)" line), so no name of the sample is written
+  # here, where the leak check reads.
+  read -r rec_table rec_col < <(sed -nE 's/.*INSERT INTO ([a-z_]+) \(([a-z_]+), ([a-z_]+)\).*/\1 \3/p' \
+    "$SLICE/sample/profile/prepare.sh")
+  if [[ -n ${rec_col:-} ]]; then
+    d=$(variant random-write '.prepare = "random-prepare.sh"')
+    printf '#!/usr/bin/env bash\nset -e\nbash "$(dirname "$0")/prepare.sh"\n"$PSQL" -XAtq -c "UPDATE %s SET %s = md5(random()::text)" >/dev/null\n' \
+      "$rec_table" "$rec_col" > "$d/random-prepare.sh"
+    vm_fault random-write end_states_identical "$d"
+  else
+    result 0 "random-write: the record's table and column read from the sample's prepare hook"
+  fi
   vm_fault route-open route_closed_start "$SLICE/sample/profile" MF_FAULT=route_open
 fi
 

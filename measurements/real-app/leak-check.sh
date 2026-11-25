@@ -64,17 +64,18 @@ done
 # The manifest names each of the four lists once, with the count and hash the copy
 # must have.
 if [[ ! -r $NAMES/manifest.txt ]]; then
-  echo "names lists: no manifest; use the names folder of a run (<run folder>/vm/names)"; exit 1
+  echo "names lists: no manifest"
+  echo "leak check: use the names folder of a run (<run folder>/vm/names)" >&2; exit 1
 fi
 listed=$(awk '{ print $1 }' "$NAMES/manifest.txt" | LC_ALL=C sort | tr '\n' ' ')
 if [[ $listed != "allow.txt catalog.txt private.txt profile.txt " ]]; then
-  echo "names lists: the manifest does not name each list once"; exit 1
+  echo "names lists: not each of the lists is named exactly once in the manifest"; exit 1
 fi
 while read -r fname count sum; do
   have_count=$(grep -c '' "$NAMES/$fname" || true)
   have_sum=$(shasum -a 256 "$NAMES/$fname" | cut -c1-64)
   if [[ $have_count != "$count" || $have_sum != "$sum" ]]; then
-    echo "names lists: do not match the machine's manifest"; exit 1
+    echo "names lists: the copies differ from the machine's manifest"; exit 1
   fi
 done < "$NAMES/manifest.txt"
 echo "names lists: match the machine's manifest"

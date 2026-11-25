@@ -4,9 +4,11 @@
 
 The machine's commands (btrfs, tar, chown, the application's commands, net.sh) are
 replaced by stand-ins over a scratch folder; what is proved is mf.py's own logic: when
-an install counts as current, what a profile may state, and that a failure late in the
-stage still ends with its checks and summary written.
+an install counts as current, what a profile may state, that a failure late in the
+stage still ends with its checks and summary written, and that every sentence the
+summary can hold and every fixed string mf.py writes is in the vocabulary.
 """
+import ast
 import json
 import os
 import shutil
@@ -334,6 +336,217 @@ class BuildMeasuredInRun(Stage):
         builds = [s for s in st.samples if s["kind"] == "build"]
         self.assertEqual(len(builds), st.n["builds"])
         self.assertEqual({(s["network"], s["measured_in_run"]) for s in builds}, {(0, 1)})
+
+
+MF_SRC = os.path.join(SLICE, "guest", "mf.py")
+
+
+def mf_source():
+    with open(MF_SRC) as f:
+        return f.read()
+
+
+def vocab_files(path):
+    """vocab-check.sh files PATH: (exit code, its stdout and the offending places)."""
+    r = subprocess.run([os.path.join(SLICE, "vocab-check.sh"), "files", path], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def calls(tree, *names):
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            f = n.func
+            if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")) in names:
+                yield n
+
+
+def strings(node):
+    return [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+
+def text_of(node):
+    """The fixed text an expression can evaluate to: a string, the fixed parts of an
+    f-string, both arms of a choice and both sides of a sum (not the strings an
+    expression only uses, such as a query it runs)."""
+    if isinstance(node, ast.Constant):
+        return [node.value] if isinstance(node.value, str) else []
+    if isinstance(node, ast.JoinedStr):
+        return [s for v in node.values for s in text_of(v)]
+    if isinstance(node, ast.FormattedValue):
+        return text_of(node.value)
+    if isinstance(node, ast.IfExp):
+        return text_of(node.body) + text_of(node.orelse)
+    if isinstance(node, ast.BinOp):
+        return text_of(node.left) + text_of(node.right)
+    if isinstance(node, ast.Dict):
+        return [s for x in node.keys + node.values if x is not None for s in text_of(x)]
+    return []
+
+
+def output_literals(src):
+    """The fixed text mf.py can write into a run's output or onto the terminal: every
+    string in summary_md, the text of say()'s arguments, and the kinds, ids, keyword
+    names and text values of its check() and sample() calls and of the run
+    descriptions that session_ok() and serve() pass on to them."""
+    tree = ast.parse(src)
+    out = [s for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "summary_md" for s in strings(n)]
+    out += [s for c in calls(tree, "say") for a in c.args for s in text_of(a)]
+    for c in calls(tree, "check", "sample"):
+        out += [s for a in c.args for s in text_of(a)]
+        out += [k.arg for k in c.keywords if k.arg] + [s for k in c.keywords for s in text_of(k.value)]
+    out += [s for c in calls(tree, "session_ok", "serve") if c.args for s in text_of(c.args[0])]
+    return out
+
+
+def code_lines(code):
+    """The lines of a function, and of the functions defined in it, that run code."""
+    lines = {ln for _, _, ln in code.co_lines() if ln is not None and ln != code.co_firstlineno}
+    for c in code.co_consts:
+        if isinstance(c, types.CodeType):
+            lines |= code_lines(c)
+    return lines
+
+
+def code_objects(code):
+    yield code
+    for c in code.co_consts:
+        if isinstance(c, types.CodeType):
+            yield from code_objects(c)
+
+
+def check_records():
+    """One record per check id, passing and failing in turn, with every keyword name
+    the check() calls in mf.py pass, the keys and values of the run descriptions
+    session_ok() and serve() get, and the facts compare_states returns."""
+    tree = ast.parse(mf_source())
+    numbers = {k.arg: 1 for c in calls(tree, "check") for k in c.keywords if k.arg}
+    for c in calls(tree, "session_ok", "serve"):
+        if c.args and isinstance(c.args[0], ast.Dict):
+            for k, v in zip(c.args[0].keys, c.args[0].values):
+                numbers[k.value] = v.value if isinstance(v, ast.Constant) else 1
+    numbers.update(mf.compare_states([({"t": 1}, {"t": (1, 2, 3)})] * 2, 0)[1])
+    return [{"check": cid, "ok": i % 2 == 0, **numbers} for i, cid in enumerate(mf.CHECK_IDS)]
+
+
+def full_samples(**over):
+    """Every kind of sample summary_md reads, with the fields it reads; over replaces
+    a kind's list."""
+    restore = {"kind": "restore", "seconds": 2.5, "database_bytes": 9e6, "datadir_bytes": 4e7, "indexes_all": 9,
+               "constraints_all": 7, "extensions": 2, **{mf.key_of(t): 3 for t in mf.TOC_TYPES}}
+    differing = [({"t": 1}, {"a": (1, 10, 20), "b": (2, 30, 40)}), ({"t": 1}, {"a": (1, 11, 20), "b": (2, 30, 40)})]
+    header = {"header_" + h.replace("-", "_"): 1 for h in mf.diffclass.VARYING_HEADERS}
+    kinds = {
+        "build": [{"kind": "build", "seconds": 30.0, "size_total_bytes": 5e8, "size_output_bytes": 6e7, "measured_in_run": 1}],
+        "restore": [restore, restore],
+        "prepared_states": [{"kind": "prepared_states", **mf.compare_states(differing, 1)[1]}],
+        "prepare": [{"kind": "prepare", "seconds": 0.4, "top_level_statements": 12, "database_bytes": 9e6}],
+        "schema_check": [{"kind": "schema_check", "when": w, **{k: 2 for k in mf.HOOK_KEYS}}
+                         for w in ("as_restored", "after_prepare")],
+        "start": [{"kind": "start", "ready_ms": 900, "workspace_complete_ms": 1500, "between_requests_ms": 20.5,
+                   "workspace_warm_ms": 80.0}],
+        "step": [{"kind": "step", "step": s, "pass_": p, "ms": 12.0, "bytes": 3000, "items": i}
+                 for s, i in (("A", None), ("B", 4)) for p in ("cold", "warm")],
+        "statements": [{"kind": "statements", "step": "B", "pass_": "cold", "count": 5}],
+        "server": [{"kind": "server", "rss_mib": 300.0, "pss_mib": 250.0, "connections_held": 4,
+                    "connections_after_idle": 1, "rows_written": 3, "files_written": 0}],
+        "control": [{"kind": "control", "seeded": True, "ready": True}],
+        "control_step": [{"kind": "control_step", "step": "A", "status": 200, "items": None, "expect_status": 200,
+                          "expect_items": None},
+                         {"kind": "control_step", "step": "B", "status": 0, "items": 4, "expect_status": 200,
+                          "expect_items": 4}],
+        "pair": [{"kind": "pair", "step": "B", "body_identical": 0, "status_differs": 0, "header_other": 1,
+                  "declared_parts_differing": 1, "unexplained_segments": 2, **header}],
+        "varying_declarations": [{"kind": "varying_declarations", "step": "B", "count": 1}],
+        "golden": [{"kind": "golden", "tables": 6}],
+        "browser_step": [{"kind": "browser_step", "step": "A", "status": 200, "ms": 40.0, "bytes": 9000, "items": 4}],
+        "outbound": [{"kind": "outbound", "app_out": 0, "app_destinations": 0, "app_dns": 3, "postgres_out": 0,
+                      "other_out": 2}],
+    }
+    kinds.update(over)
+    return [s for v in kinds.values() for s in v]
+
+
+class SummaryVocabulary(unittest.TestCase):
+    """summary.md is checked against the vocabulary after every run, and a word outside
+    it rejects the run. These tests make summary_md write every sentence it can, and
+    every string mf.py can write into the output or onto the terminal, and put them
+    through vocab-check.sh."""
+
+    @staticmethod
+    def variants():
+        """(name, samples, checks, mode, network_build): every branch of summary_md."""
+        same = [({"t": 1}, {"a": (1, 10, 20)})] * 2
+        quiet = {"header_" + h.replace("-", "_"): 0 for h in mf.diffclass.VARYING_HEADERS}
+        return [
+            ("full run, every kind of sample", full_samples(), check_records(), "full", False),
+            ("build that needs the route out", full_samples(), check_records(), "quick", True),
+            ("build reused", full_samples(build=[{"kind": "build", "seconds": 1.0, "size_total_bytes": 1,
+                                                  "size_output_bytes": 1, "measured_in_run": 0}]), [], "quick", False),
+            ("prepared copies identical, control not seeded and not ready, no header differs",
+             full_samples(prepared_states=[{"kind": "prepared_states", **mf.compare_states(same, 0)[1]}],
+                          control=[{"kind": "control", "seeded": False, "ready": False}], control_step=[],
+                          pair=[{"kind": "pair", "step": "B", "body_identical": 1, "status_differs": 0, "header_other": 0,
+                                 "declared_parts_differing": 0, "unexplained_segments": 0, **quiet}]),
+             check_records()[:1], "quick", False),
+            ("no samples and no checks", [], [], "quick", False),
+        ]
+
+    def test_every_sentence_of_the_summary_is_in_the_vocabulary(self):
+        root = tempfile.mkdtemp(prefix="mf-summary-test.")
+        self.addCleanup(shutil.rmtree, root)
+        for i, (name, samples, checks, mode, network_build) in enumerate(self.variants()):
+            with open(os.path.join(root, f"summary-{i}.md"), "w") as f:
+                f.write(mf.summary_md(samples, checks, mode, network_build))
+        rc, out = vocab_files(root)
+        self.assertEqual(rc, 0, out)
+
+    def test_the_variants_run_every_line_of_the_summary_writer(self):
+        # A new sentence on a new line fails here until a variant writes it, and so puts
+        # it through the vocabulary check above.
+        code = mf.summary_md.__code__
+        codes = set(code_objects(code))
+        hit = set()
+
+        def tracer(frame, event, arg):
+            if frame.f_code not in codes:
+                return None
+            if event == "line":
+                hit.add(frame.f_lineno)
+            return tracer
+        old = sys.gettrace()
+        sys.settrace(tracer)
+        try:
+            for _, samples, checks, mode, network_build in self.variants():
+                mf.summary_md(samples, checks, mode, network_build)
+        finally:
+            sys.settrace(old)
+        self.assertEqual(sorted(code_lines(code) - hit), [], "lines of summary_md no variant runs")
+
+    def test_every_fixed_string_mf_writes_is_in_the_vocabulary(self):
+        # The arms of a one-line choice ('yes' or 'no') and the text of checks, samples
+        # and terminal lines, whichever way a run goes.
+        lits = output_literals(mf_source())
+        self.assertGreater(len(lits), 200)
+        rc, out = self.check_strings(lits)
+        self.assertEqual(rc, 0, out)
+
+    def test_the_fixed_string_check_finds_a_word_outside_the_vocabulary(self):
+        src = ("def summary_md(s):\n    return f'{s} zebrafish'\n"
+               "def other():\n    say('restore done'); x.check('id_ok', True, quagga=1); x.sample('kind', rep='okapi')\n"
+               "    x.session_ok({'pass': 'axolotl'}, [])\n")
+        lits = output_literals(src)
+        for word in ("zebrafish", "quagga", "okapi", "axolotl"):
+            self.assertTrue(any(word in s for s in lits), word)
+        self.assertEqual(self.check_strings(lits)[0], 1)
+        self.assertEqual(self.check_strings([s for s in lits if s not in (" zebrafish", "quagga", "okapi", "axolotl")])[0], 0)
+
+    def check_strings(self, lits):
+        root = tempfile.mkdtemp(prefix="mf-literals-test.")
+        self.addCleanup(shutil.rmtree, root)
+        path = os.path.join(root, "strings.txt")
+        with open(path, "w") as f:
+            f.write("\n".join(lits) + "\n")
+        return vocab_files(path)
 
 
 if __name__ == "__main__":
