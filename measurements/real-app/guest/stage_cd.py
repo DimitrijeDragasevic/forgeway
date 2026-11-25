@@ -245,17 +245,16 @@ def normalized(rec):
             "headers": [(k, v) for k, v in rec["headers"] if k.lower() not in HOP_HEADERS]}
 
 
-MISSING = {"status": 0, "headers": [], "body": b""}
-
-
 def compare_session(ref, got, declared):
-    """Per step of the reference session: diffclass's comparison of the replayed response
-    with the recorded one, its difference units and whether it is identical. A step the
-    replay did not reach is compared with an empty response."""
+    """Per step of the reference session the replay reached: diffclass's comparison of
+    the replayed response with the recorded one, its difference units and whether it is
+    identical. A step the replay did not reach, or reached out of place, is left out: it
+    is a failure of the replay (served_ok), never a difference."""
     out = []
     for i, r in enumerate(ref):
-        g = got[i] if i < len(got) and got[i]["step"] == r["step"] else MISSING
-        a, b = normalized(r), normalized(g)
+        if i >= len(got) or got[i]["step"] != r["step"]:
+            continue
+        a, b = normalized(r), normalized(got[i])
         cmp = diffclass.compare(a, b, declared[i] if i < len(declared) else [])
         units = (cmp["status_differs"] + sum(cmp["headers"].values()) + cmp["header_other"] + sum(cmp["declared"])
                  + cmp["unexplained"])
@@ -293,26 +292,39 @@ def passed_on_ok(direct, recs):
         for d, r in zip(direct, recs))
 
 
-def replay_controlled_ok(st, arm):
-    """The control answered the reads of the sources the arm controls from the recording,
-    none from the real source; it answered at least one, and the application did not read
-    the random devices around it. A full-control arm also reads nothing past the
-    recording's end. A canary's reads past the end are reported (canary_past_end_lines),
-    not judged: leaving one source real changes the application's path, and with it how
-    often it reads the other source."""
+def served_ok(ref, steps):
+    """The replay served every step of the reference session, each in its place: a step
+    it did not reach fails the replay and is never counted as a difference."""
+    return len(ref) > 0 and len(steps) == len(ref)
+
+
+def replay_controlled_ok(st, arm, served):
+    """The replay served every step, and no read of a source the arm controls went to the
+    real source; an open of the random devices is a real read of the random source. A
+    full-control arm also answered at least one read from the recording and read nothing
+    past the recording's end. A canary is held to no real read only: how often it reads
+    the source it still controls, and whether it reads it past the end, follow the
+    application's path, which the source left real changes (canary_past_end_lines
+    reports the reads past the end)."""
     sources = CONTROLLED.get(arm, ("wall", "random"))
-    return (bool(st) and sum(st[f"{s}_replayed"] for s in sources) > 0 and st["random_dev_opens"] == 0
-            and all(st[f"{s}_real"] == 0 and (arm in CANARY_COUNTER or st[f"{s}_exhausted"] == 0) for s in sources))
+    if not (served and st):
+        return False
+    real = any(st[f"{s}_real"] for s in sources) or ("random" in sources and st["random_dev_opens"] > 0)
+    if arm in CANARY_COUNTER:
+        return not real
+    return not real and sum(st[f"{s}_replayed"] for s in sources) > 0 and all(st[f"{s}_exhausted"] == 0 for s in sources)
 
 
-def canary_ok(arm, st):
-    """A canary really left its source real: the preload passed real reads through."""
-    return bool(st) and st.get(CANARY_COUNTER[arm], 0) > 0
+def canary_ok(arm, st, served):
+    """A canary really left its source real, in a replay that served every step: the
+    preload passed real reads through."""
+    return bool(served and st) and st.get(CANARY_COUNTER[arm], 0) > 0
 
 
 def clock_canary_noticed(canary_units, full_units):
     """The comparison notices a real clock: the replay with the clock left real differs
-    in more units than the same recording's replay with full control."""
+    in more units than the same recording's replay with full control. Each is None when
+    that replay did not run or did not serve every step, which fails the check."""
     return canary_units is not None and full_units is not None and canary_units > full_units
 
 
@@ -492,8 +504,8 @@ class StageCD(mf.StageA):
 
 class StageC(StageCD):
     CHECK_IDS = StageCD.CHECK_IDS + ("recording_complete", "recording_passed_on", "control_one_process",
-                                     "replay_controlled", "canaries_live", "clock_canary_noticed",
-                                     "replay_no_database", "runs_complete")
+                                     "replay_served", "replay_controlled", "canaries_live",
+                                     "clock_canary_noticed", "replay_no_database", "runs_complete")
     PHASES = ("start", "build", "dump", "restore", "golden", "tools", "record", "replay", "end")
 
     def __init__(self, prof, mode, run_name):
@@ -691,13 +703,15 @@ class StageC(StageCD):
             self.pg.stop()
 
         steps = compare_session(ref, recs, self.declared)
+        served = served_ok(ref, steps)
+        self.check("replay_served", served, **where, steps=len(ref), served_steps=len(steps))
         for s in steps:
             self.sample("replay_step", arm=arm, rec=rep, step=s["step"], identical=s["identical"], units=s["units"],
                         status_differs=s["status_differs"],
                         **{"header_" + h.replace("-", "_"): s["headers"].get(h, 0) for h in diffclass.VARYING_HEADERS},
                         header_other=s["header_other"], declared_parts_differing=sum(s["declared"]),
                         unexplained_segments=s["unexplained"])
-        facts = {"served": int(len(recs) == len(ref)), "ready_attempts": attempts, "ready_status": ready_status,
+        facts = {"served": int(served), "ready_attempts": attempts, "ready_status": ready_status,
                  "steps": len(steps), "identical": sum(s["identical"] for s in steps),
                  "units": sum(s["units"] for s in steps)}
         if db:
@@ -720,13 +734,14 @@ class StageC(StageCD):
             facts.update({k: st.get(k, -1) for k in CTL_COUNTERS})
             self.check("control_one_process", control_one_process_ok(watch), **where, **watch.facts())
             sources = CONTROLLED.get(arm, ("wall", "random"))
-            self.check("replay_controlled", replay_controlled_ok(st, arm), **where,
+            self.check("replay_controlled", replay_controlled_ok(st, arm, served), **where,
                        **{f"{s}_{k}": st.get(f"{s}_{k}", -1) for s in sources for k in ("replayed", "real", "exhausted")},
                        random_dev_opens=st.get("random_dev_opens", -1))
             if arm in CANARY_COUNTER:
-                self.check("canaries_live", canary_ok(arm, st), **where,
+                self.check("canaries_live", canary_ok(arm, st, served), **where,
                            **{CANARY_COUNTER[arm]: st.get(CANARY_COUNTER[arm], -1)})
-        self.units[(rep, arm)] = facts["units"]
+        # a replay that did not serve every step is compared with nothing
+        self.units[(rep, arm)] = facts["units"] if served else None
         self.sample("replay", arm=arm, rec=rep, **facts)
 
     def summary(self):
@@ -960,13 +975,17 @@ def _fresh(by):
 
 def canary_lines(rp):
     """What each control shows, from the replays with it and with its source left real,
-    over the recordings both replayed."""
+    over the recordings whose two replays both served every step."""
     def units(arm, recs):
         return sum(s["units"] for s in rp if s["arm"] == arm and s["rec"] in recs)
+
+    def served(arm):
+        return {s["rec"] for s in rp if s["arm"] == arm and s["served"]}
     out = []
     for name, arm in (("Clock", "canary_clock"), ("Random", "canary_random")):
-        recs = {s["rec"] for s in rp if s["arm"] == arm} & {s["rec"] for s in rp if s["arm"] == "fresh_ctl"}
+        recs = served(arm) & served("fresh_ctl")
         if not recs:
+            out.append(f"{name} control: not compared, since no recording has its replay with full control and its canary served in full.")
             continue
         with_it, without = units("fresh_ctl", recs), units(arm, recs)
         if without > with_it:

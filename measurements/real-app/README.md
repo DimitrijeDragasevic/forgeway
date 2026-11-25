@@ -392,8 +392,10 @@ start of the server:
 
 Every response is compared with the recorded one by stage A's comparison
 (`guest/diffclass.py`; method, step 8), with the proxies' own headers (`Connection`,
-`Content-Length` and the like) left out. A step the replay did not reach is compared
-with an empty response. `summary.md` gives, per arm and per step, the responses
+`Content-Length` and the like) left out. A replay must serve every step of the
+session, each in its place (`replay_served`): a step it did not reach fails the arm
+and is never counted as a difference, and two arms are compared only over the
+recordings both served in full. `summary.md` gives, per arm and per step, the responses
 identical and the difference units by source (status, listed headers by name, other
 headers, declared parts, unexplained body segments), and, for the arms with a
 database, the database messages that differ from the recording, by count. Their
@@ -402,8 +404,8 @@ remain once the clock and random numbers are controlled.
 
 The canaries test the control. The clock canary must differ from the recording in
 more units than the same recording's replay with full control
-(`clock_canary_noticed`): that shows the comparison sees what the clock control
-removes. The random canary has no such check; `summary.md` states its effect on a line
+(`clock_canary_noticed`), both replays having served every step: that shows the
+comparison sees what the clock control removes. The random canary has no such check; `summary.md` states its effect on a line
 of its own (with how many units differ with and without it), and states no effect as
 "no visible effect". A random control with no visible effect is not shown to work: the
 application may read randomness the library does not see, or its responses may not
@@ -428,13 +430,15 @@ connection). With no control the application's password exchange differs from th
 recorded one (its nonce is random), so the recorded answer is wrong; that arm's
 figures show it, as a result, not a failure.
 
-Checks: `control_one_process` (as above, in every replay with the control);
-`replay_controlled` (the control answered every read of the sources it controls from
-the recording, none from the real source, and the application did not open the random
-devices around it; in the two arms with full control (`fresh_ctl`, `no_db_ctl`), also
-none past the recording's end; a canary is held only to no real read of the source it
-still controls); `canaries_live` (each canary's real source was really read);
-`clock_canary_noticed` (above); `replay_no_database` (the stand-in served a
+Checks: `replay_served` (above, in every replay); `control_one_process` (as above,
+in every replay with the control); `replay_controlled` (the replay served every step,
+and no read of a source the arm controls went to the real source, an open of the
+random devices counting as a real read of the random source; in the two arms with full
+control (`fresh_ctl`, `no_db_ctl`), the control also answered at least one read from
+the recording and none past its end; a canary is held only to no real read of the
+source it still controls, so a clock canary that reads no random passes, and a random
+canary may open the random devices); `canaries_live` (each canary's real source was
+really read, in a replay that served every step); `clock_canary_noticed` (above); `replay_no_database` (the stand-in served a
 connection and ended every thread, nothing listened on the database's port and no
 PostgreSQL ran); `runs_complete` (every recording was replayed in every arm, so a recording that is
 not whole fails it). The arms with no database start from a fresh copy of the
@@ -771,8 +775,10 @@ recording arm that got another status or other cookies than the direct arm, the
 control in two processes (recording and replay), a read in an arm with full control
 answered by the real source or past the recording, a canary's real read of the source
 it still controls, a random device opened, a clock canary that changes nothing or is
-missing. A canary that reads only past its recording is shown to pass, with its reads
-counted in `summary.md`. The watch is shown to count the processes in the
+missing, or an application that dies on its first request, which fails its replay,
+the control's checks and the clock canary and is compared with nothing. A canary that
+reads only past its recording, a clock canary that reads no random and a random canary
+that opens the random devices are shown to pass. The watch is shown to count the processes in the
 events it reads, to fail on an overflow and on a watch that could not start, and to
 close each events file. A small server shows that two runs of the session against the
 same address send the same bytes, cookies passed on included.
