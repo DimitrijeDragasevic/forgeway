@@ -37,10 +37,11 @@ class ClockWatch:
     is sampled every 0.2 s and a change of more than 1 ms is a step. Nothing should step the guest's clock (run.sh
     makes the VM in Lima's plain mode, which runs no guest agent, and turns NTP off); a recorded step is what
     makes a unit whose windows it could move be repeated (bench.py). Steps go to OUT/clock-steps.csv."""
-    STEP_NS = 1_000_000
+    STEP_NS, PERIOD_S = 1_000_000, 0.2
 
     def __init__(self, path):
         self.path, self.steps, self.unit = path, [], "-"
+        self.last = None      # (offset, monotonic) of the latest sample
         self.lock, self.stop = threading.Lock(), threading.Event()
         with open(path, "w") as f:
             f.write("detected_at,step_us,unit\n")
@@ -56,18 +57,24 @@ class ClockWatch:
                 return (w0 + w1) // 2 - m, m
         return None, None
 
-    def _run(self):
-        last, lm = None, None
-        while not self.stop.wait(0.2):
+    def sample(self):
+        """Take one sample now and record a step since the previous one. The watcher calls it every PERIOD_S;
+        bench.py's clocked calls it before judging a unit, so that a step just before the unit's end (one that
+        cut a wall-clock deadline short and raised the exception that ended it) is recorded before it is looked
+        for. The offset is read under the lock, so that two samples are compared in the order they were taken."""
+        with self.lock:
             off, m = self.offset()
             if off is None:
-                continue
-            if last is not None and abs(off - last) > self.STEP_NS:
-                with self.lock:
-                    self.steps.append((lm, m, off - last))
-                    with open(self.path, "a") as f:
-                        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')},{(off - last) // 1000},{self.unit}\n")
-            last, lm = off, m
+                return
+            if self.last is not None and abs(off - self.last[0]) > self.STEP_NS:
+                self.steps.append((self.last[1], m, off - self.last[0]))
+                with open(self.path, "a") as f:
+                    f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')},{(off - self.last[0]) // 1000},{self.unit}\n")
+            self.last = (off, m)
+
+    def _run(self):
+        while not self.stop.wait(self.PERIOD_S):
+            self.sample()
 
     def between(self, a_ns, b_ns):
         """Steps that may have happened in [a_ns, b_ns] (monotonic): each is known to lie between two samples."""
@@ -96,7 +103,10 @@ def pgbin(name):
 
 
 class Fatal(Exception):
-    """A failure that ends the subject's run (recorded first, then the run stops)."""
+    """A failure that ends the subject's run (recorded first, then the run stops). Raised by the harness's own
+    checks, whose deadlines are on the monotonic clock, so a guest clock step cannot cause one: bench.py's clocked
+    never repeats a unit for it. A subclass reporting another program's answer sets harness_check = False."""
+    harness_check = True
 
 
 class Stop(Fatal):
@@ -414,7 +424,9 @@ def held_deleted():
     allocated, and no path references them, so they would count as data no file accounts for. Returns sorted
     [(holder, path relative to MNT)]; the holder is a PostgreSQL auxiliary process's name, "backend" for any other
     PostgreSQL process, else the program name. Only harness-made names appear: data directories, WAL segment and
-    relation file numbers."""
+    relation file numbers. A process in a container sees the disk under its own mount point, so a file it holds
+    does not match; that is harmless while no reading is taken with the Neon stack up (it starts after every bench
+    unit, and its own figures are du sizes, not readings), and would be a gap if one ever were."""
     r = sudo("find", "/proc", "-mindepth", "3", "-maxdepth", "3", "-path", "/proc/[0-9]*/fd/*",
              "-lname", f"{MNT}/* (deleted)", "-printf", "%h\t%l\n", check=False)
     held = set()

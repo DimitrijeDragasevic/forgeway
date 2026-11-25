@@ -35,6 +35,7 @@ PG_VERSION = "17"          # no compute-node-v18 image is published (see README 
 
 class HTTPFail(Fatal):
     """A storage API call answered with an error status; the message carries the response body."""
+    harness_check = False     # the pageserver's or a safekeeper's answer, not a check of the harness
     def __init__(self, code, msg):
         super().__init__(msg)
         self.code = code
@@ -71,6 +72,7 @@ class NeonEnv:
         self.out, self.p = out, p
         self.tenant = self.golden = None
         self.next_port = FORK_PORTS[0]
+        self.live = []        # timelines branched and not yet deleted, oldest first
 
     # ------------------------------------------------------------ stack
     def compose(self, *args, check=True):
@@ -78,8 +80,7 @@ class NeonEnv:
         return run(["docker", "compose", "-p", PROJECT, *args], check=check, env=env, timeout=3600)
 
     def remove_computes(self):
-        """Remove every source and fork compute container (the stack's own services stay). Their branches stay
-        on the pageserver until down(); a unit measures only its own branches."""
+        """Remove every source and fork compute container (the stack's own services stay)."""
         ids = run(["docker", "ps", "-aq", "--filter", "name=mfneon_c_"], check=False).stdout.split()
         if ids:
             run(["docker", "rm", "-f", *ids], check=False)
@@ -147,6 +148,7 @@ class NeonEnv:
         if lsn:
             body["ancestor_start_lsn"] = lsn
         http("POST", f"{PS}/v1/tenant/{self.tenant}/timeline/", body)
+        self.live.append(tl)
         return tl
 
     def start_compute(self, f):
@@ -199,19 +201,29 @@ class NeonEnv:
             return f, None, "compute did not answer: " + run(["docker", "logs", "--tail", "3", f.container], check=False).stderr[-300:]
         return f, t1 - t0, None
 
+    def clean_attempt(self):
+        """Before a unit is repeated after an exception: remove the compute containers and every branch the
+        attempt left, newest first (a fork before the source it was branched from), so that no timeline of the
+        failed attempt is left for the pageserver's background work while a later unit takes its readings."""
+        self.remove_computes()
+        for tl in reversed(self.live[:]):
+            self.delete_timeline(tl)
+
     def drop(self, f):
         self.stop_compute(f)
-        if f.timeline is None:
-            return
+        if f.timeline is not None:
+            self.delete_timeline(f.timeline)
+
+    def delete_timeline(self, tl):
         try:
-            http("DELETE", f"{PS}/v1/tenant/{self.tenant}/timeline/{f.timeline}")
+            http("DELETE", f"{PS}/v1/tenant/{self.tenant}/timeline/{tl}")
         except HTTPFail as e:
             if e.code != 404:
                 raise
         deadline = time.monotonic() + 600
         while True:
             try:
-                self.timeline(f.timeline)
+                self.timeline(tl)
             except HTTPFail as e:
                 if e.code == 404:
                     break
@@ -220,10 +232,12 @@ class NeonEnv:
             time.sleep(0.2)
         for port in SK_PORTS:     # the safekeepers keep a timeline's WAL until told to delete it
             try:
-                http("DELETE", f"http://127.0.0.1:{port}/v1/tenant/{self.tenant}/timeline/{f.timeline}")
+                http("DELETE", f"http://127.0.0.1:{port}/v1/tenant/{self.tenant}/timeline/{tl}")
             except HTTPFail as e:
                 if e.code != 404:
                     raise
+        if tl in self.live:
+            self.live.remove(tl)
 
     def connect(self, f):
         f.driver = f.target.server.conn("postgres")
@@ -435,20 +449,20 @@ class NeonEnv:
                         self.baseline(b, r)
                     else:   # a Neon fork has deadlines on the wall clock (HTTP and container timeouts)
                         b.clocked("neon", "idle_ckpt", r, lambda: self.unit(b, r, "ckpt"), only_on_failure=True,
-                                  cleanup=self.remove_computes)
+                                  cleanup=self.clean_attempt)
             for r in range(1, R + 1):
                 log(f"{b.subject}: neon idle_dirty {r}/{R}")
                 b.clocked("neon", "idle_dirty", r, lambda: self.unit(b, r, "dirty"), only_on_failure=True,
-                          cleanup=self.remove_computes)
+                          cleanup=self.clean_attempt)
             times = [float(row["value"]) for row in _rows(b) if row["method"] == "neon" and row["experiment"] == "idle_ckpt"
                      and row["metric"] == "time_to_answer_ms"]
             med = (sorted(times)[len(times) // 2] / 1000) if times else 5
             for r in range(1, R + 1):
                 b.last_L = {}
                 log(f"{b.subject}: neon loaded {r}/{R}")
-                b.clocked("neon", "loaded", r, lambda: self.loaded(b, r, med), cleanup=self.remove_computes)
+                b.clocked("neon", "loaded", r, lambda: self.loaded(b, r, med), cleanup=self.clean_attempt)
                 log(f"{b.subject}: neon loaded without a fork {r}/{R}")
-                b.clocked("neon", "loaded_nofork", r, lambda: self.loaded_nofork(b, r, med), cleanup=self.remove_computes)
+                b.clocked("neon", "loaded_nofork", r, lambda: self.loaded_nofork(b, r, med), cleanup=self.clean_attempt)
             for r in range(1, R + 1):
                 for mode in ("fan_running", "fan_stopped", "chain")[r % 3:] + ("fan_running", "fan_stopped", "chain")[:r % 3]:
                     log(f"{b.subject}: neon series {mode} {r}/{R}")

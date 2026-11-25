@@ -38,6 +38,9 @@ class PlannedClock:
     def __init__(self, plan):
         self.plan, self.unit = list(plan), "-"
 
+    def sample(self):
+        pass
+
     def between(self, a, z):
         return self.plan.pop(0)
 
@@ -118,6 +121,73 @@ for name, plan, times, on_failure, raises, n_clean, want in ex_cases:
     report(name, got == want and raised == raises and len(cleaned) == n_clean, (got, raised, cleaned))
 stopped = [r for r in csv.DictReader(open(f"{d}/raw.csv")) if r["metric"] == "stopped"]
 report("the stopped row of a repeated attempt names the exception", stopped and "Boom" in stopped[0]["note"], stopped)
+
+import neon   # noqa: E402
+
+for name, make, repeats in (
+        ("the harness's own Stop is never repeated for a clock step: it stops the run",
+         lambda: C.Stop("the allocation moved"), False),
+        ("the harness's own Fatal check is never repeated for a clock step: it stops the run",
+         lambda: C.Fatal("server did not start"), False),
+        ("a storage API's error answer (neon.HTTPFail) with a step inside the unit is repeated",
+         lambda: neon.HTTPFail(503, "timeline create: HTTP 503"), True)):
+    fresh()
+    b.clock = PlannedClock([STEP, []])
+    cleaned, calls = [], []
+    def fn():
+        calls.append(1)
+        b.rec("dump", "loaded", 1, "time_to_answer_ms", 5, "ms")
+        if len(calls) == 1:
+            raise make()
+    try:
+        b.clocked("dump", "loaded", 1, fn, cleanup=lambda: cleaned.append(1))
+        raised = False
+    except C.Fatal:
+        raised = True
+    got = got_rows()
+    want = ([("loaded_repeated", "time_to_answer_ms"), ("loaded_repeated", "stopped"), ("loaded_repeated", "clock_step_us"),
+             ("loaded", "time_to_answer_ms")] if repeats else [("loaded", "time_to_answer_ms")])
+    report(name, got == want and raised != repeats and len(cleaned) == int(repeats) and len(calls) == 1 + int(repeats),
+           (got, raised, cleaned, calls))
+
+
+class Steered(C.ClockWatch):
+    """A real watcher whose offset the test sets, and whose own thread never samples within the test (PERIOD_S),
+    so that only the samples clocked takes can see a step."""
+    PERIOD_S, off = 3600, 0
+
+    @classmethod
+    def offset(cls):
+        return cls.off, C.mono_ns()
+
+
+def step_then(raise_it):
+    def fn():
+        b.span = None
+        b.rec("dump", "loaded", 1, "time_to_answer_ms", 5, "ms")
+        Steered.off += 150_000_000      # a 150 ms step, then at once the end of the unit
+        if raise_it:
+            raise Boom("a wall-clock deadline cut short")
+    return fn
+
+
+for name, raise_it in (("a clock step just before the exception that ends a unit is seen, and the unit repeated", True),
+                       ("a clock step just before a unit returns is seen, and the unit repeated", False)):
+    fresh()
+    Steered.off = 0
+    w = Steered(f"{d}/clock-steered.csv")
+    w.sample()                            # the watcher's sample before the unit
+    b.clock = w
+    fns = [step_then(raise_it), lambda: b.rec("dump", "loaded", 1, "time_to_answer_ms", 5, "ms")]
+    try:
+        b.clocked("dump", "loaded", 1, lambda: fns.pop(0)(), cleanup=lambda: None)
+        raised = False
+    except Boom:
+        raised = True
+    w.close()
+    got = got_rows()
+    report(name, not raised and ("loaded_repeated", "clock_step_us") in got and got[-1] == ("loaded", "time_to_answer_ms"),
+           (raised, got, w.steps))
 
 
 # ---- common.alloc_reading: a write during the walks, removed files still open, the split of a reading
@@ -287,7 +357,6 @@ b.loaded_nofork(1)
 report("the no-fork unit starts its load after the same preparation and full reading as the loaded unit",
        steps == ["prep", "reading full=True", "load"], steps)
 
-import neon   # noqa: E402
 n = neon.NeonEnv.__new__(neon.NeonEnv)
 events = []
 srcf = types.SimpleNamespace(target=types.SimpleNamespace(server=types.SimpleNamespace(env=lambda: {})))
@@ -301,6 +370,55 @@ except Exception as e:     # a missing connection fails on its close; report it 
     events.append(f"raised {type(e).__name__}")
 report("Neon's no-fork unit holds a connection to its source during the load, as its loaded unit does",
        events == ["connect", "load", "close", "drop"], events)
+
+# neon.unit: the span a clock step is looked for in is the timed fork alone, not the source's making or the drop
+fresh()
+tick = iter(range(1, 1000))
+marks = {}
+mono_saved = neon.mono_ns
+neon.mono_ns = lambda: next(tick)
+srcn = types.SimpleNamespace(target=types.SimpleNamespace(server=types.SimpleNamespace(lsn=lambda: 0)),
+                             driver=types.SimpleNamespace(closed=True))
+n = neon.NeonEnv.__new__(neon.NeonEnv)
+n.p = {"dirty_s": 1}
+n.new_source = lambda b_: (marks.setdefault("source", neon.mono_ns()), srcn)[1]
+n.connect = lambda f: marks.setdefault("connect", neon.mono_ns())
+n.fork = lambda parent, name: (marks.setdefault("fork", neon.mono_ns()), (None, None, "no answer before the deadline"))[1]
+n.drop = lambda f: marks.setdefault("drop", neon.mono_ns())
+b.span = None
+try:
+    n.unit(b, 1, "ckpt")
+finally:
+    neon.mono_ns = mono_saved
+sp = b.span
+report("a Neon idle unit's clock-step span brackets the timed fork alone",
+       sp is not None and marks["connect"] < sp[0] < marks["fork"] < sp[1] < marks["drop"], (sp, marks))
+
+# neon.clean_attempt: a failed attempt's branches are deleted, newest first, before the unit is repeated
+calls = []
+def fake_http(method, url, body=None):
+    calls.append((method, url.rsplit("/timeline/", 1)[-1], url.startswith(neon.PS)))
+    return 200, {}
+def gone(tl):
+    raise neon.HTTPFail(404, "gone")
+http_saved = neon.http
+neon.http = fake_http
+n = neon.NeonEnv.__new__(neon.NeonEnv)
+n.tenant, n.live = "t", []
+n.timeline = gone
+n.remove_computes = lambda: calls.append(("rm", "computes", False))
+try:
+    src_tl = n.branch("golden")
+    fork_tl = n.branch(src_tl)
+    kept = list(n.live)
+    n.drop(types.SimpleNamespace(timeline=None, running=False))     # a fork whose branch was never made
+    n.clean_attempt()
+finally:
+    neon.http = http_saved
+deleted = [c[1] for c in calls if c[0] == "DELETE" and c[2]]
+report("a repeat's cleanup removes the computes and deletes every branch the attempt left, a fork before its source",
+       kept == [src_tl, fork_tl] and ("rm", "computes", False) in calls and deleted == [fork_tl, src_tl] and n.live == [],
+       (kept, calls, n.live))
 
 
 # ---- ClockWatch: a change of the offset by more than 1 ms is recorded with its time and its span

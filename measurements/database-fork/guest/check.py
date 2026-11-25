@@ -22,7 +22,10 @@ Rules:
                writes then differs from the space freed by the drop by exactly what the unit left in the source
                cluster, recorded as its transaction status (left_src_xact_bytes) and the rest (left_src_other_bytes)
   repeated     a unit repeated because the guest clock stepped keeps its first attempt under `<experiment>_repeated`,
-               which is not gated or counted but must carry the step (clock_step_us)
+               which must carry the step (clock_step_us); its timings, counts and disk figures are not gated
+  stopped      an attempt that raised an exception is kept (as a `stopped` row) only in a repeated attempt, and
+               only when the exception is not the harness's own check (Fatal, Stop), which a clock step cannot
+               cause; every stopped row that passes is printed as a note, so it never passes unseen
 The noise floor of a quantity (allocated data, allocated metadata, exclusive bytes, Neon directory sizes) is the
 largest absolute control difference. The accounting differences have no tolerance: both readings count the same
 extents (btrfs's data allocation, and compsize's count of the extents the files reference, each extent once).
@@ -62,6 +65,8 @@ ACCOUNTED = ("idle_ckpt", "control")   # experiments whose accounting is gated
 # Neon idle fork that never answered, since neon.py repeats an idle unit only for a step inside the timed fork
 # (whose deadlines are HTTP and container timeouts on the wall clock).
 NEON_IDLE_REPEATED = ("idle_ckpt_repeated", "idle_dirty_repeated")
+# The note of a `stopped` row begins with the exception's type (bench.py's clocked); these are the harness's own.
+HARNESS_STOPS = ("Fatal:", "Stop:")
 
 
 def loaded_outcome(answered, fork_made, err):
@@ -127,6 +132,10 @@ def check(rows, min_n, neon=True):
             bad.append(f"{where}: {k} = {v} ({r['note']})")
         elif k == "consistent" and v != "1" and m != "cpreflink":
             bad.append(f"{where}: the fork is not a consistent point in time ({r['note']})")
+        elif k == "stopped" and not first:
+            bad.append(f"{where}: stopped outside a repeated attempt: {r['note']}")
+        elif k == "stopped" and r["note"].startswith(HARNESS_STOPS):
+            bad.append(f"{where}: stopped by the harness's own check, which a clock step does not excuse: {r['note']}")
         if first:
             continue
         if k == "forks_made" and not r["note"].startswith(("limit: ", "planned: ")):
@@ -156,6 +165,13 @@ def check(rows, min_n, neon=True):
         if count[(e, m, k)] < min_n:
             bad.append(f"{m} {e}: {k} has {count[(e, m, k)]} values, fewer than {min_n}")
     return bad
+
+
+def kept_stops(rows):
+    """The stopped attempts that the rules let pass (each repeated for its clock step), one line each."""
+    return [f"{r['method']} {r['experiment']} rep {r['rep']}: an attempt stopped by an exception, repeated for its "
+            f"clock step: {r['note']}" for r in rows if r["metric"] == "stopped"
+            and r["experiment"].endswith("_repeated") and not r["note"].startswith(HARNESS_STOPS)]
 
 
 def read(path):
@@ -257,6 +273,14 @@ def selftest():
             append(method="neon", experiment="loaded_repeated", metric="failed", note="no answer before the deadline"),
             append(method="neon", experiment="loaded_repeated", metric="clock_step_us", value="150000")),
         "a run that stopped": mutated(append(method="-", experiment="run", rep="-", metric="failed", note="Fatal")),
+        "an attempt stopped by the harness's own Stop, even with its clock step": mutated(
+            append(method="dump", experiment="loaded_repeated", metric="stopped", note="Stop: a reading kept moving"),
+            append(method="dump", experiment="loaded_repeated", metric="clock_step_us", value="150000")),
+        "an attempt stopped by the harness's own Fatal check, even with its clock step": mutated(
+            append(method="neon", experiment="loaded_repeated", metric="stopped", note="Fatal: no answer"),
+            append(method="neon", experiment="loaded_repeated", metric="clock_step_us", value="150000")),
+        "a stopped row outside a repeated attempt": mutated(
+            append(method="dump", experiment="loaded", metric="stopped", note="OperationalError: lost")),
         "no rows at all": [],
     }
     must_pass = {
@@ -273,7 +297,8 @@ def selftest():
             append(method="neon", experiment="idle_ckpt_repeated", metric="failed", note="no answer before the deadline"),
             append(method="neon", experiment="idle_ckpt_repeated", metric="clock_step_us", value="150000")),
         "an attempt stopped by an exception, kept with its clock step": mutated(
-            append(method="dump", experiment="loaded_repeated", metric="stopped", note="Stop: a reason"),
+            append(method="dump", experiment="loaded_repeated", metric="stopped",
+                   note="OperationalError: server closed the connection unexpectedly"),
             append(method="dump", experiment="loaded_repeated", metric="clock_step_us", value="150000")),
         "a first attempt's timings and disk figures are not gated": mutated(
             append(method="dump", experiment="idle_ckpt_repeated", metric="alloc_data_after_writes_bytes", value="-1000000"),
@@ -292,6 +317,10 @@ def selftest():
         res = check(rows, n)
         print(f"{'ok  ' if not res else 'MISS'} passes: {name}{': ' + res[0] if res else ''}")
         ok &= not res
+    kept = kept_stops(must_pass["an attempt stopped by an exception, kept with its clock step"])
+    good_note = len(kept) == 1 and "OperationalError" in kept[0]
+    print(f"{'ok  ' if good_note else 'MISS'} a stopped attempt that passes is printed as a note: {kept}")
+    ok &= good_note
     outcomes = {   # (answered, fork made, error): outcome under load
         "an answer": ((True, True, None), "answered"),
         "PostgreSQL's refusal, no fork made": ((False, False, refusal), "refused"),
@@ -313,9 +342,12 @@ def main():
         sys.exit(selftest())
     min_n = int(args[args.index("--min-n") + 1]) if "--min-n" in args else 5
     path = os.path.join(args[0], "raw.csv")
-    bad = check(read(path) if os.path.exists(path) else [], min_n, neon="--no-neon" not in args)
+    rows = read(path) if os.path.exists(path) else []
+    bad = check(rows, min_n, neon="--no-neon" not in args)
     for b in bad:
         print("CHECK FAILED:", b)
+    for k in kept_stops(rows):
+        print("NOTE:", k)
     if not bad:
         print("all checks passed")
     sys.exit(1 if bad else 0)

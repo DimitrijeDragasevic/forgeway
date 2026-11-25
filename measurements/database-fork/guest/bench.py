@@ -450,7 +450,9 @@ class Bench:
         """Run the unit fn (method, experiment and repetition name it); run it again once when the guest clock
         stepped inside the span fn set in self.span (else the whole unit), and with only_on_failure only when the
         unit also recorded a failure. A unit that raised an exception is run again once when the clock stepped
-        anywhere inside it, after cleanup(); with no step, or in the second attempt, the exception stops the run.
+        anywhere inside it, after cleanup(); with no step, in the second attempt, or when the exception is the
+        harness's own check (C.Fatal with harness_check: a reading that kept moving, a removed file held open, a
+        root disk without room, ...), which a clock step cannot cause, the exception stops the run.
         The first attempt's rows are kept under `<experiment>_repeated` with the step (clock_step_us), and an
         exception as a `stopped` row. A step in the second attempt of a unit that is repeated on any step fails the
         unit; a failure with no step stays a failure (check.py says which rules still apply to a first attempt)."""
@@ -467,6 +469,10 @@ class Bench:
             except BaseException:
                 self.rec.release()
                 raise
+            if exc is not None and isinstance(exc, C.Fatal) and exc.harness_check:
+                self.rec.release()
+                raise exc
+            self.clock.sample()     # a step just before the unit ended is recorded before it is looked for
             a, b = (m0, mono_ns()) if exc is not None or self.span is None else self.span
             steps = self.clock.between(a, b)
             if exc is not None and (not steps or attempt == 2):
@@ -483,9 +489,8 @@ class Bench:
                     self.rec("-", "clock", "-", "failed", 1, "flag",
                              f"{label}: the guest clock stepped in both attempts ({step_us} us in the second)")
                 return
-            if exc is not None:
-                self.rec(method, exp, rep, "stopped", 1, "flag", f"Stop: {exc}" if isinstance(exc, C.Stop)
-                         else self.rec.err_note(f"{type(exc).__name__}: {exc}"))
+            if exc is not None:     # the type is a class name; its message goes through err_note
+                self.rec(method, exp, rep, "stopped", 1, "flag", f"{type(exc).__name__}: {self.rec.err_note(exc)}")
             for m, e, rp in sorted({(r[1], r[2], r[3]) for r in self.rec.held}, key=str):
                 self.rec(m, e, rp, "clock_step_us", step_us, "us", f"{label}: the guest clock stepped inside the unit; repeated")
             self.rec.release("_repeated")
