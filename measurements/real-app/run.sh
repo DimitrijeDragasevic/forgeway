@@ -95,7 +95,9 @@ RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 CLEANUP_LIMIT=${MF_CLEANUP_LIMIT:-300}
 [[ $CLEANUP_LIMIT =~ ^[1-9][0-9]*$ ]] || die "MF_CLEANUP_LIMIT must be a number of seconds"
 
-DIRTY_START=$(slice_dirty)
+# Stages C and D count the other slices' tools they copy with the slice's files.
+dirty() { if [[ $STAGE == a ]]; then slice_dirty; else echo $(($(slice_dirty) + $(tools_dirty))); fi; }
+DIRTY_START=$(dirty)
 [[ $MODE == quick || $DIRTY_START == 0 ]] || die "refusing a full run: the slice has uncommitted changes"
 
 if [[ -n $NOTES ]]; then PRIV=$NOTES/$RUN_NAME; else PRIV=$SLICE/.runs/$RUN_NAME; fi
@@ -418,7 +420,7 @@ wait "$SAMPLER" 2>/dev/null || true
 SAMPLER=''
 machine_sample >> "$PRIV/machine-samples.txt"
 SAMPLES=$PRIV/machine-samples.txt
-DIRTY_END=$(slice_dirty)
+DIRTY_END=$(dirty)
 
 # ------------------------------------------------------------------ host record
 if pmlog=$(pmset -g log 2>/dev/null); then

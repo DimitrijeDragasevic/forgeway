@@ -194,6 +194,13 @@ fullrun bad-run-name MF_RUN_NAME=Bad_Run; refused bad-run-name "the run id must 
 touch "$S/untracked"
 fullrun dirty; refused dirty "refusing a full run: the slice has uncommitted changes"
 rm -f "$S/untracked"
+# Stages C and D copy the other slices' tools: an edit to one refuses their full run.
+echo changed >> "$REPO/browser-determinism/harness/run.js"
+fullrun dirty-harness -- --stage d; refused dirty-harness "refusing a full run: the slice has uncommitted changes"
+git -C "$REPO" checkout -q -- browser-determinism/harness/run.js
+touch "$REPO/record-replay/src/untracked"
+fullrun dirty-tools -- --stage c; refused dirty-tools "refusing a full run: the slice has uncommitted changes"
+rm -f "$REPO/record-replay/src/untracked"
 mkdir -p "$S/.runs/private-exists"
 fullrun private-exists; refused private-exists "the run's private folder exists already"
 fullrun yq-fail FAKE_LIMA=yq_fail; refused yq-fail "reading lima.yaml failed"

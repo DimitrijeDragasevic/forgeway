@@ -313,7 +313,10 @@ server runs that has a database.
 (`measurements/record-replay`) and slice 4's harness
 (`measurements/browser-determinism/harness`) into `/opt/mf-cd` in the VM at every
 run. Slice 4 is not on this branch yet, so its harness is read from its commit
-(`SLICE4_COMMIT` in `run.sh`) when its folder is missing. `guest/setup-cd.sh`, run in
+(`SLICE4_COMMIT` in `run.sh`) when its folder is missing. Those tools count as the
+slice's files for stages C and D: a full run refuses uncommitted changes to them, and
+a change during the run rejects it, so a full run measures the tools of its commit
+(stage A does not copy them and does not count them). `guest/setup-cd.sh`, run in
 a route window, builds slice 3's boundary (Go) and its clock and random preload
 library (C), and installs the Playwright version slice 4 measured with (1.65.1) and
 its Chromium builds. Its marker names a hash of `setup-cd.sh` and slice 3's tools, so
@@ -801,7 +804,9 @@ outside one. Its scenarios:
   and the VM stopped;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
-  a bad run name, uncommitted slice files, an existing private folder, `lima.yaml`
+  a bad run name, uncommitted slice files, an uncommitted change to slice 4's harness
+  (stage D) or an untracked file in slice 3's sources (stage C), an existing private
+  folder, `lima.yaml`
   unreadable, the boot provision not updated, the VM not starting, setup or install
   failing, the route check failing, an earlier stage still
   running, a stage without an exit file, an exit file from another run, the fetch
