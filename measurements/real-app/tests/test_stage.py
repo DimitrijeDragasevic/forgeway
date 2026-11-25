@@ -9,6 +9,7 @@ stage still ends with its checks and summary written, and that every sentence th
 summary can hold and every fixed string mf.py writes is in the vocabulary.
 """
 import ast
+import dis
 import json
 import os
 import shutil
@@ -399,8 +400,9 @@ def output_literals(src):
 
 
 def code_lines(code):
-    """The lines of a function, and of the functions defined in it, that run code."""
-    lines = {ln for _, _, ln in code.co_lines() if ln is not None and ln != code.co_firstlineno}
+    """The lines of a function, and of the functions defined in it, that run code
+    (dis.findlinestarts, which Python 3.9, the system Python of macOS, has too)."""
+    lines = {ln for _, ln in dis.findlinestarts(code) if ln is not None and ln != code.co_firstlineno}
     for c in code.co_consts:
         if isinstance(c, types.CodeType):
             lines |= code_lines(c)

@@ -35,6 +35,9 @@ python3 -I tests/test_stage.py      # the install record, the stage's end, the s
 ./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
 ```
 
+The Python tests run under Python 3.9 or later, so under the system `/usr/bin/python3`
+of macOS too.
+
 Requirements on the host: Lima 2.x with the vz driver, `jq`, `perl`, and mains power.
 Nothing is installed on the host. The first run creates the VM `mf-real-app` from
 `lima.yaml` and its 60 GiB data disk `mf-real-app-data`. The tools inside the VM are
