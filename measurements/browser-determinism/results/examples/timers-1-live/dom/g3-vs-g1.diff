@@ -1,0 +1,16 @@
+--- g1 run-000
++++ g3 run-002
+@@ -12,9 +12,9 @@
+ </head>
+ <body>
+ <div id="count">count: 10</div>
+-<div id="clock">now: 2026-11-25T00:55:37.362Z</div>
+-<div id="frames">frames: 62</div>
+-<div id="box" style="left: 258.125px;">
++<div id="clock">now: 2026-11-25T00:58:07.165Z</div>
++<div id="frames">frames: 63</div>
++<div id="box" style="left: 260.075px;">
+ </div>
+ <div id="css">
+ </div>
+

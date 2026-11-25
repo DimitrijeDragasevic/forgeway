@@ -1,0 +1,3 @@
+commit: 5dfca3ea169ebf3a35abc136f4e02a6281b310b7
+uncommitted changes in site harness test vm run.sh: none
+sources hash (SHA-256 of the SHA-256 list of the 31 files git lists in site harness test vm, and run.sh): 07b65140dd1605eb3117a249d365e19ccf4f1bf112381503cacf2a8501062cee

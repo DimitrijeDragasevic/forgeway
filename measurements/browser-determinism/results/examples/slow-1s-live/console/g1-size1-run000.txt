@@ -1,0 +1,16 @@
+log: arrived 3
+log: arrived 7
+log: arrived 4
+log: arrived 6
+log: arrived 5
+log: arrived 8
+log: arrived 2
+log: detail 5
+log: detail 6
+log: arrived 1
+log: detail 3
+log: detail 7
+log: detail 4
+log: detail 1
+log: detail 2
+log: detail 8

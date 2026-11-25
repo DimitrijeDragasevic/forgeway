@@ -1,0 +1,13 @@
+--- g1 run-000
++++ g2 run-052
+@@ -10,8 +10,8 @@
+ GET http://127.0.0.1:8765/api/detail?id=1
+ GET http://127.0.0.1:8765/api/detail?id=2
+ GET http://127.0.0.1:8765/api/detail?id=3
+-GET http://127.0.0.1:8765/api/detail?id=4
+ GET http://127.0.0.1:8765/api/detail?id=5
++GET http://127.0.0.1:8765/api/detail?id=4
+ GET http://127.0.0.1:8765/api/detail?id=6
+ GET http://127.0.0.1:8765/api/detail?id=7
+ GET http://127.0.0.1:8765/api/detail?id=8
+

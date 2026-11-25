@@ -1,0 +1,20 @@
+--- g1 run-000
++++ g3 run-002
+@@ -1,8 +1,8 @@
+-log: Math.random 0.6111591393179576
+-log: Math.random 0.6579664818810014
+-log: Date.now 1795568143009
+-log: new Date 2026-11-25T00:55:43.009Z
+-log: performance.now 12.100000000093132
+-log: randomUUID 62b86b4b-8c8c-4d1f-b374-c3695d616e35
+-log: getRandomValues 59,245,196,58,132,253,138,181
+-log: Intl time 12:55:43 AM UTC
++log: Math.random 0.008666486797758721
++log: Math.random 0.599065160107538
++log: Date.now 1795568292988
++log: new Date 2026-11-25T00:58:12.988Z
++log: performance.now 8.899999999906868
++log: randomUUID 575f069b-86d1-4458-b6a1-c3a838241bb6
++log: getRandomValues 119,36,232,50,43,50,233,59
++log: Intl time 12:58:12 AM UTC
+

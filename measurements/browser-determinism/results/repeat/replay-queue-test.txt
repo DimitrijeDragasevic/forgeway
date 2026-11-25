@@ -1,0 +1,15 @@
+ok: recorded order and delay, real clock B@56 A@103 C@400
+ok: recorded order and delay, stepped clock B@50 A@100 C@400
+ok: same-turn answers released one at a time Z@30 Y@50 X@70 W@90 V@110 U@130 T@150 S@170
+ok: gap 0 releases one at a time
+ok: bounded wait from the start of the wait -> replay: GET http://h/B (fetch), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it @ 5300
+ok: renderer-made request is not held against page-made answers S@60 I@95
+ok: total order keeps the image in order -> replay: GET http://h/I (image), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it
+ok: pending renderer answers keep recorded order J@30 K@50
+ok: renderer answer does not wait for an unmade request
+ok: one lane for page-made and renderer-made answers, lower _arrival first A@5 R@25 P@45
+ok: the first failure and its kind are kept: a stall, then a refused request -> stall
+ok: unknown request -> replay: request not in the recording: GET http://h/X
+ok: unrequested recorded entries are not a failure
+ok: recording without _arrival refused
+14 cases passed

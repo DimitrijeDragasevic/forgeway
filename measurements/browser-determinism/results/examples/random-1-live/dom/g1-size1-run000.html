@@ -1,0 +1,23 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>random</title>
+<style>body{margin:0;padding:24px;font:16px monospace}canvas{display:block;margin-top:12px}</style></head><body>
+<pre id="out">Math.random: 0.6111591393179576
+Math.random: 0.6579664818810014
+Date.now: 1795568143009
+new Date: 2026-11-25T00:55:43.009Z
+performance.now: 12.100000000093132
+randomUUID: 62b86b4b-8c8c-4d1f-b374-c3695d616e35
+getRandomValues: 59,245,196,58,132,253,138,181
+Intl time: 12:55:43 AM UTC</pre><canvas id="c" width="400" height="80"></canvas>
+<script>
+const lines = [];
+const log = (k, v) => { lines.push(k + ': ' + v); console.log(k, v); };
+log('Math.random', Math.random()); log('Math.random', Math.random());
+log('Date.now', Date.now()); log('new Date', new Date().toISOString()); log('performance.now', performance.now());
+log('randomUUID', crypto.randomUUID());
+log('getRandomValues', Array.from(crypto.getRandomValues(new Uint8Array(8))).join(','));
+log('Intl time', new Intl.DateTimeFormat('en-US', { timeStyle: 'long' }).format(new Date()));
+document.getElementById('out').textContent = lines.join('\n');
+const g = document.getElementById('c').getContext('2d');
+for (let i = 0; i < 20; i++) { g.fillStyle = 'hsl(' + Math.floor(Math.random() * 360) + ',70%,50%)'; g.fillRect(i * 20, Math.random() * 40, 18, 18 + Math.random() * 20); }
+</script>
+</body></html>

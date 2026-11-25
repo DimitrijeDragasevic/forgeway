@@ -1,0 +1,13 @@
+--- g1 run-000
++++ g2 run-016
+@@ -15,8 +15,8 @@
+ <li>item 6 nonce 890783</li>
+ <li>item 7 nonce 207147</li>
+ <li>item 8 nonce 147434</li>
+-<li>detail 1 nonce 920072</li>
+ <li>detail 2 nonce 410507</li>
++<li>detail 1 nonce 920072</li>
+ <li>detail 3 nonce 934084</li>
+ <li>detail 4 nonce 140973</li>
+ <li>detail 5 nonce 455283</li>
+

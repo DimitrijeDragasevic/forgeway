@@ -2,7 +2,108 @@
 
 **Question.** Does a browser produce the same result on every run of the same page, and which controls are needed to make it do so?
 
-**Status.** The method and the code are in place. There is no accepted full run yet, so `results/` does not exist and this README has no results table. The table, the controls table and any statement about what a control does arrive with the accepted full run. Every figure in this README comes from runs made while other measurement machines were running on the same host, so each one is provisional until the full run replaces it.
+**Status.** One accepted full run (`results/`) and its accepted repeat (`results/repeat/`), both of commit `5dfca3e`. "Results" gives their figures and the conditions they were made under.
+
+## Results
+
+Both runs are of commit `5dfca3ea169ebf3a35abc136f4e02a6281b310b7` with sources hash `07b65140dd1605eb3117a249d365e19ccf4f1bf112381503cacf2a8501062cee` (`source.txt` of each run). Versions are in `versions.txt`: Ubuntu 24.04.5 on Linux 6.8 aarch64, Node 22.11.0, Playwright 1.65.1, both Chromium builds 159.0.8154.6. Times are host local time (UTC+1), on 2026-11-25.
+
+| run | window (`source.txt`) | files |
+|---|---|---|
+| first run | 01:24:37 .. 04:02:55 | `results/` |
+| repeat | 14:02:39 .. 16:42:40 | `results/repeat/`; it replays the first run's recordings, checked against `har-hash.json` (`repeat/comparison.md`) |
+
+### Run conditions
+
+Neither run had the host to itself or on mains power from start to end. The power source at start and end and the machine samples are in each run's `host-power.txt`; the rest was read from `pmset -g log` on the day of the runs:
+
+```
+pmset -g log | awk '$1" "$2 >= "2026-11-25 01:24:37" && $1" "$2 <= "2026-11-25 04:02:55"' > window.txt   # the repeat: 14:02:39 .. 16:42:40
+awk '$4=="Sleep" || $4=="Wake" || $4=="DarkWake"' window.txt                  # host sleep and wake entries
+grep -E 'Using (Batt|AC)' window.txt                                           # power source, as marked in assertion summaries
+grep 'NoDisplaySleepAssertion' window.txt | grep 'Google Chrome'               # Chrome video wake locks (Created / Released)
+```
+
+- **First run.** It started on AC power (100%, charged) and was on battery from 02:52:58 (the first `Using Batt` line in the window) to its end (89%, discharging, `host-power.txt`). The host was in use: Chrome held video wake locks at 01:31:52–01:34:35, 02:33:32–02:33:53, 02:38:52–02:41:20 and 02:44:25–02:44:31. No Sleep, Wake or DarkWake entry in the window. 314 machine samples, at most 31 s apart: the first, taken before the VM had started, shows no machine running, and the other 313 show only `mf-browser-determinism`.
+- **Repeat.** It started on AC power (94%, charging) and ended on AC power (100%, charged, `host-power.txt`). `pmset -g log` marks AC at 15:51:51, battery at 15:57:54 and AC again at 15:58:13, so the host was on battery for a short interval that began between 15:51:51 and 15:57:54 and ended by 15:58:13. The host was in use: Chrome held video wake locks at 14:00:12–14:08:10 (taken before the run started, so the window shows only its release), 14:25:30–14:33:59, 14:35:00–14:45:35 and 15:16:11–15:16:42. No Sleep, Wake or DarkWake entry in the window. 318 machine samples, at most 31 s apart: the first shows no machine running, and the other 317 show only `mf-browser-determinism`.
+
+### What the runs measured
+
+Each cell is runs identical to run 0 / largest group / distinct outcomes, over 100 runs. "first → repeat" is given where the two runs differ.
+
+| figure | first run | repeat | source (in each run's directory) |
+|---|---|---|---|
+| cells, runs per cell, failed runs | 235, 100, 0 | 235, 100, 0 | `checks.txt`; `table.md`, main table |
+| `analyze.js` checks | 502 ok, 0 failed, 0 notes | 502 ok, 0 failed, 0 notes | `checks.txt` |
+| release-gap checks before the long cells | 9 ok, 0 failed | 9 ok, 0 failed | `controls-checks.txt` |
+| cells left out after the tryout | `app` r3 (R+X) in modes 4v, 4 and 5: every try stalled on `learn.json`; R+X was 1 of 40 live visits | the same 3 | `checks.txt`; `table.md`, "Cells left out of the long runs" |
+| tried cells, of them tried twice | 414, 0 | 414, 0 | `table.md`, "Cells left out of the long runs" |
+| order series in 4v, 4 and 5 | every try stalled only for `app`'s single R+X order; every try passed for every other order (`app`: 6 none and 31 R; `slow`: 40; the other pages: 1 each) | the same | `table.md`, "Order series" |
+| distinct recorded orders of 40 live visits | `static`, `timers`, `random` 1; `slow` 40; `app` 38 (visits: none 6, R 33, X 0, R+X 1) | the first run's recordings | `har/recordings.md` |
+| `static`, every mode, all four | 100 / 100 / 1 | the same | `table.md`, main table |
+| `timers`, all four: mode 4; modes 5 and 5h | 100 / 100 / 1; 99 / 99 / 2 and 98 / 98 / 2 | 100 / 100 / 1; 100 / 100 / 1 and 100 / 100 / 1 | `table.md`, main table |
+| `timers`, screenshot: modes 3h, 3, 3s, 4v | 7 / 10 / 24, 2 / 9 / 23, 12 / 13 / 14, 9 / 23 / 16 | 14 / 23 / 16, 22 / 22 / 16, 16 / 22 / 11, 14 / 15 / 28 | `table.md`, main table |
+| `random`, all four: modes 3h, 3, 3s, 5, 5h | 100 / 100 / 1 | the same | `table.md`, main table |
+| `random`, all four: modes 4v, 4f, 4 (no injected random) | 1 / 1 / 100 | the same | `table.md`, main table |
+| `slow`, all four, recordings with one outcome in every run: modes 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4, 5 | 8 of 8 | the same | `table.md`, "Spread over recordings" |
+| `slow`, all four, largest group over 8 recordings: modes 2, 3h, 5h (Playwright's HAR replay) | 68–88, 74–88, 75–86 | 76–91, 73–87, 76–90 | `table.md`, "Spread over recordings" |
+| `app`, all four, recordings with one outcome in every run: modes 4v, 4, 5; mode 5h | 7 of 7 (r3 left out); 8 of 8 | the same | `table.md`, "Spread over recordings" |
+| `app`, request order, no controls: modes 1, 1s | 53 / 53 / 2, 60 / 60 / 2 | 60 / 60 / 2, 70 / 70 / 2 | `table.md`, main table |
+| `app`, request order, largest group over 8 recordings: modes 3h, 3, 3s | 65–80, 52–99, 56–95 | 61–71, 50–98, 57–98 | `table.md`, "Spread over recordings" |
+| `app`, serialised page, modes without an injected clock or virtual time (1, 2, 2o, 2ot, 1s, 2os, 4f) | 1 / 1 / 100 in every cell | the same | `table.md`, main table and "Spread over recordings" |
+
+- The two values of `app`'s request order with no controls differ in where the request for `bg.png` falls against the request for `learn.json` (`examples/app-1s-live/requests/g2-vs-g1.diff`, first run).
+- In the first run, `app`'s console took a second value in two cells (1s live and 2 r1, 99 / 99 / 2 each); in both, the one differing run logged Chromium's line `info: Autofocus processing was blocked because a document already has a focused element.` (`examples/app-1s-live/console/g2-vs-g1.diff`, `examples/app-2-r1/console/g2-vs-g1.diff`). The repeat's examples are not committed.
+
+### Controls
+
+From `controls.json` of each run; "first / repeat" where the two differ.
+
+| control | full build | shell build |
+|---|---|---|
+| `page.clock` `install(T)` then `pauseAt(T+100)` at once: `performance.now()` at load, 5 launches | 2, 1, 1, 1, 1 / 1, 0, 1, 1, 1 | 1, 2, 1, 1, 1 / 3, 1, 0, 1, 1 |
+| `install(T)`, 50 ms of host time, `pauseAt(T+100)`: `performance.now()` at load | 51 / 52 | 56 / 55 |
+| `pauseAt(T)` alone: `performance.now()` and `Date.now() - T`, 5 launches | 0/0 in every launch | 0/0 in every launch |
+| `routeFromHAR` and the ordered replay on `static` | title `static`, no replay failure | the same |
+| favicon under `routeFromHAR`: server hits / `request` event / `page.route` | 0 / 0 / 0 | 0 / 0 / 0 |
+| virtual time, no frame control, 1024 virtual ms on `timers` | `complete`, 10 intervals, 3 frames | `complete`, 10 intervals, 2 frames |
+| virtual time paused, no frame control: `page.screenshot()`; unforced click | returns; lands | returns; lands |
+| `HeadlessExperimental.beginFrame` with a screenshot | not found, with every flag set tried | works only with `--enable-begin-frame-control` and `--run-all-compositor-stages-before-draw` together, or `--deterministic-mode`; refused otherwise |
+| `page.screenshot()` | returns with every flag set tried | does not return in 10 s whenever `--enable-begin-frame-control` is set (alone, with the other flag, or through `--deterministic-mode`) |
+| unforced click under `--deterministic-mode`: frames every 16 ms of real time; virtual time with frames only between actions | lands; `beginFrame` not found | lands; `page.click` times out after 5000 ms |
+| `--js-flags=--random-seed=42`, 3 launches: `Math.random()`; `crypto.getRandomValues()` | the same value in all 3; a different value in each | the same |
+| `app`, `bg.png` answered third, virtual time with frame control: one total order; separate orders | — | 10 of 10 stalled on `bg.png`; 0 of 10 stalled |
+| `app`, `learn.json` answered right after `base.js`: modes 2os, 4v, 4 | — | 0, 10 and 10 of 10 stalled, the stalls on `learn.json` |
+| `app` recorded 5 times under virtual time without frame control | — | every recording class R; 0 of 45 replays in 4v, 4 and 5 stalled |
+
+Release-gap series on `slow`, runs consumed in release order out of 200, first / repeat (`versions.txt`, "release gap series"; `controls.json`, `gapSeries`). Every run was released in recorded order and none failed; at 5, 10 and 20 ms every series in both runs had 200.
+
+| build | recording | 0 ms | 1 ms | 2 ms |
+|---|---|---|---|---|
+| full | `r1` | 199 / 196 | 200 / 200 | 200 / 200 |
+| full | made-up | 186 / 188 | 197 / 197 | 200 / 200 |
+| shell | `r1` | 198 / 198 | 200 / 200 | 200 / 199 |
+| shell | made-up | 195 / 186 | 199 / 199 | 200 / 200 |
+
+### Run against repeat
+
+`repeat/comparison.md` compares the two runs cell by cell on the three measures: of 235 cells, 148 have all three measures the same on every signal, and 965 of 1175 cell signals are the same. The cells left out after the tryout are the same three in both runs (`app` 4v r3, 4 r3, 5 r3), and the order series is the same (`table.md`, "Order series", of each run). Checks, release-gap checks and failed runs are as in the table above.
+
+Cells with one outcome in every run, counted per signal from each run's `summary.json` (distinct outcomes 1, no failed run):
+
+| signal | in both runs | first run only | repeat only | in neither |
+|---|---|---|---|---|
+| screenshot | 187 | 0 | 2 (`timers` 5, 5h) | 46 |
+| serialised page | 148 | 0 | 2 (`timers` 5, 5h) | 85 |
+| request order | 151 | 0 | 1 (`app` 2ot r2: 98 / 98 / 2 → 100 / 100 / 1) | 83 |
+| console | 194 | 4 (`app` 2 r2, 2 r3, 3h r1; `timers` 4f) | 2 (`app` 1s live, 2 r1) | 35 |
+| all four | 121 | 0 | 2 (`timers` 5, 5h) | 112 |
+
+Every console cell that changed between one and two outcomes did so by one or two runs of 100 (99 / 99 / 2 or 98 / 98 / 2 in the other run, `repeat/comparison.md`).
+
+### Which figures depend on host speed
+
+The figures that changed between the runs come from cells where real time decides an order or a frame: `slow` under Playwright's HAR replay (modes 2, 3h, 5h, which answer at once, so arrival order follows the host) and with no controls; `app`'s request order in every mode with real-time scripts (1, 1s, 2, 2o, 2ot, 3h, 3, 2os, 3s, 4f); `timers`' screenshot in 3h, 3, 3s (the Playwright clock advanced in slices with real waits between them) and in 4v; the release-gap series at 0 to 2 ms; and the clock rows that include host time. These are figures for this host under the conditions above, not constants of the controls. The 100 / 100 / 1 cells under the ordered replay with injected or virtual time (`slow` in 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4, 5; `app` in 4v, 4, 5 and 5h; `random` in 3h, 3, 3s, 5 and 5h; `timers` 4) were 100 / 100 / 1 in both runs, with the exceptions in the table above. The three left-out cells were judged after the ordered replay's bounded wait of 5000 ms of real time and were the same in both runs.
 
 ## What is run
 
@@ -153,7 +254,7 @@ The reason is stored in `runs.jsonl` and in the cell's `errors.txt`.
 `harness/analyze.js` fails the measurement when:
 
 - a cell (page, mode, recording) does not have exactly runs 0 to N-1;
-- in a full run, a signal listed in `PAGES.varies` takes a single value in mode 1 or mode 1s. A quick run writes a `note:` line for it to `checks.txt` instead (for example `note: app mode 1s shows 1 value in requests over 5 successful runs; a quick run is too few runs to require more than one`) and is not rejected for it: some of this variation is rare (app's request order with no controls differed in 4 of 20 quick-run runs in modes 1 and 1s), so 5 runs show one value about one time in three, while 100 runs almost never do;
+- in a full run, a signal listed in `PAGES.varies` takes a single value in mode 1 or mode 1s. A quick run writes a `note:` line for it to `checks.txt` instead (for example `note: app mode 1s shows 1 value in requests over 5 successful runs; a quick run is too few runs to require more than one`) and is not rejected for it: some of this variation splits the runs unevenly, so 5 runs can all fall in one group. `app`'s request order with no controls took 2 values in each full run, with 47 of 100 runs outside the largest group in mode 1 and 40 in mode 1s in the first run, and 40 and 30 in the repeat (`results/table.md` and `results/repeat/table.md`, main table, request order);
 - a cell has more than max(1, 5%) failed runs;
 - in the controls series at `RELEASE_GAP_MS`, on either build and either recording of `slow`, more than max(1, 5%) runs gave no result, or a run with a result was not released in recorded order or not consumed in release order (`harness/controls-check.js`);
 - a full run has other than 100 runs (`FULL_RUNS`) per cell, or its cells are not exactly every page in every mode with every chosen recording, less the cells the tryout left out;
@@ -223,7 +324,7 @@ The raw files of every run stay in the VM until the next run.
   - `learn.json` answered right after `base.js`, under the replay and time of modes 2os, 4v and 4: how many runs stalled, and each outcome (see "Virtual time and the recorded order").
 - Shell build: 5 recordings of `app` made under virtual time without frame control, the class of each, and each replayed 3 times in each of modes 4v, 4 and 5: how many stalled, and each outcome.
 
-The table in this README is filled from `controls.json` of the accepted full run.
+Each run writes its rows to `controls.json`; "Controls" under "Results" gives those of the full run and its repeat.
 
 ## How to run
 
@@ -259,4 +360,6 @@ A quick run applies the checks of a full run, except that it does not require 10
 - Five pages. `<img>` elements and their load events, iframes, WebSockets, workers, `fetch` timeouts and a recording made on another day are not tested.
 - One series of 40 live visits per page, made in one `run.sh` call on one day; the long cells replay up to 8 of its distinct orders per page, and the tryout tries the rest only a few times in modes 4v, 4 and 5. A class that did not occur in the series is not measured (`recordings.md` names it).
 - A page that makes a request only after virtual time has passed, such as a timer callback that fetches, is not among the pages. `app` makes a request (`learn.json`) only after its scripts have run, and stalls under virtual time with a recording that answered it before later scripts (see "Virtual time and the recorded order"). Whether a timer that fetches behaves the same is not tested.
+- Two full runs, on one day, on a host that was in use during both and on battery for part of each (see "Run conditions"). How the timing-dependent figures move on an idle host, under heavier load or on another host is not measured; the repeat shows only that they move between two runs on this one.
+- The three left-out cells were judged after a bounded wait of 5000 ms of real time. Whether a longer wait lets them pass is not tested.
 - A cause is stated only where a saved result or a cited source shows it.

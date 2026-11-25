@@ -1,0 +1,679 @@
+{
+  "playwright": "1.65.1",
+  "builds": {
+    "chromium (full, new headless)": "159.0.8154.6",
+    "chrome-headless-shell": "159.0.8154.6"
+  },
+  "gapSeries": [
+    {
+      "recording": "r1",
+      "build": "full",
+      "gapMs": 0,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 196,
+      "distinctConsoleOrders": 5,
+      "largestGroup": 196
+    },
+    {
+      "recording": "r1",
+      "build": "full",
+      "gapMs": 1,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "full",
+      "gapMs": 2,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "full",
+      "gapMs": 5,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "full",
+      "gapMs": 10,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "full",
+      "gapMs": 20,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 0,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 188,
+      "distinctConsoleOrders": 12,
+      "largestGroup": 188
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 1,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 197,
+      "distinctConsoleOrders": 4,
+      "largestGroup": 197
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 2,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 5,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 10,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 20,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "shell",
+      "gapMs": 0,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 198,
+      "distinctConsoleOrders": 3,
+      "largestGroup": 198
+    },
+    {
+      "recording": "r1",
+      "build": "shell",
+      "gapMs": 1,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "shell",
+      "gapMs": 2,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 199,
+      "distinctConsoleOrders": 2,
+      "largestGroup": 199
+    },
+    {
+      "recording": "r1",
+      "build": "shell",
+      "gapMs": 5,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "shell",
+      "gapMs": 10,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "shell",
+      "gapMs": 20,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "shell",
+      "gapMs": 0,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 186,
+      "distinctConsoleOrders": 14,
+      "largestGroup": 186
+    },
+    {
+      "recording": "made-up",
+      "build": "shell",
+      "gapMs": 1,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 199,
+      "distinctConsoleOrders": 2,
+      "largestGroup": 199
+    },
+    {
+      "recording": "made-up",
+      "build": "shell",
+      "gapMs": 2,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "shell",
+      "gapMs": 5,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "shell",
+      "gapMs": 10,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "shell",
+      "gapMs": 20,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    }
+  ],
+  "rows": [
+    {
+      "build": "chromium (full, new headless)",
+      "control": "page.clock install(T) then pauseAt(T+100) at once: performance.now() at load, 5 launches",
+      "result": "1, 0, 1, 1, 1"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "page.clock install(T), 50 ms of host time, pauseAt(T+100): performance.now() at load",
+      "result": "52"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "page.clock pauseAt(T) alone: performance.now() and Date.now() - T at load, 5 launches",
+      "result": "0/0, 0/0, 0/0, 0/0, 0/0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "routeFromHAR: static page title",
+      "result": "static"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay: static page title, replay failure",
+      "result": "static, none"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "favicon under routeFromHAR: server hits / in request event / seen by page.route",
+      "result": "0 / 0 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, r1 recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "196 / 200 / 5 / 196 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, r1 recording, release gap 1 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, r1 recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, r1 recording, release gap 5 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, r1 recording, release gap 10 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, r1 recording, release gap 20 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, made-up recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "188 / 200 / 12 / 188 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, made-up recording, release gap 1 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "197 / 200 / 4 / 197 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, made-up recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, made-up recording, release gap 5 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, made-up recording, release gap 10 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "ordered replay on slow, made-up recording, release gap 20 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "virtual time, no frame control: readyState, setInterval count, rAF count after 1024 virtual ms on timers",
+      "result": "complete, count: 10, frames: 3"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "virtual time paused, no frame control: page.screenshot()",
+      "result": "bytes=204984"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "virtual time paused, no frame control: unforced click lands",
+      "result": "class=completed"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "HeadlessExperimental.beginFrame with screenshot, no flags",
+      "result": "error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "page.screenshot(), no flags",
+      "result": "bytes=204984"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "HeadlessExperimental.beginFrame with screenshot, --enable-begin-frame-control",
+      "result": "error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "page.screenshot(), --enable-begin-frame-control",
+      "result": "bytes=204984"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "HeadlessExperimental.beginFrame with screenshot, --run-all-compositor-stages-before-draw",
+      "result": "error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "page.screenshot(), --run-all-compositor-stages-before-draw",
+      "result": "bytes=204984"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "HeadlessExperimental.beginFrame with screenshot, --enable-begin-frame-control --run-all-compositor-stages-before-draw",
+      "result": "error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "page.screenshot(), --enable-begin-frame-control --run-all-compositor-stages-before-draw",
+      "result": "bytes=204984"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "HeadlessExperimental.beginFrame with screenshot, --deterministic-mode",
+      "result": "error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "page.screenshot(), --deterministic-mode",
+      "result": "bytes=204984"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "--deterministic-mode, frames issued every 16 ms of real time: unforced click lands",
+      "result": "class=completed"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "--deterministic-mode with virtual time, frames only between actions: unforced click",
+      "result": "error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "--js-flags=--random-seed=42: Math.random() in 3 launches",
+      "result": "0.22876995452731475, 0.22876995452731475, 0.22876995452731475"
+    },
+    {
+      "build": "chromium (full, new headless)",
+      "control": "--js-flags=--random-seed=42: crypto.getRandomValues(4 bytes) in 3 launches",
+      "result": "228.72.235.210, 238.160.182.74, 116.57.122.21"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "page.clock install(T) then pauseAt(T+100) at once: performance.now() at load, 5 launches",
+      "result": "3, 1, 0, 1, 1"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "page.clock install(T), 50 ms of host time, pauseAt(T+100): performance.now() at load",
+      "result": "55"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "page.clock pauseAt(T) alone: performance.now() and Date.now() - T at load, 5 launches",
+      "result": "0/0, 0/0, 0/0, 0/0, 0/0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "routeFromHAR: static page title",
+      "result": "static"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay: static page title, replay failure",
+      "result": "static, none"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "favicon under routeFromHAR: server hits / in request event / seen by page.route",
+      "result": "0 / 0 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, r1 recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "198 / 200 / 3 / 198 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, r1 recording, release gap 1 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, r1 recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "199 / 200 / 2 / 199 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, r1 recording, release gap 5 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, r1 recording, release gap 10 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, r1 recording, release gap 20 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, made-up recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "186 / 200 / 14 / 186 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, made-up recording, release gap 1 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "199 / 200 / 2 / 199 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, made-up recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, made-up recording, release gap 5 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, made-up recording, release gap 10 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "ordered replay on slow, made-up recording, release gap 20 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
+      "result": "200 / 200 / 1 / 200 / 0"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "app, made-up order with bg.png answered third of 12 (in the recorded live series (har/recordings.json) bg.png was answered third in 20 of 40 visits, and the whole order occurred in 2 of 40 visits), one total order (mode 2ot's replay), virtual time with frame control, 10 runs: runs stalled, and each outcome",
+      "result": "stalled 10 of 10; 10 x replay: GET http://127.0.0.1:8765/app/bower_components/todomvc-common/bg.png (image), next in recorded order, was not requested within 5000 ms while 8 answer(s) waited for it"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "app, made-up order with bg.png answered third of 12 (in the recorded live series (har/recordings.json) bg.png was answered third in 20 of 40 visits, and the whole order occurred in 2 of 40 visits), the separate orders (mode 4's replay), virtual time with frame control, 10 runs: runs stalled, and each outcome",
+      "result": "stalled 0 of 10; 10 x no stall"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 1 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 2os's replay and time, 10 runs: runs stalled, and each outcome",
+      "result": "stalled 0 of 10; 10 x no stall"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 1 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 4v's replay and time, 10 runs: runs stalled, and each outcome",
+      "result": "stalled 10 of 10; 10 x replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 7 answer(s) waited for it"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 1 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 4's replay and time, 10 runs: runs stalled, and each outcome",
+      "result": "stalled 10 of 10; 10 x replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 7 answer(s) waited for it"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "app recorded under virtual time without frame control (mode 4v's time, shell build), 5 visits: per recording, its class and, replayed 3 runs in each of modes 4v, 4, 5, the runs that stalled; then each outcome",
+      "result": "visit 0 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; visit 1 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; visit 2 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; visit 3 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; visit 4 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; outcomes: 45 x no stall"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "virtual time, no frame control: readyState, setInterval count, rAF count after 1024 virtual ms on timers",
+      "result": "complete, count: 10, frames: 2"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "virtual time paused, no frame control: page.screenshot()",
+      "result": "bytes=204966"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "virtual time paused, no frame control: unforced click lands",
+      "result": "class=completed"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "HeadlessExperimental.beginFrame with screenshot, no flags",
+      "result": "error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): Command is only supported if BeginFrameControl is enabled."
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "page.screenshot(), no flags",
+      "result": "bytes=204966"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "HeadlessExperimental.beginFrame with screenshot, --enable-begin-frame-control",
+      "result": "error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): Command is only supported with --run-all-compositor-stages-before-draw, see https://goo.gle/chrome-headless-rendering for more info."
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "page.screenshot(), --enable-begin-frame-control",
+      "result": "error: page.screenshot() did not return in 10 s"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "HeadlessExperimental.beginFrame with screenshot, --run-all-compositor-stages-before-draw",
+      "result": "error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): Command is only supported if BeginFrameControl is enabled."
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "page.screenshot(), --run-all-compositor-stages-before-draw",
+      "result": "bytes=204966"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "HeadlessExperimental.beginFrame with screenshot, --enable-begin-frame-control --run-all-compositor-stages-before-draw",
+      "result": "screenshot base64 length=273288"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "page.screenshot(), --enable-begin-frame-control --run-all-compositor-stages-before-draw",
+      "result": "error: page.screenshot() did not return in 10 s"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "HeadlessExperimental.beginFrame with screenshot, --deterministic-mode",
+      "result": "screenshot base64 length=273288"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "page.screenshot(), --deterministic-mode",
+      "result": "error: page.screenshot() did not return in 10 s"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "--deterministic-mode, frames issued every 16 ms of real time: unforced click lands",
+      "result": "class=completed"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "--deterministic-mode with virtual time, frames only between actions: unforced click",
+      "result": "error: page.click: Timeout 5000ms exceeded."
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "--js-flags=--random-seed=42: Math.random() in 3 launches",
+      "result": "0.22876995452731475, 0.22876995452731475, 0.22876995452731475"
+    },
+    {
+      "build": "chrome-headless-shell",
+      "control": "--js-flags=--random-seed=42: crypto.getRandomValues(4 bytes) in 3 launches",
+      "result": "78.222.177.255, 244.211.219.205, 28.104.173.79"
+    }
+  ]
+}

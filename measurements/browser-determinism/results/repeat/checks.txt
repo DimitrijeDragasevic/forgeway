@@ -1,0 +1,505 @@
+check ok: app mode 1s recording live has exactly runs 0..99
+check ok: app mode 1 recording live has exactly runs 0..99
+check ok: app mode 2os recording r1 has exactly runs 0..99
+check ok: app mode 2os recording r2 has exactly runs 0..99
+check ok: app mode 2os recording r3 has exactly runs 0..99
+check ok: app mode 2os recording r4 has exactly runs 0..99
+check ok: app mode 2os recording r5 has exactly runs 0..99
+check ok: app mode 2os recording r6 has exactly runs 0..99
+check ok: app mode 2os recording r7 has exactly runs 0..99
+check ok: app mode 2os recording r8 has exactly runs 0..99
+check ok: app mode 2ot recording r1 has exactly runs 0..99
+check ok: app mode 2ot recording r2 has exactly runs 0..99
+check ok: app mode 2ot recording r3 has exactly runs 0..99
+check ok: app mode 2ot recording r4 has exactly runs 0..99
+check ok: app mode 2ot recording r5 has exactly runs 0..99
+check ok: app mode 2ot recording r6 has exactly runs 0..99
+check ok: app mode 2ot recording r7 has exactly runs 0..99
+check ok: app mode 2ot recording r8 has exactly runs 0..99
+check ok: app mode 2o recording r1 has exactly runs 0..99
+check ok: app mode 2o recording r2 has exactly runs 0..99
+check ok: app mode 2o recording r3 has exactly runs 0..99
+check ok: app mode 2o recording r4 has exactly runs 0..99
+check ok: app mode 2o recording r5 has exactly runs 0..99
+check ok: app mode 2o recording r6 has exactly runs 0..99
+check ok: app mode 2o recording r7 has exactly runs 0..99
+check ok: app mode 2o recording r8 has exactly runs 0..99
+check ok: app mode 2 recording r1 has exactly runs 0..99
+check ok: app mode 2 recording r2 has exactly runs 0..99
+check ok: app mode 2 recording r3 has exactly runs 0..99
+check ok: app mode 2 recording r4 has exactly runs 0..99
+check ok: app mode 2 recording r5 has exactly runs 0..99
+check ok: app mode 2 recording r6 has exactly runs 0..99
+check ok: app mode 2 recording r7 has exactly runs 0..99
+check ok: app mode 2 recording r8 has exactly runs 0..99
+check ok: app mode 3h recording r1 has exactly runs 0..99
+check ok: app mode 3h recording r2 has exactly runs 0..99
+check ok: app mode 3h recording r3 has exactly runs 0..99
+check ok: app mode 3h recording r4 has exactly runs 0..99
+check ok: app mode 3h recording r5 has exactly runs 0..99
+check ok: app mode 3h recording r6 has exactly runs 0..99
+check ok: app mode 3h recording r7 has exactly runs 0..99
+check ok: app mode 3h recording r8 has exactly runs 0..99
+check ok: app mode 3s recording r1 has exactly runs 0..99
+check ok: app mode 3s recording r2 has exactly runs 0..99
+check ok: app mode 3s recording r3 has exactly runs 0..99
+check ok: app mode 3s recording r4 has exactly runs 0..99
+check ok: app mode 3s recording r5 has exactly runs 0..99
+check ok: app mode 3s recording r6 has exactly runs 0..99
+check ok: app mode 3s recording r7 has exactly runs 0..99
+check ok: app mode 3s recording r8 has exactly runs 0..99
+check ok: app mode 3 recording r1 has exactly runs 0..99
+check ok: app mode 3 recording r2 has exactly runs 0..99
+check ok: app mode 3 recording r3 has exactly runs 0..99
+check ok: app mode 3 recording r4 has exactly runs 0..99
+check ok: app mode 3 recording r5 has exactly runs 0..99
+check ok: app mode 3 recording r6 has exactly runs 0..99
+check ok: app mode 3 recording r7 has exactly runs 0..99
+check ok: app mode 3 recording r8 has exactly runs 0..99
+check ok: app mode 4f recording r1 has exactly runs 0..99
+check ok: app mode 4f recording r2 has exactly runs 0..99
+check ok: app mode 4f recording r3 has exactly runs 0..99
+check ok: app mode 4f recording r4 has exactly runs 0..99
+check ok: app mode 4f recording r5 has exactly runs 0..99
+check ok: app mode 4f recording r6 has exactly runs 0..99
+check ok: app mode 4f recording r7 has exactly runs 0..99
+check ok: app mode 4f recording r8 has exactly runs 0..99
+check ok: app mode 4v recording r1 has exactly runs 0..99
+check ok: app mode 4v recording r2 has exactly runs 0..99
+check ok: app mode 4v recording r4 has exactly runs 0..99
+check ok: app mode 4v recording r5 has exactly runs 0..99
+check ok: app mode 4v recording r6 has exactly runs 0..99
+check ok: app mode 4v recording r7 has exactly runs 0..99
+check ok: app mode 4v recording r8 has exactly runs 0..99
+check ok: app mode 4 recording r1 has exactly runs 0..99
+check ok: app mode 4 recording r2 has exactly runs 0..99
+check ok: app mode 4 recording r4 has exactly runs 0..99
+check ok: app mode 4 recording r5 has exactly runs 0..99
+check ok: app mode 4 recording r6 has exactly runs 0..99
+check ok: app mode 4 recording r7 has exactly runs 0..99
+check ok: app mode 4 recording r8 has exactly runs 0..99
+check ok: app mode 5h recording r1 has exactly runs 0..99
+check ok: app mode 5h recording r2 has exactly runs 0..99
+check ok: app mode 5h recording r3 has exactly runs 0..99
+check ok: app mode 5h recording r4 has exactly runs 0..99
+check ok: app mode 5h recording r5 has exactly runs 0..99
+check ok: app mode 5h recording r6 has exactly runs 0..99
+check ok: app mode 5h recording r7 has exactly runs 0..99
+check ok: app mode 5h recording r8 has exactly runs 0..99
+check ok: app mode 5 recording r1 has exactly runs 0..99
+check ok: app mode 5 recording r2 has exactly runs 0..99
+check ok: app mode 5 recording r4 has exactly runs 0..99
+check ok: app mode 5 recording r5 has exactly runs 0..99
+check ok: app mode 5 recording r6 has exactly runs 0..99
+check ok: app mode 5 recording r7 has exactly runs 0..99
+check ok: app mode 5 recording r8 has exactly runs 0..99
+check ok: random mode 1s recording live has exactly runs 0..99
+check ok: random mode 1 recording live has exactly runs 0..99
+check ok: random mode 2os recording r1 has exactly runs 0..99
+check ok: random mode 2ot recording r1 has exactly runs 0..99
+check ok: random mode 2o recording r1 has exactly runs 0..99
+check ok: random mode 2 recording r1 has exactly runs 0..99
+check ok: random mode 3h recording r1 has exactly runs 0..99
+check ok: random mode 3s recording r1 has exactly runs 0..99
+check ok: random mode 3 recording r1 has exactly runs 0..99
+check ok: random mode 4f recording r1 has exactly runs 0..99
+check ok: random mode 4v recording r1 has exactly runs 0..99
+check ok: random mode 4 recording r1 has exactly runs 0..99
+check ok: random mode 5h recording r1 has exactly runs 0..99
+check ok: random mode 5 recording r1 has exactly runs 0..99
+check ok: slow mode 1s recording live has exactly runs 0..99
+check ok: slow mode 1 recording live has exactly runs 0..99
+check ok: slow mode 2os recording r1 has exactly runs 0..99
+check ok: slow mode 2os recording r2 has exactly runs 0..99
+check ok: slow mode 2os recording r3 has exactly runs 0..99
+check ok: slow mode 2os recording r4 has exactly runs 0..99
+check ok: slow mode 2os recording r5 has exactly runs 0..99
+check ok: slow mode 2os recording r6 has exactly runs 0..99
+check ok: slow mode 2os recording r7 has exactly runs 0..99
+check ok: slow mode 2os recording r8 has exactly runs 0..99
+check ok: slow mode 2ot recording r1 has exactly runs 0..99
+check ok: slow mode 2ot recording r2 has exactly runs 0..99
+check ok: slow mode 2ot recording r3 has exactly runs 0..99
+check ok: slow mode 2ot recording r4 has exactly runs 0..99
+check ok: slow mode 2ot recording r5 has exactly runs 0..99
+check ok: slow mode 2ot recording r6 has exactly runs 0..99
+check ok: slow mode 2ot recording r7 has exactly runs 0..99
+check ok: slow mode 2ot recording r8 has exactly runs 0..99
+check ok: slow mode 2o recording r1 has exactly runs 0..99
+check ok: slow mode 2o recording r2 has exactly runs 0..99
+check ok: slow mode 2o recording r3 has exactly runs 0..99
+check ok: slow mode 2o recording r4 has exactly runs 0..99
+check ok: slow mode 2o recording r5 has exactly runs 0..99
+check ok: slow mode 2o recording r6 has exactly runs 0..99
+check ok: slow mode 2o recording r7 has exactly runs 0..99
+check ok: slow mode 2o recording r8 has exactly runs 0..99
+check ok: slow mode 2 recording r1 has exactly runs 0..99
+check ok: slow mode 2 recording r2 has exactly runs 0..99
+check ok: slow mode 2 recording r3 has exactly runs 0..99
+check ok: slow mode 2 recording r4 has exactly runs 0..99
+check ok: slow mode 2 recording r5 has exactly runs 0..99
+check ok: slow mode 2 recording r6 has exactly runs 0..99
+check ok: slow mode 2 recording r7 has exactly runs 0..99
+check ok: slow mode 2 recording r8 has exactly runs 0..99
+check ok: slow mode 3h recording r1 has exactly runs 0..99
+check ok: slow mode 3h recording r2 has exactly runs 0..99
+check ok: slow mode 3h recording r3 has exactly runs 0..99
+check ok: slow mode 3h recording r4 has exactly runs 0..99
+check ok: slow mode 3h recording r5 has exactly runs 0..99
+check ok: slow mode 3h recording r6 has exactly runs 0..99
+check ok: slow mode 3h recording r7 has exactly runs 0..99
+check ok: slow mode 3h recording r8 has exactly runs 0..99
+check ok: slow mode 3s recording r1 has exactly runs 0..99
+check ok: slow mode 3s recording r2 has exactly runs 0..99
+check ok: slow mode 3s recording r3 has exactly runs 0..99
+check ok: slow mode 3s recording r4 has exactly runs 0..99
+check ok: slow mode 3s recording r5 has exactly runs 0..99
+check ok: slow mode 3s recording r6 has exactly runs 0..99
+check ok: slow mode 3s recording r7 has exactly runs 0..99
+check ok: slow mode 3s recording r8 has exactly runs 0..99
+check ok: slow mode 3 recording r1 has exactly runs 0..99
+check ok: slow mode 3 recording r2 has exactly runs 0..99
+check ok: slow mode 3 recording r3 has exactly runs 0..99
+check ok: slow mode 3 recording r4 has exactly runs 0..99
+check ok: slow mode 3 recording r5 has exactly runs 0..99
+check ok: slow mode 3 recording r6 has exactly runs 0..99
+check ok: slow mode 3 recording r7 has exactly runs 0..99
+check ok: slow mode 3 recording r8 has exactly runs 0..99
+check ok: slow mode 4f recording r1 has exactly runs 0..99
+check ok: slow mode 4f recording r2 has exactly runs 0..99
+check ok: slow mode 4f recording r3 has exactly runs 0..99
+check ok: slow mode 4f recording r4 has exactly runs 0..99
+check ok: slow mode 4f recording r5 has exactly runs 0..99
+check ok: slow mode 4f recording r6 has exactly runs 0..99
+check ok: slow mode 4f recording r7 has exactly runs 0..99
+check ok: slow mode 4f recording r8 has exactly runs 0..99
+check ok: slow mode 4v recording r1 has exactly runs 0..99
+check ok: slow mode 4v recording r2 has exactly runs 0..99
+check ok: slow mode 4v recording r3 has exactly runs 0..99
+check ok: slow mode 4v recording r4 has exactly runs 0..99
+check ok: slow mode 4v recording r5 has exactly runs 0..99
+check ok: slow mode 4v recording r6 has exactly runs 0..99
+check ok: slow mode 4v recording r7 has exactly runs 0..99
+check ok: slow mode 4v recording r8 has exactly runs 0..99
+check ok: slow mode 4 recording r1 has exactly runs 0..99
+check ok: slow mode 4 recording r2 has exactly runs 0..99
+check ok: slow mode 4 recording r3 has exactly runs 0..99
+check ok: slow mode 4 recording r4 has exactly runs 0..99
+check ok: slow mode 4 recording r5 has exactly runs 0..99
+check ok: slow mode 4 recording r6 has exactly runs 0..99
+check ok: slow mode 4 recording r7 has exactly runs 0..99
+check ok: slow mode 4 recording r8 has exactly runs 0..99
+check ok: slow mode 5h recording r1 has exactly runs 0..99
+check ok: slow mode 5h recording r2 has exactly runs 0..99
+check ok: slow mode 5h recording r3 has exactly runs 0..99
+check ok: slow mode 5h recording r4 has exactly runs 0..99
+check ok: slow mode 5h recording r5 has exactly runs 0..99
+check ok: slow mode 5h recording r6 has exactly runs 0..99
+check ok: slow mode 5h recording r7 has exactly runs 0..99
+check ok: slow mode 5h recording r8 has exactly runs 0..99
+check ok: slow mode 5 recording r1 has exactly runs 0..99
+check ok: slow mode 5 recording r2 has exactly runs 0..99
+check ok: slow mode 5 recording r3 has exactly runs 0..99
+check ok: slow mode 5 recording r4 has exactly runs 0..99
+check ok: slow mode 5 recording r5 has exactly runs 0..99
+check ok: slow mode 5 recording r6 has exactly runs 0..99
+check ok: slow mode 5 recording r7 has exactly runs 0..99
+check ok: slow mode 5 recording r8 has exactly runs 0..99
+check ok: static mode 1s recording live has exactly runs 0..99
+check ok: static mode 1 recording live has exactly runs 0..99
+check ok: static mode 2os recording r1 has exactly runs 0..99
+check ok: static mode 2ot recording r1 has exactly runs 0..99
+check ok: static mode 2o recording r1 has exactly runs 0..99
+check ok: static mode 2 recording r1 has exactly runs 0..99
+check ok: static mode 3h recording r1 has exactly runs 0..99
+check ok: static mode 3s recording r1 has exactly runs 0..99
+check ok: static mode 3 recording r1 has exactly runs 0..99
+check ok: static mode 4f recording r1 has exactly runs 0..99
+check ok: static mode 4v recording r1 has exactly runs 0..99
+check ok: static mode 4 recording r1 has exactly runs 0..99
+check ok: static mode 5h recording r1 has exactly runs 0..99
+check ok: static mode 5 recording r1 has exactly runs 0..99
+check ok: timers mode 1s recording live has exactly runs 0..99
+check ok: timers mode 1 recording live has exactly runs 0..99
+check ok: timers mode 2os recording r1 has exactly runs 0..99
+check ok: timers mode 2ot recording r1 has exactly runs 0..99
+check ok: timers mode 2o recording r1 has exactly runs 0..99
+check ok: timers mode 2 recording r1 has exactly runs 0..99
+check ok: timers mode 3h recording r1 has exactly runs 0..99
+check ok: timers mode 3s recording r1 has exactly runs 0..99
+check ok: timers mode 3 recording r1 has exactly runs 0..99
+check ok: timers mode 4f recording r1 has exactly runs 0..99
+check ok: timers mode 4v recording r1 has exactly runs 0..99
+check ok: timers mode 4 recording r1 has exactly runs 0..99
+check ok: timers mode 5h recording r1 has exactly runs 0..99
+check ok: timers mode 5 recording r1 has exactly runs 0..99
+check ok: timers mode 1 varies in shot (100 distinct values over 100 successful runs)
+check ok: timers mode 1 varies in dom (100 distinct values over 100 successful runs)
+check ok: timers mode 1s varies in shot (100 distinct values over 100 successful runs)
+check ok: timers mode 1s varies in dom (100 distinct values over 100 successful runs)
+check ok: random mode 1 varies in shot (100 distinct values over 100 successful runs)
+check ok: random mode 1 varies in dom (100 distinct values over 100 successful runs)
+check ok: random mode 1 varies in console (100 distinct values over 100 successful runs)
+check ok: random mode 1s varies in shot (100 distinct values over 100 successful runs)
+check ok: random mode 1s varies in dom (100 distinct values over 100 successful runs)
+check ok: random mode 1s varies in console (100 distinct values over 100 successful runs)
+check ok: slow mode 1 varies in dom (100 distinct values over 100 successful runs)
+check ok: slow mode 1 varies in requests (99 distinct values over 100 successful runs)
+check ok: slow mode 1 varies in console (100 distinct values over 100 successful runs)
+check ok: slow mode 1s varies in dom (100 distinct values over 100 successful runs)
+check ok: slow mode 1s varies in requests (100 distinct values over 100 successful runs)
+check ok: slow mode 1s varies in console (100 distinct values over 100 successful runs)
+check ok: app mode 1 varies in dom (100 distinct values over 100 successful runs)
+check ok: app mode 1 varies in requests (2 distinct values over 100 successful runs)
+check ok: app mode 1s varies in dom (100 distinct values over 100 successful runs)
+check ok: app mode 1s varies in requests (2 distinct values over 100 successful runs)
+check ok: full run asks for 100 runs per cell (asked: 100)
+check ok: full run has the 235 cells of all 5 pages in all 14 modes with every chosen recording, less the 3 left out after the tryout
+check ok: the tryout has no long cell that is neither measured nor left out
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4v recording r3 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4 recording r3 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 5 recording r3 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it
+check ok: controls series has the release gap 5 ms on both builds and both recordings of slow (has: full r1, full made-up, shell r1, shell made-up)
+check ok: full build, r1 recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: full build, r1 recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: full build, made-up recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: full build, made-up recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: shell build, r1 recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: shell build, r1 recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: shell build, made-up recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: shell build, made-up recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: app mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))

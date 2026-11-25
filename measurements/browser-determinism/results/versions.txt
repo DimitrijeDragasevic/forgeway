@@ -1,0 +1,53 @@
+date: 2026-11-25T00:27:20Z
+uname: Linux 6.8.0-149-generic aarch64
+os: Ubuntu 24.04.5 LTS
+cpus: 4  memory_mb: 3904  system timezone: Europe/Belgrade (every browser context sets UTC)
+node: v22.11.0
+playwright: 1.65.1
+pngjs: 7.0.0
+font: @fontsource/inter 5.3.0 (latin 400 woff2)
+real application: TodoMVC, examples/vanillajs and learn.json from npm package todomvc@0.1.1
+runs per cell: 100  modes: 1,2,2o,2ot,3h,3,1s,2os,3s,4v,4f,4,5,5h  concurrency: 2  tryout runs per replay cell: 3
+recordings: 40 live visits per page
+controls series: 200 runs per release gap, build and recording; 10 runs of each made-up-order app row; 5 visits recorded under virtual time
+constants: fixed epoch 2026-01-01T12:00:00.000Z, frame 16 ms, step 50 ms, navigation 1024 virtual ms, ready 512 virtual ms, ordered-replay wait 5000 ms, ordered-replay release gap 5 ms of host time after each fulfil, renderer-made types: image font media
+mode 1 (base none, flags: none): Chromium (full build, new headless) with Playwright's default launch flags; no controls
+mode 2 (base 1, flags: none): network answered by Playwright's HAR replay (routeFromHAR)
+mode 2o (base 1, flags: none): network answered by the ordered replay (recorded order, recorded delay, one answer at a time with a fixed gap)
+mode 2ot (base 2o, flags: none): every answer in recorded order, renderer-made ones (image, font, media) included; answers are ordered, requests are not
+mode 3h (base 2, flags: none): injected clock (Playwright page.clock) and injected random sources
+mode 3 (base 2o, flags: none): injected clock (Playwright page.clock) and injected random sources
+mode 1s (base 1, flags: none): chrome-headless-shell build instead of the full build
+mode 2os (base 1s, flags: none): network answered by the ordered replay
+mode 3s (base 2os, flags: none): injected clock (Playwright page.clock) and injected random sources
+mode 4v (base 2os, flags: none): Chromium virtual time, without frame control
+mode 4f (base 2os, flags: --deterministic-mode): frame control (--deterministic-mode, frames issued by beginFrame every 16 ms of real time), without virtual time
+mode 4 (base 2os, flags: --deterministic-mode): virtual time and frame control together (4v + 4f)
+mode 5 (base 4, flags: --deterministic-mode): injected random sources (the clock stays with virtual time)
+mode 5h (base 5, flags: --deterministic-mode): Playwright's HAR replay instead of the ordered replay
+browser chromium (full, new headless): 159.0.8154.6
+browser chrome-headless-shell: 159.0.8154.6
+release gap series, full build, r1 recording, gap 0 ms, 200 runs of slow: consumed in release order 199, distinct console orders 2, largest group 199, failed 0
+release gap series, full build, r1 recording, gap 1 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, r1 recording, gap 2 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, r1 recording, gap 5 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, r1 recording, gap 10 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, r1 recording, gap 20 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, made-up recording, gap 0 ms, 200 runs of slow: consumed in release order 186, distinct console orders 12, largest group 186, failed 0
+release gap series, full build, made-up recording, gap 1 ms, 200 runs of slow: consumed in release order 197, distinct console orders 4, largest group 197, failed 0
+release gap series, full build, made-up recording, gap 2 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, made-up recording, gap 5 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, made-up recording, gap 10 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, made-up recording, gap 20 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, shell build, r1 recording, gap 0 ms, 200 runs of slow: consumed in release order 198, distinct console orders 3, largest group 198, failed 0
+release gap series, shell build, r1 recording, gap 1 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, shell build, r1 recording, gap 2 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, shell build, r1 recording, gap 5 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, shell build, r1 recording, gap 10 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, shell build, r1 recording, gap 20 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, shell build, made-up recording, gap 0 ms, 200 runs of slow: consumed in release order 195, distinct console orders 6, largest group 195, failed 0
+release gap series, shell build, made-up recording, gap 1 ms, 200 runs of slow: consumed in release order 199, distinct console orders 2, largest group 199, failed 0
+release gap series, shell build, made-up recording, gap 2 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, shell build, made-up recording, gap 5 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, shell build, made-up recording, gap 10 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, shell build, made-up recording, gap 20 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
