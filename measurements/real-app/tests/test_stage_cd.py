@@ -1118,6 +1118,31 @@ class Pieces(unittest.TestCase):
         self.assertEqual(os.path.dirname(srv.logpath), st.bulk)
         self.assertTrue(os.path.isdir(st.bulk))
 
+    def test_the_database_log_of_stages_c_and_d_stays_in_the_bulk_folder_and_never_reaches_the_host(self):
+        # run.sh fetches the run's output and private folders to the host. The database's
+        # log can hold a row's values, so it is written in the bulk folder, which the VM
+        # keeps, and made for postgres before the database starts.
+        top = self.root
+        for cls in (stage_cd.StageC, stage_cd.StageD):
+            with self.subTest(stage=cls.__name__):
+                self.root = os.path.join(top, cls.__name__)
+                st = self.stage(cls)
+                calls = []
+
+                def run(cmd, check=True, capture=False, **k):
+                    calls.append(cmd)
+                    return ts.fake_run(cmd, check, capture, **k)
+                with mock.patch.object(mf, "run", run), mock.patch.object(mf, "SOCK", os.path.join(self.root, "sock")):
+                    st.pg.start(os.path.join(self.root, "pgdata"))
+                (i,) = [i for i, c in enumerate(calls) if any(a.endswith("/pg_ctl") for a in c)]
+                log = calls[i][calls[i].index("-l") + 1]
+                self.assertEqual(log, os.path.join(st.bulk, "postgres.log"))
+                self.assertTrue(os.path.isfile(log))
+                self.assertIn(["chown", "postgres:postgres", log], calls[:i])
+                for fetched in (st.out, st.private):
+                    self.assertFalse((log + "/").startswith(fetched + "/"))
+                    self.assertEqual([f for _, _, fs in os.walk(fetched) for f in fs if f == "postgres.log"], [])
+
     def test_the_bulk_folder_is_beside_the_private_notes_and_never_in_the_outputs(self):
         # the VM's real folders: the scrub removes everything under /data/private, and
         # run.sh fetches only the run's output and private folders, never the bulk one

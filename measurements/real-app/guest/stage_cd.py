@@ -377,6 +377,27 @@ def step_kind(step):
     return "api" if "json" in items or "json" in step.get("accept", "") else "page"
 
 
+def make_bulk(path):
+    """The run's bulk folder: root's, and only passed through by the application's user
+    and postgres, who write into the folders and files made for them."""
+    os.makedirs(path, exist_ok=True)
+    os.chmod(path, 0o711)
+
+
+class BulkLogPg(mf.Pg):
+    """Stage A's database with its log in the run's bulk folder, which stays in the VM:
+    a constraint error's detail in the log holds a row's values, stage C hands the
+    database replayed and changed values, and the private notes are fetched to the host.
+    The log exists before the database starts, owned by postgres, as the folder is root's."""
+
+    def start(self, datadir=None):
+        make_bulk(os.path.dirname(self.logfile))
+        open(self.logfile, "a").close()
+        mf.run(["chown", "postgres:postgres", self.logfile])
+        os.chmod(self.logfile, 0o600)
+        super().start(datadir)
+
+
 class StageCD(mf.StageA):
     CHECK_IDS = BASE_CHECKS + ("tools_present",)
 
@@ -384,6 +405,7 @@ class StageCD(mf.StageA):
         super().__init__(prof, mode, run_name)
         self.n = {**mf.MODES[mode], **CD_MODES[mode]}
         self.bulk = f"{self.private}.bulk"
+        self.pg = BulkLogPg(f"{self.bulk}/postgres.log")
         self.bench = None
         self.procs = []
         self.standins = []
@@ -428,8 +450,7 @@ class StageCD(mf.StageA):
     # -- helpers
 
     def make_bulk(self):
-        os.makedirs(self.bulk, exist_ok=True)
-        os.chmod(self.bulk, 0o711)
+        make_bulk(self.bulk)
 
     def new_server(self, **kw):
         """Stage A's server, with its output in the bulk folder: what the application
