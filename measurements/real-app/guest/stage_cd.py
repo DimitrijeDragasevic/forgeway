@@ -60,6 +60,19 @@ BROWSERS = f"{CD}/browsers"
 STAGE_D_JS = f"{HERE}/stage_d.cjs"
 D_CONFIG = f"{mf.SECRETS_DIR}/stage-d.json"  # one of mf.SECRETS_RUN_FILES, which the scrub removes
 APP_USER = "mfapp"
+# Chromium makes its singleton socket at TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket
+# and aborts at launch when that path is longer than a socket's address allows (107 bytes).
+SOCKET_PATH_MAX = 107
+CHROMIUM_SOCKET_TAIL = len("/org.chromium.Chromium.XXXXXX/SingletonSocket")
+
+
+def node_tmp(bulk):
+    """The temporary folder of stage_d.cjs and the browsers it starts: `.tmp` in the
+    folder that holds every profile's private folders (/data/private in the VM), which
+    the scrub empties and `net.sh open` requires empty. Not in the bulk folder: the
+    profile's name and the run id are in that path and would make Chromium's socket
+    path too long."""
+    return f"{os.path.dirname(os.path.dirname(bulk))}/.tmp"
 
 # The boundary's fixed ports (slice 3, cmd/boundary): the application listens on P_APP;
 # the database proxy (or the stand-in) listens on P_PG and forwards to PostgreSQL on
@@ -833,9 +846,9 @@ class StageD(StageCD):
     def node(self, label, args, timeout=None):
         """One command of stage_d.cjs, in its own process group, which is ended with it
         (the browsers it started go with it). Returns the exit code, None on a timeout.
-        Its temporary folders (the browsers' profiles among them) are made in the bulk
-        folder, so that a killed run leaves them where the scrub removes them."""
-        tmp = f"{self.bulk}/tmp"
+        Its temporary folders (the browsers' profiles among them) are made in node_tmp,
+        so that a killed run leaves them where the scrub removes them."""
+        tmp = node_tmp(self.bulk)
         os.makedirs(tmp, mode=0o700, exist_ok=True)
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root", "LANG": "C.UTF-8",
                "PLAYWRIGHT_BROWSERS_PATH": BROWSERS, "TMPDIR": tmp}

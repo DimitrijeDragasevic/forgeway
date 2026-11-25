@@ -330,10 +330,12 @@ the database and the application's directory as the golden snapshots hold them
 copy's time.
 
 **Private data.** Every recording, response, HAR file, screenshot and page, every
-server log, the database's log (a constraint error's detail holds a row's values) and
-the browser's temporary files (`TMPDIR`) go to the run's bulk folder in the VM
-(`/data/private/<profile>/<run id>.bulk`). `run.sh` never fetches it, and
-the scrub removes it with the rest of the subject's data. Stage D's config for
+server log and the database's log (a constraint error's detail holds a row's values) go
+to the run's bulk folder in the VM (`/data/private/<profile>/<run id>.bulk`). The
+browser's temporary files (`TMPDIR`) go to `/data/private/.tmp`: a path with the
+profile's name and the run id in it can be too long for the socket Chromium makes
+there, and Chromium then aborts at launch. `run.sh` fetches neither, and the scrub
+removes both with the rest of the subject's data. Stage D's config for
 `stage_d.cjs` (`/var/lib/mf/secrets/stage-d.json`, which holds the login) is removed on
 every exit of the stage, a TERM, INT or HUP included; the scrub removes it and the
 generated credentials file too, keeping the VM's secrets. `net.sh open` refuses to
@@ -800,6 +802,8 @@ the control's checks and the clock canary and is compared with nothing. A canary
 reads only past its recording, a clock canary that reads no random and a random canary
 that opens the random devices are shown to pass. The database's log of both stages is
 shown to be written in the bulk folder, made for postgres before the database starts.
+The browsers' temporary folder is shown to leave room for Chromium's socket path
+whatever the profile's name and the run id.
 `net.sh open` is run on a copy whose paths are moved into a scratch folder, with the
 machine's commands stubbed: it opens with nothing of a run left, and refuses with a
 run's private notes, its bulk folder or an empty run folder, either file beside the

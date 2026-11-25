@@ -917,9 +917,11 @@ class StageDFlow(Fakes):
     def test_every_path_stage_d_cjs_is_given_is_in_the_bulk_folder(self):
         self.run_stage()
         self.assertEqual({c for _, c in self.node_calls}, {self.st.bulk})
-        # its temporary folders, the browsers' profiles among them, are made there too
-        self.assertEqual({e["TMPDIR"] for e in self.node_envs}, {os.path.join(self.st.bulk, "tmp")})
-        self.assertTrue(os.path.isdir(os.path.join(self.st.bulk, "tmp")))
+        # its temporary folders, the browsers' profiles among them, are made beside the private folders, where the
+        # scrub removes them
+        tmp = os.path.join(os.path.dirname(os.path.dirname(self.st.bulk)), ".tmp")
+        self.assertEqual({e["TMPDIR"] for e in self.node_envs}, {tmp})
+        self.assertTrue(os.path.isdir(tmp))
         paths = [a for cmd, _ in self.node_calls for a in cmd[3:] if a.startswith("/")]
         self.assertTrue(paths)
         self.assertEqual([p for p in paths if not p.startswith(self.st.bulk + os.sep)], [])
@@ -1203,6 +1205,17 @@ class Pieces(unittest.TestCase):
         for kept in (out, private):
             self.assertFalse((st.bulk + "/").startswith(kept + "/"))
         self.assertFalse(stage_cd.D_CONFIG.startswith("/data/out"))
+
+    def test_chromiums_socket_path_fits_with_any_profile_and_run(self):
+        # Chromium aborts at launch ("Socket path too long") when TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket
+        # is longer than 107 bytes; with TMPDIR in the bulk folder a run id of 33 characters was enough
+        st = self.stage(stage_cd.StageD)
+        del st.prof.run_dirs
+        st.prof.name = "p" * 60
+        st = stage_cd.StageD(st.prof, "quick", "r" * 80)
+        tmp = stage_cd.node_tmp(st.bulk)
+        self.assertEqual(tmp, "/data/private/.tmp")  # scrubbed, and checked empty by net.sh open
+        self.assertLessEqual(len(tmp) + stage_cd.CHROMIUM_SOCKET_TAIL, stage_cd.SOCKET_PATH_MAX)
 
     def test_bench_stats_that_are_missing_or_short_read_as_none(self):
         b = real_bench()

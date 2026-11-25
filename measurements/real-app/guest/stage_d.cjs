@@ -10,8 +10,8 @@
 // sends), login_log (where each login is logged), session_file (where discovery keeps its login's cookies), pages:
 // [{ letter, path, target, title }]. The harness's pages are replaced by these, named by letter: the login page (A, no
 // target), and each page of the session (target: its path), reached from the login page by navigating to the target
-// signed in. Everything written goes to the run's bulk folder; OUT of table holds counts, letters, mode keys, recording
-// names and classes only.
+// signed in. Everything written goes to the run's bulk folder (the browsers' temporary files to the TMPDIR stage_cd.py
+// sets); OUT of table holds counts, letters, mode keys, recording names and classes only.
 // A command that fails exits with the kind of its failure, since its message may hold a path and stays in the bulk
 // folder: 3 a request failed during a recorded visit, 4 a HAR entry with no response event, 5 an answered request
 // missing from the HAR, 6 the login answered with another status, 7 a Playwright time-out, 1 anything else.
