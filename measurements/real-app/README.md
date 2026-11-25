@@ -494,7 +494,9 @@ the top of the file: a request failed during a recorded visit, a HAR entry with 
 response event, an answered request missing from the HAR, the login answered with
 another status, a time-out), and that exit code, in the check and the `node` sample,
 is all the outputs say about it: its message may hold a path, so it stays in the
-command's log in the bulk folder.
+command's log in the bulk folder. When the recording fails, a `record_failed` sample
+also names the visit it failed in: the page's letter, the visits of that page recorded
+before it, and the exit code.
 
 Every login the stage sends (its own HTTP login, and each one a page's `fetch` sends)
 is logged with its time and status in the bulk folder. After each command a `login`
@@ -779,7 +781,8 @@ loaded against a stand-in harness: the login it accepts (an opaque redirect only
 the profile states a redirect), that the login flow leaves the login page only after
 the login's answer has been read, that every login it sends is logged with its status,
 that it logs in once whatever the number of pages, visits and runs (every later visit
-adds the kept cookies and opens its page), and the exit code of each kind of failure. Both stages then run their
+adds the kept cookies and opens its page), the visit a failed recording names, and the
+exit code of each kind of failure. Both stages then run their
 phases against stand-ins for the boundary, the server, the clock and random library's
 counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
 their summaries read what their phases write, that every line of both summaries is

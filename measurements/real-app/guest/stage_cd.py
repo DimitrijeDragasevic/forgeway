@@ -829,6 +829,7 @@ class StageD(StageCD):
         self.pages = []
         self.w0 = None
         self.login_log = f"{self.bulk}/logins.jsonl"
+        self.record_failed = f"{self.bulk}/record-failed.json"
 
     def stage_phases(self):
         return (("pages", self.phase_pages), ("visits", self.phase_visits), ("tryout", self.phase_tryout),
@@ -888,7 +889,8 @@ class StageD(StageCD):
     def write_config(self):
         cfg = {"base": mf.BASE_URL, "harness": HARNESS, "bulk": self.bulk, "settle_ms": 300,
                "pages": self.pages, "login": self.login_spec(), "login_log": self.login_log,
-               "session_file": f"{self.bulk}/session.json", "visits": self.n["visits"]}
+               "session_file": f"{self.bulk}/session.json", "record_failed": self.record_failed,
+               "visits": self.n["visits"]}
         fd = os.open(D_CONFIG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(cfg, f)
@@ -968,6 +970,7 @@ class StageD(StageCD):
         if rc == 0 and os.path.exists(f"{har}/recordings.json"):
             with open(f"{har}/recordings.json") as f:
                 rec = json.load(f)
+        self.record_failed_sample(rc)
         pages = rec.get("pages", {})
         for p in self.pages:
             c = pages.get(p["letter"], {})
@@ -979,6 +982,21 @@ class StageD(StageCD):
                           pages=len(self.pages), without_recording=empty,
                           exit=-1 if rc is None else rc):
             raise mf.Abort()
+
+    def record_failed_sample(self, rc):
+        """The visit the recording failed in: its page's letter, the visits of that page
+        recorded before it, and the command's exit code (numbers and a letter only)."""
+        if not os.path.exists(self.record_failed):
+            return
+        try:
+            with open(self.record_failed) as f:
+                got = json.load(f)
+            letter, before = str(got["page"]), int(got["visit"])
+        except (ValueError, KeyError, TypeError):
+            letter, before = "", -1
+        letters = [p["letter"] for p in self.pages]
+        self.sample("record_failed", page=letter if letter in letters else "other", visits_before=before,
+                    exit=-1 if rc is None else rc)
 
     def phase_tryout(self):
         b = self.bulk

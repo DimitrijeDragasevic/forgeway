@@ -558,6 +558,8 @@ with open(cfg["login_log"], "a") as f:
 if cmd == "discover":
     json.dump([{"letter": x, "title": "Page", "body_chars": 40, "login_ok": 1} for x in letters], open(rest[0], "w"))
 elif cmd == "record":
+    if "record_failed" in fake:
+        open(cfg["record_failed"], "w").write(fake["record_failed"])
     har = rest[0]
     for x in letters:
         os.makedirs(os.path.join(har, x), exist_ok=True)
@@ -936,6 +938,26 @@ class StageDFlow(Fakes):
         got = [(s["command"], s["attempts"], s["refused"]) for s in self.st.samples if s["kind"] == "login"]
         self.assertEqual(got, [("discover", 2, 0), ("record", 2, 0), ("tryout", 2, 0), ("long", 2, 0), ("table", 2, 0)])
 
+    def test_a_failed_recording_names_its_page_and_visit_by_letter_and_number_only(self):
+        # what the command's message would say stays in the bulk folder; the sample holds the page's letter, the
+        # visits of that page recorded before the failing one, and the exit code
+        def failed(written):
+            self.st.samples.clear()
+            self.fake["exit"] = {"record": 3}
+            self.fake["record_failed"] = written
+            with self.assertRaises(mf.Abort):
+                self.st.phase_visits()
+            return [{k: v for k, v in s.items() if k != "kind"} for s in self.st.samples if s["kind"] == "record_failed"]
+        self.st.phase_pages()
+        self.assertEqual(failed('{"page": "B", "visit": 1}\n'), [{"page": "B", "visits_before": 1, "exit": 3}])
+        # a page that is not one of the stage's letters, or a file that is not what record writes, is not echoed
+        self.assertEqual(failed('{"page": "/some/path", "visit": 0}\n'), [{"page": "other", "visits_before": 0, "exit": 3}])
+        self.assertEqual(failed('not json'), [{"page": "other", "visits_before": -1, "exit": 3}])
+
+    def test_a_recording_that_does_not_fail_names_no_visit(self):
+        self.run_stage()
+        self.assertEqual([s for s in self.st.samples if s["kind"] == "record_failed"], [])
+
     def test_a_page_that_does_not_load_stops_the_stage(self):
         self.fake["exit"] = {"discover": 1}
         with self.assertRaises(mf.Abort):
@@ -1229,11 +1251,15 @@ class Pieces(unittest.TestCase):
         # the counters stage C reads are the ones the preload writes
         self.assertEqual([n for n in stage_cd.CTL_COUNTERS if n not in b.STAT_NAMES], [])
 
-    def stage_d_cjs(self, probe, lib=None, **cfg_extra):
-        """Runs PROBE under node with stage_d.cjs loaded as m against a stand-in harness
-        (LIB, its lib.js, if given); returns the JSON of its last line."""
+    def stage_d_cjs(self, probe, lib=None, command="discover", modules=None, **cfg_extra):
+        """Runs PROBE under node with stage_d.cjs loaded as m, running COMMAND, against a
+        stand-in harness (LIB, its lib.js, if given, and MODULES, more of its files by
+        name); returns the JSON of its last line."""
         h = os.path.join(self.root, "harness")
         os.makedirs(h)
+        for name, text in (modules or {}).items():
+            with open(os.path.join(h, name), "w") as f:
+                f.write(text)
         with open(os.path.join(h, "lib.js"), "w") as f:
             f.write(lib or "module.exports={PAGES:{},BASE:'http://b',NAV_VT_MS:1,launchOptions:()=>({}),"
                     "chromium:{launch:async()=>({close:async()=>{}})}};\n")
@@ -1242,13 +1268,28 @@ class Pieces(unittest.TestCase):
             json.dump({"base": "http://127.0.0.1:1", "harness": h, "pages": [], **cfg_extra}, f)
         head = """
 const [cfg, out, js] = process.argv.slice(1);
-process.argv = [process.argv[0], js, cfg, 'discover', out];
+process.argv = [process.argv[0], js, cfg, '%s', out, out + '.work'];
 const m = require(js);
 """
-        r = subprocess.run(["node", "-e", head + probe, cfg, os.path.join(self.root, "out.json"),
+        r = subprocess.run(["node", "-e", head % command + probe, cfg, os.path.join(self.root, "out.json"),
                             os.path.join(SLICE, "guest", "stage_d.cjs")], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout.strip().splitlines()[-1])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_record_names_the_visit_that_failed_and_exits_with_its_kind(self):
+        # the visits are interleaved (A0, B0, A1, B1, ...); the fourth fails, so record must name page B, visit 1
+        failed = os.path.join(self.root, "record-failed.json")
+        got = self.stage_d_cjs("""
+process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').readFileSync(%r, 'utf8') }));
+""" % failed, command="record", visits=3, record_failed=failed,
+            pages=[{"letter": "A", "path": "/login"}, {"letter": "B", "path": "/login", "target": "/b"}],
+            modules={"record-har.js": "let n = 0; module.exports = { recordVisit: async name => {"
+                                      " if (++n === 4) throw new Error(name + ': request failed during the recording: GET u');"
+                                      " return {}; } };\n",
+                     "recordings.js": "module.exports = { FEATURES: [], choose: () => ({ orders: [] }) };\n"})
+        self.assertEqual(got["exit"], 3)
+        self.assertEqual(json.loads(got["failed"]), {"page": "B", "visit": 1})
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_stage_d_cjs_accepts_the_stated_login_and_exits_with_the_kind_of_failure(self):

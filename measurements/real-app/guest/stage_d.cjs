@@ -7,7 +7,8 @@
 //   node stage_d.cjs CONFIG run tryout|long ARGS... slice 4's run.js with ARGS
 //   node stage_d.cjs CONFIG table RUNS TRYOUT HAR OUT  counts of the tryout and the long runs, as JSON
 // CONFIG (written by stage_cd.py, mode 0600): base, harness, settle_ms, visits, login (the request the page's own fetch
-// sends), login_log (where each login is logged), session_file (where discovery keeps its login's cookies), pages:
+// sends), login_log (where each login is logged), session_file (where discovery keeps its login's cookies),
+// record_failed (where record names the visit that failed), pages:
 // [{ letter, path, target, title }]. The harness's pages are replaced by these, named by letter: the login page (A, no
 // target), and each page of the session (target: its path), reached from the login page by navigating to the target
 // signed in. Everything written goes to the run's bulk folder (the browsers' temporary files to the TMPDIR stage_cd.py
@@ -112,7 +113,13 @@ async function record(harDir, work) {
     fs.mkdirSync(path.join(work, name), { recursive: true });
     const file = path.join(work, name, `v${String(v).padStart(3, '0')}.har`);
     visitNow = v;
-    series[name].push({ visit: v, file, har: await recordVisit(name, file) });
+    let har;
+    try { har = await recordVisit(name, file); } catch (e) {
+      // the failing visit, by page letter and number only (its message stays in the command's log)
+      if (cfg.record_failed) fs.writeFileSync(cfg.record_failed, JSON.stringify({ page: name, visit: v }) + '\n');
+      throw e;
+    }
+    series[name].push({ visit: v, file, har });
   }
   const rec = { visits: cfg.visits, features: R.FEATURES.map(({ id, text }) => ({ id, text })), pages: {} };
   for (const [name, vs] of Object.entries(series)) {
