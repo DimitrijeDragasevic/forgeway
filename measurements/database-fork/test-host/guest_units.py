@@ -489,4 +489,19 @@ report("the summary prints what an idle unit left in the source cluster, both pa
        "| 4.10 (4.10 to 4.10) |" in out and "| 4 btrfs snapshot | 1 | 49,152 | 73,728 | 12,000 | 4.10 |" in out
        and "| 5 Neon branch | 0 |" not in out, out)
 report("the summary lists an attempt stopped by an exception", "- dump loaded_repeated stopped: Stop: a reason" in out, out)
+
+# Bench on an empty data disk (clean_data_disk leaves nothing on it): it makes the subject's base folder, the parent
+# that `btrfs subvolume create` needs for the golden copy; the home folder is a temporary one, so nothing of the host's
+disk, home = tempfile.mkdtemp(), tempfile.mkdtemp()
+mnt_saved, home_saved = C.MNT, os.environ.get("HOME")
+C.MNT, os.environ["HOME"] = disk, home
+try:
+    nb = bench.Bench(f"{d}/out-base", "t-base", "pgbench", "1", bench.QUICK)
+    made = (os.path.isdir(nb.base), os.path.dirname(nb.golden) == nb.base, nb.base.startswith(disk + "/"))
+except Exception as e:
+    made = f"raised {type(e).__name__}: {e}"
+finally:
+    C.MNT, os.environ["HOME"] = mnt_saved, home_saved
+report("Bench makes its subject's base folder (the golden subvolume's parent) on an empty data disk",
+       made == (True, True, True), made)
 sys.exit(0 if ok else 1)

@@ -79,6 +79,7 @@ class Bench:
         self.logs = os.path.expanduser(f"~/mf-work/{subject}/logs")
         self.errdir = f"{C.MNT}/mf/guest-only/{subject}"   # never copied out of the VM
         os.makedirs(out, exist_ok=True)
+        os.makedirs(self.base, exist_ok=True)     # the parent btrfs needs for the golden subvolume and the forks
         shutil.rmtree(self.logs, ignore_errors=True)
         os.makedirs(self.logs)
         self.rec = C.Rec(f"{out}/raw.csv", subject, kind in ("dump", "synthetic"), self.errdir)

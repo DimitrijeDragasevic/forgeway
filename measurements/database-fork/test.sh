@@ -9,7 +9,8 @@
 #   3. with the VM: both sizes of --sizes "1gb 10gb" and the dump subject reach the real guest with their arguments
 #      intact, and a failed guest run (MF_TEST_GUEST_FAIL=1) leaves the accepted results in place; then a probe of the
 #      data disk prints what btrfs filesystem df and compsize each show of a small file written and fsynced, before
-#      and after a sync (the reason common.py's alloc_reading syncs before it compares). Skipped with --no-vm.
+#      and after a sync (the reason common.py's alloc_reading syncs before it compares); then the real start of a
+#      subject on a cleaned data disk (Bench, the golden copy at pgbench scale 1, the source). Skipped with --no-vm.
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NOVM=0; [ "${1:-}" = --no-vm ] && NOVM=1
@@ -178,5 +179,27 @@ print(f"sync probe: before a sync, df {d1 - d0:+d} and compsize {f1 - f0:+d} byt
 PY
 )
 echo "$PROBE" | grep -q '^sync probe: ' && ok "$(echo "$PROBE" | grep '^sync probe: ')" || bad "sync probe did not run: $(echo "$PROBE" | tail -2 | tr '\n' ' ')"
+# The real start of a subject, which the stand-ins above and MF_TEST_GUEST_FAIL never reach: on a cleaned data
+# disk, Bench, the golden copy (initdb and pgbench at scale 1) and the source made from it; then the disk is cleaned.
+REAL=$(limactl shell mf-database-fork -- python3 - 2>&1 <<'PY'
+import os, sys, tempfile, time
+sys.path.insert(0, os.path.expanduser("~/mf"))
+import bench, common as C
+out = tempfile.mkdtemp()
+bench.mount_data_disk()
+bench.clean_data_disk(out)
+t0 = time.monotonic()
+b = bench.Bench(out, "mf-path-check", "pgbench", "1", bench.QUICK)
+try:
+    b.kill_all()
+    b.build_golden()
+    b.prep()
+    print(f"real start: golden copy built and source made on a cleaned data disk in {time.monotonic() - t0:.1f} s")
+finally:
+    b.kill_all()
+    bench.clean_data_disk(out)
+PY
+)
+echo "$REAL" | grep -q '^real start: ' && ok "$(echo "$REAL" | grep '^real start: ')" || bad "real start of a subject on a cleaned data disk: $(echo "$REAL" | tail -2 | tr '\n' ' ')"
 limactl stop mf-database-fork >/dev/null 2>&1
 exit $FAIL
