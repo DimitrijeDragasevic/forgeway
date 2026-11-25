@@ -194,8 +194,16 @@ finish() {
   LIMIT=$CLEANUP_LIMIT
   local route="the VM may still have a route out to the internet; nothing may run in it until it is closed: limactl shell $VM sudo bash /opt/mf/net.sh close"
   if [[ -n $UNIT ]]; then
+    # The unit runs with --collect: once it has ended it is gone, and its stop exits 5
+    # (not loaded). So a failed stop is decided by the unit's state: it is stated only
+    # when the unit may still run, or its state cannot be read.
     r=0; vm sudo systemctl stop "$UNIT" >/dev/null 2>&1 || r=$?
-    ((r == 0)) || unfinished "stopping the stage in the VM" "$r" "the stage and the subject's application may still run in the VM"
+    if ((r != 0)); then
+      case $(vm sudo systemctl show -p ActiveState --value "$UNIT" 2>/dev/null || true) in
+        inactive|failed) ;;
+        *) unfinished "stopping the stage in the VM" "$r" "the stage and the subject's application may still run in the VM" ;;
+      esac
+    fi
   fi
   if ((ROUTE_FAULT)); then
     r=0; vm sudo bash -c 'bash /opt/mf/net.sh close && networkctl reconfigure eth0' >/dev/null 2>&1 || r=$?

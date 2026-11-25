@@ -147,6 +147,29 @@ rm "$pr/links/a" "$WORK/xqzxwidget_vaulty.txt"; ln -s nowhere "$pr/links/b"
 "$SLICE/leak-check.sh" "$names" files "$pr/links" > "$WORK/out" 2>/dev/null
 result "$([[ $? == 1 ]] && grep -qx 'unreadable files: 1' "$WORK/out" && echo 1 || echo 0)" \
   "files scan, a link that leads nowhere: unreadable, fails"
+# A link to a folder is unreadable, also when it is named with a trailing slash: the
+# folder it leads to is not listed through it.
+rm "$pr/links/b"; ln -s ../plain "$pr/links/to-folder"
+for p in "$pr/links/to-folder" "$pr/links/to-folder/" "$pr/links/to-folder//"; do
+  "$SLICE/leak-check.sh" "$names" files "$p" > "$WORK/out" 2>/dev/null
+  echo "$? $(grep -E '^(unreadable files|files scanned):' "$WORK/out" | tr '\n' ' ')"
+done > "$WORK/slash"
+result "$([[ $(sort -u "$WORK/slash") == "1 unreadable files: 1 files scanned: 0 " ]] && echo 1 || echo 0)" \
+  "files scan, a link to a folder, with a trailing slash or none: unreadable, fails, not listed through"
+rm "$pr/links/to-folder"
+# What lies in a folder to exclude is not read: a file there that cannot be read
+# passes, and of a link outside it that leads into it, the link's path and text are
+# read, not the file it leads to.
+mkdir "$pr/own"; echo "a qzxwidget_vault line" > "$pr/own/named.txt"
+echo "plain words" > "$pr/own/locked.txt"; chmod 000 "$pr/own/locked.txt"; ln -s ../own/named.txt "$pr/links/c"
+"$SLICE/leak-check.sh" --exclude "$pr/own" "$names" files "$pr" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -qx 'unreadable files: 0' "$WORK/out" \
+  && grep -qx "files excluded as the profile's own: 2" "$WORK/out" && echo 1 || echo 0)" \
+  "files scan, an unreadable file in an excluded folder and a link into it: neither file is read, passes"
+chmod 600 "$pr/own/locked.txt"
+"$SLICE/leak-check.sh" --exclude "$pr/none" "$names" files "$pr" > "$WORK/out" 2> "$WORK/err"
+result "$([[ $? == 2 ]] && grep -qx 'leak check: a folder to exclude cannot be entered' "$WORK/err" && echo 1 || echo 0)" \
+  "a folder to exclude that cannot be entered: refused, exit 2"
 rm -r "$pr"
 
 # The slice scanned as run.sh scans it after a sample run, with the sample's profile
@@ -374,6 +397,60 @@ shown() {
 printf 'a/Kestrel-Moor/b\nQZX_WIDGET-vault\nxqzxlookupy\nkind api qzxsparedcol\n' > "$WORK/shown-test"
 result "$([[ $(shown "$WORK/shown-test" | tr '\n' ' ') == "catalog#1 profile#2 private#1 " ]] && echo 1 || echo 0)" \
   "the check of what is printed finds each checked name in another spelling, and no name that is not checked"
+# A place that holds a checked name after masking, here in the inode's word, made a
+# catalog name: printed as the fixed words alone.
+ni=$WORK/names-inode; cp -R "$names" "$ni"; echo inode >> "$ni/catalog.txt"; manifest "$ni"
+pf=$WORK/fallback; mkdir -p "$pf/kestrelmoor"; echo "plain words" > "$pf/kestrelmoor/a.txt"
+rc=$(told "$SLICE/leak-check.sh" "$ni" files "$pf")
+result "$([[ $rc == 1 ]] && grep -qx 'hits: 1' "$WORK/told" \
+  && grep -qx '\[a place that holds a checked name\]:path private#1' "$WORK/told" && echo 1 || echo 0)" \
+  "a masked place that still holds a checked name: printed as the fixed words, without the inode"
+rm -r "$ni" "$pf"
+# find's and git's own messages hold paths. They are never printed; any of them fails
+# the check with a fixed message, also a warning from a git that succeeded.
+listing="leak check: a folder could not be listed (its place is not printed: it may hold a name)"
+gitsaid="leak check: git reported an error or a warning (its text is not printed: it may hold a name)"
+lk=$WORK/listing; mkdir -p "$lk/Kestrelmoor"; echo "plain words" > "$lk/Kestrelmoor/a.txt"; chmod 000 "$lk/Kestrelmoor"
+rc=$(told "$SLICE/leak-check.sh" "$names" files "$lk")
+result "$([[ $rc == 1 ]] && grep -qxF "$listing" "$WORK/told" && ! grep -q 'Permission denied' "$WORK/told" && echo 1 || echo 0)" \
+  "files scan, a folder that cannot be listed: fails with the fixed message, find's not printed"
+chmod 700 "$lk/Kestrelmoor"; rm -r "$lk"
+mkdir "$cc/s/Kestrelmoor"; chmod 000 "$cc/s/Kestrelmoor"
+rc=$(told "$cc/s/leak-check.sh" "$names" tree)
+result "$([[ $rc == 1 ]] && grep -qxF "$gitsaid" "$WORK/told" && echo 1 || echo 0)" \
+  "tree scan, an untracked folder git cannot open: git warns and succeeds; fails with the fixed message"
+chmod 700 "$cc/s/Kestrelmoor"; rmdir "$cc/s/Kestrelmoor"
+# A git that writes a made-up place holding a name before it runs, or instead of
+# running, at the command named by WARN_ON.
+mkdir "$WORK/warngit"
+cat > "$WORK/warngit/git" <<EOF
+#!/bin/bash
+case " \$* " in *" \$WARN_ON "*)
+  echo "warning: unable to access '$WORK/Kestrelmoor/.gitattributes': Permission denied" >&2
+  [[ \${WARN_RC:-0} == 0 ]] || exit "\$WARN_RC" ;;
+esac
+exec "$real_git" "\$@"
+EOF
+chmod +x "$WORK/warngit/git"
+# gw COMMAND EXIT ARGS...: the slice copy's leak check with that git.
+gw() { told env PATH="$WORK/warngit:$PATH" WARN_ON="$1" WARN_RC="$2" "$cc/s/leak-check.sh" "$names" "${@:3}"; }
+gitc checkout -q -b side; commit "a side commit"; side=$(gitc rev-parse HEAD); gitc checkout -q slice
+printf 'bin\0ary plain words\n' > "$cc/s/merged.bin"; gitc add -A; MERGE=$side commit "a merge"
+rc=$(gw none 0 range main..HEAD)
+result "$([[ $rc == 0 ]] && echo 1 || echo 0)" "range scan, a merge's binary file with plain words, git silent: passes"
+for c in "rev-parse 128" "rev-list 0" "log 0" "ls-tree 0" "cat-file 0"; do
+  rc=$(gw "${c% *}" "${c#* }" range main..HEAD)
+  echo "$c $rc $(grep -cxF "$gitsaid" "$WORK/told")"
+done > "$WORK/gw"
+result "$([[ $(awk '$3 != 1 || $4 != 1' "$WORK/gw") == "" && $(grep -c '' "$WORK/gw") == 5 ]] && echo 1 || echo 0)" \
+  "range scan, git warns at rev-parse, rev-list, log, ls-tree or cat-file, or fails: fails with the fixed message"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+for c in "ls-files 0" "ls-files 128"; do
+  rc=$(gw "${c% *}" "${c#* }" tree)
+  echo "$c $rc $(grep -cxF "$gitsaid" "$WORK/told")"
+done > "$WORK/gw"
+result "$([[ $(awk '$3 != 1 || $4 != 1' "$WORK/gw") == "" && $(grep -c '' "$WORK/gw") == 2 ]] && echo 1 || echo 0)" \
+  "tree scan, git warns at ls-files or fails there: fails with the fixed message"
 gr=$WORK/qzxlookup-above/root; mkdir -p "$gr/Kestrelmoor" "$gr/plain" "$gr/qzxlookup"
 echo "plain words" > "$gr/Kestrelmoor/plain.txt"
 echo "a qzxwidget_vault line" > "$gr/Kestrelmoor/named.txt"

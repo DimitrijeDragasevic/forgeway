@@ -27,7 +27,8 @@
 #                   stopped: samples show the VM stopped
 #   FAKE_CLEANUP    scrub_fail: a scrub after the stage fails; stop_hang: stopping the VM
 #                   hangs for 60 s and leaves it running; unit_stop_fail: stopping the
-#                   stage unit fails; fault_close_fail: closing the route the fault left
+#                   stage unit fails while it still runs (a stage unit that has ended
+#                   is gone: its stop exits 5); fault_close_fail: closing the route the fault left
 #                   open fails; fetch_fail: the VM cannot say whether a folder exists
 #                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails
 set -uo pipefail
@@ -209,8 +210,15 @@ case $cmd in
     case $1 in
       list-units) [[ ${FAKE_BUSY:-} != yes ]] || echo "mf-stage-a-earlier.service loaded active running" ;;
       is-active) [[ -e $st/stage-active ]] || exit 3 ;;
+      # A stage unit that has ended is collected: its stop exits 5, as systemd's does.
       stop)
-        if [[ ${2:-} == mf-stage-a-* ]]; then [[ ${FAKE_CLEANUP:-} != unit_stop_fail ]] || exit 1; rm -f "$st/stage-active"; fi ;;
+        if [[ ${2:-} == mf-stage-a-* ]]; then
+          [[ ${FAKE_CLEANUP:-} != unit_stop_fail ]] || exit 1
+          [[ -e $st/stage-active ]] || exit 5
+          rm -f "$st/stage-active"
+        fi ;;
+      show)  # show -p ActiveState --value UNIT
+        if [[ -e $st/stage-active ]]; then echo active; else echo inactive; fi ;;
       *) echo "fake-host: systemctl $1 is not handled" >&2; exit 97 ;;
     esac ;;
   systemd-run)

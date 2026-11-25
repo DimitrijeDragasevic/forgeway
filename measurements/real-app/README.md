@@ -69,7 +69,10 @@ interrupted; the acceptance and the copy to `results/` do not change. Every step
 the cleanup that failed or was ended at the limit counts, each stated with what it
 can leave behind:
 
-- stopping the stage's unit: the stage and the application may still run in the VM;
+- stopping the stage's unit, when the unit may still run afterwards (its state is
+  neither `inactive` nor `failed`, or cannot be read): the stage and the application
+  may still run in the VM. A unit that has ended is gone (it runs with `--collect`),
+  so its stop exits 5; that is no failure;
 - closing the route out, or the route the fault test left open: the VM may still have
   a route to the internet, and nothing may run in it until it is closed; the message
   gives the command that closes it;
@@ -366,8 +369,14 @@ this directory, the run's output from its output folder; where those folders sit
 the machine is not read, since it is not part of what a commit or a result holds.
 Every path a file is reached by is read, also when it is reached a second time; its
 content is read once. A symbolic link is listed like a file: its own path and the text
-of the link are read, and the content of what it leads to (a link that leads nowhere
-is unreadable). A folder that cannot be listed fails the check. Before scanning, it
+of the link are read, and the content of what it leads to (a link that leads nowhere,
+or to a folder, is unreadable; a path named with a trailing slash reads as without
+it). Within a folder to skip nothing is read, so a file there that cannot be read
+passes, and of a link outside it that leads into it only the link's path and text are
+read; a folder to skip that cannot be entered stops the check (exit 2). The messages
+of `find` and `git` hold paths, so in every mode they are never printed: any of them,
+a warning from a command that succeeded included (such as a folder that cannot be
+listed), fails the check with a fixed message. Before scanning, it
 plants a checked name inside other letters, in upper case, and a private name as a
 token, and must find each once, and nothing in a line of English words. It reports
 counts only (`leak-check.txt`), in words of the vocabulary, since that file is part
@@ -417,14 +426,20 @@ private list was filled.
   - a name only in a file's name and only in a folder of its path (fails), the same
     folder excluded (no hit), and a name above the folder scanned (not read, no hit);
     a file reached a second time by a path that holds a name; a link whose own name
-    holds one, a link whose text holds one, and a link that leads nowhere (each
-    fails);
+    holds one, a link whose text holds one, a link that leads nowhere, and a link to
+    a folder named with a trailing slash or none (each fails); an unreadable file in
+    a folder excluded and a link into it (passes); a folder to exclude that cannot be
+    entered (exit 2);
   - names in places: a private name, a catalog name and a path segment as folder and
     file names, a hit in the content of a file whose path holds a name, and an
     unreadable file whose path holds one, scanned in files mode, as a tree (tracked,
     untracked under `results/`, and a run's output folder) and by the commit check;
-    nothing either check prints, stdout and stderr together, holds a checked name
-    once normalised, and the inode printed finds the file;
+    a masked place that still holds a checked name (printed as fixed words); a
+    folder that cannot be listed, an untracked folder git warns about in a tree
+    scan, and a git that warns or fails at each command of a range or tree scan (each
+    fails with the fixed message); nothing either check prints, stdout and stderr
+    together, holds a checked name once normalised, and the inode printed finds the
+    file;
   - an unreadable file, names lists that differ from the VM's manifest, a names
     folder without a manifest, and a manifest that leaves a list out; each line the
     leak check prints in these cases, and when it passes, is in the vocabulary;
@@ -513,15 +528,17 @@ outside one. Its scenarios:
   accepted, and after a rejected run, whose rejection is still written and printed; a
   `limactl stop` that hangs, ended at the limit with the VM left running; the route
   not closing (the run is refused, and the cleanup's close fails too); closing the
-  route the fault test left open failing; the stage's unit not stopping; the cleanup's
-  fetch of the run's files failing; and the run's folder in the VM not removed after
-  an accepted run;
+  route the fault test left open failing; the stage's unit not stopping while it
+  still runs (a unit that has ended and is gone, after a stage without an exit file
+  or with another run's, is no failure: exit 1); the cleanup's fetch of the run's
+  files failing; and the run's folder in the VM not removed after an accepted run;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
   a bad run name, uncommitted slice files, an existing private folder, `lima.yaml`
   unreadable, the boot provision not updated, the VM not starting, setup or install
   failing, the route check failing, an earlier stage still
-  running, a stage without an exit file, an exit file from another run, and a quick
+  running, a stage without an exit file, an exit file from another run, the fetch
+  of the run's files after the stage failing (no acceptance is written), and a quick
   run whose check for an install fails (neither answer), before anything is
   installed;
 - rejected, one each: the stage failing, a planted name, no names lists, a word

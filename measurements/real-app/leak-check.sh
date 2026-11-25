@@ -66,10 +66,12 @@
 # that holds a checked name (a private name inside other letters too) replaced by
 # [LIST#LINE] of that name; a masked path is followed by [inode N], so that
 # `find FOLDER -inum N` finds the file. A place that still holds a checked name after
-# that is printed as "[a place that holds a checked name] [inode N]". A folder that
-# cannot be listed (find's or git's error) fails the check without its place. Exits 1 on any hit,
-# unreadable file or folder, list mismatch, failed self-test, or a range whose commits
-# the scan did not all meet.
+# that is printed as "[a place that holds a checked name] [inode N]". A path given with
+# a trailing slash is read as without it. find's and git's own messages are never
+# printed, in any mode: any of them, a warning from a command that succeeded too, fails
+# the check with a fixed message that holds no path. Exits 1 on any hit, unreadable
+# file or folder, such a message, list mismatch, failed self-test, or a range whose
+# commits the scan did not all meet.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 EXCLUDES=()
@@ -109,13 +111,18 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/mf-leak.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 list=$work/files
 # Each file goes on the list twice: its path as read, then its path on the machine.
-# find's own messages would print a folder's path, so they go to a file, and any of
-# them fails the check below.
+# find's and git's own messages would print a path, so they go to files in $work,
+# never to the terminal, and any of them fails the check, also when the command
+# itself succeeded: a warning may stand for a file left unread.
 listed() { { find "$1" \( -type f -o -type l \) -print0 2>>"$work/find-errors" || true; }; }
+git_said() {
+  echo "leak check: git reported an error or a warning (its text is not printed: it may hold a name)" >&2; exit 1
+}
 under() {  # PATH: a folder's files and links with their paths from the folder down; a file with its name
   local p=$1 f
+  # A trailing slash reads as none: "link/" is the link itself, not the folder it leads to.
+  while [[ $p == ?*/ ]]; do p=${p%/}; done
   if [[ -d $p && ! -L $p ]]; then
-    [[ $p == / ]] || p=${p%/}
     listed "$p" | while IFS= read -r -d '' f; do printf '%s\0%s\0' "${f#"$p"/}" "$f"; done
   else
     printf '%s\0%s\0' "${p##*/}" "$p"
@@ -127,15 +134,19 @@ case $MODE in
     for p in "$@"; do under "$p"; done > "$list"
     ;;
   tree)
-    { git -C "$HERE" ls-files -z --cached --others --exclude-standard -- . 2>>"$work/find-errors" | while IFS= read -r -d '' f; do printf '%s\0%s\0' "$f" "$HERE/$f"; done
+    # A failed listing is noted with its exit code, so it ends below with the fixed
+    # message even if git wrote nothing.
+    { { git -C "$HERE" ls-files -z --cached --others --exclude-standard -- . 2>>"$work/git-errors" \
+          || echo "exit $?" >> "$work/git-errors"; } | while IFS= read -r -d '' f; do printf '%s\0%s\0' "$f" "$HERE/$f"; done
       [[ -d $HERE/results ]] && listed "$HERE/results" | while IFS= read -r -d '' f; do printf '%s\0%s\0' "${f#"$HERE"/}" "$f"; done
       for p in "$@"; do under "$p"; done
     } > "$list"
     ;;
   range)
     [[ ${1:-} == *..* ]] || { echo "leak check: range needs BASE..TIP" >&2; exit 2; }
-    top=$(git -C "$HERE" rev-parse --show-toplevel)
-    commits=$(git -C "$top" rev-list --count "$1") || { echo "leak check: reading the range failed" >&2; exit 1; }
+    top=$(git -C "$HERE" rev-parse --show-toplevel 2>>"$work/git-errors") || git_said
+    commits=$(git -C "$top" rev-list --count "$1" 2>>"$work/git-errors") || { echo "leak check: reading the range failed" >&2; exit 1; }
+    [[ ! -s $work/git-errors ]] || git_said
     echo "commits read: $commits"
     # An empty range passes nothing: on main after a merge, BASE..HEAD with the default
     # base holds no commit.
@@ -145,7 +156,7 @@ case $MODE in
     # text, with a rename shown as a deletion and an addition.
     git -C "$top" -c core.quotePath=false log -p --cc --text --no-textconv --no-renames --no-color --no-ext-diff \
       --no-mailmap --format='%x00%H%n%an <%ae>%n%cn <%ce>%n%B%n%x00' "$1" > "$work/range.txt" \
-      || { echo "leak check: reading the range failed" >&2; exit 1; }
+      2>>"$work/git-errors" || { echo "leak check: reading the range failed" >&2; exit 1; }
     printf 'range\0%s\0%s\0' "$top" "$commits" > "$list"
     ;;
   *) echo "leak check: unknown mode" >&2; exit 2 ;;
@@ -153,6 +164,7 @@ esac
 if [[ -s $work/find-errors ]]; then
   echo "leak check: a folder could not be listed (its place is not printed: it may hold a name)" >&2; exit 1
 fi
+[[ ! -s $work/git-errors ]] || git_said
 
 perl -e '
   use strict; use warnings;
@@ -296,16 +308,25 @@ perl -e '
       scan_line($line, "range:$ln", \@hits);
     }
     close $fh;
+    # git ARGS read as a pipe, its stderr to the work file the shell checks after this
+    # script: it may print a path.
+    sub git_pipe {
+      open my $save, ">&", \*STDERR or die;
+      open STDERR, ">>", "$work/git-errors" or die;
+      my $h; my $ok = open $h, "-|", "git", "-C", @_;
+      open STDERR, ">&", $save or die;
+      return $ok ? $h : undef;
+    }
     for my $b (@blobs) {
       my ($c, $p, $at) = @$b;
       # The file in the merge'"'"'s tree. One the merge deletes leaves nothing to read; it
       # is counted and its place goes to stderr, so a lookup that failed is seen.
-      open my $th, "-|", "git", "-C", $top, "ls-tree", "-z", $c, "--", $p or do { $unreadable++; next };
+      my $th = git_pipe($top, "ls-tree", "-z", $c, "--", $p) or do { $unreadable++; next };
       my $entry = do { local $/; <$th> } // "";
       close $th or do { $unreadable++; next };
       my ($obj) = grep { defined } map { /^[0-7]{6} blob ([0-9a-f]+)\t(.*)$/s && $2 eq $p ? $1 : undef } split /\0/, $entry;
       unless (defined $obj) { $gone++; print STDERR "range:$at merge binary file not in the merge'"'"'s tree\n"; next }
-      open my $bh, "-|", "git", "-C", $top, "cat-file", "blob", $obj or do { $unreadable++; next };
+      my $bh = git_pipe($top, "cat-file", "blob", $obj) or do { $unreadable++; next };
       my $n = 0;
       while (my $line = <$bh>) { $n++; scan_line($line, "range:$at merge file line $n", \@hits) }
       close $bh or $unreadable++;
@@ -358,4 +379,6 @@ perl -e '
   printf "self-test: %s\n", $ok ? "passed" : "FAILED";
   print STDERR "$_\n" for @hits;
   exit((@hits || !$ok || $unreadable || $miscount) ? 1 : 0);
-' "$NAMES" "$DICT" "$list" "$work" "${EXCLUDES[@]+"${EXCLUDES[@]}"}"
+' "$NAMES" "$DICT" "$list" "$work" "${EXCLUDES[@]+"${EXCLUDES[@]}"}" || rc=$?
+[[ ! -s $work/git-errors ]] || git_said
+exit "${rc:-0}"

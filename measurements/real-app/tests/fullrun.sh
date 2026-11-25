@@ -155,8 +155,15 @@ fullrun setup-fail FAKE_SETUP=fail; refused setup-fail "setup failed"
 fullrun install-fail FAKE_INSTALL=fail; refused install-fail "install failed"
 fullrun route-open FAKE_NET=open; refused route-open "the route out is not closed"
 fullrun busy FAKE_BUSY=yes; refused busy "an earlier stage is still running"
+# In both the stage unit has ended and is gone, so its stop in the cleanup exits 5:
+# that is no failed stop, and the exit stays 1.
 fullrun no-exit FAKE_STAGE=no_exit; refused no-exit "the stage ended without an exit file"
+result "$([[ $TERM_OUT != *"stopping the stage"* && ! -e $PRIVATE/cleanup.log ]] && echo 1 || echo 0)" \
+  "no-exit: the stop of the stage unit that has ended and is gone is not stated as failed"
 fullrun foreign-exit FAKE_STAGE=foreign_exit; refused foreign-exit "the exit file belongs to another run"
+fullrun fetch-after-stage FAKE_CLEANUP=fetch_fail; refused fetch-after-stage "fetching the run's files from the VM failed"
+result "$([[ ! -e $PRIVATE/acceptance.txt && ! -e $PRIVATE/cleanup.log ]] && echo 1 || echo 0)" \
+  "fetch-after-stage: a failed fetch after the stage stops the run without acceptance; the cleanup does not fetch again"
 
 # cleanup_order LOG: 1 when the log holds, in this order, the stop of the stage unit, a
 # scrub of the VM and the stop of the VM (the README's order for an interrupt).
