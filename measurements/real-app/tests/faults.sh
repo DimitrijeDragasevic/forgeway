@@ -1,0 +1,568 @@
+#!/usr/bin/env bash
+# Fault tests: inject one fault at a time and expect the named check to fail.
+#
+#   tests/faults.sh        the host-side rules, offline: dirty tree, failed machine
+#                          sample, a planted name, the names folder's manifest, the
+#                          slice scanned with the sample's names, the commit check,
+#                          the slice hash, a word outside the vocabulary
+#   tests/faults.sh --vm   also six quick runs of the sample in the VM, each with one
+#                          fault: wrong item count, failing prepare hook, a write outside
+#                          the profile's tables, a wrong count of tables that differ in
+#                          their clock columns, a prepare hook that writes a random value,
+#                          the route left open
+#
+# Prints one "PASS|FAIL <fault>: <expectation>" line per test; exits 1 if any failed.
+set -uo pipefail
+SLICE=$(cd "$(dirname "$0")/.." && pwd -P)
+# shellcheck source=../lib.sh
+. "$SLICE/lib.sh"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/mf-faults.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+failures=0
+result() {  # ok label
+  if [[ $1 == 1 ]]; then echo "PASS $2"; else echo "FAIL $2"; failures=$((failures + 1)); fi
+}
+has() { grep -qx "$1" <<<"$2" && echo 1 || echo 0; }
+
+# ------------------------------------------------------------------ acceptance rules
+good() {  # the facts of a run that is accepted
+  MODE=full STAGE_RC=0 LEAK_RC=0 VOCAB_RC=0 SLEPT=none POWER_END=ac SAMPLES=$WORK/samples-good VM=mf-real-app \
+    DIRTY_START=0 DIRTY_END=0 FAULT='' "$@"
+}
+printf '10:00:00 ok power=ac mf-real-app=Running mf-compute-fork=Stopped\n10:00:30 ok power=ac mf-real-app=Running\n' > "$WORK/samples-good"
+r=$(good reject_reasons)
+result "$([[ -z $r ]] && echo 1 || echo 0)" "no fault: a clean full run is accepted"
+
+r=$(good env DIRTY_START=1 bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$(has slice_not_committed "$r")" "dirty tree: a full run with uncommitted slice files is rejected (slice_not_committed)"
+
+# A fresh repository whose slice holds only an ignored file is clean, with no commit.
+repo=$WORK/repo; mkdir -p "$repo/s"; git -C "$repo" init -q; echo f > "$repo/.gitignore"; echo a > "$repo/s/f"
+n0=$(SLICE=$repo/s slice_dirty); echo b > "$repo/s/new"; n1=$(SLICE=$repo/s slice_dirty)
+result "$([[ $n0 == 0 && $n1 == 1 ]] && echo 1 || echo 0)" "dirty tree: an untracked slice file counts as uncommitted"
+
+printf '10:00:00 ok power=ac mf-real-app=Running\n10:00:30 failed power=ac\n' > "$WORK/samples-failed"
+r=$(good env SAMPLES="$WORK/samples-failed" bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$(has machine_sample_failed "$r")" "failed machine sample: a full run is rejected (machine_sample_failed)"
+
+printf '10:00:00 ok power=ac mf-real-app=Stopped\n' > "$WORK/samples-notrunning"
+r=$(good env SAMPLES="$WORK/samples-notrunning" bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$(has machine_not_running "$r")" "machine sample without the VM Running: rejected (machine_not_running)"
+
+printf '10:00:00 ok power=ac mf-real-app=Running mf-database-fork=Running\n' > "$WORK/samples-other"
+r=$(good env SAMPLES="$WORK/samples-other" bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$(has other_machine_running "$r")" "another machine Running: rejected (other_machine_running)"
+
+# ------------------------------------------------------------------ leak check
+names=$WORK/names; mkdir "$names"
+printf 'qzxwidget_vault\nkind\nqzx_spared_col\n' > "$names/catalog.txt"
+printf 'api\nqzxlookup\n' > "$names/profile.txt"
+printf 'Kestrelmoor\n' > "$names/private.txt"
+printf 'kestrelmoor\nQzxSpared-Col\n' > "$names/allow.txt"   # never covers a private name
+manifest() { local d=${1:-$names} f; for f in catalog profile private allow; do
+  echo "$f.txt $(grep -c '' "$d/$f.txt") $(shasum -a 256 "$d/$f.txt" | cut -c1-64)"; done > "$d/manifest.txt"; }
+manifest
+# The leak check's own lines go into a run's output folder (run.sh keeps all but the
+# "unreadable" ones), so each line it prints must be in the vocabulary.
+in_vocab() { grep -v '^unreadable' "$WORK/out" > "$WORK/out.kept"
+  "$SLICE/vocab-check.sh" files "$WORK/out.kept" > /dev/null 2>&1 && echo 1 || echo 0; }
+mkdir "$WORK/scan"
+echo "plain words: kind, api, the price of a widget" > "$WORK/scan/clean.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" \
+  "no planted name: the leak check passes, its lines in the vocabulary"
+
+echo "a line with xxQzxWidget-Vaultyy inside" > "$WORK/scan/planted.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" "name planted inside other letters: the leak check fails"
+rm "$WORK/scan/planted.txt"
+
+echo "a line with qzxsparedcol inside" > "$WORK/scan/spared.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && echo 1 || echo 0)" "catalog name on the allow list in another spelling: not a hit"
+rm "$WORK/scan/spared.txt"
+
+echo "seen at kestrelmoor today" > "$WORK/scan/private.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" "private name planted, though on the allow list: the leak check fails"
+rm "$WORK/scan/private.txt"
+
+echo "planted" > "$WORK/scan/locked.txt"; chmod 000 "$WORK/scan/locked.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'unreadable files: 1' "$WORK/out" && echo 1 || echo 0)" "unreadable file: the leak check fails"
+chmod 600 "$WORK/scan/locked.txt"; rm "$WORK/scan/locked.txt"
+
+echo "extra" >> "$names/catalog.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx "names lists: the copies differ from the machine's manifest" "$WORK/out" \
+  && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" "names copy differs from the machine's manifest: the leak check fails, its line in the vocabulary"
+manifest
+
+# A names folder without a manifest, or with one that leaves a list out, is refused.
+mv "$names/manifest.txt" "$WORK/manifest.kept"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx "names lists: no manifest" "$WORK/out" && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" \
+  "names folder without a manifest: the leak check fails, its line in the vocabulary"
+grep -v '^allow.txt ' "$WORK/manifest.kept" > "$names/manifest.txt"
+"$SLICE/leak-check.sh" "$names" files "$WORK/scan" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx "names lists: not each of the lists is named exactly once in the manifest" "$WORK/out" \
+  && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" "manifest that leaves a list out: the leak check fails, its line in the vocabulary"
+mv "$WORK/manifest.kept" "$names/manifest.txt"
+
+# A file's path is read as text from the folder named down (a file named on its own:
+# its name). The folder named here holds a checked name itself, which is above what is
+# read and gives no hit.
+pr=$WORK/qzxwidget_vault-root; mkdir -p "$pr/plain"; echo "plain words" > "$pr/plain/clean.txt"
+"$SLICE/leak-check.sh" "$names" files "$pr" "$pr/plain/clean.txt" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && echo 1 || echo 0)" \
+  "a checked name above the folder or file named: not read, no hit"
+echo "plain words" > "$pr/plain/xQzxWidget-Vaulty.txt"
+"$SLICE/leak-check.sh" "$names" files "$pr" > "$WORK/out" 2> "$WORK/hits"
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q ':path catalog#1$' "$WORK/hits" && echo 1 || echo 0)" \
+  "files scan, a catalog name only in a file's name: fails"
+rm "$pr/plain/xQzxWidget-Vaulty.txt"
+mkdir "$pr/kestrelmoor"; echo "plain words" > "$pr/kestrelmoor/clean.txt"
+"$SLICE/leak-check.sh" "$names" files "$pr" > "$WORK/out" 2> "$WORK/hits"
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q ':path private#1$' "$WORK/hits" && echo 1 || echo 0)" \
+  "files scan, a private name only in a folder of a file's path: fails"
+"$SLICE/leak-check.sh" --exclude "$pr/kestrelmoor" "$names" files "$pr" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -qx "files excluded as the profile's own: 1" "$WORK/out" \
+  && echo 1 || echo 0)" "files scan, that folder excluded: its files and their paths are not read"
+# A file reached a second time has that path read too, its content once: named on its
+# own (its name is read), then in the folder named above it.
+"$SLICE/leak-check.sh" "$names" files "$pr/kestrelmoor/clean.txt" "$pr" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -qx 'files scanned: 2' "$WORK/out" && echo 1 || echo 0)" \
+  "files scan, a file named and then a folder above it: the second path is read too, the content once"
+rm -r "$pr/kestrelmoor"
+# A symbolic link is listed: its own path and its text are read.
+mkdir "$pr/links"; ln -s ../plain/clean.txt "$pr/links/kestrelmoor"
+"$SLICE/leak-check.sh" "$names" files "$pr/links" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -qx 'files scanned: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "files scan, a link whose own name holds a private name: listed and fails"
+rm "$pr/links/kestrelmoor"; echo "plain words" > "$WORK/xqzxwidget_vaulty.txt"; ln -s "$WORK/xqzxwidget_vaulty.txt" "$pr/links/a"
+"$SLICE/leak-check.sh" "$names" files "$pr/links" > "$WORK/out" 2> "$WORK/hits"
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q ':link catalog#1$' "$WORK/hits" && echo 1 || echo 0)" \
+  "files scan, a catalog name only in the text of a link to a file outside the folder: fails"
+rm "$pr/links/a" "$WORK/xqzxwidget_vaulty.txt"; ln -s nowhere "$pr/links/b"
+"$SLICE/leak-check.sh" "$names" files "$pr/links" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'unreadable files: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "files scan, a link that leads nowhere: unreadable, fails"
+# A link to a folder is unreadable, also when it is named with a trailing slash: the
+# folder it leads to is not listed through it.
+rm "$pr/links/b"; ln -s ../plain "$pr/links/to-folder"
+for p in "$pr/links/to-folder" "$pr/links/to-folder/" "$pr/links/to-folder//"; do
+  "$SLICE/leak-check.sh" "$names" files "$p" > "$WORK/out" 2>/dev/null
+  echo "$? $(grep -E '^(unreadable files|files scanned):' "$WORK/out" | tr '\n' ' ')"
+done > "$WORK/slash"
+result "$([[ $(sort -u "$WORK/slash") == "1 unreadable files: 1 files scanned: 0 " ]] && echo 1 || echo 0)" \
+  "files scan, a link to a folder, with a trailing slash or none: unreadable, fails, not listed through"
+rm "$pr/links/to-folder"
+# What lies in a folder to exclude is not read: a file there that cannot be read
+# passes, and of a link outside it that leads into it, the link's path and text are
+# read, not the file it leads to.
+mkdir "$pr/own"; echo "a qzxwidget_vault line" > "$pr/own/named.txt"
+echo "plain words" > "$pr/own/locked.txt"; chmod 000 "$pr/own/locked.txt"; ln -s ../own/named.txt "$pr/links/c"
+"$SLICE/leak-check.sh" --exclude "$pr/own" "$names" files "$pr" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -qx 'unreadable files: 0' "$WORK/out" \
+  && grep -qx "files excluded as the profile's own: 2" "$WORK/out" && echo 1 || echo 0)" \
+  "files scan, an unreadable file in an excluded folder and a link into it: neither file is read, passes"
+chmod 600 "$pr/own/locked.txt"
+"$SLICE/leak-check.sh" --exclude "$pr/none" "$names" files "$pr" > "$WORK/out" 2> "$WORK/err"
+result "$([[ $? == 2 ]] && grep -qx 'leak check: a folder to exclude cannot be entered' "$WORK/err" && echo 1 || echo 0)" \
+  "a folder to exclude that cannot be entered: refused, exit 2"
+rm -r "$pr"
+
+# The slice scanned as run.sh scans it after a sample run, with the sample's profile
+# and application excluded, holds none of the sample's names. The names are decoded
+# from sample/profile/leak-names.txt (hexadecimal, in the excluded folder), so no name
+# has to be written anywhere a scan reads it as text.
+sn=$WORK/sample-names; mkdir "$sn"
+for f in $NAMES_LISTS; do decode_names "$SLICE/sample/profile/leak-names.txt" "$f" > "$sn/$f.txt"; done
+manifest "$sn"
+sample_tree() { "$SLICE/leak-check.sh" --exclude "$SLICE/sample/profile" --exclude "$SLICE/sample/app" "$sn" tree "$@" \
+  > "$WORK/out" 2> "$WORK/hits"; }
+sample_tree
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -q '^database catalog names: [1-9]' "$WORK/out" \
+  && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" "the slice with the sample's names: no hit outside the sample's profile and application"
+sed 's/^/  hit at /' "$WORK/hits"
+# The same scan finds the sample's longest name planted in a file it reads.
+mkdir "$WORK/scan-sample"
+awk 'length > length(n) { n = $0 } END { print "a line with x" toupper(n) "y inside" }' "$sn/catalog.txt" \
+  > "$WORK/scan-sample/planted.txt"
+sample_tree "$WORK/scan-sample"
+result "$([[ $? == 1 ]] && grep -q '^hits: [1-9]' "$WORK/out" && echo 1 || echo 0)" "a sample name planted in a scanned file: the same scan fails"
+
+# ------------------------------------------------------------------ commit check
+# A scratch repository with the two checks in its slice: main holds them, the branch
+# adds commits on top. commit-check.sh scans BASE..HEAD and the slice's working tree.
+cc=$WORK/cc; mkdir -p "$cc/s"; cp "$SLICE/leak-check.sh" "$SLICE/commit-check.sh" "$cc/s/"
+gitc() { git -C "$cc" "$@"; }
+# commit MESSAGE: commits the index onto the current branch; fast-import needs no git
+# identity. AUTHOR and COMMITTER ("name <email>") set the commit's identities, MERGE a
+# second parent.
+commit() {
+  local br parent
+  br=$(gitc symbolic-ref HEAD); parent=$(gitc rev-parse -q --verify HEAD)
+  { printf 'commit %s\n' "$br"
+    [[ -z ${AUTHOR:-} ]] || printf 'author %s 0 +0000\n' "$AUTHOR"
+    printf 'committer %s 0 +0000\ndata %d\n%s\n' "${COMMITTER:-t <t@t>}" "${#1}" "$1"
+    [[ -z $parent ]] || echo "from $parent"
+    [[ -z ${MERGE:-} ]] || echo "merge $MERGE"
+    echo deleteall
+    gitc ls-files -s | awk -F '\t' '{ split($1, m, " "); print "M " m[1] " " m[2] " " $2 }'
+  } | gitc fast-import --quiet
+}
+gitc init -q -b main; gitc add -A; commit base; gitc checkout -qb slice
+echo "plain words" > "$cc/s/notes.txt"; gitc add -A; commit "a clean commit"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'commit check: passed' "$WORK/out" && grep -qx '  commits read: 1' "$WORK/out" \
+  && echo 1 || echo 0)" "commit check, clean branch and tree: passes and says it read 1 commit"
+# After the merge, on main, the default base gives an empty range; it must not pass.
+"$cc/s/commit-check.sh" "$names" HEAD > "$WORK/out" 2>&1
+result "$([[ $? == 1 ]] && grep -qx '  commits read: 0' "$WORK/out" && grep -q 'name the base' "$WORK/out" && echo 1 || echo 0)" \
+  "commit check, a range with no commit: fails and asks for the base"
+AUTHOR='Kestrelmoor <a@a>' commit "a commit by a made-up author"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx '  hits: 1' "$WORK/out" && echo 1 || echo 0)" "commit check, private name as a commit's author: fails"
+gitc reset -q --hard HEAD~1
+AUTHOR='t <t@t>' COMMITTER='t <t@kestrelmoor.example>' commit "a commit with a made-up committer address"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx '  hits: 1' "$WORK/out" && echo 1 || echo 0)" "commit check, private name in the committer's address: fails"
+gitc reset -q --hard HEAD~1
+printf 'bin\0ary qzxwidget_vault\n' > "$cc/s/blob.bin"; gitc add -A; commit "a binary file"
+gitc rm -q "$cc/s/blob.bin"; commit "binary file taken out again"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, catalog name in a binary file taken out by a later commit: fails"
+gitc reset -q --hard HEAD~2
+# A merge whose own result adds a file that neither parent has. Only the range is
+# scanned, and no later commit takes the file out, so the merge's own diff is the one
+# place the name shows.
+tip=$(gitc rev-parse HEAD); gitc checkout -q -b side; commit "a side commit"; side=$(gitc rev-parse HEAD)
+gitc checkout -q slice
+echo "a qzxwidget_vault line" > "$cc/s/merged.txt"; gitc add -A; MERGE=$side commit "a merge"
+"$cc/s/leak-check.sh" "$names" range main..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, catalog name added by a merge itself: fails"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+# A merge's combined diff shows no content for a binary file, even as text; the scan
+# reads the file as the merge left it. First a binary file neither parent has.
+gitc checkout -q -b side; commit "a side commit"; side=$(gitc rev-parse HEAD)
+gitc checkout -q slice
+printf 'bin\0ary qzxwidget_vault\n' > "$cc/s/merged.bin"; gitc add -A; MERGE=$side commit "a merge"
+"$cc/s/leak-check.sh" "$names" range main..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, catalog name in a binary file a merge adds: fails"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+# Then a binary file both parents changed, which the merge settles with a name in it.
+printf 'v0\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a binary file"
+gitc checkout -q -b side; printf 'v1\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a side change"; side=$(gitc rev-parse HEAD)
+gitc checkout -q slice; printf 'v2\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a change"
+printf 'v3\0 qzxwidget_vault\n' > "$cc/s/both.bin"; gitc add -A; MERGE=$side commit "a merge"
+"$cc/s/leak-check.sh" "$names" range main..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, catalog name in a binary file a merge settles between two changes: fails"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+# The scan reads what a commit holds, not the words written around it: made-up checked
+# names inside the words of a commit's old identity lines, inside the no-newline marker,
+# and inside the commit's hash and its index line. A clean commit gives no hit.
+printf 'plain words' > "$cc/s/nonl.txt"; gitc add -A; commit "plain words"
+lab=$WORK/names-labels; mkdir "$lab"; : > "$lab/profile.txt"; : > "$lab/private.txt"; : > "$lab/allow.txt"
+{ printf 'ommi\nutho\nitte\newli\n'; gitc rev-parse HEAD | cut -c1-8; gitc rev-parse HEAD:s/nonl.txt | cut -c1-7; } > "$lab/catalog.txt"
+manifest "$lab"
+"$cc/s/leak-check.sh" "$lab" range HEAD~1..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -qx 'commits read: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, checked names only in the words around a clean commit: no hit"
+gitc reset -q --hard "$tip"
+commit "touches the Kestrelmoor case"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx '  hits: 1' "$WORK/out" && grep -qx 'commit check: FAILED' "$WORK/out" && echo 1 || echo 0)" \
+  "commit check, private name in a commit message: fails"
+gitc reset -q --hard HEAD~1
+echo "a qzxwidget_vault line" > "$cc/s/notes.txt"; gitc add -A; commit "a change"
+echo "plain words" > "$cc/s/notes.txt"; gitc add -A; commit "taken out again"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, catalog name in a diff taken out by a later commit: fails"
+gitc reset -q --hard HEAD~2
+mkdir -p "$cc/s/results"; echo "a qzxwidget_vault line" > "$cc/s/results/summary.md"
+"$cc/s/commit-check.sh" "$names" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, catalog name in an uncommitted results file: fails"
+rm -r "$cc/s/results"
+"$cc/s/commit-check.sh" "$names" absent-base > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, a base that does not exist: fails"
+
+# Paths in the tree scan, read from the slice down: a private name only in the folder of
+# a tracked file, then of an untracked results file.
+mkdir "$cc/s/kestrelmoor"; echo "plain words" > "$cc/s/kestrelmoor/a.txt"; gitc add -A; commit "a file in a folder"
+"$cc/s/leak-check.sh" "$names" tree > "$WORK/out" 2> "$WORK/hits"
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q '/s/\[private#1\]/a.txt\[inode [0-9]*\]:path private#1$' "$WORK/hits" \
+  && echo 1 || echo 0)" "tree scan, a private name only in a tracked file's path: fails, the name masked where the hit is printed"
+gitc reset -q --hard HEAD~1
+mkdir -p "$cc/s/results/kestrelmoor"; echo "plain words" > "$cc/s/results/kestrelmoor/summary.md"
+"$cc/s/leak-check.sh" "$names" tree > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "tree scan, a private name only in an untracked results file's path: fails"
+rm -r "$cc/s/results"
+# Links in the tree scan: a link that sorts before its target, whose path holds the
+# name; a link whose own name holds it, its target sorting first; a link under results/.
+mkdir "$cc/s/kestrelmoor"; echo "plain words" > "$cc/s/kestrelmoor/b.txt"; ln -s kestrelmoor/b.txt "$cc/s/a-link"
+"$cc/s/leak-check.sh" "$names" tree > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 2' "$WORK/out" && echo 1 || echo 0)" \
+  "tree scan, a link that sorts before its target: the target's path and the link's text are read"
+rm -r "$cc/s/kestrelmoor" "$cc/s/a-link"; ln -s commit-check.sh "$cc/s/kestrelmoor.lnk"
+"$cc/s/leak-check.sh" "$names" tree > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "tree scan, a link whose own name holds a private name, its target sorting first: fails"
+rm "$cc/s/kestrelmoor.lnk"; mkdir "$cc/s/results"; ln -s ../notes.txt "$cc/s/results/kestrelmoor"
+"$cc/s/leak-check.sh" "$names" tree > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "tree scan, a link under results/ whose name holds a private name: listed and fails"
+rm -r "$cc/s/results"
+# Paths in the range scan. Each hit count is exact: the diff line holds the path twice,
+# the "---" or "+++" line once, so a path left unread changes it.
+rr() { "$cc/s/leak-check.sh" "$names" range "$1" > "$WORK/out" 2>/dev/null; echo $?; }
+echo "plain words" > "$cc/s/xqzxwidget_vaulty.txt"; gitc add -A; commit "an added file"
+result "$([[ $(rr HEAD~1..HEAD) == 1 ]] && grep -qx 'hits: 3' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a catalog name only in an added file's path: fails with every path line read"
+gitc mv s/xqzxwidget_vaulty.txt s/renamed.txt; commit "renamed away"
+result "$([[ $(rr HEAD~1..HEAD) == 1 ]] && grep -qx 'hits: 3' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a catalog name only in the old path of a renamed file: fails"
+gitc reset -q --hard "$tip"
+# An empty file has no "---" or "+++" lines; only the diff line holds its path.
+mkdir "$cc/s/kestrelmoor"; : > "$cc/s/kestrelmoor/empty.txt"; gitc add -A; commit "an empty file"
+result "$([[ $(rr HEAD~1..HEAD) == 1 ]] && grep -qx 'hits: 2' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a private name only in a folder of an empty file's path: fails"
+gitc reset -q --hard "$tip"
+gitc checkout -q -b side; commit "a side commit"; side=$(gitc rev-parse HEAD); gitc checkout -q slice
+: > "$cc/s/xqzxwidget_vaulty.txt"; gitc add -A; MERGE=$side commit "a merge"
+result "$([[ $(rr "$tip..HEAD") == 1 ]] && grep -qx 'hits: 2' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a catalog name only in the path of a file a merge adds: fails"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+# A text conversion set for a path in git's configuration would show its output, not
+# the file; the scan reads the file.
+echo '*.conv diff=hide' > "$cc/s/.gitattributes"; echo "a qzxwidget_vault line" > "$cc/s/x.conv"; gitc add -A; commit "converted"
+gitc config diff.hide.textconv true
+result "$([[ $(rr HEAD~1..HEAD) == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a name in a file with a text conversion configured: read as it is, fails"
+gitc config --unset diff.hide.textconv; gitc reset -q --hard "$tip"
+# A merge that deletes a binary file both parents changed shows "Binary files differ"
+# with no file left to read: counted and printed, not a hit.
+printf 'v0\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a binary file"; base2=$(gitc rev-parse HEAD)
+gitc checkout -q -b side; printf 'v1\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a side change"; side=$(gitc rev-parse HEAD)
+gitc checkout -q slice; printf 'v2\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a change"
+gitc rm -q s/both.bin; MERGE=$side commit "a merge that deletes it"
+result "$([[ $(rr "$base2..HEAD") == 0 ]] && grep -qx "merge binary files not in the merge's tree: 1" "$WORK/out" \
+  && echo 1 || echo 0)" "range scan, a merge deletes a binary file: counted as not in the merge's tree"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+# The commits the scan meets must be the commits the range holds; a git whose count is
+# one more stands in for a scan that missed one.
+mkdir "$WORK/fakegit"; real_git=$(command -v git)
+printf '#!/bin/bash\ncase " $* " in *" rev-list "*) n=$("%s" "$@") || exit 1; echo $((n + 1)) ;; *) exec "%s" "$@" ;; esac\n' \
+  "$real_git" "$real_git" > "$WORK/fakegit/git"; chmod +x "$WORK/fakegit/git"
+PATH=$WORK/fakegit:$PATH "$cc/s/leak-check.sh" "$names" range HEAD~1..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'commits read: 2' "$WORK/out" && grep -qx 'commits scanned: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, fewer commits scanned than the range holds: fails"
+
+# ------------------------------------------------------------------ what the checks print
+# Nothing the leak check or the commit check prints, stdout and stderr together, shows a
+# checked name, also when the name is in a file's place: a private name, a catalog name
+# and a profile path segment as a folder or file name, a hit in the content of such a
+# file, such a file unreadable, a link with such a name and text, and a folder above the
+# one named holding a name; in files mode, in a tree scan (tracked, untracked under
+# results/, the folder a run passes) and through the commit check.
+said=$WORK/said; : > "$said"
+told() { "$@" > "$WORK/told" 2>&1; local rc=$?; cat "$WORK/told" >> "$said"; echo "$rc"; }
+# shown FILE: the checked names of $names that FILE holds anywhere once it is lower-cased
+# and "_" and "-" are taken out, as LIST#LINE; checked as the leak check checks them.
+shown() {
+  perl -e '
+    my ($names, $dict, $file) = @ARGV;
+    sub norm { my $s = lc shift; $s =~ s/[_-]//g; return $s }
+    my (%dict, %allow);
+    open my $d, "<", $dict or die; while (<$d>) { chomp; $dict{lc $_} = 1 }
+    open my $al, "<", "$names/allow.txt" or die; while (<$al>) { chomp; $allow{norm($_)} = 1 if length }
+    open my $f, "<", $file or die; my $text = norm(do { local $/; <$f> } // "");
+    for my $kind ("catalog", "profile", "private") {
+      open my $l, "<", "$names/$kind.txt" or die;
+      my $n = 0;
+      while (my $name = <$l>) {
+        chomp $name; $n++;
+        my ($k, $lc) = (norm($name), lc $name);
+        next unless length $k;
+        next if $kind ne "private" && (length($lc) < 4 || length($k) < 4 || $allow{$k}
+          || $dict{$lc} || ($lc =~ /^(.+?)(?:es|s)$/ && $dict{$1}));
+        print "$kind#$n\n" if index($text, $k) >= 0;
+      }
+    }' "$names" /usr/share/dict/words "$1"
+}
+printf 'a/Kestrel-Moor/b\nQZX_WIDGET-vault\nxqzxlookupy\nkind api qzxsparedcol\n' > "$WORK/shown-test"
+result "$([[ $(shown "$WORK/shown-test" | tr '\n' ' ') == "catalog#1 profile#2 private#1 " ]] && echo 1 || echo 0)" \
+  "the check of what is printed finds each checked name in another spelling, and no name that is not checked"
+# A place that holds a checked name after masking, here in the inode's word, made a
+# catalog name: printed as the fixed words alone.
+ni=$WORK/names-inode; cp -R "$names" "$ni"; echo inode >> "$ni/catalog.txt"; manifest "$ni"
+pf=$WORK/fallback; mkdir -p "$pf/kestrelmoor"; echo "plain words" > "$pf/kestrelmoor/a.txt"
+rc=$(told "$SLICE/leak-check.sh" "$ni" files "$pf")
+result "$([[ $rc == 1 ]] && grep -qx 'hits: 1' "$WORK/told" \
+  && grep -qx '\[a place that holds a checked name\]:path private#1' "$WORK/told" && echo 1 || echo 0)" \
+  "a masked place that still holds a checked name: printed as the fixed words, without the inode"
+rm -r "$ni" "$pf"
+# find's and git's own messages hold paths. They are never printed; any of them fails
+# the check with a fixed message, also a warning from a git that succeeded.
+listing="leak check: a folder could not be listed (its place is not printed: it may hold a name)"
+gitsaid="leak check: git reported an error or a warning (its text is not printed: it may hold a name)"
+lk=$WORK/listing; mkdir -p "$lk/Kestrelmoor"; echo "plain words" > "$lk/Kestrelmoor/a.txt"; chmod 000 "$lk/Kestrelmoor"
+rc=$(told "$SLICE/leak-check.sh" "$names" files "$lk")
+result "$([[ $rc == 1 ]] && grep -qxF "$listing" "$WORK/told" && ! grep -q 'Permission denied' "$WORK/told" && echo 1 || echo 0)" \
+  "files scan, a folder that cannot be listed: fails with the fixed message, find's not printed"
+chmod 700 "$lk/Kestrelmoor"; rm -r "$lk"
+mkdir "$cc/s/Kestrelmoor"; chmod 000 "$cc/s/Kestrelmoor"
+rc=$(told "$cc/s/leak-check.sh" "$names" tree)
+result "$([[ $rc == 1 ]] && grep -qxF "$gitsaid" "$WORK/told" && echo 1 || echo 0)" \
+  "tree scan, an untracked folder git cannot open: git warns and succeeds; fails with the fixed message"
+chmod 700 "$cc/s/Kestrelmoor"; rmdir "$cc/s/Kestrelmoor"
+# A git that writes a made-up place holding a name before it runs, or instead of
+# running, at the command named by WARN_ON.
+mkdir "$WORK/warngit"
+cat > "$WORK/warngit/git" <<EOF
+#!/bin/bash
+case " \$* " in *" \$WARN_ON "*)
+  echo "warning: unable to access '$WORK/Kestrelmoor/.gitattributes': Permission denied" >&2
+  [[ \${WARN_RC:-0} == 0 ]] || exit "\$WARN_RC" ;;
+esac
+exec "$real_git" "\$@"
+EOF
+chmod +x "$WORK/warngit/git"
+# gw COMMAND EXIT ARGS...: the slice copy's leak check with that git.
+gw() { told env PATH="$WORK/warngit:$PATH" WARN_ON="$1" WARN_RC="$2" "$cc/s/leak-check.sh" "$names" "${@:3}"; }
+gitc checkout -q -b side; commit "a side commit"; side=$(gitc rev-parse HEAD); gitc checkout -q slice
+printf 'bin\0ary plain words\n' > "$cc/s/merged.bin"; gitc add -A; MERGE=$side commit "a merge"
+rc=$(gw none 0 range main..HEAD)
+result "$([[ $rc == 0 ]] && echo 1 || echo 0)" "range scan, a merge's binary file with plain words, git silent: passes"
+for c in "rev-parse 128" "rev-list 0" "log 0" "ls-tree 0" "cat-file 0"; do
+  rc=$(gw "${c% *}" "${c#* }" range main..HEAD)
+  echo "$c $rc $(grep -cxF "$gitsaid" "$WORK/told")"
+done > "$WORK/gw"
+result "$([[ $(awk '$3 != 1 || $4 != 1' "$WORK/gw") == "" && $(grep -c '' "$WORK/gw") == 5 ]] && echo 1 || echo 0)" \
+  "range scan, git warns at rev-parse, rev-list, log, ls-tree or cat-file, or fails: fails with the fixed message"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+for c in "ls-files 0" "ls-files 128"; do
+  rc=$(gw "${c% *}" "${c#* }" tree)
+  echo "$c $rc $(grep -cxF "$gitsaid" "$WORK/told")"
+done > "$WORK/gw"
+result "$([[ $(awk '$3 != 1 || $4 != 1' "$WORK/gw") == "" && $(grep -c '' "$WORK/gw") == 2 ]] && echo 1 || echo 0)" \
+  "tree scan, git warns at ls-files or fails there: fails with the fixed message"
+gr=$WORK/qzxlookup-above/root; mkdir -p "$gr/Kestrelmoor" "$gr/plain" "$gr/qzxlookup"
+echo "plain words" > "$gr/Kestrelmoor/plain.txt"
+echo "a qzxwidget_vault line" > "$gr/Kestrelmoor/named.txt"
+echo "plain words" > "$gr/Kestrelmoor/locked.txt"; chmod 000 "$gr/Kestrelmoor/locked.txt"
+echo "plain words" > "$gr/plain/xQzxWidget-Vaulty.txt"
+echo "plain words" > "$gr/qzxlookup/plain.txt"
+ln -s plain/xQzxWidget-Vaulty.txt "$gr/Kestrelmoor.lnk"
+# A private name inside other letters is no hit in a path, but a content hit there
+# prints the place.
+echo "a qzxwidget_vault line" > "$gr/plain/Kestrelmoor-notes.txt"
+rc=$(told "$SLICE/leak-check.sh" "$names" files "$gr")
+result "$([[ $rc == 1 ]] && grep -qx 'hits: 9' "$WORK/told" && grep -qx 'unreadable files: 1' "$WORK/told" && echo 1 || echo 0)" \
+  "files scan of names in places: 9 hits (6 in paths, 1 in a link, 2 in content), 1 unreadable"
+# The place printed lets the file be found: its inode.
+ino=$(sed -n 's/.*\[inode \([0-9]*\)\]:path catalog#1$/\1/p' "$WORK/told")
+result "$([[ -n $ino && $(find "$gr" -inum "$ino") == "$gr/plain/xQzxWidget-Vaulty.txt" ]] && echo 1 || echo 0)" \
+  "a hit in a masked place: find FOLDER -inum N with the inode it prints finds the file"
+rc=$(told "$SLICE/leak-check.sh" "$names" files "$gr/Kestrelmoor/named.txt")
+result "$([[ $rc == 1 ]] && grep -qx 'hits: 1' "$WORK/told" && echo 1 || echo 0)" "files scan of one file in a named folder: its content hit"
+mkdir -p "$cc/s/Kestrelmoor"; echo "a qzxwidget_vault line" > "$cc/s/Kestrelmoor/a.txt"; gitc add -A; commit "a file in a named folder"
+mkdir -p "$cc/s/results/qzxlookup" "$cc/s/results/Kestrelmoor"; echo "plain words" > "$cc/s/results/qzxlookup/summary.md"
+echo "plain words" > "$cc/s/results/Kestrelmoor/locked.md"; chmod 000 "$cc/s/results/Kestrelmoor/locked.md"
+rc=$(told "$cc/s/leak-check.sh" "$names" tree "$gr")
+result "$([[ $rc == 1 ]] && grep -qx 'hits: 13' "$WORK/told" && grep -qx 'unreadable files: 2' "$WORK/told" && echo 1 || echo 0)" \
+  "tree scan of names in places: 13 hits, 2 unreadable"
+rc=$(told "$cc/s/commit-check.sh" "$names")
+result "$([[ $rc == 1 ]] && grep -qx 'commit check: FAILED' "$WORK/told" && echo 1 || echo 0)" "commit check of names in places: fails"
+result "$([[ $(grep -c '\[private#1\]' "$said") -ge 10 && -z $(shown "$said") ]] && echo 1 || echo 0)" \
+  "what the leak check and the commit check printed over these scenarios: places masked, no checked name"
+chmod 600 "$gr/Kestrelmoor/locked.txt" "$cc/s/results/Kestrelmoor/locked.md"; rm -r "$WORK/qzxlookup-above" "$cc/s/results"
+gitc reset -q --hard "$tip"
+
+# The commit check on this slice itself, with a real profile's names, when MF_REAL_NAMES
+# names the names folder of its newest run (MF_REAL_BASE, default main). Only the counts
+# are printed; the hits (positions and entry numbers) go to the file MF_REAL_HITS names.
+if [[ -n ${MF_REAL_NAMES:-} ]]; then
+  "$SLICE/commit-check.sh" "$MF_REAL_NAMES" "${MF_REAL_BASE:-main}" > "$WORK/out" 2> "${MF_REAL_HITS:-/dev/null}"
+  rc=$?
+  sed 's/^/  /' "$WORK/out"
+  result "$([[ $rc == 0 ]] && echo 1 || echo 0)" "commit check of this slice with the real names: passes (exit $rc)"
+else
+  echo "NOT RUN commit check of this slice with the real names: MF_REAL_NAMES names no names folder"
+fi
+
+# ------------------------------------------------------------------ provenance
+# The slice hash covers the files a run uses: README.md, whose results table is written
+# after the run, and results/ are outside it; run.sh is in it.
+ph=$WORK/ph; mkdir -p "$ph/s/results"; git -C "$ph" init -q
+echo a > "$ph/s/run.sh"; echo a > "$ph/s/README.md"; echo a > "$ph/s/results/x"; git -C "$ph" add -A
+h0=$(SLICE=$ph/s slice_hash)
+echo b >> "$ph/s/README.md"; echo b >> "$ph/s/results/x"; h1=$(SLICE=$ph/s slice_hash)
+echo b >> "$ph/s/run.sh"; h2=$(SLICE=$ph/s slice_hash)
+result "$([[ -n $h0 && $h0 == "$h1" ]] && echo 1 || echo 0)" "slice hash: a change to README.md or results/ leaves it"
+result "$([[ $h1 != "$h2" ]] && echo 1 || echo 0)" "slice hash: a change to run.sh moves it"
+
+# ------------------------------------------------------------------ vocabulary
+mkdir "$WORK/res"
+printf 'restore time (s) | 12.5 (11.0 to 13.1, n=5)\nsha256 %s\n' "$(printf x | shasum -a 256 | cut -c1-64)" > "$WORK/res/ok.txt"
+"$SLICE/vocab-check.sh" files "$WORK/res" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && echo 1 || echo 0)" "vocabulary words, numbers and a hash: the vocabulary check passes"
+echo "restore time for zebrafish (s)" > "$WORK/res/bad.txt"
+"$SLICE/vocab-check.sh" files "$WORK/res" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'words outside the vocabulary: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "word outside the vocabulary in results: the vocabulary check fails"
+got=$(printf 'restore time\nzebrafish time\n' | "$SLICE/vocab-check.sh" filter)
+result "$([[ $got == $'restore time\n[line withheld]' ]] && echo 1 || echo 0)" "word outside the vocabulary on the terminal: the line is withheld"
+
+# ------------------------------------------------------------------ in the VM
+if [[ ${1:-} == --vm ]]; then
+  stamp=$(date '+%Y%m%d-%H%M%S')
+  variants=$SLICE/.runs/faults-$stamp
+  variant() {  # name jq-filter
+    local d=$variants/$1
+    mkdir -p "$d"
+    cp -R "$SLICE/sample/profile/." "$d/"
+    jq --arg src "$SLICE/sample/app" ".source = \$src | $2" "$SLICE/sample/profile/profile.json" > "$d/profile.json"
+    echo "$d"
+  }
+  vm_fault() {  # label check profile-dir [env...]
+    local label=$1 check=$2 prof=$3; shift 3
+    local id=fault-$label-$stamp
+    env MF_RUN_NAME="$id" "$@" "$SLICE/run.sh" --quick --profile "$prof" > "$variants/$label.log" 2>&1
+    local rc=$?
+    local checks=$SLICE/.runs/$id/out/checks.txt
+    result "$([[ $rc != 0 ]] && grep -q "^FAIL $check " "$checks" 2>/dev/null && echo 1 || echo 0)" \
+      "$label: the run is rejected and $check fails"
+  }
+  mkdir -p "$variants"
+  vm_fault wrong-count session_steps "$(variant wrong-count '.session.steps[0].items.expect += 1')"
+  d=$(variant failing-hook '.prepare = "fail-prepare.sh"')
+  printf '#!/usr/bin/env bash\necho "result applied=0"\nexit 3\n' > "$d/fail-prepare.sh"
+  vm_fault failing-hook prepare_exit "$d"
+  vm_fault outside-write writes_login_only "$(variant outside-write '.login_tables = []')"
+  # The prepared copies differ only in the record's clock column: stating that no table
+  # differs, or a prepare hook that also writes a random value elsewhere, fails the
+  # comparison between restores (which a quick run makes, with two restores).
+  vm_fault clock-count end_states_identical "$(variant clock-count '.prepared_tables_differing_all_columns = 0')"
+  # The record's table and its column that is not the clock are read from the sample's
+  # hook (its "INSERT INTO TABLE (FILE, SUM)" line), so no name of the sample is written
+  # here, where the leak check reads.
+  read -r rec_table rec_col < <(sed -nE 's/.*INSERT INTO ([a-z_]+) \(([a-z_]+), ([a-z_]+)\).*/\1 \3/p' \
+    "$SLICE/sample/profile/prepare.sh")
+  if [[ -n ${rec_col:-} ]]; then
+    d=$(variant random-write '.prepare = "random-prepare.sh"')
+    printf '#!/usr/bin/env bash\nset -e\nbash "$(dirname "$0")/prepare.sh"\n"$PSQL" -XAtq -c "UPDATE %s SET %s = md5(random()::text)" >/dev/null\n' \
+      "$rec_table" "$rec_col" > "$d/random-prepare.sh"
+    vm_fault random-write end_states_identical "$d"
+  else
+    result 0 "random-write: the record's table and column read from the sample's prepare hook"
+  fi
+  vm_fault route-open route_closed_start "$SLICE/sample/profile" MF_FAULT=route_open
+fi
+
+echo "faults: $failures failed"
+((failures == 0))

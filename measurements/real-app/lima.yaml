@@ -1,0 +1,41 @@
+# Lima VM for the real-app measurement (created by run.sh as "mf-real-app").
+# 8 GiB because it holds a build of the application, its database and, in later
+# stages, several running copies of both.
+base:
+- template:_images/ubuntu-26.04
+vmType: vz
+arch: aarch64
+cpus: 4
+memory: 8GiB
+disk: 40GiB
+# Exposes EL2 to the guest so that /dev/kvm exists inside it (Apple M3 or later,
+# macOS 15 or later); the microVM methods of the later stages need it.
+nestedVirtualization: true
+# The databases live on a separate disk, formatted btrfs by guest/setup.sh, so that
+# a data directory can be snapshotted and rolled back in place.
+additionalDisks:
+- name: mf-real-app-data
+  format: false
+# No host directories: scripts, profiles and results move over ssh.
+mounts: []
+containerd:
+  system: false
+  user: false
+# Nothing in the guest is published on the host's ports: the application and its
+# database are reached only from inside the VM.
+portForwards:
+- guestPortRange: [1, 65535]
+  ignore: true
+# The guard that guest/net.sh writes is loaded at boot and drops every packet but
+# loopback and DHCP. Lima's host agent looks for the guest's ssh on vsock only after
+# the guest's ssh has answered over the user-mode network, and gives up after ten
+# minutes. So on every boot, while the guard is loaded and before anything of a run is
+# in the VM, this lets that network reach port 22 and get its answers; net.sh close
+# reloads the guard without it before a dump enters the VM.
+provision:
+- mode: boot
+  script: |
+    if nft list table inet mfguard >/dev/null 2>&1; then
+      nft insert rule inet mfguard input iifname "eth0" tcp dport 22 accept
+      nft insert rule inet mfguard output oifname "eth0" tcp sport 22 ct state established accept
+    fi

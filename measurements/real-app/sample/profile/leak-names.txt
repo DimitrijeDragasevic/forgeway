@@ -1,0 +1,47 @@
+# The sample's names as a run of the sample wrote them (vm/names): one "LIST HEX" per
+# line, LIST one of catalog, profile, private, allow, HEX the name's bytes in
+# hexadecimal. Written only by refresh-sample-names.sh, from a run of this profile;
+# run.sh rejects a run of the sample whose lists differ (sample_names_changed).
+# tests/faults.sh decodes them to scan the slice offline. They are encoded so that no
+# scan reads them as text: the commit check scans this folder with another application's names.
+catalog 626c757262
+catalog 636974657874
+catalog 64656d6f5f676164676574
+catalog 64656d6f5f6761646765745f6368656170
+catalog 64656d6f5f6761646765745f6b696e645f696478
+catalog 64656d6f5f6761646765745f706b6579
+catalog 64656d6f5f6761646765745f70726963655f636865636b
+catalog 64656d6f5f6761646765745f70726963655f696478
+catalog 64656d6f5f6761646765745f73657269616c
+catalog 64656d6f5f6761646765745f7469746c655f63695f696478
+catalog 64656d6f5f6761646765745f746f756368
+catalog 64656d6f5f6c6564676572
+catalog 64656d6f5f6c65646765725f706b6579
+catalog 64656d6f5f6d656d626572
+catalog 64656d6f5f6d656d6265725f6c6f67696e5f6b6579
+catalog 64656d6f5f6d656d6265725f706b6579
+catalog 64656d6f5f746f756368
+catalog 64656d6f5f7669736974
+catalog 64656d6f5f76697369745f6d656d6265725f666b6579
+catalog 64656d6f5f76697369745f706b6579
+catalog 646967657374
+catalog 656e6473
+catalog 6964
+catalog 6b696e64
+catalog 6c6f67696e
+catalog 6d656d626572
+catalog 706173735f646967657374
+catalog 7072696365
+catalog 7265636f726465645f6174
+catalog 736372697074
+catalog 73696e6365
+catalog 7469746c65
+catalog 746f6b656e
+catalog 746f7563686564
+profile 31
+profile 32
+profile 617069
+profile 64656d6f2d67616467657473
+profile 64656d6f2d6c6f67696e
+profile 64656d6f2d776f726b7370616365
+profile 70616765

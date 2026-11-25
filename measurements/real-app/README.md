@@ -1,0 +1,697 @@
+# Real application, stage A
+
+Stage A of slice 5 of [the measurement plan](../../docs/plans/fork-replay-measurements.md#slice-5-real-app).
+
+## Question
+
+What does a real web application cost to bring up from its database dump, inside a
+VM with no route to the internet? The figures: how long the restore takes and how
+much disk it uses; how long the server takes to answer its login page and a first
+logged-in workspace page; what each step of a scripted logged-in session costs cold
+and warm (time, bytes, SQL statements); what the server holds afterwards (memory,
+database connections); and how much of what it serves is the same when the same
+session runs twice against the same database state with no control at all.
+
+The subject is the owner's application (Next.js on Node 22, PostgreSQL 16) with its
+development database. Nothing that shows its content is in this repository. The
+harness here is generic; everything specific is in a private profile. `results/`
+holds only timings, counts, sizes and hashes, and names the steps by letter. A
+sample application in `sample/` exercises the same harness from a clean checkout.
+
+`results/` holds the output of full runs only; stage A's is in `results/real/full/`,
+summarized under [Results](#results). Quick runs are for checking the harness and
+are not committed.
+
+## How to run
+
+```
+./run.sh --quick                    # the sample application, two of every loop a full run repeats
+./run.sh                            # the sample application, full run
+./run.sh --profile DIR [--quick]    # another application, described by the profile in DIR
+tests/faults.sh [--vm]              # the fault tests (below)
+tests/fullrun.sh                    # run.sh's full-run path against stand-ins (below)
+python3 -I tests/test_diffclass.py  # the comparison's tests
+python3 -I tests/test_states.py     # the tests of the comparison between restores
+python3 -I tests/test_stage.py      # the install record, the stage's end, the summary's words
+./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
+./refresh-sample-names.sh .runs/ID  # rewrites sample/profile/leak-names.txt from a run of the sample (below)
+```
+
+The Python tests run under Python 3.9 or later, so under the system `/usr/bin/python3`
+of macOS too.
+
+Requirements on the host: Lima 2.x with the vz driver, `jq`, `perl`, and mains power.
+Nothing is installed on the host. The first run creates the VM `mf-real-app` from
+`lima.yaml` and its 60 GiB data disk `mf-real-app-data`. The tools inside the VM are
+installed by `guest/setup.sh` in a window with the route open (below).
+
+Each run has an id and a private folder: `<notes_dir>/<run id>` for a profile that
+names `notes_dir` (required for a profile outside this directory), `.runs/<run id>`
+(git-ignored) for the sample. Every file the run produces stays there and is never
+deleted by a later run: `out/` is the run's output, the rest is private (logs, saved
+responses, the lists the leak check used, its hits). Only fixed messages and numbers
+reach the terminal: lines from the VM pass through the vocabulary filter
+(`vocab-check.sh filter`), which withholds any line with a word outside
+`vocabulary.txt`.
+
+`run.sh` keeps the Mac awake with `caffeinate -i` and refuses to start on battery or,
+for a full run, with uncommitted changes in this directory (untracked files
+included). It starts the VM if it is stopped, stops it again at the end, and samples
+`limactl list` and the power source every 30 s. On an interrupt (INT or TERM) it
+stops the stage's unit in the VM, then removes every copy of the subject's data from
+the VM, then stops the VM, and exits 130 (3 when the cleanup did not complete,
+below). A second interrupt during that cleanup is ignored. Each command of the
+cleanup is ended after 300 s (`MF_CLEANUP_LIMIT`), so a hung one cannot keep the
+cleanup from going on to stop the VM.
+
+A cleanup that did not complete is stated on stderr and in `cleanup.log` in the run's
+private folder, and `run.sh` then exits 3, whether the run was accepted, rejected or
+interrupted; the acceptance and the copy to `results/` do not change. Every step of
+the cleanup that failed or was ended at the limit counts, each stated with what it
+can leave behind:
+
+- stopping the stage's unit, when the unit may still run afterwards (its state is
+  neither `inactive` nor `failed`, or cannot be read): the stage and the application
+  may still run in the VM. A unit that has ended is gone (it runs with `--collect`),
+  so its stop exits 5; that is no failure;
+- closing the route out, or the route the fault test left open: the VM may still have
+  a route to the internet, and nothing may run in it until it is closed; the message
+  gives the command that closes it;
+- fetching the run's files (when the run stopped before it fetched them): some may be
+  missing from its private folder;
+- the scrub: the subject's data may stay on the VM's disks, which the next run's first
+  scrub removes before it copies anything in;
+- removing the run's folder in the VM: the message gives the command that removes it;
+- `limactl stop`: the VM may still run; the message gives the command that stops it.
+  A later run finds it running, so it does not stop it at its end either.
+
+A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these holds
+(`reject_reasons` in `lib.sh`):
+
+- a check in `checks.txt` failed, or the stage did not finish;
+- the leak check or the vocabulary check failed (below);
+- for a run of the sample: the names lists it wrote differ from
+  `sample/profile/leak-names.txt` (`sample_names_changed`; see [The sample](#the-sample));
+- `pmset -g log` shows a sleep between start and end, or cannot be read;
+- the host was not on mains power at the end;
+- a fault was injected (`MF_FAULT`, for the fault tests);
+- for a full run: a `limactl list` sample failed, showed `mf-real-app` not Running,
+  showed another machine Running, or showed battery power; or files in this
+  directory changed during the run.
+
+An accepted full run replaces `results/<profile name>/full/`. An accepted quick run
+of the sample goes to `results/sample/quick/`, which git ignores; a quick run of
+another profile stays in its private folder.
+
+## The VM and its route out
+
+The VM is Ubuntu 26.04 arm64 (4 CPUs, 8 GiB). The database and the application live
+on a separate btrfs disk.
+
+Lima reaches the VM's ssh over AF_VSOCK (systemd's `sshd-vsock.socket`), not over
+the network. The guest firewall (nftables table `mfguard`, `guest/net.sh`) therefore
+needs no ssh rule and accepts no established flow. It drops every packet that would
+leave the VM except loopback and DHCP; name lookups are dropped too. Inbound, it
+accepts only loopback and DHCP replies. Closing the route also stops everything that
+ran while it was open: the window's units and every process of the application's
+user. It also flushes the connection tracking table.
+
+The firewall is loaded at boot as well. Lima's host agent, though, switches to vsock
+only after the guest's ssh has answered over Lima's user-mode network, and gives up on
+the VM after ten minutes otherwise. So a boot provision in `lima.yaml` adds two rules
+on every boot: port 22 accepted from that network, and the answers of those
+connections. `run.sh` writes that provision into the VM's configuration before each
+start, and closes the route, which reloads the firewall without the two rules, before
+the dump enters the VM; `net.sh check` then requires the firewall as the close wrote
+it.
+
+The route is open only in windows that `run.sh` opens and closes itself:
+
+- setup, once per VM;
+- installing the application's dependencies: in every full run, and in a quick run
+  when the source, the install command or the Node version changed, or the last
+  install did not complete;
+- the build too, when the profile marks it `network: true`.
+
+Each window records the addresses and names contacted (private) and their count
+(`route-windows.txt`). The route cannot be opened while a database, an application
+process, a stage or a dump is present.
+
+`net.sh check` proves the route closed. It probes as root and as the application's
+user: HTTPS and HTTP to public IPv4 addresses, UDP to a public resolver, IPv6, a
+private address, TCP and UDP to the gateway, and a name lookup. Every probe must
+fail, and the rule set must be the one the close wrote (by hash). A probe that could
+not succeed even without the rule set, because the VM has no route for it (no IPv6
+route, no gateway), is reported as `no route in this machine`, apart from `blocked`,
+and counted apart in the check (`probes_without_route`). `run.sh` runs the check
+before it copies the dump in (`net-before-dump.txt`). The stage runs it again at its
+start and its end (`net-start.txt`, `net-end.txt`; checks `route_closed_start` and
+`route_closed_end`).
+
+Per-user counters on the firewall count what was sent toward the outside. The stage
+reads them after the start check and again before the end check's probes. It reports:
+the application's packets dropped by the firewall and their number of distinct
+destinations; the lookups the application made to the VM's local resolver (answered
+there, or failing there, never sent on); the database's dropped packets; and the
+dropped packets of everything else in the VM, the browser and the resolver included.
+The application's and the database's counts hold neither check's probes. The count
+for everything else can hold the resolver's late retries of the start check's
+lookups. A counter that cannot be read fails the run (`run_completed`), with the
+outputs still written; it is never taken for zero. The counts go to `samples.jsonl`
+and `summary.md`; the destinations go to the private notes. A profile may state the
+counts it expects (`outbound_expected`: `packets` and `lookups`, each a count); the
+sample states 0 packets and 0 lookups, which shows that none of the harness's own
+traffic is in the application's two counts (`outbound_as_expected`). For a real
+profile the figures are a result, and a count above zero is a finding.
+
+## Method
+
+Stage A runs in the VM as a systemd unit (`mf-stage-a-<run id>`), detached from the
+ssh session, so a dropped connection does not stop it. `run.sh` refuses to start one
+while another runs, and reads the exit status from a file that carries the run's id.
+Every timed section starts after `btrfs subvolume sync` and `sync`; cold sections
+also drop the page cache.
+
+1. **Install and build.** Installing runs in a route window into a read-only
+   subvolume. A full run always makes its own install and build, so its build time is
+   measured in the run (`build_measured_in_run`); the install's record carries the run
+   id and commit. An install first removes the record of the one before and its window
+   file, then the trees, and empties the application user's home, which holds the
+   package manager's cache, so that no install starts from what an earlier one
+   fetched; the harness's own tools are under `/opt`, outside it. The home is emptied
+   at an install only: every build and server run after it shares it, so a build can
+   find what an earlier build or server run left there. The record
+   (`install.json`) is written last, under a temporary name and then renamed, once the
+   install and a network build are complete: an install that fails or is cut off
+   leaves no record, and the next run installs again. A quick run reuses a current
+   install, and its `summary.md` then says the build was reused and not measured.
+   Whether an install is current is answered by `mf.py install-needed`, with exit 10
+   (needed) or 11 (current); any other exit stops the run with that exit on the
+   terminal. The build runs with the route closed, 5 times in
+   a full run, each in a fresh snapshot of the installed tree with the page cache
+   dropped; the last build becomes the read-only "golden" build. A profile whose
+   build needs the network (`build.network: true`) builds once, in the install
+   window. Its build figure is then a single sample, and `summary.md` says so. The
+   real application's build is one: with the route closed it fails, because its
+   framework fetches font files during the build. Its build therefore runs with the
+   route open, and the install window's destination count in `route-windows.txt`
+   covers the build too. A quick run that reuses an earlier run's install lists that
+   window's count as `install, earlier run`.
+2. **Restore**, 5 times in a full run. Each time: a new cluster in a fresh subvolume,
+   the page cache dropped, then a timed `pg_restore --no-owner --no-acl --role=app`.
+   Each restore must exit 0 with no line mentioning an error. The restored database
+   must also hold, type by type, as many objects as the dump's table of contents
+   (`pg_restore -l`) lists. Those types are tables, views, sequences, indexes,
+   constraints, foreign keys, triggers and functions, counted the
+   way pg_dump writes them: nothing an extension brings, and an index that backs a
+   constraint belongs to the constraint. `summary.md` gives the counts by type, all
+   indexes and all constraints, and the number of extensions. A hash of the
+   extensions' names goes to the private notes and into the comparison between
+   restores (step 3), not into the results.
+3. **Schema check and prepare**, after each restore. The profile's schema check runs
+   on the database as restored. Its `result key=count` lines (`files`, `recorded`,
+   `matching`, `differing`, `unrecorded`, `recorded_without_file`, `out_of_order`,
+   the last being the unrecorded files that sort before the last recorded name)
+   must equal the counts the profile states for that point, and a key outside that
+   set fails the run (`hook_keys_known`). Then the profile's prepare hook runs,
+   timed. It must exit 0, or the run stops, so nothing is measured on a half-prepared
+   database. Its statement figure is the number of top-level statements executed in
+   the application's database while it ran (`pg_stat_statements`, `track = top`),
+   its own bookkeeping included. The schema check then runs again and must equal the
+   profile's counts after prepare, with nothing unrecorded, and the hook must report
+   as many files applied as were unrecorded before (`prepare_applied_all`). Each
+   prepared database is fingerprinted per table in two forms: row count and the sum
+   of a 60-bit hash of every row over every column, and the same with the columns of
+   date and time types left out (date, time and timestamp, with or without time
+   zone, directly or through a domain). The prepared copies are compared with the
+   first one and reported as counts of tables: identical over every column, and
+   identical with those columns left out, each of the total. The check
+   (`end_states_identical`) passes when the object counts by type and the extensions
+   are the same in every copy, every table is identical with those columns left out,
+   and the number of tables that differ over every column equals the profile's
+   `prepared_tables_differing_all_columns`. A prepare hook that records the time it
+   applied a file makes that number 1 (the sample's does too). The last restore
+   becomes the reference state.
+4. **Reference state.** The visitor account is seeded directly into the last
+   prepared copy (`visitor.seed_sql`), never through the application's sign-up. The
+   copy is analysed, fingerprinted and made the read-only "golden" database.
+5. **Control: the database as restored.** The first restore, before prepare, is
+   kept. The visitor is seeded into it, the server started on it, and the session run
+   once. Every step's status and item count are recorded next to what the profile
+   expects; a status of 0 means the step was not requested, because an earlier step
+   did not yield the value its path needs. This shows what the application does on
+   the dump as it was taken. It is recorded, not checked.
+6. **Timed runs**, 5 in a full run. Each starts the server from writable snapshots of
+   the golden database and build, with the page cache dropped, and runs the session
+   twice: cold (the first requests the server sees) and warm. The harness does
+   nothing between the steps of a timed session. Each step is one HTTP/1.1 exchange on
+   a new connection, timed on a monotonic clock, with its response size and item
+   count. The step must answer with its status and exactly the item count the profile
+   states (`session_steps`). The figures for the start of the server:
+   - *ready*: from spawning the server to the first 200 on `ready_path`, polled every
+     20 ms;
+   - *workspace complete*: from spawning the server to the end of the response of the
+     step marked `workspace`, in the cold session. It includes the wait for ready,
+     the login request and any steps before the workspace step, and the client's own
+     time between those requests, which is reported on its own line;
+   - *workspace warm*: the same step in the warm session.
+
+   After the two sessions, cold then warm, the run records the summed RSS and PSS of
+   the application user's processes, and the database connections the application
+   holds. After 120 s idle it records the connections again.
+7. **Statement counts** come from a separate, untimed run per repetition, from the
+   same golden state, with the same two sessions. Between steps the harness resets
+   `pg_stat_statements` and, 300 ms after each response, reads the number of
+   statements the application's role executed.
+8. **Sameness**, 20 pairs in a full run. Each pair is two server runs from the
+   golden state with one HTTP session each and no control. Each step's two responses
+   are compared by structure (`guest/diffclass.py`): status; headers by name, with a
+   fixed list of headers expected to vary (`VARYING_HEADERS`); and the body bytes.
+   Differences are reported as counts. A cause is named only for a listed header, by
+   its name, or for a body part the profile declares as varying (`varying`: a JSON
+   path or a regex). Every other differing body segment is counted as unexplained.
+   Only the number of declarations per step is committed.
+9. **Database state, every run.** After every run of the server (timed, counting,
+   pair and browser runs), two checks apply. `pg_stat_user_tables` must show writes
+   only to the tables the profile lists as written by logging in
+   (`writes_login_only`). The end state must equal the reference state outside
+   those tables (`state_matches_golden`). Table names are matched schema-qualified;
+   an unqualified name in the profile means the `public` schema.
+10. **Browser form**, 5 times in a full run. The same session runs in Playwright's
+    bundled Chromium. It logs in through the form by label and button name, opens
+    page steps as navigations and fetches data steps with the browser's cookies.
+    Every step must answer as expected (`browser_steps`), and no step may end on
+    another page than it asked for (`browser_not_redirected`).
+
+A quick run makes two of everything a full run repeats: builds, restores, timed
+runs, statement-count runs, pairs and browser runs. So no loop's second round, and
+no comparison between restores, runs for the first time in a full run.
+
+## Deviation: the dump is older than the source
+
+The development database records fewer of the source's migration files than the
+source has. The real profile states the schema check's counts, and a full run's
+`summary.md` shows them. Of the source's 93 files, the dump records 81 with the same
+sha256, 1 with a different one, and not the other 11; it also records 3 names no file
+in the source has. Each of the 11 sorts after every name the dump records ("out of
+order 0").
+
+On the database as restored, the application does not serve its data pages; the
+control (method, step 5) records what each step answers there. The real profile's
+prepare hook therefore applies the 11 unrecorded files, in file name order, each in
+one transaction together with the record the application's migration runner writes.
+It applies them to the copy inside the VM, and to nothing else; in particular it does
+not apply the file whose sha256 differs. The resulting database is not what a fresh
+database migrated from the source would be: the 11 files run on a database that also
+holds the changes of the 3 recorded names no file has, and the file whose sha256
+differs stays as the dump has it. Restore and prepare are
+timed and reported apart, so "restore the dump" stays the plain `pg_restore` figure.
+
+## Results
+
+`results/<profile>/full/` holds:
+
+- `summary.md`, the tables;
+- `samples.jsonl`, every sample;
+- `checks.txt`;
+- `versions.txt`, the software inside the VM and the application's framework
+  version;
+- `host.txt`: the host, the run's times, the commit, the uncommitted-file counts at
+  start and end, a hash over this directory's tracked files except `results/` and
+  this README, one over the profile's files, power at both ends, sleep entries, and
+  the machine samples (this slice's machines by name, others as a count);
+- `net-*.txt` and `route-windows.txt`;
+- `leak-check.txt`.
+
+The hashes in them cover: the dump file's bytes (`samples.jsonl`), this directory's
+tracked files except `results/` and this README, and the profile's files
+(`host.txt`). Nothing else is hashed into the results.
+
+Every word in them must be in `vocabulary.txt`. `vocab-check.sh files` checks that
+for every run. It reports counts only, and each offending place as file, line and
+the word's length.
+
+### Stage A, real profile
+
+One full run, at commit 4dd3a35, on 2026-11-25 from 19:34 to 20:17 host local time.
+The host was on mains power throughout, with no sleep entries, and no other
+machine ran during the run. All 232 checks pass. Figures are medians, with the
+minimum to maximum and the number of repetitions; `results/real/full/summary.md`
+has every table.
+
+| figure | value | n |
+|---|---|---|
+| build time (s), in the install window | 18.7 | 1 |
+| `pg_restore` time (s) | 6.6 (6.5 to 6.7) | 5 |
+| database size after restore (MB) | 1,202 | 5 |
+| prepare time (s) | 0.2 | 5 |
+| process start to first 200 on the ready path (ms) | 555 (532 to 566) | 5 |
+| process start to the complete page, cold, logged in (ms) | 1,150 (1,132 to 1,217) | 5 |
+| the same page again, warm (ms) | 28.8 (28.4 to 30.8) | 5 |
+| resident memory after two sessions (MiB, RSS) | 257.7 (252.6 to 259.3) | 5 |
+| database connections after 120 s idle | 0 | 5 |
+
+Session steps, HTTP (n=5 each):
+
+| step | cold ms | warm ms | items |
+|---|---|---|---|
+| A | 110.8 (108.9 to 113.0) | 50.4 (49.6 to 51.6) | none |
+| B | 484.3 (473.9 to 546.4) | 28.8 (28.4 to 30.8) | 50 |
+| C | 197.1 (197.0 to 212.1) | 10.3 (10.2 to 10.4) | 50 |
+| D | 233.8 (230.6 to 239.1) | 5.5 (5.3 to 5.9) | 5 |
+| E | 181.9 (179.9 to 191.6) | 6.3 (5.9 to 6.6) | 3 |
+| F | 144.6 (143.4 to 155.9) | 4.4 (4.1 to 4.8) | 487 |
+
+Across 20 pairs of HTTP sessions over the same state, steps B to F gave identical
+bodies 20 of 20. Step A differs in its one declared part in every pair, with no
+unexplained segments. Every run's end state matched the reference state in all 61
+tables. The browser form of the session took 5 repetitions, and each one reached
+every step with the expected items. On the database as restored, before prepare,
+the control got the expected items only at step A.
+
+The application and the database sent 0 packets toward the outside. Everything
+else in the machine had 872 packets dropped; the browser and the local resolver
+are included in that count. The route was closed at the start and at the end. Each
+time 14 probes were blocked, 2 found no route, and none got through. The install window reached 11
+destinations.
+
+## The leak check
+
+`leak-check.sh` runs after every run, before results are accepted. Its names are
+the lists the VM wrote for the run, which the host checks against the VM's line
+counts and hashes (`manifest.txt`) before scanning. A folder without a manifest, or
+whose manifest does not name each of the four lists once, fails the check. This stops
+an incomplete folder, or one put together by hand, used by accident; it does not
+prove that a run wrote the folder. The lists:
+
+- every name the restored database defines (relations, columns, constraints,
+  triggers, functions, schemas and types; nothing an extension brings), and the
+  names of its extensions;
+- every segment of every path the profile requests;
+- the profile's `private_names`: for a real profile, the application's name, its
+  repository and container names, its database and role names, and the domain names
+  its configuration holds, so the check also catches them in a comment or a commit
+  message. The real profile's list was filtered when it was filled: names that are
+  English words or the plural of one (in `/usr/share/dict/words`), names under 4
+  characters, and the names of public providers and common infrastructure words were
+  left out, because as tokens they would hit ordinary text. The check does not look
+  for those names.
+
+The rule compares text and names after lower-casing and removing `_` and `-`:
+
+> A private name is always checked, and is found as a whole token. Any other name is
+> checked when it has at least 4 characters, is not an English word or the plural of
+> one (in `/usr/share/dict/words`, as it is or without a trailing "s" or "es"), and
+> is not on the profile's `leak_allow` list. It is found anywhere, inside other
+> letters too. Names, allow-list entries and text are all compared after
+> lower-casing and removing "_" and "-".
+
+The check scans every file in this directory, tracked and untracked, everything
+under `results/`, and the run's output. It skips only the sample's own profile and
+application, which define the names they use. A file it cannot read fails it. Each
+file's path is read too, from the folder scanned down: this directory's files from
+this directory, the run's output from its output folder; where those folders sit on
+the machine is not read, since it is not part of what a commit or a result holds.
+Every path a file is reached by is read, also when it is reached a second time; its
+content is read once. A symbolic link is listed like a file: its own path and the text
+of the link are read, and the content of what it leads to (a link that leads nowhere,
+or to a folder, is unreadable; a path named with a trailing slash reads as without
+it). Within a folder to skip nothing is read, so a file there that cannot be read
+passes, and of a link outside it that leads into it only the link's path and text are
+read; a folder to skip that cannot be entered stops the check (exit 2). The messages
+of `find` and `git` hold paths, so in every mode they are never printed: any of them,
+a warning from a command that succeeded included (such as a folder that cannot be
+listed), fails the check with a fixed message. Before scanning, it
+plants a checked name inside other letters, in upper case, and a private name as a
+token, and must find each once, and nothing in a line of English words. It reports
+counts only (`leak-check.txt`), in words of the vocabulary, since that file is part
+of the run's output. A hit goes to stderr (in a run, the private folder) as its place,
+its line (`path` or `link` for a hit there) and the name's position in its list,
+never the name. The place is the file's path with every folder or file name that
+holds a checked name replaced by that name's position, `[LIST#LINE]`, and then the
+file's inode, `[inode N]`: `find FOLDER -inum N` finds the file without the name being
+shown.
+
+`leak-check.sh NAMES_DIR range BASE..TIP` scans every commit in a range the same
+way: its author's and committer's names and addresses, its message, every diff read
+as text, binary files included and no text conversion applied, the paths of each
+diff (a rename is read as a deletion and an addition, so both paths are), and a
+merge's own changes. A binary file that a merge adds or settles, which git shows
+without its content, is read whole as the merge left it; one the merge deletes is
+counted (`merge binary files not in the merge's tree`) with its place on stderr. The
+words written around the content are not read: the commit's hash, the words of a
+diff header, index and mode lines and the no-newline marker. It prints how many
+commits the range holds and how many the scan met, and fails when the range holds
+none or the two differ.
+
+Not read in any mode: commit headers git does not print in this format (such as the
+text of a signed tag a merge records), a message's text after a NUL byte, tag
+messages (a tag is not a commit), and text in UTF-16, since names are matched as
+bytes.
+
+`commit-check.sh NAMES_DIR [BASE]` runs it over `BASE..HEAD` (`main` by default; after the merge, on `main`, name
+the base) and over this directory's working tree, `results/` included, and passes
+only with 0 hits in both. It is the gate before every commit of this slice, with the
+names folder of the real profile's latest run (`<notes_dir>/<run id>/vm/names`);
+after a real profile's run, `run.sh` prints that command as its last message. The
+gate checks private names only with a names folder written after the profile's
+private list was filled.
+
+## Fault tests
+
+`tests/faults.sh` injects one fault at a time and expects the named check to fail:
+
+- offline:
+  - a full run with uncommitted files (`slice_not_committed`), and an untracked file
+    counted as uncommitted;
+  - a failed machine sample (`machine_sample_failed`), the VM not Running, and
+    another machine Running;
+  - a name planted in results, inside other letters, and a private name on the allow
+    list (the leak check fails);
+  - a name only in a file's name and only in a folder of its path (fails), the same
+    folder excluded (no hit), and a name above the folder scanned (not read, no hit);
+    a file reached a second time by a path that holds a name; a link whose own name
+    holds one, a link whose text holds one, a link that leads nowhere, and a link to
+    a folder named with a trailing slash or none (each fails); an unreadable file in
+    a folder excluded and a link into it (passes); a folder to exclude that cannot be
+    entered (exit 2);
+  - names in places: a private name, a catalog name and a path segment as folder and
+    file names, a hit in the content of a file whose path holds a name, and an
+    unreadable file whose path holds one, scanned in files mode, as a tree (tracked,
+    untracked under `results/`, and a run's output folder) and by the commit check;
+    a masked place that still holds a checked name (printed as fixed words); a
+    folder that cannot be listed, an untracked folder git warns about in a tree
+    scan, and a git that warns or fails at each command of a range or tree scan (each
+    fails with the fixed message); nothing either check prints, stdout and stderr
+    together, holds a checked name once normalised, and the inode printed finds the
+    file;
+  - an unreadable file, names lists that differ from the VM's manifest, a names
+    folder without a manifest, and a manifest that leaves a list out; each line the
+    leak check prints in these cases, and when it passes, is in the vocabulary;
+  - this directory scanned as `run.sh` scans it after a sample run, with the sample's
+    names (`sample/profile/leak-names.txt`, inside the folder the scan skips): no
+    hit; the same scan with one of those names planted in a file it reads fails;
+  - the commit check, in a scratch repository: a private name in a commit message, as
+    a commit's author and in its committer's address; a name in a diff and in a
+    binary file, each taken out by a later commit; a name in an uncommitted results
+    file; a base that does not exist; and a range with no commit (each fails it); and
+    a clean branch (passes, with 1 commit read);
+  - the tree scan alone: a name only in the path of a tracked file and of an
+    untracked results file, a link that sorts before its target, a link whose name
+    holds a name, and a link under `results/` (each fails);
+  - the range scan alone: a name that only a merge's own change adds, in a text
+    file, in a binary file the merge adds and in a binary file it settles between two
+    changes; a name only in the path of an added file, of an empty file, of a file a
+    merge adds, and in the old path of a renamed file; a name in a file
+    whose text conversion is configured; and fewer commits scanned than the range
+    holds (each fails); made-up checked names only inside the words around a clean
+    commit (no hit); and a merge that deletes a binary file (counted);
+  - with `MF_REAL_NAMES` naming the names folder of a real profile's newest run, the
+    commit check of this slice itself, which prints its counts and writes its hits to
+    the file `MF_REAL_HITS` names; without it, a `NOT RUN` line;
+  - the slice hash: a change to this README or to `results/` leaves it, a change to
+    `run.sh` moves it;
+  - a word outside the vocabulary in results (the vocabulary check fails), and on
+    the terminal (the line is withheld);
+- with `--vm`, quick runs of the sample, each with one fault:
+  - one more item expected (`session_steps`);
+  - a prepare hook that exits 3 (`prepare_exit`);
+  - no tables listed as written by logging in (`writes_login_only`);
+  - 0 stated as the number of tables that differ over every column, and a prepare
+    hook that also writes a random value outside the clock column
+    (`end_states_identical`, each);
+  - the route left open (`route_closed_start`; `MF_FAULT=route_open`, which also
+    removes the default routes so nothing leaves).
+
+`tests/test_states.py` tests the comparison between restores without a VM: a
+difference in clock columns only, as stated, passes; a difference elsewhere, more or
+fewer differing tables than stated, a later restore that differs, a missing table and
+different object counts each fail; and a quick run makes at least two of every loop
+a full run repeats.
+
+`tests/test_stage.py` tests `guest/mf.py` without a VM, with the machine's commands
+replaced: `mf.py install-needed` returns 10 and 11 from `main`, which is the process's
+exit; an install or a network build that fails after a good install, and an install
+cut off while writing its record, each leave the install needed; an install refused
+with the route closed keeps the earlier one current; the source, the node version
+and the install command each make a kept install stale; a new install removes the
+earlier window file and empties the home;
+`outbound_expected` must hold two counts; a failed first or second reading of the
+counters, a counter without a number, a missing counter and an end check that cannot
+run each end the stage with failed checks and its outputs written, in the vocabulary;
+and `build_measured_in_run` fails a full run on another run's install, passes on its
+own (also for a build without network, on the record the install wrote), and is not
+checked in a quick run. It also puts the summary through the vocabulary check: five
+sets of samples and checks (every kind of sample; a build that needs the route out; a
+reused build; identical prepared copies, a control not seeded and not ready, no
+listed header differing; nothing at all) make `summary_md` write every sentence it
+can, and together run each of its lines, so a sentence on a new line fails until a
+set writes it; and every fixed string `mf.py` writes into the output or onto the
+terminal (the strings of `summary_md`, both arms of a choice, the text of `say()`,
+the ids, kinds, keys and text values of checks and samples) is in the vocabulary,
+which is shown to find a word planted in each of those places.
+
+`tests/fullrun.sh` runs `run.sh` without `--quick`, under `/bin/bash` (bash 3.2 on a
+Mac), so that no line of a full run executes for the first time in a full run. It
+copies the slice into a scratch git repository and puts stand-ins for `limactl`,
+`pmset`, `caffeinate` and `sleep` first on `PATH` (`tests/fake-host.sh`, a fake VM in a
+folder, no network). It needs a git checkout of the slice and stops with that reason
+outside one. Its scenarios:
+
+- accepted: a VM that does not exist yet, created, set up and installed fresh with
+  the run's commit; a second full run on the running VM, which installs again in its
+  own window; a quick run that reuses the install; a profile outside the slice, with
+  a dump and a source archive, whose last message names the commit check; a quick
+  run whose install is not current, which installs;
+- interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,
+  scrubs the VM and stops it, in that order, exits 130 and writes nothing to
+  `results/`; a second TERM during the cleanup's scrub is ignored and the VM is still
+  stopped; a cleanup scrub that hangs is ended at the cleanup's time limit, and the VM
+  is still stopped;
+- cleanup not complete, each stated on the terminal and in `cleanup.log` with exit 3:
+  the hung scrub above; a scrub that fails after an accepted run, which stays
+  accepted, and after a rejected run, whose rejection is still written and printed; a
+  `limactl stop` that hangs, ended at the limit with the VM left running; the route
+  not closing (the run is refused, and the cleanup's close fails too); closing the
+  route the fault test left open failing; the stage's unit not stopping while it
+  still runs (a unit that has ended and is gone, after a stage without an exit file
+  or with another run's, is no failure: exit 1); the cleanup's fetch of the run's
+  files failing; and the run's folder in the VM not removed after an accepted run;
+- refused, one each: not on mains power, a bad profile name, a missing source or
+  dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
+  a bad run name, uncommitted slice files, an existing private folder, `lima.yaml`
+  unreadable, the boot provision not updated, the VM not starting, setup or install
+  failing, the route check failing, an earlier stage still
+  running, a stage without an exit file, an exit file from another run, the fetch
+  of the run's files after the stage failing (no acceptance is written), and a quick
+  run whose check for an install fails (neither answer), before anything is
+  installed;
+- rejected, one each: the stage failing, a planted name, no names lists, a word
+  outside the vocabulary, a failed machine sample, the VM not Running in a sample,
+  another machine Running, mains power lost during the run, a sleep, slice files
+  changed during the run, an injected fault;
+- the sample's names file: a run of the sample whose lists differ from it is
+  rejected (`sample_names_changed`) and names the refresh command, and so is one
+  whose file holds a line outside the four lists; a profile inside this directory
+  with a copy of the file, and a byte-identical copy of the whole sample, are not
+  compared and not recorded as the sample's; the refresh refuses a run of a profile
+  with `notes_dir`, a run of another profile in `.runs`, a run not recorded as the
+  sample's, a run from before `sample/app` changed, a run rejected for another
+  reason, and a list that does not match its manifest, each leaving the file
+  unchanged; from the rejected sample run it writes a file that decodes to that run's
+  lists.
+
+Every scenario also fails on a shell error, on a command the stand-ins do not know,
+on any terminal line other than a fixed message or a time-stamped line from the VM,
+and, for a run that started the VM, on the VM left running.
+
+## The sample
+
+`sample/` is a small Node server over a generated database of 200,000 rows. The
+database has an extension, a view, a sequence, a trigger and its function, and an
+index over the extension's type. Its dump records one of its two migration files,
+so the schema check and prepare have work to do. Its profile is a complete example of
+the format.
+`sample/profile/leak-names.txt` holds the names lists a sample run writes, for the
+offline leak test (fault tests, below), each name in hexadecimal: the commit check
+scans this folder with another application's names, which may share one with the
+sample. Three things guard it:
+
+- every run of the sample (the profile at `sample/profile`, by its path) compares the
+  file byte for byte with what the refresh would write from the lists the run wrote,
+  and is rejected (`sample_names_changed`) on any difference; the terminal names the
+  lists that differ (or says the file holds lines outside the four lists) and the
+  refresh command. Such a run also records the sample as it is then, the hashes of
+  `sample/profile` and `sample/app`, in `sample.txt` in its private folder;
+- the file is written only by `./refresh-sample-names.sh .runs/<run id>`, which
+  refuses a run whose private folder is not in `.runs`, that has no `sample.txt` (any
+  other profile, a copy of the sample included) or whose `sample.txt` differs from
+  the sample as it is now, that was rejected for any reason but
+  `sample_names_changed`, or whose lists do not match the stage's manifest. It
+  checks that what it wrote decodes to the run's lists and prints counts only;
+- the names stay hexadecimal, so no scan reads them as text; no real name is
+  exempted, read or renamed around.
+
+When the sample's schema or paths change, its next run is rejected; refresh the file
+from that run and commit it with the change.
+
+## Profile format
+
+A profile is a directory with `profile.json` and the files it names; relative paths
+are relative to that directory.
+
+| key | meaning |
+|---|---|
+| `name` | lower-case letters, digits, dashes; names the results directory |
+| `source` | the application: a directory, or a `.tar.gz` of it |
+| `dump`, `dump_sql` | a `pg_dump -Fc` file, or SQL that builds the data inside the VM (the sample) |
+| `notes_dir` | the folder that holds each run's private folder; required outside this directory |
+| `install.command`, `install.env` | run as `mfapp` in the source, in a route window |
+| `build.command`, `build.env`, `build.output`, `build.network` | run as `mfapp` in a snapshot of the installed tree; `output` is the directory whose size is reported; `network: true` builds once in the install window |
+| `framework_version` | a command run in the golden build that prints the framework's version number |
+| `start.command`, `start.env` | starts the server in the built tree |
+| `secrets` | names of secrets generated inside the VM, usable as `{SECRET_<name>}` in env values |
+| `visitor.login`, `visitor.hash_command`, `visitor.seed_sql` | the visitor account. The command prints the hash of the password in `$PASSWORD`. The SQL gets `:'visitor_id'`, `:'visitor_login'` and `:'visitor_secret_hash'` |
+| `login_tables` | tables logging in may write; a write anywhere else fails the run |
+| `schema_check.script`, `.as_restored`, `.after_prepare` | the schema check (run as `postgres` with `APP_DIR`, `PSQL` and `PG*` set; exits 0 when it ran) and the counts it must print at each point |
+| `prepare` | optional hook, run the same way after the schema check; prints `result applied=N`; a non-zero exit stops the run |
+| `prepared_tables_differing_all_columns` | required: how many tables differ between prepared copies over every column (only in date and time columns; method, step 3) |
+| `outbound_expected` | optional: `packets` and `lookups` the application is expected to send between the start and end checks; stated, they are checked (`outbound_as_expected`) |
+| `private_names`, `leak_allow` | names the leak check always checks; names it must not check |
+| `ready_path` | the login page, polled for the first 200 |
+| `session.login.http` | the login request: `method`, `path`, `json` or `form`, `headers`, `varying` |
+| `session.login.browser` | the form: `path`, `fields` (label and value), `submit` (button name), `wait_path` |
+| `session.steps` | each: `path`; `items` with `expect` and either `json` (a dotted path to a list) or `regex` (counts matches); optional `capture` (`{"NAME": "dotted.path"}`, usable as `{NAME}` in later paths), `workspace: true`, `expect_status`, `varying` |
+
+Placeholders: commands take `{PORT}` and `{BASE_URL}`; env values also take
+`{DATABASE_URL}`, the `PG*` values and `{SECRET_<name>}`; session paths and bodies
+take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command line.
+
+## Not covered
+
+- Stages B to D (fork, record and replay on this setup) are later work in the plan.
+- Quick runs are not made alone; their timings are provisional.
+- A statement count is what PostgreSQL executed for the application's role between
+  two steps, read 300 ms after the response. Statements the server runs later
+  (background work) land in the next step or nowhere.
+- Two parts of the stage are proved only by a run in the VM: that the counters are
+  read after the start check's probes and before the end check's (the order in
+  `StageA.run`; the offline tests replace the probes), and the SQL that leaves date
+  and time columns out of the second fingerprint (`TIME_COLUMNS`; the offline tests
+  give the comparison its fingerprints).
+- The VM's setup script (`guest/setup.sh`) is run only in the VM, while the VM does
+  not carry its marker (`/var/lib/mf/setup-v2`); no offline test runs it, and the
+  planned runs do not either, because the VM already carries the marker.
+- Two output files hold text that only the machines produce: `versions.txt` (the
+  VM's software and version strings) and the host's model and processor lines in
+  `host.txt`. No offline test puts them through the vocabulary check; a run does.
+- Two kinds of output text are put through the vocabulary check by a run only: text
+  written by a helper that `summary_md` calls (such as `fmt`), which the fixed-string
+  test does not read and the line test (lines of `summary_md` only) does not cover;
+  and keys that reach `samples.jsonl` through a dictionary a helper returns (the
+  memory, comparison and outbound facts). A word there outside the vocabulary passes
+  every offline test and rejects every run, so a quick run finds it.
+- The leak check finds names, not content written without them (for example a
+  number copied from a page). The vocabulary check limits output to the harness's
+  own words, numbers and hashes; it cannot tell a number copied from a page from a
+  measurement.
