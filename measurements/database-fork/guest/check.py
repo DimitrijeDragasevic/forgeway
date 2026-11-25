@@ -57,6 +57,11 @@ REFUSAL_RE = re.compile(r'^source database "[a-z0-9_]+" is being accessed by oth
 # node for exclusive bytes and Neon sizes) and stays below the smallest disk figure the summary reports (20 KiB).
 CONTROL_BOUND = {"data": 16384, "meta": 65536, "excl": 16384, "neon": 16384}
 ACCOUNTED = ("idle_ckpt", "control")   # experiments whose accounting is gated
+# A first attempt kept for a clock step is held to the rules on what a fork is (failed, refused, complete,
+# independent, consistent); the step excuses only its timings, counts and disk figures. One failure is excused: a
+# Neon idle fork that never answered, since neon.py repeats an idle unit only for a step inside the timed fork
+# (whose deadlines are HTTP and container timeouts on the wall clock).
+NEON_IDLE_REPEATED = ("idle_ckpt_repeated", "idle_dirty_repeated")
 
 
 def loaded_outcome(answered, fork_made, err):
@@ -106,20 +111,25 @@ def check(rows, min_n, neon=True):
     count = defaultdict(int)
     repeated = defaultdict(set)
     for r in rows:
+        if r["experiment"].endswith("_repeated"):
+            repeated[(r["method"], r["experiment"], r["rep"])].add(r["metric"])
+    for r in rows:
         m, e, k, v = r["method"], r["experiment"], r["metric"], r["value"]
         where = f"{m} {e} rep {r['rep']}" + (f" k {r['k']}" if r["k"] else "")
-        if e.endswith("_repeated"):
-            repeated[(m, e, r["rep"])].add(k)
-            continue
+        first = e.endswith("_repeated")
         if k == "failed":
-            bad.append(f"{where}: failed: {r['note']}")
+            if not (first and m == "neon" and e in NEON_IDLE_REPEATED
+                    and "time_to_answer_ms" not in repeated[(m, e, r["rep"])]):
+                bad.append(f"{where}: failed: {r['note']}")
         elif k == "refused" and not REFUSAL_RE.match(r["note"]):
             bad.append(f"{where}: refusal without PostgreSQL's message: {r['note']}")
         elif k in ("complete", "independent") and v != "1":
             bad.append(f"{where}: {k} = {v} ({r['note']})")
         elif k == "consistent" and v != "1" and m != "cpreflink":
             bad.append(f"{where}: the fork is not a consistent point in time ({r['note']})")
-        elif k == "forks_made" and not r["note"].startswith(("limit: ", "planned: ")):
+        if first:
+            continue
+        if k == "forks_made" and not r["note"].startswith(("limit: ", "planned: ")):
             bad.append(f"{where}: series ended by {r['note']!r}, not by a physical limit or its planned length")
         elif e in ACCOUNTED and (k.startswith("unacc_change_") or k in ("left_elsewhere_bytes", "fork_files_left")) and v != "0":
             bad.append(f"{where}: {k} = {v}, not 0: data on the disk is not accounted for by the source cluster")
@@ -233,6 +243,19 @@ def selftest():
         "a file of the fork left after the drop": mutated(setv({"metric": "fork_files_left"}, 1)),
         "a repeated unit without the clock step it was repeated for": mutated(append(
             method="dump", experiment="loaded_repeated", metric="time_to_answer_ms", value="5")),
+        "a failed fork under load in an attempt repeated for a clock step": mutated(
+            append(method="dump", experiment="loaded_repeated", metric="failed", note="no answer before the deadline"),
+            append(method="dump", experiment="loaded_repeated", metric="clock_step_us", value="150000")),
+        "an inconsistent fork in an attempt repeated for a clock step": mutated(
+            append(method="snap", experiment="loaded_repeated", metric="consistent", value="0", note="rows differ"),
+            append(method="snap", experiment="loaded_repeated", metric="clock_step_us", value="150000")),
+        "a Neon idle failure after its fork answered, in an attempt repeated for a clock step": mutated(
+            append(method="neon", experiment="idle_ckpt_repeated", metric="time_to_answer_ms", value="900"),
+            append(method="neon", experiment="idle_ckpt_repeated", metric="failed", note="verify failed"),
+            append(method="neon", experiment="idle_ckpt_repeated", metric="clock_step_us", value="150000")),
+        "a Neon fork under load that did not answer, in an attempt repeated for a clock step": mutated(
+            append(method="neon", experiment="loaded_repeated", metric="failed", note="no answer before the deadline"),
+            append(method="neon", experiment="loaded_repeated", metric="clock_step_us", value="150000")),
         "a run that stopped": mutated(append(method="-", experiment="run", rep="-", metric="failed", note="Fatal")),
         "no rows at all": [],
     }
@@ -246,9 +269,19 @@ def selftest():
             setv({"metric": "alloc_data_left_on_source_bytes"}, -(2 << 20))),
         "a loaded figure other than answers, refusals and the window may have fewer than N values": mutated(
             drop({"method": "snap", "experiment": "loaded", "metric": "consistent", "rep": "1"})),
-        "a repeated unit with its clock step, whatever its first attempt recorded": mutated(
+        "a Neon idle fork that did not answer, in an attempt repeated for a clock step inside the fork": mutated(
             append(method="neon", experiment="idle_ckpt_repeated", metric="failed", note="no answer before the deadline"),
             append(method="neon", experiment="idle_ckpt_repeated", metric="clock_step_us", value="150000")),
+        "an attempt stopped by an exception, kept with its clock step": mutated(
+            append(method="dump", experiment="loaded_repeated", metric="stopped", note="Stop: a reason"),
+            append(method="dump", experiment="loaded_repeated", metric="clock_step_us", value="150000")),
+        "a first attempt's timings and disk figures are not gated": mutated(
+            append(method="dump", experiment="idle_ckpt_repeated", metric="alloc_data_after_writes_bytes", value="-1000000"),
+            append(method="dump", experiment="idle_ckpt_repeated", metric="unacc_change_after_drop_bytes", value="8192"),
+            append(method="dump", experiment="idle_ckpt_repeated", metric="clock_step_us", value="150000")),
+        "accounting figures of a loaded unit are results, not gated": mutated(
+            append(method="snap", experiment="loaded", metric="unacc_change_after_drop_bytes", value="16384"),
+            append(method="snap", experiment="loaded", metric="left_elsewhere_bytes", value="8192")),
     }
     ok = True
     for name, rows in must_fail.items():

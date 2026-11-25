@@ -40,9 +40,16 @@ DISK_RESERVE = 3_000_000_000                    # bytes kept free for metadata, 
 COPY_FACTOR = 1.3                               # a copy may be larger than pg_database_size of the source
 REF_MIN_S = 6                                   # seconds of load before the fork, beyond the ramp, at least
 MEM_FLOOR = 700_000_000                         # MemAvailable below this stops a series of running forks
+ROOT_RESERVE = 1_000_000_000                    # bytes kept free on the root disk (logs, Neon images) beyond a load's log
+LOG_RATE_MAX = 2_000_000                        # bytes/s of per-transaction log: 20,000 transactions/s of 100 bytes,
+                                                # four times the highest load rate the quick runs saw
 
 FULL = dict(reps=5, write_s=60, dirty_s=10, ramp_s=10, series_max=100, harness_reps=20, min_n=5)
 QUICK = dict(reps=2, write_s=10, dirty_s=3, ramp_s=3, series_max=11, harness_reps=5, min_n=2)
+
+
+def root_free(path):
+    return shutil.disk_usage(path).free
 
 
 class Fork:
@@ -419,6 +426,9 @@ class Bench:
             self.rec(method, exp, rep, "failed", 1, "flag", "write test: " + self.rec.err_note(out[-300:]))
             return
         self.rec(method, exp, rep, "write_tps", tps, "tps", f"pgbench -n -c4 -j4 -T{self.p['write_s']}")
+        n = re.findall(r"number of transactions actually processed: (\d+)", out)
+        if n:
+            self.rec(method, exp, rep, "write_xacts", n[-1], "count", "transactions of the write test")
         self.rec(method, exp, rep, "wal_writes_bytes", t.server.lsn() - w0, "bytes", "LSN advance during the write test")
 
     def rec_alloc(self, method, exp, rep, metric, a, b, note="", k=""):
@@ -436,25 +446,34 @@ class Bench:
                            ("elsewhere", "the data disk outside the source cluster, WAL excluded")):
             self.rec(method, exp, rep, f"left_{part}_bytes", b[part] - a[part], "bytes", note)
 
-    def clocked(self, label, fn, only_on_failure=False):
-        """Run a unit; run it again once when the guest clock stepped inside the span it set in self.span (else
-        the whole unit), and with only_on_failure only when the unit also recorded a failure. The first
-        attempt's rows are kept under `<experiment>_repeated` with the step (clock_step_us). A step in the second
-        attempt of a unit that is repeated on any step fails the unit; a failure with no step stays a failure."""
+    def clocked(self, method, exp, rep, fn, only_on_failure=False, cleanup=None):
+        """Run the unit fn (method, experiment and repetition name it); run it again once when the guest clock
+        stepped inside the span fn set in self.span (else the whole unit), and with only_on_failure only when the
+        unit also recorded a failure. A unit that raised an exception is run again once when the clock stepped
+        anywhere inside it, after cleanup(); with no step, or in the second attempt, the exception stops the run.
+        The first attempt's rows are kept under `<experiment>_repeated` with the step (clock_step_us), and an
+        exception as a `stopped` row. A step in the second attempt of a unit that is repeated on any step fails the
+        unit; a failure with no step stays a failure (check.py says which rules still apply to a first attempt)."""
+        label = f"{exp} {method} {rep}"
         for attempt in (1, 2):
             self.clock.unit, self.span = label, None
             m0 = mono_ns()
             self.rec.hold()
+            exc = None
             try:
                 fn()
+            except Exception as e:
+                exc = e
             except BaseException:
                 self.rec.release()
                 raise
-            a, b = self.span or (m0, mono_ns())
+            a, b = (m0, mono_ns()) if exc is not None or self.span is None else self.span
             steps = self.clock.between(a, b)
-            held = self.rec.held
-            failed = any(r[5] == "failed" for r in held)
-            if not steps or (only_on_failure and not failed):
+            if exc is not None and (not steps or attempt == 2):
+                self.rec.release()
+                raise exc
+            failed = any(r[5] == "failed" for r in self.rec.held)
+            if exc is None and (not steps or (only_on_failure and not failed)):
                 self.rec.release()
                 return
             step_us = sum(st[2] for st in steps) // 1000
@@ -464,10 +483,16 @@ class Bench:
                     self.rec("-", "clock", "-", "failed", 1, "flag",
                              f"{label}: the guest clock stepped in both attempts ({step_us} us in the second)")
                 return
-            for m, e, rp in sorted({(r[1], r[2], r[3]) for r in held}):
+            if exc is not None:
+                self.rec(method, exp, rep, "stopped", 1, "flag", f"Stop: {exc}" if isinstance(exc, C.Stop)
+                         else self.rec.err_note(f"{type(exc).__name__}: {exc}"))
+            for m, e, rp in sorted({(r[1], r[2], r[3]) for r in self.rec.held}, key=str):
                 self.rec(m, e, rp, "clock_step_us", step_us, "us", f"{label}: the guest clock stepped inside the unit; repeated")
             self.rec.release("_repeated")
-            log(f"{self.subject}: {label}: the guest clock stepped by {step_us} us; repeating the unit")
+            log(f"{self.subject}: {label}: the guest clock stepped by {step_us} us"
+                + (f" in a unit that raised {type(exc).__name__}" if exc is not None else "") + "; repeating the unit")
+            if exc is not None and cleanup is not None:
+                cleanup()
 
     def load_wait(self, med_s):
         """Seconds from the start of the load to the fork: the ramp, then room for a reference window as long as
@@ -476,14 +501,26 @@ class Bench:
 
     def start_load(self, total, env, prefix):
         """pgbench -c4 -j4 for `total` seconds with a per-transaction log; returns (process, wall-clock offset
-        read just before the start, monotonic start)."""
+        read just before the start, monotonic start). Stops the run first when the root disk, which holds the logs,
+        has less room than the log could take (root_room)."""
         for old in glob.glob(prefix + ".*"):
             os.remove(old)
+        self.root_room(total)
         shift0 = time.time_ns() - time.monotonic_ns()
         start = mono_ns()
         pb = subprocess.Popen([C.pgbin("pgbench"), "-n", "-c", "4", "-j", "4", "-T", str(total), "-l", f"--log-prefix={prefix}", C.DB],
                               env=env, stdout=subprocess.DEVNULL, stderr=open(f"{prefix}-stderr.txt", "w"), cwd=self.logs)
         return pb, shift0, start
+
+    def root_room(self, seconds):
+        """The per-transaction log of a load of `seconds` must fit on the root disk with ROOT_RESERVE to spare; a log
+        cut short would make the window figures wrong. Stops the run with the shortfall."""
+        need = ROOT_RESERVE + seconds * LOG_RATE_MAX
+        free = root_free(self.logs)
+        if free < need:
+            why = (f"the root disk has {free} bytes free for the logs of a {seconds} s load, below the {need} needed"
+                   f" ({ROOT_RESERVE} reserve + {seconds} s x {LOG_RATE_MAX} bytes/s of per-transaction log)")
+            raise C.Stop(why)
 
     def nofork_windows(self, method_waits, exp, rep, env, prefix):
         """The loaded unit without a fork: the same load from a fresh source, and for each method the fork and
@@ -530,12 +567,13 @@ class Bench:
         R = self.rec if rec else (lambda *a, **k: None)
         disk = cond == "ckpt"
         self.prep(scan=cond != "pristine")
-        if disk:
-            u0 = self.reading(full=rec)
-            u0b = self.reading(full=rec)
-            if rec:
-                self.rec_alloc(method, "control", rep, "control", u0, u0b, "two readings with nothing in between")
-                self.rec_unacc(method, "control", rep, "control", u0, u0b)
+        # every idle condition takes the same two readings, so that every idle fork starts after the same walks of
+        # the disk (they read the extent records of every file); only idle_ckpt records them
+        u0 = self.reading(full=True)
+        u0b = self.reading(full=True)
+        if disk and rec:
+            self.rec_alloc(method, "control", rep, "control", u0, u0b, "two readings with nothing in between")
+            self.rec_unacc(method, "control", rep, "control", u0, u0b)
         if cond == "dirty":
             C.pgbench(self.srcT, ["-n", "-c", "4", "-j", "4", "-T", str(self.p["dirty_s"])], f"{self.logs}/dirty.txt")
         self.wait_idle(self.src, C.DB)
@@ -617,7 +655,10 @@ class Bench:
                                           (start_mono + shift0) // 1000 + self.p["ramp_s"] * 10**6)
 
     def loaded_nofork(self, rep):
+        """The loaded unit without its fork: the same preparation, the same full reading before the load (with the
+        held connection closed and reopened), the same load; one load serves every method of the repetition."""
         self.prep()
+        self.reading(full=True)
         waits = {m: self.load_wait(statistics.median(self.idle_median.get(m, [10**9])) / 1e9) for m in LOADED_METHODS}
         self.nofork_windows(waits, "loaded_nofork", rep, self.src.env(), f"{self.logs}/pgl")
 
@@ -747,9 +788,9 @@ class Bench:
             for i in range(len(LOADED_METHODS)):
                 u = LOADED_METHODS[(i + r - 1) % len(LOADED_METHODS)]
                 log(f"{self.subject}: loaded {u} {r}/{R}")
-                self.clocked(f"loaded {u} {r}", lambda: self.loaded_unit(u, r))
+                self.clocked(u, "loaded", r, lambda: self.loaded_unit(u, r), cleanup=self.kill_all)
             log(f"{self.subject}: loaded without a fork {r}/{R}")
-            self.clocked(f"loaded_nofork {r}", lambda: self.loaded_nofork(r))
+            self.clocked("-", "loaded_nofork", r, lambda: self.loaded_nofork(r), cleanup=self.kill_all)
         for r in range(1, R + 1):
             for i in range(len(SERIES)):
                 m, mode = SERIES[(i + r - 1) % len(SERIES)]
@@ -852,8 +893,9 @@ def main():
     except Exception as e:
         where = " <- ".join(f"{os.path.basename(fr.filename)}:{fr.lineno} {fr.name}"   # code locations only, no message text
                             for fr in reversed(traceback.extract_tb(e.__traceback__)) if fr.filename.startswith(here))
-        log(f"{name}: run stopped: {type(e).__name__} at {where}")
-        b.rec("-", "run", "-", "failed", 1, "flag", b.rec.err_note(f"{type(e).__name__}: {e}"))
+        safe = isinstance(e, C.Stop)     # the harness's own text: kept verbatim for every subject
+        log(f"{name}: run stopped: {type(e).__name__} at {where}" + (f": {e}" if safe else ""))
+        b.rec("-", "run", "-", "failed", 1, "flag", f"Stop: {e}" if safe else b.rec.err_note(f"{type(e).__name__}: {e}"))
     finally:
         try:
             b.kill_all()

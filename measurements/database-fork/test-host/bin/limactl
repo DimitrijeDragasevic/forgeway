@@ -3,6 +3,7 @@
 #   list --format '{{.Name}} {{.Status}}'   the machine listing run.sh samples; call n (counted in $MF_STUB_DIR/list.n)
 #                                           fails when n is in MF_STUB_LIST_FAIL_AT and lists mf-other as Running
 #                                           when n is in MF_STUB_RUNNING_AT
+#   list --format '{{.Status}}'             Stopped, or nothing (no such VM, so run.sh creates it) with MF_STUB_NO_VM=1
 #   list --format '{{.Config.Plain}}'       MF_STUB_PLAIN (true by default)
 #   shell VM -- CMD...                      runs CMD on the host in a stand-in guest home ($MF_STUB_DIR/home) with
 #                                           test-host/guest-bin first on PATH; package installs, pgrep and pkill are
@@ -25,7 +26,7 @@ case "${1:-}" in
         in_list $n "${MF_STUB_LIST_FAIL_AT:-}" && { echo "stub: listing failed" >&2; exit 1; }
         echo "default Running"; echo "mf-database-fork Running"; echo "mf-idle Stopped"
         if in_list $n "${MF_STUB_RUNNING_AT:-}"; then echo "mf-other Running"; fi ;;
-      '{{.Status}}') echo Stopped ;;
+      '{{.Status}}') [ "${MF_STUB_NO_VM:-0}" = 1 ] || echo Stopped ;;
       '{{.Config.Plain}}') echo "${MF_STUB_PLAIN:-true}" ;;
       *) echo "mf-database-fork Running cpus=4 memory=4GiB" ;;
     esac ;;

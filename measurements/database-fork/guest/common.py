@@ -99,6 +99,11 @@ class Fatal(Exception):
     """A failure that ends the subject's run (recorded first, then the run stops)."""
 
 
+class Stop(Fatal):
+    """A stop whose message is the harness's own text (figures, counts and paths the harness made, nothing from the
+    subject's data), so it is recorded and logged verbatim for every subject, a dump subject included."""
+
+
 # ---------------------------------------------------------------- records
 class Rec:
     """Appends result rows to raw.csv. For a dump subject, nothing that could show the dump's content
@@ -389,21 +394,83 @@ def settle_disk(servers):
 
 
 XACT_DIRS = ("pg_xact", "pg_subtrans", "pg_multixact")   # transaction status: grows with every transaction
+READ_TRIES, READ_PAUSE_S = 5, 5     # tries of one reading, and the pause before each further try
+HELD_LIMIT_S, HELD_POLL_S = 60, 0.5
+AUX_TITLES = ("checkpointer", "background writer", "walwriter", "autovacuum launcher", "autovacuum worker",
+              "logical replication launcher", "io worker", "walsummarizer", "startup")
+
+
+def proc_title(pid):
+    """A process's title (PostgreSQL sets it in its command line: "postgres: walwriter"), or "" when it is gone."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return f.read().replace(b"\0", b" ").decode(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def held_deleted():
+    """Files on the data disk that were removed while a process still holds them open: btrfs keeps their extents
+    allocated, and no path references them, so they would count as data no file accounts for. Returns sorted
+    [(holder, path relative to MNT)]; the holder is a PostgreSQL auxiliary process's name, "backend" for any other
+    PostgreSQL process, else the program name. Only harness-made names appear: data directories, WAL segment and
+    relation file numbers."""
+    r = sudo("find", "/proc", "-mindepth", "3", "-maxdepth", "3", "-path", "/proc/[0-9]*/fd/*",
+             "-lname", f"{MNT}/* (deleted)", "-printf", "%h\t%l\n", check=False)
+    held = set()
+    for line in r.stdout.splitlines():
+        fd_dir, _, target = line.partition("\t")
+        pid = fd_dir.split("/")[2]
+        title = proc_title(pid)
+        if title.startswith("postgres"):
+            holder = next((a for a in AUX_TITLES if a in title), "backend")
+        else:
+            holder = os.path.basename(title.split(" ")[0]) or "a process that has ended"
+        held.add((holder, os.path.relpath(target[:-len(" (deleted)")], MNT)))
+    return sorted(held)
+
+
+def describe_held(held):
+    return "; ".join(f"{p} held by {h}" for h, p in held[:5]) + (f"; and {len(held) - 5} more" if len(held) > 5 else "")
+
+
+def wait_released():
+    """Wait until no removed file on the data disk is held open, up to HELD_LIMIT_S. PostgreSQL's WAL writer closes a
+    segment that a checkpoint removed at its next cycle (at most a few seconds when it is idle); a process that keeps
+    one open longer stops the run with what it held. Returns (the files held at the start, seconds waited)."""
+    t0 = time.monotonic()
+    first = held = held_deleted()
+    while held:
+        if time.monotonic() - t0 > HELD_LIMIT_S:
+            raise Stop(f"a disk reading waited {HELD_LIMIT_S} s for removed files on the data disk that are still open, "
+                       f"whose extents stay allocated: {describe_held(held)}")
+        time.sleep(HELD_POLL_S)
+        held = held_deleted()
+    return first, time.monotonic() - t0
 
 
 def alloc_reading(servers, datadirs, src_dir=None):
     """One allocation reading: {'data': data bytes without WAL, 'meta': metadata bytes}. With src_dir, the data
     allocation is also accounted for by file, every extent whole and once (compsize):
-      unacc       data allocated that no file on the data disk references (deleted files still held open,
-                  orphans not yet cleaned up): data used minus the compsize total of the whole disk
+      unacc       data allocated that no file on the data disk references (orphans not yet cleaned up): data
+                  used minus the compsize total of the whole disk
       src_xact    the source cluster's transaction status directories (XACT_DIRS)
       src_other   the rest of the source cluster, WAL excluded (with a template fork, the fork's database too)
       elsewhere   everything else: other clusters (golden copy, forks) without their WAL, the guest-only files
     data == src_xact + src_other + elsewhere + unacc. The parts are meaningful while no fork shares extents
-    with the source (before a fork and after its drop). A reading is taken again when the allocation changed
-    while it was read."""
+    with the source (before a fork and after its drop).
+    Each try first waits until no removed file is held open (wait_released). A try is accepted when the allocation
+    after a sync equals the one read before the walks: a write made while the walks ran is in the walks at once but
+    in the allocation only after btrfs processes it, which the sync forces, so such a write makes the try differ
+    and it is taken again after READ_PAUSE_S. Every reading that was taken more than once, or waited, is logged."""
     settle_disk(servers)
-    for _ in range(5):
+    seen = []
+    for i in range(1, READ_TRIES + 1):
+        held, waited = wait_released()
+        if held:
+            log(f"disk reading: waited {waited:.1f} s until removed files still open on the data disk were closed: "
+                f"{describe_held(held)}")
+            fs_sync()
         data, meta = btrfs_alloc()
         wal = wal_bytes(datadirs)
         r = {"data": data - wal, "meta": meta}
@@ -412,10 +479,19 @@ def alloc_reading(servers, datadirs, src_dir=None):
             xact = compsize_bytes([os.path.join(src_dir, x) for x in XACT_DIRS])
             other = compsize_bytes([os.path.join(src_dir, e) for e in os.listdir(src_dir) if e not in XACT_DIRS + ("pg_wal",)])
             r.update(unacc=data - files, src_xact=xact, src_other=other, elsewhere=files - wal - xact - other)
-        if btrfs_alloc() == (data, meta):
-            return r
         fs_sync()
-    raise Fatal("the data disk's allocation changed while each of 5 readings was taken")
+        after = btrfs_alloc()
+        if after == (data, meta):
+            if i > 1:
+                log(f"disk reading: accepted at try {i} of {READ_TRIES}; earlier tries moved: {'; '.join(seen)}")
+            return r
+        seen.append(f"data {after[0] - data:+d}, metadata {after[1] - meta:+d} bytes")
+        log(f"disk reading: the allocation moved while try {i} of {READ_TRIES} was read ({seen[-1]}); "
+            + (f"taking it again in {READ_PAUSE_S} s" if i < READ_TRIES else "no tries left"))
+        if i < READ_TRIES:
+            time.sleep(READ_PAUSE_S)
+    raise Stop(f"the data disk's allocation moved while each of {READ_TRIES} tries of a reading was read, "
+               f"{READ_PAUSE_S} s apart: {'; '.join(seen)}")
 
 
 def fs_free():

@@ -79,6 +79,40 @@ def ratios(rows):
     print()
 
 
+def left_in_source(rows):
+    """What an idle_ckpt unit left in the source cluster, both parts, beside the transactions of its write test
+    (the writes of the fork, or of the source itself for the source row), per method; no bound is applied here."""
+    v = defaultdict(dict)
+    for r in rows:
+        if r["experiment"] == "idle_ckpt" and r["metric"] in ("left_src_xact_bytes", "left_src_other_bytes", "write_xacts"):
+            v[(r["method"], r["rep"])][r["metric"]] = num(r["value"])
+    g = defaultdict(lambda: defaultdict(list))
+    for (m, rep), d in v.items():
+        for k, x in d.items():
+            g[m][k].append(x)
+        if d.get("left_src_xact_bytes") is not None and d.get("write_xacts"):
+            g[m]["per_xact"].append(d["left_src_xact_bytes"] / d["write_xacts"])
+    if not g:
+        return
+    print("## Left in the source cluster by an idle unit, beside the transactions of its write test\n\n"
+          "Allocated after the drop minus before the fork, WAL excluded (left_src_*), with the write test's "
+          "transactions; median (min to max) over the repetitions, in bytes.\n")
+    print("| method | n | transaction status (left_src_xact) | rest of the source (left_src_other) "
+          "| write-test transactions | transaction status per write-test transaction |\n|---|---|---|---|---|---|")
+    def plain(vals, f=",.0f"):
+        if not vals:
+            return "-"
+        med = format(statistics.median(vals), f)
+        return med if len(vals) == 1 else f"{med} ({format(min(vals), f)} to {format(max(vals), f)})"
+    for m in sorted(g, key=lambda m: ORDER.index(m) if m in ORDER else 99):
+        d = g[m]
+        if not d["left_src_xact_bytes"]:     # Neon: its storage has no source cluster to split
+            continue
+        print(f"| {NAMES.get(m, m)} | {len(d['left_src_xact_bytes'])} | {plain(d['left_src_xact_bytes'])} "
+              f"| {plain(d['left_src_other_bytes'])} | {plain(d['write_xacts'])} | {plain(d['per_xact'], ',.2f')} |")
+    print()
+
+
 def main():
     d = sys.argv[1]
     rows = list(csv.DictReader(open(f"{d}/raw.csv")))
@@ -107,6 +141,7 @@ def main():
         for (m, k), vals in sorted(g.items(), key=lambda x: (ORDER.index(x[0][0]) if x[0][0] in ORDER else 99, x[0][1])):
             print(f"| {NAMES.get(m, m)} | {k} | {len(vals)} | {cell(vals, units[k], quantity(k), fl)} |")
         print()
+    left_in_source(rows)
     ratios(rows)
     # series
     s = defaultdict(lambda: defaultdict(list))
@@ -149,7 +184,7 @@ def main():
                 for r in rows if r["experiment"].endswith("_repeated") and r["metric"] == "clock_step_us"}
     print(f"Units repeated because the guest clock stepped inside them (first attempts under <experiment>_repeated): {len(repeated)}\n")
     notes = sorted({(r["method"], r["experiment"], r["metric"], r["note"]) for r in rows
-                    if r["metric"] in ("failed", "refused", "clock_step_us", "src_unparsed_log_lines")})
+                    if r["metric"] in ("failed", "refused", "stopped", "clock_step_us", "src_unparsed_log_lines")})
     if notes:
         print("## Failures, refusals and notes\n")
         for m, e, k, n in notes:

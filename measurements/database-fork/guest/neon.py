@@ -77,10 +77,15 @@ class NeonEnv:
         env = dict(os.environ, PG_VERSION=PG_VERSION)
         return run(["docker", "compose", "-p", PROJECT, *args], check=check, env=env, timeout=3600)
 
-    def down(self):
+    def remove_computes(self):
+        """Remove every source and fork compute container (the stack's own services stay). Their branches stay
+        on the pageserver until down(); a unit measures only its own branches."""
         ids = run(["docker", "ps", "-aq", "--filter", "name=mfneon_c_"], check=False).stdout.split()
         if ids:
             run(["docker", "rm", "-f", *ids], check=False)
+
+    def down(self):
+        self.remove_computes()
         if os.path.exists(f"{COMPOSE_DIR}/docker-compose.yml"):
             subprocess.run(["docker", "compose", "-p", PROJECT, "down", "-v"], cwd=COMPOSE_DIR, check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -282,7 +287,9 @@ class NeonEnv:
         if cond == "dirty":
             C.pgbench(src.target, ["-n", "-c", "4", "-j", "4", "-T", str(self.p["dirty_s"])], f"{b.logs}/neon-dirty.txt")
         lsn0 = src.target.server.lsn()
+        t0 = mono_ns()
         f, el, err = self.fork(src, f"{cond}_{rep}")
+        b.span = (t0, mono_ns())     # a clock step repeats an idle unit only when it fell inside the timed fork
         if el is None:
             b.rec("neon", exp, rep, "failed", 1, "flag", b.rec.err_note(err))
         else:
@@ -355,8 +362,11 @@ class NeonEnv:
         self.drop(src)
 
     def loaded_nofork(self, b, rep, med_s):
+        """The loaded unit without its fork, with the same held connection to the source."""
         src = self.new_source(b)
+        self.connect(src)
         b.nofork_windows({"neon": b.load_wait(med_s)}, "loaded_nofork", rep, src.target.server.env(), f"{b.logs}/npgl")
+        src.driver.close()
         self.drop(src)
 
     def series(self, b, mode, rep):
@@ -424,19 +434,21 @@ class NeonEnv:
                     if u == "neon_source":
                         self.baseline(b, r)
                     else:   # a Neon fork has deadlines on the wall clock (HTTP and container timeouts)
-                        b.clocked(f"neon idle_ckpt {r}", lambda: self.unit(b, r, "ckpt"), only_on_failure=True)
+                        b.clocked("neon", "idle_ckpt", r, lambda: self.unit(b, r, "ckpt"), only_on_failure=True,
+                                  cleanup=self.remove_computes)
             for r in range(1, R + 1):
                 log(f"{b.subject}: neon idle_dirty {r}/{R}")
-                b.clocked(f"neon idle_dirty {r}", lambda: self.unit(b, r, "dirty"), only_on_failure=True)
+                b.clocked("neon", "idle_dirty", r, lambda: self.unit(b, r, "dirty"), only_on_failure=True,
+                          cleanup=self.remove_computes)
             times = [float(row["value"]) for row in _rows(b) if row["method"] == "neon" and row["experiment"] == "idle_ckpt"
                      and row["metric"] == "time_to_answer_ms"]
             med = (sorted(times)[len(times) // 2] / 1000) if times else 5
             for r in range(1, R + 1):
                 b.last_L = {}
                 log(f"{b.subject}: neon loaded {r}/{R}")
-                b.clocked(f"neon loaded {r}", lambda: self.loaded(b, r, med))
+                b.clocked("neon", "loaded", r, lambda: self.loaded(b, r, med), cleanup=self.remove_computes)
                 log(f"{b.subject}: neon loaded without a fork {r}/{R}")
-                b.clocked(f"neon loaded_nofork {r}", lambda: self.loaded_nofork(b, r, med))
+                b.clocked("neon", "loaded_nofork", r, lambda: self.loaded_nofork(b, r, med), cleanup=self.remove_computes)
             for r in range(1, R + 1):
                 for mode in ("fan_running", "fan_stopped", "chain")[r % 3:] + ("fan_running", "fan_stopped", "chain")[:r % 3]:
                     log(f"{b.subject}: neon series {mode} {r}/{R}")

@@ -87,7 +87,8 @@ if [ -z "$STATUS" ]; then
   STATUS=Stopped
 fi
 PLAIN=$(limactl list --format '{{.Config.Plain}}' "$VM" 2>/dev/null)
-[ $QUICK = 1 ] || [ "$PLAIN" = true ] || { echo "refusing a full run: $VM was made without Lima's plain mode, whose guest agent steps the guest clock; delete it (limactl delete $VM; the data disk is kept) and run.sh makes it again" >&2; exit 4; }
+# A quick run is the rehearsal of the full run, so it refuses the same machine.
+[ "$PLAIN" = true ] || { echo "refusing to run: $VM was made without Lima's plain mode, whose guest agent steps the guest clock; delete it (limactl delete $VM; the data disk is kept) and run.sh makes it again" >&2; exit 4; }
 [ "$STATUS" = Running ] || limactl start "$VM" >>"$LIMALOG" 2>&1 || { echo "limactl start failed: $LIMALOG" >&2; exit 1; }
 stop_vm() { limactl stop "$VM" >/dev/null 2>&1; }
 sh_vm() { limactl shell "$VM" -- "$@"; }
@@ -211,6 +212,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
     echo "power source at start: $POWER_START"
     echo "power source at end: $(power_source); $(power_line)"
     echo "power source sampled with each machine sample (vm-samples.txt): $([ -n "$NOT_MAINS" ] && echo "not mains at least once ($NOT_MAINS)" || echo 'AC Power throughout')"
+    echo "Lima plain mode (no guest agent to step the guest clock): $PLAIN"
     echo "limactl list at start:"; printf '%s\n' "$LIST_START" | sed 's/^/  /'
     echo "limactl list at end:"; vm_list | sed 's/^/  /'
     echo "other mf-* machines running, sampled about every 30 s and at the end ($(wc -l < "$SAMPLES" | tr -d ' ') samples, vm-samples.txt): ${NOT_ALONE:-none}$([ $LIST_FAILED = 1 ] && echo '; the listing failed at least once')"

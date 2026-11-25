@@ -7,7 +7,9 @@
 #      every rejection, and acceptance of all three subjects; then that results/ holds no subjects accepted at
 #      different commits or source hashes. No VM; about 6 minutes.
 #   3. with the VM: both sizes of --sizes "1gb 10gb" and the dump subject reach the real guest with their arguments
-#      intact, and a failed guest run (MF_TEST_GUEST_FAIL=1) leaves the accepted results in place. Skipped with --no-vm.
+#      intact, and a failed guest run (MF_TEST_GUEST_FAIL=1) leaves the accepted results in place; then a probe of the
+#      data disk prints what btrfs filesystem df and compsize each show of a small file written and fsynced, before
+#      and after a sync (the reason common.py's alloc_reading syncs before it compares). Skipped with --no-vm.
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NOVM=0; [ "${1:-}" = --no-vm ] && NOVM=1
@@ -31,8 +33,10 @@ git -C "$FP/repo" init -q && git -C "$FP/repo" add -A &&
   git -C "$FP/repo" -c user.name=test -c user.email=test@invalid commit -qm base || bad "scratch repository"
 printf 'not a real dump\n' > "$FP/a dump.dump"
 CASE=
-results_consistent() { # DIR: every subject in it was accepted at one commit with one source hash; prints the mismatch
+results_consistent() { # DIR: every subject in it was accepted at one commit with one source hash; prints the mismatch.
+  # Returns 2 when DIR holds no accepted subject, which is not a pass
   local c h
+  ls "$1"/*/run-info.txt >/dev/null 2>&1 || return 2
   c=$(sed -n 's/^commit: //p' "$1"/*/run-info.txt 2>/dev/null | sort -u)
   h=$(sed -n 's/^source hash[^:]*: //p' "$1"/*/run-info.txt 2>/dev/null | sort -u)
   [ "$(printf '%s' "$c" | grep -c .)" -le 1 ] && [ "$(printf '%s' "$h" | grep -c .)" -le 1 ] && return 0
@@ -61,7 +65,8 @@ touch "$REPO/guest/uncommitted.py"
 full refuse-uncommitted 4 -- --sizes 1gb --no-dump && { has "refusing a full run: 1 uncommitted change"; vm_untouched; }
 full refuse-running-at-start 4 MF_STUB_RUNNING_AT=1 -- --sizes 1gb --no-dump && { has "refusing a full run: other machines are running: mf-other$"; vm_untouched; }
 full refuse-listing-failed-at-start 4 MF_STUB_LIST_FAIL_AT=1 -- --sizes 1gb --no-dump && { has "refusing a full run: limactl list failed"; vm_untouched; }
-full refuse-vm-not-plain 4 MF_STUB_PLAIN=false -- --sizes 1gb --no-dump && { has "refusing a full run: mf-database-fork was made without Lima's plain mode"; vm_untouched; }
+full refuse-vm-not-plain 4 MF_STUB_PLAIN=false -- --sizes 1gb --no-dump && { has "refusing to run: mf-database-fork was made without Lima's plain mode"; vm_untouched; }
+full refuse-quick-vm-not-plain 4 MF_STUB_PLAIN=false -- --quick --sizes 1gb --no-dump && { has "refusing to run: mf-database-fork was made without Lima's plain mode" "a quick run refuses it too"; vm_untouched; }
 nothing_measured() { [ ! -e "$FP/stub/home/mf-out" ] && ok "$CASE: nothing was measured" || bad "$CASE: the guest run was started"; }
 full reject-guest-code-differs 3 MF_STUB_HASH_MISMATCH=1 -- --sizes 1gb --no-dump &&
   { has "REJECTED: the code in the VM differs from the host's"; nothing_measured; sentinel; }
@@ -95,7 +100,7 @@ full reject-user-name-and-battery-id 3 MF_STUB_PLANT=1 -- --sizes 1gb --no-dump 
 full reject-guest-failed-and-sleep 3 MF_STUB_GUEST_RC=1 MF_STUB_SLEEP=1 -- --sizes 1gb --no-dump &&
   { has "REJECTED (guest exit status 1 (checks: 1 failures); the host slept during the run)" "every reason is kept"; sentinel; }
 
-full accept-all-subjects 0 MF_STUB_STEPS=2 -- --dump "$FP/a dump.dump" && {
+full accept-all-subjects 0 MF_STUB_STEPS=2 MF_STUB_NO_VM=1 -- --dump "$FP/a dump.dump" && {
   [ "$(grep -c '^accepted: ' "$FP/$CASE.out")" = 3 ] && ok "$CASE: pgbench-1gb, pgbench-10gb and dump accepted" || bad "$CASE: $(grep -E 'accepted|REJECTED' "$FP/$CASE.out" | tr '\n' ' ')"
   [ ! -e "$RES/pgbench-1gb/sentinel" ] && ok "$CASE: the accepted subject replaced the earlier one" || bad "$CASE: results/pgbench-1gb not replaced"
   for want in "pgbench-1gb pgbench:pgbench-1gb:68" "pgbench-10gb pgbench:pgbench-10gb:680" "dump dump:dump:/var/tmp/mf-dump/subject.dump"; do
@@ -109,14 +114,23 @@ full accept-all-subjects 0 MF_STUB_STEPS=2 -- --dump "$FP/a dump.dump" && {
   grep -qx 'guest clock steps recorded in the guest during the run (clock-steps.csv): 2' "$I" && ok "$CASE: guest clock steps counted" || bad "$CASE: $(grep 'clock steps' "$I")"
   grep -qx 'copy out of the VM: every file arrived with the hash the guest computed' "$I" && ok "$CASE: copy out checked" || bad "$CASE: $(grep 'copy out' "$I")"
   grep -qx 'shell mf-database-fork -- sudo timedatectl set-ntp false' "$FP/stub/limactl-calls.txt" && ok "$CASE: NTP turned off in the guest" || bad "$CASE: no set-ntp false call"
+  grep -E '^create ' "$FP/stub/limactl-calls.txt" | grep -q -- ' --plain ' && ok "$CASE: a missing VM is made in plain mode" || bad "$CASE: create call: $(grep -E '^create ' "$FP/stub/limactl-calls.txt")"
+  grep -qx "Lima plain mode (no guest agent to step the guest clock): true" "$I" && ok "$CASE: plain mode recorded" || bad "$CASE: $(grep -i 'plain' "$I")"
   results_consistent "$RES" && ok "$CASE: subjects accepted in one run pass the consistency check" || bad "$CASE: consistency check rejects one run's subjects"
   cp -R "$RES" "$FP/mixed" && sed -i '' 's/^commit: .*/commit: 0000000/' "$FP/mixed/dump/run-info.txt"
   ! results_consistent "$FP/mixed" >/dev/null && ok "consistency check: a subject accepted at another commit is caught" || bad "consistency check missed a commit mismatch"
   rm -rf "$FP/mixed"; cp -R "$RES" "$FP/mixed" && sed -i '' 's/^\(source hash[^:]*\): .*/\1: 0000/' "$FP/mixed/dump/run-info.txt"
   ! results_consistent "$FP/mixed" >/dev/null && ok "consistency check: a subject accepted with another source hash is caught" || bad "consistency check missed a source hash mismatch"
 }
+mkdir -p "$FP/none/pgbench-1gb"; results_consistent "$FP/none"
+[ $? = 2 ] && ok "consistency check: a results/ with no accepted subject is not a pass" || bad "consistency check passed a results/ with no accepted subject"
 rm -rf "$FP"
-results_consistent "$HERE/results" && ok "results/: every subject accepted at one commit with one source hash" || bad "results/ holds subjects accepted at different commits or source hashes (README.md, Run)"
+results_consistent "$HERE/results"; RC=$?
+case $RC in
+  0) ok "results/: every subject accepted at one commit with one source hash" ;;
+  2) echo "skip results/: no accepted subject yet" ;;
+  *) bad "results/ holds subjects accepted at different commits or source hashes (README.md, Run)" ;;
+esac
 
 # ---- 3
 [ $NOVM = 1 ] && { echo "skip step 3 (--no-vm)"; exit $FAIL; }
@@ -138,4 +152,31 @@ for want in "pgbench:pgbench-1gb:68" "pgbench:pgbench-10gb:680" "dump:dump:/var/
 done
 rm -f "$SENT"; rmdir "$HERE/results-quick/pgbench-1gb" 2>/dev/null
 rm -rf "$T"
+# What each tool shows of a write before btrfs has processed it: an 8 KiB file written and fsynced, read by
+# btrfs filesystem df (the allocation) and compsize (the walk) before any sync, then after one. A difference before
+# the sync is the window alloc_reading's sync closes. Printed for the record; the probe fails only if it cannot run.
+limactl start mf-database-fork >/dev/null 2>&1 || bad "sync probe: the VM did not start"
+PROBE=$(limactl shell mf-database-fork -- python3 - 2>&1 <<'PY'
+import os, sys
+sys.path.insert(0, os.path.expanduser("~/mf"))
+import bench, common as C
+bench.mount_data_disk()
+p = os.path.join(C.MNT, "mf-sync-probe")
+C.fs_sync()
+d0, f0 = C.btrfs_alloc()[0], C.compsize_bytes([C.MNT])
+fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+os.write(fd, os.urandom(8192))
+os.fsync(fd)
+os.close(fd)
+d1, f1 = C.btrfs_alloc()[0], C.compsize_bytes([C.MNT])
+C.fs_sync()
+d2, f2 = C.btrfs_alloc()[0], C.compsize_bytes([C.MNT])
+os.remove(p)
+C.fs_sync()
+print(f"sync probe: before a sync, df {d1 - d0:+d} and compsize {f1 - f0:+d} bytes"
+      f" ({'they disagree' if d1 - d0 != f1 - f0 else 'they agree'}); after it, df {d2 - d0:+d} and compsize {f2 - f0:+d}")
+PY
+)
+echo "$PROBE" | grep -q '^sync probe: ' && ok "$(echo "$PROBE" | grep '^sync probe: ')" || bad "sync probe did not run: $(echo "$PROBE" | tail -2 | tr '\n' ' ')"
+limactl stop mf-database-fork >/dev/null 2>&1
 exit $FAIL
