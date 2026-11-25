@@ -551,7 +551,7 @@ fake = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 cfg = json.load(open(sys.argv[1]))
 cmd, rest = sys.argv[2], sys.argv[3:]
 letters = [p["letter"] for p in cfg["pages"]]
-logins = sum(1 for p in cfg["pages"] if p.get("target")) * {"discover": 1, "record": cfg["visits"]}.get(cmd, 0)
+logins = int(cmd == "discover" and any(p.get("target") for p in cfg["pages"]))  # the stage's one browser login
 with open(cfg["login_log"], "a") as f:
     for _ in range(logins):
         f.write(json.dumps({"cmd": cmd, "visit": -1, "t": 1000, "status": 200}) + "\\n")
@@ -928,13 +928,11 @@ class StageDFlow(Fakes):
         self.assertEqual([h for h in hars if not h.startswith(self.st.bulk + os.sep)], [])
 
     def test_every_command_is_followed_by_the_count_of_logins_so_far(self):
-        # the stage's own HTTP login, then one per logged-in page in discovery and one per
-        # visit of it in the recording; none in the other commands
+        # the stage's own HTTP login and the browser's one login in discovery, counted
+        # after each command; a session file for the later commands is in the config
         self.run_stage()
         got = [(s["command"], s["attempts"], s["refused"]) for s in self.st.samples if s["kind"] == "login"]
-        v = self.st.n["visits"]
-        self.assertEqual(got, [("discover", 2, 0), ("record", 2 + v, 0), ("tryout", 2 + v, 0), ("long", 2 + v, 0),
-                               ("table", 2 + v, 0)])
+        self.assertEqual(got, [("discover", 2, 0), ("record", 2, 0), ("tryout", 2, 0), ("long", 2, 0), ("table", 2, 0)])
 
     def test_a_page_that_does_not_load_stops_the_stage(self):
         self.fake["exit"] = {"discover": 1}
@@ -1218,13 +1216,13 @@ class Pieces(unittest.TestCase):
         # the counters stage C reads are the ones the preload writes
         self.assertEqual([n for n in stage_cd.CTL_COUNTERS if n not in b.STAT_NAMES], [])
 
-    def stage_d_cjs(self, probe, **cfg_extra):
-        """Runs PROBE under node with stage_d.cjs loaded as m against a stand-in harness;
-        returns the JSON of its last line."""
+    def stage_d_cjs(self, probe, lib=None, **cfg_extra):
+        """Runs PROBE under node with stage_d.cjs loaded as m against a stand-in harness
+        (LIB, its lib.js, if given); returns the JSON of its last line."""
         h = os.path.join(self.root, "harness")
         os.makedirs(h)
         with open(os.path.join(h, "lib.js"), "w") as f:
-            f.write("module.exports={PAGES:{},BASE:'http://b',NAV_VT_MS:1,launchOptions:()=>({}),"
+            f.write(lib or "module.exports={PAGES:{},BASE:'http://b',NAV_VT_MS:1,launchOptions:()=>({}),"
                     "chromium:{launch:async()=>({close:async()=>{}})}};\n")
         cfg = os.path.join(self.root, "cfg.json")
         with open(cfg, "w") as f:
@@ -1266,6 +1264,54 @@ console.log(JSON.stringify({ exits: [...msgs.map(s => m.exitCodeOf(new Error(s))
         self.assertEqual(stage_cd.login_counts(lines[4:], 302)["refused"], 0)
         self.assertEqual(stage_cd.login_counts([], 200), {"attempts": 0, "largest_in_window": 0, "refused": 0,
                                                           "refused_number": 0, "refused_status": 0, "refused_in_visits": -1})
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_the_stage_logs_in_once_whatever_the_number_of_pages_visits_and_runs(self):
+        # the application refuses a fourth login of one account within 60 s, and the first
+        # real quick run's recording, logging in on every visit, was refused at its second
+        # visit. Discovery logs in once and keeps the login's cookies; every later visit of
+        # every logged-in page, in the recording and the runs, adds them to its own context
+        # and opens its target, sending no login.
+        lib = """
+const L = module.exports = { PAGES: {}, BASE: 'http://b', NAV_VT_MS: 1, CONTEXT: {}, launchOptions: () => ({}), ctxs: [],
+  realDriver: page => ({ nav: async u => { page.navs.push(u); }, adv: async () => {},
+    after: async cond => { while (!cond()) await new Promise(r => setTimeout(r, 5)); } }),
+  chromium: { launch: async () => ({ close: async () => {}, newContext: async () => L.context() }) },
+  context() {
+    const c = { added: [], close: async () => {}, addCookies: async cs => { c.added.push(...cs); },
+      storageState: async () => ({ cookies: [{ name: 's', value: 'v' }], origins: [] }) };
+    c.newPage = async () => ({ navs: [], context: () => c, evaluate: async (fn, arg) => fn(arg), title: async () => 'T' });
+    L.ctxs.push(c);
+    return c;
+  } };
+"""
+        session = os.path.join(self.root, "session.json")
+        pages = [{"letter": "A", "path": "/in", "target": None}, {"letter": "B", "path": "/in", "target": "/b"},
+                 {"letter": "C", "path": "/in", "target": "/c"}]
+        got = self.stage_d_cjs("""
+let sent = 0;
+global.window = {};
+global.document = { body: { innerText: 'text' } };
+global.fetch = () => { sent++; return Promise.resolve({ type: 'basic', status: 200, arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) }); };
+const L = require(require('path').join(JSON.parse(require('fs').readFileSync(cfg, 'utf8')).harness, 'lib'));
+m.ran.then(async () => {
+  const discovered = JSON.parse(require('fs').readFileSync(out, 'utf8')).map(r => r.login_ok);
+  const later = [];
+  for (let v = 0; v < 3; v++) for (const x of ['B', 'C']) {
+    const page = await L.context().newPage();
+    await L.PAGES[x].flow(page, L.realDriver(page), false);
+    later.push([page.navs, page.context().added.map(c => c.name)]);
+  }
+  const fs = require('fs'), mode = fs.existsSync(%r) ? fs.statSync(%r).mode & 0o777 : -1;
+  console.log(JSON.stringify({ sent, discovered, later, mode }));
+});
+""" % (session, session), lib=lib, pages=pages, session_file=session, settle_ms=1,
+            login={"path": "/l", "method": "POST", "headers": {}, "body": "{}", "expect_status": 200})
+        self.assertEqual(got["sent"], 1)
+        self.assertEqual(got["discovered"], [1, 1, 1])
+        self.assertEqual(got["later"], [[["http://b/b"], ["s"]], [["http://b/c"], ["s"]]] * 3)
+        # the cookies of the login stay readable by the stage only
+        self.assertEqual(got["mode"], 0o600)
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_the_login_flow_logs_each_login_with_its_status(self):

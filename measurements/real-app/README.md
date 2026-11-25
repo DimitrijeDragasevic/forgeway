@@ -461,7 +461,13 @@ One server run, from a fresh copy, serves the whole stage:
    page's own `fetch`, then, once the login's answer has been read whole, navigating
    to the page (leaving earlier aborts the login request, which a recorded visit
    counts as failed). Each must have a title and text,
-   and its login must be answered as the profile states (`pages_load_live`).
+   and its login must be answered as the profile states (`pages_load_live`). The
+   browser logs in once, for the first page reached by logging in, and keeps that
+   login's cookies in the bulk folder; every later visit of such a page, in discovery,
+   the visits and the runs of every mode, adds them to its own browser context and
+   navigates from the login page to the page without logging in. An application may
+   refuse more than a few logins of one account within a minute, and a stage makes far
+   more visits than that.
 2. **Visits.** Each page is visited live 5 times in a quick run and 40 in a full one,
    pages interleaved, each recorded as a HAR file as slice 4's `record-har.js` does.
    Slice 4's `recordings.js` sorts the visits by request order and chooses the
@@ -770,7 +776,8 @@ connection still open at its stop. With `node` on the path, `stage_d.cjs` itself
 loaded against a stand-in harness: the login it accepts (an opaque redirect only when
 the profile states a redirect), that the login flow leaves the login page only after
 the login's answer has been read, that every login it sends is logged with its status,
-and the exit code of each kind of failure. Both stages then run their
+that it logs in once whatever the number of pages, visits and runs (every later visit
+adds the kept cookies and opens its page), and the exit code of each kind of failure. Both stages then run their
 phases against stand-ins for the boundary, the server, the clock and random library's
 counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
 their summaries read what their phases write, that every line of both summaries is

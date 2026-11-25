@@ -1,15 +1,17 @@
 // Stage D's browser side (stage_cd.py, StageD): the session's pages through slice 4's harness
 // (measurements/browser-determinism/harness, copied to /opt/mf-cd/harness), unchanged. Each command is one process:
-//   node stage_d.cjs CONFIG discover OUT            each page live once: its title, its text length, the login's status
+//   node stage_d.cjs CONFIG discover OUT            each page live once: its title, its text length, the login's status;
+//                                                    the one login of the stage
 //   node stage_d.cjs CONFIG record HAR WORK         the live visits, recorded as slice 4's record-har.js does, interleaved;
 //                                                    the recordings chosen by its recordings.js into HAR/
 //   node stage_d.cjs CONFIG run tryout|long ARGS... slice 4's run.js with ARGS
 //   node stage_d.cjs CONFIG table RUNS TRYOUT HAR OUT  counts of the tryout and the long runs, as JSON
 // CONFIG (written by stage_cd.py, mode 0600): base, harness, settle_ms, visits, login (the request the page's own fetch
-// sends), login_log (where each login is logged), pages: [{ letter, path, target, title }]. The harness's pages are
-// replaced by these, named by letter: the login page (A, no target), and each page of the session (target: its path),
-// reached by logging in from the login page and then navigating to the target. Everything written goes to the run's bulk folder; OUT of table holds counts,
-// letters, mode keys, recording names and classes only.
+// sends), login_log (where each login is logged), session_file (where discovery keeps its login's cookies), pages:
+// [{ letter, path, target, title }]. The harness's pages are replaced by these, named by letter: the login page (A, no
+// target), and each page of the session (target: its path), reached from the login page by navigating to the target
+// signed in. Everything written goes to the run's bulk folder; OUT of table holds counts, letters, mode keys, recording
+// names and classes only.
 // A command that fails exits with the kind of its failure, since its message may hold a path and stays in the bulk
 // folder: 3 a request failed during a recorded visit, 4 a HAR entry with no response event, 5 an answered request
 // missing from the HAR, 6 the login answered with another status, 7 a Playwright time-out, 1 anything else.
@@ -51,18 +53,30 @@ function logLogin(status) {
 }
 const loginAccepted = (status, expected) => status === expected || (status === 300 && expected >= 300 && expected < 400);
 
+// Signed in without logging in: the cookies discovery's login left (cfg.session_file) are added to the visit's own
+// context, then the target is opened. Discovery logs in once, from the first page with a target, and every later
+// visit, in every command and mode, reuses that login: an application may refuse more than a few logins of one
+// account within a minute, and the visits and runs of a stage are far more than a few.
+function sessionFlow(target) {
+  return async (page, t) => {
+    await page.context().addCookies(JSON.parse(fs.readFileSync(cfg.session_file, 'utf8')));
+    await t.nav(L.BASE + target);
+  };
+}
+
 // Replaces the harness's pages, in place (every harness module holds the same object).
 function setPages() {
   for (const k of Object.keys(L.PAGES)) delete L.PAGES[k];
   for (const p of cfg.pages) {
     L.PAGES[p.letter] = { path: p.path, title: p.title || '', settle: cfg.settle_ms, varies: [],
-      ...(p.target ? { flow: loginFlow(p.target, cfg.login) } : {}) };
+      ...(p.target ? { flow: sessionFlow(p.target) } : {}) };
   }
 }
 
 async function discover(out) {
   const found = [];
   const browser = await L.chromium.launch(L.launchOptions('full'));
+  let signedIn = false;
   try {
     for (const p of cfg.pages) {
       const ctx = await browser.newContext(L.CONTEXT);
@@ -70,7 +84,12 @@ async function discover(out) {
       const row = { letter: p.letter, title: '', body_chars: 0, login_ok: 1 };
       try {
         await t.nav(L.BASE + p.path);
-        if (p.target) await L.PAGES[p.letter].flow(page, t, false);
+        if (p.target && signedIn) await L.PAGES[p.letter].flow(page, t, false);
+        else if (p.target) {
+          await loginFlow(p.target, cfg.login)(page, t);
+          fs.writeFileSync(cfg.session_file, JSON.stringify((await ctx.storageState()).cookies), { mode: 0o600 });
+          signedIn = true;
+        }
         await t.adv(cfg.settle_ms);
         row.title = await page.title();
         row.body_chars = await page.evaluate(() => (document.body ? document.body.innerText.trim().length : 0));
@@ -159,6 +178,6 @@ const FAILURE_KINDS = [[/request failed during the recording/, 3], [/has no resp
   [/missing from the HAR/, 5], [/^login answered with status/, 6]];
 const exitCodeOf = e => (e && e.name === 'TimeoutError' ? 7
   : (FAILURE_KINDS.find(([re]) => re.test(String(e && e.message))) || [null, 1])[1]);
-Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(exitCodeOf(e)); });
+const ran = Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(exitCodeOf(e)); });
 
-module.exports = { loginAccepted, exitCodeOf, loginFlow };
+module.exports = { loginAccepted, exitCodeOf, loginFlow, ran };

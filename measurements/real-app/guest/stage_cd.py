@@ -874,7 +874,8 @@ class StageD(StageCD):
 
     def write_config(self):
         cfg = {"base": mf.BASE_URL, "harness": HARNESS, "bulk": self.bulk, "settle_ms": 300,
-               "pages": self.pages, "login": self.login_spec(), "login_log": self.login_log, "visits": self.n["visits"]}
+               "pages": self.pages, "login": self.login_spec(), "login_log": self.login_log,
+               "session_file": f"{self.bulk}/session.json", "visits": self.n["visits"]}
         fd = os.open(D_CONFIG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(cfg, f)
