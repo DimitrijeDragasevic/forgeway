@@ -32,6 +32,7 @@
 #                   stage unit fails while it still runs (a stage unit that has ended
 #                   is gone: its stop exits 5); fault_close_fail: closing the route the fault left
 #                   open fails; fetch_fail: the VM cannot say whether a folder exists
+#   FAKE_SCRUB      fail: every scrub fails
 #                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails
 set -uo pipefail
 me=$(basename "$0")
@@ -108,9 +109,9 @@ shift 4; [[ ${1:-} == -- ]] && shift
 cmd=$1; shift
 
 # The stage unit: writes what mf.py stage-a (or stage_cd.py stage-c or stage-d) leaves
-# behind; stages C and D also leave a recording in the run's bulk folder, which only the
-# VM's scrub removes. The planted catalog name is put together here, so that no slice
-# file holds it and the tree scan stays clean.
+# behind; stages C and D also leave a recording and the server's output in the run's bulk
+# folder, which only the VM's scrub removes. The planted catalog name is put together
+# here, so that no slice file holds it and the tree scan stays clean.
 stage() {
   local line=$1 vr=$2 name run mode rc=0 out priv n planted=qzx letter
   local re='stage-([acd]) /data/profile/([a-z0-9-]+) (full|quick) ([0-9a-z-]+)'
@@ -121,7 +122,9 @@ stage() {
   out=$VMD/data/out/$name/$run priv=$VMD/data/private/$name/$run vr=$(map "$vr")
   mkdir -p "$out" "$priv/names" "$vr"
   echo "$letter" > "$st/stage-letter"
-  if [[ $letter != A ]]; then mkdir -p "$priv.bulk/har/A"; echo '{}' > "$priv.bulk/har/A/r1.har"; fi
+  if [[ $letter != A ]]; then
+    mkdir -p "$priv.bulk/har/A"; echo '{}' > "$priv.bulk/har/A/r1.har"; echo 'listening' > "$priv.bulk/server-001.log"
+  fi
   date '+%Y-%m-%d %H:%M:%S' > "$st/stage-time"
   [[ ${FAKE_POWER_END:-} != battery ]] || touch "$st/power-battery"
   echo "PASS run_completed mode=$mode" > "$out/checks.txt"
@@ -189,6 +192,7 @@ case $cmd in
         # A cleanup's scrub that hangs, until its time limit ends it.
         if [[ -e $st/hang-scrub ]]; then rm -f "$st/hang-scrub"; exec /bin/sleep 60; fi
         [[ ${FAKE_CLEANUP:-} != scrub_fail || ! -e $st/stage-time ]] || exit 1
+        [[ ${FAKE_SCRUB:-} != fail ]] || exit 1
         exit 0 ;;
       install-needed)   # 10 needed, 11 current, as mf.py answers
         case ${FAKE_INSTALL:-reuse} in

@@ -60,7 +60,7 @@ echo '{"name":"x","source":"'"$WORK"'"}' > "$P/nodumpnamed/profile.json"
 echo '{"name":"x","source":"'"$WORK"'","dump_sql":"data.sql"}' > "$P/nonotes/profile.json"
 echo '{"name":"x","source":"'"$WORK"'","dump_sql":"data.sql","notes_dir":"'"$NOTES"'"}' > "$P/notsample/profile.json"
 mkdir -p "$P/innotes"
-echo '{"name":"x","source":"'"$WORK"'","dump_sql":"data.sql","notes_dir":"'"$REPO"'/private"}' > "$P/innotes/profile.json"
+echo '{"name":"x","source":"'"$WORK"'","dump_sql":"data.sql","notes_dir":"'"$REPO"'/private/notes"}' > "$P/innotes/profile.json"
 
 # fullrun LABEL [VAR=VALUE]... [-- RUN.SH ARG...]: one run of the copy's run.sh, full mode,
 # named LABEL, with the stand-ins first on PATH. Sets RC, TERM_OUT (its terminal output),
@@ -142,10 +142,10 @@ rm -rf "$S/results/outside"
 # ------------------------------------------------------------------ stages C and D
 # Stage C on its own VM, created with its own data disk: the tools of slices 3 and 4 are
 # copied in, their setup runs once under its key, and the run is accepted to its own
-# folder. The stage leaves a recording in the run's bulk folder in the VM; none reaches
-# the host.
-# no_har DIR...: 1 when no recording is under any DIR.
-no_har() { [[ -z $(find "$@" -name '*.har' 2>/dev/null) ]] && echo 1 || echo 0; }
+# folder. The stage leaves a recording and the server's output in the run's bulk folder in
+# the VM; neither reaches the host.
+# no_har DIR...: 1 when no recording and no server output is under any DIR.
+no_har() { [[ -z $(find "$@" \( -name '*.har' -o -name 'server-*.log' \) 2>/dev/null) ]] && echo 1 || echo 0; }
 fullrun stage-c FAKE_VM_NAME=mf-real-app-cd FAKE_VM=absent FAKE_SETUP=needed FAKE_INSTALL=needed -- --stage c --quick
 result "$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/stage-c/quick"* && $VM_END == Stopped \
   && $(cat "$S/results/sample/stage-c/quick/summary.md" 2>/dev/null) == "Stage C, quick run: every check passed." \
@@ -159,8 +159,9 @@ key=$(cat "$FAKE/state/setup-cd" 2>/dev/null)
 windows=$(cat "$PRIVATE/out/route-windows.txt" 2>/dev/null)
 result "$([[ $key =~ ^[0-9a-f]{16}$ && -e $FAKE/vm/var/lib/mf/setup-cd-$key && $windows == *"setup-cd: window destinations 2"* ]] \
   && echo 1 || echo 0)" "stage-c: the setup of stages C and D runs once in its own counted window and leaves the marker that names its key"
-result "$([[ -s $FAKE/vm/data/private/sample/stage-c.bulk/har/A/r1.har && $(no_har "$S" "$PRIVATE") == 1 ]] && echo 1 || echo 0)" \
-  "stage-c: the recording in the run's bulk folder in the VM is not fetched to the host"
+result "$([[ -s $FAKE/vm/data/private/sample/stage-c.bulk/har/A/r1.har && -s $FAKE/vm/data/private/sample/stage-c.bulk/server-001.log \
+  && $(no_har "$S" "$PRIVATE") == 1 ]] && echo 1 || echo 0)" \
+  "stage-c: the recording and the server's output in the run's bulk folder in the VM are not fetched to the host"
 rm -rf "$S/results/sample/stage-c"
 # Stage D on the same VM, whose setup is current: it is not run again.
 fullrun stage-d FAKE_VM_NAME=mf-real-app-cd FAKE_VM=running FAKE_VM_DIR="$WORK/fake/stage-c/vm" -- --stage d --quick
@@ -177,6 +178,8 @@ git -C "$REPO" checkout -q -- record-replay/src/go/main.go
 rm -rf "$S/results/sample/stage-c"
 fullrun stage-c-notes-in-repo -- --stage c --profile "$P/innotes"
 refused stage-c-notes-in-repo "for stages C and D, notes_dir must be outside the repository"
+result "$([[ ! -e $REPO/private ]] && echo 1 || echo 0)" \
+  "stage-c-notes-in-repo: the refusal makes no folder in the repository"
 
 # ------------------------------------------------------------------ refusals
 fullrun not-ac FAKE_POWER=battery; refused not-ac "not on AC power"
@@ -197,6 +200,13 @@ fullrun yq-fail FAKE_LIMA=yq_fail; refused yq-fail "reading lima.yaml failed"
 fullrun edit-fail FAKE_LIMA=edit_fail; refused edit-fail "updating the VM's boot provision failed"
 fullrun start-fail FAKE_LIMA=start_fail; refused start-fail "the VM did not start"
 fullrun setup-fail FAKE_SETUP=fail; refused setup-fail "setup failed"
+# Every scrub fails, the cleanup's too: the run stops before the route opens and says that
+# its cleanup did not complete.
+fullrun setup-scrub-fail FAKE_SETUP=needed FAKE_SCRUB=fail
+result "$([[ $RC == 3 && $TERM_OUT == *"the scrub before the setup failed; the route stays closed"* \
+  && $TERM_OUT == *"the cleanup did not complete"* && $VM_END != Running \
+  && $(grep -c 'net.sh open' "$FAKE/calls.log") == 0 ]] && echo 1 || echo 0)" \
+  "setup-scrub-fail: a failed scrub before the setup stops the run with the route closed, exit 3, the VM stopped"
 fullrun install-fail FAKE_INSTALL=fail; refused install-fail "install failed"
 fullrun route-open FAKE_NET=open; refused route-open "the route out is not closed"
 fullrun busy FAKE_BUSY=yes; refused busy "an earlier stage is still running"

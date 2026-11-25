@@ -77,8 +77,12 @@ SOURCE=$(cd "$(dirname "$SOURCE")" && pwd -P)/$(basename "$SOURCE")
 [[ -n $DUMP || -n $(pj '.dump_sql // empty') ]] || die "the profile names neither dump nor dump_sql"
 [[ -n $NOTES || $PROFILE == "$SLICE"/* ]] || die "a profile outside this directory must name notes_dir"
 if [[ $STAGE != a && -n $NOTES ]]; then
+  # The folder's physical path, from its nearest existing parent: nothing is made
+  # before the refusal.
+  have=$NOTES rest=''
+  while [[ ! -d $have ]]; do rest=/$(basename "$have")$rest; have=$(dirname "$have"); done
+  [[ $(cd "$have" && pwd -P)$rest/ != "$REPO"/* ]] || die "for stages C and D, notes_dir must be outside the repository"
   mkdir -p "$NOTES"
-  [[ $(cd "$NOTES" && pwd -P)/ != "$REPO"/* ]] || die "for stages C and D, notes_dir must be outside the repository"
 fi
 
 FAULT=${MF_FAULT:-}
@@ -283,7 +287,7 @@ vm sudo mkdir -p /opt/mf
 tar -C "$SLICE/guest" --exclude __pycache__ -cf - . | untar /opt/mf
 if ! vm sudo test -e /var/lib/mf/setup-v2; then
   say "setup, with the route open"
-  vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || true
+  vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || die "the scrub before the setup failed; the route stays closed"
   open_route
   vm sudo bash -c 'bash /opt/mf/setup.sh > /var/log/mf-setup.log 2>&1' || die "setup failed; its log is in the VM"
   close_route setup
@@ -317,7 +321,7 @@ if [[ $STAGE != a ]]; then
   CD_KEY=$(cat "$SLICE/guest/setup-cd.sh" <(echo "$RR_SHA") | shasum -a 256 | cut -c1-16)
   if ! vm sudo test -e "/var/lib/mf/setup-cd-$CD_KEY"; then
     say "setup of stages C and D, with the route open"
-    vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || true
+    vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || die "the scrub before the setup failed; the route stays closed"
     open_route
     vm sudo bash -c "bash /opt/mf/setup-cd.sh $CD_KEY > /var/log/mf-setup-cd.log 2>&1" \
       || die "setup of stages C and D failed; its log is in the VM"

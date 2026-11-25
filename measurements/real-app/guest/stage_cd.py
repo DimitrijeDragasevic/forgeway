@@ -8,9 +8,10 @@ Both stages first make the application's reference state the way stage A does (b
 dump, restore, golden), then:
 
   stage C  records the HTTP session at slice 3's boundary (measurements/record-replay):
-           the application's database traffic through the boundary's proxy, and its
-           clock and random reads through slice 3's preload library. Each recording is
-           then replayed against a fresh copy of the reference state, and against the
+           the session's requests and responses at the session's own client, the
+           application's database traffic through the boundary's proxy, and its clock
+           and random reads through slice 3's preload library. Each recording is then
+           replayed against a fresh copy of the reference state, and against the
            recording alone with no database (pg_standin.py), with and without the clock
            and random control; the responses are compared with the recorded ones
            (diffclass.py). Recording's cost is the same session's latency with no
@@ -28,7 +29,6 @@ the point where another way of making one plugs in.
 from __future__ import annotations
 
 import collections
-import copy
 import importlib.util
 import json
 import os
@@ -58,18 +58,17 @@ BENCH = f"{CD}/record-replay/vm/bench.py"
 HARNESS = f"{CD}/harness"
 BROWSERS = f"{CD}/browsers"
 STAGE_D_JS = f"{HERE}/stage_d.cjs"
-D_CONFIG = "/var/lib/mf/secrets/stage-d.json"
+D_CONFIG = f"{mf.SECRETS_DIR}/stage-d.json"  # one of mf.SECRETS_RUN_FILES, which the scrub removes
 APP_USER = "mfapp"
 
-# The boundary's fixed ports (slice 3, cmd/boundary): the inbound proxy listens on P_IN
-# and forwards to the application on P_APP; the database proxy (or the stand-in) listens
-# on P_PG and forwards to PostgreSQL on mf.PGPORT; the downstream proxy listens on P_DOWN.
+# The boundary's fixed ports (slice 3, cmd/boundary): the application listens on P_APP;
+# the database proxy (or the stand-in) listens on P_PG and forwards to PostgreSQL on
+# mf.PGPORT; the downstream proxy listens on P_DOWN. The boundary's inbound proxy (on
+# P_IN, forwarding to P_APP) is not used: it follows redirects and rewrites requests, so
+# every run of the session goes to P_APP itself, the same bytes in every arm.
 P_IN, P_APP, P_PG, P_DOWN = 8080, 8081, 5433, 9100
-# Every run of the session sends the login's Origin as a recording sent it, so that the
-# request bytes do not depend on which port the session went to.
-RECORD_ORIGIN = f"http://127.0.0.1:{P_APP}"
-# Headers a proxy may drop, add or rewrite (the boundary's own list): left out of every
-# comparison of responses.
+# Headers that are not the application's (the boundary's own list of hop headers): left
+# out of every comparison of responses.
 HOP_HEADERS = frozenset(h.lower() for h in ("Connection", "Keep-Alive", "Transfer-Encoding", "Content-Length",
                                              "Upgrade", "Proxy-Connection", "Te", "Trailer"))
 # Headers the browser sets itself: left out of stage D's login request.
@@ -102,6 +101,8 @@ REPLAY_ARMS = (
     ("no_db_ctl", False, {}),
 )
 CANARY_COUNTER = {"canary_clock": "wall_real", "canary_random": "random_real"}
+# The sources each control arm replays (the canaries leave one real).
+CONTROLLED = {"canary_clock": ("random",), "canary_random": ("wall",)}
 CTL_COUNTERS = ("wall_reads", "wall_replayed", "wall_real", "wall_exhausted", "random_calls", "random_replayed",
                 "random_real", "random_exhausted", "other_clock_reads", "random_dev_opens")
 
@@ -152,6 +153,85 @@ def ctl_stats(bench, path):
         return {}
 
 
+# fanotify (linux/fanotify.h): a notification group, non-blocking; open events of one file.
+FAN_CLASS_NOTIF, FAN_CLOEXEC, FAN_NONBLOCK = 0x0, 0x1, 0x2
+FAN_MARK_ADD, FAN_OPEN, FAN_Q_OVERFLOW = 0x1, 0x20, 0x4000
+AT_FDCWD = -100
+# struct fanotify_event_metadata: event_len, vers, reserved, metadata_len, mask, fd, pid
+FAN_EVENT = struct.Struct("<IBBHQii")
+
+
+def open_events(buf):
+    """The events in a read from a fanotify group: (mask, fd, pid) each."""
+    out, off = [], 0
+    while off + FAN_EVENT.size <= len(buf):
+        length, _, _, _, mask, fd, pid = FAN_EVENT.unpack_from(buf, off)
+        if length < FAN_EVENT.size:
+            break
+        out.append((mask, fd, pid))
+        off += length
+    return out
+
+
+class ControlWatch:
+    """Every process that loads the control library while the watch runs, by pid: the
+    kernel reports each open of the library's file (fanotify), and the loader opens it in
+    every process that LD_PRELOAD reaches. A process that execs keeps its pid, so the
+    start chain setpriv, bash -c 'exec SERVER' and the server counts as one; a start
+    command that runs the server as a child (npm start, a shell without exec) counts two
+    or more. error is set when the watch could not run."""
+
+    def __init__(self, path=None):
+        self.path = path or LIBCTL
+        self.fd = None
+        self.pids = set()
+        self.overflow = False
+        self.error = None
+
+    def start(self):
+        try:
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.fanotify_mark.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_uint64, ctypes.c_int, ctypes.c_char_p]
+            fd = libc.fanotify_init(FAN_CLASS_NOTIF | FAN_CLOEXEC | FAN_NONBLOCK, os.O_RDONLY)
+            if fd < 0:
+                raise OSError(ctypes.get_errno(), "fanotify_init")
+            if libc.fanotify_mark(fd, FAN_MARK_ADD, FAN_OPEN, AT_FDCWD, self.path.encode()) != 0:
+                err = ctypes.get_errno()
+                os.close(fd)
+                raise OSError(err, "fanotify_mark")
+            self.fd = fd
+        except (OSError, AttributeError) as e:
+            self.error = e
+        return self
+
+    def drain(self):
+        while self.fd is not None:
+            try:
+                buf = os.read(self.fd, 64 * FAN_EVENT.size)
+            except BlockingIOError:
+                return
+            if not buf:
+                return
+            for mask, fd, pid in open_events(buf):
+                if fd >= 0:
+                    os.close(fd)
+                if mask & FAN_Q_OVERFLOW:
+                    self.overflow = True
+                elif mask & FAN_OPEN:
+                    self.pids.add(pid)
+
+    def stop(self):
+        if self.fd is not None:
+            self.drain()
+            os.close(self.fd)
+            self.fd = None
+        return self
+
+    def facts(self):
+        return {"processes": len(self.pids), "watch_ran": int(self.error is None), "watch_overflow": int(self.overflow)}
+
+
 def jsonl(path):
     if not os.path.exists(path):
         return []
@@ -189,25 +269,55 @@ def compare_session(ref, got, declared):
 
 def recording_ok(ended, ready_status, inbound, requested, pg_client, ctl=None):
     """A recording is whole: the boundary wrote it on the TERM, the application was ready,
-    every request the session made is in it, and the database was used through it. With
-    the control (ctl: the preload's stats, or None when unreadable, and the log's size),
-    the control saw clock or random reads and logged them."""
-    ok = ended and ready_status == 200 and inbound == requested and requested > 0 and pg_client > 0
+    the session sent its requests (recorded at the session's client) and none went
+    through the boundary's inbound proxy, and the database was used through the
+    boundary. With the control (ctl: the preload's stats, or None when unreadable, and
+    the log's size), the control saw clock or random reads and logged them."""
+    ok = ended and ready_status == 200 and inbound == 0 and requested > 0 and pg_client > 0
     if ctl is not None:
         st, log_bytes = ctl
         ok = ok and bool(st) and st["wall_reads"] + st["random_calls"] > 0 and log_bytes > 0
     return bool(ok)
 
 
-def replay_controlled_ok(st):
-    """The control answered from the recording, and the application did not read the
-    random devices around it."""
-    return bool(st) and st["wall_replayed"] + st["random_replayed"] > 0 and st["random_dev_opens"] == 0
+def set_cookie_names(rec):
+    return sorted(v.split("=", 1)[0].strip() for k, v in rec["headers"] if k.lower() == "set-cookie")
+
+
+def passed_on_ok(direct, recs):
+    """A recording arm's session got what the same round's session with no boundary got:
+    the same steps, each with the same status and the same names of cookies set. A
+    boundary that changed the application's answers fails here."""
+    return len(direct) == len(recs) > 0 and all(
+        d["step"] == r["step"] and d["status"] == r["status"] and set_cookie_names(d) == set_cookie_names(r)
+        for d, r in zip(direct, recs))
+
+
+def replay_controlled_ok(st, sources=("wall", "random")):
+    """The control answered every read of the sources it controls from the recording:
+    none from the real source and none past the recording's end; it answered at least
+    one, and the application did not read the random devices around it."""
+    return (bool(st) and sum(st[f"{s}_replayed"] for s in sources) > 0 and st["random_dev_opens"] == 0
+            and all(st[f"{s}_real"] == 0 and st[f"{s}_exhausted"] == 0 for s in sources))
 
 
 def canary_ok(arm, st):
     """A canary really left its source real: the preload passed real reads through."""
     return bool(st) and st.get(CANARY_COUNTER[arm], 0) > 0
+
+
+def clock_canary_noticed(canary_units, full_units):
+    """The comparison notices a real clock: the replay with the clock left real differs
+    in more units than the same recording's replay with full control."""
+    return canary_units is not None and full_units is not None and canary_units > full_units
+
+
+def control_one_process_ok(watch):
+    """The control library ran in one process only. Each process that loads it truncates
+    the recording's files (record) or answers from the log's start (replay), so a second
+    one makes the recording or the replay wrong; a watch that could not run proves
+    nothing."""
+    return watch.error is None and not watch.overflow and len(watch.pids) == 1
 
 
 def no_database_ok(sstats, nodb):
@@ -297,10 +407,21 @@ class StageCD(mf.StageA):
         if not self.check("tools_present", missing == 0, tools=len(self.tool_paths()), missing=missing):
             raise mf.Abort()
         self.bench = load_bench()
+        self.make_bulk()
+
+    # -- helpers
+
+    def make_bulk(self):
         os.makedirs(self.bulk, exist_ok=True)
         os.chmod(self.bulk, 0o711)
 
-    # -- helpers
+    def new_server(self, **kw):
+        """Stage A's server, with its output in the bulk folder: what the application
+        prints may hold its data, and the private notes are fetched to the host."""
+        self.make_bulk()
+        self.servers += 1
+        self.server = mf.Server(self.prof, self.sec, self.bulk, self.servers, **kw)
+        return self.server
 
     def arm_dir(self, name):
         """A folder in the bulk folder that the application's user owns: its recording
@@ -366,18 +487,17 @@ class StageCD(mf.StageA):
 # ---------------------------------------------------------------- stage C
 
 class StageC(StageCD):
-    CHECK_IDS = StageCD.CHECK_IDS + ("recording_complete", "replay_controlled", "canaries_live", "replay_no_database",
-                                     "runs_complete")
+    CHECK_IDS = StageCD.CHECK_IDS + ("recording_complete", "recording_passed_on", "control_one_process",
+                                     "replay_controlled", "canaries_live", "clock_canary_noticed",
+                                     "replay_no_database", "runs_complete")
     PHASES = ("start", "build", "dump", "restore", "golden", "tools", "record", "replay", "end")
 
     def __init__(self, prof, mode, run_name):
         super().__init__(prof, mode, run_name)
-        # The session as every run of this stage sends it (RECORD_ORIGIN).
-        self.sprof = copy.deepcopy(prof.p)
-        self.sprof["session"]["login"]["http"].setdefault("headers", {})["Origin"] = RECORD_ORIGIN
         self.declared = ([prof.p["session"]["login"]["http"].get("varying", [])]
                          + [s.get("varying", []) for s in prof.p["session"]["steps"]])
         self.recordings = {}
+        self.units = {}
         self.planned = self.finished = 0
 
     def stage_phases(self):
@@ -423,10 +543,24 @@ class StageC(StageCD):
     def phase_record(self):
         for rep in range(1, self.n["recordings"] + 1):
             k = (rep - 1) % len(RECORD_ARMS)
-            for arm in RECORD_ARMS[k:] + RECORD_ARMS[:k]:
-                self.record_arm(arm, rep)
+            got = {arm: self.record_arm(arm, rep) for arm in RECORD_ARMS[k:] + RECORD_ARMS[:k]}
+            # The floor under the boundary: every arm through it got what the arm with no
+            # boundary got, or the round gives no recording to replay.
+            for arm in RECORD_ARMS[1:]:
+                ok = passed_on_ok(got["direct"], got[arm])
+                differing = sum(1 for d, r in zip(got["direct"], got[arm]) if d["status"] != r["status"]
+                                or set_cookie_names(d) != set_cookie_names(r))
+                self.check("recording_passed_on", ok, arm=arm, rep=rep, steps=len(got[arm]),
+                           steps_direct=len(got["direct"]), steps_differing=differing)
+                if not ok:
+                    self.recordings.pop(rep, None)
 
     def record_arm(self, arm, rep):
+        """One run of the session from a fresh copy, recorded at the session's client.
+        Through the boundary (record, record_ctl), the boundary records the database and
+        downstream traffic; the session goes to the application itself in every arm, so
+        its requests are the same bytes in every arm and in every replay. Returns the
+        session's records."""
         d = self.arm_dir(f"record-{rep}-{arm}")
         where = {"arm": arm, "rep": rep}
         proxied, ctl = arm != "direct", arm == "record_ctl"
@@ -434,20 +568,24 @@ class StageC(StageCD):
         w0 = mf.write_counters(self.pg)
         boundary = srv = None
         ended = False
+        watch = ControlWatch() if ctl else None
         try:
             if proxied:
                 boundary = self.start_proc([BOUNDARY, "record", "-dir", d], f"{d}/boundary.log")
-                for port in (P_IN, P_DOWN, P_PG):
+                for port in (P_DOWN, P_PG):
                     self.bench.wait_listen(port, boundary, 30)
             srv = self.new_server(port=P_APP, pgport=P_PG if proxied else mf.PGPORT,
                                   extra_env=self.ctl_env("record", d) if ctl else None)
+            if watch:
+                watch.start()
             srv.start()
             attempts, ready_status = self.wait_ready_once(srv)
-            base = f"http://127.0.0.1:{P_IN if proxied else P_APP}"
-            recs = session_http.run_session(self.sprof, base, self.creds)
+            recs = session_http.run_session(self.prof.p, srv.base_url, self.creds)
         finally:
             if srv:
                 srv.stop()
+            if watch:
+                watch.stop()
             if boundary:
                 ended = self.end_proc(boundary)
         time.sleep(0.5)
@@ -458,7 +596,7 @@ class StageC(StageCD):
             self.sample("record_step", arm=arm, rep=rep, step=r["step"], status=r["status"], ms=r["ms"], bytes=r["bytes"])
         if not proxied:
             self.sample("recording", arm=arm, rep=rep, ready_attempts=attempts, ready_status=ready_status)
-            return
+            return recs
         inbound = jsonl(f"{d}/inbound.jsonl")
         pg = jsonl(f"{d}/pg.jsonl")
         requested = sum(1 for r in recs if r["ms"] is not None)
@@ -467,16 +605,19 @@ class StageC(StageCD):
                  "pg_server_messages": len(pg) - client, "pg_connections": len({e["conn"] for e in pg}),
                  "boundary_ended": int(ended)}
         ctl_facts = None
+        one = True
         if ctl:
             st = ctl_stats(self.bench, f"{d}/ctl.stats")
             log_bytes = os.path.getsize(f"{d}/ctl.log") if os.path.exists(f"{d}/ctl.log") else 0
             facts.update(ctl_log_bytes=log_bytes, **{k: st.get(k, -1) for k in CTL_COUNTERS})
             ctl_facts = (st, log_bytes)
+            one = self.check("control_one_process", control_one_process_ok(watch), **where, **watch.facts())
         ok = recording_ok(ended, ready_status, len(inbound), requested, client, ctl_facts)
-        if ctl and ok:
+        if ctl and ok and one:
             self.recordings[rep] = {"dir": d, "recs": recs}
         self.sample("recording", arm=arm, rep=rep, ready_attempts=attempts, ready_status=ready_status, **facts)
         self.check("recording_complete", ok, **where, **facts)
+        return recs
 
     # -- replay
 
@@ -488,6 +629,10 @@ class StageC(StageCD):
                     if rep in self.recordings:
                         self.replay_arm(rep, arm, db, ctl, notes)
                         self.finished += 1
+                if rep in self.recordings:
+                    clock, full = self.units.get((rep, "canary_clock")), self.units.get((rep, "fresh_ctl"))
+                    self.check("clock_canary_noticed", clock_canary_noticed(clock, full), rec=rep,
+                               units_clock_real=-1 if clock is None else clock, units_full_control=-1 if full is None else full)
         self.check("runs_complete", replays_complete(self.planned, self.finished), planned=self.planned,
                    finished=self.finished)
 
@@ -506,6 +651,7 @@ class StageC(StageCD):
             env = {**self.ctl_env("replay", d), **ctl}
         boundary = standin = srv = None
         ended, sstats, recs, attempts, ready_status, nodb = False, None, [], 0, 0, None
+        watch = ControlWatch() if ctl is not None else None
         try:
             if db:
                 boundary = self.start_proc([BOUNDARY, "replay", "-rec", rec_dir, "-out", d], f"{d}/boundary.log")
@@ -514,10 +660,12 @@ class StageC(StageCD):
             else:
                 standin = self.start_standin(f"{rec_dir}/pg.jsonl")
             srv = self.new_server(port=P_APP, pgport=P_PG, extra_env=env)
+            if watch:
+                watch.start()
             srv.start()
             try:
                 attempts, ready_status = self.wait_ready_once(srv)
-                recs = session_http.run_session(self.sprof, srv.base_url, self.creds)
+                recs = session_http.run_session(self.prof.p, srv.base_url, self.creds)
             except (RuntimeError, OSError) as e:
                 # a replay that cannot serve is a result: every step counts as differing
                 mf.note(f"replay {rep} {arm}: {type(e).__name__}")
@@ -527,6 +675,8 @@ class StageC(StageCD):
         finally:
             if srv:
                 srv.stop()
+            if watch:
+                watch.stop()
             if boundary:
                 ended = self.end_proc(boundary)
             if standin:
@@ -564,12 +714,15 @@ class StageC(StageCD):
         if ctl is not None:
             st = ctl_stats(self.bench, f"{d}/ctl.stats")
             facts.update({k: st.get(k, -1) for k in CTL_COUNTERS})
+            self.check("control_one_process", control_one_process_ok(watch), **where, **watch.facts())
+            sources = CONTROLLED.get(arm, ("wall", "random"))
+            self.check("replay_controlled", replay_controlled_ok(st, sources), **where,
+                       **{f"{s}_{k}": st.get(f"{s}_{k}", -1) for s in sources for k in ("replayed", "real", "exhausted")},
+                       random_dev_opens=st.get("random_dev_opens", -1))
             if arm in CANARY_COUNTER:
                 self.check("canaries_live", canary_ok(arm, st), **where,
                            **{CANARY_COUNTER[arm]: st.get(CANARY_COUNTER[arm], -1)})
-            else:
-                self.check("replay_controlled", replay_controlled_ok(st), **where, wall_replayed=st.get("wall_replayed", -1),
-                           random_replayed=st.get("random_replayed", -1), random_dev_opens=st.get("random_dev_opens", -1))
+        self.units[(rep, arm)] = facts["units"]
         self.sample("replay", arm=arm, rec=rep, **facts)
 
     def summary(self):
@@ -603,9 +756,13 @@ class StageD(StageCD):
 
     def node(self, label, args, timeout=None):
         """One command of stage_d.cjs, in its own process group, which is ended with it
-        (the browsers it started go with it). Returns the exit code, None on a timeout."""
+        (the browsers it started go with it). Returns the exit code, None on a timeout.
+        Its temporary folders (the browsers' profiles among them) are made in the bulk
+        folder, so that a killed run leaves them where the scrub removes them."""
+        tmp = f"{self.bulk}/tmp"
+        os.makedirs(tmp, mode=0o700, exist_ok=True)
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root", "LANG": "C.UTF-8",
-               "PLAYWRIGHT_BROWSERS_PATH": BROWSERS}
+               "PLAYWRIGHT_BROWSERS_PATH": BROWSERS, "TMPDIR": tmp}
         p = self.start_proc(["node", STAGE_D_JS, D_CONFIG] + list(args), f"{self.bulk}/node-{label}.log", env=env,
                             cwd=self.bulk)
         rc = None
@@ -797,6 +954,29 @@ def _fresh(by):
             f"method {method}: {mf.fmt(mf.stats([s['ms'] for s in fc]))} ms.", ""]
 
 
+def canary_lines(rp):
+    """What each control shows, from the replays with it and with its source left real,
+    over the recordings both replayed."""
+    def units(arm, recs):
+        return sum(s["units"] for s in rp if s["arm"] == arm and s["rec"] in recs)
+    out = []
+    for name, arm in (("Clock", "canary_clock"), ("Random", "canary_random")):
+        recs = {s["rec"] for s in rp if s["arm"] == arm} & {s["rec"] for s in rp if s["arm"] == "fresh_ctl"}
+        if not recs:
+            continue
+        with_it, without = units("fresh_ctl", recs), units(arm, recs)
+        if without > with_it:
+            out.append(f"{name} control: leaving it out adds {without - with_it} difference units ({with_it} with it, "
+                       f"{without} without it, over {len(recs)} recordings).")
+        elif without == with_it:
+            out.append(f"{name} control: no visible effect ({with_it} difference units with it and without it, over "
+                       f"{len(recs)} recordings).")
+        else:
+            out.append(f"{name} control: no visible effect ({with_it} difference units with it, {without} without it, "
+                       f"over {len(recs)} recordings).")
+    return out
+
+
 def summary_c(samples, checks, mode):
     by = collections.defaultdict(list)
     for s in samples:
@@ -809,9 +989,11 @@ def summary_c(samples, checks, mode):
     steps = sorted({s["step"] for s in rs})
     med = lambda arm, step: mf.stats([s["ms"] for s in rs if s["arm"] == arm and s["step"] == step and s["ms"] is not None])  # noqa: E731
     out += ["## What recording costs", "",
-            "The same session from a fresh copy: with no boundary (direct), through the boundary's proxies (record), and "
-            "through the proxies with the clock and random control recording (record with control). The added time is the "
-            "difference of the medians.", "",
+            "The same session from a fresh copy, sent to the application itself and recorded at the session's client: "
+            "with no boundary (direct), with the boundary recording the database and downstream traffic (record), and "
+            "with the boundary and the clock and random control recording (record with control). The added time is the "
+            "difference of the medians. It leaves out the boundary's inbound hop, which stage C does not use; its cost "
+            "is slice 3's figure.", "",
             "| step | direct ms | record ms | record with control ms | added by recording ms | added by recording with control ms |",
             "|---|---|---|---|---|---|"]
     for step in steps:
@@ -834,8 +1016,9 @@ def summary_c(samples, checks, mode):
             "Each recording made with the control is replayed: against a fresh copy of the reference state through the "
             "boundary's replay (fresh), and against the recording alone, with no database, by the stand-in (no database); "
             "each with no control and with the clock and random control replaying (with control). The two canaries replay "
-            "with the control but leave the clock (canary clock) or the random source (canary random) real, to show that "
-            "the comparison notices. Every response is compared with the recorded one, the proxy's own headers left out. "
+            "with the control but leave the clock (canary clock) or the random source (canary random) real; a replay "
+            "with the clock real must differ in more units than the one with full control (check clock_canary_noticed). "
+            "Every response is compared with the recorded one, the hop headers left out. "
             "A difference unit is a differing status, a differing header, a declared part that differs, or a segment of "
             "the body that differs outside the declared parts.", "",
             "| arm | replays | served | responses identical | difference units | status | listed headers | other headers "
@@ -879,10 +1062,7 @@ def summary_c(samples, checks, mode):
             out.append(f"| {arm.replace('_', ' ')} | " + " | ".join(str(sum(s.get(k, 0) for s in a)) for k in (
                 "wall_reads", "wall_replayed", "wall_real", "wall_exhausted", "random_calls", "random_replayed",
                 "random_real", "random_exhausted", "random_dev_opens")) + " |")
-    fresh_ctl = [s for s in rp if s["arm"] == "fresh_ctl"]
-    out += ["", "Difference units the canaries add over the replay with full control: " + ", ".join(
-        f"{arm.replace('_', ' ')} {sum(s['units'] for s in rp if s['arm'] == arm) - sum(s['units'] for s in fresh_ctl)}"
-        for arm in CANARY_COUNTER) + ".", ""]
+    out += [""] + canary_lines(rp) + [""]
     nodb = [s for s in rp if s["arm"].startswith("no_db")]
     if nodb:
         out += ["## The stand-in", "", "Summed over the replays with no database.", "",
@@ -938,12 +1118,34 @@ def summary_d(samples, checks, mode):
     return "\n".join(out + _checks(checks)) + "\n"
 
 
+class Stopped(BaseException):
+    """A stop signal: unwinds the run so that its cleanup (helpers ended, the stage D
+    config removed) and stage A's stop of the server and database run."""
+
+
+def stop_on_signals():
+    """TERM, INT and HUP end the run through its cleanup instead of killing it there and
+    then. Only the first is raised; a second during the cleanup is ignored, so that the
+    cleanup finishes (systemd's final KILL still ends a cleanup that hangs)."""
+    def handler(signum, _frame):
+        if not handler.raised:
+            handler.raised = True
+            raise Stopped(signum)
+    handler.raised = False
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, handler)
+
+
 def main(argv):
     stages = {"stage-c": StageC, "stage-d": StageD}
     if len(argv) == 5 and argv[1] in stages and argv[3] in CD_MODES:
-        prof = mf.Profile(argv[2])
-        mf.open_run(prof, argv[4])
-        return stages[argv[1]](prof, argv[3], argv[4]).run()
+        stop_on_signals()
+        try:
+            prof = mf.Profile(argv[2])
+            mf.open_run(prof, argv[4])
+            return stages[argv[1]](prof, argv[3], argv[4]).run()
+        except Stopped as e:
+            return 128 + e.args[0]
     print(__doc__, file=sys.stderr)
     return 2
 

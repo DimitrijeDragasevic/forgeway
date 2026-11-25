@@ -62,6 +62,9 @@ BASE_URL = f"http://127.0.0.1:{APP_PORT}"
 DB = "app"
 ROLE = "app"
 VISITOR_ID = "mf-visitor-1"
+SECRETS_DIR = "/var/lib/mf/secrets"
+# The files a run writes beside the generated secrets (the scrub removes them).
+SECRETS_RUN_FILES = ("creds.json", "stage-d.json")
 IDLE_WAIT_S = 120
 # A quick run makes two of every loop a full run repeats, so that no loop's second round
 # and no comparison between restores runs for the first time in a full run.
@@ -1491,6 +1494,12 @@ def scrub():
     for name in os.listdir("/data/app") if os.path.isdir("/data/app") else []:
         for sub in ("live", "golden", "buildrep"):
             btrfs_delete(f"/data/app/{name}/{sub}")
+    # A run's files beside the generated secrets: the visitor's login (stage A's browser
+    # phase) and stage D's config, which holds the login and the pages' paths. The
+    # generated secrets stay; they are random and hold no subject data.
+    for name in SECRETS_RUN_FILES:
+        if os.path.lexists(f"{SECRETS_DIR}/{name}"):
+            os.unlink(f"{SECRETS_DIR}/{name}")
     return 0
 
 

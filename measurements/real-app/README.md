@@ -326,31 +326,54 @@ the database and the application's directory as the golden snapshots hold them
 `stage_cd.py`; stage B's ways of making a copy plug in there. `summary.md` gives the
 copy's time.
 
-**Private data.** Every recording, response, HAR file, screenshot and page goes to the
-run's bulk folder in the VM (`/data/private/<profile>/<run id>.bulk`). `run.sh` never
-fetches it, and the scrub removes it with the rest of the subject's data. The outputs
+**Private data.** Every recording, response, HAR file, screenshot and page, every
+server log, and the browser's temporary files (`TMPDIR`) go to the run's bulk folder
+in the VM (`/data/private/<profile>/<run id>.bulk`). `run.sh` never fetches it, and
+the scrub removes it with the rest of the subject's data. Stage D's config for
+`stage_d.cjs` (`/var/lib/mf/secrets/stage-d.json`, which holds the login) is removed on
+every exit of the stage, a TERM, INT or HUP included; the scrub removes it and the
+generated credentials file too, keeping the VM's secrets. `net.sh open` refuses to
+open the route while `/data/private` holds anything or either file exists, and a scrub
+that fails before a setup stops the run (exit 3) with the route closed. The outputs
 hold counts, sizes, times, hashes, step and page letters, and mode names. For stages
 C and D a profile's `notes_dir` must be outside this repository; `run.sh` refuses it
-otherwise.
+otherwise, before it makes any folder.
 
 ## Stage C: record and replay
 
 Recordings, 2 in a quick run and 10 in a full one. Each runs the profile's HTTP
-session (the login and the steps, with the login's `Origin` fixed so every run sends
-the same bytes) three times, in an order that rotates by recording, each from a
-fresh copy:
+session (the login and the steps) three times, in an order that rotates by
+recording, each from a fresh copy:
 
 - **direct**: no boundary;
-- **record**: through slice 3's boundary, which proxies the requests (port 8080 to the
-  application on 8081) and the database (5433 to PostgreSQL) and records both;
+- **record**: slice 3's boundary in record mode in front of the database (5433 to
+  PostgreSQL) and the downstream port; the session's requests and responses are
+  recorded at the session's client;
 - **record with control**: the same, with slice 3's preload library recording the
   application's clock reads and random bytes.
 
+**Departure from slice 3.** Slice 3 records the HTTP side with the boundary's inbound
+proxy (8080 to the application on 8081). That proxy follows redirects and rewrites the
+requests it passes on (it adds a request header of its own, and sets `Content-Type` and
+`Content-Length` on responses), so the application would answer requests the session
+did not send. Stage C therefore sends every request, in every arm, straight to the
+application on 8081, and records them at the client. Recorded and replayed requests
+are the same bytes: two runs of the session against the same address send the same
+bytes (tested). The inbound proxy's own cost is slice 3's figure, not stage C's.
+
 A recording is whole (`recording_complete`) when the boundary wrote it on its TERM,
-the ready path answered 200, every request of the session is in it, and the
-application's database traffic went through it; with the control also when the
-library counted clock or random reads and wrote its log. **What recording costs** is
-each step's median latency in the three arms, and the difference.
+the ready path answered 200, the session sent its requests and none went through the
+inbound proxy, and the application's database traffic went through the boundary;
+with the control also when the library counted clock or random reads and wrote its
+log. A recording arm must also get what the direct arm of the same round got
+(`recording_passed_on`): the same steps, each with the same status and the same names
+of cookies set; a recording that fails it is not replayed. The control must run in
+one process (`control_one_process`): each process that loads the library starts its
+log again, so a second one makes the recording or the replay wrong. The stage counts
+the processes that open the library (fanotify) while the server runs; the start
+command must therefore `exec` the server, and a command that runs it as a child, such
+as `npm start`, fails the check. **What recording costs** is each step's median
+latency in the three arms, and the difference.
 
 Each recording made with the control is then replayed in six arms, each from a fresh
 start of the server:
@@ -372,8 +395,16 @@ identical and the difference units by source (status, listed headers by name, ot
 headers, declared parts, unexplained body segments), and, for the arms with a
 database, the database messages that differ from the recording, by count. Their
 types go to the private notes. The arms with the control show how many differences
-remain once the clock and random numbers are controlled; the canaries show that the
-comparison sees what the control removes.
+remain once the clock and random numbers are controlled.
+
+The canaries test the control. The clock canary must differ from the recording in
+more units than the same recording's replay with full control
+(`clock_canary_noticed`): that shows the comparison sees what the clock control
+removes. The random canary has no such check; `summary.md` states its effect on a line
+of its own (with how many units differ with and without it), and states no effect as
+"no visible effect". A random control with no visible effect is not shown to work: the
+application may read randomness the library does not see, or its responses may not
+show it.
 
 The stand-in listens where the database's proxy would, with PostgreSQL stopped. Each
 connection of the application follows one unused recorded connection, one whose first
@@ -386,9 +417,12 @@ connection). With no control the application's password exchange differs from th
 recorded one (its nonce is random), so the recorded answer is wrong; that arm's
 figures show it, as a result, not a failure.
 
-Checks: `replay_controlled` (the control answered reads from the recording, and the
-application did not open the random devices around it); `canaries_live` (each
-canary's real source was really read); `replay_no_database` (the stand-in served a
+Checks: `control_one_process` (as above, in every replay with the control);
+`replay_controlled` (the control answered every read of the sources it controls from
+the recording, none from the real source and none past the recording's end, and the
+application did not open the random devices around it; a canary is held to the source
+it still controls); `canaries_live` (each canary's real source was really read);
+`clock_canary_noticed` (above); `replay_no_database` (the stand-in served a
 connection and ended every thread, nothing listened on the database's port and no
 PostgreSQL ran); `runs_complete` (every recording was replayed in every arm, so a recording that is
 not whole fails it). The arms with no database start from a fresh copy of the
@@ -715,7 +749,18 @@ run, and that every word of their outputs, and every fixed string of `stage_cd.p
 is in the vocabulary. A recording is named in the outputs by number only. Each helper
 a stage starts (the boundary, the stand-in, the server, the database, `stage_d.cjs`'s
 process group and its config file) is shown ended when a phase fails, and the bulk
-folder is shown to sit beside the private notes, not in them.
+folder is shown to sit beside the private notes, not in them, with the server's log
+and the browser's `TMPDIR` in it. A TERM, INT or HUP ends a stage through its cleanup
+(exit 128 plus the signal) with the config file removed, and the scrub removes a run's
+files beside the secrets, a dangling link included, and keeps the secrets. Each check
+of stage C is shown to fail on its own fault: a request through the inbound proxy, a
+recording arm that got another status or other cookies than the direct arm, the
+control in two processes (recording and replay), a controlled read answered by the
+real source or past the recording, a random device opened, a clock canary that
+changes nothing or is missing. The watch is shown to count the processes in the
+events it reads, to fail on an overflow and on a watch that could not start, and to
+close each events file. A small server shows that two runs of the session against the
+same address send the same bytes, cookies passed on included.
 
 `tests/fullrun.sh` runs `run.sh` without `--quick`, under `/bin/bash` (bash 3.2 on a
 Mac), so that no line of a full run executes for the first time in a full run. It
@@ -733,10 +778,11 @@ outside one. Its scenarios:
   disk, with slice 3's tools and slice 4's harness copied in, the setup of stages C
   and D run once in its own counted window and its marker named by its key, the
   results in `results/sample/stage-c/quick/` and the stage named in `host.txt`, and
-  the recording the stage left in the bulk folder in the VM not fetched; a quick run
+  the recording and the server's log the stage left in the bulk folder in the VM not
+  fetched (no HAR file or server log reaches the host in any scenario); a quick run
   of stage D on that VM, which does not run the setup again; a change to slice 3's
   sources, which changes the key and runs the setup again; and a profile whose
-  `notes_dir` is inside the repository, refused;
+  `notes_dir` is inside the repository, refused with no folder made in it;
 - interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,
   scrubs the VM and stops it, in that order, exits 130 and writes nothing to
   `results/`; a second TERM during the cleanup's scrub is ignored and the VM is still
@@ -750,7 +796,9 @@ outside one. Its scenarios:
   route the fault test left open failing; the stage's unit not stopping while it
   still runs (a unit that has ended and is gone, after a stage without an exit file
   or with another run's, is no failure: exit 1); the cleanup's fetch of the run's
-  files failing; and the run's folder in the VM not removed after an accepted run;
+  files failing; the run's folder in the VM not removed after an accepted run; and a
+  scrub before the setup failing, which stops the run with the route never opened
+  and the VM stopped;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
   a bad run name, uncommitted slice files, an existing private folder, `lima.yaml`
@@ -847,8 +895,10 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
   use stage A's restore path for their fresh copies until it lands.
 - Stage C's replays answer the application's clock and random reads through the
   preload library only (`LD_PRELOAD`), not slice 3's tracer: a read the library does
-  not intercept stays real and shows as a difference. The requests the replays send
-  are compared through the responses only, not with the recording's inbound side.
+  not intercept stays real and shows as a difference.
+- `control_one_process` counts the processes that open the library's file. It has run
+  only offline (against a fake and against events written to a pipe), not yet in the
+  VM.
 - Stage D logs in by the page's `fetch` of the profile's HTTP login, not through the
   form (stage A's step 10 covers the form). Requests of a page to other hosts fail
   with the route closed, in the live visits too, and Chromium's own background

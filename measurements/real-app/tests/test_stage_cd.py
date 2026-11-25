@@ -23,6 +23,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -73,29 +74,62 @@ class Rules(unittest.TestCase):
             with self.subTest(condition=name):
                 self.assertFalse(rule(**{**good, name: value}))
 
-    def test_a_recording_is_whole(self):
+    def test_a_recording_is_whole_and_no_request_went_through_the_inbound_proxy(self):
         self.fails_each(stage_cd.recording_ok,
-                        {"ended": True, "ready_status": 200, "inbound": 5, "requested": 5, "pg_client": 9},
-                        {"ended": False, "ready_status": 503, "inbound": 4, "pg_client": 0})
-        self.assertFalse(stage_cd.recording_ok(True, 200, 0, 0, 9), "a recording with no request")
+                        {"ended": True, "ready_status": 200, "inbound": 0, "requested": 5, "pg_client": 9},
+                        {"ended": False, "ready_status": 503, "inbound": 5, "requested": 0, "pg_client": 0})
 
     def test_a_recording_with_the_control_has_its_reads_and_its_log(self):
         good = {"wall_reads": 3, "random_calls": 0}
-        base = (True, 200, 5, 5, 9)
+        base = (True, 200, 0, 5, 9)
         self.assertTrue(stage_cd.recording_ok(*base, ctl=(good, 10)))
         self.assertTrue(stage_cd.recording_ok(*base, ctl=({"wall_reads": 0, "random_calls": 2}, 10)))
         self.assertFalse(stage_cd.recording_ok(*base, ctl=({}, 10)), "stats unreadable")
         self.assertFalse(stage_cd.recording_ok(*base, ctl=({"wall_reads": 0, "random_calls": 0}, 10)), "no reads")
         self.assertFalse(stage_cd.recording_ok(*base, ctl=(good, 0)), "empty log")
-        self.assertFalse(stage_cd.recording_ok(False, 200, 5, 5, 9, ctl=(good, 10)), "the base rule still holds")
+        self.assertFalse(stage_cd.recording_ok(False, 200, 0, 5, 9, ctl=(good, 10)), "the base rule still holds")
 
-    def test_a_controlled_replay_answered_from_the_recording(self):
-        good = {"wall_replayed": 2, "random_replayed": 0, "random_dev_opens": 0}
+    def test_a_recording_arm_got_what_the_arm_with_no_boundary_got(self):
+        def rec(step, status, *cookies):
+            return {"step": step, "status": status, "headers": [("Set-Cookie", f"{c}=v{i}; Path=/") for i, c in enumerate(cookies)]
+                    + [("Date", step)]}
+        direct = [rec("A", 200, "sid"), rec("B", 302), rec("C", 200)]
+        # cookie values and other headers may differ; statuses and cookie names may not
+        same = [{**rec("A", 200, "sid"), "headers": [("set-cookie", "sid=other")]}, rec("B", 302), rec("C", 200)]
+        self.assertTrue(stage_cd.passed_on_ok(direct, same))
+        for name, recs in (("a redirect followed", [rec("A", 200, "sid"), rec("B", 200), rec("C", 200)]),
+                           ("a cookie not passed on", [rec("A", 200), rec("B", 302), rec("C", 200)]),
+                           ("another cookie", [rec("A", 200, "sid", "x"), rec("B", 302), rec("C", 200)]),
+                           ("a step missing", direct[:2]),
+                           ("steps out of order", [direct[0], direct[2], direct[1]]),
+                           ("another step with the same answer", [rec("A", 200, "sid"), rec("B", 302), rec("D", 200)])):
+            with self.subTest(name=name):
+                self.assertFalse(stage_cd.passed_on_ok(direct, recs))
+        self.assertFalse(stage_cd.passed_on_ok([], []), "no session")
+
+    def test_a_controlled_replay_answered_every_read_from_the_recording(self):
+        good = {"wall_replayed": 2, "wall_real": 0, "wall_exhausted": 0, "random_replayed": 0, "random_real": 0,
+                "random_exhausted": 0, "random_dev_opens": 0}
         self.assertTrue(stage_cd.replay_controlled_ok(good))
         self.assertTrue(stage_cd.replay_controlled_ok({**good, "wall_replayed": 0, "random_replayed": 1}))
+        for bad in ({"wall_replayed": 0}, {"random_dev_opens": 1}, {"wall_exhausted": 1}, {"random_exhausted": 8},
+                    {"wall_real": 1}, {"random_real": 16}):
+            with self.subTest(bad=bad):
+                self.assertFalse(stage_cd.replay_controlled_ok({**good, **bad}))
         self.assertFalse(stage_cd.replay_controlled_ok({}))
-        self.assertFalse(stage_cd.replay_controlled_ok({**good, "wall_replayed": 0}))
-        self.assertFalse(stage_cd.replay_controlled_ok({**good, "random_dev_opens": 1}))
+
+    def test_a_canary_is_held_to_the_source_it_still_controls(self):
+        # the clock canary reads the real clock (wall_real) and must replay every random read
+        clock = {"wall_replayed": 0, "wall_real": 9, "wall_exhausted": 0, "random_replayed": 4, "random_real": 0,
+                 "random_exhausted": 0, "random_dev_opens": 0}
+        sources = stage_cd.CONTROLLED["canary_clock"]
+        self.assertTrue(stage_cd.replay_controlled_ok(clock, sources))
+        self.assertFalse(stage_cd.replay_controlled_ok({**clock, "random_exhausted": 1}, sources))
+        self.assertFalse(stage_cd.replay_controlled_ok({**clock, "random_real": 1}, sources))
+        self.assertFalse(stage_cd.replay_controlled_ok(clock), "with full control, a real clock read fails")
+        rnd = {**clock, "wall_replayed": 9, "wall_real": 0, "random_replayed": 0, "random_real": 4}
+        self.assertTrue(stage_cd.replay_controlled_ok(rnd, stage_cd.CONTROLLED["canary_random"]))
+        self.assertFalse(stage_cd.replay_controlled_ok({**rnd, "wall_exhausted": 1}, stage_cd.CONTROLLED["canary_random"]))
 
     def test_a_canary_left_its_source_real(self):
         for arm, counter in stage_cd.CANARY_COUNTER.items():
@@ -106,6 +140,23 @@ class Rules(unittest.TestCase):
         # each canary reads its own source's counter, not the other one's
         self.assertFalse(stage_cd.canary_ok("canary_clock", {"random_real": 5, "wall_real": 0}))
         self.assertFalse(stage_cd.canary_ok("canary_random", {"wall_real": 5, "random_real": 0}))
+
+    def test_the_comparison_notices_a_real_clock(self):
+        self.assertTrue(stage_cd.clock_canary_noticed(28, 12))
+        self.assertFalse(stage_cd.clock_canary_noticed(12, 12), "a real clock that changes nothing proves nothing")
+        self.assertFalse(stage_cd.clock_canary_noticed(11, 12))
+        self.assertFalse(stage_cd.clock_canary_noticed(None, 12), "the canary did not run")
+        self.assertFalse(stage_cd.clock_canary_noticed(28, None), "the full control did not run")
+
+    def test_the_control_ran_in_one_process(self):
+        def watch(pids, error=None, overflow=False):
+            return types.SimpleNamespace(pids=set(pids), error=error, overflow=overflow)
+        self.assertTrue(stage_cd.control_one_process_ok(watch([41])))
+        for name, w in (("npm start: npm and the server", watch([41, 57])), ("no process loaded it", watch([])),
+                        ("the watch could not run", watch([41], error=OSError(38, "fanotify_init"))),
+                        ("events were lost", watch([41], overflow=True))):
+            with self.subTest(name=name):
+                self.assertFalse(stage_cd.control_one_process_ok(w))
 
     def test_a_replay_with_no_database_ran_with_none(self):
         good = {"sstats": {"threads_left": 0, "connections": 2}, "nodb": {"pg_listening": 0, "postgres_running": 0}}
@@ -310,7 +361,14 @@ class Fakes(ts.Machine):
         os.makedirs(self.secrets)
         self.env = {}
         self.fail_start = False
+        self.pids = [41]  # the processes the control watch sees on each server start
+        self.events = []
+        self.sessions = []
+        self.alter = None  # alter(recs, pgport): changes a session's records
+        self.clock_matters = True
+        self.stats_extra = {}  # counts the fake server adds to a replay's stats
         for p in (mock.patch.object(stage_cd, "app_ids", lambda: (os.getuid(), os.getgid())),
+                  mock.patch.object(stage_cd, "ControlWatch", lambda path=None: FakeWatch(self)),
                   mock.patch.object(stage_cd, "D_CONFIG", os.path.join(self.secrets, "stage-d.json")),
                   mock.patch.object(stage_cd, "P_PG", 0),
                   mock.patch.object(mf, "write_counters", lambda pg: {}),
@@ -334,6 +392,7 @@ class Fakes(ts.Machine):
 
     def server(self, st, port=None, pgport=None, extra_env=None):
         st.server = FakeServer(self, st, port, extra_env)
+        self.pgport = pgport
         return st.server
 
     def bench(self):
@@ -354,8 +413,9 @@ class Fakes(ts.Machine):
         """The session's records: identical on every run with full control; the clock
         changes a declared body part, the random source a listed header."""
         env = self.env
+        self.sessions.append((profile, base_url))
         controlled = "CTL_MODE" in env
-        clock = 1 if controlled and env.get("CTL_CLOCK") != "pass" else 2
+        clock = 1 if controlled and (env.get("CTL_CLOCK") != "pass" or not self.clock_matters) else 2
         date = "d1" if controlled and env.get("CTL_RANDOM") != "pass" else "d2"
         if not controlled:
             clock, date = 3, "d3"
@@ -367,7 +427,26 @@ class Fakes(ts.Machine):
                     ("Content-Length", str(len(body)))]
             recs.append({"step": "ABCDEFG"[i], "status": 200, "ms": 4.0 + i, "t_end": 0.0, "headers": hdrs, "body": body,
                          "expect_status": 200, "expect_items": None, "items": None, "bytes": len(body), "sha256": ""})
+        if self.alter:
+            self.alter(recs, self.pgport)
         return recs
+
+
+class FakeWatch(stage_cd.ControlWatch):
+    """The control watch, seeing the test's processes; it notes when it starts, so that
+    a test can see that it runs before the server starts."""
+
+    def __init__(self, t):
+        super().__init__("/nonexistent")
+        self.t = t
+
+    def start(self):
+        self.t.events.append("watch")
+        self.pids = set(self.t.pids)
+        return self
+
+    def stop(self):
+        return self
 
 
 class FakeServer:
@@ -386,6 +465,7 @@ class FakeServer:
         if self.t.fail_start:
             raise RuntimeError("the server did not start")
         self.t.env = self.env
+        self.t.events.append("server")
         env = self.env
         if env.get("CTL_MODE") == "record":
             with open(env["CTL_STATS"], "wb") as f:
@@ -395,8 +475,9 @@ class FakeServer:
         elif env.get("CTL_MODE") == "replay":
             clock, rnd = env.get("CTL_CLOCK") == "pass", env.get("CTL_RANDOM") == "pass"
             with open(env["CTL_STATS"], "wb") as f:
-                f.write(stats_bytes(wall_reads=10, wall_replayed=0 if clock else 10, wall_real=10 if clock else 0,
-                                    random_calls=3, random_replayed=0 if rnd else 3, random_real=3 if rnd else 0))
+                f.write(stats_bytes(**{"wall_reads": 10, "wall_replayed": 0 if clock else 10, "wall_real": 10 if clock else 0,
+                                       "random_calls": 3, "random_replayed": 0 if rnd else 3,
+                                       "random_real": 3 if rnd else 0, **self.t.stats_extra}))
         for s in self.st.standins:
             c = socket.create_connection(s.sock.getsockname(), timeout=5)
             c.sendall(startup())
@@ -419,7 +500,7 @@ pg = [{"conn": 1, "dir": "C", "type": "startup", "payload": "%s"},
 def done(*_):
     with open(os.path.join(d, "pg.jsonl"), "w") as f:
         f.write("".join(json.dumps(e) + "\\n" for e in pg))
-    if args[0] == "record":
+    if args[0] == "record" and os.environ["FAKE_INBOUND"] != "0":
         with open(os.path.join(d, "inbound.jsonl"), "w") as f:
             f.write("{}\\n" * int(os.environ["FAKE_INBOUND"]))
     sys.exit(0)
@@ -483,7 +564,7 @@ class StageCFlow(Fakes):
         self.replaying = False
         for p in (mock.patch.object(stage_cd, "BOUNDARY", write_script(self.root, "boundary", FAKE_BOUNDARY)),
                   mock.patch.object(stage_cd.session_http, "run_session", self.session),
-                  mock.patch.dict(os.environ, {"FAKE_INBOUND": "5"}),
+                  mock.patch.dict(os.environ, {"FAKE_INBOUND": "0"}),
                   mock.patch.object(stage_cd.time, "sleep", lambda s: None),
                   mock.patch.object(mf, "run", self.machine_run)):
             p.start()
@@ -508,10 +589,20 @@ class StageCFlow(Fakes):
         st = self.st
         failed = [c for c in st.checks if not c["ok"]]
         self.assertEqual(failed, [])
-        counts = {cid: sum(1 for c in st.checks if c["check"] == cid) for cid in
-                  ("recording_complete", "replay_controlled", "canaries_live", "replay_no_database", "runs_complete")}
-        self.assertEqual(counts, {"recording_complete": 4, "replay_controlled": 4, "canaries_live": 4,
-                                  "replay_no_database": 4, "runs_complete": 1})
+        counts = {cid: sum(1 for c in st.checks if c["check"] == cid) for cid in st.CHECK_IDS}
+        # two recordings; per recording two arms through the boundary, one of them with the
+        # control, and four replays with the control, two of them canaries
+        self.assertEqual({k: n for k, n in counts.items() if n and k != "session_steps"},
+                         {"recording_complete": 4, "recording_passed_on": 4, "control_one_process": 2 + 8,
+                          "replay_controlled": 8, "canaries_live": 4, "clock_canary_noticed": 2,
+                          "replay_no_database": 4, "runs_complete": 1})
+        # every session, recorded or replayed, went to the application itself with the
+        # profile unchanged, so its requests are the same bytes in every arm
+        self.assertEqual(len(self.sessions), 6 + 12)
+        self.assertEqual({(id(p), u) for p, u in self.sessions}, {(id(st.prof.p), f"http://127.0.0.1:{stage_cd.P_APP}")})
+        # the watch starts before each server it watches
+        self.assertEqual(self.events.count("watch"), 10)
+        self.assertEqual([i for i, e in enumerate(self.events) if e == "watch" and self.events[i + 1] != "server"], [])
         # the arms take turns at going first
         order = [s["arm"] for s in st.samples if s["kind"] == "recording"]
         self.assertEqual(order, ["direct", "record", "record_ctl", "record", "record_ctl", "direct"])
@@ -545,6 +636,75 @@ class StageCFlow(Fakes):
         with mock.patch.object(stage_cd, "REPLAY_ARMS", (("canary_clock", True, {}),)):
             self.st.phase_replay()
         self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "canaries_live"], [False, False])
+
+    def test_a_request_through_the_boundarys_inbound_proxy_fails_the_recording(self):
+        os.environ["FAKE_INBOUND"] = "1"
+        self.st.phase_record()
+        self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "recording_complete"], [False] * 4)
+        self.assertEqual(self.st.recordings, {})
+
+    def test_a_control_in_more_than_one_process_gives_no_recording(self):
+        # npm start: npm loads the library, then the server it starts as its child
+        self.pids = [41, 57]
+        self.st.phase_record()
+        self.assertEqual([(c["ok"], c["processes"]) for c in self.st.checks if c["check"] == "control_one_process"],
+                         [(False, 2)] * 2)
+        self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "recording_complete"], [True] * 4)
+        self.assertEqual(self.st.recordings, {})
+
+    def test_a_replay_with_the_control_in_more_than_one_process_fails(self):
+        self.st.phase_record()
+        self.pids = [41, 57]
+        self.replaying = True
+        self.st.phase_replay()
+        one = [c["ok"] for c in self.st.checks if c["check"] == "control_one_process"]
+        self.assertEqual(one, [True] * 2 + [False] * 8)
+
+    def test_a_recording_arm_that_got_another_answer_than_the_direct_arm_gives_no_recording(self):
+        def through_boundary(change):
+            def alter(recs, pgport):
+                if pgport == stage_cd.P_PG:
+                    change(recs[1])
+            return alter
+        for name, change in (("a redirect followed", lambda r: r.update(status=302)),
+                             ("a cookie not passed on", lambda r: r["headers"].append(("Set-Cookie", "sid=1")))):
+            with self.subTest(name=name):
+                self.st.checks.clear()
+                self.st.recordings.clear()
+                self.alter = through_boundary(change)
+                self.st.phase_record()
+                passed = [(c["arm"], c["ok"], c["steps_differing"]) for c in self.st.checks
+                          if c["check"] == "recording_passed_on"]
+                self.assertEqual(passed, [("record", False, 1), ("record_ctl", False, 1)] * 2)
+                self.assertEqual(self.st.recordings, {})
+
+    def test_a_controlled_replay_that_reads_past_its_recording_or_reads_the_real_source_fails(self):
+        self.st.phase_record()
+        self.replaying = True
+        for counts in ({"wall_exhausted": 1}, {"random_exhausted": 1}, {"random_dev_opens": 1}):
+            with self.subTest(counts=counts):
+                self.st.checks.clear()
+                self.stats_extra = counts
+                with mock.patch.object(stage_cd, "REPLAY_ARMS", (("fresh_ctl", True, {}),)):
+                    self.st.phase_replay()
+                self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "replay_controlled"], [False] * 2)
+
+    def test_a_real_clock_that_changes_nothing_fails_the_clock_canary(self):
+        self.st.phase_record()
+        self.replaying = True
+        self.clock_matters = False
+        self.st.phase_replay()
+        noticed = [(c["ok"], c["units_clock_real"], c["units_full_control"]) for c in self.st.checks
+                   if c["check"] == "clock_canary_noticed"]
+        self.assertEqual(noticed, [(False, 0, 0)] * 2)
+
+    def test_a_missing_clock_canary_fails_its_check(self):
+        self.st.phase_record()
+        self.replaying = True
+        with mock.patch.object(stage_cd, "REPLAY_ARMS", (("fresh_ctl", True, {}),)):
+            self.st.phase_replay()
+        noticed = [(c["ok"], c["units_clock_real"]) for c in self.st.checks if c["check"] == "clock_canary_noticed"]
+        self.assertEqual(noticed, [(False, -1)] * 2)
 
     def test_a_replay_with_a_database_running_fails_the_no_database_check(self):
         self.st.phase_record()
@@ -582,6 +742,7 @@ class StageDFlow(Fakes):
         os.makedirs(node_dir)
         self.node_script = write_script(node_dir, "stage_d.py", FAKE_NODE)
         self.node_calls = []
+        self.node_envs = []
         for p in (mock.patch.object(stage_cd, "STAGE_D_JS", self.node_script),
                   mock.patch.object(stage_cd.session_http, "run_session", self.session),
                   mock.patch.object(stage_cd.time, "sleep", lambda s: None)):
@@ -594,6 +755,7 @@ class StageDFlow(Fakes):
         def node_as_python(cmd, logpath, env=None, cwd=None):
             if cmd[0] == "node":
                 self.node_calls.append((cmd, cwd))
+                self.node_envs.append(env)
                 with open(os.path.join(node_dir, "fake.json"), "w") as f:
                     json.dump(self.fake, f)
                 cmd = [sys.executable, "-I"] + cmd[1:]
@@ -621,6 +783,9 @@ class StageDFlow(Fakes):
     def test_every_path_stage_d_cjs_is_given_is_in_the_bulk_folder(self):
         self.run_stage()
         self.assertEqual({c for _, c in self.node_calls}, {self.st.bulk})
+        # its temporary folders, the browsers' profiles among them, are made there too
+        self.assertEqual({e["TMPDIR"] for e in self.node_envs}, {os.path.join(self.st.bulk, "tmp")})
+        self.assertTrue(os.path.isdir(os.path.join(self.st.bulk, "tmp")))
         paths = [a for cmd, _ in self.node_calls for a in cmd[3:] if a.startswith("/")]
         self.assertTrue(paths)
         self.assertEqual([p for p in paths if not p.startswith(self.st.bulk + os.sep)], [])
@@ -706,6 +871,49 @@ def missed_lines(fn, variants):
 
 # ---------------------------------------------------------------- what each stage builds on
 
+class RawServer:
+    """An HTTP server that keeps each request's bytes as they arrived and answers every
+    one with a cookie and an empty JSON body."""
+
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.base = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.got = []
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.sock.close()
+        self.thread.join(5)
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            with c:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    data += c.recv(65536)
+                head = data.split(b"\r\n\r\n", 1)[0].decode("latin-1").lower()
+                length = int(next((h.split(":", 1)[1] for h in head.split("\r\n") if h.startswith("content-length:")), 0))
+                while len(data.split(b"\r\n\r\n", 1)[1]) < length:
+                    data += c.recv(65536)
+                self.got.append(data)
+                c.sendall(b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=s1; Path=/\r\nContent-Length: 2\r\n"
+                          b"Connection: close\r\n\r\n{}")
+
+    def take(self):
+        got, self.got = self.got, []
+        return got
+
+
 class Pieces(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="mf-cd-test.")
@@ -758,11 +966,64 @@ class Pieces(unittest.TestCase):
         os.makedirs(self.root)
         return self.stage(stage_cd.StageD, session=session)
 
-    def test_stage_c_sends_the_recorded_origin_on_every_run(self):
+    def test_two_runs_of_the_session_to_the_same_base_send_the_same_bytes(self):
+        # Stage C runs the session against the application itself in every arm (the good
+        # flow test proves the base), so a replay sends what its recording sent.
+        profile = {"session": sample_session()["session"]}
+        with RawServer() as a, RawServer() as b:
+            runs = []
+            for srv in (a, a, b):
+                recs = stage_cd.session_http.run_session(profile, srv.base, CREDS)
+                runs.append(srv.take())
+                self.assertEqual(len(runs[-1]), sum(1 for r in recs if r["ms"] is not None))
+        self.assertGreater(len(runs[0]), 1)
+        self.assertTrue(all(b"Cookie: sid=s1" in r for r in runs[0][1:]), "the login's cookie is sent on")
+        self.assertEqual(runs[0], runs[1])
+        # the bytes name the base, so a run to another one (the boundary's inbound port,
+        # as before) does not send the same bytes
+        self.assertNotEqual(runs[0], runs[2])
+
+    def test_the_watch_counts_the_processes_that_open_the_library_and_closes_each_events_file(self):
+        # the kernel's events as fanotify writes them, read here from a pipe
+        r, w = os.pipe()
+        os.set_blocking(r, False)
+        files = [os.open(os.devnull, os.O_RDONLY) for _ in range(3)]
+        ev = stage_cd.FAN_EVENT
+        os.write(w, b"".join(ev.pack(ev.size, 3, 0, ev.size, stage_cd.FAN_OPEN, fd, pid)
+                             for fd, pid in zip(files, (41, 41, 57))))
+        watch = stage_cd.ControlWatch("/nonexistent")
+        watch.fd = r
+        watch.stop()
+        self.assertEqual((watch.pids, watch.overflow, watch.fd), ({41, 57}, False, None))
+        for fd in files + [r]:
+            with self.assertRaises(OSError, msg="closed"):
+                os.fstat(fd)
+        # a queue that overflowed lost events: the count cannot be trusted
+        r, w2 = os.pipe()
+        os.set_blocking(r, False)
+        os.write(w2, ev.pack(ev.size, 3, 0, ev.size, stage_cd.FAN_Q_OVERFLOW, -1, 0))
+        watch = stage_cd.ControlWatch("/nonexistent")
+        watch.fd = r
+        watch.stop()
+        self.assertTrue(watch.overflow)
+        self.assertFalse(stage_cd.control_one_process_ok(watch))
+        os.close(w)
+        os.close(w2)
+
+    def test_a_watch_that_cannot_start_says_so(self):
+        watch = stage_cd.ControlWatch("/nonexistent").start()
+        # on this Mac there is no fanotify; in the VM the file does not exist
+        self.assertIsNotNone(watch.error)
+        self.assertEqual(watch.facts(), {"processes": 0, "watch_ran": 0, "watch_overflow": 0})
+        self.assertFalse(stage_cd.control_one_process_ok(watch))
+
+    def test_the_server_writes_its_output_in_the_bulk_folder(self):
         st = self.stage(stage_cd.StageC)
-        self.assertEqual(st.sprof["session"]["login"]["http"]["headers"]["Origin"], stage_cd.RECORD_ORIGIN)
-        self.assertNotIn("headers", st.prof.p["session"]["login"]["http"], "the profile itself is unchanged")
-        self.assertEqual(len(st.declared), 1 + len(st.prof.p["session"]["steps"]))
+        st.bulk = os.path.join(self.root, "private.bulk")
+        st.sec = {}
+        srv = st.new_server(port=stage_cd.P_APP)
+        self.assertEqual(os.path.dirname(srv.logpath), st.bulk)
+        self.assertTrue(os.path.isdir(st.bulk))
 
     def test_the_bulk_folder_is_beside_the_private_notes_and_never_in_the_outputs(self):
         # the VM's real folders: the scrub removes everything under /data/private, and
@@ -851,7 +1112,9 @@ m.loginFlow('/target', spec)(page, t).then(() => {
 
     def test_every_check_a_stage_records_is_one_it_names(self):
         tree = ast.parse(open(os.path.join(SLICE, "guest", "stage_cd.py")).read())
-        classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+        classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)
+                   and hasattr(getattr(stage_cd, n.name), "CHECK_IDS")}
+        self.assertEqual(sorted(classes), ["StageC", "StageCD", "StageD"])
         for name, node in classes.items():
             cls = getattr(stage_cd, name)
             used = {c.args[0].value for c in ts.calls(node, "check") if isinstance(c.args[0], ast.Constant)}
@@ -969,6 +1232,55 @@ class Cleanup(Fakes):
         with self.assertRaises(mf.Abort):
             st.guarded(phase)()
         self.assertFalse(os.path.exists(stage_cd.D_CONFIG))
+
+    def test_a_stop_signal_ends_the_run_through_its_cleanup(self):
+        # systemd stops a unit with TERM; a terminal sends INT or HUP. The stage's own
+        # main runs; only the profile and stage A's run (here: write the config, then
+        # wait) are stand-ins.
+        child = """
+import sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import mf, stage_cd
+stage_cd.D_CONFIG = sys.argv[2]
+def stage_a_run(self):
+    open(stage_cd.D_CONFIG, "w").close()
+    print("ready", flush=True)
+    time.sleep(60)
+def init(self, prof, mode, run_name):
+    self.procs, self.standins = [], []
+mf.StageA.run = stage_a_run
+mf.Profile = lambda path: None
+mf.open_run = lambda prof, name: None
+stage_cd.StageD.__init__ = init
+sys.exit(stage_cd.main(["stage_cd.py", "stage-d", "profile.json", "quick", "r1"]))
+"""
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(sig=sig.name):
+                cfg = os.path.join(self.secrets, "stage-d.json")
+                p = subprocess.Popen([sys.executable, "-I", "-c", child, os.path.join(SLICE, "guest"), cfg],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                self.addCleanup(p.kill)
+                self.assertEqual(p.stdout.readline(), "ready\n", p.stderr.read() if p.poll() is not None else "")
+                self.assertTrue(os.path.exists(cfg))
+                p.send_signal(sig)
+                self.assertEqual(p.wait(20), 128 + sig)
+                self.assertFalse(os.path.exists(cfg))
+                p.stdout.close()
+                p.stderr.close()
+
+    def test_the_scrub_removes_a_runs_files_beside_the_secrets_and_keeps_the_secrets(self):
+        for name in mf.SECRETS_RUN_FILES + ("app.env",):
+            with open(os.path.join(self.secrets, name), "w") as f:
+                f.write("x")
+        os.symlink("/nonexistent", os.path.join(self.root, "dangling"))
+        os.replace(os.path.join(self.root, "dangling"), os.path.join(self.secrets, mf.SECRETS_RUN_FILES[0]))
+        with mock.patch.object(mf, "SECRETS_DIR", self.secrets), \
+                mock.patch.object(mf, "run", lambda cmd, check=True, capture=False, **k:
+                                  types.SimpleNamespace(returncode=1, stdout="", stderr="")), \
+                mock.patch.object(mf.os.path, "isdir", lambda p: False):
+            self.assertEqual(mf.scrub(), 0)
+        self.assertEqual(os.listdir(self.secrets), ["app.env"])
 
     def test_the_run_ends_every_helper_also_when_every_phase_passed(self):
         # a helper a phase leaves running on success is ended by the run's own end,

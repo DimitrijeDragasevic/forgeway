@@ -4,6 +4,7 @@ absent
 ac
 add
 added
+adds
 after
 again
 against
@@ -88,6 +89,7 @@ cookie
 copied
 copies
 copy
+cost
 costs
 count
 counted
@@ -119,8 +121,10 @@ discover
 disk
 distinct
 dns
+does
 dom
 done
+downstream
 dropped
 dump
 during
@@ -148,6 +152,7 @@ fail
 failed
 failing
 false
+figure
 file
 files
 finished
@@ -180,6 +185,7 @@ held
 hits
 hold
 hook
+hop
 host
 http
 https
@@ -196,6 +202,7 @@ is
 it
 items
 its
+itself
 kept
 kernel
 keys
@@ -205,6 +212,8 @@ largest
 last
 late
 leave
+leaves
+leaving
 left
 letter
 level
@@ -255,7 +264,9 @@ mixed
 mode
 modes
 modified
+more
 ms
+must
 name
 named
 names
@@ -269,6 +280,7 @@ node
 none
 not
 nothing
+noticed
 notices
 null
 number
@@ -297,6 +309,7 @@ outcomes
 output
 outside
 over
+overflow
 own
 packets
 page
@@ -443,6 +456,7 @@ tables
 tcp
 test
 text
+than
 that
 the
 their
@@ -464,6 +478,7 @@ total
 toward
 track
 tracked
+traffic
 tree
 tried
 tries
@@ -486,6 +501,7 @@ unrecorded
 unresolved
 untracked
 up
+use
 value
 vary
 varying
@@ -498,6 +514,7 @@ vm
 wall
 warm
 was
+watch
 what
 when
 where
