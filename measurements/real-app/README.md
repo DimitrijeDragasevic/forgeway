@@ -780,7 +780,11 @@ missing, or an application that dies on its first request, which fails its repla
 the control's checks and the clock canary and is compared with nothing. A canary that
 reads only past its recording, a clock canary that reads no random and a random canary
 that opens the random devices are shown to pass. The database's log of both stages is
-shown to be written in the bulk folder, made for postgres before the database starts. The watch is shown to count the processes in the
+shown to be written in the bulk folder, made for postgres before the database starts.
+`net.sh open` is run on a copy whose paths are moved into a scratch folder, with the
+machine's commands stubbed: it opens with nothing of a run left, and refuses with a
+run's private notes, its bulk folder or an empty run folder, either file beside the
+secrets, a database or application process, a running stage, or a dump. The watch is shown to count the processes in the
 events it reads, to fail on an overflow and on a watch that could not start, and to
 close each events file. A small server shows that two runs of the session against the
 same address send the same bytes, cookies passed on included.

@@ -1510,5 +1510,99 @@ class Vocabulary(unittest.TestCase):
         self.assertEqual(rc, 0, out)
 
 
+# ---------------------------------------------------------------- the route out
+
+NET_STUBS = {
+    "pgrep": 'exit "${FAKE_PGREP:-1}"\n',
+    "systemctl": 'printf "%s" "${FAKE_UNITS:-}"\n',
+    "systemd-run": "exit 0\n",
+    "sleep": "exit 0\n",
+    "nft": 'echo "nft $*" >> "$FAKE_NFT_LOG"; cat > /dev/null\n',
+}
+
+
+class NetOpen(unittest.TestCase):
+    """net.sh open's refusals, run on a copy of the script whose absolute paths are moved
+    into a scratch folder, with the machine's commands stubbed: pgrep finds no process,
+    systemctl lists no running stage, and nft notes each call (the route opening)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="mf-net-test.")
+        self.addCleanup(shutil.rmtree, self.root)
+        r = self.root
+        with open(os.path.join(SLICE, "guest", "net.sh")) as f:
+            text = f.read()
+        moved = text.replace("/data/", f"{r}/data/").replace("/var/lib/mf/", f"{r}/var/lib/mf/") \
+            .replace("/etc/nftables.conf", f"{r}/etc/nftables.conf")
+        # every path the refusals read is moved, and none is left pointing at the machine
+        for p in ("/data/private", "/data/dumps", "/var/lib/mf/secrets/creds.json", "/var/lib/mf/secrets/stage-d.json"):
+            self.assertTrue(r + p in moved, p)
+        for p in ("/data/", "/var/lib/mf/", "/etc/nftables.conf"):
+            self.assertEqual(moved.count(p), moved.count(r + p), p)
+        self.script = os.path.join(r, "net.sh")
+        with open(self.script, "w") as f:
+            f.write(moved)
+        bin_dir = os.path.join(r, "bin")
+        os.makedirs(bin_dir)
+        for name, body in NET_STUBS.items():
+            write_script_sh(bin_dir, name, body)
+        for d in ("data/private", "data/dumps", "var/lib/mf/secrets", "etc"):
+            os.makedirs(os.path.join(r, d))
+        self.nft_log = os.path.join(r, "nft.log")
+        self.env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_NFT_LOG": self.nft_log}
+
+    def open(self, **env):
+        if os.path.exists(self.nft_log):
+            os.unlink(self.nft_log)
+        # stdin from /dev/null: the nft stub drains its input, which must not be the caller's
+        p = subprocess.run(["/bin/bash", self.script, "open"], env={**self.env, **env}, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+        return p.returncode, p.stderr, os.path.exists(self.nft_log)
+
+    def put(self, rel):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+        return path
+
+    def test_with_nothing_of_a_run_left_the_route_opens(self):
+        rc, err, opened = self.open()
+        self.assertEqual((rc, opened), (0, True), err)
+
+    def test_a_runs_private_files_keep_the_route_closed(self):
+        for rel in ("data/private/sample/r1/run.log", "data/private/sample/r1.bulk/pages.json",
+                    "var/lib/mf/secrets/creds.json", "var/lib/mf/secrets/stage-d.json"):
+            with self.subTest(left=rel):
+                path = self.put(rel)
+                rc, err, opened = self.open()
+                self.assertEqual((rc, opened), (1, False))
+                self.assertIn("refusing to open the route: a run's private files are present", err)
+                os.unlink(path)
+                shutil.rmtree(os.path.join(self.root, "data/private"))
+                os.makedirs(os.path.join(self.root, "data/private"))
+        # an empty folder of a run is still a run's
+        os.makedirs(os.path.join(self.root, "data/private/sample"))
+        self.assertEqual(self.open()[0::2], (1, False))
+
+    def test_a_database_an_application_a_stage_or_a_dump_keeps_the_route_closed(self):
+        for name, env, rel in (("database or application", {"FAKE_PGREP": "0"}, None),
+                               ("stage", {"FAKE_UNITS": "mf-stage-c-r1.service loaded active running"}, None),
+                               ("dump", {}, "data/dumps/app.dump")):
+            with self.subTest(case=name):
+                path = self.put(rel) if rel else None
+                rc, _, opened = self.open(**env)
+                self.assertEqual((rc, opened), (1, False))
+                if path:
+                    os.unlink(path)
+
+
+def write_script_sh(root, name, body):
+    path = os.path.join(root, name)
+    with open(path, "w") as f:
+        f.write("#!/bin/bash\n" + body)
+    os.chmod(path, 0o755)
+    return path
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
