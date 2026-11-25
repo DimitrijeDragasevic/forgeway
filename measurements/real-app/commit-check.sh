@@ -8,7 +8,8 @@
 # <notes_dir>/<run>/vm/names); run.sh prints this command with it after such a run. A
 # folder without the run's manifest is refused. A range with no commit fails: after the
 # merge, on main, name the base.
-# Prints the two checks' counts, the number of commits read among them; exits 1 when
+# Prints the two checks' counts, the number of commits read among them; their hits go
+# to stderr as leak-check.sh prints them, places masked, never a name. Exits 1 when
 # either finds anything or cannot run.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)

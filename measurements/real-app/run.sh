@@ -114,6 +114,9 @@ T_START=$(date '+%Y-%m-%d %H:%M:%S')
 COMMIT=$(git -C "$REPO" rev-parse HEAD)
 SLICE_SHA=$(slice_hash)
 PROFILE_SHA=$(tree_hash "$PROFILE")
+# A run of the sample (this directory's sample/profile, by path) records the sample as
+# it is now; refresh-sample-names.sh takes only such a run, of the sample as it is then.
+[[ $PROFILE != "$SLICE/sample/profile" ]] || sample_identity > "$PRIV/sample.txt"
 
 # ------------------------------------------------------------------ the VM
 status=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
@@ -129,18 +132,24 @@ STARTED_HERE=0 TOUCHED=0 SAMPLER='' UNIT='' OPEN=0 ROUTE_FAULT=0 FETCHED=0 DONE=
 GP=/data/profile/$NAME
 VR=/var/lib/mf/run/$RUN_NAME
 
+# fetch_one VM_DIR HOST_DIR: VM_DIR's files into HOST_DIR, when VM_DIR exists; fails when
+# the VM cannot say whether it does (test's exit 1 is "no") or the copy fails.
+fetch_one() {
+  local r=0
+  vm sudo test -d "$1" || r=$?
+  ((r != 1)) || return 0
+  ((r == 0)) || return "$r"
+  vm sudo tar -C "$1" -cf - . | tar -C "$2" -xf -
+}
+# Every one is tried; the exit is that of the last that failed.
 fetch_outputs() {
+  local r=0
   FETCHED=1
   mkdir -p "$PRIV/vm"
-  if vm sudo test -d "/data/out/$NAME/$RUN_NAME"; then
-    vm sudo tar -C "/data/out/$NAME/$RUN_NAME" -cf - . | tar -C "$OUT" -xf -
-  fi
-  if vm sudo test -d "/data/private/$NAME/$RUN_NAME"; then
-    vm sudo tar -C "/data/private/$NAME/$RUN_NAME" -cf - . | tar -C "$PRIV/vm" -xf -
-  fi
-  if vm sudo test -d "$VR"; then
-    vm sudo tar -C "$VR" -cf - . | tar -C "$PRIV/vm" -xf -
-  fi
+  fetch_one "/data/out/$NAME/$RUN_NAME" "$OUT" || r=$?
+  fetch_one "/data/private/$NAME/$RUN_NAME" "$PRIV/vm" || r=$?
+  fetch_one "$VR" "$PRIV/vm" || r=$?
+  return "$r"
 }
 
 # Closes the route; with a label, keeps what the window contacted in the private folder
@@ -183,17 +192,29 @@ finish() {
   trap - EXIT
   trap '' INT TERM
   LIMIT=$CLEANUP_LIMIT
-  if [[ -n $UNIT ]]; then vm sudo systemctl stop "$UNIT" >/dev/null 2>&1 || true; fi
-  if ((ROUTE_FAULT)); then
-    vm sudo bash -c 'bash /opt/mf/net.sh close && networkctl reconfigure eth0' >/dev/null 2>&1 || true
+  local route="the VM may still have a route out to the internet; nothing may run in it until it is closed: limactl shell $VM sudo bash /opt/mf/net.sh close"
+  if [[ -n $UNIT ]]; then
+    r=0; vm sudo systemctl stop "$UNIT" >/dev/null 2>&1 || r=$?
+    ((r == 0)) || unfinished "stopping the stage in the VM" "$r" "the stage and the subject's application may still run in the VM"
   fi
-  if ((OPEN)); then vm sudo bash /opt/mf/net.sh close >/dev/null 2>&1 || true; fi
+  if ((ROUTE_FAULT)); then
+    r=0; vm sudo bash -c 'bash /opt/mf/net.sh close && networkctl reconfigure eth0' >/dev/null 2>&1 || r=$?
+    ((r == 0)) || unfinished "closing the route the fault test left open" "$r" "$route"
+  fi
+  if ((OPEN)); then
+    r=0; vm sudo bash /opt/mf/net.sh close >/dev/null 2>&1 || r=$?
+    ((r == 0)) || unfinished "closing the route out" "$r" "$route"
+  fi
   if ((TOUCHED)); then
-    ((FETCHED)) || fetch_outputs || true
+    if ((!FETCHED)); then
+      r=0; fetch_outputs 2>>"$PRIV/vm-stderr.log" || r=$?
+      ((r == 0)) || unfinished "fetching the run's files from the VM" "$r" "some of them may be missing from its private folder"
+    fi
     r=0; vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null || r=$?
     ((r == 0)) || unfinished "the scrub in the VM" "$r" \
       "the subject's data may stay on the VM's disks until the next run's first scrub"
-    vm sudo rm -rf "$VR" || true
+    r=0; vm sudo rm -rf "$VR" || r=$?
+    ((r == 0)) || unfinished "removing the run's folder in the VM" "$r" "its files stay in the VM; remove them with: limactl shell $VM sudo rm -rf $VR"
   fi
   # Waited for, so that the shell prints no job notice for it.
   if [[ -n $SAMPLER ]]; then kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; fi
@@ -321,7 +342,7 @@ read -r exit_id STAGE_RC < <(vm sudo cat "$VR/exit")
 [[ $exit_id == "$RUN_NAME" ]] || die "the exit file belongs to another run"
 UNIT=''
 say "stage A exited $STAGE_RC"
-fetch_outputs
+fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
 kill "$SAMPLER" 2>/dev/null || true
 wait "$SAMPLER" 2>/dev/null || true
@@ -370,8 +391,9 @@ else
 fi
 VOCAB_RC=0
 "$SLICE/vocab-check.sh" files "$OUT" > "$PRIV/vocab-check.txt" 2> "$PRIV/vocab-places.txt" || VOCAB_RC=$?
-# A run of the sample compares the names lists it wrote with sample/profile/leak-names.txt,
-# which the offline leak test scans the slice with; lists that differ reject the run.
+# A run of the sample compares sample/profile/leak-names.txt, which the offline leak test
+# scans the slice with, byte for byte with what the refresh would write from the names
+# lists the run wrote; any difference rejects the run.
 NAMES_CHANGED=0 changed=''
 if [[ $PROFILE == "$SLICE/sample/profile" && -d $PRIV/vm/names ]]; then
   changed=$(names_differ "$PRIV/vm/names" "$PROFILE/leak-names.txt")

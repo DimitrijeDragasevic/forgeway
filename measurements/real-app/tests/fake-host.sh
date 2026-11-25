@@ -26,7 +26,10 @@
 #   FAKE_SAMPLE     failed: machine samples fail; other: another machine runs;
 #                   stopped: samples show the VM stopped
 #   FAKE_CLEANUP    scrub_fail: a scrub after the stage fails; stop_hang: stopping the VM
-#                   hangs for 60 s and leaves it running
+#                   hangs for 60 s and leaves it running; unit_stop_fail: stopping the
+#                   stage unit fails; fault_close_fail: closing the route the fault left
+#                   open fails; fetch_fail: the VM cannot say whether a folder exists
+#                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails
 set -uo pipefail
 me=$(basename "$0")
 st=$FAKE/state
@@ -153,6 +156,8 @@ stage() {
 
 case $cmd in
   mkdir|chmod|rm|test|cat|tail)
+    [[ ${FAKE_CLEANUP:-} != fetch_fail || $cmd != test || $1 != -d ]] || exit 2
+    [[ ${FAKE_CLEANUP:-} != rm_fail || $cmd != rm || ${*: -1} != /var/lib/mf/run/* ]] || exit 1
     args=(); for a in "$@"; do args+=("$(map "$a")"); done
     "$cmd" "${args[@]}" ;;
   tar)
@@ -190,6 +195,7 @@ case $cmd in
         [[ ${FAKE_SETUP:-} != fail ]] || exit 1
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"
       fi
+      [[ ${FAKE_CLEANUP:-} != fault_close_fail || $2 != *"net.sh close"* ]] || exit 1
       exit 0
     fi
     case $2 in
@@ -203,7 +209,8 @@ case $cmd in
     case $1 in
       list-units) [[ ${FAKE_BUSY:-} != yes ]] || echo "mf-stage-a-earlier.service loaded active running" ;;
       is-active) [[ -e $st/stage-active ]] || exit 3 ;;
-      stop) [[ ${2:-} != mf-stage-a-* ]] || rm -f "$st/stage-active" ;;
+      stop)
+        if [[ ${2:-} == mf-stage-a-* ]]; then [[ ${FAKE_CLEANUP:-} != unit_stop_fail ]] || exit 1; rm -f "$st/stage-active"; fi ;;
       *) echo "fake-host: systemctl $1 is not handled" >&2; exit 97 ;;
     esac ;;
   systemd-run)

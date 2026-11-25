@@ -153,7 +153,6 @@ fullrun edit-fail FAKE_LIMA=edit_fail; refused edit-fail "updating the VM's boot
 fullrun start-fail FAKE_LIMA=start_fail; refused start-fail "the VM did not start"
 fullrun setup-fail FAKE_SETUP=fail; refused setup-fail "setup failed"
 fullrun install-fail FAKE_INSTALL=fail; refused install-fail "install failed"
-fullrun close-fail FAKE_NET=close_fail; refused close-fail "closing the route failed"
 fullrun route-open FAKE_NET=open; refused route-open "the route out is not closed"
 fullrun busy FAKE_BUSY=yes; refused busy "an earlier stage is still running"
 fullrun no-exit FAKE_STAGE=no_exit; refused no-exit "the stage ended without an exit file"
@@ -204,6 +203,34 @@ result "$([[ $(incomplete "stopping the VM was ended at the cleanup's time limit
   && $TERM_OUT == *"limactl stop mf-real-app"* && -s $S/results/sample/full/checks.txt && $VM_END == Running ]] \
   && echo 1 || echo 0)" "stop-hang: a hung stop of the VM is ended at its time limit and stated with the command to stop it; the exit is 3"
 rm -rf "$S/results/sample/full"
+# Every other cleanup step that fails is stated too, and counts as an unfinished cleanup;
+# a route that may still be open above all.
+fullrun close-fail FAKE_NET=close_fail
+result "$([[ $(incomplete "closing the route out failed (exit 1); the VM may still have a route out") == 1 \
+  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "close-fail: a route that cannot be closed refuses the run, and the cleanup's failed close is stated with the command; the exit is 3"
+fullrun fault-close-fail MF_FAULT=route_open FAKE_CLEANUP=fault_close_fail
+result "$([[ $(incomplete "closing the route the fault test left open failed (exit 1); the VM may still have a route out") == 1 \
+  && $VM_END == Stopped ]] && echo 1 || echo 0)" \
+  "fault-close-fail: closing the route the fault test left open fails; that is stated and the exit is 3"
+fullrun unit-stop-fail FAKE_STAGE=interrupt FAKE_CLEANUP=unit_stop_fail
+result "$([[ $(incomplete "stopping the stage in the VM failed (exit 1)") == 1 && $VM_END == Stopped ]] && echo 1 || echo 0)" \
+  "unit-stop-fail: a stage unit that cannot be stopped is stated; the VM is still stopped and the exit is 3"
+fullrun fetch-fail FAKE_STAGE=no_exit FAKE_CLEANUP=fetch_fail
+result "$([[ $(incomplete "fetching the run's files from the VM failed (exit 2)") == 1 \
+  && $TERM_OUT == *"the stage ended without an exit file"* && $VM_END == Stopped ]] && echo 1 || echo 0)" \
+  "fetch-fail: the cleanup's fetch of the run's files fails; that is stated and the exit is 3"
+fullrun rm-fail FAKE_CLEANUP=rm_fail
+result "$([[ $(incomplete "removing the run's folder in the VM failed (exit 1)") == 1 && -s $S/results/sample/full/checks.txt \
+  && $(cat "$PRIVATE/acceptance.txt") == accepted && $VM_END == Stopped ]] && echo 1 || echo 0)" \
+  "rm-fail: the run's folder in the VM cannot be removed; the run stays accepted, that is stated and the exit is 3"
+rm -rf "$S/results/sample/full"
+# A rejected run whose cleanup does not complete: the rejection is still written and
+# printed, and the exit says the cleanup is unfinished.
+fullrun rejected-scrub-fail FAKE_STAGE=word FAKE_CLEANUP=scrub_fail
+result "$([[ $(incomplete "the scrub in the VM failed (exit 1)") == 1 && $TERM_OUT == *"[run] rejected: vocabulary_check_failed"* \
+  && $(cat "$PRIVATE/acceptance.txt") == $'rejected:\n  vocabulary_check_failed' && ! -e $S/results/sample/full ]] && echo 1 || echo 0)" \
+  "rejected-scrub-fail: a rejected run whose scrub fails is still rejected and says so; the exit is 3"
 # A check for an install that fails (neither answer) stops a quick run before any install.
 fullrun install-check-fails FAKE_INSTALL=crash -- --quick
 refused install-check-fails "checking whether an install is needed failed (exit 1)"
@@ -232,6 +259,13 @@ result "$([[ $TERM_OUT == *"differ from sample/profile/leak-names.txt in: catalo
   && $TERM_OUT == *"refresh-sample-names.sh $S/.runs/names-changed"* ]] && echo 1 || echo 0)" \
   "names-changed: the rejection names the list that differs and the refresh command"
 CHANGED=$PRIVATE
+# The file must be byte for byte what the refresh writes from the run's lists: a line
+# outside the four lists rejects the run of the sample too, though every list matches.
+echo "other 6b6573" >> "$S/sample/profile/leak-names.txt"
+fullrun names-extra-line -- --quick; rejected names-extra-line sample_names_changed
+result "$([[ $TERM_OUT == *"differ from sample/profile/leak-names.txt in: lines outside the four lists"* ]] && echo 1 || echo 0)" \
+  "names-extra-line: the rejection says the file holds lines outside the four lists"
+git -C "$REPO" checkout -q -- s/sample/profile/leak-names.txt
 # refreshed LABEL FOLDER MESSAGE: the refresh of FOLDER is refused with MESSAGE and the file is unchanged.
 refreshed() {
   local out rc
@@ -248,7 +282,27 @@ fullrun variant FAKE_STAGE=new_name -- --quick --profile "$V"
 result "$([[ $RC == 0 && $(cat "$PRIVATE/acceptance.txt" 2>/dev/null) == accepted ]] && echo 1 || echo 0)" \
   "variant: another profile's names lists are not compared with the sample's file"
 rm -rf "$S/results/variant"
-refreshed "a run of another profile in .runs" "$PRIVATE" "not a run of this directory's sample profile as it is now"
+refreshed "a run of another profile in .runs" "$PRIVATE" "not a run of this directory's sample (run.sh did not take its profile for the sample's)"
+# A byte-identical copy of the whole sample (profile and application) elsewhere in .runs
+# is not the sample: run.sh does not compare its names, nor record it as the sample's
+# (sample.txt) ...
+C=$S/.runs/copy-of-sample
+mkdir -p "$C"; cp -R "$S/sample/profile" "$S/sample/app" "$C/"
+fullrun sample-copy FAKE_STAGE=new_name -- --quick --profile "$C/profile"
+result "$([[ -f $PRIVATE/acceptance.txt && ! -e $PRIVATE/sample.txt && $TERM_OUT != *"differ from sample/profile/leak-names.txt"* ]] \
+  && echo 1 || echo 0)" "sample-copy: a copy of the sample is another profile; its names are not compared and it is not recorded as the sample's"
+rm -rf "$S/results/sample/quick"
+# ... and the refresh takes no run without that record, though everything else in it is
+# that of a run of the sample (here, the rejected one above without its sample.txt).
+cp -R "$CHANGED" "$S/.runs/unrecorded"; rm "$S/.runs/unrecorded/sample.txt"
+refreshed "a run not recorded as the sample's" "$S/.runs/unrecorded" "not a run of this directory's sample (run.sh did not take its profile for the sample's)"
+# A run of the sample from before its application changed.
+echo changed > "$S/sample/app/qzx-extra.txt"
+out=$("$S/refresh-sample-names.sh" "$CHANGED" 2>&1); rc=$?
+result "$([[ $rc == 1 && $out == *"refusing: not a run of this directory's sample as it is now (sample/profile and sample/app)"* ]] \
+  && git -C "$REPO" diff --quiet -- s/sample/profile/leak-names.txt && echo 1 || echo 0)" \
+  "refresh, a run from before sample/app changed: refused; leak-names.txt is unchanged"
+rm -f "$S/sample/app/qzx-extra.txt"
 refreshed "a run rejected for another reason" "$S/.runs/planted" "the run was not accepted, or was rejected for a reason other"
 cp -R "$CHANGED" "$S/.runs/edited"; echo extra >> "$S/.runs/edited/vm/names/profile.txt"
 refreshed "a list that does not match its manifest" "$S/.runs/edited" "the run's profile list does not match its manifest"

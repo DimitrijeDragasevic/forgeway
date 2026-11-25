@@ -65,13 +65,21 @@ cleanup from going on to stop the VM.
 
 A cleanup that did not complete is stated on stderr and in `cleanup.log` in the run's
 private folder, and `run.sh` then exits 3, whether the run was accepted, rejected or
-interrupted; the acceptance and the copy to `results/` do not change. Two steps count:
+interrupted; the acceptance and the copy to `results/` do not change. Every step of
+the cleanup that failed or was ended at the limit counts, each stated with what it
+can leave behind:
 
-- a scrub that failed or was ended at the limit can leave the subject's data on the
-  VM's disks, which the next run's first scrub removes before it copies anything in;
-- a `limactl stop` that failed or was ended at the limit can leave the VM running;
-  the message gives the command that stops it. A later run finds it running, so it
-  does not stop it at its end either.
+- stopping the stage's unit: the stage and the application may still run in the VM;
+- closing the route out, or the route the fault test left open: the VM may still have
+  a route to the internet, and nothing may run in it until it is closed; the message
+  gives the command that closes it;
+- fetching the run's files (when the run stopped before it fetched them): some may be
+  missing from its private folder;
+- the scrub: the subject's data may stay on the VM's disks, which the next run's first
+  scrub removes before it copies anything in;
+- removing the run's folder in the VM: the message gives the command that removes it;
+- `limactl stop`: the VM may still run; the message gives the command that stops it.
+  A later run finds it running, so it does not stop it at its end either.
 
 A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these holds
 (`reject_reasons` in `lib.sh`):
@@ -356,12 +364,19 @@ application, which define the names they use. A file it cannot read fails it. Ea
 file's path is read too, from the folder scanned down: this directory's files from
 this directory, the run's output from its output folder; where those folders sit on
 the machine is not read, since it is not part of what a commit or a result holds.
-Before
-scanning, it plants a checked name inside other letters, in upper case, and a private
-name as a token, and must find each once, and nothing in a line of English words. It
-reports counts only (`leak-check.txt`), in words of the vocabulary, since that file
-is part of the run's output. A hit goes to the private folder as file, line and the
-name's position in its list, never the name.
+Every path a file is reached by is read, also when it is reached a second time; its
+content is read once. A symbolic link is listed like a file: its own path and the text
+of the link are read, and the content of what it leads to (a link that leads nowhere
+is unreadable). A folder that cannot be listed fails the check. Before scanning, it
+plants a checked name inside other letters, in upper case, and a private name as a
+token, and must find each once, and nothing in a line of English words. It reports
+counts only (`leak-check.txt`), in words of the vocabulary, since that file is part
+of the run's output. A hit goes to stderr (in a run, the private folder) as its place,
+its line (`path` or `link` for a hit there) and the name's position in its list,
+never the name. The place is the file's path with every folder or file name that
+holds a checked name replaced by that name's position, `[LIST#LINE]`, and then the
+file's inode, `[inode N]`: `find FOLDER -inum N` finds the file without the name being
+shown.
 
 `leak-check.sh NAMES_DIR range BASE..TIP` scans every commit in a range the same
 way: its author's and committer's names and addresses, its message, every diff read
@@ -401,6 +416,15 @@ private list was filled.
     list (the leak check fails);
   - a name only in a file's name and only in a folder of its path (fails), the same
     folder excluded (no hit), and a name above the folder scanned (not read, no hit);
+    a file reached a second time by a path that holds a name; a link whose own name
+    holds one, a link whose text holds one, and a link that leads nowhere (each
+    fails);
+  - names in places: a private name, a catalog name and a path segment as folder and
+    file names, a hit in the content of a file whose path holds a name, and an
+    unreadable file whose path holds one, scanned in files mode, as a tree (tracked,
+    untracked under `results/`, and a run's output folder) and by the commit check;
+    nothing either check prints, stdout and stderr together, holds a checked name
+    once normalised, and the inode printed finds the file;
   - an unreadable file, names lists that differ from the VM's manifest, a names
     folder without a manifest, and a manifest that leaves a list out; each line the
     leak check prints in these cases, and when it passes, is in the vocabulary;
@@ -413,11 +437,12 @@ private list was filled.
     file; a base that does not exist; and a range with no commit (each fails it); and
     a clean branch (passes, with 1 commit read);
   - the tree scan alone: a name only in the path of a tracked file and of an
-    untracked results file (each fails);
+    untracked results file, a link that sorts before its target, a link whose name
+    holds a name, and a link under `results/` (each fails);
   - the range scan alone: a name that only a merge's own change adds, in a text
     file, in a binary file the merge adds and in a binary file it settles between two
     changes; a name only in the path of an added file, of an empty file, of a file a
-    merge adds, and in the old and the new path of a renamed file; a name in a file
+    merge adds, and in the old path of a renamed file; a name in a file
     whose text conversion is configured; and fewer commits scanned than the range
     holds (each fails); made-up checked names only inside the words around a clean
     commit (no hit); and a merge that deletes a binary file (counted);
@@ -485,12 +510,17 @@ outside one. Its scenarios:
   is still stopped;
 - cleanup not complete, each stated on the terminal and in `cleanup.log` with exit 3:
   the hung scrub above; a scrub that fails after an accepted run, which stays
-  accepted; a `limactl stop` that hangs, ended at the limit with the VM left running;
+  accepted, and after a rejected run, whose rejection is still written and printed; a
+  `limactl stop` that hangs, ended at the limit with the VM left running; the route
+  not closing (the run is refused, and the cleanup's close fails too); closing the
+  route the fault test left open failing; the stage's unit not stopping; the cleanup's
+  fetch of the run's files failing; and the run's folder in the VM not removed after
+  an accepted run;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
   a bad run name, uncommitted slice files, an existing private folder, `lima.yaml`
   unreadable, the boot provision not updated, the VM not starting, setup or install
-  failing, the route not closing, the route check failing, an earlier stage still
+  failing, the route check failing, an earlier stage still
   running, a stage without an exit file, an exit file from another run, and a quick
   run whose check for an install fails (neither answer), before anything is
   installed;
@@ -499,12 +529,15 @@ outside one. Its scenarios:
   another machine Running, mains power lost during the run, a sleep, slice files
   changed during the run, an injected fault;
 - the sample's names file: a run of the sample whose lists differ from it is
-  rejected (`sample_names_changed`) and names the refresh command; a profile inside
-  this directory with a copy of the file is not compared; the refresh refuses a run
-  of a profile with `notes_dir`, a run of another profile in `.runs`, a run rejected
-  for another reason, and a list that does not match its manifest, each leaving the
-  file unchanged; from the rejected sample run it writes a file that decodes to that
-  run's lists.
+  rejected (`sample_names_changed`) and names the refresh command, and so is one
+  whose file holds a line outside the four lists; a profile inside this directory
+  with a copy of the file, and a byte-identical copy of the whole sample, are not
+  compared and not recorded as the sample's; the refresh refuses a run of a profile
+  with `notes_dir`, a run of another profile in `.runs`, a run not recorded as the
+  sample's, a run from before `sample/app` changed, a run rejected for another
+  reason, and a list that does not match its manifest, each leaving the file
+  unchanged; from the rejected sample run it writes a file that decodes to that run's
+  lists.
 
 Every scenario also fails on a shell error, on a command the stand-ins do not know,
 on any terminal line other than a fixed message or a time-stamped line from the VM,
@@ -522,13 +555,16 @@ offline leak test (fault tests, below), each name in hexadecimal: the commit che
 scans this folder with another application's names, which may share one with the
 sample. Three things guard it:
 
-- every run of the sample (the profile at `sample/profile`) compares the lists it
-  wrote with the decoded file, and is rejected (`sample_names_changed`) when any list
-  differs; the terminal names the lists that differ and the refresh command;
+- every run of the sample (the profile at `sample/profile`, by its path) compares the
+  file byte for byte with what the refresh would write from the lists the run wrote,
+  and is rejected (`sample_names_changed`) on any difference; the terminal names the
+  lists that differ (or says the file holds lines outside the four lists) and the
+  refresh command. Such a run also records the sample as it is then, the hashes of
+  `sample/profile` and `sample/app`, in `sample.txt` in its private folder;
 - the file is written only by `./refresh-sample-names.sh .runs/<run id>`, which
-  refuses a run whose private folder is not in `.runs`, whose `host.txt` records a
-  profile hash other than `sample/profile`'s as it is now (so a variant of the
-  sample, or any other profile, is refused), that was rejected for any reason but
+  refuses a run whose private folder is not in `.runs`, that has no `sample.txt` (any
+  other profile, a copy of the sample included) or whose `sample.txt` differs from
+  the sample as it is now, that was rejected for any reason but
   `sample_names_changed`, or whose lists do not match the stage's manifest. It
   checks that what it wrote decodes to the run's lists and prints counts only;
 - the names stay hexadecimal, so no scan reads them as text; no real name is

@@ -32,13 +32,42 @@ NAMES_LISTS="catalog profile private allow"
 # as sample/profile/leak-names.txt holds them), one per line.
 decode_names() { perl -lane 'BEGIN { $k = shift } print pack("H*", $F[1]) if @F == 2 && $F[0] eq $k' "$2" "$1"; }
 
-# names_differ DIR FILE: the lists of a names folder DIR that differ from FILE's, one
-# list per line, in order; a list missing from DIR differs.
-names_differ() {
+# encode_names DIR: sample/profile/leak-names.txt as refresh-sample-names.sh writes it
+# from the names folder DIR; fails when a list is missing.
+encode_names() {
   local l
+  cat <<'EOF'
+# The sample's names as a run of the sample wrote them (vm/names): one "LIST HEX" per
+# line, LIST one of catalog, profile, private, allow, HEX the name's bytes in
+# hexadecimal. Written only by refresh-sample-names.sh, from a run of this profile;
+# run.sh rejects a run of the sample whose lists differ (sample_names_changed).
+# tests/faults.sh decodes them to scan the slice offline. They are encoded so that no
+# scan reads them as text: the commit check scans this folder with another application's names.
+EOF
   for l in $NAMES_LISTS; do
-    [[ -f $1/$l.txt ]] && cmp -s "$1/$l.txt" <(decode_names "$2" "$l") || echo "$l"
+    [[ -f $1/$l.txt ]] || return 1
+    perl -lne 'BEGIN { $k = shift @ARGV } print "$k ", unpack("H*", $_)' "$l" "$1/$l.txt" || return 1
   done
+}
+
+# names_differ DIR FILE: how the names folder DIR differs from FILE, one item per line:
+# each list that differs (a list missing from DIR differs), in order, or, when the
+# lists agree, "lines outside the four lists" if FILE is not byte for byte what
+# encode_names writes from DIR. Prints nothing when they agree.
+names_differ() {
+  local l out=''
+  for l in $NAMES_LISTS; do
+    [[ -f $1/$l.txt ]] && cmp -s "$1/$l.txt" <(decode_names "$2" "$l") || out+=$l$'\n'
+  done
+  [[ -n $out ]] || cmp -s <(encode_names "$1") "$2" || out='lines outside the four lists'$'\n'
+  printf '%s' "$out"
+}
+
+# sample_identity: the sample as it is now, its profile and its application, as run.sh
+# records it (sample.txt in the private folder) for a run it takes for the sample's.
+sample_identity() {
+  echo "sha256 over sample/profile: $(tree_hash "$SLICE/sample/profile")"
+  echo "sha256 over sample/app: $(tree_hash "$SLICE/sample/app")"
 }
 
 # ac, battery or unknown.

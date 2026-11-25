@@ -19,8 +19,14 @@
 #
 # Every file's path is read as text too. In files and tree mode a path is read from the
 # folder named down (a file named on its own: its name; the slice's own files: from the
-# slice down), so where that folder sits on the machine is not read. In a range, the
-# paths git prints are read, from the repository's top down.
+# slice down), so where that folder sits on the machine is not read. A file reached a
+# second time by another path (named on its own and in a folder named, or through a
+# link) has that path read too; its content is read once. A symbolic link is listed like
+# a file and not followed as a folder: its own path and its text (the path it points to,
+# which is what git stores for it) are read, and the file it leads to is read when that
+# is a regular file outside the excluded folders; a link that leads to anything else, or
+# nowhere, is unreadable. In a range, the paths git prints are read, from the
+# repository's top down.
 #
 # In a range, the words git writes around the content are not read: the commit's hash,
 # the diff header's words (its paths are read), index and mode lines and the
@@ -53,15 +59,23 @@
 # case, and a private name as a token, and must find each exactly once, and nothing
 # in a line of English words.
 #
-# Prints counts only. Each hit goes to stderr as file:line (file:path for a hit in the
-# path) and the list and line of the name, never the name. Exits 1 on any hit,
-# unreadable file, list mismatch, failed self-test, or a range whose commits the scan
-# did not all meet.
+# Prints counts only. Each hit goes to stderr as PLACE:line (PLACE:path for a hit in
+# the path, PLACE:link for one in a link's text; range:line in a range) and the list
+# and line of the name, never the name; an unreadable file goes there as "unreadable:
+# PLACE". PLACE is the file's path on the machine, with every folder or file name in it
+# that holds a checked name (a private name inside other letters too) replaced by
+# [LIST#LINE] of that name; a masked path is followed by [inode N], so that
+# `find FOLDER -inum N` finds the file. A place that still holds a checked name after
+# that is printed as "[a place that holds a checked name] [inode N]". A folder that
+# cannot be listed (find's or git's error) fails the check without its place. Exits 1 on any hit,
+# unreadable file or folder, list mismatch, failed self-test, or a range whose commits
+# the scan did not all meet.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 EXCLUDES=()
 while [[ ${1:-} == --exclude ]]; do
-  EXCLUDES+=("$(cd "$2" && pwd -P)"); shift 2
+  d=$(cd "$2" 2>/dev/null && pwd -P) || { echo "leak check: a folder to exclude cannot be entered" >&2; exit 2; }
+  EXCLUDES+=("$d"); shift 2
 done
 NAMES=${1:?usage: leak-check.sh [--exclude DIR]... NAMES_DIR files PATH...|tree|range BASE..TIP}
 MODE=${2:?mode}
@@ -95,11 +109,14 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/mf-leak.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 list=$work/files
 # Each file goes on the list twice: its path as read, then its path on the machine.
-under() {  # PATH: a folder's files with their paths from the folder down; a file with its name
+# find's own messages would print a folder's path, so they go to a file, and any of
+# them fails the check below.
+listed() { { find "$1" \( -type f -o -type l \) -print0 2>>"$work/find-errors" || true; }; }
+under() {  # PATH: a folder's files and links with their paths from the folder down; a file with its name
   local p=$1 f
-  if [[ -d $p ]]; then
+  if [[ -d $p && ! -L $p ]]; then
     [[ $p == / ]] || p=${p%/}
-    find "$p" -type f -print0 | while IFS= read -r -d '' f; do printf '%s\0%s\0' "${f#"$p"/}" "$f"; done
+    listed "$p" | while IFS= read -r -d '' f; do printf '%s\0%s\0' "${f#"$p"/}" "$f"; done
   else
     printf '%s\0%s\0' "${p##*/}" "$p"
   fi
@@ -110,8 +127,8 @@ case $MODE in
     for p in "$@"; do under "$p"; done > "$list"
     ;;
   tree)
-    { git -C "$HERE" ls-files -z --cached --others --exclude-standard -- . | while IFS= read -r -d '' f; do printf '%s\0%s\0' "$f" "$HERE/$f"; done
-      [[ -d $HERE/results ]] && find "$HERE/results" -type f -print0 | while IFS= read -r -d '' f; do printf '%s\0%s\0' "${f#"$HERE"/}" "$f"; done
+    { git -C "$HERE" ls-files -z --cached --others --exclude-standard -- . 2>>"$work/find-errors" | while IFS= read -r -d '' f; do printf '%s\0%s\0' "$f" "$HERE/$f"; done
+      [[ -d $HERE/results ]] && listed "$HERE/results" | while IFS= read -r -d '' f; do printf '%s\0%s\0' "${f#"$HERE"/}" "$f"; done
       for p in "$@"; do under "$p"; done
     } > "$list"
     ;;
@@ -133,10 +150,14 @@ case $MODE in
     ;;
   *) echo "leak check: unknown mode" >&2; exit 2 ;;
 esac
+if [[ -s $work/find-errors ]]; then
+  echo "leak check: a folder could not be listed (its place is not printed: it may hold a name)" >&2; exit 1
+fi
 
 perl -e '
   use strict; use warnings;
   use Cwd qw(realpath);
+  use File::Basename qw(dirname basename);
   my ($names, $dict, $list, $work, @excl) = @ARGV;
   sub norm { my $s = lc shift; $s =~ s/[_-]//g; return $s }
   my %dict;
@@ -182,6 +203,24 @@ perl -e '
         push @$hits, "$where $t" if defined $t;
       }
     }
+  }
+  # The place printed for a file: its path with each folder or file name in it that
+  # holds a checked name masked, followed then by its inode. A private name is masked
+  # inside other letters too, though only a whole token of it is a hit.
+  my $all = join("|", map { quotemeta } sort { length($b) <=> length($a) } keys %{{ %sub, %tok }});
+  my $re_all = length $all ? qr/($all)/ : undef;
+  sub tag_of { my $n = norm($_[0]); return ($re_all && $n =~ $re_all) ? ($tok{$1} // $sub{$1}) : undef }
+  sub place {
+    my $p = shift;
+    my $masked = 0;
+    my $out = join "/", map { my $t = length($_) ? tag_of($_) : undef; defined $t ? do { $masked = 1; "[$t]" } : $_ }
+      split m{/}, $p, -1;
+    my $ino = (lstat $p)[1];
+    my $at = defined $ino ? "[inode $ino]" : "";
+    $out .= $at if $masked;
+    return $out unless defined tag_of($out);
+    my $none = "[a place that holds a checked name]";
+    return defined tag_of("$none $at") ? $none : "$none $at";
   }
   # Self-test.
   my $ok = ($plant_sub || $plant_tok) ? 1 : 0;
@@ -277,17 +316,32 @@ perl -e '
     printf "commits scanned: %d\n", $met;
     if ($met != $commits) { $miscount = 1; print STDERR "leak check: the scan met $met commits of the $commits the range holds\n" }
   } else {
-    my %seen;
+    # A path is read once for each place it is listed at (tree mode can list a file
+    # under the same path twice); a file content once.
+    my (%read_path, %read_link, %read_file, %counted);
     for (my $i = 0; $i < @paths; $i += 2) {
       my ($rel, $p) = @paths[$i, $i + 1];
+      # Where the entry itself is, a link not followed; the exclusion goes by that.
+      my $d = realpath(dirname($p));
+      my $loc = defined $d ? ($d eq "/" ? "" : $d) . "/" . basename($p) : $p;
+      if (grep { index($loc, "$_/") == 0 } @excl) { $excluded++ unless $counted{"x$loc"}++; next }
+      next if $read_path{"$loc\0$rel"}++;
+      my $at = place($p);
+      scan_line($rel, "$at:path", \@hits);
+      if (-l $p && !$read_link{$loc}++) {
+        my $to = readlink $p;
+        if (defined $to) { scan_line($to, "$at:link", \@hits) } else { $unreadable++; print STDERR "unreadable: $at\n" }
+      }
       my $r = realpath($p);
-      if (!defined $r || !-f $r || !-r $r) { $unreadable++; print STDERR "unreadable: $p\n"; next }
-      next if $seen{$r}++;
-      if (grep { index($r, "$_/") == 0 } @excl) { $excluded++; next }
-      scan_line($rel, "$p:path", \@hits);
-      open my $fh, "<", $r or do { $unreadable++; next };
+      if (!defined $r || !-f $r || !-r $r) {
+        unless ($counted{"u$loc"}++) { $unreadable++; print STDERR "unreadable: $at\n" }
+        next;
+      }
+      next if grep { index($r, "$_/") == 0 } @excl;
+      next if $read_file{$r}++;
+      open my $fh, "<", $r or do { $unreadable++; print STDERR "unreadable: $at\n"; next };
       my $ln = 0;
-      while (my $line = <$fh>) { $ln++; scan_line($line, "$p:$ln", \@hits) }
+      while (my $line = <$fh>) { $ln++; scan_line($line, "$at:$ln", \@hits) }
       close $fh;
       $scanned++;
     }

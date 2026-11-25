@@ -4,10 +4,13 @@
 #   ./refresh-sample-names.sh RUN_FOLDER
 #
 # RUN_FOLDER is the run's private folder, .runs/<run id>. It is refused unless it is a run
-# of this directory's own sample profile, as the profile is now (its folder is in .runs,
-# and the profile's sha256 in its host.txt is that of sample/profile); unless the run was
-# accepted or rejected only for sample_names_changed; and unless its names lists match
-# the manifest the stage wrote with them. Prints counts only, never a name.
+# of this directory's own sample, as the sample is now: its folder is in .runs, and
+# run.sh took its profile for the sample's (by the profile's path, as for the names
+# comparison) and recorded sample/profile and sample/app in its sample.txt as they are
+# now; unless the run was accepted or rejected only for sample_names_changed; and unless
+# its names lists match the manifest the stage wrote with them. The file is written by
+# encode_names (lib.sh), which is what a run of the sample compares it with. Prints
+# counts only, never a name.
 set -euo pipefail
 
 SLICE=$(cd "$(dirname "$0")" && pwd -P)
@@ -21,9 +24,9 @@ refuse() { echo "refresh-sample-names: refusing: $*" >&2; exit 1; }
 [[ -d $1 ]] || refuse "no such folder"
 RUN=$(cd "$1" && pwd -P)
 [[ $(dirname "$RUN") == "$SLICE/.runs" ]] || refuse "not a run of this directory's sample (its folder is not in .runs)"
-recorded=$(sed -n "s/^sha256 over the profile's files: //p" "$RUN/out/host.txt" 2>/dev/null || true)
-[[ -n $recorded && $recorded == "$(tree_hash "$PROFILE")" ]] \
-  || refuse "not a run of this directory's sample profile as it is now"
+[[ -f $RUN/sample.txt ]] || refuse "not a run of this directory's sample (run.sh did not take its profile for the sample's)"
+[[ $(cat "$RUN/sample.txt") == "$(sample_identity)" ]] \
+  || refuse "not a run of this directory's sample as it is now (sample/profile and sample/app)"
 acceptance=$(cat "$RUN/acceptance.txt" 2>/dev/null || true)
 [[ $acceptance == accepted || $acceptance == $'rejected:\n  sample_names_changed' ]] \
   || refuse "the run was not accepted, or was rejected for a reason other than sample_names_changed"
@@ -37,17 +40,7 @@ done
 
 tmp=$(mktemp "$PROFILE/.leak-names.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
-{
-  cat <<'EOF'
-# The sample's names as a run of the sample wrote them (vm/names): one "LIST HEX" per
-# line, LIST one of catalog, profile, private, allow, HEX the name's bytes in
-# hexadecimal. Written only by refresh-sample-names.sh, from a run of this profile;
-# run.sh rejects a run of the sample whose lists differ (sample_names_changed).
-# tests/faults.sh decodes them to scan the slice offline. They are encoded so that no
-# scan reads them as text: the commit check scans this folder with another application's names.
-EOF
-  for l in $NAMES_LISTS; do perl -lne 'BEGIN { $k = shift @ARGV } print "$k ", unpack("H*", $_)' "$l" "$names/$l.txt"; done
-} > "$tmp"
+encode_names "$names" > "$tmp"
 [[ -z $(names_differ "$names" "$tmp") ]] || refuse "the encoded file does not decode to the run's lists"
 chmod 644 "$tmp"
 mv "$tmp" "$FILE"
