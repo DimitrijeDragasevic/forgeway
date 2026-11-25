@@ -1,0 +1,144 @@
+// Stage D's browser side (stage_cd.py, StageD): the session's pages through slice 4's harness
+// (measurements/browser-determinism/harness, copied to /opt/mf-cd/harness), unchanged. Each command is one process:
+//   node stage_d.cjs CONFIG discover OUT            each page live once: its title, its text length, the login's status
+//   node stage_d.cjs CONFIG record HAR WORK         the live visits, recorded as slice 4's record-har.js does, interleaved;
+//                                                    the recordings chosen by its recordings.js into HAR/
+//   node stage_d.cjs CONFIG run tryout|long ARGS... slice 4's run.js with ARGS
+//   node stage_d.cjs CONFIG table RUNS TRYOUT HAR OUT  counts of the tryout and the long runs, as JSON
+// CONFIG (written by stage_cd.py, mode 0600): base, harness, settle_ms, visits, login (the request the page's own fetch
+// sends), pages: [{ letter, path, target, title }]. The harness's pages are replaced by these, named by letter: the
+// login page (A, no target), and each page of the session (target: its path), reached by logging in from the login
+// page and then navigating to the target. Everything written goes to the run's bulk folder; OUT of table holds counts,
+// letters, mode keys, recording names and classes only.
+'use strict';
+const fs = require('fs'), path = require('path');
+
+const [configPath, command, ...rest] = process.argv.slice(2);
+const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+process.env.BASE = cfg.base; // lib.js reads it when first required
+const H = cfg.harness;
+const L = require(path.join(H, 'lib'));
+
+// The login as the page's fetch sends it; window.__mf holds 0 until it is answered, then the status (300 for a
+// redirect, which fetch does not follow here), -1 for a network failure.
+function loginFlow(target, login) {
+  return async (page, t) => {
+    await page.evaluate(spec => {
+      window.__mf = 0;
+      fetch(spec.path, { method: spec.method, headers: spec.headers, body: spec.body, credentials: 'same-origin', redirect: 'manual' })
+        .then(r => { window.__mf = r.type === 'opaqueredirect' ? 300 : r.status; }, () => { window.__mf = -1; });
+    }, login);
+    await t.after(() => window.__mf !== 0, L.NAV_VT_MS);
+    const status = await page.evaluate(() => window.__mf);
+    if (!loginAccepted(status, login.expect_status)) throw new Error('login answered with status ' + status);
+    await t.nav(L.BASE + target);
+  };
+}
+const loginAccepted = (status, expected) => status === expected || (status === 300 && expected >= 300 && expected < 400);
+
+// Replaces the harness's pages, in place (every harness module holds the same object).
+function setPages() {
+  for (const k of Object.keys(L.PAGES)) delete L.PAGES[k];
+  for (const p of cfg.pages) {
+    L.PAGES[p.letter] = { path: p.path, title: p.title || '', settle: cfg.settle_ms, varies: [],
+      ...(p.target ? { flow: loginFlow(p.target, cfg.login) } : {}) };
+  }
+}
+
+async function discover(out) {
+  const found = [];
+  const browser = await L.chromium.launch(L.launchOptions('full'));
+  try {
+    for (const p of cfg.pages) {
+      const ctx = await browser.newContext(L.CONTEXT);
+      const page = await ctx.newPage(), t = L.realDriver(page);
+      const row = { letter: p.letter, title: '', body_chars: 0, login_ok: 1 };
+      try {
+        await t.nav(L.BASE + p.path);
+        if (p.target) await L.PAGES[p.letter].flow(page, t, false);
+        await t.adv(cfg.settle_ms);
+        row.title = await page.title();
+        row.body_chars = await page.evaluate(() => (document.body ? document.body.innerText.trim().length : 0));
+      } catch (e) {
+        row.login_ok = 0;
+        row.error = String(e.message).split('\n')[0];
+      }
+      found.push(row);
+      await ctx.close();
+    }
+  } finally { await browser.close().catch(() => {}); }
+  fs.writeFileSync(out, JSON.stringify(found) + '\n');
+}
+
+async function record(harDir, work) {
+  const { recordVisit } = require(path.join(H, 'record-har'));
+  const R = require(path.join(H, 'recordings'));
+  const names = Object.keys(L.PAGES), series = Object.fromEntries(names.map(n => [n, []]));
+  for (let v = 0; v < cfg.visits; v++) for (const name of names) {
+    fs.mkdirSync(path.join(work, name), { recursive: true });
+    const file = path.join(work, name, `v${String(v).padStart(3, '0')}.har`);
+    series[name].push({ visit: v, file, har: await recordVisit(name, file) });
+  }
+  const rec = { visits: cfg.visits, features: R.FEATURES.map(({ id, text }) => ({ id, text })), pages: {} };
+  for (const [name, vs] of Object.entries(series)) {
+    const c = R.choose(vs);
+    fs.mkdirSync(path.join(harDir, name), { recursive: true });
+    for (const o of c.orders) fs.copyFileSync(vs[o.visits[0]].file, path.join(harDir, name, o.rec + '.har'));
+    rec.pages[name] = c;
+  }
+  fs.writeFileSync(path.join(harDir, 'recordings.json'), JSON.stringify(rec, null, 1) + '\n');
+}
+
+function runHarness(args) {
+  process.argv = [process.argv[0], path.join(H, 'run.js'), ...args];
+  require(path.join(H, 'run.js')); // runs at require time and exits non-zero on a failure
+}
+
+// Counts only. kinds: per kind of run ('passed', or the failure kind of run-one.js), how many.
+function table(runsDir, tryoutFile, harDir, out) {
+  const C = require(path.join(H, 'cells')), T = require(path.join(H, 'table'));
+  const rec = JSON.parse(fs.readFileSync(path.join(harDir, 'recordings.json'), 'utf8'));
+  const pages = Object.keys(L.PAGES), modes = L.MODE_KEYS;
+  const kindsOf = rows => rows.reduce((k, r) => { const x = r.error ? r.errorKind || 'error' : 'passed'; k[x] = (k[x] || 0) + 1; return k; }, {});
+  const result = { modes, pages, cells: [], expected_cells: null, tryout: null };
+  if (fs.existsSync(tryoutFile)) {
+    const tr = JSON.parse(fs.readFileSync(tryoutFile, 'utf8')).cells, verdicts = {}, kinds = {};
+    for (const t of tr) {
+      verdicts[t.tried] = (verdicts[t.tried] || 0) + 1;
+      for (const s of [t.counts, t.first ? t.first.counts : {}]) for (const [k, n] of Object.entries(s)) kinds[k] = (kinds[k] || 0) + n;
+    }
+    result.tryout = { cells: tr.length, left_out: C.leftOut(tr).length, stops: C.stops(tr).length,
+      tried_twice: C.triedTwice(tr).length, verdicts, kinds };
+    if (!C.stops(tr).length) result.expected_cells = C.expectedCells(C.cellsOf(rec, pages, modes), tr).length;
+  }
+  const runsFile = path.join(runsDir, 'runs.jsonl'), byCell = new Map();
+  if (fs.existsSync(runsFile)) {
+    for (const line of fs.readFileSync(runsFile, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      const r = JSON.parse(line), id = C.cellId(r);
+      if (!byCell.has(id)) byCell.set(id, []);
+      byCell.get(id).push(r);
+    }
+  }
+  for (const rows of byCell.values()) {
+    const r0 = rows[0];
+    result.cells.push({ page: r0.page, mode: r0.mode, rec: r0.rec, class: r0.class, runs: rows.length,
+      failed: rows.filter(r => r.error).length, kinds: kindsOf(rows), stats: T.stats(rows) });
+  }
+  const order = (a, b) => pages.indexOf(a.page) - pages.indexOf(b.page) || modes.indexOf(a.mode) - modes.indexOf(b.mode)
+    || String(a.rec).localeCompare(String(b.rec), 'en', { numeric: true });
+  result.cells.sort(order);
+  fs.writeFileSync(out, JSON.stringify(result) + '\n');
+}
+
+setPages();
+const commands = {
+  discover: () => discover(rest[0]),
+  record: () => record(rest[0], rest[1]),
+  run: () => runHarness(rest),
+  table: () => table(rest[0], rest[1], rest[2], rest[3]),
+};
+if (!commands[command]) { console.error('usage: stage_d.cjs CONFIG discover|record|run|table ...'); process.exit(2); }
+Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(1); });
+
+module.exports = { loginAccepted };

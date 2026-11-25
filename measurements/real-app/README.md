@@ -1,6 +1,9 @@
-# Real application, stage A
+# Real application, stages A, C and D
 
-Stage A of slice 5 of [the measurement plan](../../docs/plans/fork-replay-measurements.md#slice-5-real-app).
+Stages A, C and D of slice 5 of [the measurement plan](../../docs/plans/fork-replay-measurements.md#slice-5-real-app).
+Stage A is described first; [stage C](#stage-c-record-and-replay) and
+[stage D](#stage-d-the-pages-in-the-browser-modes) build on it and have sections of
+their own.
 
 ## Question
 
@@ -28,11 +31,13 @@ are not committed.
 ./run.sh --quick                    # the sample application, two of every loop a full run repeats
 ./run.sh                            # the sample application, full run
 ./run.sh --profile DIR [--quick]    # another application, described by the profile in DIR
+./run.sh --stage c|d [--quick] [--profile DIR]  # stage C or D (stage A is --stage a, the default)
 tests/faults.sh [--vm]              # the fault tests (below)
 tests/fullrun.sh                    # run.sh's full-run path against stand-ins (below)
 python3 -I tests/test_diffclass.py  # the comparison's tests
 python3 -I tests/test_states.py     # the tests of the comparison between restores
 python3 -I tests/test_stage.py      # the install record, the stage's end, the summary's words
+python3 -I tests/test_stage_cd.py   # stages C and D: every acceptance rule, both stages against stand-ins
 ./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
 ./refresh-sample-names.sh .runs/ID  # rewrites sample/profile/leak-names.txt from a run of the sample (below)
 ```
@@ -42,8 +47,11 @@ of macOS too.
 
 Requirements on the host: Lima 2.x with the vz driver, `jq`, `perl`, and mains power.
 Nothing is installed on the host. The first run creates the VM `mf-real-app` from
-`lima.yaml` and its 60 GiB data disk `mf-real-app-data`. The tools inside the VM are
-installed by `guest/setup.sh` in a window with the route open (below).
+`lima.yaml` and its 60 GiB data disk `mf-real-app-data`. Stages C and D run on a VM of
+their own, `mf-real-app-cd`, made from the same `lima.yaml` with the data disk
+`mf-real-app-cd-data`. The tools inside the VM are installed by `guest/setup.sh` in a
+window with the route open (below), and those of stages C and D by
+`guest/setup-cd.sh`.
 
 Each run has an id and a private folder: `<notes_dir>/<run id>` for a profile that
 names `notes_dir` (required for a profile outside this directory), `.runs/<run id>`
@@ -95,13 +103,15 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
 - `pmset -g log` shows a sleep between start and end, or cannot be read;
 - the host was not on mains power at the end;
 - a fault was injected (`MF_FAULT`, for the fault tests);
-- for a full run: a `limactl list` sample failed, showed `mf-real-app` not Running,
+- for a full run: a `limactl list` sample failed, showed the stage's VM not Running,
   showed another machine Running, or showed battery power; or files in this
   directory changed during the run.
 
-An accepted full run replaces `results/<profile name>/full/`. An accepted quick run
-of the sample goes to `results/sample/quick/`, which git ignores; a quick run of
-another profile stays in its private folder.
+An accepted full run replaces `results/<profile name>/full/` (stage A) or
+`results/<profile name>/stage-c/full/` and `.../stage-d/full/`. An accepted quick run
+of the sample goes to `results/sample/quick/` (or `results/sample/stage-c/quick/` and
+`.../stage-d/quick/`), which git ignores; a quick run of another profile stays in its
+private folder.
 
 ## The VM and its route out
 
@@ -128,6 +138,8 @@ it.
 The route is open only in windows that `run.sh` opens and closes itself:
 
 - setup, once per VM;
+- the setup of stages C and D (`setup-cd`), on their VM, whenever `setup-cd.sh` or
+  slice 3's tools changed;
 - installing the application's dependencies: in every full run, and in a quick run
   when the source, the install command or the Node version changed, or the last
   install did not complete;
@@ -287,6 +299,131 @@ A quick run makes two of everything a full run repeats: builds, restores, timed
 runs, statement-count runs, pairs and browser runs. So no loop's second round, and
 no comparison between restores, runs for the first time in a full run.
 
+## Stages C and D: what they share
+
+Both stages are `guest/stage_cd.py`, run as a unit `mf-stage-c-<run id>` or
+`mf-stage-d-<run id>` on `mf-real-app-cd`, with `run.sh`'s path, cleanup, leak check,
+vocabulary check and acceptance unchanged. Each makes the reference state as stage A
+does (method, steps 1 to 4: build, restore, schema check and prepare, golden), then
+runs its own phases instead of stage A's steps 5 to 10. Stage A's write check and
+state check (`writes_login_only`, `state_matches_golden`) apply after each of their
+server runs that has a database.
+
+**Other slices' tools.** `run.sh` copies slice 3's sources and `vm/bench.py`
+(`measurements/record-replay`) and slice 4's harness
+(`measurements/browser-determinism/harness`) into `/opt/mf-cd` in the VM at every
+run. Slice 4 is not on this branch yet, so its harness is read from its commit
+(`SLICE4_COMMIT` in `run.sh`) when its folder is missing. `guest/setup-cd.sh`, run in
+a route window, builds slice 3's boundary (Go) and its clock and random preload
+library (C), and installs the Playwright version slice 4 measured with (1.65.1) and
+its Chromium builds. Its marker names a hash of `setup-cd.sh` and slice 3's tools, so
+a change to either runs it again. The stage checks that every tool is there
+(`tools_present`).
+
+**Fresh copies.** Every server run starts from a fresh copy of the reference state:
+the database and the application's directory as the golden snapshots hold them
+(stage A's restore path). The method is `FRESH_COPY_METHODS[FRESH_COPY]` in
+`stage_cd.py`; stage B's ways of making a copy plug in there. `summary.md` gives the
+copy's time.
+
+**Private data.** Every recording, response, HAR file, screenshot and page goes to the
+run's bulk folder in the VM (`/data/private/<profile>/<run id>.bulk`). `run.sh` never
+fetches it, and the scrub removes it with the rest of the subject's data. The outputs
+hold counts, sizes, times, hashes, step and page letters, and mode names. For stages
+C and D a profile's `notes_dir` must be outside this repository; `run.sh` refuses it
+otherwise.
+
+## Stage C: record and replay
+
+Recordings, 2 in a quick run and 10 in a full one. Each runs the profile's HTTP
+session (the login and the steps, with the login's `Origin` fixed so every run sends
+the same bytes) three times, in an order that rotates by recording, each from a
+fresh copy:
+
+- **direct**: no boundary;
+- **record**: through slice 3's boundary, which proxies the requests (port 8080 to the
+  application on 8081) and the database (5433 to PostgreSQL) and records both;
+- **record with control**: the same, with slice 3's preload library recording the
+  application's clock reads and random bytes.
+
+A recording is whole (`recording_complete`) when the boundary wrote it on its TERM,
+the ready path answered 200, every request of the session is in it, and the
+application's database traffic went through it; with the control also when the
+library counted clock or random reads and wrote its log. **What recording costs** is
+each step's median latency in the three arms, and the difference.
+
+Each recording made with the control is then replayed in six arms, each from a fresh
+start of the server:
+
+| arm | database | clock and random |
+|---|---|---|
+| fresh | a fresh copy, behind the boundary's replay | real |
+| fresh with control | the same | answered from the recording |
+| canary clock | the same | the clock real, random from the recording |
+| canary random | the same | random real, the clock from the recording |
+| no database | none: `guest/pg_standin.py` answers from the recording alone | real |
+| no database with control | the same | answered from the recording |
+
+Every response is compared with the recorded one by stage A's comparison
+(`guest/diffclass.py`; method, step 8), with the proxies' own headers (`Connection`,
+`Content-Length` and the like) left out. A step the replay did not reach is compared
+with an empty response. `summary.md` gives, per arm and per step, the responses
+identical and the difference units by source (status, listed headers by name, other
+headers, declared parts, unexplained body segments), and, for the arms with a
+database, the database messages that differ from the recording, by count. Their
+types go to the private notes. The arms with the control show how many differences
+remain once the clock and random numbers are controlled; the canaries show that the
+comparison sees what the control removes.
+
+The stand-in listens where the database's proxy would, with PostgreSQL stopped. Each
+connection of the application follows one unused recorded connection, one whose first
+message is the same bytes if there is one. After each message of the application the
+stand-in sends the recorded answers up to the next recorded message of the
+application, whatever it sent; nothing is computed. It counts the connections it
+served, those left without a recorded one, and the application's messages as
+recorded, differing, and past the recorded connection's end (which closes the
+connection). With no control the application's password exchange differs from the
+recorded one (its nonce is random), so the recorded answer is wrong; that arm's
+figures show it, as a result, not a failure.
+
+Checks: `replay_controlled` (the control answered reads from the recording, and the
+application did not open the random devices around it); `canaries_live` (each
+canary's real source was really read); `replay_no_database` (the stand-in served a
+connection and ended every thread, nothing listened on the database's port and no
+PostgreSQL ran); `runs_complete` (every recording was replayed in every arm, so a recording that is
+not whole fails it). The arms with no database start from a fresh copy of the
+application's directory only.
+
+## Stage D: the pages in the browser modes
+
+The pages are the login page (A) and every step of the session that is not a JSON
+request, named by the step's letter, with the path the live session reached it at.
+One server run, from a fresh copy, serves the whole stage:
+
+1. **Pages.** The HTTP session runs once (`session_steps` as in stage A). Each page is
+   then opened live once by `guest/stage_d.cjs`: the login page as it is, every other
+   page by logging in from the login page with the profile's HTTP login sent by the
+   page's own `fetch`, then navigating to the page. Each must have a title and text,
+   and its login must be answered as the profile states (`pages_load_live`).
+2. **Visits.** Each page is visited live 5 times in a quick run and 40 in a full one,
+   pages interleaved, each recorded as a HAR file as slice 4's `record-har.js` does.
+   Slice 4's `recordings.js` sorts the visits by request order and chooses the
+   recordings the replay modes answer from; every page needs one
+   (`recordings_made`).
+3. **Tryout.** Slice 4's `run.js tryout`, 2 tries per cell in a quick run and 3 in a
+   full one: the cells that stall or fail are left out of the long runs. The tryout
+   must end without stopping the run (`tryout_settled`).
+4. **Long runs.** Slice 4's `run.js long`, 2 runs per cell in a quick run and 100 in a
+   full one, for every page, mode and recording the tryout kept. Every kept cell must
+   have run, with every run (`runs_complete`).
+
+The modes are slice 4's (its README, "Modes"), with its harness unchanged; only its
+pages are replaced by the session's. `summary.md` gives the pages and their visits by
+request-order class, the tryout's verdicts, and per page, mode and recording, for the
+screenshot, the serialised page, the request order, the console and all four: the
+runs identical to the first, the largest group of identical runs, and the number of
+distinct outcomes. A failed run is an outcome of its own.
+
 ## Deviation: the dump is older than the source
 
 The development database records fewer of the source's migration files than the
@@ -319,13 +456,15 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
 - `host.txt`: the host, the run's times, the commit, the uncommitted-file counts at
   start and end, a hash over this directory's tracked files except `results/` and
   this README, one over the profile's files, power at both ends, sleep entries, and
-  the machine samples (this slice's machines by name, others as a count);
+  the machine samples (this slice's machines by name, others as a count); for stages
+  C and D also the stage and hashes over slice 3's tools and slice 4's harness as
+  copied into the VM;
 - `net-*.txt` and `route-windows.txt`;
 - `leak-check.txt`.
 
 The hashes in them cover: the dump file's bytes (`samples.jsonl`), this directory's
-tracked files except `results/` and this README, and the profile's files
-(`host.txt`). Nothing else is hashed into the results.
+tracked files except `results/` and this README, the profile's files, and for stages
+C and D the other slices' tools (`host.txt`). Nothing else is hashed into the results.
 
 Every word in them must be in `vocabulary.txt`. `vocab-check.sh files` checks that
 for every run. It reports counts only, and each offending place as file, line and
@@ -551,6 +690,21 @@ terminal (the strings of `summary_md`, both arms of a choice, the text of `say()
 the ids, kinds, keys and text values of checks and samples) is in the vocabulary,
 which is shown to find a word planted in each of those places.
 
+`tests/test_stage_cd.py` tests `guest/stage_cd.py` and `guest/pg_standin.py` without a
+VM. Every acceptance rule of stages C and D has a passing case and one failing case
+per condition. The stand-in is run over real sockets: the recorded answers and a
+message past the recording's end, the SSL request, a connection following the
+recorded one with the same first message, a connection with none left, and a
+connection still open at its stop. Both stages then run their
+phases against stand-ins for the boundary, the server, the clock and random library's
+counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
+their summaries read what their phases write, that every line of both summaries is
+run, and that every word of their outputs, and every fixed string of `stage_cd.py`,
+is in the vocabulary. A recording is named in the outputs by number only. Each helper
+a stage starts (the boundary, the stand-in, the server, the database, `stage_d.cjs`'s
+process group and its config file) is shown ended when a phase fails, and the bulk
+folder is shown to sit beside the private notes, not in them.
+
 `tests/fullrun.sh` runs `run.sh` without `--quick`, under `/bin/bash` (bash 3.2 on a
 Mac), so that no line of a full run executes for the first time in a full run. It
 copies the slice into a scratch git repository and puts stand-ins for `limactl`,
@@ -563,6 +717,14 @@ outside one. Its scenarios:
   own window; a quick run that reuses the install; a profile outside the slice, with
   a dump and a source archive, whose last message names the commit check; a quick
   run whose install is not current, which installs;
+- stages C and D: a quick run of stage C on its own VM, created with its own data
+  disk, with slice 3's tools and slice 4's harness copied in, the setup of stages C
+  and D run once in its own counted window and its marker named by its key, the
+  results in `results/sample/stage-c/quick/` and the stage named in `host.txt`, and
+  the recording the stage left in the bulk folder in the VM not fetched; a quick run
+  of stage D on that VM, which does not run the setup again; a change to slice 3's
+  sources, which changes the key and runs the setup again; and a profile whose
+  `notes_dir` is inside the repository, refused;
 - interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,
   scrubs the VM and stops it, in that order, exits 130 and writes nothing to
   `results/`; a second TERM during the cleanup's scrub is ignored and the VM is still
@@ -669,7 +831,21 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
 
 ## Not covered
 
-- Stages B to D (fork, record and replay on this setup) are later work in the plan.
+- Stage B (forking the running application) is later work in the plan; stages C and D
+  use stage A's restore path for their fresh copies until it lands.
+- Stage C's replays answer the application's clock and random reads through the
+  preload library only (`LD_PRELOAD`), not slice 3's tracer: a read the library does
+  not intercept stays real and shows as a difference. The requests the replays send
+  are compared through the responses only, not with the recording's inbound side.
+- Stage D logs in by the page's `fetch` of the profile's HTTP login, not through the
+  form (stage A's step 10 covers the form). Requests of a page to other hosts fail
+  with the route closed, in the live visits too, and Chromium's own background
+  traffic is counted with everything else in the VM.
+- No full run of stage C or D has been made. A full run of stage D is 100 runs per
+  page, mode and recording, hours of browser time.
+- Slice 4's harness read from its commit (`git archive`, while its folder is missing)
+  is run only by `run.sh` against the real repository; the offline full-run test gives
+  the folder.
 - Quick runs are not made alone; their timings are provisional.
 - A statement count is what PostgreSQL executed for the application's role between
   two steps, read 300 ms after the response. Statements the server runs later

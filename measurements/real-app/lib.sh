@@ -4,7 +4,7 @@
 # the rules that accept or reject a run. Sourced, with SLICE set to this directory.
 
 # The machines this program's slices use; any other Lima machine is only counted.
-SLICE_VMS="mf-real-app mf-database-fork mf-compute-fork mf-record-replay mf-browser-determinism"
+SLICE_VMS="mf-real-app mf-real-app-cd mf-database-fork mf-compute-fork mf-record-replay mf-browser-determinism"
 
 # Slice files, tracked and untracked but not ignored, NUL-separated, relative to SLICE.
 slice_files() { git -C "$SLICE" ls-files -z --cached --others --exclude-standard -- . | LC_ALL=C sort -zu; }

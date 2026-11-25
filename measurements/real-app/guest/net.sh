@@ -103,7 +103,7 @@ case "${1:-}" in
     if pgrep -x postgres >/dev/null || pgrep -u mfapp >/dev/null; then
       echo "[net] refusing to open the route: a database or application process is running" >&2; exit 1
     fi
-    if [ -n "$(systemctl list-units --no-legend --state=active 'mf-stage-a-*' 2>/dev/null)" ]; then
+    if [ -n "$(systemctl list-units --no-legend --state=active 'mf-stage-*' 2>/dev/null)" ]; then
       echo "[net] refusing to open the route: a stage is running" >&2; exit 1
     fi
     if [ -n "$(ls -A /data/dumps 2>/dev/null)" ]; then
