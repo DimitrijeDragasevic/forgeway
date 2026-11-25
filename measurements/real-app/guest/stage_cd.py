@@ -1,0 +1,952 @@
+"""Stages C and D of the real-app measurement, built on stage A (mf.py). Runs as root in
+the VM, like mf.py.
+
+  stage_cd.py stage-c PROFILE_DIR quick|full RUN_NAME
+  stage_cd.py stage-d PROFILE_DIR quick|full RUN_NAME
+
+Both stages first make the application's reference state the way stage A does (build,
+dump, restore, golden), then:
+
+  stage C  records the HTTP session at slice 3's boundary (measurements/record-replay):
+           the application's database traffic through the boundary's proxy, and its
+           clock and random reads through slice 3's preload library. Each recording is
+           then replayed against a fresh copy of the reference state, and against the
+           recording alone with no database (pg_standin.py), with and without the clock
+           and random control; the responses are compared with the recorded ones
+           (diffclass.py). Recording's cost is the same session's latency with no
+           boundary, with the boundary, and with the boundary and the control.
+  stage D  runs the session's pages through slice 4's browser modes
+           (measurements/browser-determinism/harness), driven by stage_d.cjs: live
+           visits recorded as HAR files, a tryout, then the long runs, and counts per
+           page, mode and recording of how many runs gave identical outcomes.
+
+Every recording, response, HAR file, screenshot and page goes to the run's bulk folder
+(PRIVATE.bulk, beside the private notes, removed by scrub); the outputs hold counts,
+sizes, times and hashes only. A fresh copy is made by FRESH_COPY_METHODS[FRESH_COPY],
+the point where another way of making one plugs in.
+"""
+from __future__ import annotations
+
+import collections
+import copy
+import importlib.util
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # python3 -I puts no script folder on the path
+
+import diffclass  # noqa: E402
+import mf  # noqa: E402
+import pg_standin  # noqa: E402
+import session_http  # noqa: E402
+
+# Where run.sh puts slice 3's and slice 4's tools and setup-cd.sh builds them.
+CD = "/opt/mf-cd"
+BOUNDARY = f"{CD}/boundary"
+LIBCTL = f"{CD}/libctl.so"
+BENCH = f"{CD}/record-replay/vm/bench.py"
+HARNESS = f"{CD}/harness"
+BROWSERS = f"{CD}/browsers"
+STAGE_D_JS = f"{HERE}/stage_d.cjs"
+D_CONFIG = "/var/lib/mf/secrets/stage-d.json"
+APP_USER = "mfapp"
+
+# The boundary's fixed ports (slice 3, cmd/boundary): the inbound proxy listens on P_IN
+# and forwards to the application on P_APP; the database proxy (or the stand-in) listens
+# on P_PG and forwards to PostgreSQL on mf.PGPORT; the downstream proxy listens on P_DOWN.
+P_IN, P_APP, P_PG, P_DOWN = 8080, 8081, 5433, 9100
+# Every run of the session sends the login's Origin as a recording sent it, so that the
+# request bytes do not depend on which port the session went to.
+RECORD_ORIGIN = f"http://127.0.0.1:{P_APP}"
+# Headers a proxy may drop, add or rewrite (the boundary's own list): left out of every
+# comparison of responses.
+HOP_HEADERS = frozenset(h.lower() for h in ("Connection", "Keep-Alive", "Transfer-Encoding", "Content-Length",
+                                             "Upgrade", "Proxy-Connection", "Te", "Trailer"))
+# Headers the browser sets itself: left out of stage D's login request.
+FORBIDDEN_HEADERS = frozenset(("origin", "host", "cookie", "content-length", "connection", "referer"))
+
+# Merged over mf.MODES (whose builds and restores the stages share with stage A).
+CD_MODES = {
+    "quick": {"recordings": 2, "visits": 5, "tries": 2, "runs": 2, "conc": 2, "node_timeout_s": 1200},
+    "full": {"recordings": 10, "visits": 40, "tries": 3, "runs": 100, "conc": 2, "node_timeout_s": 6 * 3600},
+}
+
+# The ways of making a fresh copy of the reference state: each leaves the application's
+# directory and the database as the golden snapshots hold them, with the database
+# started. Stage A's restore path is the snapshot of both.
+FRESH_COPY_METHODS = {"restore": lambda st: st.reset(cold=False)}
+FRESH_COPY = "restore"
+
+BASE_CHECKS = tuple(c for c in mf.CHECK_IDS if c not in ("browser_steps", "browser_not_redirected"))
+
+# Stage C. Recording arms: the session with no boundary, through the boundary, and
+# through the boundary with the clock and random control recording. Replay arms, each
+# answering from one recording made with the control: (database, control environment).
+RECORD_ARMS = ("direct", "record", "record_ctl")
+REPLAY_ARMS = (
+    ("fresh", True, None),
+    ("fresh_ctl", True, {}),
+    ("canary_clock", True, {"CTL_CLOCK": "pass"}),
+    ("canary_random", True, {"CTL_RANDOM": "pass"}),
+    ("no_db", False, None),
+    ("no_db_ctl", False, {}),
+)
+CANARY_COUNTER = {"canary_clock": "wall_real", "canary_random": "random_real"}
+CTL_COUNTERS = ("wall_reads", "wall_replayed", "wall_real", "wall_exhausted", "random_calls", "random_replayed",
+                "random_real", "random_exhausted", "other_clock_reads", "random_dev_opens")
+
+# Stage D. Kinds of a failed browser run (slice 4, run-one.js and lib.js orderedReplay)
+# and the tryout's verdicts (cells.js); anything else is counted as "other".
+RUN_KINDS = ("passed", "stall", "unrecorded", "fulfil", "error")
+VERDICTS = ("passed", "stalled", "mixed", "other")
+SIGNALS = ("shot", "dom", "requests", "console", "all")
+CLASSES = ("none", "R", "X", "R+X")
+
+
+def load_bench(path=None):
+    """Slice 3's bench.py as a module, for its listening, stats and message helpers."""
+    spec = importlib.util.spec_from_file_location("mf_bench", path or BENCH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def app_ids():
+    pw = pwd.getpwnam(APP_USER)
+    return pw.pw_uid, pw.pw_gid
+
+
+def end_process(proc, timeout=30.0):
+    """Ends a helper: TERM, then KILL after timeout. True when it was still running and
+    ended on the TERM with exit 0 (the boundary writes its recording on the TERM)."""
+    clean = False
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            clean = proc.wait(timeout) == 0
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    log = getattr(proc, "mf_log", None)
+    if log:
+        log.close()
+    return clean
+
+
+def ctl_stats(bench, path):
+    """The preload's counts (bench.read_stats), or {} when the file is missing or shorter
+    than the counts (the preload never ran)."""
+    try:
+        return bench.read_stats(path) or {}
+    except struct.error:
+        return {}
+
+
+def jsonl(path):
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def normalized(rec):
+    """A session record as diffclass compares it, without the hop headers."""
+    return {"status": rec["status"], "body": rec["body"],
+            "headers": [(k, v) for k, v in rec["headers"] if k.lower() not in HOP_HEADERS]}
+
+
+MISSING = {"status": 0, "headers": [], "body": b""}
+
+
+def compare_session(ref, got, declared):
+    """Per step of the reference session: diffclass's comparison of the replayed response
+    with the recorded one, its difference units and whether it is identical. A step the
+    replay did not reach is compared with an empty response."""
+    out = []
+    for i, r in enumerate(ref):
+        g = got[i] if i < len(got) and got[i]["step"] == r["step"] else MISSING
+        a, b = normalized(r), normalized(g)
+        cmp = diffclass.compare(a, b, declared[i] if i < len(declared) else [])
+        units = (cmp["status_differs"] + sum(cmp["headers"].values()) + cmp["header_other"] + sum(cmp["declared"])
+                 + cmp["unexplained"])
+        identical = int(not cmp["status_differs"] and not cmp["headers"] and not cmp["header_other"]
+                        and cmp["body_identical"])
+        out.append({"step": r["step"], "identical": identical, "units": units, **cmp})
+    return out
+
+
+# ---------------------------------------------------------------- acceptance rules
+
+def recording_ok(ended, ready_status, inbound, requested, pg_client, ctl=None):
+    """A recording is whole: the boundary wrote it on the TERM, the application was ready,
+    every request the session made is in it, and the database was used through it. With
+    the control (ctl: the preload's stats, or None when unreadable, and the log's size),
+    the control saw clock or random reads and logged them."""
+    ok = ended and ready_status == 200 and inbound == requested and requested > 0 and pg_client > 0
+    if ctl is not None:
+        st, log_bytes = ctl
+        ok = ok and bool(st) and st["wall_reads"] + st["random_calls"] > 0 and log_bytes > 0
+    return bool(ok)
+
+
+def replay_controlled_ok(st):
+    """The control answered from the recording, and the application did not read the
+    random devices around it."""
+    return bool(st) and st["wall_replayed"] + st["random_replayed"] > 0 and st["random_dev_opens"] == 0
+
+
+def canary_ok(arm, st):
+    """A canary really left its source real: the preload passed real reads through."""
+    return bool(st) and st.get(CANARY_COUNTER[arm], 0) > 0
+
+
+def no_database_ok(sstats, nodb):
+    """The replay with no database ran with none: nothing listened on the database's port,
+    no database process ran, the stand-in served a connection and ended every thread."""
+    return (sstats is not None and nodb is not None and sstats["threads_left"] == 0 and sstats["connections"] > 0
+            and not nodb["pg_listening"] and not nodb["postgres_running"])
+
+
+def replays_complete(planned, finished):
+    return planned > 0 and planned == finished
+
+
+def page_ok(found):
+    """A page discovered live has a title and text, and its login was accepted."""
+    return bool(found.get("title")) and found.get("body_chars", 0) > 0 and found.get("login_ok", 0) == 1
+
+
+def pages_ok(rc, pages, failing, unresolved):
+    return rc == 0 and pages > 0 and failing == 0 and unresolved == 0
+
+
+def recordings_made_ok(rc, letters, rec):
+    """Every page has at least one recording chosen for the long runs."""
+    pages = (rec or {}).get("pages", {})
+    return rc == 0 and bool(letters) and all(pages.get(x, {}).get("chosen") for x in letters)
+
+
+def tryout_ok(rc, stopped):
+    return rc == 0 and not stopped
+
+
+def runs_complete(rc, cells, expected, short):
+    """Every long cell the tryout kept ran, each with every run."""
+    return rc == 0 and cells > 0 and cells == expected and short == 0
+
+
+def step_kind(step):
+    """A step is a page unless it counts its items in JSON or asks for JSON."""
+    items = step.get("items") or {}
+    return "api" if "json" in items or "json" in step.get("accept", "") else "page"
+
+
+class StageCD(mf.StageA):
+    CHECK_IDS = BASE_CHECKS + ("tools_present",)
+
+    def __init__(self, prof, mode, run_name):
+        super().__init__(prof, mode, run_name)
+        self.n = {**mf.MODES[mode], **CD_MODES[mode]}
+        self.bulk = f"{self.private}.bulk"
+        self.bench = None
+        self.procs = []
+        self.standins = []
+
+    # -- phases shared by both stages
+
+    def phase_list(self):
+        return tuple((name, self.guarded(fn)) for name, fn in (
+            ("build", self.phase_build), ("dump", self.phase_dump), ("restore", self.phase_restore),
+            ("golden", self.phase_golden), ("tools", self.phase_tools)) + self.stage_phases())
+
+    def guarded(self, fn):
+        """A phase that ends every helper it left running when it fails, before stage A's
+        run stops the server and the database."""
+        def g():
+            try:
+                fn()
+            except BaseException:
+                self.cleanup()
+                raise
+        return g
+
+    def cleanup(self):
+        for p in list(self.procs):
+            self.end_proc(p)
+        for s in list(self.standins):
+            self.end_standin(s)
+
+    def tool_paths(self):
+        return [BOUNDARY, LIBCTL, BENCH]
+
+    def phase_tools(self):
+        # stage A's control session is not run here; its copy of the restored database goes
+        btrfs_gone = f"{self.prof.pg_root}/as_restored"
+        mf.btrfs_delete(btrfs_gone)
+        missing = sum(1 for p in self.tool_paths() if not os.path.exists(p))
+        if not self.check("tools_present", missing == 0, tools=len(self.tool_paths()), missing=missing):
+            raise mf.Abort()
+        self.bench = load_bench()
+        os.makedirs(self.bulk, exist_ok=True)
+        os.chmod(self.bulk, 0o711)
+
+    # -- helpers
+
+    def arm_dir(self, name):
+        """A folder in the bulk folder that the application's user owns: its recording
+        and control files are written there."""
+        d = f"{self.bulk}/{name}"
+        os.makedirs(d, exist_ok=True)
+        uid, gid = app_ids()
+        os.chown(d, uid, gid)
+        os.chmod(d, 0o700)
+        return d
+
+    def own(self, path):
+        uid, gid = app_ids()
+        os.chown(path, uid, gid)
+
+    def fresh_copy(self):
+        t0 = time.monotonic()
+        FRESH_COPY_METHODS[FRESH_COPY](self)
+        self.sample("fresh_copy", method=FRESH_COPY, ms=round((time.monotonic() - t0) * 1000, 1))
+
+    def fresh_app_only(self):
+        """The application's directory as the golden snapshot holds it; no database runs."""
+        if self.server:
+            self.server.stop()
+        self.pg.stop()
+        mf.btrfs_snapshot(f"{self.prof.app_root}/golden", f"{self.prof.app_root}/live")
+        mf.settle()
+        self.app_mark = time.time()
+
+    def start_proc(self, cmd, logpath, env=None, cwd=None):
+        log = open(logpath, "w")
+        p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=cwd, start_new_session=True)
+        p.mf_log = log
+        self.procs.append(p)
+        return p
+
+    def end_proc(self, p, timeout=30.0):
+        if p in self.procs:
+            self.procs.remove(p)
+        return end_process(p, timeout)
+
+    def start_standin(self, path):
+        s = pg_standin.Standin(pg_standin.load(path), P_PG).start()
+        self.standins.append(s)
+        return s
+
+    def end_standin(self, s):
+        if s in self.standins:
+            self.standins.remove(s)
+        return s.stop()
+
+    def written_since(self, w0):
+        w1 = mf.write_counters(self.pg)
+        return {t: w1.get(t, 0) - w0.get(t, 0) for t in set(w0) | set(w1) if w1.get(t, 0) != w0.get(t, 0)}
+
+    def run(self):
+        try:
+            return super().run()
+        finally:
+            self.cleanup()
+
+
+# ---------------------------------------------------------------- stage C
+
+class StageC(StageCD):
+    CHECK_IDS = StageCD.CHECK_IDS + ("recording_complete", "replay_controlled", "canaries_live", "replay_no_database",
+                                     "runs_complete")
+    PHASES = ("start", "build", "dump", "restore", "golden", "tools", "record", "replay", "end")
+
+    def __init__(self, prof, mode, run_name):
+        super().__init__(prof, mode, run_name)
+        # The session as every run of this stage sends it (RECORD_ORIGIN).
+        self.sprof = copy.deepcopy(prof.p)
+        self.sprof["session"]["login"]["http"].setdefault("headers", {})["Origin"] = RECORD_ORIGIN
+        self.declared = ([prof.p["session"]["login"]["http"].get("varying", [])]
+                         + [s.get("varying", []) for s in prof.p["session"]["steps"]])
+        self.recordings = {}
+        self.planned = self.finished = 0
+
+    def stage_phases(self):
+        return (("record", self.phase_record), ("replay", self.phase_replay))
+
+    def tool_paths(self):
+        return [BOUNDARY, LIBCTL, BENCH]
+
+    def ctl_env(self, mode, d):
+        """The preload's environment. Its files exist beforehand, owned by the
+        application's user, because each process it runs in opens them again."""
+        for name in ("ctl.log", "ctl.stats"):
+            p = f"{d}/{name}"
+            if not (mode == "replay" and name == "ctl.log"):
+                open(p, "w").close()
+            self.own(p)
+        return {"LD_PRELOAD": LIBCTL, "CTL_MODE": mode, "CTL_LOG": f"{d}/ctl.log", "CTL_STATS": f"{d}/ctl.stats"}
+
+    def wait_ready_once(self, srv, timeout=300.0):
+        """Waits until the application listens, then asks for the ready path, retrying
+        only while the connection is refused, so that every run asks the same number of
+        times once it listens. Returns (attempts, status)."""
+        deadline = time.monotonic() + timeout
+        while not self.bench.listening(P_APP):
+            if srv.proc.poll() is not None:
+                raise RuntimeError("server exited before it listened")
+            if time.monotonic() > deadline:
+                raise RuntimeError("server did not listen in time")
+            time.sleep(0.02)
+        client = session_http.Client(srv.base_url, timeout=60)
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                return attempts, client.request("GET", self.prof.p["ready_path"])[0]
+            except OSError:
+                if srv.proc.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("server did not answer the ready path") from None
+                time.sleep(0.02)
+
+    # -- recording
+
+    def phase_record(self):
+        for rep in range(1, self.n["recordings"] + 1):
+            k = (rep - 1) % len(RECORD_ARMS)
+            for arm in RECORD_ARMS[k:] + RECORD_ARMS[:k]:
+                self.record_arm(arm, rep)
+
+    def record_arm(self, arm, rep):
+        d = self.arm_dir(f"record-{rep}-{arm}")
+        where = {"arm": arm, "rep": rep}
+        proxied, ctl = arm != "direct", arm == "record_ctl"
+        self.fresh_copy()
+        w0 = mf.write_counters(self.pg)
+        boundary = srv = None
+        ended = False
+        try:
+            if proxied:
+                boundary = self.start_proc([BOUNDARY, "record", "-dir", d], f"{d}/boundary.log")
+                for port in (P_IN, P_DOWN, P_PG):
+                    self.bench.wait_listen(port, boundary, 30)
+            srv = self.new_server(port=P_APP, pgport=P_PG if proxied else mf.PGPORT,
+                                  extra_env=self.ctl_env("record", d) if ctl else None)
+            srv.start()
+            attempts, ready_status = self.wait_ready_once(srv)
+            base = f"http://127.0.0.1:{P_IN if proxied else P_APP}"
+            recs = session_http.run_session(self.sprof, base, self.creds)
+        finally:
+            if srv:
+                srv.stop()
+            if boundary:
+                ended = self.end_proc(boundary)
+        time.sleep(0.5)
+        self.after_run(where, self.written_since(w0))
+        self.pg.stop()
+        self.session_ok(where, recs)
+        for r in recs:
+            self.sample("record_step", arm=arm, rep=rep, step=r["step"], status=r["status"], ms=r["ms"], bytes=r["bytes"])
+        if not proxied:
+            self.sample("recording", arm=arm, rep=rep, ready_attempts=attempts, ready_status=ready_status)
+            return
+        inbound = jsonl(f"{d}/inbound.jsonl")
+        pg = jsonl(f"{d}/pg.jsonl")
+        requested = sum(1 for r in recs if r["ms"] is not None)
+        client = sum(1 for e in pg if e["dir"] == "C")
+        facts = {"inbound": len(inbound), "requested": requested, "pg_client_messages": client,
+                 "pg_server_messages": len(pg) - client, "pg_connections": len({e["conn"] for e in pg}),
+                 "boundary_ended": int(ended)}
+        ctl_facts = None
+        if ctl:
+            st = ctl_stats(self.bench, f"{d}/ctl.stats")
+            log_bytes = os.path.getsize(f"{d}/ctl.log") if os.path.exists(f"{d}/ctl.log") else 0
+            facts.update(ctl_log_bytes=log_bytes, **{k: st.get(k, -1) for k in CTL_COUNTERS})
+            ctl_facts = (st, log_bytes)
+        ok = recording_ok(ended, ready_status, len(inbound), requested, client, ctl_facts)
+        if ctl and ok:
+            self.recordings[rep] = {"dir": d, "recs": recs}
+        self.sample("recording", arm=arm, rep=rep, ready_attempts=attempts, ready_status=ready_status, **facts)
+        self.check("recording_complete", ok, **where, **facts)
+
+    # -- replay
+
+    def phase_replay(self):
+        with open(f"{self.private}/replay-notes.jsonl", "w") as notes:
+            for rep in range(1, self.n["recordings"] + 1):
+                for arm, db, ctl in REPLAY_ARMS:
+                    self.planned += 1
+                    if rep in self.recordings:
+                        self.replay_arm(rep, arm, db, ctl, notes)
+                        self.finished += 1
+        self.check("runs_complete", replays_complete(self.planned, self.finished), planned=self.planned,
+                   finished=self.finished)
+
+    def replay_arm(self, rep, arm, db, ctl, notes):
+        rec_dir, ref = self.recordings[rep]["dir"], self.recordings[rep]["recs"]
+        d = self.arm_dir(f"replay-{rep}-{arm}")
+        where = {"arm": arm, "rec": rep}
+        if db:
+            self.fresh_copy()
+            w0 = mf.write_counters(self.pg)
+        else:
+            self.fresh_app_only()
+        env = None
+        if ctl is not None:
+            shutil.copyfile(f"{rec_dir}/ctl.log", f"{d}/ctl.log")
+            env = {**self.ctl_env("replay", d), **ctl}
+        boundary = standin = srv = None
+        ended, sstats, recs, attempts, ready_status, nodb = False, None, [], 0, 0, None
+        try:
+            if db:
+                boundary = self.start_proc([BOUNDARY, "replay", "-rec", rec_dir, "-out", d], f"{d}/boundary.log")
+                for port in (P_DOWN, P_PG):
+                    self.bench.wait_listen(port, boundary, 30)
+            else:
+                standin = self.start_standin(f"{rec_dir}/pg.jsonl")
+            srv = self.new_server(port=P_APP, pgport=P_PG, extra_env=env)
+            srv.start()
+            try:
+                attempts, ready_status = self.wait_ready_once(srv)
+                recs = session_http.run_session(self.sprof, srv.base_url, self.creds)
+            except (RuntimeError, OSError) as e:
+                # a replay that cannot serve is a result: every step counts as differing
+                mf.note(f"replay {rep} {arm}: {type(e).__name__}")
+            if not db:
+                nodb = {"pg_listening": int(self.bench.listening(mf.PGPORT)),
+                        "postgres_running": int(mf.run(["pgrep", "-x", "postgres"], check=False, capture=True).returncode == 0)}
+        finally:
+            if srv:
+                srv.stop()
+            if boundary:
+                ended = self.end_proc(boundary)
+            if standin:
+                sstats = self.end_standin(standin)
+        if db:
+            time.sleep(0.5)
+            self.after_run(where, self.written_since(w0))
+            self.pg.stop()
+
+        steps = compare_session(ref, recs, self.declared)
+        for s in steps:
+            self.sample("replay_step", arm=arm, rec=rep, step=s["step"], identical=s["identical"], units=s["units"],
+                        status_differs=s["status_differs"],
+                        **{"header_" + h.replace("-", "_"): s["headers"].get(h, 0) for h in diffclass.VARYING_HEADERS},
+                        header_other=s["header_other"], declared_parts_differing=sum(s["declared"]),
+                        unexplained_segments=s["unexplained"])
+        facts = {"served": int(len(recs) == len(ref)), "ready_attempts": attempts, "ready_status": ready_status,
+                 "steps": len(steps), "identical": sum(s["identical"] for s in steps),
+                 "units": sum(s["units"] for s in steps)}
+        if db:
+            facts["boundary_ended"] = int(ended)
+            for side in ("C", "S"):
+                diff = self.bench.sym_diff_by_type(self.bench.pg_messages(f"{rec_dir}/pg.jsonl", side),
+                                                   self.bench.pg_messages(f"{d}/pg.jsonl", side)
+                                                   if os.path.exists(f"{d}/pg.jsonl") else collections.Counter())
+                diff = {t: n for t, n in diff.items() if t not in self.bench.TEARDOWN}
+                notes.write(json.dumps({"arm": arm, "rec": rep, "side": side, "types": diff}) + "\n")
+                facts["pg_client_differing" if side == "C" else "pg_server_differing"] = sum(diff.values())
+        else:
+            facts.update({f"standin_{k}": v for k, v in (sstats or {}).items()}, **(nodb or {}))
+            self.check("replay_no_database", no_database_ok(sstats, nodb), **where, connections=(sstats or {}).get("connections", -1),
+                       threads_left=(sstats or {}).get("threads_left", -1),
+                       pg_listening=(nodb or {}).get("pg_listening", -1),
+                       postgres_running=(nodb or {}).get("postgres_running", -1))
+        if ctl is not None:
+            st = ctl_stats(self.bench, f"{d}/ctl.stats")
+            facts.update({k: st.get(k, -1) for k in CTL_COUNTERS})
+            if arm in CANARY_COUNTER:
+                self.check("canaries_live", canary_ok(arm, st), **where,
+                           **{CANARY_COUNTER[arm]: st.get(CANARY_COUNTER[arm], -1)})
+            else:
+                self.check("replay_controlled", replay_controlled_ok(st), **where, wall_replayed=st.get("wall_replayed", -1),
+                           random_replayed=st.get("random_replayed", -1), random_dev_opens=st.get("random_dev_opens", -1))
+        self.sample("replay", arm=arm, rec=rep, **facts)
+
+    def summary(self):
+        return summary_c(self.samples, self.checks, self.mode)
+
+
+# ---------------------------------------------------------------- stage D
+
+class StageD(StageCD):
+    CHECK_IDS = StageCD.CHECK_IDS + ("pages_load_live", "recordings_made", "tryout_settled", "runs_complete")
+    PHASES = ("start", "build", "dump", "restore", "golden", "tools", "pages", "visits", "tryout", "long", "end")
+    PLAYWRIGHT_DIR = CD
+
+    def __init__(self, prof, mode, run_name):
+        super().__init__(prof, mode, run_name)
+        self.pages = []
+        self.w0 = None
+
+    def stage_phases(self):
+        return (("pages", self.phase_pages), ("visits", self.phase_visits), ("tryout", self.phase_tryout),
+                ("long", self.phase_long))
+
+    def tool_paths(self):
+        return [HARNESS + "/run.js", HARNESS + "/record-har.js", f"{CD}/node_modules/playwright/package.json", BROWSERS,
+                STAGE_D_JS, BENCH]
+
+    def cleanup(self):
+        super().cleanup()
+        if os.path.exists(D_CONFIG):
+            os.unlink(D_CONFIG)
+
+    def node(self, label, args, timeout=None):
+        """One command of stage_d.cjs, in its own process group, which is ended with it
+        (the browsers it started go with it). Returns the exit code, None on a timeout."""
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root", "LANG": "C.UTF-8",
+               "PLAYWRIGHT_BROWSERS_PATH": BROWSERS}
+        p = self.start_proc(["node", STAGE_D_JS, D_CONFIG] + list(args), f"{self.bulk}/node-{label}.log", env=env,
+                            cwd=self.bulk)
+        rc = None
+        try:
+            rc = p.wait(timeout or self.n["node_timeout_s"])
+        except subprocess.TimeoutExpired:
+            mf.note(f"node {label}: timeout")
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            self.end_proc(p, timeout=10)
+        self.sample("node", command=label, exit=-1 if rc is None else rc)
+        return rc
+
+    def write_config(self):
+        cfg = {"base": mf.BASE_URL, "harness": HARNESS, "bulk": self.bulk, "settle_ms": 300,
+               "pages": self.pages, "login": self.login_spec(), "visits": self.n["visits"]}
+        fd = os.open(D_CONFIG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(cfg, f)
+
+    def login_spec(self):
+        """The profile's HTTP login as the page's own fetch sends it."""
+        s = session_http.substitute_tree(self.prof.p["session"]["login"]["http"], {"BASE_URL": mf.BASE_URL, **self.creds})
+        headers = {k: v for k, v in s.get("headers", {}).items() if k.lower() not in FORBIDDEN_HEADERS}
+        if "json" in s:
+            body = json.dumps(s["json"])
+            headers.setdefault("Content-Type", "application/json")
+        elif "form" in s:
+            body = urllib.parse.urlencode(s["form"])
+            headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        else:
+            body = None
+        return {"method": s.get("method", "POST"), "path": s["path"], "headers": headers, "body": body,
+                "expect_status": s.get("expect_status", 200)}
+
+    def page_list(self, recs):
+        """The login page (A) and every page step of the session, by letter, with the
+        path the session reached it at (captures re-derived from the live session)."""
+        sess = self.prof.p["session"]
+        values = dict(self.creds)
+        for rec, step in zip(recs[1:], sess["steps"]):
+            for name, expr in (step.get("capture") or {}).items():
+                try:
+                    values[name] = str(session_http.json_path(json.loads(rec["body"]), expr))
+                except (ValueError, KeyError, IndexError, TypeError):
+                    pass
+        pages = [{"letter": session_http.LETTERS[0], "path": sess["login"]["browser"]["path"], "target": None}]
+        for i, step in enumerate(sess["steps"], start=1):
+            if step_kind(step) != "page":
+                continue
+            try:
+                target = session_http.substitute(step["path"], values)
+            except KeyError:
+                target = None
+            pages.append({"letter": session_http.LETTERS[i], "path": sess["login"]["browser"]["path"],
+                          "target": target, "unresolved": int(target is None)})
+        return pages
+
+    def phase_pages(self):
+        self.fresh_copy()
+        self.w0 = mf.write_counters(self.pg)
+        srv = self.new_server()
+        srv.start()
+        srv.wait_ready(self.prof.p["ready_path"])
+        recs = session_http.run_session(self.prof.p, mf.BASE_URL, self.creds)
+        self.session_ok({"run": "pages"}, recs)
+        self.pages = [p for p in self.page_list(recs) if not p.get("unresolved")]
+        unresolved = len(self.page_list(recs)) - len(self.pages)
+        self.write_config()
+        rc = self.node("discover", ["discover", f"{self.bulk}/pages.json"], timeout=600)
+        found = {}
+        if rc == 0 and os.path.exists(f"{self.bulk}/pages.json"):
+            with open(f"{self.bulk}/pages.json") as f:
+                found = {p["letter"]: p for p in json.load(f)}
+        bad = 0
+        for p in self.pages:
+            got = found.get(p["letter"], {})
+            ok = page_ok(got)
+            bad += not ok
+            p["title"] = got.get("title", "")
+            self.sample("page", page=p["letter"], logged_in=int(p["target"] is not None), loaded=int(ok),
+                        body_chars=got.get("body_chars", 0))
+        if not self.check("pages_load_live", pages_ok(rc, len(self.pages), bad, unresolved), pages=len(self.pages),
+                          failing=bad, unresolved=unresolved, exit=-1 if rc is None else rc):
+            raise mf.Abort()
+        self.write_config()  # now with the titles each run checks
+
+    def phase_visits(self):
+        har = f"{self.bulk}/har"
+        rc = self.node("record", ["record", har, f"{self.bulk}/visits"])
+        rec = {}
+        if rc == 0 and os.path.exists(f"{har}/recordings.json"):
+            with open(f"{har}/recordings.json") as f:
+                rec = json.load(f)
+        pages = rec.get("pages", {})
+        for p in self.pages:
+            c = pages.get(p["letter"], {})
+            self.sample("recordings", page=p["letter"], visits=c.get("visits", 0), orders=len(c.get("orders", [])),
+                        chosen=len(c.get("chosen", [])),
+                        **{"class_" + k.replace("+", "_"): c.get("classes", {}).get(k, 0) for k in CLASSES})
+        empty = sum(1 for p in self.pages if not pages.get(p["letter"], {}).get("chosen"))
+        if not self.check("recordings_made", recordings_made_ok(rc, [p["letter"] for p in self.pages], rec),
+                          pages=len(self.pages), without_recording=empty,
+                          exit=-1 if rc is None else rc):
+            raise mf.Abort()
+
+    def phase_tryout(self):
+        b = self.bulk
+        rc = self.node("tryout", ["run", "tryout", "--out", f"{b}/runs", "--har", f"{b}/har", "--tryout-runs",
+                                  str(self.n["tries"]), "--tryout-out", f"{b}/tryout.json", "--stop-out", f"{b}/stop.txt",
+                                  "--conc", str(self.n["conc"])])
+        stopped = os.path.exists(f"{b}/stop.txt")
+        if not self.check("tryout_settled", tryout_ok(rc, stopped), exit=-1 if rc is None else rc, stopped=int(stopped)):
+            self.table()
+            raise mf.Abort()
+
+    def phase_long(self):
+        b = self.bulk
+        try:
+            rc = self.node("long", ["run", "long", "--runs", str(self.n["runs"]), "--out", f"{b}/runs", "--har", f"{b}/har",
+                                    "--tryout", f"{b}/tryout.json", "--conc", str(self.n["conc"])])
+            t = self.table()
+            cells = t.get("cells", [])
+            short = sum(1 for c in cells if c["runs"] != self.n["runs"])
+            expected = t.get("expected_cells")
+            self.check("runs_complete", runs_complete(rc, len(cells), expected, short), exit=-1 if rc is None else rc,
+                       cells=len(cells), expected_cells=-1 if expected is None else expected, cells_short=short)
+        finally:
+            if os.path.exists(D_CONFIG):
+                os.unlink(D_CONFIG)
+            self.server.stop()
+            time.sleep(0.5)
+            self.after_run({"run": "browser"}, self.written_since(self.w0))
+            self.pg.stop()
+
+    def table(self):
+        """stage_d.cjs's counts of the tryout and the long runs, as samples. Returns the
+        table with only the cells it took (of a known page, mode and class)."""
+        out = f"{self.bulk}/table.json"
+        rc = self.node("table", ["table", f"{self.bulk}/runs", f"{self.bulk}/tryout.json", f"{self.bulk}/har", out],
+                       timeout=600)
+        if rc != 0 or not os.path.exists(out):
+            return {}
+        with open(out) as f:
+            t = json.load(f)
+        letters = {p["letter"] for p in self.pages}
+        tr = t.get("tryout") or {}
+        self.sample("tryout", cells=tr.get("cells", 0), left_out=tr.get("left_out", 0), stops=tr.get("stops", 0),
+                    tried_twice=tr.get("tried_twice", 0),
+                    **{"verdict_" + v: tr.get("verdicts", {}).get(v, 0) for v in VERDICTS},
+                    **{"tries_" + k: tr.get("kinds", {}).get(k, 0) for k in RUN_KINDS},
+                    tries_other=sum(n for k, n in tr.get("kinds", {}).items() if k not in RUN_KINDS))
+        kept = []
+        for c in t.get("cells", []):
+            if c.get("page") not in letters or c.get("mode") not in t.get("modes", []) or c.get("class") not in CLASSES + (None,):
+                continue
+            kept.append(c)
+            kinds = c.get("kinds", {})
+            self.sample("cell", page=c["page"], mode=c["mode"],
+                        rec=c["rec"] if re.fullmatch(r"r[0-9]+", str(c["rec"])) else "live",
+                        rec_class=c["class"] or "live", runs=c["runs"], failed=c["failed"],
+                        **{"failed_" + k: kinds.get(k, 0) for k in RUN_KINDS if k != "passed"},
+                        **{f"{s}_{m}": c["stats"][s][m] for s in SIGNALS for m in ("first", "largest", "distinct")})
+        return {**t, "cells": kept}
+
+    def summary(self):
+        return summary_d(self.samples, self.checks, self.mode)
+
+
+# ---------------------------------------------------------------- summaries
+
+def _head(title, mode, checks):
+    failed = [c for c in checks if not c["ok"]]
+    return [f"# {title} ({mode} run)", "", f"Checks: {len(checks) - len(failed)} of {len(checks)} pass.", ""]
+
+
+def _checks(checks):
+    return ["## Checks", ""] + [f"- {'PASS' if c['ok'] else 'FAIL'} {c['check']} "
+                                + " ".join(f"{k}={v}" for k, v in c.items() if k not in ("check", "ok")) for c in checks]
+
+
+def _fresh(by):
+    fc = by["fresh_copy"]
+    method = fc[0]["method"] if fc else "none"
+    return ["## Fresh copy", "", f"Each run of the server starts from a fresh copy of the reference state, made by the "
+            f"method {method}: {mf.fmt(mf.stats([s['ms'] for s in fc]))} ms.", ""]
+
+
+def summary_c(samples, checks, mode):
+    by = collections.defaultdict(list)
+    for s in samples:
+        by[s["kind"]].append(s)
+    out = _head("Stage C", mode, checks)
+    out += ["Steps are named by letter: A is the login, B onwards the steps of the session in the profile's order. "
+            "Medians with minimum to maximum and the number of samples.", ""]
+    out += _fresh(by)
+    rs = by["record_step"]
+    steps = sorted({s["step"] for s in rs})
+    med = lambda arm, step: mf.stats([s["ms"] for s in rs if s["arm"] == arm and s["step"] == step and s["ms"] is not None])  # noqa: E731
+    out += ["## What recording costs", "",
+            "The same session from a fresh copy: with no boundary (direct), through the boundary's proxies (record), and "
+            "through the proxies with the clock and random control recording (record with control). The added time is the "
+            "difference of the medians.", "",
+            "| step | direct ms | record ms | record with control ms | added by recording ms | added by recording with control ms |",
+            "|---|---|---|---|---|---|"]
+    for step in steps:
+        d, r, c = med("direct", step), med("record", step), med("record_ctl", step)
+        add = lambda x: f"{x['median'] - d['median']:,.1f}" if x and d else "none"  # noqa: E731
+        out.append(f"| {step} | {mf.fmt(d, digits=1)} | {mf.fmt(r, digits=1)} | {mf.fmt(c, digits=1)} | {add(r)} | {add(c)} |")
+    rec = [s for s in by["recording"] if s["arm"] == "record_ctl"]
+    if rec:
+        out += ["", "| recording with control | value |", "|---|---|",
+                f"| database messages from the application | {mf.fmt(mf.stats([s['pg_client_messages'] for s in rec]))} |",
+                f"| database messages to the application | {mf.fmt(mf.stats([s['pg_server_messages'] for s in rec]))} |",
+                f"| database connections | {mf.fmt(mf.stats([s['pg_connections'] for s in rec]))} |",
+                f"| wall clock reads | {mf.fmt(mf.stats([s['wall_reads'] for s in rec]))} |",
+                f"| random source calls | {mf.fmt(mf.stats([s['random_calls'] for s in rec]))} |",
+                f"| control log (bytes) | {mf.fmt(mf.stats([s['ctl_log_bytes'] for s in rec]))} |"]
+    out.append("")
+    rp = by["replay"]
+    hkeys = ["header_" + h.replace("-", "_") for h in diffclass.VARYING_HEADERS]
+    out += ["## Replay", "",
+            "Each recording made with the control is replayed: against a fresh copy of the reference state through the "
+            "boundary's replay (fresh), and against the recording alone, with no database, by the stand-in (no database); "
+            "each with no control and with the clock and random control replaying (with control). The two canaries replay "
+            "with the control but leave the clock (canary clock) or the random source (canary random) real, to show that "
+            "the comparison notices. Every response is compared with the recorded one, the proxy's own headers left out. "
+            "A difference unit is a differing status, a differing header, a declared part that differs, or a segment of "
+            "the body that differs outside the declared parts.", "",
+            "| arm | replays | served | responses identical | difference units | status | listed headers | other headers "
+            "| declared parts | unexplained segments | database messages differing, sent / received |",
+            "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for arm, db, _ in REPLAY_ARMS:
+        a = [s for s in rp if s["arm"] == arm]
+        st = [s for s in by["replay_step"] if s["arm"] == arm]
+        if not a:
+            continue
+        pgd = (f"{sum(s.get('pg_client_differing', 0) for s in a)} / {sum(s.get('pg_server_differing', 0) for s in a)}"
+               if db else "no database")
+        out.append(f"| {arm.replace('_', ' ')} | {len(a)} | {sum(s['served'] for s in a)} | "
+                   f"{sum(s['identical'] for s in a)} of {sum(s['steps'] for s in a)} | {sum(s['units'] for s in a)} | "
+                   f"{sum(s['status_differs'] for s in st)} | {sum(sum(s[k] for k in hkeys) for s in st)} | "
+                   f"{sum(s['header_other'] for s in st)} | {sum(s['declared_parts_differing'] for s in st)} | "
+                   f"{sum(s['unexplained_segments'] for s in st)} | {pgd} |")
+    named = {k: sum(s[k] for s in by["replay_step"]) for k in hkeys if any(s[k] for s in by["replay_step"])}
+    if named:
+        out += ["", "Listed headers that differ, by name, over all replays: "
+                + ", ".join(f"{k[len('header_'):].replace('_', '-')} {v}" for k, v in named.items()) + "."]
+    out += ["", "Per step, responses identical over all replays of the arm:", "",
+            "| step | " + " | ".join(a.replace("_", " ") for a, _, _ in REPLAY_ARMS) + " |",
+            "|---|" + "---|" * len(REPLAY_ARMS)]
+    for step in sorted({s["step"] for s in by["replay_step"]}):
+        cells = []
+        for arm, _, _ in REPLAY_ARMS:
+            st = [s for s in by["replay_step"] if s["arm"] == arm and s["step"] == step]
+            cells.append(f"{sum(s['identical'] for s in st)} of {len(st)}" if st else "none")
+        out.append(f"| {step} | " + " | ".join(cells) + " |")
+    ctl_arms = [a for a, _, c in REPLAY_ARMS if c is not None]
+    out += ["", "## Clock and random control in the replays", "",
+            "Counts of the preload library, summed over the replays of the arm. Wall clock reads answered from the "
+            "recording, from the real clock, or after the recording ran out (which answer the time zero); random bytes "
+            "likewise.", "",
+            "| arm | wall reads | replayed | real | after the end | random calls | bytes replayed | bytes real | "
+            "bytes after the end | opens of the random devices |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for arm in ctl_arms:
+        a = [s for s in rp if s["arm"] == arm]
+        if a:
+            out.append(f"| {arm.replace('_', ' ')} | " + " | ".join(str(sum(s.get(k, 0) for s in a)) for k in (
+                "wall_reads", "wall_replayed", "wall_real", "wall_exhausted", "random_calls", "random_replayed",
+                "random_real", "random_exhausted", "random_dev_opens")) + " |")
+    fresh_ctl = [s for s in rp if s["arm"] == "fresh_ctl"]
+    out += ["", "Difference units the canaries add over the replay with full control: " + ", ".join(
+        f"{arm.replace('_', ' ')} {sum(s['units'] for s in rp if s['arm'] == arm) - sum(s['units'] for s in fresh_ctl)}"
+        for arm in CANARY_COUNTER) + ".", ""]
+    nodb = [s for s in rp if s["arm"].startswith("no_db")]
+    if nodb:
+        out += ["## The stand-in", "", "Summed over the replays with no database.", "",
+                "| arm | connections | connections without a recorded one | messages from the application as recorded | "
+                "differing | past the recorded connection's end | messages sent |", "|---|---|---|---|---|---|---|"]
+        for arm in ("no_db", "no_db_ctl"):
+            a = [s for s in nodb if s["arm"] == arm]
+            if a:
+                out.append(f"| {arm.replace('_', ' ')} | " + " | ".join(str(sum(s.get('standin_' + k, 0) for s in a)) for k in (
+                    "connections", "connections_unmatched", "client_identical", "client_differing", "client_beyond",
+                    "server_sent")) + " |")
+        out.append("")
+    return "\n".join(out + _checks(checks)) + "\n"
+
+
+def summary_d(samples, checks, mode):
+    by = collections.defaultdict(list)
+    for s in samples:
+        by[s["kind"]].append(s)
+    out = _head("Stage D", mode, checks)
+    out += ["Pages are named by the letter of their step: A is the login page, the others the session's pages, each "
+            "reached after logging in. Modes are slice four's browser modes.", ""]
+    out += _fresh(by)
+    out += ["## Pages and recordings", "", "| page | logged in | text characters, live | visits recorded | distinct orders "
+            "| chosen for the long runs | visits of class none / R / X / R+X |", "|---|---|---|---|---|---|---|"]
+    recs = {s["page"]: s for s in by["recordings"]}
+    for p in by["page"]:
+        r = recs.get(p["page"], {})
+        out.append(f"| {p['page']} | {'yes' if p['logged_in'] else 'no'} | {p['body_chars']} | {r.get('visits', 0)} | "
+                   f"{r.get('orders', 0)} | {r.get('chosen', 0)} | "
+                   + " / ".join(str(r.get("class_" + c.replace("+", "_"), 0)) for c in CLASSES) + " |")
+    tr = by["tryout"][-1] if by["tryout"] else None
+    if tr:
+        out += ["", "## Tryout", "",
+                f"Cells tried: {tr['cells']}; tried twice: {tr['tried_twice']}; verdicts: "
+                + ", ".join(f"{v} {tr['verdict_' + v]}" for v in VERDICTS)
+                + f". Left out of the long runs: {tr['left_out']}; cells that stop the run: {tr['stops']}. Tries by kind: "
+                + ", ".join(f"{k} {tr['tries_' + k]}" for k in RUN_KINDS) + f", other {tr['tries_other']}.", ""]
+    cells = by["cell"]
+    if cells:
+        out += ["## Long runs", "",
+                "Each signal cell is: runs identical to the first run / size of the largest group of identical runs / "
+                "number of distinct outcomes; a failed run is an outcome of its own. The recording is the one a replay "
+                "mode answered from, with its class; live is a mode without replay.", "",
+                "| page | mode | recording | runs (failed) | screenshot | serialised page | request order | console | all four |",
+                "|---|---|---|---|---|---|---|---|---|"]
+        for c in cells:
+            sig = lambda s: f"{c[s + '_first']} / {c[s + '_largest']} / {c[s + '_distinct']}"  # noqa: E731
+            rec = "live" if c["rec"] == "live" else f"{c['rec']} ({c['rec_class']})"
+            out.append(f"| {c['page']} | {c['mode']} | {rec} | {c['runs']} ({c['failed']}) | "
+                       + " | ".join(sig(s) for s in SIGNALS) + " |")
+        out.append("")
+    return "\n".join(out + _checks(checks)) + "\n"
+
+
+def main(argv):
+    stages = {"stage-c": StageC, "stage-d": StageD}
+    if len(argv) == 5 and argv[1] in stages and argv[3] in CD_MODES:
+        prof = mf.Profile(argv[2])
+        mf.open_run(prof, argv[4])
+        return stages[argv[1]](prof, argv[3], argv[4]).run()
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

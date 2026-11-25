@@ -219,11 +219,13 @@ def load_secrets(prof: Profile):
     return s
 
 
-def app_env(prof: Profile, section: str, sec: dict):
+def app_env(prof: Profile, section: str, sec: dict, port=APP_PORT, pgport=PGPORT):
+    """The section's environment. port is where the application listens, pgport where it
+    reaches the database (stage C puts its recording boundary between them)."""
     values = {
-        "PORT": str(APP_PORT), "BASE_URL": BASE_URL, "PGHOST": "127.0.0.1", "PGPORT": str(PGPORT),
+        "PORT": str(port), "BASE_URL": f"http://127.0.0.1:{port}", "PGHOST": "127.0.0.1", "PGPORT": str(pgport),
         "PGDATABASE": DB, "PGUSER": ROLE, "PGPASSWORD": sec.get("db_password", ""),
-        "DATABASE_URL": f"postgresql://{ROLE}:{sec.get('db_password', '')}@127.0.0.1:{PGPORT}/{DB}",
+        "DATABASE_URL": f"postgresql://{ROLE}:{sec.get('db_password', '')}@127.0.0.1:{pgport}/{DB}",
     }
     for k, v in sec.items():
         values[f"SECRET_{k}"] = v
@@ -233,10 +235,10 @@ def app_env(prof: Profile, section: str, sec: dict):
     return env
 
 
-def app_command(prof: Profile, section: str):
+def app_command(prof: Profile, section: str, port=APP_PORT):
     """The section's command with {PORT} and {BASE_URL} filled in. Secrets are not
     offered here: a command line is visible to every process; they go through env."""
-    return session_http.substitute(prof.p[section]["command"], {"PORT": str(APP_PORT), "BASE_URL": BASE_URL})
+    return session_http.substitute(prof.p[section]["command"], {"PORT": str(port), "BASE_URL": f"http://127.0.0.1:{port}"})
 
 
 def as_app_user(command):
@@ -586,22 +588,26 @@ def table_in(name, listed):
 # ---------------------------------------------------------------- application server
 
 class Server:
-    def __init__(self, prof: Profile, sec, private, serial):
+    """One run of the application's server. port and pgport as in app_env; extra_env is
+    added to its environment (stage C: the clock and random control)."""
+    def __init__(self, prof: Profile, sec, private, serial, port=APP_PORT, pgport=PGPORT, extra_env=None):
         self.prof, self.sec = prof, sec
+        self.port, self.pgport, self.extra_env = port, pgport, dict(extra_env or {})
+        self.base_url = f"http://127.0.0.1:{port}"
         self.proc = None
         self.t0 = None
         self.logpath = f"{private}/server-{serial:03d}.log"
 
     def start(self):
-        env = app_env(self.prof, "start", self.sec)
+        env = {**app_env(self.prof, "start", self.sec, self.port, self.pgport), **self.extra_env}
         live = f"{self.prof.app_root}/live"
         self.logf = open(self.logpath, "w")
-        cmd = as_app_user(app_command(self.prof, "start"))
+        cmd = as_app_user(app_command(self.prof, "start", self.port))
         self.t0 = time.monotonic()
         self.proc = subprocess.Popen(cmd, cwd=live, env=env, stdout=self.logf, stderr=subprocess.STDOUT, start_new_session=True)
 
     def wait_ready(self, path, timeout=300.0):
-        client = session_http.Client(BASE_URL, timeout=30)
+        client = session_http.Client(self.base_url, timeout=30)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
@@ -665,6 +671,12 @@ class Server:
 # ---------------------------------------------------------------- stage A
 
 class StageA:
+    # A stage built on this one (stage_cd.py) names its own checks, phases and summary,
+    # and the Playwright it runs (versions.txt).
+    CHECK_IDS = CHECK_IDS
+    PHASES = PHASES
+    PLAYWRIGHT_DIR = "/opt/mf-tools"
+
     def __init__(self, prof: Profile, mode: str, run_name: str):
         self.prof, self.mode, self.n = prof, mode, MODES[mode]
         self.run_name = run_name
@@ -683,7 +695,7 @@ class StageA:
     # -- records
 
     def check(self, cid, ok, **numbers):
-        if cid not in CHECK_IDS:
+        if cid not in self.CHECK_IDS:
             raise ValueError("unknown check id")
         rec = {"check": cid, "ok": bool(ok), **numbers}
         self.checks.append(rec)
@@ -697,9 +709,9 @@ class StageA:
 
     # -- helpers
 
-    def new_server(self):
+    def new_server(self, **kw):
         self.servers += 1
-        self.server = Server(self.prof, self.sec, self.private, self.servers)
+        self.server = Server(self.prof, self.sec, self.private, self.servers, **kw)
         return self.server
 
     def reset(self, cold: bool, pg_source=None):
@@ -1203,9 +1215,7 @@ class StageA:
             dns_log = open(f"{self.private}/dns-lookups.txt", "w")
             tcpdump = subprocess.Popen(["tcpdump", "-i", "lo", "-n", "-l", "-tttt", "udp port 53 or tcp port 53"],
                                        stdout=dns_log, stderr=subprocess.DEVNULL)
-            for phase, fn in (("build", self.phase_build), ("dump", self.phase_dump), ("restore", self.phase_restore),
-                              ("golden", self.phase_golden), ("control", self.phase_control), ("reps", self.phase_reps),
-                              ("pairs", self.phase_pairs), ("browser", self.phase_browser)):
+            for phase, fn in self.phase_list():
                 self.phase = phase
                 say(f"phase {phase}")
                 fn()
@@ -1241,12 +1251,21 @@ class StageA:
             except Exception:  # noqa: BLE001
                 note(traceback.format_exc())
                 self.check("route_closed_end", False)
-        self.check("run_completed", not aborted, phase=PHASES.index(self.phase))
-        self.sample("run", mode=self.mode, minutes=round((time.monotonic() - t_run) / 60, 1), phase=PHASES.index(self.phase))
+        self.check("run_completed", not aborted, phase=self.PHASES.index(self.phase))
+        self.sample("run", mode=self.mode, minutes=round((time.monotonic() - t_run) / 60, 1), phase=self.PHASES.index(self.phase))
         self.write_outputs()
         return 0 if all(c["ok"] for c in self.checks) else 1
 
     # -- outputs
+
+    def phase_list(self):
+        """The phases after the start check, in order, as (name, method)."""
+        return (("build", self.phase_build), ("dump", self.phase_dump), ("restore", self.phase_restore),
+                ("golden", self.phase_golden), ("control", self.phase_control), ("reps", self.phase_reps),
+                ("pairs", self.phase_pairs), ("browser", self.phase_browser))
+
+    def summary(self):
+        return summary_md(self.samples, self.checks, self.mode, self.prof.network_build)
 
     def framework_version(self):
         cmd = self.prof.p.get("framework_version")
@@ -1273,7 +1292,7 @@ class StageA:
 
         # The summary first, so that a failure while reading versions cannot cost it.
         with open(f"{self.out}/summary.md", "w") as f:
-            f.write(summary_md(self.samples, self.checks, self.mode, self.prof.network_build))
+            f.write(self.summary())
         try:
             self.write_versions()
         except Exception:  # noqa: BLE001
@@ -1295,7 +1314,7 @@ class StageA:
                 f"postgres: {pg_v.group(1) if pg_v else 'not recorded'}",
                 f"node: {cmd_out(['node', '-v']).lstrip('v')}",
                 f"framework: {self.framework_version()}",
-                f"playwright: {json.load(open('/opt/mf-tools/node_modules/playwright/package.json'))['version']}",
+                f"playwright: {json.load(open(f'{self.PLAYWRIGHT_DIR}/node_modules/playwright/package.json'))['version']}",
                 f"python: {sys.version.split()[0]}",
                 f"btrfs: {bt_v.group(1) if bt_v else 'not recorded'}",
                 f"cpus: {os.cpu_count()}",
@@ -1495,19 +1514,26 @@ def main(argv):
             return 1
     if cmd == "stage-a" and len(argv) == 5 and argv[3] in MODES:
         prof = Profile(argv[2])
-        run_name = argv[4]
-        out, private = prof.run_dirs(run_name)
-        os.makedirs(out, exist_ok=True)
-        os.makedirs(private, exist_ok=True)
-        LOG = open(f"{private}/run.log", "a")
-        os.makedirs(prof.pg_root, exist_ok=True)
-        run(["chown", "postgres:postgres", prof.pg_root, private])
-        os.chmod(private, 0o770)
-        os.chmod(os.path.dirname(private), 0o711)
-        os.chmod("/data/private", 0o711)  # postgres writes its log into the run's private notes
-        return StageA(prof, argv[3], run_name).run()
+        open_run(prof, argv[4])
+        return StageA(prof, argv[3], argv[4]).run()
     print(__doc__, file=sys.stderr)
     return 2
+
+
+def open_run(prof: Profile, run_name: str):
+    """Makes the run's output and private folders, opens its private log, and lets
+    postgres write its log into the private folder. Returns (out, private)."""
+    global LOG
+    out, private = prof.run_dirs(run_name)
+    os.makedirs(out, exist_ok=True)
+    os.makedirs(private, exist_ok=True)
+    LOG = open(f"{private}/run.log", "a")
+    os.makedirs(prof.pg_root, exist_ok=True)
+    run(["chown", "postgres:postgres", prof.pg_root, private])
+    os.chmod(private, 0o770)
+    os.chmod(os.path.dirname(private), 0o711)
+    os.chmod("/data/private", 0o711)  # postgres writes its log into the run's private notes
+    return out, private
 
 
 if __name__ == "__main__":

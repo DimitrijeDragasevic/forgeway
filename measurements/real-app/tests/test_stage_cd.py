@@ -1,0 +1,1007 @@
+"""Offline tests of stages C and D (guest/stage_cd.py and guest/pg_standin.py).
+
+  python3 -I tests/test_stage_cd.py
+
+Every acceptance rule of the two stages is a function of stage_cd.py, tested here with
+a passing case and one failing case per condition. The stand-in for the database is
+tested over real sockets. Both stages then run their own phases against stand-ins (a
+boundary that writes a recording and waits for its TERM, a server that writes the clock
+and random control's counts, a stage_d.cjs that writes what the real one writes), which
+proves that their checks pass on a good run, that their summaries read the fields their
+phases write, and that every word of their outputs is in the vocabulary. Each helper a
+stage starts (the boundary, the stand-in, the server, the database, stage_d.cjs's
+process group and its config file) is proved to be ended when a phase fails.
+"""
+import ast
+import base64
+import json
+import os
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest import mock
+
+# bench.py is in slice 3's folder: loading it must leave no bytecode cache there.
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+SLICE = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(SLICE, "guest"))
+sys.path.insert(0, HERE)
+import test_stage as ts  # noqa: E402
+import mf  # noqa: E402
+import pg_standin  # noqa: E402
+import stage_cd  # noqa: E402
+
+BENCH = os.path.join(os.path.dirname(SLICE), "record-replay", "vm", "bench.py")
+SAMPLE_PROFILE = os.path.join(SLICE, "sample", "profile", "profile.json")
+REAL_SLEEP = time.sleep
+CREDS = {"LOGIN": "visitor@example.invalid", "PASSWORD": "pw", "VISITOR_ID": "1"}
+
+
+def real_bench():
+    """Slice 3's bench.py; psycopg2, which it imports and these tests never use, is a stub."""
+    sys.modules.setdefault("psycopg2", types.ModuleType("psycopg2"))
+    return stage_cd.load_bench(BENCH)
+
+
+def sample_session():
+    with open(SAMPLE_PROFILE) as f:
+        p = json.load(f)
+    return {k: p[k] for k in ("session", "ready_path", "login_tables")}
+
+
+def stats_bytes(**counts):
+    names = real_bench().STAT_NAMES
+    return struct.pack("<16Q", *([counts.get(n, 0) for n in names] + [0] * (16 - len(names))))
+
+
+# ---------------------------------------------------------------- the acceptance rules
+
+class Rules(unittest.TestCase):
+    """Each rule passes on a good case and fails when any one of its conditions fails."""
+
+    def fails_each(self, rule, good, bad):
+        self.assertTrue(rule(**good))
+        for name, value in bad.items():
+            with self.subTest(condition=name):
+                self.assertFalse(rule(**{**good, name: value}))
+
+    def test_a_recording_is_whole(self):
+        self.fails_each(stage_cd.recording_ok,
+                        {"ended": True, "ready_status": 200, "inbound": 5, "requested": 5, "pg_client": 9},
+                        {"ended": False, "ready_status": 503, "inbound": 4, "pg_client": 0})
+        self.assertFalse(stage_cd.recording_ok(True, 200, 0, 0, 9), "a recording with no request")
+
+    def test_a_recording_with_the_control_has_its_reads_and_its_log(self):
+        good = {"wall_reads": 3, "random_calls": 0}
+        base = (True, 200, 5, 5, 9)
+        self.assertTrue(stage_cd.recording_ok(*base, ctl=(good, 10)))
+        self.assertTrue(stage_cd.recording_ok(*base, ctl=({"wall_reads": 0, "random_calls": 2}, 10)))
+        self.assertFalse(stage_cd.recording_ok(*base, ctl=({}, 10)), "stats unreadable")
+        self.assertFalse(stage_cd.recording_ok(*base, ctl=({"wall_reads": 0, "random_calls": 0}, 10)), "no reads")
+        self.assertFalse(stage_cd.recording_ok(*base, ctl=(good, 0)), "empty log")
+        self.assertFalse(stage_cd.recording_ok(False, 200, 5, 5, 9, ctl=(good, 10)), "the base rule still holds")
+
+    def test_a_controlled_replay_answered_from_the_recording(self):
+        good = {"wall_replayed": 2, "random_replayed": 0, "random_dev_opens": 0}
+        self.assertTrue(stage_cd.replay_controlled_ok(good))
+        self.assertTrue(stage_cd.replay_controlled_ok({**good, "wall_replayed": 0, "random_replayed": 1}))
+        self.assertFalse(stage_cd.replay_controlled_ok({}))
+        self.assertFalse(stage_cd.replay_controlled_ok({**good, "wall_replayed": 0}))
+        self.assertFalse(stage_cd.replay_controlled_ok({**good, "random_dev_opens": 1}))
+
+    def test_a_canary_left_its_source_real(self):
+        for arm, counter in stage_cd.CANARY_COUNTER.items():
+            with self.subTest(arm=arm):
+                self.assertTrue(stage_cd.canary_ok(arm, {counter: 1}))
+                self.assertFalse(stage_cd.canary_ok(arm, {counter: 0}))
+                self.assertFalse(stage_cd.canary_ok(arm, {}))
+        # each canary reads its own source's counter, not the other one's
+        self.assertFalse(stage_cd.canary_ok("canary_clock", {"random_real": 5, "wall_real": 0}))
+        self.assertFalse(stage_cd.canary_ok("canary_random", {"wall_real": 5, "random_real": 0}))
+
+    def test_a_replay_with_no_database_ran_with_none(self):
+        good = {"sstats": {"threads_left": 0, "connections": 2}, "nodb": {"pg_listening": 0, "postgres_running": 0}}
+        self.assertTrue(stage_cd.no_database_ok(**good))
+        for bad in ({"sstats": None}, {"nodb": None},
+                    {"sstats": {"threads_left": 1, "connections": 2}},
+                    {"sstats": {"threads_left": 0, "connections": 0}},
+                    {"nodb": {"pg_listening": 1, "postgres_running": 0}},
+                    {"nodb": {"pg_listening": 0, "postgres_running": 1}}):
+            with self.subTest(bad=bad):
+                self.assertFalse(stage_cd.no_database_ok(**{**good, **bad}))
+
+    def test_every_planned_replay_finished(self):
+        self.assertTrue(stage_cd.replays_complete(12, 12))
+        self.assertFalse(stage_cd.replays_complete(12, 6))
+        self.assertFalse(stage_cd.replays_complete(0, 0))
+
+    def test_a_page_loads_live(self):
+        good = {"title": "T", "body_chars": 4, "login_ok": 1}
+        self.assertTrue(stage_cd.page_ok(good))
+        for bad in ({"title": ""}, {"body_chars": 0}, {"login_ok": 0}):
+            with self.subTest(bad=bad):
+                self.assertFalse(stage_cd.page_ok({**good, **bad}))
+        self.assertFalse(stage_cd.page_ok({}), "a page discover did not report")
+
+    def test_the_pages_load_live(self):
+        self.fails_each(stage_cd.pages_ok, {"rc": 0, "pages": 2, "failing": 0, "unresolved": 0},
+                        {"rc": None, "pages": 0, "failing": 1, "unresolved": 1})
+        self.assertFalse(stage_cd.pages_ok(1, 2, 0, 0))
+
+    def test_every_page_has_a_recording(self):
+        rec = {"pages": {"A": {"chosen": ["r1"]}, "B": {"chosen": ["r1", "r2"]}}}
+        self.assertTrue(stage_cd.recordings_made_ok(0, ["A", "B"], rec))
+        self.assertFalse(stage_cd.recordings_made_ok(1, ["A", "B"], rec))
+        self.assertFalse(stage_cd.recordings_made_ok(0, [], rec))
+        self.assertFalse(stage_cd.recordings_made_ok(0, ["A", "B", "C"], rec))
+        self.assertFalse(stage_cd.recordings_made_ok(0, ["A"], {"pages": {"A": {"chosen": []}}}))
+        self.assertFalse(stage_cd.recordings_made_ok(0, ["A"], None))
+
+    def test_the_tryout_settles(self):
+        self.assertTrue(stage_cd.tryout_ok(0, False))
+        self.assertFalse(stage_cd.tryout_ok(0, True))
+        self.assertFalse(stage_cd.tryout_ok(1, False))
+        self.assertFalse(stage_cd.tryout_ok(None, False))
+
+    def test_every_long_cell_ran_every_run(self):
+        self.fails_each(stage_cd.runs_complete, {"rc": 0, "cells": 4, "expected": 4, "short": 0},
+                        {"rc": 1, "cells": 3, "expected": None, "short": 1})
+        self.assertFalse(stage_cd.runs_complete(0, 0, 0, 0))
+
+
+class Comparison(unittest.TestCase):
+    def rec(self, step, status=200, headers=(), body=b"x"):
+        return {"step": step, "status": status, "headers": list(headers), "body": body}
+
+    def test_the_proxys_own_headers_are_left_out(self):
+        a = self.rec("A", headers=[("Connection", "close"), ("Content-Length", "1"), ("Date", "d1")])
+        b = self.rec("A", headers=[("connection", "keep-alive"), ("Transfer-Encoding", "chunked"), ("Date", "d1")])
+        (s,) = stage_cd.compare_session([a], [b], [[]])
+        self.assertEqual((s["identical"], s["units"]), (1, 0))
+
+    def test_every_kind_of_difference_counts_and_breaks_identical(self):
+        ref = self.rec("A", headers=[("Date", "d1"), ("X-Other", "1")], body=b'{"t": 1, "u": 1}')
+        cases = {"status": self.rec("A", status=500, headers=ref["headers"], body=ref["body"]),
+                 "listed header": self.rec("A", headers=[("Date", "d2"), ("X-Other", "1")], body=ref["body"]),
+                 "other header": self.rec("A", headers=[("Date", "d1")], body=ref["body"]),
+                 "declared part": self.rec("A", headers=ref["headers"], body=b'{"t": 2, "u": 1}'),
+                 "unexplained": self.rec("A", headers=ref["headers"], body=b'{"t": 1, "u": 2}')}
+        for name, got in cases.items():
+            with self.subTest(difference=name):
+                (s,) = stage_cd.compare_session([ref], [got], [[{"json": "t"}]])
+                self.assertEqual(s["identical"], 0)
+                self.assertGreater(s["units"], 0)
+
+    def test_a_step_the_replay_did_not_reach_differs(self):
+        ref = [self.rec("A"), self.rec("B")]
+        out = stage_cd.compare_session(ref, [self.rec("A")], [[], []])
+        self.assertEqual([s["identical"] for s in out], [1, 0])
+        self.assertEqual(out[1]["status_differs"], 1)
+        # a replay whose steps came back out of place is not matched by position alone
+        out = stage_cd.compare_session(ref, [self.rec("B"), self.rec("A")], [[], []])
+        self.assertEqual([s["identical"] for s in out], [0, 0])
+
+
+# ---------------------------------------------------------------- the stand-in
+
+def startup(payload=b"\x00\x03\x00\x00user\x00app\x00\x00"):
+    return struct.pack("!I", len(payload) + 4) + payload
+
+
+def typed(t, payload):
+    return t + struct.pack("!I", len(payload) + 4) + payload
+
+
+def entry(conn, d, typ, payload):
+    return {"conn": conn, "dir": d, "type": typ, "payload": base64.b64encode(payload).decode()}
+
+
+class Standin(unittest.TestCase):
+    """The stand-in answers each connection from the recorded one it follows."""
+
+    def start(self, entries):
+        root = tempfile.mkdtemp(prefix="mf-standin-test.")
+        self.addCleanup(shutil.rmtree, root)
+        path = os.path.join(root, "pg.jsonl")
+        with open(path, "w") as f:
+            for e in entries:
+                f.write(json.dumps(e) + "\n")
+        s = pg_standin.Standin(pg_standin.load(path), 0).start()
+        self.addCleanup(s.stop, 2)
+        return s
+
+    def connect(self, s):
+        c = socket.create_connection(s.sock.getsockname(), timeout=5)
+        self.addCleanup(c.close)
+        return c
+
+    def read_all(self, c):
+        out = b""
+        while True:
+            chunk = c.recv(4096)
+            if not chunk:
+                return out
+            out += chunk
+
+    def test_a_connection_gets_the_recorded_answers_and_ends_after_the_recording(self):
+        body = startup()[4:]
+        s = self.start([entry(1, "C", "startup", body), entry(1, "S", "R", b"\x00\x00\x00\x00"), entry(1, "S", "Z", b"I"),
+                        entry(1, "C", "Q", b"select 1\x00"), entry(1, "S", "Z", b"I")])
+        c = self.connect(s)
+        c.sendall(startup())
+        want = typed(b"R", b"\x00\x00\x00\x00") + typed(b"Z", b"I")
+        got = b""
+        while len(got) < len(want):
+            got += c.recv(4096)
+        self.assertEqual(got, want)
+        c.sendall(typed(b"Q", b"select 2\x00"))  # differs from the recording, answered all the same
+        c.sendall(typed(b"Q", b"select 3\x00"))  # past the recording's end: the connection closes
+        self.assertEqual(self.read_all(c), typed(b"Z", b"I"))
+        st = s.stop(2)
+        self.assertEqual({k: st[k] for k in ("connections", "client_identical", "client_differing", "client_beyond",
+                                             "server_sent", "threads_left")},
+                         {"connections": 1, "client_identical": 1, "client_differing": 1, "client_beyond": 1,
+                          "server_sent": 3, "threads_left": 0})
+
+    def test_the_ssl_request_is_answered_and_the_startup_after_it_is_untyped(self):
+        ssl = struct.pack("!I", 80877103)
+        s = self.start([entry(1, "C", "startup", ssl), entry(1, "S", "ssl-reply", b"N"),
+                        entry(1, "C", "startup", startup()[4:]), entry(1, "S", "Z", b"I")])
+        c = self.connect(s)
+        c.sendall(struct.pack("!I", 8) + ssl)
+        self.assertEqual(c.recv(1), b"N")
+        c.sendall(startup())
+        got = b""
+        while len(got) < 6:
+            got += c.recv(4096)
+        self.assertEqual(got, typed(b"Z", b"I"))
+        c.close()
+        st = s.stop(2)
+        self.assertEqual((st["client_identical"], st["client_differing"]), (2, 0))
+
+    def test_a_connection_follows_the_recorded_one_with_its_first_message(self):
+        one, two = startup(b"\x00\x03\x00\x00user\x00a\x00\x00"), startup(b"\x00\x03\x00\x00user\x00b\x00\x00")
+        s = self.start([entry(1, "C", "startup", one[4:]), entry(1, "S", "Z", b"1"),
+                        entry(2, "C", "startup", two[4:]), entry(2, "S", "Z", b"2")])
+        c = self.connect(s)
+        c.sendall(two)
+        self.assertEqual(c.recv(6), typed(b"Z", b"2"))
+
+    def test_a_connection_with_no_recorded_one_left_is_closed_and_counted(self):
+        s = self.start([entry(1, "C", "startup", startup()[4:]), entry(1, "S", "Z", b"I")])
+        first, second = self.connect(s), self.connect(s)
+        first.sendall(startup())
+        self.assertEqual(first.recv(6), typed(b"Z", b"I"))
+        second.sendall(startup())
+        self.assertEqual(self.read_all(second), b"")
+        st = s.stop(2)
+        self.assertEqual((st["connections"], st["connections_unmatched"], st["threads_left"]), (2, 1, 0))
+
+    def test_stop_ends_a_connection_that_is_still_open(self):
+        s = self.start([entry(1, "C", "startup", startup()[4:]), entry(1, "S", "Z", b"I"),
+                        entry(1, "C", "Q", b"x\x00"), entry(1, "S", "Z", b"I")])
+        c = self.connect(s)
+        c.sendall(startup())
+        self.assertEqual(c.recv(6), typed(b"Z", b"I"))
+        t0 = time.monotonic()
+        st = s.stop(5)  # the stand-in's thread waits for the client's next message
+        self.assertEqual(st["threads_left"], 0)
+        self.assertLess(time.monotonic() - t0, 3)
+        with self.assertRaises(OSError):
+            socket.create_connection(s.sock.getsockname() if s.sock.fileno() >= 0 else ("127.0.0.1", 1), timeout=1)
+
+
+# ---------------------------------------------------------------- stages: fixtures
+
+class Fakes(ts.Machine):
+    """A stage over a scratch folder, with stand-ins for what the VM runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.secrets = os.path.join(self.root, "secrets")
+        os.makedirs(self.secrets)
+        self.env = {}
+        self.fail_start = False
+        for p in (mock.patch.object(stage_cd, "app_ids", lambda: (os.getuid(), os.getgid())),
+                  mock.patch.object(stage_cd, "D_CONFIG", os.path.join(self.secrets, "stage-d.json")),
+                  mock.patch.object(stage_cd, "P_PG", 0),
+                  mock.patch.object(mf, "write_counters", lambda pg: {}),
+                  mock.patch.object(mf, "settle", lambda: None),
+                  mock.patch.object(mf, "note", lambda msg: None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def stage(self, cls, mode="quick"):
+        prof = ts.make_profile(self.root, **sample_session())
+        st = cls(prof, mode, "r1")
+        for d in (st.out, st.private, st.bulk, os.path.join(prof.app_root, "golden")):
+            os.makedirs(d, exist_ok=True)
+        st.creds = dict(CREDS)
+        st.pg = mock.Mock()
+        st.reset = lambda cold, pg_source=None: None
+        st.after_run = lambda where, written: 0
+        st.new_server = lambda **kw: self.server(st, **kw)
+        self.addCleanup(st.cleanup)
+        return st
+
+    def server(self, st, port=None, pgport=None, extra_env=None):
+        st.server = FakeServer(self, st, port, extra_env)
+        return st.server
+
+    def bench(self):
+        b = real_bench()
+
+        def wait_listen(port, proc, timeout):
+            # the fake boundary writes "ready" once it waits for its TERM
+            t0 = time.monotonic()
+            while not os.path.exists(os.path.join(proc.args[-1], "ready")):
+                if proc.poll() is not None or time.monotonic() - t0 > timeout:
+                    raise RuntimeError("fake boundary did not start")
+                REAL_SLEEP(0.01)
+        return types.SimpleNamespace(read_stats=b.read_stats, pg_messages=b.pg_messages,
+                                     sym_diff_by_type=b.sym_diff_by_type, TEARDOWN=b.TEARDOWN,
+                                     listening=lambda port: False, wait_listen=wait_listen)
+
+    def session(self, profile, base_url, creds):
+        """The session's records: identical on every run with full control; the clock
+        changes a declared body part, the random source a listed header."""
+        env = self.env
+        controlled = "CTL_MODE" in env
+        clock = 1 if controlled and env.get("CTL_CLOCK") != "pass" else 2
+        date = "d1" if controlled and env.get("CTL_RANDOM") != "pass" else "d2"
+        if not controlled:
+            clock, date = 3, "d3"
+        replay = env.get("CTL_MODE") == "replay" or (not controlled and self.replaying)
+        recs = []
+        for i in range(1 + len(profile["session"]["steps"])):
+            body = json.dumps({"computedAt": clock, "requestId": clock, "token": clock, "gadgets": []}).encode()
+            hdrs = [("Date", date), ("Connection", "keep-alive" if replay else "close"),
+                    ("Content-Length", str(len(body)))]
+            recs.append({"step": "ABCDEFG"[i], "status": 200, "ms": 4.0 + i, "t_end": 0.0, "headers": hdrs, "body": body,
+                         "expect_status": 200, "expect_items": None, "items": None, "bytes": len(body), "sha256": ""})
+        return recs
+
+
+class FakeServer:
+    """The application's server: writes the control's counts and log as the preload
+    would, and opens one connection to a running stand-in, as the application's pool
+    would."""
+
+    def __init__(self, t, st, port, env):
+        self.t, self.st, self.env = t, st, env or {}
+        self.base_url = f"http://127.0.0.1:{port or 3000}"
+        self.proc = mock.Mock()
+        self.proc.poll.return_value = None
+        self.stopped = False
+
+    def start(self):
+        if self.t.fail_start:
+            raise RuntimeError("the server did not start")
+        self.t.env = self.env
+        env = self.env
+        if env.get("CTL_MODE") == "record":
+            with open(env["CTL_STATS"], "wb") as f:
+                f.write(stats_bytes(wall_reads=10, random_calls=3))
+            with open(env["CTL_LOG"], "wb") as f:
+                f.write(b"log")
+        elif env.get("CTL_MODE") == "replay":
+            clock, rnd = env.get("CTL_CLOCK") == "pass", env.get("CTL_RANDOM") == "pass"
+            with open(env["CTL_STATS"], "wb") as f:
+                f.write(stats_bytes(wall_reads=10, wall_replayed=0 if clock else 10, wall_real=10 if clock else 0,
+                                    random_calls=3, random_replayed=0 if rnd else 3, random_real=3 if rnd else 0))
+        for s in self.st.standins:
+            c = socket.create_connection(s.sock.getsockname(), timeout=5)
+            c.sendall(startup())
+            c.recv(64)
+            c.close()
+
+    def wait_ready(self, path):
+        pass
+
+    def stop(self):
+        self.stopped = True
+
+
+FAKE_BOUNDARY = """
+import base64, json, os, signal, sys, time
+args = sys.argv[1:]
+d = args[-1]
+pg = [{"conn": 1, "dir": "C", "type": "startup", "payload": "%s"},
+      {"conn": 1, "dir": "S", "type": "Z", "payload": "SQ=="}]
+def done(*_):
+    with open(os.path.join(d, "pg.jsonl"), "w") as f:
+        f.write("".join(json.dumps(e) + "\\n" for e in pg))
+    if args[0] == "record":
+        with open(os.path.join(d, "inbound.jsonl"), "w") as f:
+            f.write("{}\\n" * int(os.environ["FAKE_INBOUND"]))
+    sys.exit(0)
+signal.signal(signal.SIGTERM, done)
+open(os.path.join(d, "ready"), "w").close()
+while True:
+    time.sleep(1)
+""" % base64.b64encode(startup()[4:]).decode()
+
+FAKE_NODE = """
+import json, os, sys
+fake = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake.json")))
+cfg = json.load(open(sys.argv[1]))
+cmd, rest = sys.argv[2], sys.argv[3:]
+letters = [p["letter"] for p in cfg["pages"]]
+if cmd == "discover":
+    json.dump([{"letter": x, "title": "Page", "body_chars": 40, "login_ok": 1} for x in letters], open(rest[0], "w"))
+elif cmd == "record":
+    har = rest[0]
+    for x in letters:
+        os.makedirs(os.path.join(har, x), exist_ok=True)
+        open(os.path.join(har, x, "r1.har"), "w").write("{}")
+    json.dump({"visits": cfg["visits"], "pages": {x: {"visits": cfg["visits"], "orders": [{"rec": "r1", "visits": [0]}],
+              "chosen": ["r1"], "classes": {"none": cfg["visits"] - 1, "R": 1}} for x in letters}},
+              open(os.path.join(har, "recordings.json"), "w"))
+elif cmd == "run":
+    if rest[0] == "tryout" and fake.get("stop"):
+        open(rest[rest.index("--stop-out") + 1], "w").write("stop")
+elif cmd == "table":
+    stats = {s: {"first": fake["runs"], "largest": fake["runs"], "distinct": 1} for s in ("shot", "dom", "requests", "console", "all")}
+    cells = []
+    # beside the real cells: one of an unknown page, of an unknown mode and of an unknown class
+    for x in letters + ["Z"]:
+        for mode, rec, cls in ((fake["modes"][0], None, None), (fake["modes"][-1], "r1", "R"),
+                               *(((fake["modes"][0], "r2", "Q"), ("zz", None, None)) if x == letters[0] else ())):
+            cells.append({"page": x, "mode": mode, "rec": rec, "class": cls, "runs": fake["runs"], "failed": 1,
+                          "kinds": {"passed": fake["runs"] - 1, "stall": 1}, "stats": stats})
+    json.dump({"modes": fake["modes"], "pages": letters, "cells": cells, "expected_cells": 2 * len(letters),
+               "tryout": {"cells": 2 * len(letters), "left_out": 0, "stops": 0, "tried_twice": 1,
+                          "verdicts": {"passed": 2 * len(letters) - 1, "stalled": 1},
+                          "kinds": {"passed": 5, "stall": 1, "unrecorded": 1, "fulfil": 1, "error": 1, "odd": 1}}},
+              open(rest[3], "w"))
+sys.exit(fake.get("exit", {}).get(cmd, 0))
+"""
+
+# slice 4's mode keys (lib.js MODE_LIST), each of which can reach the summary
+MODE_KEYS = ["1", "2", "2o", "2ot", "3h", "3", "1s", "2os", "3s", "4v", "4f", "4", "5", "5h"]
+
+
+def write_script(root, name, text):
+    path = os.path.join(root, name)
+    with open(path, "w") as f:
+        f.write(f"#!{sys.executable} -I\n" + text)
+    os.chmod(path, 0o755)
+    return path
+
+
+class StageCFlow(Fakes):
+    def setUp(self):
+        super().setUp()
+        self.replaying = False
+        for p in (mock.patch.object(stage_cd, "BOUNDARY", write_script(self.root, "boundary", FAKE_BOUNDARY)),
+                  mock.patch.object(stage_cd.session_http, "run_session", self.session),
+                  mock.patch.dict(os.environ, {"FAKE_INBOUND": "5"}),
+                  mock.patch.object(stage_cd.time, "sleep", lambda s: None),
+                  mock.patch.object(mf, "run", self.machine_run)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.st = self.stage(stage_cd.StageC)
+        self.st.bench = self.bench()
+        self.st.wait_ready_once = lambda srv: (1, 200)
+
+    @staticmethod
+    def machine_run(cmd, check=True, capture=False, **k):
+        if cmd[0] == "pgrep":  # no database process runs
+            return types.SimpleNamespace(returncode=1, stdout="", stderr="")
+        return ts.fake_run(cmd, check, capture, **k)
+
+    def run_stage(self):
+        self.st.phase_record()
+        self.replaying = True
+        self.st.phase_replay()
+
+    def test_a_good_run_passes_every_check_and_the_summary_reads_its_samples(self):
+        self.run_stage()
+        st = self.st
+        failed = [c for c in st.checks if not c["ok"]]
+        self.assertEqual(failed, [])
+        counts = {cid: sum(1 for c in st.checks if c["check"] == cid) for cid in
+                  ("recording_complete", "replay_controlled", "canaries_live", "replay_no_database", "runs_complete")}
+        self.assertEqual(counts, {"recording_complete": 4, "replay_controlled": 4, "canaries_live": 4,
+                                  "replay_no_database": 4, "runs_complete": 1})
+        # the arms take turns at going first
+        order = [s["arm"] for s in st.samples if s["kind"] == "recording"]
+        self.assertEqual(order, ["direct", "record", "record_ctl", "record", "record_ctl", "direct"])
+        identical = {}
+        for s in st.samples:
+            if s["kind"] == "replay":
+                identical[s["arm"]] = identical.get(s["arm"], 0) + s["identical"]
+        self.assertEqual(identical, {"fresh": 0, "fresh_ctl": 10, "canary_clock": 0, "canary_random": 0, "no_db": 0,
+                                     "no_db_ctl": 10})
+        summary = stage_cd.summary_c(st.samples, st.checks, "quick")
+        self.assertIn("| fresh ctl | 2 | 2 | 10 of 10 | 0 |", summary)
+
+    def test_a_recording_the_boundary_did_not_write_on_its_term_fails(self):
+        self.st.end_proc = lambda p, timeout=30.0: (stage_cd.end_process(p, timeout), False)[1]
+        self.st.phase_record()
+        rc = [c["ok"] for c in self.st.checks if c["check"] == "recording_complete"]
+        self.assertEqual(rc, [False] * 4)
+        self.assertEqual(self.st.recordings, {})
+
+    def test_a_replay_with_no_recording_is_not_finished(self):
+        self.st.phase_record()
+        del self.st.recordings[2]
+        self.replaying = True
+        self.st.phase_replay()
+        (c,) = [c for c in self.st.checks if c["check"] == "runs_complete"]
+        self.assertEqual((c["ok"], c["planned"], c["finished"]), (False, 12, 6))
+
+    def test_a_canary_that_is_not_real_fails(self):
+        self.st.phase_record()
+        self.replaying = True
+        with mock.patch.object(stage_cd, "REPLAY_ARMS", (("canary_clock", True, {}),)):
+            self.st.phase_replay()
+        self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "canaries_live"], [False, False])
+
+    def test_a_replay_with_a_database_running_fails_the_no_database_check(self):
+        self.st.phase_record()
+        self.replaying = True
+        self.st.bench.listening = lambda port: port == mf.PGPORT
+        with mock.patch.object(stage_cd, "REPLAY_ARMS", (("no_db", False, None),)):
+            self.st.phase_replay()
+        self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "replay_no_database"], [False, False])
+
+    def test_the_outputs_are_in_the_vocabulary_and_name_no_recording(self):
+        self.run_stage()
+        st = self.st
+        with mock.patch.object(mf.StageA, "write_versions", lambda s: None):
+            st.write_outputs()
+        rc, out = ts.vocab_files(st.out)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(os.listdir(st.out)), ["checks.txt", "samples.jsonl", "summary.md"])
+        # every recording and control file is in the bulk folder
+        written = {os.path.relpath(os.path.join(r, f), self.root) for r, _, fs in os.walk(self.root) for f in fs
+                   if f in ("pg.jsonl", "inbound.jsonl", "ctl.log", "ctl.stats")}
+        self.assertTrue(written)
+        self.assertEqual({w for w in written if not os.path.join(self.root, w).startswith(st.bulk + os.sep)}, set())
+
+    def test_the_summary_variants_run_every_line_of_its_writer(self):
+        self.run_stage()
+        variants = [(self.st.samples, self.st.checks), ([], [])]
+        self.assertEqual(missed_lines(stage_cd.summary_c, variants), [])
+
+
+class StageDFlow(Fakes):
+    def setUp(self):
+        super().setUp()
+        self.fake = {"runs": 2, "modes": MODE_KEYS, "exit": {}, "stop": False}
+        node_dir = os.path.join(self.root, "node")
+        os.makedirs(node_dir)
+        self.node_script = write_script(node_dir, "stage_d.py", FAKE_NODE)
+        self.node_calls = []
+        for p in (mock.patch.object(stage_cd, "STAGE_D_JS", self.node_script),
+                  mock.patch.object(stage_cd.session_http, "run_session", self.session),
+                  mock.patch.object(stage_cd.time, "sleep", lambda s: None)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.replaying = False
+        self.st = self.stage(stage_cd.StageD)
+        start_proc = self.st.start_proc
+
+        def node_as_python(cmd, logpath, env=None, cwd=None):
+            if cmd[0] == "node":
+                self.node_calls.append((cmd, cwd))
+                with open(os.path.join(node_dir, "fake.json"), "w") as f:
+                    json.dump(self.fake, f)
+                cmd = [sys.executable, "-I"] + cmd[1:]
+            return start_proc(cmd, logpath, env=env, cwd=cwd)
+        self.st.start_proc = node_as_python
+
+    def run_stage(self):
+        for ph in (self.st.phase_pages, self.st.phase_visits, self.st.phase_tryout, self.st.phase_long):
+            ph()
+
+    def test_a_good_run_passes_every_check_and_leaves_no_config(self):
+        self.run_stage()
+        st = self.st
+        self.assertEqual([c for c in st.checks if not c["ok"]], [])
+        self.assertEqual([c["check"] for c in st.checks if c["check"] != "session_steps"],
+                         ["pages_load_live", "recordings_made", "tryout_settled", "runs_complete"])
+        self.assertEqual([p["letter"] for p in st.pages], ["A", "B"])
+        cells = [s for s in st.samples if s["kind"] == "cell"]
+        self.assertEqual([(c["page"], c["rec"], c["rec_class"]) for c in cells],
+                         [("A", "live", "live"), ("A", "r1", "R"), ("B", "live", "live"), ("B", "r1", "R")])
+        self.assertFalse(os.path.exists(stage_cd.D_CONFIG))
+        self.assertTrue(st.server.stopped)
+        st.pg.stop.assert_called()
+
+    def test_every_path_stage_d_cjs_is_given_is_in_the_bulk_folder(self):
+        self.run_stage()
+        self.assertEqual({c for _, c in self.node_calls}, {self.st.bulk})
+        paths = [a for cmd, _ in self.node_calls for a in cmd[3:] if a.startswith("/")]
+        self.assertTrue(paths)
+        self.assertEqual([p for p in paths if not p.startswith(self.st.bulk + os.sep)], [])
+        hars = [os.path.join(r, f) for r, _, fs in os.walk(self.root) for f in fs if f.endswith(".har")]
+        self.assertTrue(hars)
+        self.assertEqual([h for h in hars if not h.startswith(self.st.bulk + os.sep)], [])
+
+    def test_a_page_that_does_not_load_stops_the_stage(self):
+        self.fake["exit"] = {"discover": 1}
+        with self.assertRaises(mf.Abort):
+            self.st.phase_pages()
+        self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "pages_load_live"], [False])
+
+    def test_a_tryout_with_a_stopping_cell_stops_the_stage_with_its_counts(self):
+        self.fake["stop"] = True
+        self.st.phase_pages()
+        self.st.phase_visits()
+        with self.assertRaises(mf.Abort):
+            self.st.phase_tryout()
+        self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "tryout_settled"], [False])
+        self.assertEqual(len([s for s in self.st.samples if s["kind"] == "tryout"]), 1)
+
+    def test_a_cell_short_of_runs_fails_runs_complete(self):
+        self.st.phase_pages()
+        self.st.phase_visits()
+        self.st.phase_tryout()
+        self.st.n["runs"] = 3  # the table reports 2 runs per cell
+        self.st.phase_long()
+        (c,) = [c for c in self.st.checks if c["check"] == "runs_complete"]
+        self.assertEqual((c["ok"], c["cells_short"]), (False, 4))
+
+    def test_a_cell_names_its_recording_by_number_only(self):
+        # a recording name that is not r<number> (a file name of the bulk folder, say)
+        # never reaches a sample
+        st = self.st
+        st.pages = [{"letter": "A"}]
+        stats = {s: {"first": 1, "largest": 1, "distinct": 1} for s in stage_cd.SIGNALS}
+        cells = [{"page": "A", "mode": "1", "rec": rec, "class": None, "runs": 1, "failed": 0, "kinds": {}, "stats": stats}
+                 for rec in ("r12", None, "visit-a.har", "r", "r1x")]
+
+        def node(label, args, timeout=None):
+            with open(args[-1], "w") as f:
+                json.dump({"modes": ["1"], "cells": cells}, f)
+            return 0
+        st.node = node
+        st.table()
+        self.assertEqual([s["rec"] for s in st.samples if s["kind"] == "cell"], ["r12", "live", "live", "live", "live"])
+
+    def test_the_outputs_are_in_the_vocabulary(self):
+        self.run_stage()
+        with mock.patch.object(mf.StageA, "write_versions", lambda s: None):
+            self.st.write_outputs()
+        rc, out = ts.vocab_files(self.st.out)
+        self.assertEqual(rc, 0, out)
+
+    def test_the_summary_variants_run_every_line_of_its_writer(self):
+        self.run_stage()
+        variants = [(self.st.samples, self.st.checks), ([], [])]
+        self.assertEqual(missed_lines(stage_cd.summary_d, variants), [])
+
+
+def missed_lines(fn, variants):
+    """Lines of fn (and of the functions defined in it) that no variant runs."""
+    code = fn.__code__
+    codes = set(ts.code_objects(code))
+    hit = set()
+
+    def tracer(frame, event, arg):
+        if frame.f_code not in codes:
+            return None
+        if event == "line":
+            hit.add(frame.f_lineno)
+        return tracer
+    old = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        for samples, checks in variants:
+            fn(samples, checks, "quick")
+    finally:
+        sys.settrace(old)
+    return sorted(ts.code_lines(code) - hit)
+
+
+# ---------------------------------------------------------------- what each stage builds on
+
+class Pieces(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="mf-cd-test.")
+        self.addCleanup(shutil.rmtree, self.root)
+
+    def stage(self, cls, **extra):
+        prof = ts.make_profile(self.root, **{**sample_session(), **extra})
+        st = cls(prof, "quick", "r1")
+        st.creds = dict(CREDS)
+        return st
+
+    def test_a_step_is_a_page_unless_it_counts_or_asks_for_json(self):
+        self.assertEqual(stage_cd.step_kind({"items": {"regex": "x"}}), "page")
+        self.assertEqual(stage_cd.step_kind({}), "page")
+        self.assertEqual(stage_cd.step_kind({"items": {"json": "a"}}), "api")
+        self.assertEqual(stage_cd.step_kind({"accept": "application/json"}), "api")
+
+    def test_the_pages_are_the_login_and_every_page_step_with_its_captured_path(self):
+        # Made-up paths: the sample's own are names the leak check keeps out of the slice.
+        session = sample_session()["session"]
+        session["steps"] = [{"path": "/p"},
+                            {"path": "/q", "items": {"json": "rows", "expect": 5}, "capture": {"ROW_ID": "rows.3.id"}},
+                            {"path": "/r/{ROW_ID}"},
+                            {"path": "/s/{NEVER_CAPTURED}"}]
+        st = self.stage(stage_cd.StageD, session=session)
+        recs = [{"body": b"{}"}, {"body": b"<html>"}, {"body": json.dumps({"rows": [{"id": i} for i in range(5)]}).encode()},
+                {"body": b""}, {"body": b""}]
+        pages = st.page_list(recs)
+        self.assertEqual([(p["letter"], p["target"]) for p in pages],
+                         [("A", None), ("B", "/p"), ("D", "/r/3"), ("E", None)])
+        self.assertEqual([p.get("unresolved") for p in pages], [None, 0, 0, 1])
+        self.assertTrue(all(p["path"] == session["login"]["browser"]["path"] for p in pages))
+
+    def test_the_login_the_page_sends_leaves_out_what_the_browser_sets(self):
+        session = sample_session()["session"]
+        session["login"]["http"]["headers"] = {"Origin": "x", "Cookie": "c", "X-Csrf": "{LOGIN}"}
+        st = self.stage(stage_cd.StageD, session=session)
+        spec = st.login_spec()
+        self.assertEqual(spec["headers"], {"X-Csrf": CREDS["LOGIN"], "Content-Type": "application/json"})
+        http = session["login"]["http"]
+        self.assertEqual(json.loads(spec["body"]), {k: CREDS[v.strip("{}")] for k, v in http["json"].items()})
+        self.assertEqual((spec["method"], spec["path"], spec["expect_status"]), ("POST", http["path"], 200))
+        session["login"]["http"] = {"path": "/f", "form": {"a": "{LOGIN}"}, "expect_status": 303}
+        spec = self.stage_again(session).login_spec()
+        self.assertEqual((spec["body"], spec["headers"]["Content-Type"], spec["expect_status"]),
+                         ("a=visitor%40example.invalid", "application/x-www-form-urlencoded", 303))
+
+    def stage_again(self, session):
+        shutil.rmtree(self.root)
+        os.makedirs(self.root)
+        return self.stage(stage_cd.StageD, session=session)
+
+    def test_stage_c_sends_the_recorded_origin_on_every_run(self):
+        st = self.stage(stage_cd.StageC)
+        self.assertEqual(st.sprof["session"]["login"]["http"]["headers"]["Origin"], stage_cd.RECORD_ORIGIN)
+        self.assertNotIn("headers", st.prof.p["session"]["login"]["http"], "the profile itself is unchanged")
+        self.assertEqual(len(st.declared), 1 + len(st.prof.p["session"]["steps"]))
+
+    def test_the_bulk_folder_is_beside_the_private_notes_and_never_in_the_outputs(self):
+        # the VM's real folders: the scrub removes everything under /data/private, and
+        # run.sh fetches only the run's output and private folders, never the bulk one
+        st = self.stage(stage_cd.StageC)
+        del st.prof.run_dirs
+        st = stage_cd.StageC(st.prof, "quick", "r1")
+        out, private = st.prof.run_dirs("r1")
+        self.assertEqual(st.bulk, private + ".bulk")
+        self.assertTrue(st.bulk.startswith("/data/private/"))
+        for kept in (out, private):
+            self.assertFalse((st.bulk + "/").startswith(kept + "/"))
+        self.assertFalse(stage_cd.D_CONFIG.startswith("/data/out"))
+
+    def test_bench_stats_that_are_missing_or_short_read_as_none(self):
+        b = real_bench()
+        p = os.path.join(self.root, "ctl.stats")
+        self.assertEqual(stage_cd.ctl_stats(b, p), {})
+        open(p, "w").close()
+        self.assertEqual(stage_cd.ctl_stats(b, p), {})
+        with open(p, "wb") as f:
+            f.write(stats_bytes(wall_reads=4))
+        self.assertEqual(stage_cd.ctl_stats(b, p)["wall_reads"], 4)
+        # the counters stage C reads are the ones the preload writes
+        self.assertEqual([n for n in stage_cd.CTL_COUNTERS if n not in b.STAT_NAMES], [])
+
+    def test_every_check_a_stage_records_is_one_it_names(self):
+        tree = ast.parse(open(os.path.join(SLICE, "guest", "stage_cd.py")).read())
+        classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+        for name, node in classes.items():
+            cls = getattr(stage_cd, name)
+            used = {c.args[0].value for c in ts.calls(node, "check") if isinstance(c.args[0], ast.Constant)}
+            with self.subTest(stage=name):
+                self.assertTrue(used)
+                self.assertEqual(used - set(cls.CHECK_IDS), set())
+        for cls in (stage_cd.StageC, stage_cd.StageD):
+            self.assertEqual(len(cls.CHECK_IDS), len(set(cls.CHECK_IDS)))
+            self.assertIn("tools_present", cls.CHECK_IDS)
+
+
+# ---------------------------------------------------------------- cleanup when a phase fails
+
+class Cleanup(Fakes):
+    def sleeper(self, st, name="helper"):
+        return st.start_proc(["/bin/sleep", "60"], os.path.join(self.root, f"{name}.log"))
+
+    def gone(self, pid):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 5:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            REAL_SLEEP(0.05)
+        return False
+
+    def test_a_failed_phase_ends_every_helper_it_left_running(self):
+        st = self.stage(stage_cd.StageC)
+        p = self.sleeper(st)
+        path = os.path.join(self.root, "pg.jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps(entry(1, "C", "startup", b"x")) + "\n")
+        s = st.start_standin(path)
+
+        def phase():
+            raise RuntimeError("phase failed")
+        with self.assertRaises(RuntimeError):
+            st.guarded(phase)()
+        self.assertIsNotNone(p.poll())
+        self.assertTrue(s.stopped)
+        self.assertFalse(s.acceptor.is_alive())
+        self.assertEqual((st.procs, st.standins), ([], []))
+
+    def test_a_recording_whose_session_fails_ends_the_boundary_and_the_server(self):
+        st = self.stage(stage_cd.StageC)
+        st.bench = types.SimpleNamespace(wait_listen=lambda *a: None)
+        st.wait_ready_once = lambda srv: (1, 200)
+        started = []
+        start_proc = st.start_proc
+        st.start_proc = lambda cmd, logpath, **k: started.append(start_proc(["/bin/sleep", "60"], logpath)) or started[-1]
+
+        def broken(*a):
+            raise OSError("connection refused")
+        with mock.patch.object(stage_cd.session_http, "run_session", broken), self.assertRaises(OSError):
+            st.record_arm("record", 1)
+        self.assertIsNotNone(started[0].poll())
+        self.assertTrue(st.server.stopped)
+        self.assertEqual(st.procs, [])
+
+    def test_a_replay_whose_server_does_not_start_ends_the_stand_in(self):
+        st = self.stage(stage_cd.StageC)
+        rec = os.path.join(self.root, "rec")
+        os.makedirs(rec)
+        with open(os.path.join(rec, "pg.jsonl"), "w") as f:
+            f.write(json.dumps(entry(1, "C", "startup", b"x")) + "\n")
+        st.recordings[1] = {"dir": rec, "recs": []}
+        st.fresh_app_only = lambda: None
+        self.fail_start = True
+        made = []
+        start_standin = st.start_standin
+        st.start_standin = lambda path: made.append(start_standin(path)) or made[-1]
+        with self.assertRaises(RuntimeError):
+            st.replay_arm(1, "no_db", False, None, None)
+        self.assertTrue(made[0].stopped)
+        self.assertFalse(made[0].acceptor.is_alive())
+        self.assertEqual(st.standins, [])
+
+    def test_a_node_command_past_its_time_is_ended_with_its_whole_group(self):
+        st = self.stage(stage_cd.StageD)
+        pidfile = os.path.join(self.root, "child")
+        start_proc = st.start_proc
+        st.start_proc = lambda cmd, logpath, **k: start_proc(
+            ["/bin/sh", "-c", f"/bin/sleep 60 & echo $! > {pidfile}; wait"], logpath, cwd=self.root)
+        with mock.patch.object(stage_cd.mf, "note", lambda m: None):
+            rc = st.node("x", ["discover"], timeout=1)
+        self.assertIsNone(rc)
+        with open(pidfile) as f:
+            self.assertTrue(self.gone(int(f.read())), "the node command's child outlived it")
+        self.assertEqual([s for s in st.samples if s["kind"] == "node"], [{"kind": "node", "command": "x", "exit": -1}])
+        self.assertEqual(st.procs, [])
+
+    def test_the_long_runs_that_fail_still_remove_the_config_and_stop_the_server_and_database(self):
+        st = self.stage(stage_cd.StageD)
+        st.new_server().start()
+        st.w0 = {}  # as phase_pages leaves it
+        st.write_config()
+
+        def broken(*a, **k):
+            raise RuntimeError("node failed to start")
+        st.node = broken
+        with self.assertRaises(RuntimeError):
+            st.phase_long()
+        self.assertFalse(os.path.exists(stage_cd.D_CONFIG))
+        self.assertTrue(st.server.stopped)
+        st.pg.stop.assert_called()
+
+    def test_a_failed_stage_d_phase_removes_its_config(self):
+        st = self.stage(stage_cd.StageD)
+        st.write_config()
+        self.assertEqual(os.stat(stage_cd.D_CONFIG).st_mode & 0o777, 0o600)
+
+        def phase():
+            raise mf.Abort()
+        with self.assertRaises(mf.Abort):
+            st.guarded(phase)()
+        self.assertFalse(os.path.exists(stage_cd.D_CONFIG))
+
+    def test_the_run_ends_every_helper_also_when_every_phase_passed(self):
+        # a helper a phase leaves running on success is ended by the run's own end,
+        # after stage A's run has stopped the server and the database
+        st = self.stage(stage_cd.StageD)
+        left = []
+        st.write_config()
+        st.phase_list = lambda: (("pages", lambda: left.append(self.sleeper(st))),)
+        for name, value in (("route_check", lambda s, cid, fname: s.check(cid, True)), ("write_versions", lambda s: None),
+                            ("counters", lambda s: {}), ("outbound", lambda s, c0, j: None)):
+            p = mock.patch.object(mf.StageA, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch.object(mf, "load_secrets", lambda prof: {}), \
+                mock.patch.object(mf.subprocess, "Popen", ts.fake_popen), mock.patch.object(mf.time, "sleep", lambda s: None):
+            st.run()
+        self.assertIsNotNone(left[0].poll())
+        self.assertFalse(os.path.exists(stage_cd.D_CONFIG))
+        st.pg.stop.assert_called()
+
+
+# ---------------------------------------------------------------- fixed strings
+
+def cd_literals(src):
+    """The fixed text stage_cd.py can write into a run's output or onto the terminal:
+    every string of its summary writers, and the kinds, ids, keyword names and text
+    values of its check(), sample() and session_ok() calls."""
+    tree = ast.parse(src)
+    writers = ("summary_c", "summary_d", "_head", "_checks", "_fresh")
+    out = [s for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in writers for s in ts.strings(n)]
+    out += [s for c in ts.calls(tree, "say") for a in c.args for s in ts.text_of(a)]
+    for c in ts.calls(tree, "check", "sample"):
+        out += [s for a in c.args for s in ts.text_of(a)]
+        out += [k.arg for k in c.keywords if k.arg] + [s for k in c.keywords for s in ts.text_of(k.value)]
+    out += [s for c in ts.calls(tree, "session_ok") if c.args for s in ts.text_of(c.args[0])]
+    out += [s for c in ts.calls(tree, "node") if c.args for s in ts.text_of(c.args[0])]  # its sample's command
+    out += [s for name in spread_names(tree) for s in dict_text(tree, name)]
+    # names that reach the outputs as keys or values
+    out += list(stage_cd.RECORD_ARMS) + [a for a, _, _ in stage_cd.REPLAY_ARMS] + list(stage_cd.CTL_COUNTERS)
+    out += list(stage_cd.RUN_KINDS) + list(stage_cd.VERDICTS) + list(stage_cd.SIGNALS) + list(stage_cd.CLASSES)
+    out += list(stage_cd.FRESH_COPY_METHODS) + list(stage_cd.StageC.CHECK_IDS) + list(stage_cd.StageD.CHECK_IDS)
+    out += ["standin_" + k for k in pg_standin.STAT_KEYS] + MODE_KEYS + list(stage_cd.StageC.PHASES)
+    out += list(stage_cd.StageD.PHASES)
+    return out
+
+
+def spread_names(tree):
+    """The names of the dicts spread (**name) into a check() or sample() call, directly
+    or through the update() of another such dict."""
+    names, todo = set(), list(ts.calls(tree, "check", "sample"))
+    while todo:
+        call = todo.pop()
+        for k in call.keywords:
+            if k.arg is None:
+                for n in ast.walk(k.value):
+                    if isinstance(n, ast.Name) and n.id not in names:
+                        names.add(n.id)
+                        todo += [c for c in ts.calls(tree, "update")
+                                 if isinstance(c.func.value, ast.Name) and c.func.value.id == n.id]
+    return names
+
+
+def dict_text(tree, name):
+    """The fixed text of the keys and values a dict called name is given: where it is
+    assigned, updated or has a key set."""
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign):
+            for t in n.targets:
+                if isinstance(t, ast.Name) and t.id == name:
+                    out += ts.text_of(n.value)
+                elif isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == name:
+                    out += ts.text_of(t.slice)
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "update" \
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == name:
+            out += [s for a in n.args for x in ast.walk(a) for s in ts.text_of(x)]
+            out += [k.arg for k in n.keywords if k.arg]
+    return out
+
+
+class Vocabulary(unittest.TestCase):
+    def test_every_fixed_string_stage_cd_writes_is_in_the_vocabulary(self):
+        with open(os.path.join(SLICE, "guest", "stage_cd.py")) as f:
+            lits = cd_literals(f.read())
+        self.assertGreater(len(lits), 150)
+        root = tempfile.mkdtemp(prefix="mf-cd-literals.")
+        self.addCleanup(shutil.rmtree, root)
+        path = os.path.join(root, "strings.txt")
+        with open(path, "w") as f:
+            f.write("\n".join(lits) + "\n")
+        rc, out = ts.vocab_files(path)
+        self.assertEqual(rc, 0, out)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
