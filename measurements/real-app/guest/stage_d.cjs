@@ -22,14 +22,17 @@ process.env.BASE = cfg.base; // lib.js reads it when first required
 const H = cfg.harness;
 const L = require(path.join(H, 'lib'));
 
-// The login as the page's fetch sends it; window.__mf holds 0 until it is answered, then the status (300 for a
-// redirect, which fetch does not follow here), -1 for a network failure.
+// The login as the page's fetch sends it; window.__mf holds 0 until it is answered and its body read, then the status
+// (300 for a redirect, which fetch does not follow here), -1 for a network failure. The body is read before the status
+// is set: fetch resolves on the headers, and navigating away while the body is still arriving aborts the request,
+// which record-har.js counts as a failed request.
 function loginFlow(target, login) {
   return async (page, t) => {
     await page.evaluate(spec => {
       window.__mf = 0;
       fetch(spec.path, { method: spec.method, headers: spec.headers, body: spec.body, credentials: 'same-origin', redirect: 'manual' })
-        .then(r => { window.__mf = r.type === 'opaqueredirect' ? 300 : r.status; }, () => { window.__mf = -1; });
+        .then(r => r.arrayBuffer().then(() => { window.__mf = r.type === 'opaqueredirect' ? 300 : r.status; }))
+        .catch(() => { window.__mf = -1; });
     }, login);
     await t.after(() => window.__mf !== 0, L.NAV_VT_MS);
     const status = await page.evaluate(() => window.__mf);
@@ -148,4 +151,4 @@ const exitCodeOf = e => (e && e.name === 'TimeoutError' ? 7
   : (FAILURE_KINDS.find(([re]) => re.test(String(e && e.message))) || [null, 1])[1]);
 Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(exitCodeOf(e)); });
 
-module.exports = { loginAccepted, exitCodeOf };
+module.exports = { loginAccepted, exitCodeOf, loginFlow };

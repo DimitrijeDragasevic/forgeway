@@ -789,34 +789,65 @@ class Pieces(unittest.TestCase):
         # the counters stage C reads are the ones the preload writes
         self.assertEqual([n for n in stage_cd.CTL_COUNTERS if n not in b.STAT_NAMES], [])
 
-    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
-    def test_stage_d_cjs_accepts_the_stated_login_and_exits_with_the_kind_of_failure(self):
-        # stage_d.cjs's failure messages may hold a path and stay in the bulk folder; its
-        # exit code is all the outputs say about them, so each kind must keep its code
+    def stage_d_cjs(self, probe):
+        """Runs PROBE under node with stage_d.cjs loaded as m against a stand-in harness;
+        returns the JSON of its last line."""
         h = os.path.join(self.root, "harness")
         os.makedirs(h)
         with open(os.path.join(h, "lib.js"), "w") as f:
-            f.write("module.exports={PAGES:{},launchOptions:()=>({}),"
+            f.write("module.exports={PAGES:{},BASE:'http://b',NAV_VT_MS:1,launchOptions:()=>({}),"
                     "chromium:{launch:async()=>({close:async()=>{}})}};\n")
         cfg = os.path.join(self.root, "cfg.json")
         with open(cfg, "w") as f:
             json.dump({"base": "http://127.0.0.1:1", "harness": h, "pages": []}, f)
-        probe = """
+        head = """
 const [cfg, out, js] = process.argv.slice(1);
 process.argv = [process.argv[0], js, cfg, 'discover', out];
-const m = require(js), t = new Error('x'); t.name = 'TimeoutError';
+const m = require(js);
+"""
+        r = subprocess.run(["node", "-e", head + probe, cfg, os.path.join(self.root, "out.json"),
+                            os.path.join(SLICE, "guest", "stage_d.cjs")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_stage_d_cjs_accepts_the_stated_login_and_exits_with_the_kind_of_failure(self):
+        # stage_d.cjs's failure messages may hold a path and stay in the bulk folder; its
+        # exit code is all the outputs say about them, so each kind must keep its code
+        got = self.stage_d_cjs("""
+const t = new Error('x'); t.name = 'TimeoutError';
 const msgs = ['A: request failed during the recording: GET u', 'A: HAR entry GET u has no response event',
   'A: 2 answered request(s) missing from the HAR', 'login answered with status 401', 'other'];
 console.log(JSON.stringify({ exits: [...msgs.map(s => m.exitCodeOf(new Error(s))), m.exitCodeOf(t), m.exitCodeOf(undefined)],
   login: [[200, 200], [401, 200], [300, 302], [300, 200], [-1, 200], [302, 302]].map(([s, e]) => m.loginAccepted(s, e)) }));
-"""
-        r = subprocess.run(["node", "-e", probe, cfg, os.path.join(self.root, "out.json"),
-                            os.path.join(SLICE, "guest", "stage_d.cjs")], capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        got = json.loads(r.stdout.strip().splitlines()[-1])
+""")
         self.assertEqual(got["exits"], [3, 4, 5, 6, 1, 7, 1])
         # an opaque redirect (300) is accepted only when the profile states a redirect
         self.assertEqual(got["login"], [True, False, True, False, False, True])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_the_login_flow_leaves_the_page_only_after_the_login_body_is_read(self):
+        # fetch resolves on the headers; leaving the page before the body has arrived
+        # aborts the login request, which record-har.js counts as a failed request (the
+        # first stage D quick run failed so). The page's fetch here answers its headers at
+        # once and its body later; the flow must navigate after the body, with the status.
+        got = self.stage_d_cjs("""
+const log = [];
+global.window = {};
+global.fetch = () => Promise.resolve({ type: 'basic', status: 200,
+  arrayBuffer: () => new Promise(r => setTimeout(() => { log.push('body read'); r(new ArrayBuffer(0)); }, 50)) });
+const page = { evaluate: async (fn, arg) => fn(arg) };
+const t = { after: async cond => { while (!cond()) await new Promise(r => setTimeout(r, 5)); },
+  nav: async url => log.push('nav ' + url) };
+const spec = { path: '/l', method: 'POST', headers: {}, body: '{}', expect_status: 200 };
+m.loginFlow('/target', spec)(page, t).then(() => {
+  global.fetch = () => Promise.resolve({ type: 'basic', status: 200, arrayBuffer: () => Promise.reject(new Error('reset')) });
+  return m.loginFlow('/target', spec)(page, t).then(() => 'accepted', e => e.message);
+}).then(second => console.log(JSON.stringify({ log, second })));
+""")
+        self.assertEqual(got["log"], ["body read", "nav http://b/target"])
+        # a body that cannot be read is a network failure, not an accepted login
+        self.assertEqual(got["second"], "login answered with status -1")
 
     def test_every_check_a_stage_records_is_one_it_names(self):
         tree = ast.parse(open(os.path.join(SLICE, "guest", "stage_cd.py")).read())

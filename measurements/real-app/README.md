@@ -403,7 +403,9 @@ One server run, from a fresh copy, serves the whole stage:
 1. **Pages.** The HTTP session runs once (`session_steps` as in stage A). Each page is
    then opened live once by `guest/stage_d.cjs`: the login page as it is, every other
    page by logging in from the login page with the profile's HTTP login sent by the
-   page's own `fetch`, then navigating to the page. Each must have a title and text,
+   page's own `fetch`, then, once the login's answer has been read whole, navigating
+   to the page (leaving earlier aborts the login request, which a recorded visit
+   counts as failed). Each must have a title and text,
    and its login must be answered as the profile states (`pages_load_live`).
 2. **Visits.** Each page is visited live 5 times in a quick run and 40 in a full one,
    pages interleaved, each recorded as a HAR file as slice 4's `record-har.js` does.
@@ -704,7 +706,8 @@ message past the recording's end, the SSL request, a connection following the
 recorded one with the same first message, a connection with none left, and a
 connection still open at its stop. With `node` on the path, `stage_d.cjs` itself is
 loaded against a stand-in harness: the login it accepts (an opaque redirect only when
-the profile states a redirect) and the exit code of each kind of failure. Both stages then run their
+the profile states a redirect), that the login flow leaves the login page only after
+the login's answer has been read, and the exit code of each kind of failure. Both stages then run their
 phases against stand-ins for the boundary, the server, the clock and random library's
 counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
 their summaries read what their phases write, that every line of both summaries is
