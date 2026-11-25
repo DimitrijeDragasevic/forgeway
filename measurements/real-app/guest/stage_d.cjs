@@ -3,7 +3,8 @@
 //   node stage_d.cjs CONFIG discover OUT            each page live once: its title, its text length, the login's status;
 //                                                    the one login of the stage
 //   node stage_d.cjs CONFIG record HAR WORK         the live visits, recorded as slice 4's record-har.js does, interleaved;
-//                                                    the recordings chosen by its recordings.js into HAR/
+//                                                    the recordings chosen by its recordings.js into HAR/; then two
+//                                                    visits per page with the shell build, counted for icon requests only
 //   node stage_d.cjs CONFIG run tryout|long ARGS... slice 4's run.js with ARGS
 //   node stage_d.cjs CONFIG table RUNS TRYOUT HAR OUT  counts of the tryout and the long runs, as JSON
 // CONFIG (written by stage_cd.py, mode 0600): base, harness, settle_ms, visits, login (the request the page's own fetch
@@ -185,6 +186,8 @@ async function leaveFor(page, t, target) {
   await t.nav(L.BASE + target);
 }
 
+const SHELL_VISITS = 2;
+const targetOf = letter => (cfg.pages.find(p => p.letter === letter) || {}).target || null;
 async function record(harDir, work) {
   const { recordVisit } = require(path.join(H, 'record-har'));
   const R = require(path.join(H, 'recordings'));
@@ -206,12 +209,26 @@ async function record(harDir, work) {
     }
     series[name].push({ visit: v, file, har });
   }
-  const rec = { visits: cfg.visits, features: R.FEATURES.map(({ id, text }) => ({ id, text })), pages: {} };
+  // SHELL_VISITS more visits of every page, recorded the same way with the headless shell build, for their icon
+  // requests only (below); they are not chosen or replayed, and one that fails counts -1 (its message goes to the log).
+  visitNow = -1;
+  const shell = Object.fromEntries(names.map(n => [n, []]));
+  for (let v = 0; v < SHELL_VISITS; v++) for (const name of names) {
+    const c = { visit: v + 1, before_target: -1, total: -1 };
+    try {
+      Object.assign(c, iconCounts(await recordVisit(name, path.join(work, name, `shell-${v + 1}.har`), { build: 'shell' }), targetOf(name)));
+    } catch (e) { console.error(e); }
+    shell[name].push(c);
+  }
+  const rec = { visits: cfg.visits, features: R.FEATURES.map(({ id, text }) => ({ id, text })), pages: {}, icons: {} };
   for (const [name, vs] of Object.entries(series)) {
     const c = R.choose(vs);
     fs.mkdirSync(path.join(harDir, name), { recursive: true });
     for (const o of c.orders) fs.copyFileSync(vs[o.visits[0]].file, path.join(harDir, name, o.rec + '.har'));
     rec.pages[name] = c;
+    // per page, as numbers: the icon requests (iconCounts) of each recording (full build) and of each shell visit
+    rec.icons[name] = { full: c.orders.map(o => ({ rec: o.rec, ...iconCounts(vs[o.visits[0]].har, targetOf(name)) })),
+      shell: shell[name] };
   }
   fs.writeFileSync(path.join(harDir, 'recordings.json'), JSON.stringify(rec, null, 1) + '\n');
 }
@@ -242,22 +259,61 @@ const TRY_CAUSES = [
 ];
 const TRY_KEYS = [/^replay: (\S+ \S+) \(([^)]*)\), next in recorded order/, /^replay: request not in the recording: (\S+ \S+)/,
   /^replay: fulfil failed for (\S+ \S+):/, /^replay: request failed: FAILED (\S+ \S+) /];
+// The tryout's failed tries also say whether the request they name is one of the browser's own icon requests of the
+// recording (iconUrls): 1 it is, 0 it is not, -1 no request named or no recording to look in.
 function tryFailure(line, harFile, target) {
   const cause = TRY_CAUSES.findIndex(re => re.test(line)) + 1, net = /net::ERR_([A-Z_]+)/.exec(line);
   const key = TRY_KEYS.map(re => re.exec(line)).find(Boolean);
-  let type = key && key[2] ? RESOURCE_TYPES.indexOf(key[2]) + 1 : 0, part = -1;
+  let type = key && key[2] ? RESOURCE_TYPES.indexOf(key[2]) + 1 : 0, part = -1, icon = -1;
   if (key) {
     try {
-      const es = JSON.parse(fs.readFileSync(harFile, 'utf8')).log.entries.slice().sort((a, b) => a._arrival - b._arrival);
-      const at = es.findIndex(e => e.request.method + ' ' + e.request.url === key[1]);
-      const doc = target ? es.findIndex(e => e._resourceType === 'document' && (u => u.pathname + u.search)(new URL(e.request.url)) === target) : -1;
+      const es = byArrival(JSON.parse(fs.readFileSync(harFile, 'utf8')));
+      const at = es.findIndex(e => e.request.method + ' ' + e.request.url === key[1]), doc = targetDoc(es, target);
+      icon = iconUrls(es).has(hrefOf(key[1].slice(key[1].indexOf(' ') + 1))) ? 1 : 0;
       if (at >= 0) {
         if (!type) type = RESOURCE_TYPES.indexOf(es[at]._resourceType) + 1;
         part = target && doc < 0 ? -1 : target && at >= doc ? 1 : 0;
       }
-    } catch (e) { /* no recording to look in: part stays -1 */ }
+    } catch (e) { /* no recording to look in: part and icon stay -1 */ }
   }
-  return { cause, net: (net && NET_ERRORS[net[1]]) || 0, type, part };
+  return { cause, net: (net && NET_ERRORS[net[1]]) || 0, type, part, icon };
+}
+
+// The browser's own icon requests of a recording, as URLs: Chromium's default one (ICON_DEFAULT at the origin of each
+// recorded document) and each icon a recorded document declares (a <link> whose rel has the token "icon", as in
+// "shortcut icon"), resolved against that document. A recording's entries, in recorded order (byArrival); its target's
+// document (targetDoc), -1 for none.
+const ICON_DEFAULT = '/favicon.ico';
+const byArrival = har => har.log.entries.slice().sort((a, b) => a._arrival - b._arrival);
+const targetDoc = (es, target) => (target
+  ? es.findIndex(e => e._resourceType === 'document' && (u => u.pathname + u.search)(new URL(e.request.url)) === target) : -1);
+const hrefOf = u => { try { return new URL(u).href; } catch (e) { return u; } };
+function bodyOf(e) {
+  const c = (e.response && e.response.content) || {};
+  return c.encoding === 'base64' ? Buffer.from(c.text || '', 'base64').toString('utf8') : String(c.text || '');
+}
+const ATTR = name => new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+function iconUrls(es) {
+  const urls = new Set(), value = m => m[1] ?? m[2] ?? m[3];
+  for (const e of es) {
+    if (e._resourceType !== 'document') continue;
+    let base;
+    try { base = new URL(e.request.url); } catch (x) { continue; }
+    urls.add(new URL(ICON_DEFAULT, base).href);
+    for (const tag of bodyOf(e).match(/<link\b[^>]*>/gi) || []) {
+      const rel = ATTR('rel').exec(tag), href = ATTR('href').exec(tag);
+      if (!rel || !href || !value(rel).toLowerCase().split(/\s+/).includes('icon')) continue;
+      try { urls.add(new URL(value(href).replace(/&amp;/g, '&'), base).href); } catch (x) { /* not a URL */ }
+    }
+  }
+  return urls;
+}
+// A recording's icon requests (iconUrls): before_target, how many came before the target's document (every one on a
+// page without a target; -1 when the target's document is not in the recording), and total, how many in all.
+function iconCounts(har, target) {
+  const es = byArrival(har), icons = iconUrls(es), doc = targetDoc(es, target);
+  const at = es.map((e, i) => (icons.has(hrefOf(e.request.url)) ? i : -1)).filter(i => i >= 0);
+  return { before_target: target && doc < 0 ? -1 : at.filter(i => doc < 0 || i < doc).length, total: at.length };
 }
 // Per page and mode: the tryout's cells, verdicts, stops and left-out cells, its tries per kind (both sets), and its
 // failed tries per cause (tryFailure), each with how many tries had it.
@@ -285,7 +341,7 @@ function tryoutGroups(C, tr, runsDir, harDir) {
         const f = path.join(dir, cell, run, 'error.txt');
         if (!fs.existsSync(f)) continue;
         const x = tryFailure(fs.readFileSync(f, 'utf8').split('\n')[0], path.join(harDir, m[1], m[3] + '.har'), targets[m[1]]);
-        const seen = group(m[1], m[2]).failures, k = [x.cause, x.net, x.type, x.part].join('|');
+        const seen = group(m[1], m[2]).failures, k = [x.cause, x.net, x.type, x.part, x.icon].join('|');
         seen.set(k, { ...x, tries: ((seen.get(k) || {}).tries || 0) + 1 });
       }
     }

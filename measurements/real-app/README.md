@@ -479,7 +479,14 @@ One server run, from a fresh copy, serves the whole stage:
    pages interleaved, each recorded as a HAR file as slice 4's `record-har.js` does.
    Slice 4's `recordings.js` sorts the visits by request order and chooses the
    recordings the replay modes answer from; every page needs one
-   (`recordings_made`).
+   (`recordings_made`). Then each page is visited twice more the same way with the
+   headless shell build; those visits are not chosen or replayed. A
+   `recording_icons` sample per recording (`build` full, its number) and per shell
+   visit (`build` shell, its number) counts the browser's own icon requests in it:
+   Chromium's default `/favicon.ico` and each icon a recorded document declares, before
+   the target's document (`before_target`: every one on a page without a target, -1
+   when the target's document is missing) and in all (`total`). A shell visit that
+   fails counts -1.
 3. **Tryout.** Slice 4's `run.js tryout`, 2 tries per cell in a quick run and 3 in a
    full one, judged by its `cells.js`: a cell whose every try stalled in a mode with
    virtual time and the ordered replay (4v, 4, 5) is left out of the long runs; a
@@ -492,7 +499,9 @@ One server run, from a fresh copy, serves the whole stage:
    causes listed in `stage_d.cjs`; 0 for none), the Chromium error code in it, and
    for a request it names, the request's resource type and its part of the page's
    recording (0 before the target's document, 1 from it on, -1 not in the
-   recording), all as numbers.
+   recording) and whether it is one of the browser's own icon requests of the
+   recording (`icon`: 1 yes, 0 no, -1 no request named or no recording), all as
+   numbers.
 4. **Long runs.** Slice 4's `run.js long`, 2 runs per cell in a quick run and 100 in a
    full one, for every page, mode and recording the tryout kept. Every kept cell must
    have run, with every run (`runs_complete`).

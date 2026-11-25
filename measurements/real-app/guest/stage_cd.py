@@ -68,6 +68,8 @@ CHROMIUM_SOCKET_TAIL = len("/org.chromium.Chromium.XXXXXX/SingletonSocket")
 FAILED_REQUESTS_MAX = 50
 # The tryout's rows of failed tries by cause (stage_d.cjs, tryoutGroups) that become samples.
 TRYOUT_FAILED_MAX = 200
+# The recordings' and shell visits' icon counts (stage_d.cjs, record) that become samples.
+RECORDING_ICONS_MAX = 200
 
 
 def node_tmp(bulk):
@@ -412,6 +414,14 @@ def recordings_made_ok(rc, letters, rec):
 
 def tryout_ok(rc, stopped):
     return rc == 0 and not stopped
+
+
+def num(v):
+    """A count from stage_d.cjs's JSON, -1 for a value that is not a number."""
+    try:
+        return int(v)
+    except (ValueError, TypeError):
+        return -1
 
 
 def runs_complete(rc, cells, expected, short):
@@ -981,11 +991,32 @@ class StageD(StageCD):
             self.sample("recordings", page=p["letter"], visits=c.get("visits", 0), orders=len(c.get("orders", [])),
                         chosen=len(c.get("chosen", [])),
                         **{"class_" + k.replace("+", "_"): c.get("classes", {}).get(k, 0) for k in CLASSES})
+        self.recording_icons(rec.get("icons"))
         empty = sum(1 for p in self.pages if not pages.get(p["letter"], {}).get("chosen"))
         if not self.check("recordings_made", recordings_made_ok(rc, [p["letter"] for p in self.pages], rec),
                           pages=len(self.pages), without_recording=empty,
                           exit=-1 if rc is None else rc):
             raise mf.Abort()
+
+    def recording_icons(self, icons):
+        """Per page (stage_d.cjs, record): a recording_icons sample for each recording (build
+        full, its number) and each shell visit (build shell, its number) with its icon
+        requests before the target's document and in all, the first RECORDING_ICONS_MAX in
+        all. A page that is not the stage's is left out; a value that is not a number is -1."""
+        letters, rows = {p["letter"] for p in self.pages}, 0
+        for letter, by in (icons if isinstance(icons, dict) else {}).items():
+            if letter not in letters or not isinstance(by, dict):
+                continue
+            for build, key in (("full", "rec"), ("shell", "visit")):
+                for c in by.get(build) if isinstance(by.get(build), list) else []:
+                    if rows == RECORDING_ICONS_MAX:
+                        return
+                    rows += 1
+                    c = c if isinstance(c, dict) else {}
+                    n = c.get(key)
+                    self.sample("recording_icons", page=letter, build=build,
+                                number=num(n[1:] if isinstance(n, str) and n.startswith("r") else n),
+                                before_target=num(c.get("before_target")), total=num(c.get("total")))
 
     def record_failed_sample(self, rc):
         """The visit the recording failed in: its page's letter, the visits of that page
@@ -1052,11 +1083,6 @@ class StageD(StageCD):
         cause of its failed tries (numbers from stage_d.cjs's tables), the first
         TRYOUT_FAILED_MAX in all. A group of an unknown page or mode is left out; a value
         that is not a number is -1."""
-        def num(v):
-            try:
-                return int(v)
-            except (ValueError, TypeError):
-                return -1
         rows = 0
         for g in groups if isinstance(groups, list) else []:
             if not isinstance(g, dict) or g.get("page") not in letters or g.get("mode") not in modes:
@@ -1072,7 +1098,7 @@ class StageD(StageCD):
                 rows += 1
                 f = f if isinstance(f, dict) else {}
                 self.sample("tryout_failed", page=g["page"], mode=g["mode"],
-                            **{k: num(f.get(k)) for k in ("cause", "net", "type", "part", "tries")})
+                            **{k: num(f.get(k)) for k in ("cause", "net", "type", "part", "icon", "tries")})
 
     def table(self):
         """stage_d.cjs's counts of the tryout and the long runs, as samples. Returns the

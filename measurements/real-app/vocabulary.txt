@@ -191,6 +191,8 @@ hop
 host
 http
 https
+icon
+icons
 id
 identical
 idle
@@ -419,6 +421,7 @@ set
 settled
 setup
 sha
+shell
 short
 shot
 show
@@ -456,6 +459,7 @@ sum
 summed
 table
 tables
+target
 tcp
 test
 text
