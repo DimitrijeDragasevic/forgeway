@@ -8,7 +8,7 @@
 //   node stage_d.cjs CONFIG table RUNS TRYOUT HAR OUT  counts of the tryout and the long runs, as JSON
 // CONFIG (written by stage_cd.py, mode 0600): base, harness, settle_ms, visits, login (the request the page's own fetch
 // sends), login_log (where each login is logged), session_file (where discovery keeps its login's cookies),
-// record_failed (where record names the visit that failed), pages:
+// record_failed (where record names the visit that failed and its failed requests, as numbers), pages:
 // [{ letter, path, target, title }]. The harness's pages are replaced by these, named by letter: the login page (A, no
 // target), and each page of the session (target: its path), reached from the login page by navigating to the target
 // signed in. Everything written goes to the run's bulk folder (the browsers' temporary files to the TMPDIR stage_cd.py
@@ -105,18 +105,61 @@ async function discover(out) {
   fs.writeFileSync(out, JSON.stringify(found) + '\n');
 }
 
+// The requests a recorded visit's context saw fail, as numbers only: whether each went to the application's host (1)
+// or to another (0), its resource type and its Chromium error code (from the tables below; 0 for one not in them), the
+// ms after the context was made, and whether the context was already closing (1). record-har.js makes the browser and
+// the context and fails the visit on any failed request; it is left unchanged, so the browser it launches is watched
+// through the launch function the harness's modules share (L.chromium).
+const RESOURCE_TYPES = ['document', 'stylesheet', 'image', 'media', 'font', 'script', 'texttrack', 'xhr', 'fetch',
+  'eventsource', 'websocket', 'manifest', 'other', 'ping', 'prefetch', 'preflight', 'signedexchange', 'cspviolationreport'];
+const NET_ERRORS = { FAILED: -2, ABORTED: -3, TIMED_OUT: -7, ACCESS_DENIED: -10, BLOCKED_BY_CLIENT: -20,
+  NETWORK_CHANGED: -21, BLOCKED_BY_ADMINISTRATOR: -22, CONTEXT_SHUT_DOWN: -26, BLOCKED_BY_RESPONSE: -27,
+  CONNECTION_CLOSED: -100, CONNECTION_RESET: -101, CONNECTION_REFUSED: -102, CONNECTION_ABORTED: -103,
+  CONNECTION_FAILED: -104, NAME_NOT_RESOLVED: -105, INTERNET_DISCONNECTED: -106, SSL_PROTOCOL_ERROR: -107,
+  ADDRESS_INVALID: -108, ADDRESS_UNREACHABLE: -109, CONNECTION_TIMED_OUT: -118, NAME_RESOLUTION_FAILED: -137,
+  NETWORK_ACCESS_DENIED: -138, INVALID_URL: -300, UNKNOWN_URL_SCHEME: -302, TOO_MANY_REDIRECTS: -310,
+  INVALID_RESPONSE: -320, EMPTY_RESPONSE: -324, CONTENT_LENGTH_MISMATCH: -354, INCOMPLETE_CHUNKED_ENCODING: -355 };
+function failedRequest(r, appHost, ms, closing) {
+  let host = '';
+  try { host = new URL(r.url()).host; } catch (e) { /* not a URL: another host */ }
+  const text = String((r.failure() || {}).errorText || ''), m = /^net::ERR_([A-Z_]+)$/.exec(text);
+  return { app: host === appHost ? 1 : 0, type: RESOURCE_TYPES.indexOf(r.resourceType()) + 1,
+    error: (m && NET_ERRORS[m[1]]) || 0, ms, closing };
+}
+function watchFailures(chromium, base) {
+  const appHost = new URL(base).host, watch = { requests: [] }, launch = chromium.launch;
+  chromium.launch = async (...a) => {
+    const browser = await launch.apply(chromium, a), newContext = browser.newContext;
+    browser.newContext = async (...o) => {
+      const ctx = await newContext.apply(browser, o), began = Date.now(), close = ctx.close, requests = [];
+      let closing = 0;
+      watch.requests = requests;
+      ctx.on('requestfailed', r => requests.push(failedRequest(r, appHost, Date.now() - began, closing)));
+      ctx.close = (...c) => { closing = 1; return close.apply(ctx, c); };
+      return ctx;
+    };
+    return browser;
+  };
+  return watch;
+}
+
 async function record(harDir, work) {
   const { recordVisit } = require(path.join(H, 'record-har'));
   const R = require(path.join(H, 'recordings'));
   const names = Object.keys(L.PAGES), series = Object.fromEntries(names.map(n => [n, []]));
+  const watch = watchFailures(L.chromium, cfg.base);
   for (let v = 0; v < cfg.visits; v++) for (const name of names) {
     fs.mkdirSync(path.join(work, name), { recursive: true });
     const file = path.join(work, name, `v${String(v).padStart(3, '0')}.har`);
     visitNow = v;
+    watch.requests = [];
     let har;
     try { har = await recordVisit(name, file); } catch (e) {
-      // the failing visit, by page letter and number only (its message stays in the command's log)
-      if (cfg.record_failed) fs.writeFileSync(cfg.record_failed, JSON.stringify({ page: name, visit: v }) + '\n');
+      // the failing visit, by page letter and number, and its failed requests as numbers (its message stays in the
+      // command's log)
+      if (cfg.record_failed) {
+        fs.writeFileSync(cfg.record_failed, JSON.stringify({ page: name, visit: v, requests: watch.requests }) + '\n');
+      }
       throw e;
     }
     series[name].push({ visit: v, file, har });

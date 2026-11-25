@@ -947,12 +947,27 @@ class StageDFlow(Fakes):
             self.fake["record_failed"] = written
             with self.assertRaises(mf.Abort):
                 self.st.phase_visits()
-            return [{k: v for k, v in s.items() if k != "kind"} for s in self.st.samples if s["kind"] == "record_failed"]
+            return [{k: v for k, v in s.items() if k != "kind"} for s in self.st.samples
+                    if s["kind"] in ("record_failed", "record_failed_request")]
         self.st.phase_pages()
-        self.assertEqual(failed('{"page": "B", "visit": 1}\n'), [{"page": "B", "visits_before": 1, "exit": 3}])
+        self.assertEqual(failed('{"page": "B", "visit": 1}\n'),
+                         [{"page": "B", "visits_before": 1, "exit": 3, "failed_requests": 0}])
+        # each failed request becomes numbers only; anything else it holds (a URL) is not echoed, and one that is
+        # not numbers is counted with -1 in every field
+        req = {"app": 1, "type": 9, "error": -3, "ms": 2400, "closing": 1, "url": "http://127.0.0.1:1/x"}
+        self.assertEqual(failed(json.dumps({"page": "B", "visit": 1, "requests": [req, {"app": "x"}]})),
+                         [{"page": "B", "visits_before": 1, "exit": 3, "failed_requests": 2},
+                          {"app": 1, "type": 9, "error": -3, "ms": 2400, "at_close": 1},
+                          {"app": -1, "type": -1, "error": -1, "ms": -1, "at_close": -1}])
+        # more failed requests than samples are counted, and only the first ones become samples
+        many = failed(json.dumps({"page": "B", "visit": 1, "requests": [req] * (stage_cd.FAILED_REQUESTS_MAX + 3)}))
+        self.assertEqual((many[0]["failed_requests"], len(many)), (stage_cd.FAILED_REQUESTS_MAX + 3,
+                                                                   stage_cd.FAILED_REQUESTS_MAX + 1))
         # a page that is not one of the stage's letters, or a file that is not what record writes, is not echoed
-        self.assertEqual(failed('{"page": "/some/path", "visit": 0}\n'), [{"page": "other", "visits_before": 0, "exit": 3}])
-        self.assertEqual(failed('not json'), [{"page": "other", "visits_before": -1, "exit": 3}])
+        self.assertEqual(failed('{"page": "/some/path", "visit": 0}\n'),
+                         [{"page": "other", "visits_before": 0, "exit": 3, "failed_requests": 0}])
+        self.assertEqual(failed('not json'), [{"page": "other", "visits_before": -1, "exit": 3, "failed_requests": 0}])
+        self.assertEqual(failed('[1]'), [{"page": "other", "visits_before": -1, "exit": 3, "failed_requests": 0}])
 
     def test_a_recording_that_does_not_fail_names_no_visit(self):
         self.run_stage()
@@ -1289,7 +1304,42 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
                                       " return {}; } };\n",
                      "recordings.js": "module.exports = { FEATURES: [], choose: () => ({ orders: [] }) };\n"})
         self.assertEqual(got["exit"], 3)
-        self.assertEqual(json.loads(got["failed"]), {"page": "B", "visit": 1})
+        self.assertEqual(json.loads(got["failed"]), {"page": "B", "visit": 1, "requests": []})
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_a_failed_visit_records_each_failed_request_as_numbers_and_whether_its_context_was_closing(self):
+        # record-har.js makes its own browser and context and fails the visit on any failed request; record must
+        # still see each one: to the app's host or not, its type and error as numbers, when, and whether at close
+        failed = os.path.join(self.root, "record-failed.json")
+        lib = ("const { EventEmitter } = require('events');\n"
+               "const req = (url, type, err) => ({ url: () => url, resourceType: () => type,"
+               " failure: () => ({ errorText: err }) });\n"
+               "module.exports = { PAGES: {}, BASE: 'http://b', NAV_VT_MS: 1, launchOptions: () => ({}),"
+               " req, chromium: { launch: async () => ({ close: async () => {}, newContext: async () => {"
+               " const c = new EventEmitter(); c.close = async function () { this.emit('requestfailed',"
+               " req('http://127.0.0.1:1/c', 'fetch', 'net::ERR_ABORTED')); }; return c; } }) } };\n")
+        # the second visit fails: one request to another host before close, one to the app's host during close
+        har = ("const L = require('./lib'); let n = 0;\n"
+               "module.exports = { recordVisit: async name => { const b = await L.chromium.launch({});"
+               " const c = await b.newContext({}); if (++n === 2) {"
+               " c.emit('requestfailed', L.req('http://203.0.113.9/x', 'script', 'net::ERR_ADDRESS_UNREACHABLE'));"
+               " c.emit('requestfailed', L.req('not a url', 'unknown', 'something else')); }"
+               " await c.close(); await b.close();"
+               " if (n === 2) throw new Error(name + ': request failed during the recording: GET u'); return {}; } };\n")
+        got = self.stage_d_cjs("""
+process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').readFileSync(%r, 'utf8') }));
+""" % failed, lib=lib, command="record", visits=2, record_failed=failed,
+            pages=[{"letter": "A", "path": "/login"}, {"letter": "B", "path": "/login", "target": "/b"}],
+            modules={"record-har.js": har,
+                     "recordings.js": "module.exports = { FEATURES: [], choose: () => ({ orders: [] }) };\n"})
+        self.assertEqual(got["exit"], 3)
+        got = json.loads(got["failed"])
+        self.assertEqual((got["page"], got["visit"]), ("B", 0))
+        # only the failing visit's requests (the first visit's one at close is not carried over); ms are wall-clock
+        self.assertTrue(all(0 <= r.pop("ms") < 5000 for r in got["requests"]), got)
+        self.assertEqual(got["requests"], [{"app": 0, "type": 6, "error": -109, "closing": 0},
+                                           {"app": 0, "type": 0, "error": 0, "closing": 0},
+                                           {"app": 1, "type": 9, "error": -3, "closing": 1}])
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_stage_d_cjs_accepts_the_stated_login_and_exits_with_the_kind_of_failure(self):

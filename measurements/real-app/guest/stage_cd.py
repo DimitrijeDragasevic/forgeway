@@ -64,6 +64,8 @@ APP_USER = "mfapp"
 # and aborts at launch when that path is longer than a socket's address allows (107 bytes).
 SOCKET_PATH_MAX = 107
 CHROMIUM_SOCKET_TAIL = len("/org.chromium.Chromium.XXXXXX/SingletonSocket")
+# The failed requests of a failed recorded visit that become samples; the rest are counted only.
+FAILED_REQUESTS_MAX = 50
 
 
 def node_tmp(bulk):
@@ -985,18 +987,30 @@ class StageD(StageCD):
 
     def record_failed_sample(self, rc):
         """The visit the recording failed in: its page's letter, the visits of that page
-        recorded before it, and the command's exit code (numbers and a letter only)."""
+        recorded before it, the command's exit code and the number of its failed requests,
+        then one sample per failed request (up to FAILED_REQUESTS_MAX): to the application's
+        host or not, its resource type and Chromium error code as numbers, the ms after the
+        visit began and whether its context was closing (numbers and a letter only)."""
         if not os.path.exists(self.record_failed):
             return
         try:
             with open(self.record_failed) as f:
                 got = json.load(f)
             letter, before = str(got["page"]), int(got["visit"])
-        except (ValueError, KeyError, TypeError):
-            letter, before = "", -1
+        except (ValueError, KeyError, TypeError, AttributeError):
+            got, letter, before = {}, "", -1
+        requests = got.get("requests") if isinstance(got, dict) else None
+        requests = requests if isinstance(requests, list) else []
         letters = [p["letter"] for p in self.pages]
         self.sample("record_failed", page=letter if letter in letters else "other", visits_before=before,
-                    exit=-1 if rc is None else rc)
+                    exit=-1 if rc is None else rc, failed_requests=len(requests))
+        for r in requests[:FAILED_REQUESTS_MAX]:
+            try:
+                n = {k: int(r[k]) for k in ("app", "type", "error", "ms", "closing")}
+            except (ValueError, KeyError, TypeError):
+                n = {k: -1 for k in ("app", "type", "error", "ms", "closing")}
+            self.sample("record_failed_request", app=n["app"], type=n["type"], error=n["error"], ms=n["ms"],
+                        at_close=n["closing"])
 
     def phase_tryout(self):
         b = self.bulk
