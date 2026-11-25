@@ -18,8 +18,9 @@ harness here is generic; everything specific is in a private profile. `results/`
 holds only timings, counts, sizes and hashes, and names the steps by letter. A
 sample application in `sample/` exercises the same harness from a clean checkout.
 
-`results/` holds the output of full runs only, and has none yet: the full runs are
-made after review. Quick runs are for checking the harness and are not committed.
+`results/` holds the output of full runs only; stage A's is in `results/real/full/`,
+summarized under [Results](#results). Quick runs are for checking the harness and
+are not committed.
 
 ## How to run
 
@@ -329,6 +330,50 @@ tracked files except `results/` and this README, and the profile's files
 Every word in them must be in `vocabulary.txt`. `vocab-check.sh files` checks that
 for every run. It reports counts only, and each offending place as file, line and
 the word's length.
+
+### Stage A, real profile
+
+One full run, at commit 4dd3a35, on 2026-11-25 from 19:34 to 20:17 host local time.
+The host was on mains power throughout, with no sleep entries, and no other
+machine ran during the run. All 232 checks pass. Figures are medians, with the
+minimum to maximum and the number of repetitions; `results/real/full/summary.md`
+has every table.
+
+| figure | value | n |
+|---|---|---|
+| build time (s), in the install window | 18.7 | 1 |
+| `pg_restore` time (s) | 6.6 (6.5 to 6.7) | 5 |
+| database size after restore (MB) | 1,202 | 5 |
+| prepare time (s) | 0.2 | 5 |
+| process start to first 200 on the ready path (ms) | 555 (532 to 566) | 5 |
+| process start to the complete page, cold, logged in (ms) | 1,150 (1,132 to 1,217) | 5 |
+| the same page again, warm (ms) | 28.8 (28.4 to 30.8) | 5 |
+| resident memory after two sessions (MiB, RSS) | 257.7 (252.6 to 259.3) | 5 |
+| database connections after 120 s idle | 0 | 5 |
+
+Session steps, HTTP (n=5 each):
+
+| step | cold ms | warm ms | items |
+|---|---|---|---|
+| A | 110.8 (108.9 to 113.0) | 50.4 (49.6 to 51.6) | none |
+| B | 484.3 (473.9 to 546.4) | 28.8 (28.4 to 30.8) | 50 |
+| C | 197.1 (197.0 to 212.1) | 10.3 (10.2 to 10.4) | 50 |
+| D | 233.8 (230.6 to 239.1) | 5.5 (5.3 to 5.9) | 5 |
+| E | 181.9 (179.9 to 191.6) | 6.3 (5.9 to 6.6) | 3 |
+| F | 144.6 (143.4 to 155.9) | 4.4 (4.1 to 4.8) | 487 |
+
+Across 20 pairs of HTTP sessions over the same state, steps B to F gave identical
+bodies 20 of 20. Step A differs in its one declared part in every pair, with no
+unexplained segments. Every run's end state matched the reference state in all 61
+tables. The browser form of the session took 5 repetitions, and each one reached
+every step with the expected items. On the database as restored, before prepare,
+the control got the expected items only at step A.
+
+The application and the database sent 0 packets toward the outside. Everything
+else in the machine had 872 packets dropped; the browser and the local resolver
+are included in that count. The route was closed at the start and at the end. Each
+time 14 probes were blocked, 2 found no route, and none got through. The install window reached 11
+destinations.
 
 ## The leak check
 

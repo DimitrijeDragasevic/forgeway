@@ -1,0 +1,232 @@
+PASS route_closed_start probes_blocked=14 probes_reached=0 probes_without_route=2 rule_set_closed=1
+PASS build_measured_in_run measured=1
+PASS dump_present 
+PASS restore_exit rep=1 exit=0 error_lines=0
+PASS restore_objects rep=1 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=1 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=1 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=1 exit=0 keys_differing=0
+PASS prepare_applied_all rep=1 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS restore_exit rep=2 exit=0 error_lines=0
+PASS restore_objects rep=2 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=2 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=2 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=2 exit=0 keys_differing=0
+PASS prepare_applied_all rep=2 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS restore_exit rep=3 exit=0 error_lines=0
+PASS restore_objects rep=3 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=3 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=3 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=3 exit=0 keys_differing=0
+PASS prepare_applied_all rep=3 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS restore_exit rep=4 exit=0 error_lines=0
+PASS restore_objects rep=4 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=4 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=4 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=4 exit=0 keys_differing=0
+PASS prepare_applied_all rep=4 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS restore_exit rep=5 exit=0 error_lines=0
+PASS restore_objects rep=5 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=5 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=5 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=5 exit=0 keys_differing=0
+PASS prepare_applied_all rep=5 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS end_states_identical restores=5 tables=61 identical_all=60 identical_without_time=61 differing_all=1 expected_differing_all=1 catalogs_identical=5
+PASS visitor_seeded 
+PASS writes_login_only rep=1 run=timed tables_written=2 tables_outside=0
+PASS state_matches_golden rep=1 run=timed tables=61 tables_differing=0
+PASS session_steps rep=1 run=timed pass=cold steps=6 failing=0
+PASS session_steps rep=1 run=timed pass=warm steps=6 failing=0
+PASS writes_login_only rep=1 run=counting tables_written=2 tables_outside=0
+PASS state_matches_golden rep=1 run=counting tables=61 tables_differing=0
+PASS session_steps rep=1 run=counting pass=cold steps=6 failing=0
+PASS session_steps rep=1 run=counting pass=warm steps=6 failing=0
+PASS writes_login_only rep=2 run=timed tables_written=2 tables_outside=0
+PASS state_matches_golden rep=2 run=timed tables=61 tables_differing=0
+PASS session_steps rep=2 run=timed pass=cold steps=6 failing=0
+PASS session_steps rep=2 run=timed pass=warm steps=6 failing=0
+PASS writes_login_only rep=2 run=counting tables_written=2 tables_outside=0
+PASS state_matches_golden rep=2 run=counting tables=61 tables_differing=0
+PASS session_steps rep=2 run=counting pass=cold steps=6 failing=0
+PASS session_steps rep=2 run=counting pass=warm steps=6 failing=0
+PASS writes_login_only rep=3 run=timed tables_written=2 tables_outside=0
+PASS state_matches_golden rep=3 run=timed tables=61 tables_differing=0
+PASS session_steps rep=3 run=timed pass=cold steps=6 failing=0
+PASS session_steps rep=3 run=timed pass=warm steps=6 failing=0
+PASS writes_login_only rep=3 run=counting tables_written=2 tables_outside=0
+PASS state_matches_golden rep=3 run=counting tables=61 tables_differing=0
+PASS session_steps rep=3 run=counting pass=cold steps=6 failing=0
+PASS session_steps rep=3 run=counting pass=warm steps=6 failing=0
+PASS writes_login_only rep=4 run=timed tables_written=2 tables_outside=0
+PASS state_matches_golden rep=4 run=timed tables=61 tables_differing=0
+PASS session_steps rep=4 run=timed pass=cold steps=6 failing=0
+PASS session_steps rep=4 run=timed pass=warm steps=6 failing=0
+PASS writes_login_only rep=4 run=counting tables_written=2 tables_outside=0
+PASS state_matches_golden rep=4 run=counting tables=61 tables_differing=0
+PASS session_steps rep=4 run=counting pass=cold steps=6 failing=0
+PASS session_steps rep=4 run=counting pass=warm steps=6 failing=0
+PASS writes_login_only rep=5 run=timed tables_written=2 tables_outside=0
+PASS state_matches_golden rep=5 run=timed tables=61 tables_differing=0
+PASS session_steps rep=5 run=timed pass=cold steps=6 failing=0
+PASS session_steps rep=5 run=timed pass=warm steps=6 failing=0
+PASS writes_login_only rep=5 run=counting tables_written=2 tables_outside=0
+PASS state_matches_golden rep=5 run=counting tables=61 tables_differing=0
+PASS session_steps rep=5 run=counting pass=cold steps=6 failing=0
+PASS session_steps rep=5 run=counting pass=warm steps=6 failing=0
+PASS writes_login_only pair=1 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=1 side=x tables=61 tables_differing=0
+PASS session_steps pair=1 side=x steps=6 failing=0
+PASS writes_login_only pair=1 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=1 side=y tables=61 tables_differing=0
+PASS session_steps pair=1 side=y steps=6 failing=0
+PASS writes_login_only pair=2 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=2 side=x tables=61 tables_differing=0
+PASS session_steps pair=2 side=x steps=6 failing=0
+PASS writes_login_only pair=2 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=2 side=y tables=61 tables_differing=0
+PASS session_steps pair=2 side=y steps=6 failing=0
+PASS writes_login_only pair=3 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=3 side=x tables=61 tables_differing=0
+PASS session_steps pair=3 side=x steps=6 failing=0
+PASS writes_login_only pair=3 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=3 side=y tables=61 tables_differing=0
+PASS session_steps pair=3 side=y steps=6 failing=0
+PASS writes_login_only pair=4 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=4 side=x tables=61 tables_differing=0
+PASS session_steps pair=4 side=x steps=6 failing=0
+PASS writes_login_only pair=4 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=4 side=y tables=61 tables_differing=0
+PASS session_steps pair=4 side=y steps=6 failing=0
+PASS writes_login_only pair=5 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=5 side=x tables=61 tables_differing=0
+PASS session_steps pair=5 side=x steps=6 failing=0
+PASS writes_login_only pair=5 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=5 side=y tables=61 tables_differing=0
+PASS session_steps pair=5 side=y steps=6 failing=0
+PASS writes_login_only pair=6 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=6 side=x tables=61 tables_differing=0
+PASS session_steps pair=6 side=x steps=6 failing=0
+PASS writes_login_only pair=6 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=6 side=y tables=61 tables_differing=0
+PASS session_steps pair=6 side=y steps=6 failing=0
+PASS writes_login_only pair=7 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=7 side=x tables=61 tables_differing=0
+PASS session_steps pair=7 side=x steps=6 failing=0
+PASS writes_login_only pair=7 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=7 side=y tables=61 tables_differing=0
+PASS session_steps pair=7 side=y steps=6 failing=0
+PASS writes_login_only pair=8 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=8 side=x tables=61 tables_differing=0
+PASS session_steps pair=8 side=x steps=6 failing=0
+PASS writes_login_only pair=8 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=8 side=y tables=61 tables_differing=0
+PASS session_steps pair=8 side=y steps=6 failing=0
+PASS writes_login_only pair=9 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=9 side=x tables=61 tables_differing=0
+PASS session_steps pair=9 side=x steps=6 failing=0
+PASS writes_login_only pair=9 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=9 side=y tables=61 tables_differing=0
+PASS session_steps pair=9 side=y steps=6 failing=0
+PASS writes_login_only pair=10 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=10 side=x tables=61 tables_differing=0
+PASS session_steps pair=10 side=x steps=6 failing=0
+PASS writes_login_only pair=10 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=10 side=y tables=61 tables_differing=0
+PASS session_steps pair=10 side=y steps=6 failing=0
+PASS writes_login_only pair=11 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=11 side=x tables=61 tables_differing=0
+PASS session_steps pair=11 side=x steps=6 failing=0
+PASS writes_login_only pair=11 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=11 side=y tables=61 tables_differing=0
+PASS session_steps pair=11 side=y steps=6 failing=0
+PASS writes_login_only pair=12 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=12 side=x tables=61 tables_differing=0
+PASS session_steps pair=12 side=x steps=6 failing=0
+PASS writes_login_only pair=12 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=12 side=y tables=61 tables_differing=0
+PASS session_steps pair=12 side=y steps=6 failing=0
+PASS writes_login_only pair=13 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=13 side=x tables=61 tables_differing=0
+PASS session_steps pair=13 side=x steps=6 failing=0
+PASS writes_login_only pair=13 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=13 side=y tables=61 tables_differing=0
+PASS session_steps pair=13 side=y steps=6 failing=0
+PASS writes_login_only pair=14 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=14 side=x tables=61 tables_differing=0
+PASS session_steps pair=14 side=x steps=6 failing=0
+PASS writes_login_only pair=14 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=14 side=y tables=61 tables_differing=0
+PASS session_steps pair=14 side=y steps=6 failing=0
+PASS writes_login_only pair=15 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=15 side=x tables=61 tables_differing=0
+PASS session_steps pair=15 side=x steps=6 failing=0
+PASS writes_login_only pair=15 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=15 side=y tables=61 tables_differing=0
+PASS session_steps pair=15 side=y steps=6 failing=0
+PASS writes_login_only pair=16 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=16 side=x tables=61 tables_differing=0
+PASS session_steps pair=16 side=x steps=6 failing=0
+PASS writes_login_only pair=16 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=16 side=y tables=61 tables_differing=0
+PASS session_steps pair=16 side=y steps=6 failing=0
+PASS writes_login_only pair=17 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=17 side=x tables=61 tables_differing=0
+PASS session_steps pair=17 side=x steps=6 failing=0
+PASS writes_login_only pair=17 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=17 side=y tables=61 tables_differing=0
+PASS session_steps pair=17 side=y steps=6 failing=0
+PASS writes_login_only pair=18 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=18 side=x tables=61 tables_differing=0
+PASS session_steps pair=18 side=x steps=6 failing=0
+PASS writes_login_only pair=18 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=18 side=y tables=61 tables_differing=0
+PASS session_steps pair=18 side=y steps=6 failing=0
+PASS writes_login_only pair=19 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=19 side=x tables=61 tables_differing=0
+PASS session_steps pair=19 side=x steps=6 failing=0
+PASS writes_login_only pair=19 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=19 side=y tables=61 tables_differing=0
+PASS session_steps pair=19 side=y steps=6 failing=0
+PASS writes_login_only pair=20 side=x tables_written=2 tables_outside=0
+PASS state_matches_golden pair=20 side=x tables=61 tables_differing=0
+PASS session_steps pair=20 side=x steps=6 failing=0
+PASS writes_login_only pair=20 side=y tables_written=2 tables_outside=0
+PASS state_matches_golden pair=20 side=y tables=61 tables_differing=0
+PASS session_steps pair=20 side=y steps=6 failing=0
+PASS writes_login_only browser=1 tables_written=2 tables_outside=0
+PASS state_matches_golden browser=1 tables=61 tables_differing=0
+PASS browser_steps browser=1 exit=0 steps=6 failing=0
+PASS browser_not_redirected browser=1 redirected=0
+PASS writes_login_only browser=2 tables_written=2 tables_outside=0
+PASS state_matches_golden browser=2 tables=61 tables_differing=0
+PASS browser_steps browser=2 exit=0 steps=6 failing=0
+PASS browser_not_redirected browser=2 redirected=0
+PASS writes_login_only browser=3 tables_written=2 tables_outside=0
+PASS state_matches_golden browser=3 tables=61 tables_differing=0
+PASS browser_steps browser=3 exit=0 steps=6 failing=0
+PASS browser_not_redirected browser=3 redirected=0
+PASS writes_login_only browser=4 tables_written=2 tables_outside=0
+PASS state_matches_golden browser=4 tables=61 tables_differing=0
+PASS browser_steps browser=4 exit=0 steps=6 failing=0
+PASS browser_not_redirected browser=4 redirected=0
+PASS writes_login_only browser=5 tables_written=2 tables_outside=0
+PASS state_matches_golden browser=5 tables=61 tables_differing=0
+PASS browser_steps browser=5 exit=0 steps=6 failing=0
+PASS browser_not_redirected browser=5 redirected=0
+PASS route_closed_end probes_blocked=14 probes_reached=0 probes_without_route=2 rule_set_closed=1
+PASS run_completed phase=9
