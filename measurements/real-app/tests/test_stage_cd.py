@@ -954,11 +954,11 @@ class StageDFlow(Fakes):
                          [{"page": "B", "visits_before": 1, "exit": 3, "failed_requests": 0}])
         # each failed request becomes numbers only; anything else it holds (a URL) is not echoed, and one that is
         # not numbers is counted with -1 in every field
-        req = {"app": 1, "type": 9, "error": -3, "ms": 2400, "closing": 1, "url": "http://127.0.0.1:1/x"}
+        req = {"app": 1, "type": 9, "error": -3, "ms": 2400, "closing": 1, "leaving": 1, "url": "http://127.0.0.1:1/x"}
         self.assertEqual(failed(json.dumps({"page": "B", "visit": 1, "requests": [req, {"app": "x"}]})),
                          [{"page": "B", "visits_before": 1, "exit": 3, "failed_requests": 2},
-                          {"app": 1, "type": 9, "error": -3, "ms": 2400, "at_close": 1},
-                          {"app": -1, "type": -1, "error": -1, "ms": -1, "at_close": -1}])
+                          {"app": 1, "type": 9, "error": -3, "ms": 2400, "at_close": 1, "leaving": 1},
+                          {"app": -1, "type": -1, "error": -1, "ms": -1, "at_close": -1, "leaving": -1}])
         # more failed requests than samples are counted, and only the first ones become samples
         many = failed(json.dumps({"page": "B", "visit": 1, "requests": [req] * (stage_cd.FAILED_REQUESTS_MAX + 3)}))
         self.assertEqual((many[0]["failed_requests"], len(many)), (stage_cd.FAILED_REQUESTS_MAX + 3,
@@ -1294,14 +1294,22 @@ const m = require(js);
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_record_names_the_visit_that_failed_and_exits_with_its_kind(self):
         # the visits are interleaved (A0, B0, A1, B1, ...); the fourth fails, so record must name page B, visit 1
+        # earlier visits saw a failed request each; the fourth fails before its context is made, so it names no
+        # request, and none of an earlier visit
         failed = os.path.join(self.root, "record-failed.json")
+        lib = ("const { EventEmitter } = require('events');\n"
+               "module.exports = { PAGES: {}, BASE: 'http://b', NAV_VT_MS: 1, launchOptions: () => ({}),"
+               " chromium: { launch: async () => ({ close: async () => {}, newContext: async () => {"
+               " const c = new EventEmitter(); c.close = async () => {}; return c; } }) } };\n")
         got = self.stage_d_cjs("""
 process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').readFileSync(%r, 'utf8') }));
-""" % failed, command="record", visits=3, record_failed=failed,
+""" % failed, lib=lib, command="record", visits=3, record_failed=failed,
             pages=[{"letter": "A", "path": "/login"}, {"letter": "B", "path": "/login", "target": "/b"}],
-            modules={"record-har.js": "let n = 0; module.exports = { recordVisit: async name => {"
+            modules={"record-har.js": "const L = require('./lib'); let n = 0; module.exports = { recordVisit: async name => {"
                                       " if (++n === 4) throw new Error(name + ': request failed during the recording: GET u');"
-                                      " return {}; } };\n",
+                                      " const c = await (await L.chromium.launch()).newContext();"
+                                      " c.emit('requestfailed', { url: () => 'http://b/', resourceType: () => 'other',"
+                                      " failure: () => ({ errorText: 'net::ERR_ABORTED' }) }); return {}; } };\n",
                      "recordings.js": "module.exports = { FEATURES: [], choose: () => ({ orders: [] }) };\n"})
         self.assertEqual(got["exit"], 3)
         self.assertEqual(json.loads(got["failed"]), {"page": "B", "visit": 1, "requests": []})
@@ -1337,9 +1345,76 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
         self.assertEqual((got["page"], got["visit"]), ("B", 0))
         # only the failing visit's requests (the first visit's one at close is not carried over); ms are wall-clock
         self.assertTrue(all(0 <= r.pop("ms") < 5000 for r in got["requests"]), got)
-        self.assertEqual(got["requests"], [{"app": 0, "type": 6, "error": -109, "closing": 0},
-                                           {"app": 0, "type": 0, "error": 0, "closing": 0},
-                                           {"app": 1, "type": 9, "error": -3, "closing": 1}])
+        self.assertEqual(got["requests"], [{"app": 0, "type": 6, "error": -109, "closing": 0, "leaving": 0},
+                                           {"app": 0, "type": 0, "error": 0, "closing": 0, "leaving": 0},
+                                           {"app": 1, "type": 9, "error": -3, "closing": 1, "leaving": 0}])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_a_flow_leaves_the_login_page_only_once_its_own_requests_are_done_and_times_out_otherwise(self):
+        # the second real quick run failed with one request of the login page aborted 168 ms into a visit: the flow
+        # navigated to its target while the page was still loading it. The flow must wait until no request of the
+        # login page's own frame tree is in flight, whatever other pages or workers load; a request that never ends
+        # must give the time-out exit, not a pass; a failure before leaving is marked 0, one after leaving 1.
+        session = os.path.join(self.root, "session.json")
+        with open(session, "w") as f:
+            json.dump([{"name": "s", "value": "v"}], f)
+        got = self.stage_d_cjs("""
+process.exit = () => {}; // the discover command, run at load, has no browser in this stand-in harness
+const { EventEmitter } = require('events');
+const L = require(require('path').join(JSON.parse(require('fs').readFileSync(cfg, 'utf8')).harness, 'lib'));
+const visit = () => {
+  const ctx = new EventEmitter(); ctx.addCookies = async () => {}; ctx.close = async () => {};
+  const w = m.watchContext(ctx), page = { context: () => ctx }, log = [], t0 = Date.now();
+  const req = (pg, opts = {}) => ({ url: () => 'http://127.0.0.1:1/r', resourceType: () => 'other',
+    failure: () => ({ errorText: 'net::ERR_ABORTED' }), redirectedFrom: () => opts.from || null,
+    frame: () => { if (pg === 'worker') throw new Error('no frame'); return { page: () => pg }; } });
+  const t = { nav: async u => { log.push(Date.now() - t0); ctx.emit('requestfailed', req(page)); } };
+  return { ctx, w, page, log, t, req, t0 };
+};
+(async () => {
+  // a request of the login page answered after 200 ms, after one redirect; meanwhile another page's request and a
+  // worker's never end, and one of the login page fails on its own
+  const a = visit(), r1 = a.req(a.page), r2 = a.req(a.page, { from: r1 }), failsAlone = a.req(a.page);
+  a.ctx.emit('request', r1); a.ctx.emit('request', a.req({})); a.ctx.emit('request', a.req('worker'));
+  a.ctx.emit('request', failsAlone); a.ctx.emit('requestfailed', failsAlone);
+  setTimeout(() => a.ctx.emit('request', r2), 100);
+  setTimeout(() => a.ctx.emit('requestfinished', r2), 200);
+  await L.PAGES.B.flow(a.page, a.t, false);
+  // a request of the login page that never ends
+  const b = visit();
+  b.ctx.emit('request', b.req(b.page));
+  const e = await L.PAGES.B.flow(b.page, b.t, false).then(() => null, e => e);
+  // discovery's own login leaves the same way: its page's request is answered after 150 ms
+  const c = visit(), rc = c.req(c.page);
+  global.window = {};
+  global.fetch = () => Promise.resolve({ type: 'basic', status: 200, arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) });
+  c.page.evaluate = async (fn, arg) => fn(arg);
+  c.t.after = async cond => { while (!cond()) await new Promise(r => setTimeout(r, 5)); };
+  c.ctx.emit('request', rc);
+  setTimeout(() => c.ctx.emit('requestfinished', rc), 150);
+  await m.loginFlow('/b', { path: '/l', method: 'POST', headers: {}, body: '{}', expect_status: 200 })(c.page, c.t);
+  // a page quiet when the flow starts, whose request (the icon, say) starts 20 ms later and ends at 120 ms
+  const d = visit(), rd = d.req(d.page);
+  setTimeout(() => d.ctx.emit('request', rd), 20);
+  setTimeout(() => d.ctx.emit('requestfinished', rd), 120);
+  await L.PAGES.B.flow(d.page, d.t, false);
+  console.log(JSON.stringify({ navs: a.log, loginNavs: c.log, lateNavs: d.log, leaving: a.w.failed.map(f => f.leaving),
+    timedOut: { exit: m.exitCodeOf(e), navs: b.log.length, ms: Date.now() - b.t0 } }));
+})();
+""", pages=[{"letter": "A", "path": "/in"}, {"letter": "B", "path": "/in", "target": "/b"}], session_file=session)
+        # it left once, after the request's answer (200 ms) and a quiet spell, not before
+        self.assertEqual(len(got["navs"]), 1)
+        self.assertGreaterEqual(got["navs"][0], 200)
+        self.assertEqual(len(got["loginNavs"]), 1)
+        self.assertGreaterEqual(got["loginNavs"][0], 150)
+        # quiet means quiet for a spell: a request that starts just after the flow does is waited for too
+        self.assertEqual(len(got["lateNavs"]), 1)
+        self.assertGreaterEqual(got["lateNavs"][0], 120)
+        # the failure on its own came before leaving (0: a real failure); the one our navigation caused after (1)
+        self.assertEqual(got["leaving"], [0, 1])
+        # a request still in flight past the bound is a time-out (exit 7) and the flow never leaves
+        self.assertEqual((got["timedOut"]["exit"], got["timedOut"]["navs"]), (7, 0))
+        self.assertGreaterEqual(got["timedOut"]["ms"], 5000)
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_stage_d_cjs_accepts_the_stated_login_and_exits_with_the_kind_of_failure(self):
@@ -1382,7 +1457,7 @@ const L = module.exports = { PAGES: {}, BASE: 'http://b', NAV_VT_MS: 1, CONTEXT:
     after: async cond => { while (!cond()) await new Promise(r => setTimeout(r, 5)); } }),
   chromium: { launch: async () => ({ close: async () => {}, newContext: async () => L.context() }) },
   context() {
-    const c = { added: [], close: async () => {}, addCookies: async cs => { c.added.push(...cs); },
+    const c = { added: [], on: () => {}, close: async () => {}, addCookies: async cs => { c.added.push(...cs); },
       storageState: async () => ({ cookies: [{ name: 's', value: 'v' }], origins: [] }) };
     c.newPage = async () => ({ navs: [], context: () => c, evaluate: async (fn, arg) => fn(arg), title: async () => 'T' });
     L.ctxs.push(c);
@@ -1402,7 +1477,7 @@ m.ran.then(async () => {
   const discovered = JSON.parse(require('fs').readFileSync(out, 'utf8')).map(r => r.login_ok);
   const later = [];
   for (let v = 0; v < 3; v++) for (const x of ['B', 'C']) {
-    const page = await L.context().newPage();
+    const page = await (await (await L.chromium.launch()).newContext()).newPage();
     await L.PAGES[x].flow(page, L.realDriver(page), false);
     later.push([page.navs, page.context().added.map(c => c.name)]);
   }
@@ -1425,7 +1500,8 @@ m.ran.then(async () => {
 global.window = {};
 let answer = 429;
 global.fetch = () => Promise.resolve({ type: 'basic', status: answer, arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) });
-const page = { evaluate: async (fn, arg) => fn(arg) };
+const ctx = new (require('events'))(); m.watchContext(ctx);
+const page = { evaluate: async (fn, arg) => fn(arg), context: () => ctx };
 const t = { after: async cond => { while (!cond()) await new Promise(r => setTimeout(r, 5)); }, nav: async () => {} };
 const spec = { path: '/l', method: 'POST', headers: {}, body: '{}', expect_status: 200 };
 const late = { after: async () => { throw new Error('late'); }, nav: async () => {} };
@@ -1452,7 +1528,8 @@ const log = [];
 global.window = {};
 global.fetch = () => Promise.resolve({ type: 'basic', status: 200,
   arrayBuffer: () => new Promise(r => setTimeout(() => { log.push('body read'); r(new ArrayBuffer(0)); }, 50)) });
-const page = { evaluate: async (fn, arg) => fn(arg) };
+const ctx = new (require('events'))(); m.watchContext(ctx);
+const page = { evaluate: async (fn, arg) => fn(arg), context: () => ctx };
 const t = { after: async cond => { while (!cond()) await new Promise(r => setTimeout(r, 5)); },
   nav: async url => log.push('nav ' + url) };
 const spec = { path: '/l', method: 'POST', headers: {}, body: '{}', expect_status: 200 };

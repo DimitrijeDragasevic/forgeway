@@ -11,11 +11,13 @@
 // record_failed (where record names the visit that failed and its failed requests, as numbers), pages:
 // [{ letter, path, target, title }]. The harness's pages are replaced by these, named by letter: the login page (A, no
 // target), and each page of the session (target: its path), reached from the login page by navigating to the target
-// signed in. Everything written goes to the run's bulk folder (the browsers' temporary files to the TMPDIR stage_cd.py
-// sets); OUT of table holds counts, letters, mode keys, recording names and classes only.
+// signed in, once the login page has no request in flight (untilQuiet). Everything written goes to the run's bulk
+// folder (the browsers' temporary files to the TMPDIR stage_cd.py sets); OUT of table holds counts, letters, mode
+// keys, recording names and classes only.
 // A command that fails exits with the kind of its failure, since its message may hold a path and stays in the bulk
 // folder: 3 a request failed during a recorded visit, 4 a HAR entry with no response event, 5 an answered request
-// missing from the HAR, 6 the login answered with another status, 7 a Playwright time-out, 1 anything else.
+// missing from the HAR, 6 the login answered with another status, 7 a Playwright time-out or a login page that does
+// not go quiet, 1 anything else.
 'use strict';
 const fs = require('fs'), path = require('path');
 
@@ -43,7 +45,7 @@ function loginFlow(target, login) {
       status = await page.evaluate(() => window.__mf);
     } finally { logLogin(status); }
     if (!loginAccepted(status, login.expect_status)) throw new Error('login answered with status ' + status);
-    await t.nav(L.BASE + target);
+    await leaveFor(page, t, target);
   };
 }
 // Each login the page's fetch sends, one JSON line in cfg.login_log (numbers and the command only): the command, the
@@ -55,13 +57,13 @@ function logLogin(status) {
 const loginAccepted = (status, expected) => status === expected || (status === 300 && expected >= 300 && expected < 400);
 
 // Signed in without logging in: the cookies discovery's login left (cfg.session_file) are added to the visit's own
-// context, then the target is opened. Discovery logs in once, from the first page with a target, and every later
+// context, then the target is opened (once the login page is quiet: leaveFor). Discovery logs in once, from the first page with a target, and every later
 // visit, in every command and mode, reuses that login: an application may refuse more than a few logins of one
 // account within a minute, and the visits and runs of a stage are far more than a few.
 function sessionFlow(target) {
   return async (page, t) => {
     await page.context().addCookies(JSON.parse(fs.readFileSync(cfg.session_file, 'utf8')));
-    await t.nav(L.BASE + target);
+    await leaveFor(page, t, target);
   };
 }
 
@@ -105,11 +107,14 @@ async function discover(out) {
   fs.writeFileSync(out, JSON.stringify(found) + '\n');
 }
 
-// The requests a recorded visit's context saw fail, as numbers only: whether each went to the application's host (1)
-// or to another (0), its resource type and its Chromium error code (from the tables below; 0 for one not in them), the
-// ms after the context was made, and whether the context was already closing (1). record-har.js makes the browser and
-// the context and fails the visit on any failed request; it is left unchanged, so the browser it launches is watched
-// through the launch function the harness's modules share (L.chromium).
+// Every browser context of every command is watched. record-har.js and run-one.js make their own browsers and
+// contexts and are left unchanged; every browser is launched through L.chromium.launch, which all the harness's modules
+// share, so each context its browsers make is watched from its start: the requests in flight on it (for untilQuiet),
+// and those that failed, as numbers only: whether each went to the application's host (1) or to another (0), its
+// resource type and its Chromium error code (from the tables below; 0 for one not in them), the ms after the context
+// was made, whether the context was already closing (1), and whether a flow had already started leaving the login page
+// for its target (1). A failed request with leaving 0 was not cut off by our own navigation: it is a real failure.
+const APP_HOST = new URL(cfg.base).host;
 const RESOURCE_TYPES = ['document', 'stylesheet', 'image', 'media', 'font', 'script', 'texttrack', 'xhr', 'fetch',
   'eventsource', 'websocket', 'manifest', 'other', 'ping', 'prefetch', 'preflight', 'signedexchange', 'cspviolationreport'];
 const NET_ERRORS = { FAILED: -2, ABORTED: -3, TIMED_OUT: -7, ACCESS_DENIED: -10, BLOCKED_BY_CLIENT: -20,
@@ -119,46 +124,83 @@ const NET_ERRORS = { FAILED: -2, ABORTED: -3, TIMED_OUT: -7, ACCESS_DENIED: -10,
   ADDRESS_INVALID: -108, ADDRESS_UNREACHABLE: -109, CONNECTION_TIMED_OUT: -118, NAME_RESOLUTION_FAILED: -137,
   NETWORK_ACCESS_DENIED: -138, INVALID_URL: -300, UNKNOWN_URL_SCHEME: -302, TOO_MANY_REDIRECTS: -310,
   INVALID_RESPONSE: -320, EMPTY_RESPONSE: -324, CONTENT_LENGTH_MISMATCH: -354, INCOMPLETE_CHUNKED_ENCODING: -355 };
-function failedRequest(r, appHost, ms, closing) {
+function failedRequest(r, w) {
   let host = '';
   try { host = new URL(r.url()).host; } catch (e) { /* not a URL: another host */ }
   const text = String((r.failure() || {}).errorText || ''), m = /^net::ERR_([A-Z_]+)$/.exec(text);
-  return { app: host === appHost ? 1 : 0, type: RESOURCE_TYPES.indexOf(r.resourceType()) + 1,
-    error: (m && NET_ERRORS[m[1]]) || 0, ms, closing };
+  return { app: host === APP_HOST ? 1 : 0, type: RESOURCE_TYPES.indexOf(r.resourceType()) + 1,
+    error: (m && NET_ERRORS[m[1]]) || 0, ms: Date.now() - w.began, closing: w.closing, leaving: w.leaving };
 }
-function watchFailures(chromium, base) {
-  const appHost = new URL(base).host, watch = { requests: [] }, launch = chromium.launch;
+const watched = new WeakMap(); // context -> its watch
+let lastWatch = null;          // the watch of the context made last
+function watchContext(ctx) {
+  const w = { began: Date.now(), closing: 0, leaving: 0, inFlight: new Set(), failed: [] }, close = ctx.close;
+  ctx.on('request', r => { const from = r.redirectedFrom && r.redirectedFrom(); if (from) w.inFlight.delete(from); w.inFlight.add(r); });
+  ctx.on('requestfinished', r => w.inFlight.delete(r));
+  ctx.on('requestfailed', r => { w.inFlight.delete(r); w.failed.push(failedRequest(r, w)); });
+  ctx.close = (...c) => { w.closing = 1; return close.apply(ctx, c); };
+  watched.set(ctx, w);
+  lastWatch = w;
+  return w;
+}
+function watchLaunches(chromium) {
+  const launch = chromium.launch;
   chromium.launch = async (...a) => {
     const browser = await launch.apply(chromium, a), newContext = browser.newContext;
-    browser.newContext = async (...o) => {
-      const ctx = await newContext.apply(browser, o), began = Date.now(), close = ctx.close, requests = [];
-      let closing = 0;
-      watch.requests = requests;
-      ctx.on('requestfailed', r => requests.push(failedRequest(r, appHost, Date.now() - began, closing)));
-      ctx.close = (...c) => { closing = 1; return close.apply(ctx, c); };
-      return ctx;
-    };
+    if (typeof newContext === 'function') {
+      browser.newContext = async (...o) => { const ctx = await newContext.apply(browser, o); watchContext(ctx); return ctx; };
+    }
     return browser;
   };
-  return watch;
+}
+
+// Before a flow leaves the login page for its target, the same for every page with a target in every command and mode:
+// it waits until no request of the login page's own frame tree has been in flight for QUIET_MS, polled in real time
+// (the page's own time may be paused), for at most QUIET_LIMIT_MS, and then fails as a time-out (exit 7, or a failed
+// run in run.js). Leaving earlier aborts what the login page still loads, which record-har.js counts as a failed
+// request. A request that fails on its own still fails the visit; one that never ends is the time-out.
+const QUIET_MS = 50, QUIET_POLL_MS = 10, QUIET_LIMIT_MS = 5000;
+const onPage = (r, page) => { try { return r.frame().page() === page; } catch (e) { return false; } };
+async function untilQuiet(page) {
+  const w = watched.get(page.context());
+  if (!w) throw new Error('the page\'s context was not made through L.chromium.launch; its requests cannot be counted');
+  const t0 = Date.now();
+  let quietSince = null;
+  for (;;) {
+    const now = Date.now();
+    if ([...w.inFlight].some(r => onPage(r, page))) quietSince = null;
+    else if (quietSince === null) quietSince = now;
+    if (quietSince !== null && now - quietSince >= QUIET_MS) return;
+    if (now - t0 >= QUIET_LIMIT_MS) {
+      const e = new Error(`a request of the login page still in flight after ${QUIET_LIMIT_MS} ms`);
+      e.name = 'TimeoutError';
+      throw e;
+    }
+    await new Promise(r => setTimeout(r, QUIET_POLL_MS));
+  }
+}
+async function leaveFor(page, t, target) {
+  await untilQuiet(page);
+  watched.get(page.context()).leaving = 1;
+  await t.nav(L.BASE + target);
 }
 
 async function record(harDir, work) {
   const { recordVisit } = require(path.join(H, 'record-har'));
   const R = require(path.join(H, 'recordings'));
   const names = Object.keys(L.PAGES), series = Object.fromEntries(names.map(n => [n, []]));
-  const watch = watchFailures(L.chromium, cfg.base);
   for (let v = 0; v < cfg.visits; v++) for (const name of names) {
     fs.mkdirSync(path.join(work, name), { recursive: true });
     const file = path.join(work, name, `v${String(v).padStart(3, '0')}.har`);
     visitNow = v;
-    watch.requests = [];
+    lastWatch = null;
     let har;
     try { har = await recordVisit(name, file); } catch (e) {
       // the failing visit, by page letter and number, and its failed requests as numbers (its message stays in the
       // command's log)
       if (cfg.record_failed) {
-        fs.writeFileSync(cfg.record_failed, JSON.stringify({ page: name, visit: v, requests: watch.requests }) + '\n');
+        const requests = lastWatch ? lastWatch.failed : [];
+        fs.writeFileSync(cfg.record_failed, JSON.stringify({ page: name, visit: v, requests }) + '\n');
       }
       throw e;
     }
@@ -217,6 +259,7 @@ function table(runsDir, tryoutFile, harDir, out) {
 }
 
 setPages();
+if (L.chromium && typeof L.chromium.launch === 'function') watchLaunches(L.chromium);
 const commands = {
   discover: () => discover(rest[0]),
   record: () => record(rest[0], rest[1]),
@@ -230,4 +273,4 @@ const exitCodeOf = e => (e && e.name === 'TimeoutError' ? 7
   : (FAILURE_KINDS.find(([re]) => re.test(String(e && e.message))) || [null, 1])[1]);
 const ran = Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(exitCodeOf(e)); });
 
-module.exports = { loginAccepted, exitCodeOf, loginFlow, ran };
+module.exports = { loginAccepted, exitCodeOf, loginFlow, watchContext, untilQuiet, ran };

@@ -990,7 +990,9 @@ class StageD(StageCD):
         recorded before it, the command's exit code and the number of its failed requests,
         then one sample per failed request (up to FAILED_REQUESTS_MAX): to the application's
         host or not, its resource type and Chromium error code as numbers, the ms after the
-        visit began and whether its context was closing (numbers and a letter only)."""
+        visit began, whether its context was closing, and whether its flow had started leaving
+        the login page for its target (0 there: a real failure, not one cut off by our own
+        navigation) (numbers and a letter only)."""
         if not os.path.exists(self.record_failed):
             return
         try:
@@ -1005,12 +1007,13 @@ class StageD(StageCD):
         self.sample("record_failed", page=letter if letter in letters else "other", visits_before=before,
                     exit=-1 if rc is None else rc, failed_requests=len(requests))
         for r in requests[:FAILED_REQUESTS_MAX]:
+            keys = ("app", "type", "error", "ms", "closing", "leaving")
             try:
-                n = {k: int(r[k]) for k in ("app", "type", "error", "ms", "closing")}
+                n = {k: int(r[k]) for k in keys}
             except (ValueError, KeyError, TypeError):
-                n = {k: -1 for k in ("app", "type", "error", "ms", "closing")}
+                n = {k: -1 for k in keys}
             self.sample("record_failed_request", app=n["app"], type=n["type"], error=n["error"], ms=n["ms"],
-                        at_close=n["closing"])
+                        at_close=n["closing"], leaving=n["leaving"])
 
     def phase_tryout(self):
         b = self.bulk

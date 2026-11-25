@@ -469,7 +469,12 @@ One server run, from a fresh copy, serves the whole stage:
    the visits and the runs of every mode, adds them to its own browser context and
    navigates from the login page to the page without logging in. An application may
    refuse more than a few logins of one account within a minute, and a stage makes far
-   more visits than that.
+   more visits than that. Every flow, the login and the later visits alike, in every
+   command and mode, leaves the login page only once no request of its own frame tree
+   has been in flight for 50 ms, polled in real time (the page's own time may be
+   paused): leaving earlier aborts what the login page still loads, which a recorded
+   visit counts as failed. A request still in
+   flight after 5 s is a time-out (exit 7, or a failed run in the runs).
 2. **Visits.** Each page is visited live 5 times in a quick run and 40 in a full one,
    pages interleaved, each recorded as a HAR file as slice 4's `record-har.js` does.
    Slice 4's `recordings.js` sorts the visits by request order and chooses the
@@ -492,7 +497,8 @@ distinct outcomes. A failed run is an outcome of its own.
 A command of `stage_d.cjs` that fails exits with the kind of its failure (listed at
 the top of the file: a request failed during a recorded visit, a HAR entry with no
 response event, an answered request missing from the HAR, the login answered with
-another status, a time-out), and that exit code, in the check and the `node` sample,
+another status, a time-out of Playwright's or of a login page that does not go quiet),
+and that exit code, in the check and the `node` sample,
 is all the outputs say about it: its message may hold a path, so it stays in the
 command's log in the bulk folder. When the recording fails, a `record_failed` sample
 also names the visit it failed in: the page's letter, the visits of that page recorded
@@ -500,9 +506,13 @@ before it, the exit code and the number of the visit's failed requests. A
 `record_failed_request` sample follows for each of them (the first 50): whether it went
 to the application's host, its resource type and its Chromium error code as numbers
 (the tables in `stage_d.cjs`; 0 for one not in them), the ms after the visit's context
-was made, and whether that context was already closing. Slice 4's `record-har.js`
-makes the browser and context itself and is left unchanged, so `stage_d.cjs` watches
-them through the launch function the harness's modules share.
+was made, whether that context was already closing, and `leaving`: whether the
+visit's flow had already started its own navigation from the login page to the
+target. A failed request with `leaving` 0 was not cut off by our own navigation: it is
+a real failure, of the application or of the run. Slice 4's `record-har.js` and
+`run-one.js` make their browsers and contexts themselves and are left unchanged, so
+`stage_d.cjs` watches every context through the launch function the harness's modules
+share.
 
 Every login the stage sends (its own HTTP login, and each one a page's `fetch` sends)
 is logged with its time and status in the bulk folder. After each command a `login`
@@ -788,7 +798,9 @@ the profile states a redirect), that the login flow leaves the login page only a
 the login's answer has been read, that every login it sends is logged with its status,
 that it logs in once whatever the number of pages, visits and runs (every later visit
 adds the kept cookies and opens its page), the visit a failed recording names and its
-failed requests as numbers (whether each was at the app's host and at close), and the
+failed requests as numbers (whether each was at the app's host, at close and after
+leaving), that a flow leaves the login page only once its own requests have been done
+for a spell and times out (exit 7) on one that never ends, and the
 exit code of each kind of failure. Both stages then run their
 phases against stand-ins for the boundary, the server, the clock and random library's
 counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
