@@ -930,6 +930,10 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
   replays of one recording, although the library answers each random read it sees from
   the recording. So the random control is not shown to make node's random output
   repeat.
+- `control_one_process` counts the processes that open the library. A server that
+  forks workers without `exec` shares the loaded library and opens nothing, so it
+  counts as one process while its workers replay from shared log offsets; node does
+  not fork without `exec`.
 - Stage D logs in by the page's `fetch` of the profile's HTTP login, not through the
   form (stage A's step 10 covers the form). Requests of a page to other hosts fail
   with the route closed, in the live visits too, and Chromium's own background
