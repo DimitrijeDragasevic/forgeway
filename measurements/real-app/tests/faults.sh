@@ -109,6 +109,27 @@ result "$([[ $? == 1 ]] && grep -qx "names lists: not each of the lists is named
   && [[ $(in_vocab) == 1 ]] && echo 1 || echo 0)" "manifest that leaves a list out: the leak check fails, its line in the vocabulary"
 mv "$WORK/manifest.kept" "$names/manifest.txt"
 
+# A file's path is read as text from the folder named down (a file named on its own:
+# its name). The folder named here holds a checked name itself, which is above what is
+# read and gives no hit.
+pr=$WORK/qzxwidget_vault-root; mkdir -p "$pr/plain"; echo "plain words" > "$pr/plain/clean.txt"
+"$SLICE/leak-check.sh" "$names" files "$pr" "$pr/plain/clean.txt" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && echo 1 || echo 0)" \
+  "a checked name above the folder or file named: not read, no hit"
+echo "plain words" > "$pr/plain/xQzxWidget-Vaulty.txt"
+"$SLICE/leak-check.sh" "$names" files "$pr" > "$WORK/out" 2> "$WORK/hits"
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q ':path catalog#1$' "$WORK/hits" && echo 1 || echo 0)" \
+  "files scan, a catalog name only in a file's name: fails"
+rm "$pr/plain/xQzxWidget-Vaulty.txt"
+mkdir "$pr/kestrelmoor"; echo "plain words" > "$pr/kestrelmoor/clean.txt"
+"$SLICE/leak-check.sh" "$names" files "$pr" > "$WORK/out" 2> "$WORK/hits"
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q ':path private#1$' "$WORK/hits" && echo 1 || echo 0)" \
+  "files scan, a private name only in a folder of a file's path: fails"
+"$SLICE/leak-check.sh" --exclude "$pr/kestrelmoor" "$names" files "$pr" > "$WORK/out" 2>/dev/null
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -qx "files excluded as the profile's own: 1" "$WORK/out" \
+  && echo 1 || echo 0)" "files scan, that folder excluded: its files and their paths are not read"
+rm -r "$pr"
+
 # The slice scanned as run.sh scans it after a sample run, with the sample's profile
 # and application excluded, holds none of the sample's names. The names are decoded
 # from sample/profile/leak-names.txt (hexadecimal, in the excluded folder), so no name
@@ -229,6 +250,66 @@ result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, catalog name in an 
 rm -r "$cc/s/results"
 "$cc/s/commit-check.sh" "$names" absent-base > "$WORK/out" 2>/dev/null
 result "$([[ $? == 1 ]] && echo 1 || echo 0)" "commit check, a base that does not exist: fails"
+
+# Paths in the tree scan, read from the slice down: a private name only in the folder of
+# a tracked file, then of an untracked results file.
+mkdir "$cc/s/kestrelmoor"; echo "plain words" > "$cc/s/kestrelmoor/a.txt"; gitc add -A; commit "a file in a folder"
+"$cc/s/leak-check.sh" "$names" tree > "$WORK/out" 2> "$WORK/hits"
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q '/s/kestrelmoor/a.txt:path private#1$' "$WORK/hits" \
+  && echo 1 || echo 0)" "tree scan, a private name only in a tracked file's path: fails"
+gitc reset -q --hard HEAD~1
+mkdir -p "$cc/s/results/kestrelmoor"; echo "plain words" > "$cc/s/results/kestrelmoor/summary.md"
+"$cc/s/leak-check.sh" "$names" tree > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "tree scan, a private name only in an untracked results file's path: fails"
+rm -r "$cc/s/results"
+# Paths in the range scan. Each hit count is exact: the diff line holds the path twice,
+# the "---" or "+++" line once, so a path left unread changes it.
+rr() { "$cc/s/leak-check.sh" "$names" range "$1" > "$WORK/out" 2>/dev/null; echo $?; }
+echo "plain words" > "$cc/s/xqzxwidget_vaulty.txt"; gitc add -A; commit "an added file"
+result "$([[ $(rr HEAD~1..HEAD) == 1 ]] && grep -qx 'hits: 3' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a catalog name only in an added file's path: fails with every path line read"
+gitc mv s/xqzxwidget_vaulty.txt s/renamed.txt; commit "renamed away"
+result "$([[ $(rr HEAD~1..HEAD) == 1 ]] && grep -qx 'hits: 3' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a catalog name only in the old path of a renamed file: fails"
+gitc mv s/renamed.txt s/xqzxwidget_vaulty.txt; commit "renamed back"
+result "$([[ $(rr HEAD~1..HEAD) == 1 ]] && grep -qx 'hits: 3' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a catalog name only in the new path of a renamed file: fails"
+gitc reset -q --hard "$tip"
+# An empty file has no "---" or "+++" lines; only the diff line holds its path.
+mkdir "$cc/s/kestrelmoor"; : > "$cc/s/kestrelmoor/empty.txt"; gitc add -A; commit "an empty file"
+result "$([[ $(rr HEAD~1..HEAD) == 1 ]] && grep -qx 'hits: 2' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a private name only in a folder of an empty file's path: fails"
+gitc reset -q --hard "$tip"
+gitc checkout -q -b side; commit "a side commit"; side=$(gitc rev-parse HEAD); gitc checkout -q slice
+: > "$cc/s/xqzxwidget_vaulty.txt"; gitc add -A; MERGE=$side commit "a merge"
+result "$([[ $(rr "$tip..HEAD") == 1 ]] && grep -qx 'hits: 2' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a catalog name only in the path of a file a merge adds: fails"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+# A text conversion set for a path in git's configuration would show its output, not
+# the file; the scan reads the file.
+echo '*.conv diff=hide' > "$cc/s/.gitattributes"; echo "a qzxwidget_vault line" > "$cc/s/x.conv"; gitc add -A; commit "converted"
+gitc config diff.hide.textconv true
+result "$([[ $(rr HEAD~1..HEAD) == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, a name in a file with a text conversion configured: read as it is, fails"
+gitc config --unset diff.hide.textconv; gitc reset -q --hard "$tip"
+# A merge that deletes a binary file both parents changed shows "Binary files differ"
+# with no file left to read: counted and printed, not a hit.
+printf 'v0\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a binary file"; base2=$(gitc rev-parse HEAD)
+gitc checkout -q -b side; printf 'v1\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a side change"; side=$(gitc rev-parse HEAD)
+gitc checkout -q slice; printf 'v2\0\n' > "$cc/s/both.bin"; gitc add -A; commit "a change"
+gitc rm -q s/both.bin; MERGE=$side commit "a merge that deletes it"
+result "$([[ $(rr "$base2..HEAD") == 0 ]] && grep -qx "merge binary files not in the merge's tree: 1" "$WORK/out" \
+  && echo 1 || echo 0)" "range scan, a merge deletes a binary file: counted as not in the merge's tree"
+gitc reset -q --hard "$tip"; gitc branch -q -D side
+# The commits the scan meets must be the commits the range holds; a git whose count is
+# one more stands in for a scan that missed one.
+mkdir "$WORK/fakegit"; real_git=$(command -v git)
+printf '#!/bin/bash\ncase " $* " in *" rev-list "*) n=$("%s" "$@") || exit 1; echo $((n + 1)) ;; *) exec "%s" "$@" ;; esac\n' \
+  "$real_git" "$real_git" > "$WORK/fakegit/git"; chmod +x "$WORK/fakegit/git"
+PATH=$WORK/fakegit:$PATH "$cc/s/leak-check.sh" "$names" range HEAD~1..HEAD > "$WORK/out" 2>/dev/null
+result "$([[ $? == 1 ]] && grep -qx 'commits read: 2' "$WORK/out" && grep -qx 'commits scanned: 1' "$WORK/out" && echo 1 || echo 0)" \
+  "range scan, fewer commits scanned than the range holds: fails"
 
 # The commit check on this slice itself, with a real profile's names, when MF_REAL_NAMES
 # names the names folder of its newest run (MF_REAL_BASE, default main). Only the counts

@@ -338,7 +338,11 @@ The rule compares text and names after lower-casing and removing `_` and `-`:
 
 The check scans every file in this directory, tracked and untracked, everything
 under `results/`, and the run's output. It skips only the sample's own profile and
-application, which define the names they use. A file it cannot read fails it. Before
+application, which define the names they use. A file it cannot read fails it. Each
+file's path is read too, from the folder scanned down: this directory's files from
+this directory, the run's output from its output folder; where those folders sit on
+the machine is not read, since it is not part of what a commit or a result holds.
+Before
 scanning, it plants a checked name inside other letters, in upper case, and a private
 name as a token, and must find each once, and nothing in a line of English words. It
 reports counts only (`leak-check.txt`), in words of the vocabulary, since that file
@@ -347,12 +351,22 @@ name's position in its list, never the name.
 
 `leak-check.sh NAMES_DIR range BASE..TIP` scans every commit in a range the same
 way: its author's and committer's names and addresses, its message, every diff read
-as text, binary files included, and a merge's own changes. A binary file that a merge
-adds or settles, which git shows without its content, is read whole as the merge left
-it. The words written around the content are not read: the commit's hash, the words
-of a diff header (its paths are read), index and mode lines and the no-newline
-marker. It prints how many commits it read and fails when the range holds none. `commit-check.sh NAMES_DIR
-[BASE]` runs it over `BASE..HEAD` (`main` by default; after the merge, on `main`, name
+as text, binary files included and no text conversion applied, the paths of each
+diff (a rename is read as a deletion and an addition, so both paths are), and a
+merge's own changes. A binary file that a merge adds or settles, which git shows
+without its content, is read whole as the merge left it; one the merge deletes is
+counted (`merge binary files not in the merge's tree`) with its place on stderr. The
+words written around the content are not read: the commit's hash, the words of a
+diff header, index and mode lines and the no-newline marker. It prints how many
+commits the range holds and how many the scan met, and fails when the range holds
+none or the two differ.
+
+Not read in any mode: commit headers git does not print in this format (such as the
+text of a signed tag a merge records), a message's text after a NUL byte, tag
+messages (a tag is not a commit), and text in UTF-16, since names are matched as
+bytes.
+
+`commit-check.sh NAMES_DIR [BASE]` runs it over `BASE..HEAD` (`main` by default; after the merge, on `main`, name
 the base) and over this directory's working tree, `results/` included, and passes
 only with 0 hits in both. It is the gate before every commit of this slice, with the
 names folder of the real profile's latest run (`<notes_dir>/<run id>/vm/names`);
@@ -371,6 +385,8 @@ private list was filled.
     another machine Running;
   - a name planted in results, inside other letters, and a private name on the allow
     list (the leak check fails);
+  - a name only in a file's name and only in a folder of its path (fails), the same
+    folder excluded (no hit), and a name above the folder scanned (not read, no hit);
   - an unreadable file, names lists that differ from the VM's manifest, a names
     folder without a manifest, and a manifest that leaves a list out; each line the
     leak check prints in these cases, and when it passes, is in the vocabulary;
@@ -382,10 +398,15 @@ private list was filled.
     binary file, each taken out by a later commit; a name in an uncommitted results
     file; a base that does not exist; and a range with no commit (each fails it); and
     a clean branch (passes, with 1 commit read);
+  - the tree scan alone: a name only in the path of a tracked file and of an
+    untracked results file (each fails);
   - the range scan alone: a name that only a merge's own change adds, in a text
     file, in a binary file the merge adds and in a binary file it settles between two
-    changes (each fails); and made-up checked names only inside the words around a
-    clean commit (no hit);
+    changes; a name only in the path of an added file, of an empty file, of a file a
+    merge adds, and in the old and the new path of a renamed file; a name in a file
+    whose text conversion is configured; and fewer commits scanned than the range
+    holds (each fails); made-up checked names only inside the words around a clean
+    commit (no hit); and a merge that deletes a binary file (counted);
   - with `MF_REAL_NAMES` naming the names folder of a real profile's newest run, the
     commit check of this slice itself, which prints its counts and writes its hits to
     the file `MF_REAL_HITS` names; without it, a `NOT RUN` line;

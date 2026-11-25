@@ -8,15 +8,25 @@
 #   leak-check.sh [--exclude DIR]... NAMES_DIR range BASE..TIP every commit in the range:
 #                                                              author and committer, message,
 #                                                              every diff as text (binary
-#                                                              files included) and a merge's
+#                                                              files included, no text
+#                                                              conversion) and a merge's
 #                                                              own changes, a binary file a
 #                                                              merge adds or settles read
 #                                                              whole; prints how many commits
-#                                                              it read and fails on none
+#                                                              it read and fails on none or
+#                                                              when the scan met another
+#                                                              number
+#
+# Every file's path is read as text too. In files and tree mode a path is read from the
+# folder named down (a file named on its own: its name; the slice's own files: from the
+# slice down), so where that folder sits on the machine is not read. In a range, the
+# paths git prints are read, from the repository's top down.
 #
 # In a range, the words git writes around the content are not read: the commit's hash,
 # the diff header's words (its paths are read), index and mode lines and the
-# no-newline marker. Every other line is.
+# no-newline marker. Every other line is. Not read in any mode: commit headers git does
+# not print in this format (such as a merged tag's text), a message's text after a NUL
+# byte, tags, and text in UTF-16 (names are matched as bytes).
 #
 # NAMES_DIR holds the lists the VM wrote for one run (mf.py write_names):
 #   catalog.txt  every name the restored database defines
@@ -43,9 +53,10 @@
 # case, and a private name as a token, and must find each exactly once, and nothing
 # in a line of English words.
 #
-# Prints counts only. Each hit goes to stderr as file:line and the list and line of
-# the name, never the name. Exits 1 on any hit, unreadable file, list mismatch or
-# failed self-test.
+# Prints counts only. Each hit goes to stderr as file:line (file:path for a hit in the
+# path) and the list and line of the name, never the name. Exits 1 on any hit,
+# unreadable file, list mismatch, failed self-test, or a range whose commits the scan
+# did not all meet.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 EXCLUDES=()
@@ -83,19 +94,25 @@ echo "names lists: match the machine's manifest"
 work=$(mktemp -d "${TMPDIR:-/tmp}/mf-leak.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 list=$work/files
+# Each file goes on the list twice: its path as read, then its path on the machine.
+under() {  # PATH: a folder's files with their paths from the folder down; a file with its name
+  local p=$1 f
+  if [[ -d $p ]]; then
+    [[ $p == / ]] || p=${p%/}
+    find "$p" -type f -print0 | while IFS= read -r -d '' f; do printf '%s\0%s\0' "${f#"$p"/}" "$f"; done
+  else
+    printf '%s\0%s\0' "${p##*/}" "$p"
+  fi
+}
 case $MODE in
   files)
     (($#)) || { echo "leak check: files needs paths" >&2; exit 2; }
-    for p in "$@"; do
-      if [[ -d $p ]]; then find "$p" -type f -print0; else printf '%s\0' "$p"; fi
-    done > "$list"
+    for p in "$@"; do under "$p"; done > "$list"
     ;;
   tree)
-    { git -C "$HERE" ls-files -z --cached --others --exclude-standard -- . | while IFS= read -r -d '' f; do printf '%s\0' "$HERE/$f"; done
-      [[ -d $HERE/results ]] && find "$HERE/results" -type f -print0
-      for p in "$@"; do
-        if [[ -d $p ]]; then find "$p" -type f -print0; else printf '%s\0' "$p"; fi
-      done
+    { git -C "$HERE" ls-files -z --cached --others --exclude-standard -- . | while IFS= read -r -d '' f; do printf '%s\0%s\0' "$f" "$HERE/$f"; done
+      [[ -d $HERE/results ]] && find "$HERE/results" -type f -print0 | while IFS= read -r -d '' f; do printf '%s\0%s\0' "${f#"$HERE"/}" "$f"; done
+      for p in "$@"; do under "$p"; done
     } > "$list"
     ;;
   range)
@@ -109,10 +126,10 @@ case $MODE in
     # Each commit opens with a line of a NUL and its hash; then who made it and the
     # message, with no label words, up to a line holding only a NUL; then every diff as
     # text, with a rename shown as a deletion and an addition.
-    git -C "$top" -c core.quotePath=false log -p --cc --text --no-renames --no-color --no-ext-diff \
+    git -C "$top" -c core.quotePath=false log -p --cc --text --no-textconv --no-renames --no-color --no-ext-diff \
       --no-mailmap --format='%x00%H%n%an <%ae>%n%cn <%ce>%n%B%n%x00' "$1" > "$work/range.txt" \
       || { echo "leak check: reading the range failed" >&2; exit 1; }
-    printf 'range\0%s\0' "$top" > "$list"
+    printf 'range\0%s\0%s\0' "$top" "$commits" > "$list"
     ;;
   *) echo "leak check: unknown mode" >&2; exit 2 ;;
 esac
@@ -181,9 +198,9 @@ perl -e '
   my @paths = <$fl>; close $fl;
   chomp @paths;
   $/ = "\n";
-  my ($scanned, $unreadable, $excluded, @hits) = (0, 0, 0);
+  my ($scanned, $unreadable, $excluded, $miscount, @hits) = (0, 0, 0, 0);
   if (@paths && $paths[0] eq "range") {
-    my $top = $paths[1];
+    my ($top, $commits) = @paths[1, 2];
     my @rel = map { my $x = $_; (index($x, "$top/") == 0) ? substr($x, length($top) + 1) . "/" : () } @excl;
     # A path as git prints it, quoted when it holds a quote, a backslash or a control
     # character.
@@ -198,10 +215,10 @@ perl -e '
     open my $fh, "<", "$work/range.txt" or die;
     # $part: "message" (who made the commit and its message), "header" (the lines git
     # writes before a diff'"'"'s first hunk) or "hunk".
-    my ($ln, $commit, $part, $file, $skip, @blobs) = (0, "", "", "", 0);
+    my ($ln, $commit, $part, $file, $skip, $met, $gone, @blobs) = (0, "", "", "", 0, 0, 0);
     while (my $line = <$fh>) {
       $ln++;
-      if ($line =~ /^\0([0-9a-f]{40})$/) { ($commit, $part, $file, $skip) = ($1, "message", "", 0); next }
+      if ($line =~ /^\0([0-9a-f]{40})$/) { ($commit, $part, $file, $skip) = ($1, "message", "", 0); $met++; next }
       if ($part eq "message") {
         if ($line eq "\0\n") { $part = "" } else { scan_line($line, "range:$ln", \@hits) }
         next;
@@ -242,12 +259,13 @@ perl -e '
     close $fh;
     for my $b (@blobs) {
       my ($c, $p, $at) = @$b;
-      # The file in the merge'"'"'s tree; one the merge deletes leaves nothing to read.
+      # The file in the merge'"'"'s tree. One the merge deletes leaves nothing to read; it
+      # is counted and its place goes to stderr, so a lookup that failed is seen.
       open my $th, "-|", "git", "-C", $top, "ls-tree", "-z", $c, "--", $p or do { $unreadable++; next };
       my $entry = do { local $/; <$th> } // "";
       close $th or do { $unreadable++; next };
       my ($obj) = grep { defined } map { /^[0-7]{6} blob ([0-9a-f]+)\t(.*)$/s && $2 eq $p ? $1 : undef } split /\0/, $entry;
-      next unless defined $obj;
+      unless (defined $obj) { $gone++; print STDERR "range:$at merge binary file not in the merge'"'"'s tree\n"; next }
       open my $bh, "-|", "git", "-C", $top, "cat-file", "blob", $obj or do { $unreadable++; next };
       my $n = 0;
       while (my $line = <$bh>) { $n++; scan_line($line, "range:$at merge file line $n", \@hits) }
@@ -255,13 +273,18 @@ perl -e '
       $scanned++;
     }
     printf "unreadable files: %d\n", $unreadable;
+    printf "merge binary files not in the merge'"'"'s tree: %d\n", $gone;
+    printf "commits scanned: %d\n", $met;
+    if ($met != $commits) { $miscount = 1; print STDERR "leak check: the scan met $met commits of the $commits the range holds\n" }
   } else {
     my %seen;
-    for my $p (@paths) {
+    for (my $i = 0; $i < @paths; $i += 2) {
+      my ($rel, $p) = @paths[$i, $i + 1];
       my $r = realpath($p);
       if (!defined $r || !-f $r || !-r $r) { $unreadable++; print STDERR "unreadable: $p\n"; next }
       next if $seen{$r}++;
       if (grep { index($r, "$_/") == 0 } @excl) { $excluded++; next }
+      scan_line($rel, "$p:path", \@hits);
       open my $fh, "<", $r or do { $unreadable++; next };
       my $ln = 0;
       while (my $line = <$fh>) { $ln++; scan_line($line, "$p:$ln", \@hits) }
@@ -280,5 +303,5 @@ perl -e '
   printf "hits: %d\n", scalar @hits;
   printf "self-test: %s\n", $ok ? "passed" : "FAILED";
   print STDERR "$_\n" for @hits;
-  exit((@hits || !$ok || $unreadable) ? 1 : 0);
+  exit((@hits || !$ok || $unreadable || $miscount) ? 1 : 0);
 ' "$NAMES" "$DICT" "$list" "$work" "${EXCLUDES[@]+"${EXCLUDES[@]}"}"
