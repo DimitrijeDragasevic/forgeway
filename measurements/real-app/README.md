@@ -393,10 +393,14 @@ start of the server:
 
 Every response is compared with the recorded one by stage A's comparison
 (`guest/diffclass.py`; method, step 8), with the proxies' own headers (`Connection`,
-`Content-Length` and the like) left out. A replay must serve every step of the
-session, each in its place (`replay_served`): a step it did not reach fails the arm
-and is never counted as a difference, and two arms are compared only over the
-recordings both served in full. `summary.md` gives, per arm and per step, the responses
+`Content-Length` and the like) left out. A step a replay did not reach, or reached
+out of place, is never counted as a difference, and two arms are compared only over
+the recordings both served in full. A replay with the control must serve every step
+of the session, each in its place (`replay_served`): one that does not fails. A
+replay with no control (fresh, no database) that does not is a result: `summary.md`
+gives, per recording, the steps each of them served ("served 3 of 5 steps"), and the
+run is not failed for it; an application that will not start with no database shows
+there. It also gives, per arm and per step, the responses
 identical and the difference units by source (status, listed headers by name, other
 headers, declared parts, unexplained body segments), and, for the arms with a
 database, the database messages that differ from the recording, by count. Their
@@ -431,7 +435,7 @@ connection). With no control the application's password exchange differs from th
 recorded one (its nonce is random), so the recorded answer is wrong; that arm's
 figures show it, as a result, not a failure.
 
-Checks: `replay_served` (above, in every replay); `control_one_process` (as above,
+Checks: `replay_served` (above, in every replay with the control); `control_one_process` (as above,
 in every replay with the control); `replay_controlled` (the replay served every step,
 and no read of a source the arm controls went to the real source, an open of the
 random devices counting as a real read of the random source; in the two arms with full

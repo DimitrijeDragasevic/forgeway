@@ -629,7 +629,7 @@ class StageCFlow(Fakes):
         # control, and four replays with the control, two of them canaries
         self.assertEqual({k: n for k, n in counts.items() if n and k != "session_steps"},
                          {"recording_complete": 4, "recording_passed_on": 4, "control_one_process": 2 + 8,
-                          "replay_served": 12, "replay_controlled": 8, "canaries_live": 4, "clock_canary_noticed": 2,
+                          "replay_served": 8, "replay_controlled": 8, "canaries_live": 4, "clock_canary_noticed": 2,
                           "replay_no_database": 4, "runs_complete": 1})
         # every session, recorded or replayed, went to the application itself with the
         # profile unchanged, so its requests are the same bytes in every arm
@@ -798,6 +798,43 @@ class StageCFlow(Fakes):
                       "served in full.", summary)
         self.assertIn("Random control: leaving it out adds 10 difference units (0 with it, 10 without it, over 2 "
                       "recordings).", summary, "the replays that served are still compared")
+
+    def run_with_an_application_that_exits_at_startup_with_no_database(self, with_control):
+        """A full run in which, in the replays with no database (the stand-in) and with or
+        without the control, the application connects to the stand-in at startup, finds
+        no database it can use and exits: it never answers."""
+        self.st.phase_record()
+        self.replaying = True
+        ready = self.st.wait_ready_once
+
+        def exits_with_no_database(srv):
+            if self.st.standins and bool(srv.env) == with_control:
+                raise RuntimeError("server exited before it listened")
+            return ready(srv)
+        self.st.wait_ready_once = exits_with_no_database
+        self.st.phase_replay()
+        return self.st.checks
+
+    def test_a_replay_with_no_control_that_cannot_serve_is_reported_and_fails_nothing(self):
+        checks = self.run_with_an_application_that_exits_at_startup_with_no_database(with_control=False)
+        self.assertEqual([c for c in checks if not c["ok"]], [], "the run is accepted")
+        self.assertEqual({c["arm"] for c in checks if c["check"] == "replay_served"},
+                         {"fresh_ctl", "canary_clock", "canary_random", "no_db_ctl"})
+        self.assertEqual([c["ok"] for c in checks if c["check"] == "replay_no_database"], [True] * 4)
+        rp = [s for s in self.st.samples if s["kind"] == "replay" and s["arm"] == "no_db"]
+        self.assertEqual([(s["served"], s["steps"], s["reference_steps"]) for s in rp], [(0, 0, 5)] * 2)
+        summary = stage_cd.summary_c(self.st.samples, checks, "quick")
+        for line in ("- no db, recording 1: served 0 of 5 steps.", "- no db, recording 2: served 0 of 5 steps.",
+                     "- fresh, recording 1: served 5 of 5 steps."):
+            with self.subTest(line=line):
+                self.assertIn(line, summary)
+
+    def test_a_replay_with_the_control_that_cannot_serve_fails(self):
+        checks = self.run_with_an_application_that_exits_at_startup_with_no_database(with_control=True)
+        failed = {(c["check"], c["arm"]) for c in checks if not c["ok"]}
+        self.assertEqual(failed, {("replay_served", "no_db_ctl"), ("replay_controlled", "no_db_ctl")})
+        summary = stage_cd.summary_c(self.st.samples, checks, "quick")
+        self.assertIn("- no db, recording 1: served 5 of 5 steps.", summary)
 
     def test_a_replay_with_a_database_running_fails_the_no_database_check(self):
         self.st.phase_record()

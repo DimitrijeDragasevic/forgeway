@@ -704,7 +704,8 @@ class StageC(StageCD):
                 attempts, ready_status = self.wait_ready_once(srv)
                 recs = session_http.run_session(self.prof.p, srv.base_url, self.creds)
             except (RuntimeError, OSError) as e:
-                # a replay that cannot serve is a result: every step counts as differing
+                # the steps it did not reach are left out, never counted as differing: with
+                # the control the replay fails replay_served; with none, it is reported
                 mf.note(f"replay {rep} {arm}: {type(e).__name__}")
             if not db:
                 nodb = {"pg_listening": int(self.bench.listening(mf.PGPORT)),
@@ -725,7 +726,10 @@ class StageC(StageCD):
 
         steps = compare_session(ref, recs, self.declared)
         served = served_ok(ref, steps)
-        self.check("replay_served", served, **where, steps=len(ref), served_steps=len(steps))
+        if ctl is not None:
+            # the control's checks are read over the whole session; an arm with no control
+            # that cannot serve is a result (the steps it served, in summary.md)
+            self.check("replay_served", served, **where, steps=len(ref), served_steps=len(steps))
         for s in steps:
             self.sample("replay_step", arm=arm, rec=rep, step=s["step"], identical=s["identical"], units=s["units"],
                         status_differs=s["status_differs"],
@@ -733,7 +737,7 @@ class StageC(StageCD):
                         header_other=s["header_other"], declared_parts_differing=sum(s["declared"]),
                         unexplained_segments=s["unexplained"])
         facts = {"served": int(served), "ready_attempts": attempts, "ready_status": ready_status,
-                 "steps": len(steps), "identical": sum(s["identical"] for s in steps),
+                 "steps": len(steps), "reference_steps": len(ref), "identical": sum(s["identical"] for s in steps),
                  "units": sum(s["units"] for s in steps)}
         if db:
             facts["boundary_ended"] = int(ended)
@@ -1112,6 +1116,12 @@ def summary_c(samples, checks, mode):
             cells.append(f"{sum(s['identical'] for s in st)} of {len(st)}" if st else "none")
         out.append(f"| {step} | " + " | ".join(cells) + " |")
     ctl_arms = [a for a, _, c in REPLAY_ARMS if c is not None]
+    plain = [s for s in rp if s["arm"] not in ctl_arms]
+    if plain:
+        out += ["", "Steps served per recording by the replays with no control. These counts never fail the run; "
+                "only the replays with the control are checked for it (replay_served).", ""]
+        out += [f"- {s['arm'].replace('_', ' ')}, recording {s['rec']}: served {s['steps']} of {s['reference_steps']} steps."
+                for s in plain]
     out += ["", "## Clock and random control in the replays", "",
             "Counts of the preload library, summed over the replays of the arm. Wall clock reads answered from the "
             "recording, from the real clock, or after the recording ran out (which answer the time zero); random bytes "
