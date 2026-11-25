@@ -221,6 +221,78 @@ function runHarness(args) {
   require(path.join(H, 'run.js')); // runs at require time and exits non-zero on a failure
 }
 
+// The tryout's failed tries, by cause: the first line of each try's error.txt (run-one.js writes one per failed try,
+// under RUNS/tryout and RUNS/tryout-2) matched against TRY_CAUSES in order; the cause is the first match's index + 1,
+// 0 for none. Beside the cause, as numbers only: the Chromium error code in the line (NET_ERRORS; 0 for none), and for
+// a request the line names (the replay's stall, an unrecorded request, a failed fulfil, a failed request), its
+// resource type (RESOURCE_TYPES; 0 when unknown) and its part of the page's recording: 0 before the target's document
+// (the login page, or a page without a target), 1 the target's document or after it, -1 not in the recording.
+const TRY_CAUSES = [
+  /^replay: .* next in recorded order, was not requested within /, // 1 the ordered replay's stall
+  /^replay: request not in the recording: /,                        // 2 a request not in the recording
+  /^replay: fulfil failed for /,                                    // 3 a fulfil that failed
+  /^replay: request failed: /,                                      // 4 a request that failed in a replay mode
+  /^a request of the login page still in flight after /,            // 5 the login page did not go quiet (untilQuiet)
+  /^page did not load: title /,                                     // 6 another title
+  /^page did not load: empty body/,                                 // 7 an empty body
+  /Timeout \d+ms exceeded/,                                         // 8 a Playwright time-out
+  /net::ERR_/,                                                      // 9 a navigation that failed
+  /closed|crashed/i,                                                // 10 the browser, context or page went away
+  /ENOENT/,                                                         // 11 a missing file
+];
+const TRY_KEYS = [/^replay: (\S+ \S+) \(([^)]*)\), next in recorded order/, /^replay: request not in the recording: (\S+ \S+)/,
+  /^replay: fulfil failed for (\S+ \S+):/, /^replay: request failed: FAILED (\S+ \S+) /];
+function tryFailure(line, harFile, target) {
+  const cause = TRY_CAUSES.findIndex(re => re.test(line)) + 1, net = /net::ERR_([A-Z_]+)/.exec(line);
+  const key = TRY_KEYS.map(re => re.exec(line)).find(Boolean);
+  let type = key && key[2] ? RESOURCE_TYPES.indexOf(key[2]) + 1 : 0, part = -1;
+  if (key) {
+    try {
+      const es = JSON.parse(fs.readFileSync(harFile, 'utf8')).log.entries.slice().sort((a, b) => a._arrival - b._arrival);
+      const at = es.findIndex(e => e.request.method + ' ' + e.request.url === key[1]);
+      const doc = target ? es.findIndex(e => e._resourceType === 'document' && (u => u.pathname + u.search)(new URL(e.request.url)) === target) : -1;
+      if (at >= 0) {
+        if (!type) type = RESOURCE_TYPES.indexOf(es[at]._resourceType) + 1;
+        part = target && doc < 0 ? -1 : target && at >= doc ? 1 : 0;
+      }
+    } catch (e) { /* no recording to look in: part stays -1 */ }
+  }
+  return { cause, net: (net && NET_ERRORS[net[1]]) || 0, type, part };
+}
+// Per page and mode: the tryout's cells, verdicts, stops and left-out cells, its tries per kind (both sets), and its
+// failed tries per cause (tryFailure), each with how many tries had it.
+function tryoutGroups(C, tr, runsDir, harDir) {
+  const groups = new Map(), targets = Object.fromEntries(cfg.pages.map(p => [p.letter, p.target || null]));
+  const group = (page, mode) => {
+    const k = page + '|' + mode;
+    if (!groups.has(k)) groups.set(k, { page, mode, cells: 0, left_out: 0, stops: 0, verdicts: {}, kinds: {}, failures: new Map() });
+    return groups.get(k);
+  };
+  const out = new Set(C.leftOut(tr).map(C.cellId)), stop = new Set(C.stops(tr).map(C.cellId));
+  for (const t of tr) {
+    const g = group(t.page, t.mode);
+    g.cells++; g.left_out += out.has(C.cellId(t)) ? 1 : 0; g.stops += stop.has(C.cellId(t)) ? 1 : 0;
+    g.verdicts[t.tried] = (g.verdicts[t.tried] || 0) + 1;
+    for (const s of [t.counts, t.first ? t.first.counts : {}]) for (const [k, n] of Object.entries(s)) g.kinds[k] = (g.kinds[k] || 0) + n;
+  }
+  for (const set of ['tryout', 'tryout-2']) {
+    const dir = path.join(runsDir, set);
+    if (!fs.existsSync(dir)) continue;
+    for (const cell of fs.readdirSync(dir).sort()) {
+      const m = /^([A-Z]+)-([0-9a-z]+)-(r[0-9]+)$/.exec(cell);
+      if (!m) continue;
+      for (const run of fs.readdirSync(path.join(dir, cell)).sort()) {
+        const f = path.join(dir, cell, run, 'error.txt');
+        if (!fs.existsSync(f)) continue;
+        const x = tryFailure(fs.readFileSync(f, 'utf8').split('\n')[0], path.join(harDir, m[1], m[3] + '.har'), targets[m[1]]);
+        const seen = group(m[1], m[2]).failures, k = [x.cause, x.net, x.type, x.part].join('|');
+        seen.set(k, { ...x, tries: ((seen.get(k) || {}).tries || 0) + 1 });
+      }
+    }
+  }
+  return [...groups.values()].map(g => ({ ...g, failures: [...g.failures.values()] }));
+}
+
 // Counts only. kinds: per kind of run ('passed', or the failure kind of run-one.js), how many.
 function table(runsDir, tryoutFile, harDir, out) {
   const C = require(path.join(H, 'cells')), T = require(path.join(H, 'table'));
@@ -235,7 +307,7 @@ function table(runsDir, tryoutFile, harDir, out) {
       for (const s of [t.counts, t.first ? t.first.counts : {}]) for (const [k, n] of Object.entries(s)) kinds[k] = (kinds[k] || 0) + n;
     }
     result.tryout = { cells: tr.length, left_out: C.leftOut(tr).length, stops: C.stops(tr).length,
-      tried_twice: C.triedTwice(tr).length, verdicts, kinds };
+      tried_twice: C.triedTwice(tr).length, verdicts, kinds, groups: tryoutGroups(C, tr, runsDir, harDir) };
     if (!C.stops(tr).length) result.expected_cells = C.expectedCells(C.cellsOf(rec, pages, modes), tr).length;
   }
   const runsFile = path.join(runsDir, 'runs.jsonl'), byCell = new Map();
@@ -273,4 +345,4 @@ const exitCodeOf = e => (e && e.name === 'TimeoutError' ? 7
   : (FAILURE_KINDS.find(([re]) => re.test(String(e && e.message))) || [null, 1])[1]);
 const ran = Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(exitCodeOf(e)); });
 
-module.exports = { loginAccepted, exitCodeOf, loginFlow, watchContext, untilQuiet, ran };
+module.exports = { loginAccepted, exitCodeOf, loginFlow, watchContext, untilQuiet, table, ran };

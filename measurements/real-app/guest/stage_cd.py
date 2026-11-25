@@ -66,6 +66,8 @@ SOCKET_PATH_MAX = 107
 CHROMIUM_SOCKET_TAIL = len("/org.chromium.Chromium.XXXXXX/SingletonSocket")
 # The failed requests of a failed recorded visit that become samples; the rest are counted only.
 FAILED_REQUESTS_MAX = 50
+# The tryout's rows of failed tries by cause (stage_d.cjs, tryoutGroups) that become samples.
+TRYOUT_FAILED_MAX = 200
 
 
 def node_tmp(bulk):
@@ -1044,6 +1046,34 @@ class StageD(StageCD):
             self.after_run({"run": "browser"}, self.written_since(self.w0))
             self.pg.stop()
 
+    def tryout_groups(self, groups, letters, modes):
+        """Per page and mode of the tryout (stage_d.cjs, tryoutGroups): a tryout_group sample
+        with its cells, verdicts, stops and tries per kind, and a tryout_failed sample for each
+        cause of its failed tries (numbers from stage_d.cjs's tables), the first
+        TRYOUT_FAILED_MAX in all. A group of an unknown page or mode is left out; a value
+        that is not a number is -1."""
+        def num(v):
+            try:
+                return int(v)
+            except (ValueError, TypeError):
+                return -1
+        rows = 0
+        for g in groups if isinstance(groups, list) else []:
+            if not isinstance(g, dict) or g.get("page") not in letters or g.get("mode") not in modes:
+                continue
+            verdicts, kinds = g.get("verdicts") or {}, g.get("kinds") or {}
+            self.sample("tryout_group", page=g["page"], mode=g["mode"], cells=num(g.get("cells")),
+                        left_out=num(g.get("left_out")), stops=num(g.get("stops")),
+                        **{"verdict_" + v: num(verdicts.get(v, 0)) for v in VERDICTS},
+                        **{"tries_" + k: num(kinds.get(k, 0)) for k in RUN_KINDS})
+            for f in g.get("failures") or []:
+                if rows == TRYOUT_FAILED_MAX:
+                    return
+                rows += 1
+                f = f if isinstance(f, dict) else {}
+                self.sample("tryout_failed", page=g["page"], mode=g["mode"],
+                            **{k: num(f.get(k)) for k in ("cause", "net", "type", "part", "tries")})
+
     def table(self):
         """stage_d.cjs's counts of the tryout and the long runs, as samples. Returns the
         table with only the cells it took (of a known page, mode and class)."""
@@ -1061,6 +1091,7 @@ class StageD(StageCD):
                     **{"verdict_" + v: tr.get("verdicts", {}).get(v, 0) for v in VERDICTS},
                     **{"tries_" + k: tr.get("kinds", {}).get(k, 0) for k in RUN_KINDS},
                     tries_other=sum(n for k, n in tr.get("kinds", {}).items() if k not in RUN_KINDS))
+        self.tryout_groups(tr.get("groups", []), letters, t.get("modes", []))
         kept = []
         for c in t.get("cells", []):
             if c.get("page") not in letters or c.get("mode") not in t.get("modes", []) or c.get("class") not in CLASSES + (None,):

@@ -52,6 +52,7 @@ canaries
 canary
 catalog
 catalogs
+cause
 cd
 cell
 cells
@@ -273,6 +274,7 @@ named
 names
 needs
 neither
+net
 network
 never
 nextjs

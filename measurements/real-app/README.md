@@ -481,8 +481,18 @@ One server run, from a fresh copy, serves the whole stage:
    recordings the replay modes answer from; every page needs one
    (`recordings_made`).
 3. **Tryout.** Slice 4's `run.js tryout`, 2 tries per cell in a quick run and 3 in a
-   full one: the cells that stall or fail are left out of the long runs. The tryout
-   must end without stopping the run (`tryout_settled`).
+   full one, judged by its `cells.js`: a cell whose every try stalled in a mode with
+   virtual time and the ordered replay (4v, 4, 5) is left out of the long runs; a
+   cell that stalled in any other mode, mixed stalls and passes, or failed in another
+   way stops the run. The tryout must end without stopping the run
+   (`tryout_settled`). Whether it stops or not, a `tryout_group` sample per page and
+   mode counts its cells, verdicts, stops, left-out cells and tries per kind, and a
+   `tryout_failed` sample per cause of its failed tries (the first 200) counts the
+   tries with it: the cause (the first line of the try's error, matched against the
+   causes listed in `stage_d.cjs`; 0 for none), the Chromium error code in it, and
+   for a request it names, the request's resource type and its part of the page's
+   recording (0 before the target's document, 1 from it on, -1 not in the
+   recording), all as numbers.
 4. **Long runs.** Slice 4's `run.js long`, 2 runs per cell in a quick run and 100 in a
    full one, for every page, mode and recording the tryout kept. Every kept cell must
    have run, with every run (`runs_complete`).
@@ -800,8 +810,11 @@ that it logs in once whatever the number of pages, visits and runs (every later 
 adds the kept cookies and opens its page), the visit a failed recording names and its
 failed requests as numbers (whether each was at the app's host, at close and after
 leaving), that a flow leaves the login page only once its own requests have been done
-for a spell and times out (exit 7) on one that never ends, and the
-exit code of each kind of failure. Both stages then run their
+for a spell and times out (exit 7) on one that never ends, the tryout's counts per page
+and mode under slice 4's own `cells.js` with each failed try's cause, error code,
+request type and part of the recording, and the
+exit code of each kind of failure. The tryout's counts reach the samples even when
+the tryout stops, and only for known pages and modes. Both stages then run their
 phases against stand-ins for the boundary, the server, the clock and random library's
 counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
 their summaries read what their phases write, that every line of both summaries is

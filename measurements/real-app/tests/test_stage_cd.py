@@ -582,7 +582,11 @@ elif cmd == "table":
     json.dump({"modes": fake["modes"], "pages": letters, "cells": cells, "expected_cells": 2 * len(letters),
                "tryout": {"cells": 2 * len(letters), "left_out": 0, "stops": 0, "tried_twice": 1,
                           "verdicts": {"passed": 2 * len(letters) - 1, "stalled": 1},
-                          "kinds": {"passed": 5, "stall": 1, "unrecorded": 1, "fulfil": 1, "error": 1, "odd": 1}}},
+                          "kinds": {"passed": 5, "stall": 1, "unrecorded": 1, "fulfil": 1, "error": 1, "odd": 1},
+                          "groups": [{"page": x, "mode": fake["modes"][0], "cells": 1, "left_out": 0, "stops": 1,
+                                      "verdicts": {"stalled": 1}, "kinds": {"stall": 2},
+                                      "failures": [{"cause": 1, "net": 0, "type": 13, "part": 0, "tries": 2}]}
+                                     for x in letters + ["Z"]]}},
               open(rest[3], "w"))
 sys.exit(fake.get("exit", {}).get(cmd, 0))
 """
@@ -987,6 +991,13 @@ class StageDFlow(Fakes):
             self.st.phase_tryout()
         self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "tryout_settled"], [False])
         self.assertEqual(len([s for s in self.st.samples if s["kind"] == "tryout"]), 1)
+        # per page and mode, with the failed tries by cause, even though the tryout stopped (the stand-in's page Z
+        # is not one of the stage's pages and is left out)
+        letters = [p["letter"] for p in self.st.pages]
+        self.assertEqual([(s["page"], s["stops"], s["tries_stall"]) for s in self.st.samples if s["kind"] == "tryout_group"],
+                         [(x, 1, 2) for x in letters])
+        self.assertEqual([(s["page"], s["cause"], s["type"], s["tries"]) for s in self.st.samples if s["kind"] == "tryout_failed"],
+                         [(x, 1, 13, 2) for x in letters])
 
     def test_a_cell_short_of_runs_fails_runs_complete(self):
         self.st.phase_pages()
@@ -1013,6 +1024,25 @@ class StageDFlow(Fakes):
         st.node = node
         st.table()
         self.assertEqual([s["rec"] for s in st.samples if s["kind"] == "cell"], ["r12", "live", "live", "live", "live"])
+
+    def test_the_tryout_groups_reach_samples_as_numbers_of_known_pages_and_modes_only(self):
+        st = self.st
+        ok = {"cause": 1, "net": -3, "type": 8, "part": 1, "tries": 2}
+        many = [ok] * (stage_cd.TRYOUT_FAILED_MAX + 3)
+        st.tryout_groups([{"page": "A", "mode": "1", "cells": "x", "verdicts": {"passed": 1}, "kinds": {"stall": 2},
+                           "failures": [ok, {"cause": "a word", "tries": None}, "not a row"]},
+                          {"page": "A", "mode": "zz", "failures": [ok]},       # a mode outside the table's
+                          {"page": "visit-a.har", "mode": "1", "failures": [ok]},  # not a page letter
+                          "not a group",
+                          {"page": "B", "mode": "1", "failures": many}], ["A", "B"], ["1"])
+        groups = [s for s in st.samples if s["kind"] == "tryout_group"]
+        self.assertEqual([(s["page"], s["cells"], s["verdict_passed"], s["tries_stall"], s["stops"]) for s in groups],
+                         [("A", -1, 1, 2, -1), ("B", -1, 0, 0, -1)])
+        rows = [s for s in st.samples if s["kind"] == "tryout_failed"]
+        self.assertEqual(len(rows), stage_cd.TRYOUT_FAILED_MAX)
+        self.assertEqual([{k: s[k] for k in ok} for s in rows[:3]],
+                         [ok, {"cause": -1, "net": -1, "type": -1, "part": -1, "tries": -1}, {k: -1 for k in ok}])
+        self.assertEqual({s["page"] for s in rows[3:]}, {"B"})
 
     def test_the_outputs_are_in_the_vocabulary(self):
         self.run_stage()
@@ -1348,6 +1378,70 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
         self.assertEqual(got["requests"], [{"app": 0, "type": 6, "error": -109, "closing": 0, "leaving": 0},
                                            {"app": 0, "type": 0, "error": 0, "closing": 0, "leaving": 0},
                                            {"app": 1, "type": 9, "error": -3, "closing": 1, "leaving": 0}])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_the_tryout_is_counted_per_page_and_mode_with_each_failed_try_by_cause_as_numbers(self):
+        # slice 4's own cells.js judges the stand-in tryout; each failed try's first error line becomes a cause, the
+        # Chromium error code, and the type and part (before or after the target's document) of the request it names
+        with open(os.path.join(SLICE, "..", "browser-determinism", "harness", "cells.js")) as f:
+            cells_js = f.read()
+        lib = ("module.exports = { PAGES: {}, BASE: 'http://b', NAV_VT_MS: 1, launchOptions: () => ({}),"
+               " chromium: { launch: async () => ({ close: async () => {} }) }, MODE_KEYS: ['2o', '4v'],"
+               " MODES: { '2o': { replay: 'ordered' }, '4v': { replay: 'ordered', vt: true } } };\n")
+        u = "http://127.0.0.1:1"
+        har, runs = os.path.join(self.root, "har"), os.path.join(self.root, "runs")
+
+        def write(path, text):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+
+        def entries(*rows):  # recorded out of arrival order on purpose: the arrival decides the part
+            return json.dumps({"log": {"entries": [{"_arrival": a, "_resourceType": t, "request": {"method": "GET", "url": u + p}}
+                                                   for a, t, p in rows]}})
+        write(os.path.join(har, "recordings.json"), json.dumps({"pages": {x: {"chosen": [{"rec": "r1", "class": "R"}], "orders": []}
+                                                                          for x in "AB"}}))
+        write(os.path.join(har, "A", "r1.har"), entries((0, "document", "/login"), (1, "stylesheet", "/x.css")))
+        write(os.path.join(har, "B", "r1.har"), entries((3, "xhr", "/api"), (0, "document", "/login"), (1, "other", "/icon"),
+                                                        (2, "document", "/b")))
+        stall = "replay: GET %s%s (%s), next in recorded order, was not requested within 1000 ms while 1 answer(s) waited for it"
+        for rel, line in (("tryout/A-2o-r1/001", f"replay: request failed: FAILED GET {u}/x.css net::ERR_FAILED"),
+                          ("tryout/A-4v-r1/000", stall % (u, "/x.css", "stylesheet")),
+                          ("tryout/A-4v-r1/001", stall % (u, "/gone", "font")),  # not in the recording: the line's type
+                          ("tryout-2/A-4v-r1/000", stall % (u, "/x.css", "stylesheet")),  # a second try with one cause
+                          ("tryout/B-2o-r1/000", stall % (u, "/icon", "other")),
+                          ("tryout/B-2o-r1/001", stall % (u, "/api", "xhr")),
+                          ("tryout/B-4v-r1/000", "a request of the login page still in flight after 5000 ms"),
+                          ("tryout/B-4v-r1/001", "something no cause names"),
+                          ("tryout-2/B-4v-r1/000", f"page.goto: net::ERR_ABORTED at {u}/b"),
+                          ("tryout-2/B-4v-r1/001", f"replay: request not in the recording: GET {u}/new")):
+            write(os.path.join(runs, rel, "error.txt"), line + "\nError: at somewhere\n")
+        os.makedirs(os.path.join(runs, "tryout", "A-2o-r1", "000"))  # a try that passed: no error.txt
+        os.makedirs(os.path.join(runs, "tryout", "notes"))           # not a cell
+        cell = lambda page, mode, tried, counts, **x: {"page": page, "mode": mode, "rec": "r1", "class": "R", "long": True,
+                                                       "tries": 2, "counts": counts, "tried": tried, "reasons": [], **x}
+        tryout = os.path.join(self.root, "tryout.json")
+        write(tryout, json.dumps({"runs": 2, "cells": [
+            cell("A", "2o", "passed", {"passed": 2}, first={"counts": {"passed": 1, "error": 1}}),
+            cell("A", "4v", "stalled", {"stall": 2}),  # left out: a stall under virtual time
+            cell("B", "2o", "stalled", {"stall": 2}),  # stops: a stall in a mode outside slice 4's stall modes
+            cell("B", "4v", "other", {"error": 1, "unrecorded": 1}, first={"counts": {"error": 2}})]}))
+        out = os.path.join(self.root, "table.json")
+        got = self.stage_d_cjs("m.table(%r, %r, %r, %r); console.log(require('fs').readFileSync(%r, 'utf8'));"
+                               % (runs, tryout, har, out, out), lib=lib, command="run",
+                               modules={"cells.js": cells_js, "table.js": "module.exports = { stats: () => ({}) };\n",
+                                        "run.js": ""},
+                               pages=[{"letter": "A", "path": "/login"}, {"letter": "B", "path": "/login", "target": "/b"}])
+        f = lambda cause, net, type_, part, tries: {"cause": cause, "net": net, "type": type_, "part": part, "tries": tries}
+        g = lambda page, mode, left_out, stops, verdicts, kinds, failures: {
+            "page": page, "mode": mode, "cells": 1, "left_out": left_out, "stops": stops, "verdicts": verdicts,
+            "kinds": kinds, "failures": failures}
+        self.assertEqual(got["tryout"]["groups"], [
+            g("A", "2o", 0, 0, {"passed": 1}, {"passed": 3, "error": 1}, [f(4, -2, 2, 0, 1)]),
+            g("A", "4v", 1, 0, {"stalled": 1}, {"stall": 2}, [f(1, 0, 2, 0, 2), f(1, 0, 5, -1, 1)]),
+            g("B", "2o", 0, 1, {"stalled": 1}, {"stall": 2}, [f(1, 0, 13, 0, 1), f(1, 0, 8, 1, 1)]),
+            g("B", "4v", 0, 1, {"other": 1}, {"error": 3, "unrecorded": 1},
+              [f(5, 0, 0, -1, 1), f(0, 0, 0, -1, 1), f(9, -3, 0, -1, 1), f(2, 0, 0, -1, 1)])])
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_a_flow_leaves_the_login_page_only_once_its_own_requests_are_done_and_times_out_otherwise(self):
