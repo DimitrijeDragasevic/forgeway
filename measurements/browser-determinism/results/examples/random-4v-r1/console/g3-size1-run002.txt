@@ -1,0 +1,8 @@
+log: Math.random 0.9055183138439237
+log: Math.random 0.8879223113849969
+log: Date.now 1767268800000
+log: new Date 2026-01-01T12:00:00.000Z
+log: performance.now 0
+log: randomUUID c12f9556-01de-4ff3-a7a9-8ea0f2f383d4
+log: getRandomValues 96,120,88,213,24,160,99,1
+log: Intl time 12:00:00 PM UTC

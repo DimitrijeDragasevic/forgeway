@@ -1,0 +1,17 @@
+GET http://127.0.0.1:8765/slow.html
+GET http://127.0.0.1:8765/api/slow?id=1
+GET http://127.0.0.1:8765/api/slow?id=2
+GET http://127.0.0.1:8765/api/slow?id=3
+GET http://127.0.0.1:8765/api/slow?id=4
+GET http://127.0.0.1:8765/api/slow?id=5
+GET http://127.0.0.1:8765/api/slow?id=6
+GET http://127.0.0.1:8765/api/slow?id=7
+GET http://127.0.0.1:8765/api/slow?id=8
+GET http://127.0.0.1:8765/api/detail?id=1
+GET http://127.0.0.1:8765/api/detail?id=2
+GET http://127.0.0.1:8765/api/detail?id=6
+GET http://127.0.0.1:8765/api/detail?id=7
+GET http://127.0.0.1:8765/api/detail?id=3
+GET http://127.0.0.1:8765/api/detail?id=4
+GET http://127.0.0.1:8765/api/detail?id=5
+GET http://127.0.0.1:8765/api/detail?id=8

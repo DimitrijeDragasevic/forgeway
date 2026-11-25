@@ -1,0 +1,14 @@
+--- g1 run-000
++++ g3 run-015
+@@ -18,9 +18,9 @@
+ <li>detail 1 nonce 71025</li>
+ <li>detail 2 nonce 42972</li>
+ <li>detail 3 nonce 808825</li>
+-<li>detail 4 nonce 658173</li>
+ <li>detail 5 nonce 589982</li>
+ <li>detail 6 nonce 696303</li>
++<li>detail 4 nonce 658173</li>
+ <li>detail 7 nonce 9944</li>
+ <li>detail 8 nonce 148515</li>
+ </ol>
+

@@ -1,0 +1,1410 @@
+provisioned
+ok: recorded order and delay, real clock B@54 A@104 C@405
+ok: recorded order and delay, stepped clock B@50 A@100 C@400
+ok: same-turn answers released one at a time Z@30 Y@50 X@70 W@90 V@110 U@130 T@150 S@170
+ok: gap 0 releases one at a time
+ok: bounded wait from the start of the wait -> replay: GET http://h/B (fetch), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it @ 5300
+ok: renderer-made request is not held against page-made answers S@60 I@95
+ok: total order keeps the image in order -> replay: GET http://h/I (image), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it
+ok: pending renderer answers keep recorded order J@30 K@50
+ok: renderer answer does not wait for an unmade request
+ok: one lane for page-made and renderer-made answers, lower _arrival first A@5 R@25 P@45
+ok: the first failure and its kind are kept: a stall, then a refused request -> stall
+ok: unknown request -> replay: request not in the recording: GET http://h/X
+ok: unrequested recorded entries are not a failure
+ok: recording without _arrival refused
+14 cases passed
+ok: full build, 20 runs: released in recorded order 20, consumed in release order 20, failed 0
+ok: shell build, 20 runs: released in recorded order 20, consumed in release order 20, failed 0
+recorded static: 40 visits, 1 distinct orders, chosen for the long cells r1 (visit 0, class none). Classes that did not occur: class R, class X, class R+X.
+recorded timers: 40 visits, 1 distinct orders, chosen for the long cells r1 (visit 0, class none). Classes that did not occur: class R, class X, class R+X.
+recorded random: 40 visits, 1 distinct orders, chosen for the long cells r1 (visit 0, class none). Classes that did not occur: class R, class X, class R+X.
+recorded slow: 40 visits, 40 distinct orders, chosen for the long cells r1 (visit 0, class none), r2 (visit 1, class none), r3 (visit 2, class none), r4 (visit 3, class none), r5 (visit 4, class none), r6 (visit 5, class none), r7 (visit 6, class none), r8 (visit 7, class none). Classes that did not occur: class R, class X, class R+X.
+recorded app: 40 visits, 38 distinct orders, chosen for the long cells r1 (visit 5, class R), r2 (visit 4, class none), r3 (visit 38, class R+X), r4 (visit 19, class R), r5 (visit 0, class R), r6 (visit 1, class R), r7 (visit 2, class R), r8 (visit 3, class R). Classes that did not occur: class X.
+tryout: 1242 runs of 414 cells in 331s; tried a second time: none; left out: app|4v|r3 (replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it); app|4|r3 (replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it); app|5|r3 (replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it)
+chromium (full, new headless) | page.clock install(T) then pauseAt(T+100) at once: performance.now() at load, 5 launches | 2, 1, 1, 1, 1
+chromium (full, new headless) | page.clock install(T), 50 ms of host time, pauseAt(T+100): performance.now() at load | 51
+chromium (full, new headless) | page.clock pauseAt(T) alone: performance.now() and Date.now() - T at load, 5 launches | 0/0, 0/0, 0/0, 0/0, 0/0
+chromium (full, new headless) | routeFromHAR: static page title | static
+chromium (full, new headless) | ordered replay: static page title, replay failure | static, none
+chromium (full, new headless) | favicon under routeFromHAR: server hits / in request event / seen by page.route | 0 / 0 / 0
+chromium (full, new headless) | ordered replay on slow, r1 recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 199 / 200 / 2 / 199 / 0
+chromium (full, new headless) | ordered replay on slow, r1 recording, release gap 1 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chromium (full, new headless) | ordered replay on slow, r1 recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chromium (full, new headless) | ordered replay on slow, r1 recording, release gap 5 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chromium (full, new headless) | ordered replay on slow, r1 recording, release gap 10 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chromium (full, new headless) | ordered replay on slow, r1 recording, release gap 20 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chromium (full, new headless) | ordered replay on slow, made-up recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 186 / 200 / 12 / 186 / 0
+chromium (full, new headless) | ordered replay on slow, made-up recording, release gap 1 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 197 / 200 / 4 / 197 / 0
+chromium (full, new headless) | ordered replay on slow, made-up recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chromium (full, new headless) | ordered replay on slow, made-up recording, release gap 5 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chromium (full, new headless) | ordered replay on slow, made-up recording, release gap 10 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chromium (full, new headless) | ordered replay on slow, made-up recording, release gap 20 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chromium (full, new headless) | virtual time, no frame control: readyState, setInterval count, rAF count after 1024 virtual ms on timers | complete, count: 10, frames: 3
+chromium (full, new headless) | virtual time paused, no frame control: page.screenshot() | bytes=204984
+chromium (full, new headless) | virtual time paused, no frame control: unforced click lands | class=completed
+chromium (full, new headless) | HeadlessExperimental.beginFrame with screenshot, no flags | error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found
+chromium (full, new headless) | page.screenshot(), no flags | bytes=204984
+chromium (full, new headless) | HeadlessExperimental.beginFrame with screenshot, --enable-begin-frame-control | error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found
+chromium (full, new headless) | page.screenshot(), --enable-begin-frame-control | bytes=204984
+chromium (full, new headless) | HeadlessExperimental.beginFrame with screenshot, --run-all-compositor-stages-before-draw | error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found
+chromium (full, new headless) | page.screenshot(), --run-all-compositor-stages-before-draw | bytes=204984
+chromium (full, new headless) | HeadlessExperimental.beginFrame with screenshot, --enable-begin-frame-control --run-all-compositor-stages-before-draw | error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found
+chromium (full, new headless) | page.screenshot(), --enable-begin-frame-control --run-all-compositor-stages-before-draw | bytes=204984
+chromium (full, new headless) | HeadlessExperimental.beginFrame with screenshot, --deterministic-mode | error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found
+chromium (full, new headless) | page.screenshot(), --deterministic-mode | bytes=204984
+chromium (full, new headless) | --deterministic-mode, frames issued every 16 ms of real time: unforced click lands | class=completed
+chromium (full, new headless) | --deterministic-mode with virtual time, frames only between actions: unforced click | error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): 'HeadlessExperimental.beginFrame' wasn't found
+chromium (full, new headless) | --js-flags=--random-seed=42: Math.random() in 3 launches | 0.22876995452731475, 0.22876995452731475, 0.22876995452731475
+chromium (full, new headless) | --js-flags=--random-seed=42: crypto.getRandomValues(4 bytes) in 3 launches | 186.19.238.176, 34.229.60.127, 160.62.129.168
+chrome-headless-shell | page.clock install(T) then pauseAt(T+100) at once: performance.now() at load, 5 launches | 1, 2, 1, 1, 1
+chrome-headless-shell | page.clock install(T), 50 ms of host time, pauseAt(T+100): performance.now() at load | 56
+chrome-headless-shell | page.clock pauseAt(T) alone: performance.now() and Date.now() - T at load, 5 launches | 0/0, 0/0, 0/0, 0/0, 0/0
+chrome-headless-shell | routeFromHAR: static page title | static
+chrome-headless-shell | ordered replay: static page title, replay failure | static, none
+chrome-headless-shell | favicon under routeFromHAR: server hits / in request event / seen by page.route | 0 / 0 / 0
+chrome-headless-shell | ordered replay on slow, r1 recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 198 / 200 / 3 / 198 / 0
+chrome-headless-shell | ordered replay on slow, r1 recording, release gap 1 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chrome-headless-shell | ordered replay on slow, r1 recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chrome-headless-shell | ordered replay on slow, r1 recording, release gap 5 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chrome-headless-shell | ordered replay on slow, r1 recording, release gap 10 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chrome-headless-shell | ordered replay on slow, r1 recording, release gap 20 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chrome-headless-shell | ordered replay on slow, made-up recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 195 / 200 / 6 / 195 / 0
+chrome-headless-shell | ordered replay on slow, made-up recording, release gap 1 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 199 / 200 / 2 / 199 / 0
+chrome-headless-shell | ordered replay on slow, made-up recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chrome-headless-shell | ordered replay on slow, made-up recording, release gap 5 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chrome-headless-shell | ordered replay on slow, made-up recording, release gap 10 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chrome-headless-shell | ordered replay on slow, made-up recording, release gap 20 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed | 200 / 200 / 1 / 200 / 0
+chrome-headless-shell | app, made-up order with bg.png answered third of 12 (in the recorded live series (har/recordings.json) bg.png was answered third in 20 of 40 visits, and the whole order occurred in 2 of 40 visits), one total order (mode 2ot's replay), virtual time with frame control, 10 runs: runs stalled, and each outcome | stalled 10 of 10; 10 x replay: GET http://127.0.0.1:8765/app/bower_components/todomvc-common/bg.png (image), next in recorded order, was not requested within 5000 ms while 8 answer(s) waited for it
+chrome-headless-shell | app, made-up order with bg.png answered third of 12 (in the recorded live series (har/recordings.json) bg.png was answered third in 20 of 40 visits, and the whole order occurred in 2 of 40 visits), the separate orders (mode 4's replay), virtual time with frame control, 10 runs: runs stalled, and each outcome | stalled 0 of 10; 10 x no stall
+chrome-headless-shell | app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 1 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 2os's replay and time, 10 runs: runs stalled, and each outcome | stalled 0 of 10; 10 x no stall
+chrome-headless-shell | app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 1 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 4v's replay and time, 10 runs: runs stalled, and each outcome | stalled 10 of 10; 10 x replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 7 answer(s) waited for it
+chrome-headless-shell | app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 1 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 4's replay and time, 10 runs: runs stalled, and each outcome | stalled 10 of 10; 10 x replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 7 answer(s) waited for it
+chrome-headless-shell | app recorded under virtual time without frame control (mode 4v's time, shell build), 5 visits: per recording, its class and, replayed 3 runs in each of modes 4v, 4, 5, the runs that stalled; then each outcome | visit 0 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; visit 1 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; visit 2 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; visit 3 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; visit 4 class R: stalled 4v 0 of 3, 4 0 of 3, 5 0 of 3; outcomes: 45 x no stall
+chrome-headless-shell | virtual time, no frame control: readyState, setInterval count, rAF count after 1024 virtual ms on timers | complete, count: 10, frames: 2
+chrome-headless-shell | virtual time paused, no frame control: page.screenshot() | bytes=204966
+chrome-headless-shell | virtual time paused, no frame control: unforced click lands | class=completed
+chrome-headless-shell | HeadlessExperimental.beginFrame with screenshot, no flags | error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): Command is only supported if BeginFrameControl is enabled.
+chrome-headless-shell | page.screenshot(), no flags | bytes=204966
+chrome-headless-shell | HeadlessExperimental.beginFrame with screenshot, --enable-begin-frame-control | error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): Command is only supported with --run-all-compositor-stages-before-draw, see https://goo.gle/chrome-headless-rendering for more info.
+chrome-headless-shell | page.screenshot(), --enable-begin-frame-control | error: page.screenshot() did not return in 10 s
+chrome-headless-shell | HeadlessExperimental.beginFrame with screenshot, --run-all-compositor-stages-before-draw | error: cdpSession.send: Protocol error (HeadlessExperimental.beginFrame): Command is only supported if BeginFrameControl is enabled.
+chrome-headless-shell | page.screenshot(), --run-all-compositor-stages-before-draw | bytes=204966
+chrome-headless-shell | HeadlessExperimental.beginFrame with screenshot, --enable-begin-frame-control --run-all-compositor-stages-before-draw | screenshot base64 length=273288
+chrome-headless-shell | page.screenshot(), --enable-begin-frame-control --run-all-compositor-stages-before-draw | error: page.screenshot() did not return in 10 s
+chrome-headless-shell | HeadlessExperimental.beginFrame with screenshot, --deterministic-mode | screenshot base64 length=273288
+chrome-headless-shell | page.screenshot(), --deterministic-mode | error: page.screenshot() did not return in 10 s
+chrome-headless-shell | --deterministic-mode, frames issued every 16 ms of real time: unforced click lands | class=completed
+chrome-headless-shell | --deterministic-mode with virtual time, frames only between actions: unforced click | error: page.click: Timeout 5000ms exceeded.
+chrome-headless-shell | --js-flags=--random-seed=42: Math.random() in 3 launches | 0.22876995452731475, 0.22876995452731475, 0.22876995452731475
+chrome-headless-shell | --js-flags=--random-seed=42: crypto.getRandomValues(4 bytes) in 3 launches | 52.132.149.166, 59.120.62.9, 208.233.236.86
+check ok: controls series has the release gap 5 ms on both builds and both recordings of slow (has: full r1, full made-up, shell r1, shell made-up)
+check ok: full build, r1 recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: full build, r1 recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: full build, made-up recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: full build, made-up recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: shell build, r1 recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: shell build, r1 recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: shell build, made-up recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: shell build, made-up recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+50/23500 14s
+100/23500 25s
+150/23500 38s
+200/23500 67s
+250/23500 79s
+300/23500 92s
+350/23500 102s
+400/23500 121s
+450/23500 147s
+500/23500 160s
+550/23500 171s
+600/23500 181s
+650/23500 206s
+700/23500 225s
+750/23500 239s
+800/23500 250s
+850/23500 261s
+900/23500 291s
+950/23500 304s
+1000/23500 318s
+1050/23500 328s
+1100/23500 345s
+1150/23500 373s
+1200/23500 387s
+1250/23500 397s
+1300/23500 407s
+1350/23500 431s
+1400/23500 452s
+1450/23500 466s
+1500/23500 477s
+1550/23500 486s
+1600/23500 515s
+1650/23500 531s
+1700/23500 544s
+1750/23500 555s
+1800/23500 570s
+1850/23500 597s
+1900/23500 611s
+1950/23500 623s
+2000/23500 633s
+2050/23500 653s
+2100/23500 677s
+2150/23500 691s
+2200/23500 701s
+2250/23500 710s
+2300/23500 738s
+2350/23500 754s
+2400/23500 768s
+2450/23500 779s
+2500/23500 791s
+2550/23500 821s
+2600/23500 834s
+2650/23500 847s
+2700/23500 858s
+2750/23500 877s
+2800/23500 903s
+2850/23500 916s
+2900/23500 926s
+2950/23500 936s
+3000/23500 961s
+3050/23500 980s
+3100/23500 994s
+3150/23500 1005s
+3200/23500 1016s
+3250/23500 1046s
+3300/23500 1059s
+3350/23500 1073s
+3400/23500 1083s
+3450/23500 1100s
+3500/23500 1128s
+3550/23500 1142s
+3600/23500 1152s
+3650/23500 1163s
+3700/23500 1187s
+3750/23500 1208s
+3800/23500 1221s
+3850/23500 1232s
+3900/23500 1241s
+3950/23500 1272s
+4000/23500 1287s
+4050/23500 1301s
+4100/23500 1312s
+4150/23500 1327s
+4200/23500 1355s
+4250/23500 1369s
+4300/23500 1381s
+4350/23500 1391s
+4400/23500 1412s
+4450/23500 1437s
+4500/23500 1450s
+4550/23500 1461s
+4600/23500 1470s
+4650/23500 1499s
+4700/23500 1516s
+4750/23500 1529s
+4800/23500 1541s
+4850/23500 1554s
+4900/23500 1583s
+4950/23500 1596s
+5000/23500 1609s
+5050/23500 1620s
+5100/23500 1638s
+5150/23500 1664s
+5200/23500 1677s
+5250/23500 1688s
+5300/23500 1697s
+5350/23500 1722s
+5400/23500 1741s
+5450/23500 1755s
+5500/23500 1766s
+5550/23500 1776s
+5600/23500 1806s
+5650/23500 1819s
+5700/23500 1833s
+5750/23500 1844s
+5800/23500 1861s
+5850/23500 1889s
+5900/23500 1903s
+5950/23500 1914s
+6000/23500 1924s
+6050/23500 1947s
+6100/23500 1969s
+6150/23500 1982s
+6200/23500 1993s
+6250/23500 2002s
+6300/23500 2033s
+6350/23500 2049s
+6400/23500 2062s
+6450/23500 2073s
+6500/23500 2088s
+6550/23500 2116s
+6600/23500 2131s
+6650/23500 2143s
+6700/23500 2154s
+6750/23500 2175s
+6800/23500 2199s
+6850/23500 2212s
+6900/23500 2223s
+6950/23500 2232s
+7000/23500 2261s
+7050/23500 2277s
+7100/23500 2291s
+7150/23500 2303s
+7200/23500 2315s
+7250/23500 2345s
+7300/23500 2359s
+7350/23500 2372s
+7400/23500 2383s
+7450/23500 2402s
+7500/23500 2428s
+7550/23500 2441s
+7600/23500 2452s
+7650/23500 2462s
+7700/23500 2487s
+7750/23500 2506s
+7800/23500 2520s
+7850/23500 2532s
+7900/23500 2542s
+7950/23500 2572s
+8000/23500 2585s
+8050/23500 2599s
+8100/23500 2610s
+8150/23500 2627s
+8200/23500 2655s
+8250/23500 2669s
+8300/23500 2680s
+8350/23500 2690s
+8400/23500 2713s
+8450/23500 2735s
+8500/23500 2749s
+8550/23500 2761s
+8600/23500 2769s
+8650/23500 2800s
+8700/23500 2816s
+8750/23500 2830s
+8800/23500 2841s
+8850/23500 2856s
+8900/23500 2884s
+8950/23500 2899s
+9000/23500 2911s
+9050/23500 2921s
+9100/23500 2942s
+9150/23500 2965s
+9200/23500 2979s
+9250/23500 2989s
+9300/23500 2998s
+9350/23500 3025s
+9400/23500 3041s
+9450/23500 3055s
+9500/23500 3066s
+9550/23500 3078s
+9600/23500 3107s
+9650/23500 3120s
+9700/23500 3133s
+9750/23500 3144s
+9800/23500 3162s
+9850/23500 3187s
+9900/23500 3199s
+9950/23500 3210s
+10000/23500 3220s
+10050/23500 3245s
+10100/23500 3264s
+10150/23500 3278s
+10200/23500 3289s
+10250/23500 3300s
+10300/23500 3330s
+10350/23500 3343s
+10400/23500 3356s
+10450/23500 3367s
+10500/23500 3383s
+10550/23500 3412s
+10600/23500 3426s
+10650/23500 3437s
+10700/23500 3448s
+10750/23500 3471s
+10800/23500 3492s
+10850/23500 3506s
+10900/23500 3516s
+10950/23500 3524s
+11000/23500 3554s
+11050/23500 3569s
+11100/23500 3583s
+11150/23500 3593s
+11200/23500 3608s
+11250/23500 3635s
+11300/23500 3650s
+11350/23500 3662s
+11400/23500 3672s
+11450/23500 3693s
+11500/23500 3718s
+11550/23500 3732s
+11600/23500 3742s
+11650/23500 3752s
+11700/23500 3780s
+11750/23500 3797s
+11800/23500 3810s
+11850/23500 3822s
+11900/23500 3833s
+11950/23500 3864s
+12000/23500 3877s
+12050/23500 3890s
+12100/23500 3902s
+12150/23500 3921s
+12200/23500 3947s
+12250/23500 3960s
+12300/23500 3970s
+12350/23500 3980s
+12400/23500 4005s
+12450/23500 4024s
+12500/23500 4037s
+12550/23500 4048s
+12600/23500 4059s
+12650/23500 4088s
+12700/23500 4101s
+12750/23500 4115s
+12800/23500 4125s
+12850/23500 4141s
+12900/23500 4168s
+12950/23500 4182s
+13000/23500 4192s
+13050/23500 4202s
+13100/23500 4225s
+13150/23500 4246s
+13200/23500 4259s
+13250/23500 4270s
+13300/23500 4278s
+13350/23500 4308s
+13400/23500 4323s
+13450/23500 4337s
+13500/23500 4349s
+13550/23500 4364s
+13600/23500 4392s
+13650/23500 4406s
+13700/23500 4418s
+13750/23500 4430s
+13800/23500 4451s
+13850/23500 4476s
+13900/23500 4489s
+13950/23500 4500s
+14000/23500 4510s
+14050/23500 4539s
+14100/23500 4555s
+14150/23500 4569s
+14200/23500 4581s
+14250/23500 4593s
+14300/23500 4623s
+14350/23500 4635s
+14400/23500 4649s
+14450/23500 4659s
+14500/23500 4677s
+14550/23500 4703s
+14600/23500 4716s
+14650/23500 4727s
+14700/23500 4737s
+14750/23500 4763s
+14800/23500 4783s
+14850/23500 4797s
+14900/23500 4809s
+14950/23500 4820s
+15000/23500 4851s
+15050/23500 4863s
+15100/23500 4878s
+15150/23500 4889s
+15200/23500 4906s
+15250/23500 4935s
+15300/23500 4949s
+15350/23500 4959s
+15400/23500 4970s
+15450/23500 4994s
+15500/23500 5016s
+15550/23500 5030s
+15600/23500 5041s
+15650/23500 5049s
+15700/23500 5081s
+15750/23500 5097s
+15800/23500 5111s
+15850/23500 5122s
+15900/23500 5136s
+15950/23500 5164s
+16000/23500 5179s
+16050/23500 5191s
+16100/23500 5202s
+16150/23500 5223s
+16200/23500 5247s
+16250/23500 5262s
+16300/23500 5272s
+16350/23500 5282s
+16400/23500 5311s
+16450/23500 5328s
+16500/23500 5342s
+16550/23500 5354s
+16600/23500 5366s
+16650/23500 5397s
+16700/23500 5410s
+16750/23500 5424s
+16800/23500 5434s
+16850/23500 5453s
+16900/23500 5480s
+16950/23500 5493s
+17000/23500 5504s
+17050/23500 5514s
+17100/23500 5541s
+17150/23500 5560s
+17200/23500 5574s
+17250/23500 5586s
+17300/23500 5597s
+17350/23500 5627s
+17400/23500 5640s
+17450/23500 5654s
+17500/23500 5665s
+17550/23500 5682s
+17600/23500 5710s
+17650/23500 5724s
+17700/23500 5735s
+17750/23500 5746s
+17800/23500 5770s
+17850/23500 5791s
+17900/23500 5805s
+17950/23500 5816s
+18000/23500 5825s
+18050/23500 5856s
+18100/23500 5871s
+18150/23500 5885s
+18200/23500 5896s
+18250/23500 5911s
+18300/23500 5938s
+18350/23500 5953s
+18400/23500 5965s
+18450/23500 5975s
+18500/23500 5997s
+18550/23500 6020s
+18600/23500 6034s
+18650/23500 6044s
+18700/23500 6053s
+18750/23500 6081s
+18800/23500 6097s
+18850/23500 6111s
+18900/23500 6123s
+18950/23500 6135s
+19000/23500 6165s
+19050/23500 6178s
+19100/23500 6192s
+19150/23500 6203s
+19200/23500 6221s
+19250/23500 6248s
+19300/23500 6261s
+19350/23500 6272s
+19400/23500 6283s
+19450/23500 6308s
+19500/23500 6327s
+19550/23500 6340s
+19600/23500 6351s
+19650/23500 6362s
+19700/23500 6391s
+19750/23500 6404s
+19800/23500 6418s
+19850/23500 6429s
+19900/23500 6446s
+19950/23500 6475s
+20000/23500 6488s
+20050/23500 6498s
+20100/23500 6508s
+20150/23500 6531s
+20200/23500 6553s
+20250/23500 6566s
+20300/23500 6577s
+20350/23500 6586s
+20400/23500 6617s
+20450/23500 6633s
+20500/23500 6647s
+20550/23500 6658s
+20600/23500 6673s
+20650/23500 6701s
+20700/23500 6715s
+20750/23500 6727s
+20800/23500 6738s
+20850/23500 6759s
+20900/23500 6783s
+20950/23500 6797s
+21000/23500 6808s
+21050/23500 6817s
+21100/23500 6846s
+21150/23500 6863s
+21200/23500 6877s
+21250/23500 6889s
+21300/23500 6901s
+21350/23500 6930s
+21400/23500 6943s
+21450/23500 6956s
+21500/23500 6967s
+21550/23500 6985s
+21600/23500 7012s
+21650/23500 7025s
+21700/23500 7036s
+21750/23500 7046s
+21800/23500 7072s
+21850/23500 7092s
+21900/23500 7106s
+21950/23500 7117s
+22000/23500 7128s
+22050/23500 7159s
+22100/23500 7173s
+22150/23500 7187s
+22200/23500 7197s
+22250/23500 7213s
+22300/23500 7242s
+22350/23500 7256s
+22400/23500 7266s
+22450/23500 7276s
+22500/23500 7300s
+22550/23500 7322s
+22600/23500 7336s
+22650/23500 7347s
+22700/23500 7355s
+22750/23500 7385s
+22800/23500 7401s
+22850/23500 7414s
+22900/23500 7425s
+22950/23500 7440s
+23000/23500 7466s
+23050/23500 7481s
+23100/23500 7492s
+23150/23500 7502s
+23200/23500 7522s
+23250/23500 7546s
+23300/23500 7560s
+23350/23500 7571s
+23400/23500 7580s
+23450/23500 7608s
+23500/23500 7625s
+The recording column names the recording a replay mode answered from (results/har/recordings.md) and its class: none, R (a
+renderer-made answer before a page-made answer), X (a fetch or XHR answer before a script answer) or R+X; live is a
+mode without replay.
+Each signal cell is: runs identical to run 0 / size of the largest group of identical runs / number of distinct outcomes.
+Every measure is over all runs; a failed run counts as an outcome of its own. ° marks a signal that took one value
+in every successful run of the same build with no controls (mode 1 or 1s), so that cell cannot show an effect of a control.
+The tolerant column counts runs whose screenshot differs in at most 0.1% of its pixels from the largest screenshot group.
+
+| page | mode | recording | runs (failed) | screenshot | serialised page | request order | console | all four | screenshot, tolerant |
+|---|---|---|---|---|---|---|---|---|---|
+| static | 1 | live | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 2 | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 2o | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 2ot | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 3h | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 3 | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 1s | live | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 2os | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 3s | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 4v | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 4f | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 4 | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 5 | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| static | 5h | r1 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 ° |
+| timers | 1 | live | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 |
+| timers | 2 | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 |
+| timers | 2o | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 |
+| timers | 2ot | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 1 / 1 / 100 | 2 |
+| timers | 3h | r1 (none) | 100 (0) | 7 / 10 / 24 | 100 / 100 / 1 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 7 / 10 / 24 | 10 |
+| timers | 3 | r1 (none) | 100 (0) | 2 / 9 / 23 | 100 / 100 / 1 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 2 / 9 / 23 | 9 |
+| timers | 1s | live | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 1 / 1 / 100 | 2 |
+| timers | 2os | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 |
+| timers | 3s | r1 (none) | 100 (0) | 12 / 13 / 14 | 100 / 100 / 1 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 12 / 13 / 14 | 13 |
+| timers | 4v | r1 (none) | 100 (0) | 9 / 23 / 16 | 1 / 3 / 84 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 1 / 2 / 93 | 48 |
+| timers | 4f | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 |
+| timers | 4 | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 |
+| timers | 5 | r1 (none) | 100 (0) | 99 / 99 / 2 | 99 / 99 / 2 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 99 / 99 / 2 | 99 |
+| timers | 5h | r1 (none) | 100 (0) | 98 / 98 / 2 | 98 / 98 / 2 | 100 / 100 / 1 ° | 100 / 100 / 1 ° | 98 / 98 / 2 | 98 |
+| random | 1 | live | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| random | 2 | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| random | 2o | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| random | 2ot | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| random | 3h | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| random | 3 | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| random | 1s | live | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| random | 2os | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| random | 3s | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| random | 4v | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| random | 4f | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| random | 4 | r1 (none) | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 100 / 100 / 1 ° | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| random | 5 | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| random | 5h | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 1 | live | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 1 / 1 / 100 | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| slow | 2 | r1 (none) | 100 (0) | 1 / 80 / 19 | 1 / 80 / 19 | 90 / 90 / 11 | 1 / 80 / 19 | 1 / 80 / 19 | 80 |
+| slow | 2 | r2 (none) | 100 (0) | 88 / 88 / 13 | 88 / 88 / 13 | 95 / 95 / 6 | 88 / 88 / 13 | 88 / 88 / 13 | 88 |
+| slow | 2 | r3 (none) | 100 (0) | 84 / 84 / 15 | 84 / 84 / 15 | 95 / 95 / 6 | 84 / 84 / 15 | 84 / 84 / 15 | 84 |
+| slow | 2 | r4 (none) | 100 (0) | 79 / 79 / 17 | 79 / 79 / 17 | 94 / 94 / 7 | 79 / 79 / 17 | 79 / 79 / 17 | 79 |
+| slow | 2 | r5 (none) | 100 (0) | 83 / 83 / 18 | 83 / 83 / 18 | 90 / 90 / 11 | 83 / 83 / 18 | 83 / 83 / 18 | 83 |
+| slow | 2 | r6 (none) | 100 (0) | 87 / 87 / 12 | 87 / 87 / 12 | 96 / 96 / 5 | 87 / 87 / 12 | 87 / 87 / 12 | 87 |
+| slow | 2 | r7 (none) | 100 (0) | 68 / 68 / 26 | 68 / 68 / 26 | 92 / 92 / 9 | 68 / 68 / 26 | 68 / 68 / 26 | 68 |
+| slow | 2 | r8 (none) | 100 (0) | 81 / 81 / 16 | 81 / 81 / 16 | 95 / 95 / 6 | 81 / 81 / 16 | 81 / 81 / 16 | 81 |
+| slow | 2o | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2o | r2 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2o | r3 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2o | r4 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2o | r5 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2o | r6 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2o | r7 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2o | r8 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2ot | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2ot | r2 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2ot | r3 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2ot | r4 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2ot | r5 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2ot | r6 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2ot | r7 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2ot | r8 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3h | r1 (none) | 100 (0) | 85 / 85 / 15 | 85 / 85 / 15 | 95 / 95 / 6 | 85 / 85 / 15 | 85 / 85 / 15 | 85 |
+| slow | 3h | r2 (none) | 100 (0) | 1 / 80 / 20 | 1 / 80 / 20 | 89 / 89 / 12 | 1 / 80 / 20 | 1 / 80 / 20 | 80 |
+| slow | 3h | r3 (none) | 100 (0) | 2 / 82 / 18 | 2 / 82 / 18 | 2 / 91 / 9 | 2 / 82 / 18 | 2 / 82 / 18 | 82 |
+| slow | 3h | r4 (none) | 100 (0) | 83 / 83 / 18 | 83 / 83 / 18 | 94 / 94 / 7 | 83 / 83 / 18 | 83 / 83 / 18 | 83 |
+| slow | 3h | r5 (none) | 100 (0) | 88 / 88 / 11 | 88 / 88 / 11 | 97 / 97 / 4 | 88 / 88 / 11 | 88 / 88 / 11 | 88 |
+| slow | 3h | r6 (none) | 100 (0) | 74 / 74 / 22 | 74 / 74 / 22 | 85 / 85 / 13 | 74 / 74 / 22 | 74 / 74 / 22 | 74 |
+| slow | 3h | r7 (none) | 100 (0) | 84 / 84 / 15 | 84 / 84 / 15 | 93 / 93 / 7 | 84 / 84 / 15 | 84 / 84 / 15 | 84 |
+| slow | 3h | r8 (none) | 100 (0) | 80 / 80 / 19 | 80 / 80 / 19 | 93 / 93 / 7 | 80 / 80 / 19 | 80 / 80 / 19 | 80 |
+| slow | 3 | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3 | r2 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3 | r3 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3 | r4 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3 | r5 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3 | r6 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3 | r7 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3 | r8 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 1s | live | 100 (0) | 1 / 1 / 100 | 1 / 1 / 100 | 1 / 1 / 100 | 1 / 1 / 100 | 1 / 1 / 100 | 1 |
+| slow | 2os | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2os | r2 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2os | r3 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2os | r4 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2os | r5 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2os | r6 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2os | r7 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 2os | r8 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3s | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3s | r2 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3s | r3 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3s | r4 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3s | r5 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3s | r6 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3s | r7 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 3s | r8 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4v | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4v | r2 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4v | r3 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4v | r4 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4v | r5 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4v | r6 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4v | r7 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4v | r8 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4f | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4f | r2 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4f | r3 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4f | r4 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4f | r5 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4f | r6 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4f | r7 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4f | r8 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4 | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4 | r2 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4 | r3 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4 | r4 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4 | r5 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4 | r6 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4 | r7 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 4 | r8 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 5 | r1 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 5 | r2 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 5 | r3 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 5 | r4 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 5 | r5 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 5 | r6 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 5 | r7 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 5 | r8 (none) | 100 (0) | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 |
+| slow | 5h | r1 (none) | 100 (0) | 85 / 85 / 15 | 85 / 85 / 15 | 93 / 93 / 7 | 85 / 85 / 15 | 85 / 85 / 15 | 85 |
+| slow | 5h | r2 (none) | 100 (0) | 82 / 82 / 16 | 82 / 82 / 16 | 91 / 91 / 9 | 82 / 82 / 16 | 82 / 82 / 16 | 82 |
+| slow | 5h | r3 (none) | 100 (0) | 84 / 84 / 16 | 84 / 84 / 16 | 91 / 91 / 9 | 84 / 84 / 16 | 84 / 84 / 16 | 84 |
+| slow | 5h | r4 (none) | 100 (0) | 86 / 86 / 13 | 86 / 86 / 13 | 95 / 95 / 6 | 86 / 86 / 13 | 86 / 86 / 13 | 86 |
+| slow | 5h | r5 (none) | 100 (0) | 75 / 75 / 23 | 75 / 75 / 23 | 88 / 88 / 12 | 75 / 75 / 23 | 75 / 75 / 23 | 75 |
+| slow | 5h | r6 (none) | 100 (0) | 4 / 79 / 17 | 4 / 79 / 17 | 94 / 94 / 7 | 4 / 79 / 17 | 4 / 79 / 17 | 79 |
+| slow | 5h | r7 (none) | 100 (0) | 80 / 80 / 20 | 80 / 80 / 20 | 94 / 94 / 7 | 80 / 80 / 20 | 80 / 80 / 20 | 80 |
+| slow | 5h | r8 (none) | 100 (0) | 81 / 81 / 17 | 81 / 81 / 17 | 90 / 90 / 8 | 81 / 81 / 17 | 81 / 81 / 17 | 81 |
+| app | 1 | live | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 53 / 53 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2 | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 66 / 66 / 2 | 99 / 99 / 2 ° | 1 / 1 / 100 | 100 ° |
+| app | 2 | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 57 / 57 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2 | r3 (R+X) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 29 / 71 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2 | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 68 / 68 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2 | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 34 / 66 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2 | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 66 / 66 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2 | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 60 / 60 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2 | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 43 / 57 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2o | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 57 / 57 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2o | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 / 100 / 1 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2o | r3 (R+X) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 77 / 77 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2o | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 67 / 67 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2o | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 36 / 64 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2o | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 72 / 72 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2o | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 53 / 53 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2o | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 67 / 67 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2ot | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 / 100 / 1 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2ot | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 98 / 98 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2ot | r3 (R+X) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 81 / 81 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2ot | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 / 100 / 1 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2ot | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 / 100 / 1 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2ot | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 / 100 / 1 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2ot | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 / 100 / 1 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 2ot | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 62 / 62 / 2 | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 ° |
+| app | 3h | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 69 / 69 / 2 | 100 / 100 / 1 ° | 69 / 69 / 2 | 100 ° |
+| app | 3h | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 77 / 77 / 2 | 100 / 100 / 1 ° | 77 / 77 / 2 | 100 ° |
+| app | 3h | r3 (R+X) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 69 / 69 / 2 | 100 / 100 / 1 ° | 69 / 69 / 2 | 100 ° |
+| app | 3h | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 73 / 73 / 2 | 100 / 100 / 1 ° | 73 / 73 / 2 | 100 ° |
+| app | 3h | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 65 / 65 / 2 | 100 / 100 / 1 ° | 65 / 65 / 2 | 100 ° |
+| app | 3h | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 22 / 78 / 2 | 100 / 100 / 1 ° | 22 / 78 / 2 | 100 ° |
+| app | 3h | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 80 / 80 / 2 | 100 / 100 / 1 ° | 80 / 80 / 2 | 100 ° |
+| app | 3h | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 75 / 75 / 2 | 100 / 100 / 1 ° | 75 / 75 / 2 | 100 ° |
+| app | 3 | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 70 / 70 / 2 | 100 / 100 / 1 ° | 70 / 70 / 2 | 100 ° |
+| app | 3 | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 99 / 99 / 2 | 100 / 100 / 1 ° | 99 / 99 / 2 | 100 ° |
+| app | 3 | r3 (R+X) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 28 / 72 / 2 | 100 / 100 / 1 ° | 28 / 72 / 2 | 100 ° |
+| app | 3 | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 31 / 69 / 2 | 100 / 100 / 1 ° | 31 / 69 / 2 | 100 ° |
+| app | 3 | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 59 / 59 / 2 | 100 / 100 / 1 ° | 59 / 59 / 2 | 100 ° |
+| app | 3 | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 73 / 73 / 2 | 100 / 100 / 1 ° | 73 / 73 / 2 | 100 ° |
+| app | 3 | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 52 / 52 / 2 | 100 / 100 / 1 ° | 52 / 52 / 2 | 100 ° |
+| app | 3 | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 64 / 64 / 2 | 100 / 100 / 1 ° | 64 / 64 / 2 | 100 ° |
+| app | 1s | live | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 60 / 60 / 2 | 99 / 99 / 2 | 1 / 1 / 100 | 100 ° |
+| app | 2os | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 73 / 73 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 2os | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 / 100 / 1 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 2os | r3 (R+X) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 79 / 79 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 2os | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 18 / 82 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 2os | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 64 / 64 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 2os | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 78 / 78 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 2os | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 58 / 58 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 2os | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 57 / 57 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 3s | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 63 / 63 / 2 | 100 / 100 / 1 | 63 / 63 / 2 | 100 ° |
+| app | 3s | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 95 / 95 / 2 | 100 / 100 / 1 | 95 / 95 / 2 | 100 ° |
+| app | 3s | r3 (R+X) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 81 / 81 / 2 | 100 / 100 / 1 | 81 / 81 / 2 | 100 ° |
+| app | 3s | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 28 / 72 / 2 | 100 / 100 / 1 | 28 / 72 / 2 | 100 ° |
+| app | 3s | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 62 / 62 / 2 | 100 / 100 / 1 | 62 / 62 / 2 | 100 ° |
+| app | 3s | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 71 / 71 / 2 | 100 / 100 / 1 | 71 / 71 / 2 | 100 ° |
+| app | 3s | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 44 / 56 / 2 | 100 / 100 / 1 | 44 / 56 / 2 | 100 ° |
+| app | 3s | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 68 / 68 / 2 | 100 / 100 / 1 | 68 / 68 / 2 | 100 ° |
+| app | 4v | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4v | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4v | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4v | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4v | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4v | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4v | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4f | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 24 / 76 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 4f | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 100 / 100 / 1 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 4f | r3 (R+X) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 61 / 61 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 4f | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 80 / 80 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 4f | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 89 / 89 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 4f | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 32 / 68 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 4f | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 90 / 90 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 4f | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 1 / 1 / 100 | 76 / 76 / 2 | 100 / 100 / 1 | 1 / 1 / 100 | 100 ° |
+| app | 4 | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4 | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4 | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4 | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4 | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4 | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 4 | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5 | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5 | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5 | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5 | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5 | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5 | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5 | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5h | r1 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5h | r2 (none) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5h | r3 (R+X) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5h | r4 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5h | r5 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5h | r6 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5h | r7 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+| app | 5h | r8 (R) | 100 (0) | 100 / 100 / 1 ° | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 ° |
+
+Spread over recordings: per page and replay mode with more than one recording in the long cells, for each signal: how many of the
+recordings gave one outcome in every run; and the smallest and largest size of the largest group over those recordings. Only measured
+recordings are counted: the recordings whose cell was left out after the tryout are not in the figures, and their number is given in brackets.
+
+| page | mode | recordings | screenshot | serialised page | request order | console | all four |
+|---|---|---|---|---|---|---|---|
+| slow | 2 | 8 | 0 of 8; 68–88 | 0 of 8; 68–88 | 0 of 8; 90–96 | 0 of 8; 68–88 | 0 of 8; 68–88 |
+| slow | 2o | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+| slow | 2ot | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+| slow | 3h | 8 | 0 of 8; 74–88 | 0 of 8; 74–88 | 0 of 8; 85–97 | 0 of 8; 74–88 | 0 of 8; 74–88 |
+| slow | 3 | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+| slow | 2os | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+| slow | 3s | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+| slow | 4v | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+| slow | 4f | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+| slow | 4 | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+| slow | 5 | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+| slow | 5h | 8 | 0 of 8; 75–86 | 0 of 8; 75–86 | 0 of 8; 88–95 | 0 of 8; 75–86 | 0 of 8; 75–86 |
+| app | 2 | 8 | 8 of 8; 100–100 | 0 of 8; 1–1 | 0 of 8; 57–71 | 7 of 8; 99–100 | 0 of 8; 1–1 |
+| app | 2o | 8 | 8 of 8; 100–100 | 0 of 8; 1–1 | 1 of 8; 53–100 | 8 of 8; 100–100 | 0 of 8; 1–1 |
+| app | 2ot | 8 | 8 of 8; 100–100 | 0 of 8; 1–1 | 5 of 8; 62–100 | 8 of 8; 100–100 | 0 of 8; 1–1 |
+| app | 3h | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 0 of 8; 65–80 | 8 of 8; 100–100 | 0 of 8; 65–80 |
+| app | 3 | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 0 of 8; 52–99 | 8 of 8; 100–100 | 0 of 8; 52–99 |
+| app | 2os | 8 | 8 of 8; 100–100 | 0 of 8; 1–1 | 1 of 8; 57–100 | 8 of 8; 100–100 | 0 of 8; 1–1 |
+| app | 3s | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 0 of 8; 56–95 | 8 of 8; 100–100 | 0 of 8; 56–95 |
+| app | 4v | 7 (1 left out, not counted) | 7 of 7; 100–100 | 7 of 7; 100–100 | 7 of 7; 100–100 | 7 of 7; 100–100 | 7 of 7; 100–100 |
+| app | 4f | 8 | 8 of 8; 100–100 | 0 of 8; 1–1 | 1 of 8; 61–100 | 8 of 8; 100–100 | 0 of 8; 1–1 |
+| app | 4 | 7 (1 left out, not counted) | 7 of 7; 100–100 | 7 of 7; 100–100 | 7 of 7; 100–100 | 7 of 7; 100–100 | 7 of 7; 100–100 |
+| app | 5 | 7 (1 left out, not counted) | 7 of 7; 100–100 | 7 of 7; 100–100 | 7 of 7; 100–100 | 7 of 7; 100–100 | 7 of 7; 100–100 |
+| app | 5h | 8 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 | 8 of 8; 100–100 |
+
+Cells left out of the long runs: every one of the 3 tryout runs of the cell ended in the ordered replay's own stall (its bounded wait for the next recorded answer); only cells of modes 4v, 4, 5 are left out, a stall in another mode stops the run. A cell with a try that failed in another way than the stall was tried 3 times more and judged on the stalls and passes of both sets: it is left out when every try of the second set, and every try of the first that did not fail in another way, stalled; stalls and passes over the two sets, or a failure of another kind in the second set, stop the run. 0 of the 414 tried cells were tried twice (tryout.json, first). The last column counts the visits of the recorded live series (40 per page) whose recorded order is of the same class.
+
+| page | recording | modes | first reason | visits of this class |
+|---|---|---|---|---|
+| app | r3 (R+X) | 4v, 4, 5 | replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it | 1 of 40 |
+
+Order series: every distinct recorded order of each page tried 3 times in modes 4v, 4, 5 (a second time after a failure of another kind), counted per class: the recordings whose every try stalled, whose every try passed, whose tries only stalled and passed, both, and whose tries had a failure of another kind.
+
+| page | mode | class | recordings | every try stalled | every try passed | stalls and passes | failure of another kind |
+|---|---|---|---|---|---|---|---|
+| static | 4v | none | 1 | 0 | 1 | 0 | 0 |
+| static | 4 | none | 1 | 0 | 1 | 0 | 0 |
+| static | 5 | none | 1 | 0 | 1 | 0 | 0 |
+| timers | 4v | none | 1 | 0 | 1 | 0 | 0 |
+| timers | 4 | none | 1 | 0 | 1 | 0 | 0 |
+| timers | 5 | none | 1 | 0 | 1 | 0 | 0 |
+| random | 4v | none | 1 | 0 | 1 | 0 | 0 |
+| random | 4 | none | 1 | 0 | 1 | 0 | 0 |
+| random | 5 | none | 1 | 0 | 1 | 0 | 0 |
+| slow | 4v | none | 40 | 0 | 40 | 0 | 0 |
+| slow | 4 | none | 40 | 0 | 40 | 0 | 0 |
+| slow | 5 | none | 40 | 0 | 40 | 0 | 0 |
+| app | 4v | none | 6 | 0 | 6 | 0 | 0 |
+| app | 4v | R | 31 | 0 | 31 | 0 | 0 |
+| app | 4v | R+X | 1 | 1 | 0 | 0 | 0 |
+| app | 4 | none | 6 | 0 | 6 | 0 | 0 |
+| app | 4 | R | 31 | 0 | 31 | 0 | 0 |
+| app | 4 | R+X | 1 | 1 | 0 | 0 | 0 |
+| app | 5 | none | 6 | 0 | 6 | 0 | 0 |
+| app | 5 | R | 31 | 0 | 31 | 0 | 0 |
+| app | 5 | R+X | 1 | 1 | 0 | 0 | 0 |
+
+| mode | base | what it adds to its base | what else changes in how the page is driven |
+|---|---|---|---|
+| 1 | — | Chromium (full build, new headless) with Playwright's default launch flags; no controls | — |
+| 2 | 1 | network answered by Playwright's HAR replay (routeFromHAR) | — |
+| 2o | 1 | network answered by the ordered replay (recorded order, recorded delay, one answer at a time with a fixed gap) | — |
+| 2ot | 2o | every answer in recorded order, renderer-made ones (image, font, media) included; answers are ordered, requests are not | — |
+| 3h | 2 | injected clock (Playwright page.clock) and injected random sources | — |
+| 3 | 2o | injected clock (Playwright page.clock) and injected random sources | — |
+| 1s | 1 | chrome-headless-shell build instead of the full build | — |
+| 2os | 1s | network answered by the ordered replay | — |
+| 3s | 2os | injected clock (Playwright page.clock) and injected random sources | — |
+| 4v | 2os | Chromium virtual time, without frame control | waits are fixed virtual-time budgets (1024 ms for load, 50 ms after each action, 512 ms for a page's completion flag), not waits for a condition in real time |
+| 4f | 2os | frame control (--deterministic-mode, frames issued by beginFrame every 16 ms of real time), without virtual time | the screenshot is taken by beginFrame, not page.screenshot |
+| 4 | 2os | virtual time and frame control together (4v + 4f) | waits are fixed virtual-time budgets (1024 ms for load, 50 ms after each action, 512 ms for a page's completion flag), not waits for a condition in real time; clicks are forced (no actionability wait); the screenshot is taken by beginFrame, not page.screenshot |
+| 5 | 4 | injected random sources (the clock stays with virtual time) | waits are fixed virtual-time budgets (1024 ms for load, 50 ms after each action, 512 ms for a page's completion flag), not waits for a condition in real time; clicks are forced (no actionability wait); the screenshot is taken by beginFrame, not page.screenshot |
+| 5h | 5 | Playwright's HAR replay instead of the ordered replay | waits are fixed virtual-time budgets (1024 ms for load, 50 ms after each action, 512 ms for a page's completion flag), not waits for a condition in real time; clicks are forced (no actionability wait); the screenshot is taken by beginFrame, not page.screenshot |
+
+check ok: app mode 1s recording live has exactly runs 0..99
+check ok: app mode 1 recording live has exactly runs 0..99
+check ok: app mode 2os recording r1 has exactly runs 0..99
+check ok: app mode 2os recording r2 has exactly runs 0..99
+check ok: app mode 2os recording r3 has exactly runs 0..99
+check ok: app mode 2os recording r4 has exactly runs 0..99
+check ok: app mode 2os recording r5 has exactly runs 0..99
+check ok: app mode 2os recording r6 has exactly runs 0..99
+check ok: app mode 2os recording r7 has exactly runs 0..99
+check ok: app mode 2os recording r8 has exactly runs 0..99
+check ok: app mode 2ot recording r1 has exactly runs 0..99
+check ok: app mode 2ot recording r2 has exactly runs 0..99
+check ok: app mode 2ot recording r3 has exactly runs 0..99
+check ok: app mode 2ot recording r4 has exactly runs 0..99
+check ok: app mode 2ot recording r5 has exactly runs 0..99
+check ok: app mode 2ot recording r6 has exactly runs 0..99
+check ok: app mode 2ot recording r7 has exactly runs 0..99
+check ok: app mode 2ot recording r8 has exactly runs 0..99
+check ok: app mode 2o recording r1 has exactly runs 0..99
+check ok: app mode 2o recording r2 has exactly runs 0..99
+check ok: app mode 2o recording r3 has exactly runs 0..99
+check ok: app mode 2o recording r4 has exactly runs 0..99
+check ok: app mode 2o recording r5 has exactly runs 0..99
+check ok: app mode 2o recording r6 has exactly runs 0..99
+check ok: app mode 2o recording r7 has exactly runs 0..99
+check ok: app mode 2o recording r8 has exactly runs 0..99
+check ok: app mode 2 recording r1 has exactly runs 0..99
+check ok: app mode 2 recording r2 has exactly runs 0..99
+check ok: app mode 2 recording r3 has exactly runs 0..99
+check ok: app mode 2 recording r4 has exactly runs 0..99
+check ok: app mode 2 recording r5 has exactly runs 0..99
+check ok: app mode 2 recording r6 has exactly runs 0..99
+check ok: app mode 2 recording r7 has exactly runs 0..99
+check ok: app mode 2 recording r8 has exactly runs 0..99
+check ok: app mode 3h recording r1 has exactly runs 0..99
+check ok: app mode 3h recording r2 has exactly runs 0..99
+check ok: app mode 3h recording r3 has exactly runs 0..99
+check ok: app mode 3h recording r4 has exactly runs 0..99
+check ok: app mode 3h recording r5 has exactly runs 0..99
+check ok: app mode 3h recording r6 has exactly runs 0..99
+check ok: app mode 3h recording r7 has exactly runs 0..99
+check ok: app mode 3h recording r8 has exactly runs 0..99
+check ok: app mode 3s recording r1 has exactly runs 0..99
+check ok: app mode 3s recording r2 has exactly runs 0..99
+check ok: app mode 3s recording r3 has exactly runs 0..99
+check ok: app mode 3s recording r4 has exactly runs 0..99
+check ok: app mode 3s recording r5 has exactly runs 0..99
+check ok: app mode 3s recording r6 has exactly runs 0..99
+check ok: app mode 3s recording r7 has exactly runs 0..99
+check ok: app mode 3s recording r8 has exactly runs 0..99
+check ok: app mode 3 recording r1 has exactly runs 0..99
+check ok: app mode 3 recording r2 has exactly runs 0..99
+check ok: app mode 3 recording r3 has exactly runs 0..99
+check ok: app mode 3 recording r4 has exactly runs 0..99
+check ok: app mode 3 recording r5 has exactly runs 0..99
+check ok: app mode 3 recording r6 has exactly runs 0..99
+check ok: app mode 3 recording r7 has exactly runs 0..99
+check ok: app mode 3 recording r8 has exactly runs 0..99
+check ok: app mode 4f recording r1 has exactly runs 0..99
+check ok: app mode 4f recording r2 has exactly runs 0..99
+check ok: app mode 4f recording r3 has exactly runs 0..99
+check ok: app mode 4f recording r4 has exactly runs 0..99
+check ok: app mode 4f recording r5 has exactly runs 0..99
+check ok: app mode 4f recording r6 has exactly runs 0..99
+check ok: app mode 4f recording r7 has exactly runs 0..99
+check ok: app mode 4f recording r8 has exactly runs 0..99
+check ok: app mode 4v recording r1 has exactly runs 0..99
+check ok: app mode 4v recording r2 has exactly runs 0..99
+check ok: app mode 4v recording r4 has exactly runs 0..99
+check ok: app mode 4v recording r5 has exactly runs 0..99
+check ok: app mode 4v recording r6 has exactly runs 0..99
+check ok: app mode 4v recording r7 has exactly runs 0..99
+check ok: app mode 4v recording r8 has exactly runs 0..99
+check ok: app mode 4 recording r1 has exactly runs 0..99
+check ok: app mode 4 recording r2 has exactly runs 0..99
+check ok: app mode 4 recording r4 has exactly runs 0..99
+check ok: app mode 4 recording r5 has exactly runs 0..99
+check ok: app mode 4 recording r6 has exactly runs 0..99
+check ok: app mode 4 recording r7 has exactly runs 0..99
+check ok: app mode 4 recording r8 has exactly runs 0..99
+check ok: app mode 5h recording r1 has exactly runs 0..99
+check ok: app mode 5h recording r2 has exactly runs 0..99
+check ok: app mode 5h recording r3 has exactly runs 0..99
+check ok: app mode 5h recording r4 has exactly runs 0..99
+check ok: app mode 5h recording r5 has exactly runs 0..99
+check ok: app mode 5h recording r6 has exactly runs 0..99
+check ok: app mode 5h recording r7 has exactly runs 0..99
+check ok: app mode 5h recording r8 has exactly runs 0..99
+check ok: app mode 5 recording r1 has exactly runs 0..99
+check ok: app mode 5 recording r2 has exactly runs 0..99
+check ok: app mode 5 recording r4 has exactly runs 0..99
+check ok: app mode 5 recording r5 has exactly runs 0..99
+check ok: app mode 5 recording r6 has exactly runs 0..99
+check ok: app mode 5 recording r7 has exactly runs 0..99
+check ok: app mode 5 recording r8 has exactly runs 0..99
+check ok: random mode 1s recording live has exactly runs 0..99
+check ok: random mode 1 recording live has exactly runs 0..99
+check ok: random mode 2os recording r1 has exactly runs 0..99
+check ok: random mode 2ot recording r1 has exactly runs 0..99
+check ok: random mode 2o recording r1 has exactly runs 0..99
+check ok: random mode 2 recording r1 has exactly runs 0..99
+check ok: random mode 3h recording r1 has exactly runs 0..99
+check ok: random mode 3s recording r1 has exactly runs 0..99
+check ok: random mode 3 recording r1 has exactly runs 0..99
+check ok: random mode 4f recording r1 has exactly runs 0..99
+check ok: random mode 4v recording r1 has exactly runs 0..99
+check ok: random mode 4 recording r1 has exactly runs 0..99
+check ok: random mode 5h recording r1 has exactly runs 0..99
+check ok: random mode 5 recording r1 has exactly runs 0..99
+check ok: slow mode 1s recording live has exactly runs 0..99
+check ok: slow mode 1 recording live has exactly runs 0..99
+check ok: slow mode 2os recording r1 has exactly runs 0..99
+check ok: slow mode 2os recording r2 has exactly runs 0..99
+check ok: slow mode 2os recording r3 has exactly runs 0..99
+check ok: slow mode 2os recording r4 has exactly runs 0..99
+check ok: slow mode 2os recording r5 has exactly runs 0..99
+check ok: slow mode 2os recording r6 has exactly runs 0..99
+check ok: slow mode 2os recording r7 has exactly runs 0..99
+check ok: slow mode 2os recording r8 has exactly runs 0..99
+check ok: slow mode 2ot recording r1 has exactly runs 0..99
+check ok: slow mode 2ot recording r2 has exactly runs 0..99
+check ok: slow mode 2ot recording r3 has exactly runs 0..99
+check ok: slow mode 2ot recording r4 has exactly runs 0..99
+check ok: slow mode 2ot recording r5 has exactly runs 0..99
+check ok: slow mode 2ot recording r6 has exactly runs 0..99
+check ok: slow mode 2ot recording r7 has exactly runs 0..99
+check ok: slow mode 2ot recording r8 has exactly runs 0..99
+check ok: slow mode 2o recording r1 has exactly runs 0..99
+check ok: slow mode 2o recording r2 has exactly runs 0..99
+check ok: slow mode 2o recording r3 has exactly runs 0..99
+check ok: slow mode 2o recording r4 has exactly runs 0..99
+check ok: slow mode 2o recording r5 has exactly runs 0..99
+check ok: slow mode 2o recording r6 has exactly runs 0..99
+check ok: slow mode 2o recording r7 has exactly runs 0..99
+check ok: slow mode 2o recording r8 has exactly runs 0..99
+check ok: slow mode 2 recording r1 has exactly runs 0..99
+check ok: slow mode 2 recording r2 has exactly runs 0..99
+check ok: slow mode 2 recording r3 has exactly runs 0..99
+check ok: slow mode 2 recording r4 has exactly runs 0..99
+check ok: slow mode 2 recording r5 has exactly runs 0..99
+check ok: slow mode 2 recording r6 has exactly runs 0..99
+check ok: slow mode 2 recording r7 has exactly runs 0..99
+check ok: slow mode 2 recording r8 has exactly runs 0..99
+check ok: slow mode 3h recording r1 has exactly runs 0..99
+check ok: slow mode 3h recording r2 has exactly runs 0..99
+check ok: slow mode 3h recording r3 has exactly runs 0..99
+check ok: slow mode 3h recording r4 has exactly runs 0..99
+check ok: slow mode 3h recording r5 has exactly runs 0..99
+check ok: slow mode 3h recording r6 has exactly runs 0..99
+check ok: slow mode 3h recording r7 has exactly runs 0..99
+check ok: slow mode 3h recording r8 has exactly runs 0..99
+check ok: slow mode 3s recording r1 has exactly runs 0..99
+check ok: slow mode 3s recording r2 has exactly runs 0..99
+check ok: slow mode 3s recording r3 has exactly runs 0..99
+check ok: slow mode 3s recording r4 has exactly runs 0..99
+check ok: slow mode 3s recording r5 has exactly runs 0..99
+check ok: slow mode 3s recording r6 has exactly runs 0..99
+check ok: slow mode 3s recording r7 has exactly runs 0..99
+check ok: slow mode 3s recording r8 has exactly runs 0..99
+check ok: slow mode 3 recording r1 has exactly runs 0..99
+check ok: slow mode 3 recording r2 has exactly runs 0..99
+check ok: slow mode 3 recording r3 has exactly runs 0..99
+check ok: slow mode 3 recording r4 has exactly runs 0..99
+check ok: slow mode 3 recording r5 has exactly runs 0..99
+check ok: slow mode 3 recording r6 has exactly runs 0..99
+check ok: slow mode 3 recording r7 has exactly runs 0..99
+check ok: slow mode 3 recording r8 has exactly runs 0..99
+check ok: slow mode 4f recording r1 has exactly runs 0..99
+check ok: slow mode 4f recording r2 has exactly runs 0..99
+check ok: slow mode 4f recording r3 has exactly runs 0..99
+check ok: slow mode 4f recording r4 has exactly runs 0..99
+check ok: slow mode 4f recording r5 has exactly runs 0..99
+check ok: slow mode 4f recording r6 has exactly runs 0..99
+check ok: slow mode 4f recording r7 has exactly runs 0..99
+check ok: slow mode 4f recording r8 has exactly runs 0..99
+check ok: slow mode 4v recording r1 has exactly runs 0..99
+check ok: slow mode 4v recording r2 has exactly runs 0..99
+check ok: slow mode 4v recording r3 has exactly runs 0..99
+check ok: slow mode 4v recording r4 has exactly runs 0..99
+check ok: slow mode 4v recording r5 has exactly runs 0..99
+check ok: slow mode 4v recording r6 has exactly runs 0..99
+check ok: slow mode 4v recording r7 has exactly runs 0..99
+check ok: slow mode 4v recording r8 has exactly runs 0..99
+check ok: slow mode 4 recording r1 has exactly runs 0..99
+check ok: slow mode 4 recording r2 has exactly runs 0..99
+check ok: slow mode 4 recording r3 has exactly runs 0..99
+check ok: slow mode 4 recording r4 has exactly runs 0..99
+check ok: slow mode 4 recording r5 has exactly runs 0..99
+check ok: slow mode 4 recording r6 has exactly runs 0..99
+check ok: slow mode 4 recording r7 has exactly runs 0..99
+check ok: slow mode 4 recording r8 has exactly runs 0..99
+check ok: slow mode 5h recording r1 has exactly runs 0..99
+check ok: slow mode 5h recording r2 has exactly runs 0..99
+check ok: slow mode 5h recording r3 has exactly runs 0..99
+check ok: slow mode 5h recording r4 has exactly runs 0..99
+check ok: slow mode 5h recording r5 has exactly runs 0..99
+check ok: slow mode 5h recording r6 has exactly runs 0..99
+check ok: slow mode 5h recording r7 has exactly runs 0..99
+check ok: slow mode 5h recording r8 has exactly runs 0..99
+check ok: slow mode 5 recording r1 has exactly runs 0..99
+check ok: slow mode 5 recording r2 has exactly runs 0..99
+check ok: slow mode 5 recording r3 has exactly runs 0..99
+check ok: slow mode 5 recording r4 has exactly runs 0..99
+check ok: slow mode 5 recording r5 has exactly runs 0..99
+check ok: slow mode 5 recording r6 has exactly runs 0..99
+check ok: slow mode 5 recording r7 has exactly runs 0..99
+check ok: slow mode 5 recording r8 has exactly runs 0..99
+check ok: static mode 1s recording live has exactly runs 0..99
+check ok: static mode 1 recording live has exactly runs 0..99
+check ok: static mode 2os recording r1 has exactly runs 0..99
+check ok: static mode 2ot recording r1 has exactly runs 0..99
+check ok: static mode 2o recording r1 has exactly runs 0..99
+check ok: static mode 2 recording r1 has exactly runs 0..99
+check ok: static mode 3h recording r1 has exactly runs 0..99
+check ok: static mode 3s recording r1 has exactly runs 0..99
+check ok: static mode 3 recording r1 has exactly runs 0..99
+check ok: static mode 4f recording r1 has exactly runs 0..99
+check ok: static mode 4v recording r1 has exactly runs 0..99
+check ok: static mode 4 recording r1 has exactly runs 0..99
+check ok: static mode 5h recording r1 has exactly runs 0..99
+check ok: static mode 5 recording r1 has exactly runs 0..99
+check ok: timers mode 1s recording live has exactly runs 0..99
+check ok: timers mode 1 recording live has exactly runs 0..99
+check ok: timers mode 2os recording r1 has exactly runs 0..99
+check ok: timers mode 2ot recording r1 has exactly runs 0..99
+check ok: timers mode 2o recording r1 has exactly runs 0..99
+check ok: timers mode 2 recording r1 has exactly runs 0..99
+check ok: timers mode 3h recording r1 has exactly runs 0..99
+check ok: timers mode 3s recording r1 has exactly runs 0..99
+check ok: timers mode 3 recording r1 has exactly runs 0..99
+check ok: timers mode 4f recording r1 has exactly runs 0..99
+check ok: timers mode 4v recording r1 has exactly runs 0..99
+check ok: timers mode 4 recording r1 has exactly runs 0..99
+check ok: timers mode 5h recording r1 has exactly runs 0..99
+check ok: timers mode 5 recording r1 has exactly runs 0..99
+check ok: timers mode 1 varies in shot (100 distinct values over 100 successful runs)
+check ok: timers mode 1 varies in dom (100 distinct values over 100 successful runs)
+check ok: timers mode 1s varies in shot (100 distinct values over 100 successful runs)
+check ok: timers mode 1s varies in dom (100 distinct values over 100 successful runs)
+check ok: random mode 1 varies in shot (100 distinct values over 100 successful runs)
+check ok: random mode 1 varies in dom (100 distinct values over 100 successful runs)
+check ok: random mode 1 varies in console (100 distinct values over 100 successful runs)
+check ok: random mode 1s varies in shot (100 distinct values over 100 successful runs)
+check ok: random mode 1s varies in dom (100 distinct values over 100 successful runs)
+check ok: random mode 1s varies in console (100 distinct values over 100 successful runs)
+check ok: slow mode 1 varies in dom (100 distinct values over 100 successful runs)
+check ok: slow mode 1 varies in requests (100 distinct values over 100 successful runs)
+check ok: slow mode 1 varies in console (100 distinct values over 100 successful runs)
+check ok: slow mode 1s varies in dom (100 distinct values over 100 successful runs)
+check ok: slow mode 1s varies in requests (100 distinct values over 100 successful runs)
+check ok: slow mode 1s varies in console (100 distinct values over 100 successful runs)
+check ok: app mode 1 varies in dom (100 distinct values over 100 successful runs)
+check ok: app mode 1 varies in requests (2 distinct values over 100 successful runs)
+check ok: app mode 1s varies in dom (100 distinct values over 100 successful runs)
+check ok: app mode 1s varies in requests (2 distinct values over 100 successful runs)
+check ok: full run asks for 100 runs per cell (asked: 100)
+check ok: full run has the 235 cells of all 5 pages in all 14 modes with every chosen recording, less the 3 left out after the tryout
+check ok: the tryout has no long cell that is neither measured nor left out
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4v recording r3 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4 recording r3 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 5 recording r3 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it
+check ok: controls series has the release gap 5 ms on both builds and both recordings of slow (has: full r1, full made-up, shell r1, shell made-up)
+check ok: full build, r1 recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: full build, r1 recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: full build, made-up recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: full build, made-up recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: shell build, r1 recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: shell build, r1 recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: shell build, made-up recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
+check ok: shell build, made-up recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
+check ok: app mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2os recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2ot recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2o recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 2 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3h recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3s recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 3 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4f recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4v recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 4 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5h recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: app mode 5 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: random mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2os recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2ot recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2o recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 2 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3h recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3s recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 3 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4f recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4v recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 4 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5h recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r2 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r3 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r4 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r5 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r6 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r7 failed 0 of 100 runs (limit max(1, 5%))
+check ok: slow mode 5 recording r8 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: static mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 1s recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 1 recording live failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 2os recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 2ot recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 2o recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 2 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 3h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 3s recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 3 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 4f recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 5h recording r1 failed 0 of 100 runs (limit max(1, 5%))
+check ok: timers mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))

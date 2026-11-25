@@ -1,0 +1,30 @@
+--- g1 run-000
++++ g2 run-001
+@@ -18,7 +18,7 @@
+ 				<input id="toggle-all" type="checkbox">
+ 				<label for="toggle-all">Mark all as complete</label>
+ 				<ul id="todo-list">
+-<li data-id="1795568170779" class="">
++<li data-id="1795568244580" class="">
+ <div class="view">
+ <input class="toggle" type="checkbox">
+ <label>Buy milk</label>
+@@ -26,7 +26,7 @@
+ </button>
+ </div>
+ </li>
+-<li data-id="1795568170840" class="completed">
++<li data-id="1795568244641" class="completed">
+ <div class="view">
+ <input class="toggle" type="checkbox" checked="">
+ <label>Walk the dog</label>
+@@ -34,7 +34,7 @@
+ </button>
+ </div>
+ </li>
+-<li data-id="1795568170898" class="">
++<li data-id="1795568244699" class="">
+ <div class="view">
+ <input class="toggle" type="checkbox">
+ <label>Write the final report</label>
+

@@ -1,0 +1,2 @@
+ok: full build, 20 runs: released in recorded order 20, consumed in release order 20, failed 0
+ok: shell build, 20 runs: released in recorded order 20, consumed in release order 20, failed 0

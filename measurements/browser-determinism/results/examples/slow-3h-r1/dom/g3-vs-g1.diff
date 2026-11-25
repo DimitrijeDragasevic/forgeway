@@ -1,0 +1,22 @@
+--- g1 run-000
++++ g3 run-003
+@@ -7,16 +7,16 @@
+ </head>
+ <body>
+ <ol id="list">
+-<li>item 1 nonce 821987</li>
+ <li>item 2 nonce 113041</li>
++<li>item 1 nonce 821987</li>
+ <li>item 3 nonce 121178</li>
+ <li>item 4 nonce 66981</li>
+ <li>item 5 nonce 898869</li>
+ <li>item 6 nonce 309750</li>
+ <li>item 7 nonce 194788</li>
+ <li>item 8 nonce 715621</li>
+-<li>detail 1 nonce 689126</li>
+ <li>detail 2 nonce 595189</li>
++<li>detail 1 nonce 689126</li>
+ <li>detail 3 nonce 575360</li>
+ <li>detail 4 nonce 996469</li>
+ <li>detail 5 nonce 64786</li>
+

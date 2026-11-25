@@ -1,0 +1,13 @@
+--- g1 run-000
++++ g2 run-007
+@@ -7,8 +7,8 @@
+ log: arrived 7
+ log: arrived 8
+ log: detail 1
+-log: detail 2
+ log: detail 3
++log: detail 2
+ log: detail 4
+ log: detail 5
+ log: detail 6
+

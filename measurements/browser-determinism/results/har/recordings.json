@@ -1,0 +1,2451 @@
+{
+ "visits": 40,
+ "features": [
+  {
+   "id": "R",
+   "text": "a renderer-made answer (image, font, media) before a page-made answer"
+  },
+  {
+   "id": "X",
+   "text": "a fetch or XHR answer before a script answer"
+  }
+ ],
+ "pages": {
+  "static": {
+   "visits": 40,
+   "classes": {
+    "none": 40,
+    "R": 0,
+    "X": 0,
+    "R+X": 0
+   },
+   "orders": [
+    {
+     "order": [
+      "document /static.html",
+      "font /font/inter-400.woff2"
+     ],
+     "count": 40,
+     "visits": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r1"
+    }
+   ],
+   "chosen": [
+    {
+     "rec": "r1",
+     "visit": 0,
+     "class": "none",
+     "orderCount": 40,
+     "why": "most frequent order"
+    }
+   ],
+   "missing": [
+    "R",
+    "X",
+    "R+X"
+   ]
+  },
+  "timers": {
+   "visits": 40,
+   "classes": {
+    "none": 40,
+    "R": 0,
+    "X": 0,
+    "R+X": 0
+   },
+   "orders": [
+    {
+     "order": [
+      "document /timers.html"
+     ],
+     "count": 40,
+     "visits": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r1"
+    }
+   ],
+   "chosen": [
+    {
+     "rec": "r1",
+     "visit": 0,
+     "class": "none",
+     "orderCount": 40,
+     "why": "most frequent order"
+    }
+   ],
+   "missing": [
+    "R",
+    "X",
+    "R+X"
+   ]
+  },
+  "random": {
+   "visits": 40,
+   "classes": {
+    "none": 40,
+    "R": 0,
+    "X": 0,
+    "R+X": 0
+   },
+   "orders": [
+    {
+     "order": [
+      "document /random.html"
+     ],
+     "count": 40,
+     "visits": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r1"
+    }
+   ],
+   "chosen": [
+    {
+     "rec": "r1",
+     "visit": 0,
+     "class": "none",
+     "orderCount": 40,
+     "why": "most frequent order"
+    }
+   ],
+   "missing": [
+    "R",
+    "X",
+    "R+X"
+   ]
+  },
+  "slow": {
+   "visits": 40,
+   "classes": {
+    "none": 40,
+    "R": 0,
+    "X": 0,
+    "R+X": 0
+   },
+   "orders": [
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7"
+     ],
+     "count": 1,
+     "visits": [
+      0
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r1"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=5"
+     ],
+     "count": 1,
+     "visits": [
+      1
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r2"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=2"
+     ],
+     "count": 1,
+     "visits": [
+      2
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r3"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=8"
+     ],
+     "count": 1,
+     "visits": [
+      3
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r4"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=5"
+     ],
+     "count": 1,
+     "visits": [
+      4
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r5"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=6"
+     ],
+     "count": 1,
+     "visits": [
+      5
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r6"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=1"
+     ],
+     "count": 1,
+     "visits": [
+      6
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r7"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=2"
+     ],
+     "count": 1,
+     "visits": [
+      7
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r8"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=1"
+     ],
+     "count": 1,
+     "visits": [
+      8
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r9"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6"
+     ],
+     "count": 1,
+     "visits": [
+      9
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r10"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=7"
+     ],
+     "count": 1,
+     "visits": [
+      10
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r11"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8"
+     ],
+     "count": 1,
+     "visits": [
+      11
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r12"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7"
+     ],
+     "count": 1,
+     "visits": [
+      12
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r13"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=5"
+     ],
+     "count": 1,
+     "visits": [
+      13
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r14"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=5"
+     ],
+     "count": 1,
+     "visits": [
+      14
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r15"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=6"
+     ],
+     "count": 1,
+     "visits": [
+      15
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r16"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=4"
+     ],
+     "count": 1,
+     "visits": [
+      16
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r17"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8"
+     ],
+     "count": 1,
+     "visits": [
+      17
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r18"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=8"
+     ],
+     "count": 1,
+     "visits": [
+      18
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r19"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8"
+     ],
+     "count": 1,
+     "visits": [
+      19
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r20"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=4"
+     ],
+     "count": 1,
+     "visits": [
+      20
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r21"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=1"
+     ],
+     "count": 1,
+     "visits": [
+      21
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r22"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7"
+     ],
+     "count": 1,
+     "visits": [
+      22
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r23"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=2"
+     ],
+     "count": 1,
+     "visits": [
+      23
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r24"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=7"
+     ],
+     "count": 1,
+     "visits": [
+      24
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r25"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=5"
+     ],
+     "count": 1,
+     "visits": [
+      25
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r26"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8"
+     ],
+     "count": 1,
+     "visits": [
+      26
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r27"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=4"
+     ],
+     "count": 1,
+     "visits": [
+      27
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r28"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=8"
+     ],
+     "count": 1,
+     "visits": [
+      28
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r29"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=7"
+     ],
+     "count": 1,
+     "visits": [
+      29
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r30"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=2"
+     ],
+     "count": 1,
+     "visits": [
+      30
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r31"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=7"
+     ],
+     "count": 1,
+     "visits": [
+      31
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r32"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=2"
+     ],
+     "count": 1,
+     "visits": [
+      32
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r33"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=4"
+     ],
+     "count": 1,
+     "visits": [
+      33
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r34"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=7"
+     ],
+     "count": 1,
+     "visits": [
+      34
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r35"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=6"
+     ],
+     "count": 1,
+     "visits": [
+      35
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r36"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=1"
+     ],
+     "count": 1,
+     "visits": [
+      36
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r37"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=8"
+     ],
+     "count": 1,
+     "visits": [
+      37
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r38"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=8"
+     ],
+     "count": 1,
+     "visits": [
+      38
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r39"
+    },
+    {
+     "order": [
+      "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=7"
+     ],
+     "count": 1,
+     "visits": [
+      39
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r40"
+    }
+   ],
+   "chosen": [
+    {
+     "rec": "r1",
+     "visit": 0,
+     "class": "none",
+     "orderCount": 1,
+     "why": "most frequent order"
+    },
+    {
+     "rec": "r2",
+     "visit": 1,
+     "class": "none",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r3",
+     "visit": 2,
+     "class": "none",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r4",
+     "visit": 3,
+     "class": "none",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r5",
+     "visit": 4,
+     "class": "none",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r6",
+     "visit": 5,
+     "class": "none",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r7",
+     "visit": 6,
+     "class": "none",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r8",
+     "visit": 7,
+     "class": "none",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    }
+   ],
+   "missing": [
+    "R",
+    "X",
+    "R+X"
+   ]
+  },
+  "app": {
+   "visits": 40,
+   "classes": {
+    "none": 6,
+    "R": 33,
+    "X": 0,
+    "R+X": 1
+   },
+   "orders": [
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "script /app/js/view.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 2,
+     "visits": [
+      5,
+      35
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r1"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 2,
+     "visits": [
+      19,
+      30
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r4"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "script /app/js/view.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      0
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r5"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "script /app/js/template.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      1
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r6"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      2
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r7"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/model.js",
+      "script /app/js/store.js",
+      "script /app/js/template.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      3
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r8"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/js/model.js",
+      "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
+     ],
+     "count": 1,
+     "visits": [
+      4
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r2"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/model.js",
+      "script /app/js/store.js",
+      "script /app/js/view.js",
+      "script /app/js/template.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      6
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r9"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/helpers.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      7
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r10"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/model.js",
+      "script /app/js/helpers.js",
+      "script /app/js/template.js",
+      "script /app/js/store.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
+     ],
+     "count": 1,
+     "visits": [
+      8
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r11"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/template.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/model.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "script /app/js/view.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      9
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r12"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/js/helpers.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/template.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      10
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r13"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/template.js",
+      "script /app/js/helpers.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      11
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r14"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      12
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r15"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      13
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r16"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/helpers.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/template.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      14
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r17"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/helpers.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/template.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
+     ],
+     "count": 1,
+     "visits": [
+      15
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r18"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "script /app/js/view.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      16
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r19"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/store.js",
+      "script /app/js/helpers.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      17
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r20"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/model.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      18
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r21"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
+     ],
+     "count": 1,
+     "visits": [
+      20
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r22"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/helpers.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "script /app/js/view.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      21
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r23"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      22
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r24"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/app.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      23
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r25"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      24
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r26"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/js/template.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      25
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r27"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/helpers.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      26
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r28"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
+     ],
+     "count": 1,
+     "visits": [
+      27
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r29"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      28
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r30"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/template.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      29
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r31"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/view.js",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      31
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r32"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/js/helpers.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      32
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r33"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      33
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r34"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/template.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      34
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r35"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/template.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
+     ],
+     "count": 1,
+     "visits": [
+      36
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r36"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/template.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      37
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r37"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "xhr /app/learn.json",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js"
+     ],
+     "count": 1,
+     "visits": [
+      38
+     ],
+     "features": [
+      "R",
+      "X"
+     ],
+     "class": "R+X",
+     "rec": "r3"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/model.js",
+      "script /app/js/store.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/controller.js",
+      "script /app/js/helpers.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      39
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r38"
+    }
+   ],
+   "chosen": [
+    {
+     "rec": "r1",
+     "visit": 5,
+     "class": "R",
+     "orderCount": 2,
+     "why": "most frequent order"
+    },
+    {
+     "rec": "r2",
+     "visit": 4,
+     "class": "none",
+     "orderCount": 1,
+     "why": "most frequent order of class none"
+    },
+    {
+     "rec": "r3",
+     "visit": 38,
+     "class": "R+X",
+     "orderCount": 1,
+     "why": "most frequent order of class R+X"
+    },
+    {
+     "rec": "r4",
+     "visit": 19,
+     "class": "R",
+     "orderCount": 2,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r5",
+     "visit": 0,
+     "class": "R",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r6",
+     "visit": 1,
+     "class": "R",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r7",
+     "visit": 2,
+     "class": "R",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
+     "rec": "r8",
+     "visit": 3,
+     "class": "R",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    }
+   ],
+   "missing": [
+    "X"
+   ]
+  }
+ }
+}

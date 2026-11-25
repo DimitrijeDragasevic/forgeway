@@ -1,0 +1,21 @@
+--- g1 run-000
++++ g3 run-002
+@@ -6,13 +6,13 @@
+ <style>body{margin:0;padding:24px;font:16px monospace}canvas{display:block;margin-top:12px}</style>
+ </head>
+ <body>
+-<pre id="out">Math.random: 0.2792256968794661
+-Math.random: 0.48320481189467523
++<pre id="out">Math.random: 0.9055183138439237
++Math.random: 0.8879223113849969
+ Date.now: 1767268800000
+ new Date: 2026-01-01T12:00:00.000Z
+ performance.now: 0
+-randomUUID: fc129dbd-bd41-4bac-bd69-f513084b22b4
+-getRandomValues: 17,225,144,240,208,84,90,52
++randomUUID: c12f9556-01de-4ff3-a7a9-8ea0f2f383d4
++getRandomValues: 96,120,88,213,24,160,99,1
+ Intl time: 12:00:00 PM UTC</pre>
+ <canvas id="c" width="400" height="80">
+ </canvas>
+

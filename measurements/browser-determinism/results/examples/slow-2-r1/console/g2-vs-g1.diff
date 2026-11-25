@@ -1,0 +1,10 @@
+--- g1 run-002
++++ g2 run-005
+@@ -12,5 +12,5 @@
+ log: detail 4
+ log: detail 5
+ log: detail 6
+-log: detail 7
+ log: detail 8
++log: detail 7
+
