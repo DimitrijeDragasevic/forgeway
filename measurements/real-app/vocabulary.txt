@@ -130,6 +130,7 @@ dump
 during
 each
 earlier
+effect
 else
 end
 ended
@@ -509,6 +510,7 @@ varying
 verdict
 verdicts
 view
+visible
 visitor
 visits
 vm

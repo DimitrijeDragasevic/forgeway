@@ -757,8 +757,9 @@ the login's answer has been read, and the exit code of each kind of failure. Bot
 phases against stand-ins for the boundary, the server, the clock and random library's
 counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
 their summaries read what their phases write, that every line of both summaries is
-run, and that every word of their outputs, and every fixed string of `stage_cd.py`,
-is in the vocabulary. A recording is named in the outputs by number only. Each helper
+run, and that every word of their outputs, and every fixed string of `stage_cd.py`
+(its summary writers read with every function and constant they use, found by
+following their calls), is in the vocabulary. A recording is named in the outputs by number only. Each helper
 a stage starts (the boundary, the stand-in, the server, the database, `stage_d.cjs`'s
 process group and its config file) is shown ended when a phase fails, and the bulk
 folder is shown to sit beside the private notes, not in them, with the server's log

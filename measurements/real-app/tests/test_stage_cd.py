@@ -1334,11 +1334,12 @@ sys.exit(stage_cd.main(["stage_cd.py", "stage-d", "profile.json", "quick", "r1"]
 
 def cd_literals(src):
     """The fixed text stage_cd.py can write into a run's output or onto the terminal:
-    every string of its summary writers, and the kinds, ids, keyword names and text
-    values of its check(), sample() and session_ok() calls."""
+    every string of its summary writers and of the module's functions and constants
+    they use, and the kinds, ids, keyword names and text values of its check(),
+    sample() and session_ok() calls."""
     tree = ast.parse(src)
-    writers = ("summary_c", "summary_d", "_head", "_checks", "_fresh")
-    out = [s for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in writers for s in ts.strings(n)]
+    out = [s for n in summary_writers(tree) for s in ts.strings(n)
+           if not isinstance(n, ast.FunctionDef) or s != ast.get_docstring(n, clean=False)]
     out += [s for c in ts.calls(tree, "say") for a in c.args for s in ts.text_of(a)]
     for c in ts.calls(tree, "check", "sample"):
         out += [s for a in c.args for s in ts.text_of(a)]
@@ -1353,6 +1354,22 @@ def cd_literals(src):
     out += ["standin_" + k for k in pg_standin.STAT_KEYS] + MODE_KEYS + list(stage_cd.StageC.PHASES)
     out += list(stage_cd.StageD.PHASES)
     return out
+
+
+def summary_writers(tree, roots=("summary_c", "summary_d")):
+    """The summary writers, every module function they call directly or through another,
+    and the module-level constants those functions read: a helper that writes a line
+    of summary.md is read without being listed."""
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    consts = {t.id: n for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    seen, todo = set(), list(roots)
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo += [n.id for n in ast.walk(funcs[name]) if isinstance(n, ast.Name) and n.id in funcs]
+    read = {n.id for f in seen for n in ast.walk(funcs[f]) if isinstance(n, ast.Name) and n.id in consts}
+    return [funcs[f] for f in sorted(seen)] + [consts[c] for c in sorted(read)]
 
 
 def spread_names(tree):
