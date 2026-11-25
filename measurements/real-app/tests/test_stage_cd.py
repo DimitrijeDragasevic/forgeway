@@ -551,6 +551,10 @@ fake = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 cfg = json.load(open(sys.argv[1]))
 cmd, rest = sys.argv[2], sys.argv[3:]
 letters = [p["letter"] for p in cfg["pages"]]
+logins = sum(1 for p in cfg["pages"] if p.get("target")) * {"discover": 1, "record": cfg["visits"]}.get(cmd, 0)
+with open(cfg["login_log"], "a") as f:
+    for _ in range(logins):
+        f.write(json.dumps({"cmd": cmd, "visit": -1, "t": 1000, "status": 200}) + "\\n")
 if cmd == "discover":
     json.dump([{"letter": x, "title": "Page", "body_chars": 40, "login_ok": 1} for x in letters], open(rest[0], "w"))
 elif cmd == "record":
@@ -923,6 +927,15 @@ class StageDFlow(Fakes):
         self.assertTrue(hars)
         self.assertEqual([h for h in hars if not h.startswith(self.st.bulk + os.sep)], [])
 
+    def test_every_command_is_followed_by_the_count_of_logins_so_far(self):
+        # the stage's own HTTP login, then one per logged-in page in discovery and one per
+        # visit of it in the recording; none in the other commands
+        self.run_stage()
+        got = [(s["command"], s["attempts"], s["refused"]) for s in self.st.samples if s["kind"] == "login"]
+        v = self.st.n["visits"]
+        self.assertEqual(got, [("discover", 2, 0), ("record", 2 + v, 0), ("tryout", 2 + v, 0), ("long", 2 + v, 0),
+                               ("table", 2 + v, 0)])
+
     def test_a_page_that_does_not_load_stops_the_stage(self):
         self.fake["exit"] = {"discover": 1}
         with self.assertRaises(mf.Abort):
@@ -1205,7 +1218,7 @@ class Pieces(unittest.TestCase):
         # the counters stage C reads are the ones the preload writes
         self.assertEqual([n for n in stage_cd.CTL_COUNTERS if n not in b.STAT_NAMES], [])
 
-    def stage_d_cjs(self, probe):
+    def stage_d_cjs(self, probe, **cfg_extra):
         """Runs PROBE under node with stage_d.cjs loaded as m against a stand-in harness;
         returns the JSON of its last line."""
         h = os.path.join(self.root, "harness")
@@ -1215,7 +1228,7 @@ class Pieces(unittest.TestCase):
                     "chromium:{launch:async()=>({close:async()=>{}})}};\n")
         cfg = os.path.join(self.root, "cfg.json")
         with open(cfg, "w") as f:
-            json.dump({"base": "http://127.0.0.1:1", "harness": h, "pages": []}, f)
+            json.dump({"base": "http://127.0.0.1:1", "harness": h, "pages": [], **cfg_extra}, f)
         head = """
 const [cfg, out, js] = process.argv.slice(1);
 process.argv = [process.argv[0], js, cfg, 'discover', out];
@@ -1240,6 +1253,43 @@ console.log(JSON.stringify({ exits: [...msgs.map(s => m.exitCodeOf(new Error(s))
         self.assertEqual(got["exits"], [3, 4, 5, 6, 1, 7, 1])
         # an opaque redirect (300) is accepted only when the profile states a redirect
         self.assertEqual(got["login"], [True, False, True, False, False, True])
+
+    def test_the_login_counts_find_the_largest_number_in_a_window_and_the_first_refusal(self):
+        # the app refuses a fourth login within 60 s; the counts must show how many logins
+        # fell within the window and which one was refused first, in which recorded visit
+        lines = [json.dumps({"cmd": "x", "visit": v, "t": t, "status": st})
+                 for v, t, st in ((-1, 0, 200), (-1, 1000, 200), (0, 2000, 200), (1, 59_999, 429), (2, 61_000, 302))]
+        got = stage_cd.login_counts(lines + ["not json", "{}"], 200)
+        self.assertEqual(got, {"attempts": 5, "largest_in_window": 4, "refused": 2, "refused_number": 4,
+                               "refused_status": 429, "refused_in_visits": 1})
+        # a stated redirect accepts an opaque one, as stage_d.cjs does
+        self.assertEqual(stage_cd.login_counts(lines[4:], 302)["refused"], 0)
+        self.assertEqual(stage_cd.login_counts([], 200), {"attempts": 0, "largest_in_window": 0, "refused": 0,
+                                                          "refused_number": 0, "refused_status": 0, "refused_in_visits": -1})
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_the_login_flow_logs_each_login_with_its_status(self):
+        # each login the page sends is logged, the refused one and one never answered too
+        log = os.path.join(self.root, "logins.jsonl")
+        got = self.stage_d_cjs("""
+global.window = {};
+let answer = 429;
+global.fetch = () => Promise.resolve({ type: 'basic', status: answer, arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) });
+const page = { evaluate: async (fn, arg) => fn(arg) };
+const t = { after: async cond => { while (!cond()) await new Promise(r => setTimeout(r, 5)); }, nav: async () => {} };
+const spec = { path: '/l', method: 'POST', headers: {}, body: '{}', expect_status: 200 };
+const late = { after: async () => { throw new Error('late'); }, nav: async () => {} };
+m.loginFlow('/target', spec)(page, t).catch(() => {})
+  .then(() => { answer = 200; return m.loginFlow('/target', spec)(page, t); })
+  .then(() => m.loginFlow('/target', spec)(page, late).catch(() => {}))
+  .then(() => console.log('{}'));
+""", login_log=log)
+        self.assertEqual(got, {})
+        with open(log) as f:
+            rows = [json.loads(x) for x in f]
+        self.assertEqual([(r["cmd"], r["visit"], r["status"]) for r in rows],
+                         [("discover", -1, 429), ("discover", -1, 200), ("discover", -1, 0)])
+        self.assertTrue(all(isinstance(r["t"], int) and r["t"] > 0 for r in rows))
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_the_login_flow_leaves_the_page_only_after_the_login_body_is_read(self):

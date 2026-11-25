@@ -356,6 +356,37 @@ def pages_ok(rc, pages, failing, unresolved):
     return rc == 0 and pages > 0 and failing == 0 and unresolved == 0
 
 
+LOGIN_WINDOW_MS = 60_000
+
+
+def login_accepted(status, expected):
+    """stage_d.cjs's loginAccepted: the stated status, or a redirect (300) where one is stated."""
+    return status == expected or (status == 300 and 300 <= expected < 400)
+
+
+def login_counts(lines, expected):
+    """The logins of the login log (stage_d.cjs's, and the stage's own HTTP login): how
+    many, the largest number sent within any 60 s, how many were refused, and the first
+    refusal: its number (from 1, 0 for none), its status and the recorded visit it was
+    sent in (-1 outside the recording)."""
+    rows = []
+    for line in lines:
+        try:
+            r = json.loads(line)
+            rows.append((int(r["t"]), int(r["status"]), int(r.get("visit", -1))))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    times, largest, j = sorted(t for t, _, _ in rows), 0, 0
+    for i, t in enumerate(times):
+        while t - times[j] >= LOGIN_WINDOW_MS:
+            j += 1
+        largest = max(largest, i - j + 1)
+    refused = [(n, st, v) for n, (_, st, v) in enumerate(rows, start=1) if not login_accepted(st, expected)]
+    at, status, visit = refused[0] if refused else (0, 0, -1)
+    return {"attempts": len(rows), "largest_in_window": largest, "refused": len(refused), "refused_number": at,
+            "refused_status": status, "refused_in_visits": visit}
+
+
 def recordings_made_ok(rc, letters, rec):
     """Every page has at least one recording chosen for the long runs."""
     pages = (rec or {}).get("pages", {})
@@ -784,6 +815,7 @@ class StageD(StageCD):
         super().__init__(prof, mode, run_name)
         self.pages = []
         self.w0 = None
+        self.login_log = f"{self.bulk}/logins.jsonl"
 
     def stage_phases(self):
         return (("pages", self.phase_pages), ("visits", self.phase_visits), ("tryout", self.phase_tryout),
@@ -821,11 +853,28 @@ class StageD(StageCD):
                 pass
             self.end_proc(p, timeout=10)
         self.sample("node", command=label, exit=-1 if rc is None else rc)
+        self.login_sample(label)
         return rc
+
+    def login_sample(self, label):
+        """The logins so far, counted after each command (numbers only)."""
+        lines = []
+        if os.path.exists(self.login_log):
+            with open(self.login_log) as f:
+                lines = f.readlines()
+        self.sample("login", command=label, **login_counts(lines, self.login_spec()["expect_status"]))
+
+    def log_http_login(self, recs):
+        """The stage's own HTTP login, in the login log beside the page's: its wall-clock time."""
+        if not recs:
+            return
+        t = (time.time() - (time.monotonic() - recs[0]["t_end"])) * 1000
+        with open(self.login_log, "a") as f:
+            f.write(json.dumps({"cmd": "http", "visit": -1, "t": int(t), "status": recs[0]["status"]}) + "\n")
 
     def write_config(self):
         cfg = {"base": mf.BASE_URL, "harness": HARNESS, "bulk": self.bulk, "settle_ms": 300,
-               "pages": self.pages, "login": self.login_spec(), "visits": self.n["visits"]}
+               "pages": self.pages, "login": self.login_spec(), "login_log": self.login_log, "visits": self.n["visits"]}
         fd = os.open(D_CONFIG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(cfg, f)
@@ -875,6 +924,7 @@ class StageD(StageCD):
         srv.start()
         srv.wait_ready(self.prof.p["ready_path"])
         recs = session_http.run_session(self.prof.p, mf.BASE_URL, self.creds)
+        self.log_http_login(recs)
         self.session_ok({"run": "pages"}, recs)
         self.pages = [p for p in self.page_list(recs) if not p.get("unresolved")]
         unresolved = len(self.page_list(recs)) - len(self.pages)

@@ -488,6 +488,13 @@ another status, a time-out), and that exit code, in the check and the `node` sam
 is all the outputs say about it: its message may hold a path, so it stays in the
 command's log in the bulk folder.
 
+Every login the stage sends (its own HTTP login, and each one a page's `fetch` sends)
+is logged with its time and status in the bulk folder. After each command a `login`
+sample counts them so far: how many, the largest number sent within any 60 seconds,
+how many were refused, and the first refusal's number, status and recorded visit. An
+application may limit how often one account logs in; these counts show whether a
+refusal came from such a limit.
+
 ## Deviation: the dump is older than the source
 
 The development database records fewer of the source's migration files than the
@@ -762,7 +769,8 @@ recorded one with the same first message, a connection with none left, and a
 connection still open at its stop. With `node` on the path, `stage_d.cjs` itself is
 loaded against a stand-in harness: the login it accepts (an opaque redirect only when
 the profile states a redirect), that the login flow leaves the login page only after
-the login's answer has been read, and the exit code of each kind of failure. Both stages then run their
+the login's answer has been read, that every login it sends is logged with its status,
+and the exit code of each kind of failure. Both stages then run their
 phases against stand-ins for the boundary, the server, the clock and random library's
 counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
 their summaries read what their phases write, that every line of both summaries is

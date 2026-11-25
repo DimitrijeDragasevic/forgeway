@@ -6,9 +6,9 @@
 //   node stage_d.cjs CONFIG run tryout|long ARGS... slice 4's run.js with ARGS
 //   node stage_d.cjs CONFIG table RUNS TRYOUT HAR OUT  counts of the tryout and the long runs, as JSON
 // CONFIG (written by stage_cd.py, mode 0600): base, harness, settle_ms, visits, login (the request the page's own fetch
-// sends), pages: [{ letter, path, target, title }]. The harness's pages are replaced by these, named by letter: the
-// login page (A, no target), and each page of the session (target: its path), reached by logging in from the login
-// page and then navigating to the target. Everything written goes to the run's bulk folder; OUT of table holds counts,
+// sends), login_log (where each login is logged), pages: [{ letter, path, target, title }]. The harness's pages are
+// replaced by these, named by letter: the login page (A, no target), and each page of the session (target: its path),
+// reached by logging in from the login page and then navigating to the target. Everything written goes to the run's bulk folder; OUT of table holds counts,
 // letters, mode keys, recording names and classes only.
 // A command that fails exits with the kind of its failure, since its message may hold a path and stays in the bulk
 // folder: 3 a request failed during a recorded visit, 4 a HAR entry with no response event, 5 an answered request
@@ -34,11 +34,20 @@ function loginFlow(target, login) {
         .then(r => r.arrayBuffer().then(() => { window.__mf = r.type === 'opaqueredirect' ? 300 : r.status; }))
         .catch(() => { window.__mf = -1; });
     }, login);
-    await t.after(() => window.__mf !== 0, L.NAV_VT_MS);
-    const status = await page.evaluate(() => window.__mf);
+    let status = 0;
+    try {
+      await t.after(() => window.__mf !== 0, L.NAV_VT_MS);
+      status = await page.evaluate(() => window.__mf);
+    } finally { logLogin(status); }
     if (!loginAccepted(status, login.expect_status)) throw new Error('login answered with status ' + status);
     await t.nav(L.BASE + target);
   };
+}
+// Each login the page's fetch sends, one JSON line in cfg.login_log (numbers and the command only): the command, the
+// recorded visit it was sent in (-1 outside the recording), the wall-clock time in ms and its status (0: no answer).
+let visitNow = -1;
+function logLogin(status) {
+  if (cfg.login_log) fs.appendFileSync(cfg.login_log, JSON.stringify({ cmd: command, visit: visitNow, t: Date.now(), status }) + '\n');
 }
 const loginAccepted = (status, expected) => status === expected || (status === 300 && expected >= 300 && expected < 400);
 
@@ -83,6 +92,7 @@ async function record(harDir, work) {
   for (let v = 0; v < cfg.visits; v++) for (const name of names) {
     fs.mkdirSync(path.join(work, name), { recursive: true });
     const file = path.join(work, name, `v${String(v).padStart(3, '0')}.har`);
+    visitNow = v;
     series[name].push({ visit: v, file, har: await recordVisit(name, file) });
   }
   const rec = { visits: cfg.visits, features: R.FEATURES.map(({ id, text }) => ({ id, text })), pages: {} };
