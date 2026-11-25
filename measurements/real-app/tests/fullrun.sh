@@ -142,10 +142,22 @@ rm -rf "$S/results/outside"
 # ------------------------------------------------------------------ stages C and D
 # Stage C on its own VM, created with its own data disk: the tools of slices 3 and 4 are
 # copied in, their setup runs once under its key, and the run is accepted to its own
-# folder. The stage leaves a recording and the server's output in the run's bulk folder in
-# the VM; neither reaches the host.
-# no_har DIR...: 1 when no recording and no server output is under any DIR.
-no_har() { [[ -z $(find "$@" \( -name '*.har' -o -name 'server-*.log' \) 2>/dev/null) ]] && echo 1 || echo 0; }
+# folder. The stage leaves its recording, the server's, the browser commands' and the
+# database's output and the page list in the run's bulk folder in the VM; none of it
+# reaches the host.
+# no_bulk DIR...: 1 when none of the bulk folder's kinds of file is under any DIR.
+no_bulk() {
+  [[ -z $(find "$@" \( -name '*.har' -o -name 'server-*.log' -o -name 'node-*.log' -o -name pages.json \
+    -o -name postgres.log \) 2>/dev/null) ]] && echo 1 || echo 0
+}
+probe=$WORK/no-bulk
+mkdir -p "$probe"; caught=$(no_bulk "$probe")
+for f in r1.har server-001.log node-discover.log pages.json postgres.log; do
+  mkdir -p "$probe/$f.d"; : > "$probe/$f.d/$f"; caught+=$(no_bulk "$probe"); rm -rf "$probe/$f.d"
+done
+rm -rf "$probe"
+result "$([[ $caught == 100000 ]] && echo 1 || echo 0)" \
+  "no_bulk: finds each of the bulk folder's kinds of file (recording, server, browser command and database logs, page list)"
 fullrun stage-c FAKE_VM_NAME=mf-real-app-cd FAKE_VM=absent FAKE_SETUP=needed FAKE_INSTALL=needed -- --stage c --quick
 result "$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/stage-c/quick"* && $VM_END == Stopped \
   && $(cat "$S/results/sample/stage-c/quick/summary.md" 2>/dev/null) == "Stage C, quick run: every check passed." \
@@ -159,14 +171,15 @@ key=$(cat "$FAKE/state/setup-cd" 2>/dev/null)
 windows=$(cat "$PRIVATE/out/route-windows.txt" 2>/dev/null)
 result "$([[ $key =~ ^[0-9a-f]{16}$ && -e $FAKE/vm/var/lib/mf/setup-cd-$key && $windows == *"setup-cd: window destinations 2"* ]] \
   && echo 1 || echo 0)" "stage-c: the setup of stages C and D runs once in its own counted window and leaves the marker that names its key"
-result "$([[ -s $FAKE/vm/data/private/sample/stage-c.bulk/har/A/r1.har && -s $FAKE/vm/data/private/sample/stage-c.bulk/server-001.log \
-  && $(no_har "$S" "$PRIVATE") == 1 ]] && echo 1 || echo 0)" \
-  "stage-c: the recording and the server's output in the run's bulk folder in the VM are not fetched to the host"
+bulk=$FAKE/vm/data/private/sample/stage-c.bulk
+result "$([[ -s $bulk/har/A/r1.har && -s $bulk/server-001.log && -s $bulk/node-discover.log && -s $bulk/pages.json \
+  && -s $bulk/postgres.log && $(no_bulk "$S" "$PRIVATE") == 1 ]] && echo 1 || echo 0)" \
+  "stage-c: the recording, the outputs and the page list in the run's bulk folder in the VM are not fetched to the host"
 rm -rf "$S/results/sample/stage-c"
 # Stage D on the same VM, whose setup is current: it is not run again.
 fullrun stage-d FAKE_VM_NAME=mf-real-app-cd FAKE_VM=running FAKE_VM_DIR="$WORK/fake/stage-c/vm" -- --stage d --quick
 result "$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/stage-d/quick"* && $VM_END == Running \
-  && ! -e $FAKE/state/setup-cd && $(no_har "$S" "$PRIVATE") == 1 ]] && echo 1 || echo 0)" \
+  && ! -e $FAKE/state/setup-cd && $(no_bulk "$S" "$PRIVATE") == 1 ]] && echo 1 || echo 0)" \
   "stage-d: a quick run of stage D on the VM stage C set up is accepted to results/sample/stage-d/quick without a second setup"
 rm -rf "$S/results/sample/stage-d"
 # A changed slice 3 changes the key: the setup runs again.

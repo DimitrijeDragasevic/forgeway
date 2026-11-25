@@ -802,7 +802,8 @@ outside one. Its scenarios:
   and D run once in its own counted window and its marker named by its key, the
   results in `results/sample/stage-c/quick/` and the stage named in `host.txt`, and
   the recording and the server's log the stage left in the bulk folder in the VM not
-  fetched (no HAR file or server log reaches the host in any scenario); a quick run
+  fetched (no HAR file, page list, or server, browser command or database log
+  reaches the host in any scenario, a check shown to find each of them); a quick run
   of stage D on that VM, which does not run the setup again; a change to slice 3's
   sources, which changes the key and runs the setup again; and a profile whose
   `notes_dir` is inside the repository, refused with no folder made in it;

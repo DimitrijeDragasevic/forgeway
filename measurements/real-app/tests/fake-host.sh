@@ -109,8 +109,9 @@ shift 4; [[ ${1:-} == -- ]] && shift
 cmd=$1; shift
 
 # The stage unit: writes what mf.py stage-a (or stage_cd.py stage-c or stage-d) leaves
-# behind; stages C and D also leave a recording and the server's output in the run's bulk
-# folder, which only the VM's scrub removes. The planted catalog name is put together
+# behind; stages C and D also leave a recording, the server's, a browser command's and
+# the database's output and the page list in the run's bulk folder, which only the VM's
+# scrub removes. The planted catalog name is put together
 # here, so that no slice file holds it and the tree scan stays clean.
 stage() {
   local line=$1 vr=$2 name run mode rc=0 out priv n planted=qzx letter
@@ -124,6 +125,7 @@ stage() {
   echo "$letter" > "$st/stage-letter"
   if [[ $letter != A ]]; then
     mkdir -p "$priv.bulk/har/A"; echo '{}' > "$priv.bulk/har/A/r1.har"; echo 'listening' > "$priv.bulk/server-001.log"
+    echo 'done' > "$priv.bulk/node-discover.log"; echo '[]' > "$priv.bulk/pages.json"; echo 'ready' > "$priv.bulk/postgres.log"
   fi
   date '+%Y-%m-%d %H:%M:%S' > "$st/stage-time"
   [[ ${FAKE_POWER_END:-} != battery ]] || touch "$st/power-battery"
