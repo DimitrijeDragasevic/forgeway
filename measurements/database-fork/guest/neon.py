@@ -5,7 +5,6 @@ the btrfs data disk under /mnt/data/neon. Every unit branches a source from the 
 compute on it, so a Neon unit starts from the same kind of state as a btrfs unit: a source made from the golden
 copy, scanned once. Images are pinned by digest in neon/docker-compose.yml and neon/compute_wrapper/Dockerfile.
 """
-import glob
 import json
 import os
 import secrets
@@ -322,37 +321,42 @@ class NeonEnv:
         self.drop(src)
 
     def loaded(self, b, rep, med_s):
+        """As bench.py's loaded unit, with the same window placement: the fork after b.load_wait of load."""
         exp = "loaded"
         src = self.new_source(b)
         self.connect(src)
-        ramp = self.p["ramp_s"]
-        wait = ramp + 1.5 * med_s
+        wait = b.load_wait(med_s)
         total = int(wait + max(5 * med_s, 10) + 10)
         prefix = f"{b.logs}/npgl"
-        for old in glob.glob(prefix + ".*"):
-            os.remove(old)
-        shift0 = time.time_ns() - time.monotonic_ns()
-        start = mono_ns()
-        pb = subprocess.Popen([C.pgbin("pgbench"), "-n", "-c", "4", "-j", "4", "-T", str(total), "-l", f"--log-prefix={prefix}", DB],
-                              env=src.target.server.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=b.logs)
+        pb, shift0, start = b.start_load(total, src.target.server.env(), prefix)
         time.sleep(wait)
         lsn0 = src.target.server.lsn()
         t0 = mono_ns()
         f, el, err = self.fork(src, f"loaded_{rep}")
         t1 = mono_ns()
+        end = t0 + (el if el is not None else t1 - t0)
+        b.span = (start, end)
         pb.wait()
+        ended_first = el is not None and end > start + total * 10**9
         if el is None:
             b.rec("neon", exp, rep, "failed", 1, "flag", b.rec.err_note(err))
         else:
-            b.rec("neon", exp, rep, "time_to_answer_ms", ms(el), "ms", "source running pgbench -c4 -j4 during the fork")
-            b.rec("neon", exp, rep, "wal_at_fork_bytes", f.target.server.lsn() - lsn0 + src.target.server.lsn() - lsn0, "bytes", "includes the load's own WAL")
+            b.rec("neon", exp, rep, "time_to_answer_ms", ms(el), "ms",
+                  "load ended before the fork answered" if ended_first else "source running pgbench -c4 -j4 during the fork")
+            b.rec("neon", exp, rep, "wal_fork_start_to_load_end_bytes", f.target.server.lsn() - lsn0 + src.target.server.lsn() - lsn0,
+                  "bytes", "LSN advance from just before the fork to the end of the load, the load's own WAL included")
             inv = C.invariant(f.target)
             b.rec("neon", exp, rep, "consistent", int(inv == "ok"), "flag", "" if inv == "ok" else inv)
-        end = t0 + (el if el is not None else t1 - t0)
-        b.window("neon", exp, rep, prefix, (t0 + shift0) // 1000, (end + shift0) // 1000, (start + shift0) // 1000 + ramp * 10**6)
+        b.last_L["neon"] = b.window("neon", exp, rep, prefix, (t0 + shift0) // 1000, (end + shift0) // 1000,
+                                    (start + shift0) // 1000 + self.p["ramp_s"] * 10**6)
         if f is not None:
             self.drop(f)
         src.driver.close()
+        self.drop(src)
+
+    def loaded_nofork(self, b, rep, med_s):
+        src = self.new_source(b)
+        b.nofork_windows({"neon": b.load_wait(med_s)}, "loaded_nofork", rep, src.target.server.env(), f"{b.logs}/npgl")
         self.drop(src)
 
     def series(self, b, mode, rep):
@@ -417,16 +421,22 @@ class NeonEnv:
             for r in range(1, R + 1):
                 for u in (["neon_source", "neon"] if r % 2 else ["neon", "neon_source"]):
                     log(f"{b.subject}: neon idle_ckpt {u} {r}/{R}")
-                    self.baseline(b, r) if u == "neon_source" else self.unit(b, r, "ckpt")
+                    if u == "neon_source":
+                        self.baseline(b, r)
+                    else:   # a Neon fork has deadlines on the wall clock (HTTP and container timeouts)
+                        b.clocked(f"neon idle_ckpt {r}", lambda: self.unit(b, r, "ckpt"), only_on_failure=True)
             for r in range(1, R + 1):
                 log(f"{b.subject}: neon idle_dirty {r}/{R}")
-                self.unit(b, r, "dirty")
+                b.clocked(f"neon idle_dirty {r}", lambda: self.unit(b, r, "dirty"), only_on_failure=True)
             times = [float(row["value"]) for row in _rows(b) if row["method"] == "neon" and row["experiment"] == "idle_ckpt"
                      and row["metric"] == "time_to_answer_ms"]
             med = (sorted(times)[len(times) // 2] / 1000) if times else 5
             for r in range(1, R + 1):
+                b.last_L = {}
                 log(f"{b.subject}: neon loaded {r}/{R}")
-                self.loaded(b, r, med)
+                b.clocked(f"neon loaded {r}", lambda: self.loaded(b, r, med))
+                log(f"{b.subject}: neon loaded without a fork {r}/{R}")
+                b.clocked(f"neon loaded_nofork {r}", lambda: self.loaded_nofork(b, r, med))
             for r in range(1, R + 1):
                 for mode in ("fan_running", "fan_stopped", "chain")[r % 3:] + ("fan_running", "fan_stopped", "chain")[:r % 3]:
                     log(f"{b.subject}: neon series {mode} {r}/{R}")

@@ -6,17 +6,26 @@ usage: check.py SUBJECT_DIR [--min-n N] [--no-neon]     checks SUBJECT_DIR/raw.c
 
 Rules:
   failed       any row with metric `failed` (a fork that did not answer, under load or not, a write test that
-               printed no result, a run that stopped); a refusal under load is recorded as `refused` and passes
-               only when its note is PostgreSQL's own message
+               printed no result, a unit whose clock stepped twice, a run that stopped); a refusal under load is
+               recorded as `refused` and passes only when its note is PostgreSQL's own message (loaded_outcome)
   verified     every `complete`, `independent` and `consistent` flag is 1 (`consistent` of method 4b, a
                non-atomic copy of a live data directory, is a result and is not gated)
   series       a series ended by anything other than a stated physical limit or its planned length
-  count        every metric of the unit experiments, and every series' fork count, has at least N values
-  disk         no disk figure is below minus the noise floor; in units with an idle source the data growth
-               from before the fork to after the writes equals the data space freed by dropping the fork, within
-               the floor (metadata is reported only: the writes grow btrfs trees that no drop gives back)
-The noise floor of a quantity (allocated data, allocated metadata, exclusive bytes) is the largest absolute
-difference between two readings taken with nothing in between (the `control` rows), and at least FLOOR_MIN.
+  count        every metric of the unit experiments, and every series' fork count, has at least N values (under
+               load: answers and refusals together, and the source's window figures)
+  control      no control difference (two readings with nothing in between) is larger than CONTROL_BOUND
+  disk         no disk figure is below minus the noise floor (left_on_source is a result and is not gated)
+  accounting   in units with an idle source (and the never-forked baseline), every data byte stays accounted for
+               by file: the data allocated that no file references does not change between any two readings
+               (unacc_change_*), nothing is left anywhere but in the source cluster once the fork is dropped
+               (left_elsewhere_bytes) and no file of the fork is left (fork_files_left). The data growth after the
+               writes then differs from the space freed by the drop by exactly what the unit left in the source
+               cluster, recorded as its transaction status (left_src_xact_bytes) and the rest (left_src_other_bytes)
+  repeated     a unit repeated because the guest clock stepped keeps its first attempt under `<experiment>_repeated`,
+               which is not gated or counted but must carry the step (clock_step_us)
+The noise floor of a quantity (allocated data, allocated metadata, exclusive bytes, Neon directory sizes) is the
+largest absolute control difference. The accounting differences have no tolerance: both readings count the same
+extents (btrfs's data allocation, and compsize's count of the extents the files reference, each extent once).
 """
 import csv
 import os
@@ -24,12 +33,14 @@ import re
 import sys
 from collections import defaultdict
 
-UNIT_EXPERIMENTS = ("idle_ckpt", "idle_dirty", "loaded", "control")
+UNIT_EXPERIMENTS = ("idle_ckpt", "idle_dirty", "loaded", "loaded_nofork", "control")
+LOADED = ("dump", "wal_log", "file_clone", "snap", "cpreflink")
 EXPECTED = {   # (experiment, method): metric that must have N values; loaded counts answers and refusals together
     ("idle_ckpt", "source"): "write_tps",
     **{("idle_ckpt", m): "time_to_answer_ms" for m in ("dump", "wal_log", "file_copy", "file_clone", "snap")},
     **{("idle_dirty", m): "time_to_answer_ms" for m in ("dump", "wal_log", "file_copy", "file_clone", "snap")},
-    **{("loaded", m): "answered_or_refused" for m in ("dump", "wal_log", "file_clone", "snap", "cpreflink")},
+    **{("loaded", m): "answered_or_refused" for m in LOADED},
+    **{("loaded_nofork", m): "src_tps_window" for m in LOADED},
     **{(f"series_{mode}", m): "forks_made" for m, mode in (
         ("dump", "fan"), ("dump", "chain"), ("wal_log", "fan"), ("wal_log", "chain"), ("file_copy", "fan"),
         ("file_copy", "chain"), ("file_clone", "fan"), ("file_clone", "chain"), ("snap", "fan_running"),
@@ -37,10 +48,25 @@ EXPECTED = {   # (experiment, method): metric that must have N values; loaded co
 }
 EXPECTED_NEON = {("idle_ckpt", "neon"): "time_to_answer_ms", ("idle_ckpt", "neon_source"): "write_tps",
                  ("idle_dirty", "neon"): "time_to_answer_ms", ("loaded", "neon"): "answered_or_refused",
+                 ("loaded_nofork", "neon"): "src_tps_window",
                  **{(f"series_{m}", "neon"): "forks_made" for m in ("fan_running", "fan_stopped", "chain")}}
 REFUSAL_RE = re.compile(r'^source database "[a-z0-9_]+" is being accessed by other users'
                         r'( \(There (is|are) \d+ other sessions? using the database\.\))?$')
-FLOOR_MIN = 1 << 20     # 1 MiB: smaller than one 8 KiB page per table of the smallest subject is not resolvable here
+# The largest control difference each quantity may have before the subject is rejected. The quick runs saw at
+# most one 4 KiB data block, one 16 KiB metadata node and nothing else; each bound allows four times that (one
+# node for exclusive bytes and Neon sizes) and stays below the smallest disk figure the summary reports (20 KiB).
+CONTROL_BOUND = {"data": 16384, "meta": 65536, "excl": 16384, "neon": 16384}
+ACCOUNTED = ("idle_ckpt", "control")   # experiments whose accounting is gated
+
+
+def loaded_outcome(answered, fork_made, err):
+    """What a fork attempt under load counts as: 'answered'; 'refused' when no fork was made and the error is
+    PostgreSQL's refusal to copy a template that other sessions use; anything else 'failed'."""
+    if answered:
+        return "answered"
+    if not fork_made and REFUSAL_RE.match(" ".join((err or "").split())):
+        return "refused"
+    return "failed"
 
 
 def quantity(metric):
@@ -66,7 +92,7 @@ def floors(rows):
             q = "excl" if m == "control_excl_bytes" else quantity(m)
             if q:
                 fl[q] = max(fl[q], abs(int(r["value"])))
-    return {q: max(v, FLOOR_MIN) for q, v in fl.items()}
+    return fl
 
 
 def check(rows, min_n, neon=True):
@@ -74,10 +100,17 @@ def check(rows, min_n, neon=True):
     if not rows:
         return ["no results were recorded"]
     fl = floors(rows)
+    for q, v in fl.items():
+        if v > CONTROL_BOUND[q]:
+            bad.append(f"a {q} control difference of {v} bytes is above its bound {CONTROL_BOUND[q]}")
     count = defaultdict(int)
+    repeated = defaultdict(set)
     for r in rows:
         m, e, k, v = r["method"], r["experiment"], r["metric"], r["value"]
         where = f"{m} {e} rep {r['rep']}" + (f" k {r['k']}" if r["k"] else "")
+        if e.endswith("_repeated"):
+            repeated[(m, e, r["rep"])].add(k)
+            continue
         if k == "failed":
             bad.append(f"{where}: failed: {r['note']}")
         elif k == "refused" and not REFUSAL_RE.match(r["note"]):
@@ -88,6 +121,8 @@ def check(rows, min_n, neon=True):
             bad.append(f"{where}: the fork is not a consistent point in time ({r['note']})")
         elif k == "forks_made" and not r["note"].startswith(("limit: ", "planned: ")):
             bad.append(f"{where}: series ended by {r['note']!r}, not by a physical limit or its planned length")
+        elif e in ACCOUNTED and (k.startswith("unacc_change_") or k in ("left_elsewhere_bytes", "fork_files_left")) and v != "0":
+            bad.append(f"{where}: {k} = {v}, not 0: data on the disk is not accounted for by the source cluster")
         q = quantity(k)
         if q and e != "control" and "left_on_source" not in k and int(v) < -fl[q]:
             bad.append(f"{where}: {k} = {v}, below minus the noise floor {fl[q]}")
@@ -97,6 +132,9 @@ def check(rows, min_n, neon=True):
                 count[(e, m, "answered_or_refused")] += 1
         if e.startswith("series_") and k == "forks_made":
             count[(e, m, k)] += 1
+    for (m, e, rep), ks in sorted(repeated.items()):
+        if "clock_step_us" not in ks:
+            bad.append(f"{m} {e} rep {rep}: a repeated unit without the clock step it was repeated for")
     for (e, m, k), n in sorted(count.items()):
         # under load a method may answer in some repetitions and be refused in others: what must reach N there
         # is answers and refusals together (EXPECTED) and the source's window figures, recorded either way
@@ -107,17 +145,6 @@ def check(rows, min_n, neon=True):
     for (e, m), k in {**EXPECTED, **(EXPECTED_NEON if neon else {})}.items():
         if count[(e, m, k)] < min_n:
             bad.append(f"{m} {e}: {k} has {count[(e, m, k)]} values, fewer than {min_n}")
-    # data growth after writes against data space freed by the drop, per idle unit. Metadata is reported, not
-    # checked: the writes' WAL and the source's own trees grow btrfs metadata that no drop gives back.
-    by_unit = defaultdict(dict)
-    for r in rows:
-        if r["experiment"] == "idle_ckpt" and r["metric"].startswith("alloc_data_"):
-            by_unit[(r["method"], r["rep"])][r["metric"]] = int(r["value"])
-    for (m, rep), d in sorted(by_unit.items()):
-        g, f = d.get("alloc_data_after_writes_bytes"), d.get("alloc_data_freed_on_drop_bytes")
-        if g is not None and f is not None and abs(g - f) > fl["data"]:
-            bad.append(f"{m} idle_ckpt rep {rep}: data growth {g} and space freed on drop {f} differ by more than "
-                       f"the noise floor {fl['data']}")
     return bad
 
 
@@ -141,11 +168,17 @@ def _good(min_n):
                 add(m, e, rep, k, 12.5)
     for rep in range(1, min_n + 1):
         add("snap", "control", rep, "alloc_data_control_bytes", 4096)
+        add("snap", "control", rep, "unacc_change_control_bytes", 0)
         add("snap", "idle_ckpt", rep, "alloc_data_after_writes_bytes", 50_000_000)
-        add("snap", "idle_ckpt", rep, "alloc_data_freed_on_drop_bytes", 50_000_000 - 4096)
+        add("snap", "idle_ckpt", rep, "alloc_data_freed_on_drop_bytes", 50_000_000 - 73_728)
+        add("snap", "idle_ckpt", rep, "left_src_other_bytes", 73_728)
+        for k in ("unacc_change_after_writes_bytes", "unacc_change_after_drop_bytes", "left_elsewhere_bytes", "fork_files_left"):
+            add("snap", "idle_ckpt", rep, k, 0)
         add("snap", "idle_ckpt", rep, "complete", 1)
         add("snap", "idle_ckpt", rep, "independent", 1)
         add("snap", "loaded", rep, "consistent", 1)
+        add("snap", "loaded", rep, "alloc_data_left_on_source_bytes", 100_000_000)
+        add("cpreflink", "loaded", rep, "consistent", 1)
     return rows
 
 
@@ -154,9 +187,10 @@ def selftest():
     n = 3
     good = _good(n)
     assert check(good, n) == [], check(good, n)
-    def mutated(fn):
+    def mutated(*fns):
         rows = copy.deepcopy(good)
-        fn(rows)
+        for fn in fns:
+            fn(rows)
         return rows
     def setv(match, value=None, note=None):
         def fn(rows):
@@ -175,9 +209,8 @@ def selftest():
             rows.append(dict(dict(subject="t", rep="1", k="", unit="", note="", value="1"), **kw))
         return fn
     loaded_dump = {"method": "dump", "experiment": "loaded", "metric": "time_to_answer_ms", "rep": "1"}
-    cases = {
-        "a fork under load that never answered": mutated(lambda rows: (drop(loaded_dump)(rows), append(
-            method="dump", experiment="loaded", metric="failed", note="no answer before the deadline")(rows))),
+    refusal = 'source database "bench" is being accessed by other users (There are 4 other sessions using the database.)'
+    must_fail = {
         "a refusal without PostgreSQL's message": mutated(append(method="wal_log", experiment="loaded", metric="refused",
                                                                  note="something else")),
         "a series cut short by an error": mutated(setv({"method": "snap", "experiment": "series_chain", "metric": "forks_made"},
@@ -186,28 +219,58 @@ def selftest():
                                                            "metric": "time_to_answer_ms", "rep": "2"})),
         "a metric of a unit experiment with fewer than N values": mutated(append(method="dump", experiment="idle_ckpt",
                                                                                  metric="write_tps", value="100")),
+        "a no-fork window figure with fewer than N values": mutated(drop({"method": "snap", "experiment": "loaded_nofork",
+                                                                         "metric": "src_tps_window", "rep": "1"})),
         "a fork missing rows": mutated(setv({"metric": "complete"}, 0)),
         "a fork not independent": mutated(setv({"metric": "independent"}, 0)),
-        "an inconsistent fork under load": mutated(setv({"metric": "consistent"}, 0)),
-        "a negative disk figure": mutated(setv({"metric": "alloc_data_after_writes_bytes"}, -(2 << 20))),
-        "growth and freed space that disagree": mutated(setv({"metric": "alloc_data_freed_on_drop_bytes"}, 10_000_000)),
+        "an inconsistent fork under load": mutated(setv({"method": "snap", "metric": "consistent"}, 0)),
+        "a negative disk figure": mutated(setv({"metric": "alloc_data_after_writes_bytes"}, -8192)),
+        "a control difference above its bound, however large the figures": mutated(
+            setv({"metric": "alloc_data_control_bytes"}, CONTROL_BOUND["data"] + 4096)),
+        "data no file accounts for, appearing during the unit": mutated(setv({"metric": "unacc_change_after_drop_bytes"}, 4096)),
+        "data no file accounts for, appearing between two control readings": mutated(setv({"metric": "unacc_change_control_bytes"}, -4096)),
+        "data left elsewhere than in the source cluster": mutated(setv({"metric": "left_elsewhere_bytes"}, 4096)),
+        "a file of the fork left after the drop": mutated(setv({"metric": "fork_files_left"}, 1)),
+        "a repeated unit without the clock step it was repeated for": mutated(append(
+            method="dump", experiment="loaded_repeated", metric="time_to_answer_ms", value="5")),
         "a run that stopped": mutated(append(method="-", experiment="run", rep="-", metric="failed", note="Fatal")),
         "no rows at all": [],
     }
+    must_pass = {
+        "values within the floor and a recorded refusal": mutated(
+            setv({"metric": "alloc_data_after_writes_bytes"}, -4096), drop(loaded_dump),
+            append(method="dump", experiment="loaded", metric="refused", note=refusal)),
+        "an inconsistent copy of a live data directory (cpreflink) is a result": mutated(
+            setv({"method": "cpreflink", "metric": "consistent"}, 0)),
+        "space left on the source below minus the floor is a result": mutated(
+            setv({"metric": "alloc_data_left_on_source_bytes"}, -(2 << 20))),
+        "a loaded figure other than answers, refusals and the window may have fewer than N values": mutated(
+            drop({"method": "snap", "experiment": "loaded", "metric": "consistent", "rep": "1"})),
+        "a repeated unit with its clock step, whatever its first attempt recorded": mutated(
+            append(method="neon", experiment="idle_ckpt_repeated", metric="failed", note="no answer before the deadline"),
+            append(method="neon", experiment="idle_ckpt_repeated", metric="clock_step_us", value="150000")),
+    }
     ok = True
-    for name, rows in cases.items():
+    for name, rows in must_fail.items():
         res = check(rows, n)
         print(f"{'ok  ' if res else 'MISS'} {name}: {res[0] if res else 'not caught'}")
         ok &= bool(res)
-    # a near-zero negative within the floor and a recorded refusal pass
-    fine = mutated(lambda rows: (setv({"metric": "alloc_data_after_writes_bytes"}, -4096)(rows),
-                                 setv({"metric": "alloc_data_freed_on_drop_bytes"}, -8192)(rows),
-                                 drop(loaded_dump)(rows),
-                                 append(method="dump", experiment="loaded", metric="refused",
-                                        note='source database "bench" is being accessed by other users (There are 4 other sessions using the database.)')(rows)))
-    res = check(fine, n)
-    print(f"{'ok  ' if not res else 'MISS'} values within the floor and a recorded refusal pass: {res[:1]}")
-    ok &= not res
+    for name, rows in must_pass.items():
+        res = check(rows, n)
+        print(f"{'ok  ' if not res else 'MISS'} passes: {name}{': ' + res[0] if res else ''}")
+        ok &= not res
+    outcomes = {   # (answered, fork made, error): outcome under load
+        "an answer": ((True, True, None), "answered"),
+        "PostgreSQL's refusal, no fork made": ((False, False, refusal), "refused"),
+        "PostgreSQL's refusal over several lines": ((False, False, refusal.replace(" (", "\n(")), "refused"),
+        "the refusal's text after a fork was made (it then never answered)": ((False, True, refusal), "failed"),
+        "another error, no fork made": ((False, False, "server closed the connection unexpectedly"), "failed"),
+        "no answer before the deadline": ((False, True, "no answer before the deadline"), "failed"),
+    }
+    for name, (args, want) in outcomes.items():
+        got = loaded_outcome(*args)
+        print(f"{'ok  ' if got == want else 'MISS'} under load, {name} is {want}: {got}")
+        ok &= got == want
     return 0 if ok else 1
 
 

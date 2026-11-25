@@ -4,12 +4,11 @@
 usage: bench.py OUTDIR SUBJECT [--quick] [--no-neon]
   SUBJECT is pgbench:<name>:<scale>, dump:<name>:<path to a custom-format pg_dump file> or
   synthetic:<name>:<rows> (a small dump made in the VM). OUTDIR gets raw.csv, summary.md, checks.txt,
-  versions.txt, disk-after-clean.txt and, for a dump, leakcheck.txt. Exit 0 only when the run finished and
+  versions.txt, disk-after-clean.txt, clock-steps.csv and, for a dump, leakcheck.txt. Exit 0 only when the run finished and
   every check passed. Methods (README.md has the table): dump, wal_log, file_copy, file_clone, snap, cpreflink, neon.
 """
 import argparse
 import glob
-import hashlib
 import os
 import re
 import secrets
@@ -23,6 +22,7 @@ import traceback
 
 import psycopg
 
+import check
 import common as C
 from common import Fatal, Server, Target, log, mono_ns, ms, run, sudo
 
@@ -67,10 +67,13 @@ class Bench:
         self.out, self.subject, self.kind, self.arg, self.p = out, subject, kind, arg, p
         self.base = f"{C.MNT}/mf/{subject}"
         self.golden, self.src_dir = f"{self.base}/golden", f"{self.base}/src"
-        self.forks_dir, self.logs = f"{self.base}/forks", f"{self.base}/logs"
+        self.forks_dir = f"{self.base}/forks"
+        # server and pgbench logs live on the root disk: on the data disk they would be counted in its allocation
+        self.logs = os.path.expanduser(f"~/mf-work/{subject}/logs")
         self.errdir = f"{C.MNT}/mf/guest-only/{subject}"   # never copied out of the VM
         os.makedirs(out, exist_ok=True)
-        os.makedirs(self.logs, exist_ok=True)
+        shutil.rmtree(self.logs, ignore_errors=True)
+        os.makedirs(self.logs)
         self.rec = C.Rec(f"{out}/raw.csv", subject, kind in ("dump", "synthetic"), self.errdir)
         self.src = Server(C.SRC_PORT, datadir=self.src_dir, logfile=f"{self.logs}/src.log")
         self.srcT = Target(self.src, C.DB, "source")
@@ -79,6 +82,9 @@ class Bench:
         self.next_port = C.SRC_PORT + 1
         self.db_bytes = 0
         self.idle_median = {}
+        self.clock = None         # C.ClockWatch, set by main
+        self.span = None          # monotonic span of the current unit that a clock step would disturb
+        self.last_L = {}          # fork window (us) of each loaded method in the current repetition
 
     # ------------------------------------------------------------ clusters
     def start_cluster(self, datadir, logfile):
@@ -128,13 +134,14 @@ class Bench:
     def datadirs(self):
         return [self.src_dir] + [f.datadir for f in self.forks]
 
-    def reading(self):
+    def reading(self, full=False):
+        """An allocation reading (C.alloc_reading); full adds the accounting by file."""
         # The driver's backend keeps open the WAL segment it last wrote to, also after a checkpoint has removed it,
         # and btrfs keeps the segment's extents allocated while it is open: up to ~30 MB of WAL counted as data
         # (seen with FILE_COPY, whose few WAL records leave the driver on an old segment). Closed while reading.
         had = self.driver is not None
         self.close_driver()
-        r = C.alloc_reading(self.servers(), self.datadirs())
+        r = C.alloc_reading(self.servers(), self.datadirs(), self.src_dir if full else None)
         if had:
             self.driver = self.src.conn("postgres")
         return r
@@ -418,6 +425,81 @@ class Bench:
         self.rec(method, exp, rep, f"alloc_data_{metric}_bytes", b["data"] - a["data"], "bytes", note, k=k)
         self.rec(method, exp, rep, f"alloc_meta_{metric}_bytes", b["meta"] - a["meta"], "bytes", note, k=k)
 
+    def rec_unacc(self, method, exp, rep, metric, a, b):
+        self.rec(method, exp, rep, f"unacc_change_{metric}_bytes", b["unacc"] - a["unacc"], "bytes",
+                 "change of the data allocated that no file on the data disk references")
+
+    def rec_left(self, method, exp, rep, a, b):
+        """What the unit left on the data disk, by where it is (C.alloc_reading)."""
+        for part, note in (("src_xact", "the source cluster's transaction status (pg_xact, pg_subtrans, pg_multixact)"),
+                           ("src_other", "the rest of the source cluster, WAL excluded"),
+                           ("elsewhere", "the data disk outside the source cluster, WAL excluded")):
+            self.rec(method, exp, rep, f"left_{part}_bytes", b[part] - a[part], "bytes", note)
+
+    def clocked(self, label, fn, only_on_failure=False):
+        """Run a unit; run it again once when the guest clock stepped inside the span it set in self.span (else
+        the whole unit), and with only_on_failure only when the unit also recorded a failure. The first
+        attempt's rows are kept under `<experiment>_repeated` with the step (clock_step_us). A step in the second
+        attempt of a unit that is repeated on any step fails the unit; a failure with no step stays a failure."""
+        for attempt in (1, 2):
+            self.clock.unit, self.span = label, None
+            m0 = mono_ns()
+            self.rec.hold()
+            try:
+                fn()
+            except BaseException:
+                self.rec.release()
+                raise
+            a, b = self.span or (m0, mono_ns())
+            steps = self.clock.between(a, b)
+            held = self.rec.held
+            failed = any(r[5] == "failed" for r in held)
+            if not steps or (only_on_failure and not failed):
+                self.rec.release()
+                return
+            step_us = sum(st[2] for st in steps) // 1000
+            if attempt == 2:
+                self.rec.release()
+                if not only_on_failure:
+                    self.rec("-", "clock", "-", "failed", 1, "flag",
+                             f"{label}: the guest clock stepped in both attempts ({step_us} us in the second)")
+                return
+            for m, e, rp in sorted({(r[1], r[2], r[3]) for r in held}):
+                self.rec(m, e, rp, "clock_step_us", step_us, "us", f"{label}: the guest clock stepped inside the unit; repeated")
+            self.rec.release("_repeated")
+            log(f"{self.subject}: {label}: the guest clock stepped by {step_us} us; repeating the unit")
+
+    def load_wait(self, med_s):
+        """Seconds from the start of the load to the fork: the ramp, then room for a reference window as long as
+        a refusal's 5 s wait, or 1.5 idle medians when that is longer."""
+        return self.p["ramp_s"] + max(1.5 * med_s, REF_MIN_S)
+
+    def start_load(self, total, env, prefix):
+        """pgbench -c4 -j4 for `total` seconds with a per-transaction log; returns (process, wall-clock offset
+        read just before the start, monotonic start)."""
+        for old in glob.glob(prefix + ".*"):
+            os.remove(old)
+        shift0 = time.time_ns() - time.monotonic_ns()
+        start = mono_ns()
+        pb = subprocess.Popen([C.pgbin("pgbench"), "-n", "-c", "4", "-j", "4", "-T", str(total), "-l", f"--log-prefix={prefix}", C.DB],
+                              env=env, stdout=subprocess.DEVNULL, stderr=open(f"{prefix}-stderr.txt", "w"), cwd=self.logs)
+        return pb, shift0, start
+
+    def nofork_windows(self, method_waits, exp, rep, env, prefix):
+        """The loaded unit without a fork: the same load from a fresh source, and for each method the fork and
+        reference windows its loaded unit in this repetition had (as long after the load's start, as long)."""
+        place = {m: (w, self.last_L[m]) for m, w in method_waits.items() if m in self.last_L}
+        if not place:
+            return
+        total = int(max(w + L / 1e6 for w, L in place.values())) + 10
+        pb, shift0, start = self.start_load(total, env, prefix)
+        pb.wait()
+        self.span = (start, mono_ns())
+        epoch0 = (start + shift0) // 1000
+        for m, (w, L) in place.items():
+            a = epoch0 + int(w * 1e6)
+            self.window(m, exp, rep, prefix, a, a + L, epoch0 + self.p["ramp_s"] * 10**6)
+
     # ------------------------------------------------------------ experiments
     def harness(self):
         """Fixed cost of the timing path itself: the same first-answer poll against the source, no fork."""
@@ -431,14 +513,17 @@ class Bench:
         """The source never forked, with the same preparation and steps as a fork unit."""
         exp = "idle_ckpt"
         self.prep()
-        u0 = self.reading()
-        u0b = self.reading()
+        u0 = self.reading(full=True)
+        u0b = self.reading(full=True)
         self.rec_alloc("source", "control", rep, "control", u0, u0b, "two readings with nothing in between")
+        self.rec_unacc("source", "control", rep, "control", u0, u0b)
         C.rowcount_hash(self.srcT)
         self.src.q(C.DB, "INSERT INTO fork_marker VALUES ('baseline') RETURNING 1")
         self.write_test(self.srcT, "source", exp, rep)
-        u1 = self.reading()
+        u1 = self.reading(full=True)
         self.rec_alloc("source", exp, rep, "after_writes", u0, u1, "growth of a database that was never forked")
+        self.rec_unacc("source", exp, rep, "after_writes", u0, u1)
+        self.rec_left("source", exp, rep, u0, u1)
 
     def idle_unit(self, method, rep, cond, rec=True):
         exp = f"idle_{cond}"
@@ -446,10 +531,11 @@ class Bench:
         disk = cond == "ckpt"
         self.prep(scan=cond != "pristine")
         if disk:
-            u0 = self.reading()
-            u0b = self.reading()
+            u0 = self.reading(full=rec)
+            u0b = self.reading(full=rec)
             if rec:
                 self.rec_alloc(method, "control", rep, "control", u0, u0b, "two readings with nothing in between")
+                self.rec_unacc(method, "control", rep, "control", u0, u0b)
         if cond == "dirty":
             C.pgbench(self.srcT, ["-n", "-c", "4", "-j", "4", "-T", str(self.p["dirty_s"])], f"{self.logs}/dirty.txt")
         self.wait_idle(self.src, C.DB)
@@ -463,9 +549,10 @@ class Bench:
         R(method, exp, rep, "time_to_answer_ms", ms(el), "ms", "")
         R(method, exp, rep, "wal_at_fork_bytes", self.wal_since(f, lsn0), "bytes", "LSN advance on every server involved")
         if disk and rec:
-            uf = self.reading()
+            uf = self.reading(full=True)
             ex = C.exclusive_bytes(f.files)
             self.rec_alloc(method, exp, rep, "at_fork", u0, uf)
+            self.rec_unacc(method, exp, rep, "at_fork", u0, uf)
             self.rec(method, exp, rep, "excl_at_fork_bytes", ex, "bytes", "btrfs filesystem du exclusive, fork data files, WAL excluded")
             C.fs_sync()
             self.rec(method, "control", rep, "control_excl_bytes", C.exclusive_bytes(f.files) - ex, "bytes",
@@ -474,64 +561,69 @@ class Bench:
             self.verify(f, self.srcT, exp, rep)
         if disk and rec:
             self.write_test(f.target, method, exp, rep)
-            u1 = self.reading()
+            u1 = self.reading(full=True)
             self.rec(method, exp, rep, "excl_after_writes_bytes", C.exclusive_bytes(f.files), "bytes", "")
             self.rec_alloc(method, exp, rep, "after_writes", u0, u1, "growth from before the fork to after the write test")
+            self.rec_unacc(method, exp, rep, "after_writes", u0, u1)
         self.drop(f)
         if disk and rec:
-            u2 = self.reading()
+            u2 = self.reading(full=True)
             self.rec_alloc(method, exp, rep, "freed_on_drop", u2, u1, "allocation released by dropping the fork")
+            self.rec_unacc(method, exp, rep, "after_drop", u0, u2)
+            self.rec_left(method, exp, rep, u0, u2)
+            left = sum(os.path.lexists(x) for x in f.files + ([f.datadir] if f.datadir else []))
+            self.rec(method, exp, rep, "fork_files_left", left, "count", "the fork's directories still present after the drop")
         if cond == "ckpt" and rec:
             self.idle_median.setdefault(method, []).append(el)
 
     def loaded_unit(self, method, rep):
         exp = "loaded"
         self.prep()
-        u0 = self.reading()
+        u0 = self.reading(full=True)
         med = statistics.median(self.idle_median.get(method, [10**9])) / 1e9
-        ramp = self.p["ramp_s"]
-        wait = ramp + max(1.5 * med, REF_MIN_S)   # room for a reference window as long as a refusal's 5 s wait
+        wait = self.load_wait(med)
         total = int(wait + max(5 * med, 10) + 10)
         prefix = f"{self.logs}/pgl"
-        for old in glob.glob(prefix + ".*"):
-            os.remove(old)
-        shift0 = time.time_ns() - time.monotonic_ns()
-        start_mono = mono_ns()
-        pb = subprocess.Popen([C.pgbin("pgbench"), "-n", "-c", "4", "-j", "4", "-T", str(total), "-l", f"--log-prefix={prefix}", C.DB],
-                              env=self.src.env(), stdout=subprocess.DEVNULL, stderr=open(f"{self.logs}/loaded.txt", "w"),
-                              cwd=self.logs)
+        pb, shift0, start_mono = self.start_load(total, self.src.env(), prefix)
         time.sleep(wait)
         lsn0 = self.src.lsn()
         t0 = mono_ns()
         f, el, err = self.fork(method, self.srcT, f"f_{method}_loaded_{rep}")
         t1 = mono_ns()
-        shift1 = time.time_ns() - time.monotonic_ns()
+        end = t0 + (el if el is not None else t1 - t0)
+        self.span = (start_mono, end)
         pb.wait()
-        ended_first = pb.returncode is not None and el is not None and (t0 + el) > start_mono + total * 10**9
-        if el is None and f is None and C.REFUSAL_RE.match(" ".join((err or "").split())):
-            self.rec(method, exp, rep, "refused", 1, "flag", self.rec.err_note(err))
-        elif el is None:
-            self.rec(method, exp, rep, "failed", 1, "flag", self.rec.err_note(err))
+        ended_first = el is not None and end > start_mono + total * 10**9
+        outcome = check.loaded_outcome(el is not None, f is not None, err)
+        if outcome != "answered":
+            self.rec(method, exp, rep, outcome, 1, "flag", self.rec.err_note(err))
         else:
             self.rec(method, exp, rep, "time_to_answer_ms", ms(el), "ms",
                      "load ended before the fork answered" if ended_first else "source running pgbench -c4 -j4 during the fork")
-            self.rec(method, exp, rep, "wal_at_fork_bytes", self.wal_since(f, lsn0), "bytes", "includes the load's own WAL")
+            self.rec(method, exp, rep, "wal_fork_start_to_load_end_bytes", self.wal_since(f, lsn0), "bytes",
+                     "LSN advance from just before the fork to the end of the load, the load's own WAL included")
             inv = C.invariant(f.target)
             self.rec(method, exp, rep, "consistent", int(inv == "ok"), "flag", "" if inv == "ok" else inv)
         if f is not None:
-            u1 = self.reading()
+            u1 = self.reading(full=True)
             self.drop(f)
-            u2 = self.reading()
+            u2 = self.reading(full=True)
             self.rec_alloc(method, exp, rep, "after_load", u0, u1, "growth from before the load to after it, fork still present")
             self.rec_alloc(method, exp, rep, "freed_on_drop", u2, u1, "")
             self.rec_alloc(method, exp, rep, "left_on_source", u0, u2, "allocation remaining after the fork is gone")
-        end = t0 + (el if el is not None else t1 - t0)
-        self.window(method, exp, rep, prefix, (t0 + shift0) // 1000, (end + shift0) // 1000, (start_mono + shift0) // 1000 + ramp * 10**6)
-        if abs(shift1 - shift0) > 10**6:
-            self.rec(method, exp, rep, "clock_step_us", (shift1 - shift0) // 1000, "us", "wall clock moved against the monotonic clock")
+            self.rec_unacc(method, exp, rep, "after_drop", u0, u2)
+            self.rec_left(method, exp, rep, u0, u2)
+        self.last_L[method] = self.window(method, exp, rep, prefix, (t0 + shift0) // 1000, (end + shift0) // 1000,
+                                          (start_mono + shift0) // 1000 + self.p["ramp_s"] * 10**6)
+
+    def loaded_nofork(self, rep):
+        self.prep()
+        waits = {m: self.load_wait(statistics.median(self.idle_median.get(m, [10**9])) / 1e9) for m in LOADED_METHODS}
+        self.nofork_windows(waits, "loaded_nofork", rep, self.src.env(), f"{self.logs}/pgl")
 
     def window(self, method, exp, rep, prefix, a, b, ramp_end):
-        """The source's transactions during the fork [a, b) against an equal window just before it (epoch us)."""
+        """The source's transactions during the fork [a, b) against an equal window just before it (epoch us),
+        cut at the end of the ramp. Returns the window's length (us)."""
         tx, bad = [], 0
         for path in glob.glob(prefix + ".*"):
             for line in open(path):
@@ -558,6 +650,7 @@ class Bench:
         self.rec(method, exp, rep, "src_max_latency_ref_ms", f"{max_r / 1000:.3f}", "ms", "")
         if bad:
             self.rec(method, exp, rep, "src_unparsed_log_lines", bad, "count", "failed or skipped transactions")
+        return L
 
     def limit(self, method, mode):
         """A physical limit that stops a series before the next fork, or None."""
@@ -650,10 +743,13 @@ class Bench:
             log(f"{self.subject}: pristine control {m}")
             self.idle_unit(m, 1, "pristine")
         for r in range(1, R + 1):
+            self.last_L = {}
             for i in range(len(LOADED_METHODS)):
                 u = LOADED_METHODS[(i + r - 1) % len(LOADED_METHODS)]
                 log(f"{self.subject}: loaded {u} {r}/{R}")
-                self.loaded_unit(u, r)
+                self.clocked(f"loaded {u} {r}", lambda: self.loaded_unit(u, r))
+            log(f"{self.subject}: loaded without a fork {r}/{R}")
+            self.clocked(f"loaded_nofork {r}", lambda: self.loaded_nofork(r))
         for r in range(1, R + 1):
             for i in range(len(SERIES)):
                 m, mode = SERIES[(i + r - 1) % len(SERIES)]
@@ -666,7 +762,12 @@ class Bench:
 
 
 def mount_data_disk():
-    if run(["mountpoint", "-q", C.MNT], check=False).returncode != 0:
+    """Mounted with max_inline=0: btrfs then keeps no file's data inline in its metadata, so that every data byte
+    is in an extent that compsize counts (C.alloc_reading). clean_data_disk then removes every older file."""
+    opts = "noatime,max_inline=0"
+    if run(["mountpoint", "-q", C.MNT], check=False).returncode == 0:
+        sudo("mount", "-o", f"remount,{opts}", C.MNT)
+    else:
         out = run(["lsblk", "-b", "-dn", "-o", "NAME,SIZE,TYPE"]).stdout.split("\n")
         dev = next((f"/dev/{l.split()[0]}" for l in out if l.split() and l.split()[2] == "disk" and int(l.split()[1]) > 50e9), None)
         if not dev:
@@ -674,7 +775,9 @@ def mount_data_disk():
         if "btrfs" not in sudo("blkid", dev, check=False).stdout:
             sudo("mkfs.btrfs", "-q", "-f", "-L", "mfdata", "-m", "single", "-d", "single", dev)
         sudo("mkdir", "-p", C.MNT)
-        sudo("mount", "-o", "noatime", dev, C.MNT)
+        sudo("mount", "-o", opts, dev, C.MNT)
+    if "max_inline=0" not in run(["findmnt", "-no", "OPTIONS", C.MNT]).stdout:
+        raise Fatal("the data disk is not mounted with max_inline=0")
     sudo("chown", f"{os.getuid()}:{os.getgid()}", C.MNT)
     os.makedirs(C.SOCK, exist_ok=True)
 
@@ -737,6 +840,7 @@ def main():
     versions(out)
     here = os.path.dirname(os.path.abspath(__file__))
     b = Bench(out, name, kind, arg, p)
+    b.clock = C.ClockWatch(f"{out}/clock-steps.csv")
     status = 1
     try:
         neon_env = None
@@ -755,6 +859,7 @@ def main():
             b.kill_all()
         except Exception:
             pass
+        b.clock.close()
     with open(f"{out}/summary.md", "w") as f:
         run([sys.executable, f"{here}/summarize.py", out], stdout=f, check=False)
     chk = run([sys.executable, f"{here}/check.py", out, "--min-n", str(p["min_n"])] + (["--no-neon"] if a.no_neon else []), check=False)

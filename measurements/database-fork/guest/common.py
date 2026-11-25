@@ -6,10 +6,13 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 
 import psycopg
+
+from check import REFUSAL_RE      # one definition, in check.py, which runs without psycopg
 
 PGBIN = "/usr/lib/postgresql/18/bin"
 MNT = "/mnt/data"
@@ -18,10 +21,6 @@ SRC_PORT = 5440
 DB = "bench"                      # the forked database is called this in every subject
 PGBENCH_SCALE_IN_DUMP = 10        # pgbench tables added to a restored dump for the write and load tests
 FIRST_ANSWER_SQL = "SELECT aid FROM pgbench_accounts WHERE aid = 1"
-# The refusal PostgreSQL gives a template fork while other sessions use the template. Only this message,
-# naming our own database, may be recorded verbatim for a dump subject.
-REFUSAL_RE = re.compile(r'^source database "[a-z0-9_]+" is being accessed by other users'
-                        r'( \(There (is|are) \d+ other sessions? using the database\.\))?$')
 
 
 def mono_ns():
@@ -31,6 +30,53 @@ def mono_ns():
 
 def ms(ns):
     return f"{ns / 1e6:.3f}"
+
+
+class ClockWatch:
+    """Records every step of the wall clock against CLOCK_MONOTONIC, from any cause: the offset between the two
+    is sampled every 0.2 s and a change of more than 1 ms is a step. Nothing should step the guest's clock (run.sh
+    makes the VM in Lima's plain mode, which runs no guest agent, and turns NTP off); a recorded step is what
+    makes a unit whose windows it could move be repeated (bench.py). Steps go to OUT/clock-steps.csv."""
+    STEP_NS = 1_000_000
+
+    def __init__(self, path):
+        self.path, self.steps, self.unit = path, [], "-"
+        self.lock, self.stop = threading.Lock(), threading.Event()
+        with open(path, "w") as f:
+            f.write("detected_at,step_us,unit\n")
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    @staticmethod
+    def offset():
+        """(wall - monotonic, monotonic) in ns, from a reading not interrupted between its clock reads."""
+        for _ in range(20):
+            w0, m, w1 = time.time_ns(), time.monotonic_ns(), time.time_ns()
+            if w1 - w0 < 100_000:
+                return (w0 + w1) // 2 - m, m
+        return None, None
+
+    def _run(self):
+        last, lm = None, None
+        while not self.stop.wait(0.2):
+            off, m = self.offset()
+            if off is None:
+                continue
+            if last is not None and abs(off - last) > self.STEP_NS:
+                with self.lock:
+                    self.steps.append((lm, m, off - last))
+                    with open(self.path, "a") as f:
+                        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')},{(off - last) // 1000},{self.unit}\n")
+            last, lm = off, m
+
+    def between(self, a_ns, b_ns):
+        """Steps that may have happened in [a_ns, b_ns] (monotonic): each is known to lie between two samples."""
+        with self.lock:
+            return [s for s in self.steps if s[1] >= a_ns and s[0] <= b_ns]
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(2)
 
 
 def log(msg):
@@ -62,14 +108,30 @@ class Rec:
     def __init__(self, path, subject, dump_subject, errdir):
         self.path, self.subject, self.dump_subject, self.errdir = path, subject, dump_subject, errdir
         self.n_err = 0
+        self.held = None
         os.makedirs(errdir, exist_ok=True)
         with open(path, "w", newline="") as f:
             csv.writer(f).writerow(self.FIELDS)
 
     def __call__(self, method, experiment, rep, metric, value, unit, note="", k=""):
-        note = " ".join(str(note).split())
+        row = [self.subject, method, experiment, rep, k, metric, value, unit, " ".join(str(note).split())]
+        if self.held is not None:
+            self.held.append(row)
+            return
         with open(self.path, "a", newline="") as f:
-            csv.writer(f).writerow([self.subject, method, experiment, rep, k, metric, value, unit, note])
+            csv.writer(f).writerow(row)
+
+    def hold(self):
+        """Keep the rows recorded from now on until release(), which writes them, so that a unit's rows can be
+        written under another experiment once the unit is known to be repeated."""
+        self.held = []
+
+    def release(self, suffix=""):
+        """Write the held rows, each experiment name extended by suffix; returns them."""
+        rows, self.held = self.held or [], None
+        for r in rows:
+            self(*([r[1], r[2] + suffix] + r[3:4] + r[5:9] + r[4:5]))
+        return rows
 
     def err_note(self, text):
         """A note describing an error. Verbatim (first 300 characters) for a pgbench subject; for a dump
@@ -278,6 +340,23 @@ def exclusive_bytes(paths):
     return total
 
 
+def compsize_bytes(paths):
+    """Disk usage of these paths as compsize counts it: every extent counted whole and once, however many of the
+    files (or snapshots, which it walks into) share it. Inline extents would be counted too, though btrfs keeps
+    them in metadata; the data disk is mounted with max_inline=0, so there are none."""
+    paths = [p for p in paths if os.path.lexists(p)]
+    if not paths:
+        return 0
+    r = sudo("compsize", "-b", *paths, check=False)
+    out = r.stdout + r.stderr
+    m = re.search(r"^TOTAL\s+\d+%\s+(\d+)\s", out, re.M)
+    if m:
+        return int(m.group(1))
+    if "No files" in out:
+        return 0
+    raise RuntimeError(f"compsize gave no total for {paths}: {out!r}")
+
+
 def wal_bytes(datadirs):
     """Bytes the extents behind the pg_wal directories of these clusters occupy on disk, each extent counted
     once and whole (compsize's disk usage). Whole extents, because btrfs keeps an extent allocated until no
@@ -285,16 +364,7 @@ def wal_bytes(datadirs):
     extents, which the referenced ranges alone would miss. Counted once, because a snapshot shares its
     source's WAL extents. Subtracted from the filesystem's allocation so that every disk figure excludes WAL,
     which is reported as LSN bytes."""
-    dirs = [os.path.join(d, "pg_wal") for d in datadirs if os.path.isdir(os.path.join(d, "pg_wal"))]
-    if not dirs:
-        return 0
-    out = sudo("compsize", "-b", *dirs, check=False).stdout
-    m = re.search(r"^TOTAL\s+\d+%\s+(\d+)\s", out, re.M)
-    if m:
-        return int(m.group(1))
-    if "No files" in out:
-        return 0
-    raise RuntimeError(f"compsize gave no total for {dirs}: {out!r}")
+    return compsize_bytes([os.path.join(d, "pg_wal") for d in datadirs if os.path.isdir(os.path.join(d, "pg_wal"))])
 
 
 def btrfs_alloc():
@@ -318,11 +388,34 @@ def settle_disk(servers):
     fs_sync()
 
 
-def alloc_reading(servers, datadirs):
-    """One allocation reading: {'data': data bytes without WAL, 'meta': metadata bytes}."""
+XACT_DIRS = ("pg_xact", "pg_subtrans", "pg_multixact")   # transaction status: grows with every transaction
+
+
+def alloc_reading(servers, datadirs, src_dir=None):
+    """One allocation reading: {'data': data bytes without WAL, 'meta': metadata bytes}. With src_dir, the data
+    allocation is also accounted for by file, every extent whole and once (compsize):
+      unacc       data allocated that no file on the data disk references (deleted files still held open,
+                  orphans not yet cleaned up): data used minus the compsize total of the whole disk
+      src_xact    the source cluster's transaction status directories (XACT_DIRS)
+      src_other   the rest of the source cluster, WAL excluded (with a template fork, the fork's database too)
+      elsewhere   everything else: other clusters (golden copy, forks) without their WAL, the guest-only files
+    data == src_xact + src_other + elsewhere + unacc. The parts are meaningful while no fork shares extents
+    with the source (before a fork and after its drop). A reading is taken again when the allocation changed
+    while it was read."""
     settle_disk(servers)
-    data, meta = btrfs_alloc()
-    return {"data": data - wal_bytes(datadirs), "meta": meta}
+    for _ in range(5):
+        data, meta = btrfs_alloc()
+        wal = wal_bytes(datadirs)
+        r = {"data": data - wal, "meta": meta}
+        if src_dir is not None:
+            files = compsize_bytes([MNT])
+            xact = compsize_bytes([os.path.join(src_dir, x) for x in XACT_DIRS])
+            other = compsize_bytes([os.path.join(src_dir, e) for e in os.listdir(src_dir) if e not in XACT_DIRS + ("pg_wal",)])
+            r.update(unacc=data - files, src_xact=xact, src_other=other, elsewhere=files - wal - xact - other)
+        if btrfs_alloc() == (data, meta):
+            return r
+        fs_sync()
+    raise Fatal("the data disk's allocation changed while each of 5 readings was taken")
 
 
 def fs_free():

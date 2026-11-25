@@ -2,13 +2,13 @@
 """Turn SUBJECT_DIR/raw.csv into markdown on stdout. Standard library only.
 
 Every figure is median (minimum to maximum) over the repetitions, with the count. A disk figure whose
-absolute value is below the noise floor of its quantity (check.py) is printed as "below N"."""
+absolute value is below the noise floor of its quantity (check.py) is printed as "below N bytes"."""
 import csv
 import statistics
 import sys
 from collections import defaultdict
 
-from check import floors, quantity
+from check import CONTROL_BOUND, floors, quantity
 
 NAMES = {
     "source": "source, never forked", "harness": "harness (no fork)",
@@ -24,6 +24,7 @@ EXPERIMENTS = [
     ("idle_pristine", "Control: source not scanned before the fork (one repetition)"),
     ("control", "Controls: two readings with nothing in between"),
     ("loaded", "Source under load (pgbench -c4 -j4 running during the fork)"),
+    ("loaded_nofork", "Source under the same load with no fork, windows placed as by the loaded unit of the same repetition"),
 ]
 
 
@@ -36,9 +37,9 @@ def num(x):
 
 def fmt(v, unit, q, fl):
     if q and abs(v) < fl[q]:
-        return f"below {fl[q] / 1e6:.1f} MB"
+        return f"below {fl[q]:,} bytes"
     if unit == "bytes":
-        return f"{v / 1e6:,.1f} MB"
+        return f"{v / 1e6:,.1f} MB" if abs(v) >= 1e6 else f"{v:,.0f} bytes"
     if unit == "ms":
         return f"{v / 1000:,.2f} s" if abs(v) >= 1000 else f"{v:,.1f} ms"
     return f"{v:,.6g}"
@@ -53,6 +54,31 @@ def cell(vals, unit, q, fl):
     return f"{fmt(med, unit, q, fl)} ({fmt(min(vals), unit, q, fl)} to {fmt(max(vals), unit, q, fl)})"
 
 
+def ratios(rows):
+    """Window against reference window of the source's throughput and slowest transaction, per repetition: during
+    the fork (loaded) beside the same windows with no fork (loaded_nofork), whose spread is what the load alone does."""
+    v = defaultdict(dict)
+    for r in rows:
+        if r["experiment"] in ("loaded", "loaded_nofork") and r["metric"].startswith("src_"):
+            v[(r["experiment"], r["method"], r["rep"])][r["metric"]] = num(r["value"])
+    g = defaultdict(list)
+    for (e, m, rep), d in v.items():
+        for name, a, b in (("tps", "src_tps_window", "src_tps_ref"), ("lat", "src_max_latency_window_ms", "src_max_latency_ref_ms")):
+            if d.get(a) is not None and d.get(b):
+                g[(m, name, e)].append(d[a] / d[b])
+    methods = sorted({m for m, _, _ in g}, key=lambda m: ORDER.index(m) if m in ORDER else 99)
+    if not methods:
+        return
+    print("## The source during the fork against the same windows with no fork\n\nRatio of the fork window to the reference "
+          "window just before it, median (min to max) over the repetitions; the no-fork column is the spread of the load alone.\n")
+    print("| method | throughput, during the fork | throughput, no fork | slowest transaction, during the fork "
+          "| slowest transaction, no fork |\n|---|---|---|---|---|")
+    for m in methods:
+        c = [cell(g[(m, n, e)], "", None, {}) if g[(m, n, e)] else "-" for n in ("tps", "lat") for e in ("loaded", "loaded_nofork")]
+        print(f"| {NAMES.get(m, m)} | {' | '.join(c)} |")
+    print()
+
+
 def main():
     d = sys.argv[1]
     rows = list(csv.DictReader(open(f"{d}/raw.csv")))
@@ -64,8 +90,8 @@ def main():
         print("Setup: " + "; ".join(f"{r['method'] + ' ' if r['method'] != '-' else ''}{r['metric']} = {r['value']} {r['unit']}".rstrip()
                                     for r in setup) + "\n")
     if fl:
-        print("Noise floor (largest control difference, at least 1 MiB): " +
-              ", ".join(f"{q} {v:,} bytes" for q, v in fl.items()) + "\n")
+        print("Noise floor (largest control difference; a subject with a control above its bound fails): " +
+              ", ".join(f"{q} {v:,} bytes (bound {CONTROL_BOUND[q]:,})" for q, v in fl.items()) + "\n")
     for exp, title in EXPERIMENTS:
         g = defaultdict(list)
         units = {}
@@ -81,6 +107,7 @@ def main():
         for (m, k), vals in sorted(g.items(), key=lambda x: (ORDER.index(x[0][0]) if x[0][0] in ORDER else 99, x[0][1])):
             print(f"| {NAMES.get(m, m)} | {k} | {len(vals)} | {cell(vals, units[k], quantity(k), fl)} |")
         print()
+    ratios(rows)
     # series
     s = defaultdict(lambda: defaultdict(list))
     made, stops, units = defaultdict(list), defaultdict(set), {}
@@ -108,6 +135,19 @@ def main():
                     continue
                 print(f"| {NAMES.get(key[0], key[0])} | {key[1]} | {metric} | {k} | {len(vals)} | {cell(vals, units[metric], quantity(metric), fl)} |")
         print()
+    answers = [r for r in rows if r["experiment"] == "loaded" and r["metric"] == "time_to_answer_ms"]
+    if answers:
+        late = defaultdict(int)
+        for r in answers:
+            late[r["method"]] += r["note"] == "load ended before the fork answered"
+        print(f"Load ended before the fork answered: {sum(late.values())} of {len(answers)} answers under load ("
+              + ", ".join(f"{NAMES.get(m, m)} {n}" for m, n in sorted(late.items(), key=lambda x: ORDER.index(x[0]) if x[0] in ORDER else 99))
+              + ")\n")
+    # one unit per (experiment, repetition, method), except the no-fork unit, which covers methods 1 to 4 at once
+    # (Neon's has its own source and is a unit of its own)
+    repeated = {(r["experiment"], r["rep"], r["method"] if r["experiment"] != "loaded_nofork_repeated" else r["method"] == "neon")
+                for r in rows if r["experiment"].endswith("_repeated") and r["metric"] == "clock_step_us"}
+    print(f"Units repeated because the guest clock stepped inside them (first attempts under <experiment>_repeated): {len(repeated)}\n")
     notes = sorted({(r["method"], r["experiment"], r["metric"], r["note"]) for r in rows
                     if r["metric"] in ("failed", "refused", "clock_step_us", "src_unparsed_log_lines")})
     if notes:
