@@ -107,29 +107,31 @@ class Rules(unittest.TestCase):
                 self.assertFalse(stage_cd.passed_on_ok(direct, recs))
         self.assertFalse(stage_cd.passed_on_ok([], []), "no session")
 
-    def test_a_controlled_replay_answered_every_read_from_the_recording(self):
+    def test_a_full_control_replay_answered_every_read_from_the_recording(self):
         good = {"wall_replayed": 2, "wall_real": 0, "wall_exhausted": 0, "random_replayed": 0, "random_real": 0,
                 "random_exhausted": 0, "random_dev_opens": 0}
-        self.assertTrue(stage_cd.replay_controlled_ok(good))
-        self.assertTrue(stage_cd.replay_controlled_ok({**good, "wall_replayed": 0, "random_replayed": 1}))
-        for bad in ({"wall_replayed": 0}, {"random_dev_opens": 1}, {"wall_exhausted": 1}, {"random_exhausted": 8},
-                    {"wall_real": 1}, {"random_real": 16}):
-            with self.subTest(bad=bad):
-                self.assertFalse(stage_cd.replay_controlled_ok({**good, **bad}))
-        self.assertFalse(stage_cd.replay_controlled_ok({}))
+        for arm in ("fresh_ctl", "no_db_ctl"):
+            self.assertTrue(stage_cd.replay_controlled_ok(good, arm))
+            self.assertTrue(stage_cd.replay_controlled_ok({**good, "wall_replayed": 0, "random_replayed": 1}, arm))
+            for bad in ({"wall_replayed": 0}, {"random_dev_opens": 1}, {"wall_exhausted": 1}, {"random_exhausted": 8},
+                        {"wall_real": 1}, {"random_real": 16}):
+                with self.subTest(arm=arm, bad=bad):
+                    self.assertFalse(stage_cd.replay_controlled_ok({**good, **bad}, arm))
+            self.assertFalse(stage_cd.replay_controlled_ok({}, arm))
 
-    def test_a_canary_is_held_to_the_source_it_still_controls(self):
+    def test_a_canary_is_held_to_no_real_read_of_the_source_it_still_controls(self):
         # the clock canary reads the real clock (wall_real) and must replay every random read
         clock = {"wall_replayed": 0, "wall_real": 9, "wall_exhausted": 0, "random_replayed": 4, "random_real": 0,
                  "random_exhausted": 0, "random_dev_opens": 0}
-        sources = stage_cd.CONTROLLED["canary_clock"]
-        self.assertTrue(stage_cd.replay_controlled_ok(clock, sources))
-        self.assertFalse(stage_cd.replay_controlled_ok({**clock, "random_exhausted": 1}, sources))
-        self.assertFalse(stage_cd.replay_controlled_ok({**clock, "random_real": 1}, sources))
-        self.assertFalse(stage_cd.replay_controlled_ok(clock), "with full control, a real clock read fails")
+        self.assertTrue(stage_cd.replay_controlled_ok(clock, "canary_clock"))
+        self.assertFalse(stage_cd.replay_controlled_ok({**clock, "random_real": 1}, "canary_clock"))
+        self.assertTrue(stage_cd.replay_controlled_ok({**clock, "random_exhausted": 1}, "canary_clock"),
+                        "a canary's read past the end is reported, not judged")
+        self.assertFalse(stage_cd.replay_controlled_ok(clock, "fresh_ctl"), "with full control, a real clock read fails")
         rnd = {**clock, "wall_replayed": 9, "wall_real": 0, "random_replayed": 0, "random_real": 4}
-        self.assertTrue(stage_cd.replay_controlled_ok(rnd, stage_cd.CONTROLLED["canary_random"]))
-        self.assertFalse(stage_cd.replay_controlled_ok({**rnd, "wall_exhausted": 1}, stage_cd.CONTROLLED["canary_random"]))
+        self.assertTrue(stage_cd.replay_controlled_ok(rnd, "canary_random"))
+        self.assertFalse(stage_cd.replay_controlled_ok({**rnd, "wall_real": 1}, "canary_random"))
+        self.assertTrue(stage_cd.replay_controlled_ok({**rnd, "wall_exhausted": 1}, "canary_random"))
 
     def test_a_canary_left_its_source_real(self):
         for arm, counter in stage_cd.CANARY_COUNTER.items():
@@ -678,16 +680,42 @@ class StageCFlow(Fakes):
                 self.assertEqual(passed, [("record", False, 1), ("record_ctl", False, 1)] * 2)
                 self.assertEqual(self.st.recordings, {})
 
-    def test_a_controlled_replay_that_reads_past_its_recording_or_reads_the_real_source_fails(self):
+    def test_a_full_control_replay_with_one_read_past_its_recording_or_one_random_device_open_fails(self):
         self.st.phase_record()
         self.replaying = True
         for counts in ({"wall_exhausted": 1}, {"random_exhausted": 1}, {"random_dev_opens": 1}):
             with self.subTest(counts=counts):
                 self.st.checks.clear()
                 self.stats_extra = counts
-                with mock.patch.object(stage_cd, "REPLAY_ARMS", (("fresh_ctl", True, {}),)):
+                with mock.patch.object(stage_cd, "REPLAY_ARMS", (("fresh_ctl", True, {}), ("no_db_ctl", False, {}))):
+                    self.st.phase_replay()
+                self.assertEqual([(c["arm"], c["ok"]) for c in self.st.checks if c["check"] == "replay_controlled"],
+                                 [("fresh_ctl", False), ("no_db_ctl", False)] * 2)
+
+    def test_a_canary_with_one_real_read_of_the_source_it_controls_fails(self):
+        self.st.phase_record()
+        self.replaying = True
+        for arm, counts in (("canary_clock", {"random_real": 1}), ("canary_random", {"wall_real": 1})):
+            with self.subTest(arm=arm):
+                self.st.checks.clear()
+                self.stats_extra = counts
+                with mock.patch.object(stage_cd, "REPLAY_ARMS", ((arm, True, {a: c for a, _, c in stage_cd.REPLAY_ARMS}[arm]),)):
                     self.st.phase_replay()
                 self.assertEqual([c["ok"] for c in self.st.checks if c["check"] == "replay_controlled"], [False] * 2)
+
+    def test_a_canary_with_only_reads_past_its_recording_passes_and_its_summary_reports_them(self):
+        self.st.phase_record()
+        self.replaying = True
+        self.stats_extra = {"wall_exhausted": 1, "random_exhausted": 4}
+        with mock.patch.object(stage_cd, "REPLAY_ARMS", tuple(a for a in stage_cd.REPLAY_ARMS if a[0].startswith("canary"))):
+            self.st.phase_replay()
+        self.assertEqual([(c["arm"], c["ok"]) for c in self.st.checks if c["check"] == "replay_controlled"],
+                         [("canary_clock", True), ("canary_random", True)] * 2)
+        summary = stage_cd.summary_c(self.st.samples, self.st.checks, "quick")
+        self.assertIn("Canary clock: 8 random bytes past the recording's end, answered with zero bytes "
+                      "(recording 1: 4, recording 2: 4).", summary)
+        self.assertIn("Canary random: 2 clock reads past the recording's end, answered with the time zero "
+                      "(recording 1: 1, recording 2: 1).", summary)
 
     def test_a_real_clock_that_changes_nothing_fails_the_clock_canary(self):
         self.st.phase_record()

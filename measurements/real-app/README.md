@@ -409,6 +409,14 @@ of its own (with how many units differ with and without it), and states no effec
 application may read randomness the library does not see, or its responses may not
 show it.
 
+A canary is not a controlled replay. Leaving one source real can change the
+application's path and with it how many reads of the other source it makes, so a
+canary may read the source it still controls past the recording's end. The library
+answers such a read as it does in every arm: the time zero for a clock read, zero
+bytes for random bytes. A canary's reads past the end fail no check and pass none;
+`summary.md` counts them per canary and recording. No figure from a canary arm stands
+for a controlled replay.
+
 The stand-in listens where the database's proxy would, with PostgreSQL stopped. Each
 connection of the application follows one unused recorded connection, one whose first
 message is the same bytes if there is one. After each message of the application the
@@ -422,9 +430,10 @@ figures show it, as a result, not a failure.
 
 Checks: `control_one_process` (as above, in every replay with the control);
 `replay_controlled` (the control answered every read of the sources it controls from
-the recording, none from the real source and none past the recording's end, and the
-application did not open the random devices around it; a canary is held to the source
-it still controls); `canaries_live` (each canary's real source was really read);
+the recording, none from the real source, and the application did not open the random
+devices around it; in the two arms with full control (`fresh_ctl`, `no_db_ctl`), also
+none past the recording's end; a canary is held only to no real read of the source it
+still controls); `canaries_live` (each canary's real source was really read);
 `clock_canary_noticed` (above); `replay_no_database` (the stand-in served a
 connection and ended every thread, nothing listened on the database's port and no
 PostgreSQL ran); `runs_complete` (every recording was replayed in every arm, so a recording that is
@@ -758,9 +767,11 @@ and the browser's `TMPDIR` in it. A TERM, INT or HUP ends a stage through its cl
 files beside the secrets, a dangling link included, and keeps the secrets. Each check
 of stage C is shown to fail on its own fault: a request through the inbound proxy, a
 recording arm that got another status or other cookies than the direct arm, the
-control in two processes (recording and replay), a controlled read answered by the
-real source or past the recording, a random device opened, a clock canary that
-changes nothing or is missing. The watch is shown to count the processes in the
+control in two processes (recording and replay), a read in an arm with full control
+answered by the real source or past the recording, a canary's real read of the source
+it still controls, a random device opened, a clock canary that changes nothing or is
+missing. A canary that reads only past its recording is shown to pass, with its reads
+counted in `summary.md`. The watch is shown to count the processes in the
 events it reads, to fail on an overflow and on a watch that could not start, and to
 close each events file. A small server shows that two runs of the session against the
 same address send the same bytes, cookies passed on included.
@@ -900,10 +911,11 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
   use stage A's restore path for their fresh copies until it lands.
 - Stage C's replays answer the application's clock and random reads through the
   preload library only (`LD_PRELOAD`), not slice 3's tracer: a read the library does
-  not intercept stays real and shows as a difference.
-- `control_one_process` counts the processes that open the library's file. It has run
-  only offline (against a fake and against events written to a pipe), not yet in the
-  VM.
+  not intercept stays real and shows as a difference. In the VM, node 22's
+  `crypto.randomBytes`, `crypto.randomUUID` and `Math.random` differ between two
+  replays of one recording, although the library answers each random read it sees from
+  the recording. So the random control is not shown to make node's random output
+  repeat.
 - Stage D logs in by the page's `fetch` of the profile's HTTP login, not through the
   form (stage A's step 10 covers the form). Requests of a page to other hosts fail
   with the route closed, in the live visits too, and Chromium's own background

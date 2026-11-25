@@ -293,12 +293,16 @@ def passed_on_ok(direct, recs):
         for d, r in zip(direct, recs))
 
 
-def replay_controlled_ok(st, sources=("wall", "random")):
-    """The control answered every read of the sources it controls from the recording:
-    none from the real source and none past the recording's end; it answered at least
-    one, and the application did not read the random devices around it."""
+def replay_controlled_ok(st, arm):
+    """The control answered the reads of the sources the arm controls from the recording,
+    none from the real source; it answered at least one, and the application did not read
+    the random devices around it. A full-control arm also reads nothing past the
+    recording's end. A canary's reads past the end are reported (canary_past_end_lines),
+    not judged: leaving one source real changes the application's path, and with it how
+    often it reads the other source."""
+    sources = CONTROLLED.get(arm, ("wall", "random"))
     return (bool(st) and sum(st[f"{s}_replayed"] for s in sources) > 0 and st["random_dev_opens"] == 0
-            and all(st[f"{s}_real"] == 0 and st[f"{s}_exhausted"] == 0 for s in sources))
+            and all(st[f"{s}_real"] == 0 and (arm in CANARY_COUNTER or st[f"{s}_exhausted"] == 0) for s in sources))
 
 
 def canary_ok(arm, st):
@@ -716,7 +720,7 @@ class StageC(StageCD):
             facts.update({k: st.get(k, -1) for k in CTL_COUNTERS})
             self.check("control_one_process", control_one_process_ok(watch), **where, **watch.facts())
             sources = CONTROLLED.get(arm, ("wall", "random"))
-            self.check("replay_controlled", replay_controlled_ok(st, sources), **where,
+            self.check("replay_controlled", replay_controlled_ok(st, arm), **where,
                        **{f"{s}_{k}": st.get(f"{s}_{k}", -1) for s in sources for k in ("replayed", "real", "exhausted")},
                        random_dev_opens=st.get("random_dev_opens", -1))
             if arm in CANARY_COUNTER:
@@ -977,6 +981,24 @@ def canary_lines(rp):
     return out
 
 
+# What a canary's controlled source counts past the recording's end, and what the library answers.
+PAST_END = {"canary_clock": ("random_exhausted", "random bytes", "zero bytes"),
+            "canary_random": ("wall_exhausted", "clock reads", "the time zero")}
+
+
+def canary_past_end_lines(rp):
+    """Each canary's reads past the end of its recording, per recording: reported, never
+    counted as a failure or a pass."""
+    out = []
+    for name, arm in (("Canary clock", "canary_clock"), ("Canary random", "canary_random")):
+        counter, what, answer = PAST_END[arm]
+        per_rec = sorted((s["rec"], s.get(counter, 0)) for s in rp if s["arm"] == arm)
+        if per_rec:
+            out.append(f"{name}: {sum(n for _, n in per_rec)} {what} past the recording's end, answered with {answer} ("
+                       + ", ".join(f"recording {r}: {n}" for r, n in per_rec) + ").")
+    return out
+
+
 def summary_c(samples, checks, mode):
     by = collections.defaultdict(list)
     for s in samples:
@@ -1063,6 +1085,11 @@ def summary_c(samples, checks, mode):
                 "wall_reads", "wall_replayed", "wall_real", "wall_exhausted", "random_calls", "random_replayed",
                 "random_real", "random_exhausted", "random_dev_opens")) + " |")
     out += [""] + canary_lines(rp) + [""]
+    past_end = canary_past_end_lines(rp)
+    if past_end:
+        out += ["A canary leaves one source real, which changes the application's path and with it the number of "
+                "reads of the other source. Its reads of that source past the recording's end are counted in these "
+                "lines and fail no check. No figure from a canary is a figure of a controlled replay.", ""] + past_end + [""]
     nodb = [s for s in rp if s["arm"].startswith("no_db")]
     if nodb:
         out += ["## The stand-in", "", "Summed over the replays with no database.", "",
