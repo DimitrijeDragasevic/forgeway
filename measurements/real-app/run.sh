@@ -370,10 +370,18 @@ else
 fi
 VOCAB_RC=0
 "$SLICE/vocab-check.sh" files "$OUT" > "$PRIV/vocab-check.txt" 2> "$PRIV/vocab-places.txt" || VOCAB_RC=$?
+# A run of the sample compares the names lists it wrote with sample/profile/leak-names.txt,
+# which the offline leak test scans the slice with; lists that differ reject the run.
+NAMES_CHANGED=0 changed=''
+if [[ $PROFILE == "$SLICE/sample/profile" && -d $PRIV/vm/names ]]; then
+  changed=$(names_differ "$PRIV/vm/names" "$PROFILE/leak-names.txt")
+  [[ -z $changed ]] || NAMES_CHANGED=1
+fi
 
 # ------------------------------------------------------------------ accept or reject
 reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
-  SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT reject_reasons)
+  SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT NAMES_CHANGED=$NAMES_CHANGED \
+  reject_reasons)
 DONE=1
 # After a real profile's run: the gate before every commit of the slice, with this
 # run's names lists; finish prints it as the run's last message.
@@ -384,6 +392,10 @@ gate() {
 if [[ -n $reasons ]]; then
   { echo "rejected:"; sed 's/^/  /' <<<"$reasons"; } > "$PRIV/acceptance.txt"
   say "rejected: $(tr '\n' ' ' <<<"$reasons")"
+  if ((NAMES_CHANGED)); then
+    say "the sample's names lists differ from sample/profile/leak-names.txt in: $(tr '\n' ' ' <<<"$changed")"
+    say "if the sample changed, refresh that file from this run: $SLICE/refresh-sample-names.sh $PRIV"
+  fi
   say "earlier results are kept; this run's files are in its private folder"
   gate
   exit 1

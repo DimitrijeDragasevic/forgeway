@@ -1,9 +1,9 @@
-# The sample's names as its quick run wrote them (vm/names): one "LIST HEX" per line,
-# LIST one of catalog, profile, private, allow, HEX the name's bytes in hexadecimal.
-# tests/faults.sh decodes them into a names folder to scan the slice offline. They
-# are encoded so that no scan reads them as text: the commit check scans this folder
-# with another application's names. Refresh them from a new sample run when the
-# sample's schema or paths change.
+# The sample's names as a run of the sample wrote them (vm/names): one "LIST HEX" per
+# line, LIST one of catalog, profile, private, allow, HEX the name's bytes in
+# hexadecimal. Written only by refresh-sample-names.sh, from a run of this profile;
+# run.sh rejects a run of the sample whose lists differ (sample_names_changed).
+# tests/faults.sh decodes them to scan the slice offline. They are encoded so that no
+# scan reads them as text: the commit check scans this folder with another application's names.
 catalog 626c757262
 catalog 636974657874
 catalog 64656d6f5f676164676574

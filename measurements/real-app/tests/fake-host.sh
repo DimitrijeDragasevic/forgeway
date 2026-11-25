@@ -16,6 +16,7 @@
 #   FAKE_NET        close_fail: closing the route fails; open: the route check fails
 #   FAKE_BUSY       yes: an earlier stage unit is active
 #   FAKE_STAGE      ok (default), failed, planted, word, no_names, no_exit, foreign_exit, stray,
+#                   new_name: the catalog list gains a name the sample's leak-names.txt lacks,
 #                   interrupt: the stage keeps running and run.sh gets a TERM while it waits,
 #                   or interrupt_twice: the same, and a second TERM during the cleanup's scrub,
 #                   or interrupt_hang: the same, and the cleanup's scrub hangs for 60 s
@@ -120,9 +121,21 @@ stage() {
     stray) touch "$FAKE_SLICE/stray" ;;
   esac
   if [[ ${FAKE_STAGE:-ok} != no_names ]]; then
-    echo "$planted" > "$priv/names/catalog.txt"
-    echo api > "$priv/names/profile.txt"
-    : > "$priv/names/private.txt"; : > "$priv/names/allow.txt"
+    # The sample's lists are those of its leak-names.txt, as a run of the unchanged
+    # sample writes them; another profile's (even with a copy of that file, as the
+    # variants of tests/faults.sh have) are a catalog name and a path segment.
+    if [[ $name == sample ]]; then
+      # shellcheck source=../lib.sh
+      . "$FAKE_SLICE/lib.sh"
+      for n in $NAMES_LISTS; do decode_names "$VMD/data/profile/$name/leak-names.txt" "$n" > "$priv/names/$n.txt"; done
+      [[ ${FAKE_STAGE:-ok} != planted ]] || echo "$planted" >> "$priv/names/catalog.txt"
+    else
+      echo "$planted" > "$priv/names/catalog.txt"
+      echo api > "$priv/names/profile.txt"
+      : > "$priv/names/private.txt"; : > "$priv/names/allow.txt"
+    fi
+    # A schema that gained a name the sample's leak-names.txt does not have yet.
+    if [[ ${FAKE_STAGE:-ok} == new_name ]]; then n=qzx; n+=fresh; echo "$n" >> "$priv/names/catalog.txt"; fi
     for n in catalog profile private allow; do
       echo "$n.txt $(grep -c '' "$priv/names/$n.txt") $(shasum -a 256 "$priv/names/$n.txt" | cut -c1-64)"
     done > "$priv/names/manifest.txt"

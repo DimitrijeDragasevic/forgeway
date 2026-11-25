@@ -135,10 +135,7 @@ rm -r "$pr"
 # from sample/profile/leak-names.txt (hexadecimal, in the excluded folder), so no name
 # has to be written anywhere a scan reads it as text.
 sn=$WORK/sample-names; mkdir "$sn"
-for f in catalog profile private allow; do
-  perl -lane 'BEGIN { $k = shift } print pack("H*", $F[1]) if @F == 2 && $F[0] eq $k' "$f" \
-    "$SLICE/sample/profile/leak-names.txt" > "$sn/$f.txt"
-done
+for f in $NAMES_LISTS; do decode_names "$SLICE/sample/profile/leak-names.txt" "$f" > "$sn/$f.txt"; done
 manifest "$sn"
 sample_tree() { "$SLICE/leak-check.sh" --exclude "$SLICE/sample/profile" --exclude "$SLICE/sample/app" "$sn" tree "$@" \
   > "$WORK/out" 2> "$WORK/hits"; }

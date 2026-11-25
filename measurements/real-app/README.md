@@ -33,6 +33,7 @@ python3 -I tests/test_diffclass.py  # the comparison's tests
 python3 -I tests/test_states.py     # the tests of the comparison between restores
 python3 -I tests/test_stage.py      # the install record, the stage's end, the summary's words
 ./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
+./refresh-sample-names.sh .runs/ID  # rewrites sample/profile/leak-names.txt from a run of the sample (below)
 ```
 
 The Python tests run under Python 3.9 or later, so under the system `/usr/bin/python3`
@@ -77,6 +78,8 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
 
 - a check in `checks.txt` failed, or the stage did not finish;
 - the leak check or the vocabulary check failed (below);
+- for a run of the sample: the names lists it wrote differ from
+  `sample/profile/leak-names.txt` (`sample_names_changed`; see [The sample](#the-sample));
 - `pmset -g log` shows a sleep between start and end, or cannot be read;
 - the host was not on mains power at the end;
 - a fault was injected (`MF_FAULT`, for the fault tests);
@@ -494,7 +497,14 @@ outside one. Its scenarios:
 - rejected, one each: the stage failing, a planted name, no names lists, a word
   outside the vocabulary, a failed machine sample, the VM not Running in a sample,
   another machine Running, mains power lost during the run, a sleep, slice files
-  changed during the run, an injected fault.
+  changed during the run, an injected fault;
+- the sample's names file: a run of the sample whose lists differ from it is
+  rejected (`sample_names_changed`) and names the refresh command; a profile inside
+  this directory with a copy of the file is not compared; the refresh refuses a run
+  of a profile with `notes_dir`, a run of another profile in `.runs`, a run rejected
+  for another reason, and a list that does not match its manifest, each leaving the
+  file unchanged; from the rejected sample run it writes a file that decodes to that
+  run's lists.
 
 Every scenario also fails on a shell error, on a command the stand-ins do not know,
 on any terminal line other than a fixed message or a time-stamped line from the VM,
@@ -510,7 +520,22 @@ the format.
 `sample/profile/leak-names.txt` holds the names lists a sample run writes, for the
 offline leak test (fault tests, below), each name in hexadecimal: the commit check
 scans this folder with another application's names, which may share one with the
-sample. Refresh it from a new sample run when the sample's schema or paths change.
+sample. Three things guard it:
+
+- every run of the sample (the profile at `sample/profile`) compares the lists it
+  wrote with the decoded file, and is rejected (`sample_names_changed`) when any list
+  differs; the terminal names the lists that differ and the refresh command;
+- the file is written only by `./refresh-sample-names.sh .runs/<run id>`, which
+  refuses a run whose private folder is not in `.runs`, whose `host.txt` records a
+  profile hash other than `sample/profile`'s as it is now (so a variant of the
+  sample, or any other profile, is refused), that was rejected for any reason but
+  `sample_names_changed`, or whose lists do not match the stage's manifest. It
+  checks that what it wrote decodes to the run's lists and prints counts only;
+- the names stay hexadecimal, so no scan reads them as text; no real name is
+  exempted, read or renamed around.
+
+When the sample's schema or paths change, its next run is rejected; refresh the file
+from that run and commit it with the change.
 
 ## Profile format
 
@@ -562,6 +587,12 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
 - Two output files hold text that only the machines produce: `versions.txt` (the
   VM's software and version strings) and the host's model and processor lines in
   `host.txt`. No offline test puts them through the vocabulary check; a run does.
+- Two kinds of output text are put through the vocabulary check by a run only: text
+  written by a helper that `summary_md` calls (such as `fmt`), which the fixed-string
+  test does not read and the line test (lines of `summary_md` only) does not cover;
+  and keys that reach `samples.jsonl` through a dictionary a helper returns (the
+  memory, comparison and outbound facts). A word there outside the vocabulary passes
+  every offline test and rejects every run, so a quick run finds it.
 - The leak check finds names, not content written without them (for example a
   number copied from a page). The vocabulary check limits output to the harness's
   own words, numbers and hashes; it cannot tell a number copied from a page from a

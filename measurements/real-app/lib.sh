@@ -25,6 +25,22 @@ tree_hash() {
     | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-64)
 }
 
+# The four names lists a stage writes (vm/names), in the order of its manifest.
+NAMES_LISTS="catalog profile private allow"
+
+# decode_names FILE LIST: LIST's names from a hexadecimal names file ("LIST HEX" lines,
+# as sample/profile/leak-names.txt holds them), one per line.
+decode_names() { perl -lane 'BEGIN { $k = shift } print pack("H*", $F[1]) if @F == 2 && $F[0] eq $k' "$2" "$1"; }
+
+# names_differ DIR FILE: the lists of a names folder DIR that differ from FILE's, one
+# list per line, in order; a list missing from DIR differs.
+names_differ() {
+  local l
+  for l in $NAMES_LISTS; do
+    [[ -f $1/$l.txt ]] && cmp -s "$1/$l.txt" <(decode_names "$2" "$l") || echo "$l"
+  done
+}
+
 # ac, battery or unknown.
 power_state() {
   local p
@@ -66,10 +82,12 @@ judge_samples() {
 
 # The reasons to reject a run, one fixed identifier per line; none means accept.
 # Reads: MODE, STAGE_RC, LEAK_RC, VOCAB_RC, SLEPT (none, yes or unknown), POWER_END,
-# SAMPLES (file), VM, DIRTY_START, DIRTY_END, FAULT (empty unless a fault was injected).
+# SAMPLES (file), VM, DIRTY_START, DIRTY_END, FAULT (empty unless a fault was injected),
+# NAMES_CHANGED (1 when a run of the sample wrote names lists other than leak-names.txt's).
 reject_reasons() {
   [[ $STAGE_RC == 0 ]] || echo stage_failed
   [[ $LEAK_RC == 0 ]] || echo leak_check_failed
+  [[ ${NAMES_CHANGED:-0} == 0 ]] || echo sample_names_changed
   [[ $VOCAB_RC == 0 ]] || echo vocabulary_check_failed
   [[ $SLEPT == none ]] || echo "host_sleep_$SLEPT"
   [[ $POWER_END == ac ]] || echo not_on_ac_power

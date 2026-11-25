@@ -14,7 +14,8 @@ SRC=$(cd "$(dirname "$0")/.." && pwd -P)
 if ! git -C "$SRC" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "fullrun: needs a git checkout of the slice (it copies the files git lists); stopping"; exit 2
 fi
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/mf-fullrun.XXXXXX")
+# Without symbolic links in its path, as run.sh prints its own folder's path.
+WORK=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/mf-fullrun.XXXXXX")" && pwd -P)
 trap 'rm -rf "$WORK"' EXIT
 failures=0
 result() {  # ok label
@@ -222,6 +223,42 @@ fullrun slept FAKE_SLEEP=yes; rejected slept host_sleep_yes
 fullrun changed FAKE_STAGE=stray; rejected changed slice_not_committed
 rm -f "$S/stray"
 fullrun fault MF_FAULT=route_open; rejected fault fault_injected
+
+# ------------------------------------------------------------------ the sample's names file
+# A run of the sample whose names lists differ from sample/profile/leak-names.txt is
+# rejected, and says which lists differ and the command that refreshes the file.
+fullrun names-changed FAKE_STAGE=new_name; rejected names-changed sample_names_changed
+result "$([[ $TERM_OUT == *"differ from sample/profile/leak-names.txt in: catalog "* \
+  && $TERM_OUT == *"refresh-sample-names.sh $S/.runs/names-changed"* ]] && echo 1 || echo 0)" \
+  "names-changed: the rejection names the list that differs and the refresh command"
+CHANGED=$PRIVATE
+# refreshed LABEL FOLDER MESSAGE: the refresh of FOLDER is refused with MESSAGE and the file is unchanged.
+refreshed() {
+  local out rc
+  out=$("$S/refresh-sample-names.sh" "$2" 2>&1); rc=$?
+  result "$([[ $rc == 1 && $out == *"refusing: $3"* && $(slice_dirty) == 0 ]] && echo 1 || echo 0)" \
+    "refresh, $1: refused (\"$3\"); leak-names.txt is unchanged"
+}
+refreshed "a profile with notes_dir" "$NOTES/outside" "not a run of this directory's sample (its folder is not in .runs)"
+# A profile inside the slice (such as tests/faults.sh's variants) keeps its runs in .runs too.
+V=$S/.runs/variant-profile
+mkdir -p "$V"; cp -R "$S/sample/profile/." "$V/"
+jq --arg src "$S/sample/app" '.source = $src | .name = "variant"' "$S/sample/profile/profile.json" > "$V/profile.json"
+fullrun variant FAKE_STAGE=new_name -- --quick --profile "$V"
+result "$([[ $RC == 0 && $(cat "$PRIVATE/acceptance.txt" 2>/dev/null) == accepted ]] && echo 1 || echo 0)" \
+  "variant: another profile's names lists are not compared with the sample's file"
+rm -rf "$S/results/variant"
+refreshed "a run of another profile in .runs" "$PRIVATE" "not a run of this directory's sample profile as it is now"
+refreshed "a run rejected for another reason" "$S/.runs/planted" "the run was not accepted, or was rejected for a reason other"
+cp -R "$CHANGED" "$S/.runs/edited"; echo extra >> "$S/.runs/edited/vm/names/profile.txt"
+refreshed "a list that does not match its manifest" "$S/.runs/edited" "the run's profile list does not match its manifest"
+# The refresh from the rejected run writes a file that decodes to that run's lists, by
+# the comparison run.sh makes (names_differ), and prints counts only.
+out=$("$S/refresh-sample-names.sh" "$CHANGED" 2>&1); rc=$?
+result "$([[ $rc == 0 && $out == "sample/profile/leak-names.txt refreshed: catalog "*", profile "*", private 0, allow 0; commit it"* \
+  && $(slice_dirty) == 1 && -z $(names_differ "$CHANGED/vm/names" "$S/sample/profile/leak-names.txt") ]] && echo 1 || echo 0)" \
+  "refresh, the rejected run of the sample: the file decodes to the run's lists and only counts are printed"
+git -C "$REPO" checkout -q -- s/sample/profile/leak-names.txt
 
 result "$([[ ! -e $S/results/sample/full ]] && echo 1 || echo 0)" "no refused or rejected run wrote results/sample/full"
 
