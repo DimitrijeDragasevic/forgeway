@@ -48,10 +48,16 @@
 #   A private name is always checked and is found as a whole token (a run of letters,
 #   digits, "_" and "-").
 #   A catalog name or path segment is checked when it has at least 4 characters, is
-#   not an English word or the plural of one (in /usr/share/dict/words, as it is or
-#   without a trailing "s" or "es") and is not on the allow list (compared the same
-#   way); it is found anywhere,
-#   inside other letters too.
+#   not an ordinary word and is not on the allow list (compared the same way); it is
+#   found anywhere, inside other letters too. A name is an ordinary word when it, as
+#   written or compared, or a regular inflection of it, is in /usr/share/dict/words
+#   or in generic-words.txt, the computing words that list lacks. The inflections
+#   taken off are "s", "es", "ed", "ing", "er" and "est", with a final "e" put back,
+#   "ies", "ied", "ier" and "iest" read as a "y", and a doubled last consonant read
+#   once, each leaving a stem of 3 or more letters. A key named after an ordinary
+#   word, that word followed by "id" or "ids", is ordinary too. Otherwise only the
+#   whole name is looked up, so a compound of an ordinary word and other letters is
+#   checked.
 # --exclude skips files under DIR: the sample's own profile and application, which
 # define the names they use. Nothing else is skipped; a file that cannot be read fails
 # the check.
@@ -84,6 +90,8 @@ MODE=${2:?mode}
 shift 2
 DICT=/usr/share/dict/words
 [[ -r $DICT ]] || { echo "leak check: no dictionary" >&2; exit 1; }
+GENERIC=$HERE/generic-words.txt
+grep -q '^[^#]' "$GENERIC" 2>/dev/null || { echo "leak check: no list of generic words" >&2; exit 1; }
 
 for f in catalog profile private allow; do
   [[ -r $NAMES/$f.txt ]] || { echo "leak check: a names list is missing" >&2; exit 1; }
@@ -170,10 +178,24 @@ perl -e '
   use strict; use warnings;
   use Cwd qw(realpath);
   use File::Basename qw(dirname basename);
-  my ($names, $dict, $list, $work, @excl) = @ARGV;
+  my ($names, $dict, $generic, $list, $work, @excl) = @ARGV;
   sub norm { my $s = lc shift; $s =~ s/[_-]//g; return $s }
   my %dict;
   open my $d, "<", $dict or die; while (<$d>) { chomp; $dict{lc $_} = 1 } close $d;
+  open my $g, "<", $generic or die; while (<$g>) { chomp; $dict{norm($_)} = 1 if length && !/^#/ } close $g;
+  # A word and the stems a regular inflection leaves.
+  my @inflections = ([qr/^(.+)s$/, ""], [qr/^(.+)es$/, ""], [qr/^(.+)ed$/, ""], [qr/^(.+)ed$/, "e"],
+    [qr/^(.+)ing$/, ""], [qr/^(.+)ing$/, "e"], [qr/^(.+)er$/, ""], [qr/^(.+)er$/, "e"],
+    [qr/^(.+)est$/, ""], [qr/^(.+)est$/, "e"], [qr/^(.+)ies$/, "y"], [qr/^(.+)ied$/, "y"],
+    [qr/^(.+)ier$/, "y"], [qr/^(.+)iest$/, "y"], [qr/^(.+([b-df-hj-np-tv-z]))\2(?:ed|ing|er|est)$/, ""]);
+  sub word {
+    my $w = shift;
+    return 1 if $dict{$w};
+    for (@inflections) { my ($re, $add) = @$_; return 1 if $w =~ $re && length($1) >= 3 && $dict{"$1$add"} }
+    return 0;
+  }
+  # A key named after an ordinary word ("<word>_id") tells no more than the word.
+  sub ordinary { my $k = norm($_[0]); return word(lc $_[0]) || word($k) || ($k =~ /^(.{3,})ids?$/ && word($1)) }
   my %allow;
   open my $al, "<", "$names/allow.txt" or die; while (<$al>) { chomp; $allow{norm($_)} = 1 if length } close $al;
   my (%sub, %tok, %stat, $plant_sub, $plant_tok);
@@ -192,8 +214,7 @@ perl -e '
         $plant_tok //= $name;
         next;
       }
-      my $english = $dict{$l} || ($l =~ /^(.+?)(?:es|s)$/ && $dict{$1});
-      next if length($l) < 4 || $english || $allow{norm($name)};
+      next if length($l) < 4 || ordinary($name) || $allow{norm($name)};
       my $k = norm($name);
       next if length($k) < 4;
       $sub{$k} //= "$kind#$n"; $stat{$kind}{checked}++;
@@ -379,6 +400,6 @@ perl -e '
   printf "self-test: %s\n", $ok ? "passed" : "FAILED";
   print STDERR "$_\n" for @hits;
   exit((@hits || !$ok || $unreadable || $miscount) ? 1 : 0);
-' "$NAMES" "$DICT" "$list" "$work" "${EXCLUDES[@]+"${EXCLUDES[@]}"}" || rc=$?
+' "$NAMES" "$DICT" "$GENERIC" "$list" "$work" "${EXCLUDES[@]+"${EXCLUDES[@]}"}" || rc=$?
 [[ ! -s $work/git-errors ]] || git_said
 exit "${rc:-0}"

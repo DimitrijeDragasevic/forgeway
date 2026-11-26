@@ -874,11 +874,30 @@ prove that a run wrote the folder. The lists:
 The rule compares text and names after lower-casing and removing `_` and `-`:
 
 > A private name is always checked, and is found as a whole token. Any other name is
-> checked when it has at least 4 characters, is not an English word or the plural of
-> one (in `/usr/share/dict/words`, as it is or without a trailing "s" or "es"), and
-> is not on the profile's `leak_allow` list. It is found anywhere, inside other
-> letters too. Names, allow-list entries and text are all compared after
-> lower-casing and removing "_" and "-".
+> checked when it has at least 4 characters, is not an ordinary word, and is not on
+> the profile's `leak_allow` list. It is found anywhere, inside other letters too.
+> Names, allow-list entries and text are all compared after lower-casing and removing
+> "_" and "-".
+>
+> A name is an ordinary word when it, as written or compared, or a regular
+> inflection of it, is in `/usr/share/dict/words` or in
+> [`generic-words.txt`](generic-words.txt). The inflections taken off are "s", "es",
+> "ed", "ing", "er" and "est" (a final "e" put back), "ies", "ied", "ier" and "iest"
+> (read as a "y"), and a doubled last consonant (read once), each leaving a stem of at
+> least 3 letters. A key named after an ordinary word, that word followed by "id" or
+> "ids", is ordinary too. Otherwise only the whole name is looked up, so an ordinary
+> word joined to other letters stays checked.
+
+`/usr/share/dict/words` on macOS is Webster's 1934 word list, which lacks most
+inflected forms and computing words, so `generic-words.txt` holds computing words
+any application may use (such as `email`, `metadata` and `row_count`), never a name
+of one application. With these rules an application needs no `leak_allow` entry for
+an ordinary word: the sample's list is empty, and the commit check passes with the
+real profile's latest names and its list emptied. `leak_allow` remains for a word
+the rules miss. What the rules let through is every name that is an ordinary word: a
+leaked name of that kind is not found. Of the real profile's latest names they check
+969 of the 1,061 catalog names and 1 of the 11 path segments; the dictionary rule
+alone, with no allow list, checked 995 and 4.
 
 The check scans every file in this directory, tracked and untracked, everything
 under `results/`, and the run's output. It skips only the sample's own profile and
@@ -942,6 +961,10 @@ private list was filled.
     another machine Running;
   - a name planted in results, inside other letters, and a private name on the allow
     list (the leak check fails);
+  - with an empty allow list: generic computing words in other spellings and
+    inflected, inflected English words and a key named after one (not checked, no
+    hit); a distinctive name, and a generic word joined to distinctive letters,
+    planted (the leak check fails);
   - a name only in a file's name and only in a folder of its path (fails), the same
     folder excluded (no hit), and a name above the folder scanned (not read, no hit);
     a file reached a second time by a path that holds a name; a link whose own name
@@ -1218,7 +1241,7 @@ are relative to that directory.
 | `prepare` | optional hook, run the same way after the schema check; prints `result applied=N`; a non-zero exit stops the run |
 | `prepared_tables_differing_all_columns` | required: how many tables differ between prepared copies over every column (only in date and time columns; method, step 3) |
 | `outbound_expected` | optional: `packets` and `lookups` the application is expected to send between the start and end checks; stated, they are checked (`outbound_as_expected`) |
-| `private_names`, `leak_allow` | names the leak check always checks; names it must not check |
+| `private_names`, `leak_allow` | names the leak check always checks; names it must not check, for a word its rules miss ([The leak check](#the-leak-check)) |
 | `ready_path` | the login page, polled for the first 200 |
 | `session.login.http` | the login request: `method`, `path`, `json` or `form`, `headers`, `varying` |
 | `session.login.browser` | the form: `path`, `fields` (label and value), `submit` (button name), `wait_path` |
