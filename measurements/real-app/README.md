@@ -21,8 +21,9 @@ harness here is generic; everything specific is in a private profile. `results/`
 holds only timings, counts, sizes and hashes, and names the steps by letter. A
 sample application in `sample/` exercises the same harness from a clean checkout.
 
-`results/` holds the output of full runs only; stage A's is in `results/real/full/`,
-summarized under [Results](#results). Quick runs are for checking the harness and
+`results/` holds the output of full runs only: stage A's is in `results/real/full/`,
+stage C's in `results/real/stage-c/full/` and stage D's in `results/real/stage-d/full/`,
+each summarized under [Results](#results). Quick runs are for checking the harness and
 are not committed.
 
 ## How to run
@@ -312,8 +313,8 @@ server runs that has a database.
 **Other slices' tools.** `run.sh` copies slice 3's sources and `vm/bench.py`
 (`measurements/record-replay`) and slice 4's harness
 (`measurements/browser-determinism/harness`) into `/opt/mf-cd` in the VM at every
-run. Slice 4 is not on this branch yet, so its harness is read from its commit
-(`SLICE4_COMMIT` in `run.sh`) when its folder is missing. Those tools count as the
+run. The harness is read from its folder; only when the folder is missing is it read
+from slice 4's commit (`SLICE4_COMMIT` in `run.sh`). Those tools count as the
 slice's files for stages C and D: a full run refuses uncommitted changes to them, and
 a change during the run rejects it, so a full run measures the tools of its commit
 (stage A does not copy them and does not count them). `guest/setup-cd.sh`, run in
@@ -690,7 +691,8 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
 
 ## Results
 
-`results/<profile>/full/` holds:
+`results/<profile>/full/` (stage A), `results/<profile>/stage-c/full/` and
+`results/<profile>/stage-d/full/` each hold:
 
 - `summary.md`, the tables;
 - `samples.jsonl`, every sample;
@@ -757,6 +759,95 @@ else in the machine had 872 packets dropped; the browser and the local resolver
 are included in that count. The route was closed at the start and at the end. Each
 time 14 probes were blocked, 2 found no route, and none got through. The install window reached 11
 destinations.
+
+### Stage C, real profile
+
+One full run, at commit 8ff80af, on 2026-11-26 from 08:32 to 09:23 host local time.
+The host was on mains power throughout, with no sleep entries, and no other machine
+ran during the run. All 444 checks pass. Figures are medians, with the minimum to
+maximum and the number of samples; `results/real/stage-c/full/summary.md` has every
+table.
+
+10 recordings were made, and each was replayed in all six arms (60 replays). Each run
+of the server started from a fresh copy by restore: 24,316 ms (23,293 to 25,331,
+n=70). A recording with the control holds 291 database messages from the application
+(290 to 292) and 2,888 to it (2,886 to 2,890) over 8 connections, 179 clock reads (178
+to 181) and 14 random source calls, in a control log of 5,328 bytes (5,307 to 5,361).
+
+What recording costs, per step (n=10 each; the added time is the difference of the
+medians):
+
+| step | direct ms | added by recording ms | added by recording with control ms |
+|---|---|---|---|
+| A | 106.6 (105.8 to 108.7) | 6.7 | 5.8 |
+| B | 462.9 (456.6 to 476.4) | 4.0 | 2.8 |
+| C | 194.2 (193.3 to 203.3) | 2.1 | 2.3 |
+| D | 228.7 (225.8 to 238.8) | 1.5 | 1.9 |
+| E | 177.6 (174.5 to 183.4) | 0.0 | -0.1 |
+| F | 142.1 (141.6 to 153.3) | 3.7 | 3.7 |
+
+Replays, over the 10 recordings:
+
+| arm | responses identical | difference units | database messages differing, sent / received |
+|---|---|---|---|
+| fresh | 0 of 60 | 80 | 523 / 630 |
+| fresh with control | 50 of 60 | 20 | 460 / 620 |
+| canary clock | 0 of 60 | 80 | 547 / 638 |
+| canary random | 50 of 60 | 20 | 460 / 620 |
+| no database | 0 of 60 | 560 (60 of them status) | no database |
+| no database with control | 0 of 60 | 540 (60 of them status) | no database |
+
+With full control and a database, steps B to F were identical in all 10 replays and
+step A differed in every one; the arm's 20 difference units are 10 in listed headers
+and 10 in declared parts, with no unexplained segments. Leaving the clock real adds 60
+difference units (80 against 20); leaving the random source real has no visible effect
+(20 units with it and without it). Of the replays with full control, none with a
+database was out of line on the clock, and all 10 without one were, with 1482 recorded
+clock reads left unused, summed;
+see "Clock alignment with full control" under [Stage C](#stage-c-record-and-replay).
+The stand-in served 60 connections in each arm with no database, with 60 of the
+application's messages as recorded and 60 differing: the password exchange, so those
+replays show the application's error path (the paragraph on the stand-in under
+[Stage C](#stage-c-record-and-replay)). Every server run with a database ended in the
+reference state in all 61 tables. The route was closed at the start and at the end:
+each time 14 probes were blocked, 2 found no route, and none got through.
+
+### Stage D, real profile
+
+One full run, at commit 811ef2c, on 2026-11-26 from 09:33 to 11:53 host local time.
+The host was on mains power throughout, with no sleep entries, and no other machine
+ran during the run. All 60 checks pass. `results/real/stage-d/full/summary.md` has
+every table.
+
+The server ran from one fresh copy by restore (23,329 ms). There are two pages: A,
+the login page, not logged in and with no target; and B, logged in, checked at each
+visit by its URL and by having no password field (its target showed 0 when
+discovered); neither was off its target live. Each page was visited 40 times, with 39
+distinct request orders for A and 40 for B; 8 visits per page, all of class R, were
+chosen for the replay modes. The tryout tried 381 cells and passed all 381 (1143
+tries passed, none stalled, none left out). The long runs ran 196 cells of 100 runs
+each, with no run failed and none off its target, and no icon answer failed in any
+tryout group or long cell.
+
+Long runs, a few cells, as runs identical to the first / the largest group of
+identical runs / distinct outcomes (100 runs each):
+
+| page | mode | recording | screenshot | serialised page | request order | all four |
+|---|---|---|---|---|---|---|
+| A | 1 | live | 34 / 34 / 7 | 100 / 100 / 1 | 100 / 100 / 1 | 34 / 34 / 7 |
+| A | 1s | live | 42 / 43 / 4 | 100 / 100 / 1 | 100 / 100 / 1 | 42 / 43 / 4 |
+| B | 1 | live | 9 / 21 / 13 | 15 / 59 / 6 | 65 / 65 / 2 | 1 / 15 / 30 |
+| B | 1s | live | 8 / 33 / 11 | 30 / 35 / 8 | 100 / 100 / 1 | 6 / 17 / 29 |
+| A and B | 4, 5 | each of 8 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 |
+
+On page A the serialised page, the request order and the console were identical in
+all 100 runs of every cell, live included, and the screenshot varied in every mode
+but 4, 5 and 5h (in 5h, one recording gave 99 / 99 / 2). On page B the console was
+identical in every cell. How each page is checked for reaching its target, and that
+check's limit, are under [Stage D](#stage-d-the-pages-in-the-browser-modes),
+"Reaching the target"; the icon requests answered outside the recorded order are
+under "The browser's own icon requests" there. The route was closed at the start and
+at the end: each time 14 probes were blocked, 2 found no route, and none got through.
 
 ## The leak check
 
@@ -1156,11 +1247,9 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
   form (stage A's step 10 covers the form). Requests of a page to other hosts fail
   with the route closed, in the live visits too, and Chromium's own background
   traffic is counted with everything else in the VM.
-- No full run of stage C or D has been made. A full run of stage D is 100 runs per
-  page, mode and recording, hours of browser time.
-- Slice 4's harness read from its commit (`git archive`, while its folder is missing)
-  is run only by `run.sh` against the real repository; the offline full-run test gives
-  the folder.
+- Reading slice 4's harness from its commit (`git archive`, when its folder is
+  missing) is run by no test: the offline full-run test gives the folder. The full
+  runs of stages C and D read the harness from its folder.
 - Quick runs are not made alone; their timings are provisional.
 - A statement count is what PostgreSQL executed for the application's role between
   two steps, read 300 ms after the response. Statements the server runs later
@@ -1171,8 +1260,8 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
   and time columns out of the second fingerprint (`TIME_COLUMNS`; the offline tests
   give the comparison its fingerprints).
 - The VM's setup script (`guest/setup.sh`) is run only in the VM, while the VM does
-  not carry its marker (`/var/lib/mf/setup-v2`); no offline test runs it, and the
-  planned runs do not either, because the VM already carries the marker.
+  not carry its marker (`/var/lib/mf/setup-v2`), so once per VM; no offline test runs
+  it.
 - Two output files hold text that only the machines produce: `versions.txt` (the
   VM's software and version strings) and the host's model and processor lines in
   `host.txt`. No offline test puts them through the vocabulary check; a run does.
