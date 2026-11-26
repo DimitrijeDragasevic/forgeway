@@ -1,5 +1,6 @@
 # Every word the harness writes into a run's output and to the terminal from the VM.
 # vocab-check.sh fails a run whose output holds any other word.
+aborted
 above
 absent
 ac

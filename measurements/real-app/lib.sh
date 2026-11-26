@@ -146,6 +146,21 @@ judge_samples() {
 # shell that sources lib.sh without setting SLICE judges by the same helper.
 VM_CENSUS=$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd -P)/vm-census.sh
 
+# One census sample of VM appended to the file CENSUS, whole; nothing when CENSUS is
+# empty. A helper that exits non-zero without its own "failed" line (killed, or aborted
+# before it printed) would leave no line or a partial one, and the judge would join the
+# intervals either side of it; a failed line in the helper's format is appended then, so
+# the sample counts as failed. Never fails, so a run under set -e goes on.
+census_sample() {
+  [[ -n ${CENSUS:-} ]] || return 0
+  local c rc=0
+  c=$(bash "$VM_CENSUS" sample "$VM" 2>/dev/null) || rc=$?
+  if ((rc)) && ! grep -q '^census [^ ]* [^ ]* [^ ]* failed' <<<"$c"; then
+    c+="${c:+$'\n'}census $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') failed sample aborted, exit $rc"
+  fi
+  printf '%s\n' "$c" >> "$CENSUS" || true
+}
+
 # The reasons to reject a run, one fixed identifier per line; none means accept.
 # Reads: MODE, STAGE_RC, LEAK_RC, VOCAB_RC, SLEPT (none, yes or unknown), POWER_END,
 # SAMPLES (file), VM, DIRTY_START, DIRTY_END, FAULT (empty unless a fault was injected),

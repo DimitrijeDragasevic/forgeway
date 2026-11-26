@@ -189,11 +189,11 @@ PROFILE_SHA=$(tree_hash "$PROFILE")
 # ------------------------------------------------------------------ the VM
 status=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
 # Stage B's census of every virtual machine on the host (../lib/vm-census.sh): a sample
-# here, before the run starts its VM, one with each machine sample and one at the end. A
-# failed sample is in the file, where it rejects a full run, and the run goes on.
+# here, before the run starts its VM, one with each machine sample and one at the end
+# (lib.sh census_sample). A failed sample is in the file, where it rejects a full run,
+# and the run goes on.
 CENSUS=''
 [[ $STAGE != b ]] || CENSUS=$PRIV/vm-census.txt
-census_sample() { [[ -z $CENSUS ]] || bash "$VM_CENSUS" sample "$VM" >> "$CENSUS" 2>/dev/null || true; }
 census_sample
 if [[ -z $status ]]; then
   if ! limactl disk list --format '{{.Name}}' 2>/dev/null | grep -qx "$DATA_DISK"; then

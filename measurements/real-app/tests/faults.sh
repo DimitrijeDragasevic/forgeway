@@ -125,6 +125,42 @@ h0=$(SLICE=$census_repo/s helper_dirty); echo c >> "$census_repo/lib/vm-census.s
 h1=$(SLICE=$census_repo/s helper_dirty); s1=$(SLICE=$census_repo/s slice_dirty)
 result "$([[ $h0 == 0 && $h1 == 1 && $s1 == 0 ]] && echo 1 || echo 0)" \
   "census: a change to ../lib/vm-census.sh counts for stage B's clean-tree check, not as a slice file"
+# census_sample under set -e, with a stand-in for the helper (CEN_HELPER: ok, its own
+# failed line and exit 1, killed before printing, killed after a partial sample; each
+# call is logged to CEN_CALLS).
+export CEN_CALLS=$WORK/census-standin-calls
+cat > "$WORK/census-standin" <<'EOF'
+echo "$*" >> "$CEN_CALLS"
+case $CEN_HELPER in
+  ok) printf 'census 1800000030 2026-11-26 10:00:30 ok\nvm 900 1800000000 2027-01-15 09:00:00 30.00 8126464 own\n' ;;
+  failed) echo 'census 1800000030 2026-11-26 10:00:30 failed ps failed'; exit 1 ;;
+  killed) exit 137 ;;
+  partial) echo 'census 1800000030 2026-11-26 10:00:30 ok'; exit 137 ;;
+esac
+EOF
+cs() {  # CEN_HELPER: the census file census_sample leaves, and its exit
+  rm -f "$WORK/cs"
+  CEN_HELPER=$1 CENSUS=$WORK/cs VM=mf-real-app-b bash -ec ". '$SLICE/lib.sh'; VM_CENSUS='$WORK/census-standin'; census_sample; echo went-on" \
+    >/dev/null 2>&1 && cat "$WORK/cs" 2>/dev/null
+}
+failed_line='^census [0-9]+ [0-9-]+ [0-9:]+ failed sample aborted, exit 137$'
+ok_s=$(cs ok); own_s=$(cs failed); killed_s=$(cs killed); partial_s=$(cs partial)
+result "$([[ $ok_s == "census 1800000030 2026-11-26 10:00:30 ok"$'\n'* && $(grep -c . <<<"$ok_s") == 2 \
+  && $own_s == 'census 1800000030 2026-11-26 10:00:30 failed ps failed' \
+  && $(grep -c . <<<"$killed_s") == 1 && $(grep -cE "$failed_line" <<<"$killed_s") == 1 \
+  && $(sed -n 1p <<<"$partial_s") == 'census 1800000030 2026-11-26 10:00:30 ok' && $(grep -cE "$failed_line" <<<"$partial_s") == 1 \
+  && $(cat "$CEN_CALLS") == "$(printf 'sample mf-real-app-b\n%.0s' 1 2 3 4)" ]] && echo 1 || echo 0)" \
+  "census: a sample is appended whole; a helper killed without its failed line leaves a failed line (sample aborted, exit 137), and the run goes on"
+rm -f "$CEN_CALLS"; CEN_HELPER=ok CENSUS='' bash -ec ". '$SLICE/lib.sh'; VM_CENSUS='$WORK/census-standin'; census_sample"
+result "$([[ $? == 0 && ! -e $CEN_CALLS ]] && echo 1 || echo 0)" "census: with no census file (stages A, C and D) no sample is taken"
+went=$(CEN_HELPER=ok CENSUS=$WORK/no-such-folder/census VM=mf-real-app-b bash -ec ". '$SLICE/lib.sh'; VM_CENSUS='$WORK/census-standin'; census_sample; echo went-on" 2>/dev/null)
+result "$([[ $went == went-on ]] && echo 1 || echo 0)" "census: a census file that cannot be written does not stop a run under set -e"
+cen "$WORK/c-killed" "1800000000 50.00 7.00"; CEN_HELPER=killed CENSUS=$WORK/c-killed VM=mf-real-app bash -c ". '$SLICE/lib.sh'; VM_CENSUS='$WORK/census-standin'; census_sample"
+cen "$WORK/c-after" "1800000060 50.00 7.00"; cat "$WORK/c-after" >> "$WORK/c-killed"
+killed_report=$(bash "$VM_CENSUS" report mf-real-app "$WORK/c-killed")  # exits 1: a reject
+result "$([[ $(cr "$WORK/c-killed") == census_failed ]] \
+  && grep -qE '^  failed sample at [0-9:]+ \(sample aborted, exit 137\)$' <<<"$killed_report" && echo 1 || echo 0)" \
+  "census: a killed sample between two good ones rejects a full run (census_failed) instead of joining their intervals"
 
 # ------------------------------------------------------------------ leak check
 names=$WORK/names; mkdir "$names"

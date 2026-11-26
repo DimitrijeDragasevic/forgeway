@@ -1053,8 +1053,12 @@ private list was filled.
     with loads set as shares of its limit, a full run takes its reasons as
     `other_vm_cpu`, `new_vm` and `census_failed`, a quiet host is accepted, a census
     file the helper cannot judge (missing, or with no sample) is `census_failed`, a
-    quick run and a run with no census are not judged; and a change to the helper
-    counts for stage B's clean-tree check, not as a slice file;
+    quick run and a run with no census are not judged; a change to the helper counts
+    for stage B's clean-tree check, not as a slice file; and under `set -e`, with a
+    stand-in for the helper, a sample is appended whole, a helper killed before or
+    while printing leaves a failed line and the run goes on, such a sample between
+    two good ones rejects a full run (`census_failed`), no sample is taken without a
+    census file, and a census file that cannot be written does not stop the run;
   - a name planted in results, inside other letters, and a private name on the allow
     list (the leak check fails);
   - with an empty allow list: generic computing words in other spellings and as
@@ -1472,7 +1476,10 @@ in [../lib/README.md](../lib/README.md#vm-censussh-the-virtualizationframework-m
 
 - `run.sh` takes a sample (`vm-census.sh sample mf-real-app-b`) before it starts the
   VM, with each machine sample and once more at the end, into `vm-census.txt` in the
-  private folder.
+  private folder (`census_sample` in `lib.sh`). A sample is appended whole; when the
+  helper exits non-zero without its own failed line (killed, or aborted before it
+  printed), a failed line in its format is appended (`sample aborted, exit N`), so the
+  sample counts as failed instead of the intervals either side of it being joined.
 - `host.txt` gets the helper's SHA-256 and its report (`vm-census.sh report`), which
   names the run's own VM and writes every other only as "other VM 1", "other VM 2"
   and so on, with no process ID, path or name.
