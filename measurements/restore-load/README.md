@@ -1,6 +1,6 @@
 # restore-load
 
-**Question.** How long does a Firecracker restore take to give its first answer when the host is busy, and how does that time grow with a load of known size? How often does a copy's vCPU wait for a CPU, and how often is a copy slow (1,000 ms or more, or no answer at all), as the load grows? (Follow-up "Restore beside a stated load" of `docs/plans/fork-replay-measurements.md`. Slice 2, compute-fork, made its final run with the machine to itself. Its series made beside other measurement machines showed copies whose vCPU waited for a CPU, and one copy that took 115 s to answer, which a run alone cannot show.)
+**Question.** How long does a Firecracker restore take to give its first answer when the host is busy, and how does that time grow with a load of known size? How often does a copy's vCPU wait for a CPU, and how often is a copy slow (1,000 ms or more, or no answer at all), as the load grows? (Slice 9 of `docs/plans/fork-replay-measurements.md`. Slice 2, compute-fork, made its final run with the machine to itself. Its series made beside other measurement machines showed copies whose vCPU waited for a CPU, and one copy that took 115 s to answer, which a run alone cannot show.)
 
 ## Results
 
@@ -101,7 +101,7 @@ The summary notes the beside arm's largest measured demand: the load VMs' busy v
 - a VM busier than 0.25 vCPUs besides its load while the load ran alone;
 - a step's load VM not running;
 - a load VM running during the in-VM arm;
-- another machine running in a step's list: another Lima machine, or a VM process on the host that Lima does not list;
+- another Lima machine running in a step's list;
 - a snapshot file under 99% in the page cache before a series (a CPU or `none` step);
 - a load VM's calibration that drifted more than 10% (median against median);
 - host core counts that changed during the run;
@@ -133,7 +133,7 @@ Timings are given as median [minimum–maximum] (n). Per step, the summary also 
 ```sh
 measurements/restore-load/run.sh           # full run, on mains power, from a clean tree, the Mac to itself; output to results/
 measurements/restore-load/run.sh --quick   # each arm and step once, 1 load VM; output to quick-results/ (ignored by git)
-bash measurements/restore-load/test.sh     # offline tests on the host, with stand-ins only (about 5 minutes)
+bash measurements/restore-load/test.sh     # offline tests on the host, with stand-ins only (about 10 minutes)
 ```
 
 A full run takes about 12 to 13.5 minutes longer than the steps alone, for the rests (15 s after each of 35 CPU steps), the two boot settles and the calibrations (18, of 5 s each plus the call into the VM).
@@ -156,18 +156,29 @@ limactl delete --force mf-restore-load   # the restore VM, when it is no longer 
 **Machine lists.** A machine list holds:
 
 - Lima's `mf-*` machines, by name and status;
-- a count of Lima's other machines, and how many of them are Running;
-- a count of the VM processes on the host that Lima does not list.
+- a count of Lima's other machines, and how many of them are Running.
 
-That last count comes from `ps` (read only): the processes of Apple's Virtualization framework, which runs one per VM whoever started it (Lima, Docker Desktop, Colima, UTM), and those of QEMU, VMware, VirtualBox and Parallels, less one per Running Lima machine. When it is above 0, the list is read again 5 s later, so a VM that was stopping is not counted. Other machines appear only as counts, so the owner's machine names never reach the results.
+Other machines appear only as counts, so the owner's machine names never reach the results.
+
+**The census of the host's virtual machines.** `limactl list` sees only the Lima machines of the default Lima home. The census ([`../lib/vm-census.sh`](../lib/README.md)) sees every Virtualization.framework VM on the host, Docker Desktop's and Colima's included. The restore VM and every load VM are given to it as this run's own machines (`mf-restore-load,mf-restore-load-1,…`); their CPU is never judged. Its rules, its CPU limit and its report are described in [`../lib/README.md`](../lib/README.md).
+
+It takes a sample:
+
+- before the restore VM or any load VM starts;
+- just before and just after each start or stop of one of this run's machines, so the first sample that sees a machine finds it holding its disk, and the machine is this run's own however soon it stops;
+- with each 30 s machine sample;
+- once at the end.
+
+`run.sh` holds a lock from the sample before a start or stop to the sample after it, and the 30 s sampler skips its census sample while the lock is held. No sample is read while one of this run's machines is half up or half down. The census interval that spans a start or stop is therefore averaged over that start or stop, and no longer. Every other interval from the sampler's first sample to the end must be at most 45 s: the 30 s period and 15 s for a slow sample. A longer one would average another VM's burst over more time, so that 0.5 core for 30 s (over the limit across 30 or 45 s) could pass. The intervals before the measurement, while the restore VM is set up, are not bounded: nothing is timed then. When `run.sh` is to start or stop a machine and the lock has been held for more than 20 s (a sample took 0.5 to 0.8 s on the host, so about 4.4 s at most with its two retries), the run stops there as a failed step. The samples hold process ids, so they stay in a file outside the output, deleted at exit; `versions.txt` gets their anonymous report.
 
 **When a full run is refused.** A full run is refused before it starts when:
 
 - the restore VM or a load VM exists with other CPUs, memory or disk than its yaml file (a quick run is refused too);
 - the host is not on mains power;
 - the machine list cannot be read;
-- any machine other than `mf-restore-load` is Running: another measurement's, the owner's, one of this slice's own load VMs, or a VM process Lima does not list, such as Docker Desktop's;
-- this directory has uncommitted changes;
+- any Lima machine other than `mf-restore-load` is Running: another measurement's, the owner's, or one of this slice's own load VMs;
+- the census's first sample fails;
+- this directory or `../lib/vm-census.sh` has uncommitted changes;
 - `versions.sh` fails.
 
 **When a run is rejected.** A rejected run leaves the output directory as it was and prints where its output stays. A run is rejected when:
@@ -180,10 +191,16 @@ That last count comes from `ps` (read only): the processes of Apple's Virtualiza
 
 A full run is also rejected when any of the following happens; a quick run only notes it:
 
-- another machine was Running in a 30 s sample, in a step's list, or at the end;
+- another Lima machine was Running in a 30 s sample, in a step's list, or at the end;
 - a sample could not read the machine list;
 - the sampler died;
-- the samples left a gap of more than 75 s.
+- the samples left a gap of more than 75 s;
+- the census found a VM, other than this run's own, that was not running at its first sample (`new-vm`);
+- the census found the other VMs together over its CPU limit in a sample interval (`other-vm-cpu`);
+- a census sample failed (`census-failed`), including one whose helper exited non-zero without printing its own failed line, which run.sh records as `failed sample aborted, exit N` in the helper's format, as the other census slices do;
+- the census samples left more than 45 s between two samples outside a start or stop of this run's machines.
+
+A VM that was already running at the first sample is not rejected while it stays under the limit, so an idle Docker Desktop or Colima can stay up.
 
 The counts are printed last.
 
@@ -195,7 +212,7 @@ The counts are printed last.
 - `first-answer-vs-load.svg`: the time to first answer against the achieved load. Each copy is a dot, and each step's median a diamond. The y axis is logarithmic, with the 1,000 ms line. A copy with no answer is a cross above the plot.
 - `vcpu-wait-vs-load.svg`: the vCPU wait against the achieved load, drawn the same way. A copy without a wait reading is left out, and a wait under 0.01 ms is drawn at 0.01 ms. Every mark in both plots has a tooltip.
 - `measure.log`;
-- `versions.txt`: the commit, source hash, times, power, host cores, sleeps, machine lists and tool versions;
+- `versions.txt`: the commit, source hash, the census helper's SHA-256, times, power, host cores, sleeps, machine lists, the census report with the other VMs unnamed, and tool versions;
 - `lima-machines-during-run.txt`: every 30 s, the host's load averages, its CPU busy share and the machine list;
 - `timesync-journal.txt`.
 
@@ -208,14 +225,14 @@ To recompute the summary and the plots without measuring again, run `python3 vm/
 - `load.py` on a made-up `/proc`, and the residency check's decisions on made-up page counts and file owners;
 - the step-order shuffle: consecutive seeds give unrelated orders;
 - `lib.sh`;
-- `run.sh` under stand-ins for Lima, `ps`, `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, and which machines and loads are stopped, including on a second interrupt during the cleanup.
+- `run.sh` under stand-ins for Lima, the `ps` and `lsof` the census reads and its clock (`perl`), `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, the census's verdicts, when it samples and the gaps between its samples, and which machines and loads are stopped, including on a second interrupt during the cleanup.
 
-When Go is installed, it also runs `gofmt`, `go vet` and `go test` of the two Go modules, including the probe's reading at the first answer. It starts no VM, Firecracker or load.
+It also runs the census helper's tests (`../lib/test-vm-census.sh`). When Go is installed, it also runs `gofmt`, `go vet` and `go test` of the two Go modules, including the probe's reading at the first answer. It starts no VM, Firecracker or load.
 
 ## What this does not cover
 
 - **The host's own load.** The load is made only in Lima VMs, never as processes on macOS, so contention from host processes (a browser, a build) is not stepped. The host's busy share and load average are recorded for each series, but not controlled.
-- **VMs the count cannot see.** A VM process whose program is not one of those listed above is not counted, and a Lima machine listed as Running without a VM process of its own hides one other VM from the count.
+- **VMs the census cannot see.** VMs on another hypervisor than Virtualization.framework (QEMU-based Lima or Colima machines, UTM's QEMU machines, Parallels, VMware) are not counted, beyond what Lima's own list shows of its default home. A VM that starts and ends between two samples, which are 30 s apart (at most 45 s, or the length of a start or stop of this run's machines), is not seen. The limit is judged on the average over each sample interval, the one spanning a start or stop included, so a short burst that keeps the interval's average under it passes. See [`../lib/README.md`](../lib/README.md) for the rest.
 - **Host contention in the vCPU wait.** The wait is read only in the guest, which cannot see a vCPU held off a core by macOS. The beside arm's contention shows only in the host's figures and the work rate, per series, not per copy.
 - **Where vCPUs run, and at what clock.** They cannot be pinned to performance or efficiency cores, and the cores clock lower as more of them are busy. The beside arm's figures mix both kinds and clocks in proportions macOS chose, and those are not recorded.
 - **Shared caches and memory bandwidth.** The workers spin on a few integers and the hog writes one byte per page; contention for the chip's shared caches and memory bandwidth is not stepped or measured.

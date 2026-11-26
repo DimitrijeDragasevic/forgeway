@@ -1,9 +1,11 @@
 """Simulation of run.sh on the host: python3 -I test_run_sim.py (run from vm/, on macOS).
 
 run.sh runs under /bin/bash (3.2 on macOS) in a throwaway git repository that
-holds this directory's tracked files, with stand-ins first on PATH for
-limactl, ps, top, pmset, caffeinate, sleep, date, sysctl and journalctl, and
-with stand-ins for the scripts it runs in the VMs (setup.sh, versions.sh,
+holds this directory's tracked files and, beside them, ../lib (the census of
+the host's virtual machines), with stand-ins first on PATH for limactl, ps,
+lsof, top, pmset, caffeinate, sleep, date, perl (the census's clock), sysctl
+and journalctl, and with
+stand-ins for the scripts it runs in the VMs (setup.sh, versions.sh,
 measure.sh, load.py, summarize.py).
 
 The stand-in limactl keeps each mf-restore-load* machine's state in a file,
@@ -12,12 +14,13 @@ into a directory of its own, and lists two other machines: mf-neighbour
 (another measurement's) and privatebox (not named mf-*), each Stopped unless a
 scenario makes it Running in phases of the run (a comma list of "start",
 "sample" and "end"): "start" (before measure.sh prepare), "sample" (while the
-measurement runs) or "end" (after measure.sh finish). The stand-in ps shows
-one VM process per Running machine of that listing, and a VM process Lima
-does not list in the phases a scenario names. The stand-in load.py marks a VM
-as holding a load from its start to its stop, and the stand-in measure.sh
-records, at each series, which VMs held one; it can also fail a series or
-send run.sh a signal there.
+measurement runs) or "end" (after measure.sh finish). The stand-in ps and lsof
+are what the census reads: a Virtualization.framework VM process for each of
+this slice's Running machines, holding its disk and busy, one for
+mf-neighbour while it is Running, and the other VMs a scenario adds. The
+stand-in load.py marks a VM as holding a load from its start to its stop, and
+the stand-in measure.sh records, at each series, which VMs held one; it can
+also fail a series or send run.sh a signal there.
 
 Each test proves one rule: what a full run refuses at the start or rejects
 at the end, that the steps load the VMs they name, and that the machines
@@ -31,6 +34,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -39,6 +43,14 @@ BASH = "/bin/bash"
 VM, L1, L2, L3 = "mf-restore-load", "mf-restore-load-1", "mf-restore-load-2", "mf-restore-load-3"
 # run.sh copies and hashes this directory's tracked files, so the simulation takes them from a git checkout.
 IN_GIT = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=SLICE, capture_output=True).returncode == 0
+LIB = SLICE.parent / "lib"
+# The census's CPU limit for the other virtual machines, from the helper: loads are set as shares of it.
+LIMIT_TEXT = subprocess.run(["bash", str(LIB / "vm-census.sh"), "limit"], check=True, capture_output=True,
+                            text=True).stdout.strip()
+LIMIT = float(LIMIT_TEXT)
+# The census's lines name no process id: these are the stand-in VMs' (this slice's machines 500 to 503,
+# mf-neighbour 601, the others 701 and 702), matched as whole numbers, not as digits of a hash or a figure.
+PIDS = r"(?m)(^|[^0-9A-Za-z.:])(500|501|502|503|601|701|702)([^0-9A-Za-z.:]|$)"
 
 LIMACTL = r'''#!/bin/bash
 set -u
@@ -50,6 +62,14 @@ guest() { printf '%s' "${2//\/tmp\/mf-restore-load/$S/guest/$1/tmp/mf-restore-lo
 case $1 in
   --version) echo "limactl version 0.0-sim" ;;
   list)
+    if [[ $* == *"{{.Dir}}"* ]]; then  # the census: each machine's state, and its directory where Lima keeps it
+      home=${LIMA_HOME:-$HOME/.lima}
+      for f in "$S"/vms/*; do [[ -f $f ]] && echo "${f##*/}|$(cat "$f")|$home/${f##*/}"; done
+      st=Stopped; [[ ,${SIM_OTHER_RUNNING:-}, != *,$(phase),* ]] || st=Running
+      echo "mf-neighbour|$st|$home/mf-neighbour"
+      echo "privatebox|Running|$S/colima/privatebox"
+      exit 0
+    fi
     if (($# == 4)); then
       # SIM_APPEARS=NAME: something else starts NAME while the measurement runs.
       [[ ${SIM_APPEARS:-} != "$4" || $(phase) != sample ]] || echo Running >"$S/vms/$4"
@@ -74,9 +94,16 @@ case $1 in
     echo "anotherbox Stopped qemu x86_64 cpus=2 memory=2GiB"
     ;;
   create) echo Stopped >"$S/vms/$3"; echo "$3 ${5##*/}" >>"$S/created" ;;
-  start) echo Running >"$S/vms/${!#}" ;;
+  # A start or stop takes 1 s when SIM_SLOW_VM is set, and its end is logged ("started NAME", "stopped NAME").
+  start)
+    [[ -z ${SIM_SLOW_VM:-} ]] || /bin/sleep 1
+    echo Running >"$S/vms/${!#}"
+    echo "started ${!#}" >>"$S/calls"
+    ;;
   stop)
+    [[ -z ${SIM_SLOW_VM:-} ]] || /bin/sleep 1
     echo Stopped >"$S/vms/$2"
+    echo "stopped $2" >>"$S/calls"
     # SIM_SIGNAL_AT_STOP=SIG: run.sh gets SIG while it stops its first machine (a second ^C during cleanup).
     if [[ -n ${SIM_SIGNAL_AT_STOP:-} && ! -e $S/signalled_at_stop ]]; then
       touch "$S/signalled_at_stop"
@@ -105,29 +132,90 @@ case $1 in
 esac
 '''
 
-PS = r'''#!/bin/bash
-# ps -axo comm=: host programs, among them one Virtualization process per Running machine of the stand-in
-# listing; SIM_HOST_VMS (phases): one more VM, of a hypervisor Lima does not list; SIM_HOST_VM_BLIP: one more
-# Virtualization process in the first listing only (a VM of the slice's own that is starting or stopping).
-S=$MF_SIM
-[[ "$*" == "-axo comm=" ]] || { echo "stand-in ps: unknown arguments $*" >&2; exit 1; }
-[[ -z ${SIM_PS_FAILS:-} ]] || exit 1
-case $(cat "$S/phase" 2>/dev/null) in measuring) p=sample ;; measured) p=end ;; *) p=start ;; esac
-VZ=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
-echo /sbin/launchd
-echo /usr/libexec/com.apple.Virtualization.VirtualMachine.helper
-n=$(cat "$S"/vms/* 2>/dev/null | grep -c '^Running$')
-[[ ,${SIM_OTHER_RUNNING:-}, != *,$p,* ]] || n=$((n + 1))
-for ((i = 0; i < n; i++)); do echo "$VZ"; done
-[[ ,${SIM_PRIVATE_RUNNING:-}, != *,$p,* ]] || echo /opt/homebrew/bin/qemu-system-x86_64
-[[ ,${SIM_HOST_VMS:-}, != *,$p,* ]] || echo "/Applications/VMware Fusion.app/Contents/Library/vmware-vmx"
-if [[ -n ${SIM_HOST_VM_BLIP:-} && ! -e $S/blipped ]]; then touch "$S/blipped"; echo "$VZ"; fi
-echo /usr/sbin/cfprefsd
+# ps -A, for the census: launchd, a QEMU process (which the census does not count), a VM process for each of this
+# slice's Running machines (pid 500 + its place in OWN, started when its state file was last written, 4 cores busy
+# since then: its load), one for mf-neighbour (pid 601) in the phases SIM_OTHER_RUNNING names, the VMs of
+# MF_SIM/foreign ("pid start-epoch since-epoch cpu-rate rss-kib": rate cores of CPU since since-epoch), and an idle
+# one (pid 702) in the phases SIM_NEW_VM names. Fails in the phases SIM_PS_FAILS names.
+PS = r'''#!/usr/bin/env python3
+import os, sys, time
+args = sys.argv[1:]
+if args != ["-A", "-o", "pid=", "-o", "lstart=", "-o", "time=", "-o", "rss=", "-o", "comm="]:
+    sys.exit(f"stand-in ps: unknown arguments {args}")
+sim = os.environ["MF_SIM"]
+def read(name):
+    try:
+        return open(os.path.join(sim, name)).read()
+    except FileNotFoundError:
+        return ""
+phase = {"measuring": "sample", "measured": "end"}.get(read("phase").strip(), "start")
+def now_in(var):
+    return phase in os.environ.get(var, "").split(",")
+if now_in("SIM_PS_FAILS"):
+    sys.exit("ps: stand-in failure")
+OWN = ["mf-restore-load", "mf-restore-load-1", "mf-restore-load-2", "mf-restore-load-3"]
+x = ("/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/"
+     "com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine")
+now = time.time()
+print("    1 Mon Nov 23 09:00:00 2026      1:02.03   1024 /sbin/launchd")
+print("  400 Mon Nov 23 09:00:00 2026      0:03.00 204800 /opt/homebrew/bin/qemu-system-x86_64")
+rows = []
+for i, name in enumerate(OWN):
+    f = os.path.join(sim, "vms", name)
+    if read(f"vms/{name}").strip() == "Running":
+        t = os.path.getmtime(f)
+        rows.append(f"{500 + i} {int(t)} {t} 4 4194304")
+if now_in("SIM_OTHER_RUNNING"):
+    rows.append(f"601 1690000000 {now} 0 102400")
+rows += read("foreign").splitlines()
+if now_in("SIM_NEW_VM"):
+    rows.append(f"702 1700000000 {now} 0 102400")
+for line in rows:
+    pid, start, since, rate, rss = line.split()
+    cpu = float(rate) * (now - float(since))
+    lstart = time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(int(start)))
+    print(f"{int(pid):5d} {lstart} {int(cpu // 60)}:{cpu % 60:05.2f} {int(rss):6d} {x}")
 '''
 
 STANDINS = {
     "limactl": LIMACTL,
     "ps": PS,
+    # lsof -F pn FILE..., for the census (its machines are always a list): each of this slice's machines holds its
+    # disk (a .../NAME/disk) while it is Running; like lsof, exit 1 when a file has no holder. SIM_LSOF_LATE=NAME: the first
+    # read of NAME's disk while it is Running finds no holder (a machine Lima lists as Running before its process
+    # has opened its disk).
+    "lsof": r'''#!/bin/bash
+holder() {
+  local i=0 n name=${1%/disk}
+  name=${name##*/}
+  [[ $1 == */disk ]] || return 1
+  for n in mf-restore-load mf-restore-load-1 mf-restore-load-2 mf-restore-load-3; do
+    if [[ $n == "$name" && $(cat "$MF_SIM/vms/$n" 2>/dev/null) == Running ]]; then
+      if [[ ${SIM_LSOF_LATE:-} == "$n" && ! -e $MF_SIM/lsof_late ]]; then touch "$MF_SIM/lsof_late"; return 1; fi
+      echo $((500 + i)); return 0
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+[[ $1 == -F && $2 == pn ]] || { echo "stand-in lsof: unknown arguments $*" >&2; exit 1; }
+shift 2
+rc=0
+for f; do if p=$(holder "$f"); then printf 'p%s\nf4\nn%s\n' "$p" "$f"; else rc=1; fi; done
+exit $rc
+''',
+    # The census's clock (perl's Time::HiRes time, run.sh's and the helper's): the real time, moved on by
+    # SIM_OP_SPAN_S for each start and stop of a machine so far, by SIM_SETUP_S once the restore VM is set up, and
+    # by SIM_CENSUS_LATE_S once the measurement has finished. Any other perl call is perl's.
+    "perl": r'''#!/bin/bash
+[[ $* == '-MTime::HiRes=time -e printf "%.3f\n", time' ]] || exec /usr/bin/perl "$@"
+t=$(/usr/bin/perl "$@") || exit
+n=$(grep -c '^started \|^stopped ' "$MF_SIM/calls" 2>/dev/null)
+d=$((${n:-0} * ${SIM_OP_SPAN_S:-0}))
+[[ ! -e $MF_SIM/versions_ran ]] || d=$((d + ${SIM_SETUP_S:-0}))
+[[ $(cat "$MF_SIM/phase" 2>/dev/null) != measured ]] || d=$((d + ${SIM_CENSUS_LATE_S:-0}))
+awk -v t="$t" -v d="$d" 'BEGIN { printf "%.3f\n", t + d }'
+''',
     # Samples as top prints them: the first (since boot) differs from the rest. -l 2 prints two; -l 0
     # (the series watcher) prints two, then one every 0.02 s until it is killed. The second comes
     # SIM_TOP_SECOND_S (default 0.02) after the first, and like the real top it exits at once on TERM.
@@ -160,13 +248,14 @@ echo "$1" >"$MF_SIM/caffeinate_interpreter"
 exec "$@"
 ''',
     # The sampler's sleep (30 s) takes 0.1 s, or ends the sampler when a scenario says so; the wait for
-    # the watcher's sample (0.1 s) takes its time and is logged apart; every other sleep (the settles,
-    # rests and recounts) takes none and is logged with its length.
+    # the watcher's sample (0.1 s) and the wait for the census lock (0.2 s) take their time and are logged
+    # apart; every other sleep (the settles, rests and the census's retry) takes none and is logged with its length.
     "sleep": r'''#!/bin/bash
 case $1 in
   30) if [[ -n ${SIM_KILL_SAMPLER:-} ]]; then touch "$MF_SIM/killed_sampler"; kill "$PPID"; exit 0; fi
       exec /bin/sleep 0.1 ;;
   0.1) echo "$1" >>"$MF_SIM/watch_waits"; exec /bin/sleep 0.1 ;;
+  0.2) echo "$1" >>"$MF_SIM/census_waits"; exec /bin/sleep 0.2 ;;
   *) echo "$1" >>"$MF_SIM/sleeps"; echo "sleep $1" >>"$MF_SIM/calls" ;;
 esac
 ''',
@@ -212,14 +301,23 @@ exit "${SIM_VERSIONS_RC:-0}"
     # prepare starts the "sample" phase; series records which VMs hold a load
     # and can fail (SIM_SERIES_FAILS_AT="ARM STEP REP") or signal run.sh
     # (SIM_SIGNAL_AT="SIG: ARM STEP REP"); finish waits until the sampler has
-    # read the clock twice in the "sample" phase, then ends it.
+    # read the clock twice in the "sample" phase, then ends it. Under
+    # SIM_CENSUS_LOCK_STUCK, prepare takes run.sh's census lock and keeps it.
     "vm/measure.sh": r'''#!/bin/bash
 set -eu
 sub=$1 out=$3
 shift
 echo "$sub ${*:3}" >>"$MF_SIM/measure_calls"
 case $sub in
-  prepare) echo measuring >"$MF_SIM/phase"; mkdir -p "$out"; echo '{"kind":"config"}' >"$out/samples.jsonl" ;;
+  prepare)
+    echo measuring >"$MF_SIM/phase"; mkdir -p "$out"; echo '{"kind":"config"}' >"$out/samples.jsonl"
+    if [[ -n ${SIM_CENSUS_LOCK_STUCK:-} ]]; then
+      for f in "$TMPDIR"/mf-restore-load-census.??????; do
+        until mkdir "$f.lock" 2>/dev/null; do /bin/sleep 0.05; done
+        touch "$MF_SIM/lock_taken"
+      done
+    fi
+    ;;
   series)
     at="$4 $6 $8"
     echo "$at:$(ls "$MF_SIM/active" 2>/dev/null | sed 's/^/ /' | tr -d '\n')" >>"$MF_SIM/loaded_at_series"
@@ -340,8 +438,10 @@ class Sim(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="mf-run-sim."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.bin, self.sim, self.repo = self.tmp / "bin", self.tmp / "sim", self.tmp / "repo"
-        for d in (self.bin, self.sim, self.repo, self.sim / "vms"):
+        # The repository holds the slice and, beside it, lib/, as the real one does.
+        self.bin, self.sim, self.root = self.tmp / "bin", self.tmp / "sim", self.tmp / "repo"
+        self.repo = self.root / "restore-load"
+        for d in (self.bin, self.sim, self.root, self.repo, self.sim / "vms"):
             d.mkdir()
         for name, text in STANDINS.items():
             (self.bin / name).write_text(text)
@@ -360,7 +460,8 @@ class Sim(unittest.TestCase):
             (self.repo / "run.sh").write_text(run.replace(FULL_SIZES, f"REPS={self.full_reps} COPIES=10 LOAD_VMS=3"))
         (self.repo / "results").mkdir()
         (self.repo / "results" / "earlier.txt").write_text("from an earlier run\n")
-        git = ["git", "-C", str(self.repo), "-c", "user.name=sim", "-c", "user.email=sim@example.invalid"]
+        shutil.copytree(LIB, self.root / "lib")
+        git = ["git", "-C", str(self.root), "-c", "user.name=sim", "-c", "user.email=sim@example.invalid"]
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-qm", "sim"], check=True)
@@ -368,19 +469,44 @@ class Sim(unittest.TestCase):
     def machine(self, name, state):
         (self.sim / "vms" / name).write_text(state + "\n")
 
+    def other_vm(self, share):
+        """Another virtual machine, started days ago, using a share of the census's CPU limit from now on."""
+        with open(self.sim / "foreign", "a") as f:
+            f.write(f"701 1690000000 {time.time()} {share * LIMIT} 307200\n")
+
+    def census_left(self):
+        """The census's sample files and locks still in TMPDIR (run.sh deletes them at exit)."""
+        return list(self.tmp.glob("mf-restore-load-census.*"))
+
     def state(self, name):
         p = self.sim / "vms" / name
         return p.read_text().strip() if p.exists() else None
 
-    def run_sh(self, *args, **scenario):
+    def run_sh(self, *args, timeout=600, **scenario):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
                "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C", "ORDER_SEED": str(SEED)}
         env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
         p = subprocess.Popen([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True)
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
         (self.sim / "runpid").write_text(f"{p.pid}\n")
-        self.out, _ = p.communicate(timeout=600)
+        try:
+            self.out, _ = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # run.sh and its sampler with it, so no sampler is left looping.
+            os.killpg(p.pid, signal.SIGKILL)
+            self.out, _ = p.communicate()
+            self.fail(f"run.sh did not end within {timeout} s:\n{self.out}")
         return p.returncode
+
+    def wrap_census(self, script):
+        """Puts SCRIPT (bash, run with the helper's arguments) in front of the census helper, committed."""
+        lib = self.root / "lib"
+        (lib / "vm-census.sh").rename(lib / "vm-census-real.sh")
+        (lib / "vm-census.sh").write_text(f'#!/bin/bash\n{script}\nexec bash "$(dirname "$0")/vm-census-real.sh" "$@"\n')
+        (lib / "vm-census.sh").chmod(0o755)
+        git = ["git", "-C", str(self.root), "-c", "user.name=sim", "-c", "user.email=sim@example.invalid"]
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "wrapped census"], check=True)
 
     def lines(self, name):
         p = self.sim / name
@@ -452,10 +578,9 @@ class Full(Sim):
         for line in loaded:
             at, held = line.split(":", 1)
             self.assertEqual(held, want[at.rsplit(" ", 1)[0]], line)
-        # Rests: a settle of the load in each step, one after each boot, and one after each cpu-* step. The
-        # machine list's recount (RECHECK_S, 5 s) is left out: a sample taken while run.sh starts or stops a
-        # load VM can see its process before or after Lima's listing does, and counts again, as it should.
-        sleeps = [s for s in self.lines("sleeps") if s != "5"]
+        # Rests: a settle of the load in each step, one after each boot, and one after each cpu-* step. No
+        # census sample was taken again (its 1 s retry): none is read while one of the run's machines starts.
+        sleeps = self.lines("sleeps")
         self.assertEqual({s: sleeps.count(s) for s in set(sleeps)}, {"10": 60, "20": 2, "15": 5 * 4 + 5 * 3})
         self.assertIn(f"start {VM} cpu=0 mem=80", self.lines("loads"))
         self.assertIn(f"start {L3} cpu=4 mem=0", self.lines("loads"))
@@ -516,7 +641,6 @@ class Full(Sim):
         # Other machines appear only as counts, in every file; the samples hold the host's busy share.
         samples = (res / "lima-machines-during-run.txt").read_text()
         self.assertIn("  other Lima machines (not named mf-*): 2, of which 0 Running\n", samples)
-        self.assertIn("  VM processes on the host that Lima does not list: 0, of 1 in all\n", samples)
         self.assertIn("  host CPU busy: 15.0%\n", samples)
         for f in res.rglob("*"):
             self.assertNotIn("privatebox", f.read_text(), f)
@@ -536,13 +660,6 @@ class Rejections(Sim):
         rc = self.run_sh(other_running="sample")
         self.assert_rejected(rc, "other machines were running during the measurement; the run's timings are "
                                  "not valid\nmf-neighbour Running")
-
-    def test_a_vm_process_lima_does_not_list_in_a_sample_rejects_the_run(self):
-        rc = self.run_sh(host_vms="sample")
-        self.assert_rejected(rc, "other machines were running during the measurement; the run's timings are "
-                                 "not valid\nVM processes on the host that Lima does not list: 1, of ")
-        self.assertNotIn("VMware", self.out)
-        self.assertIn("5", self.lines("sleeps"), "the extra VM process was not counted again")
 
     def test_another_machine_at_the_end_rejects_the_run(self):
         rc = self.run_sh(private_running="end")
@@ -571,7 +688,7 @@ class Rejections(Sim):
 
     def test_a_failed_listing_at_the_end_rejects_the_run(self):
         rc = self.run_sh(list_fails="end")
-        self.assert_rejected(rc, "the machine list (limactl list, ps) could not be read at the end of the measurement; "
+        self.assert_rejected(rc, "the machine list (limactl list) could not be read at the end of the measurement; "
                                  "the run's timings are not valid")
 
     def test_a_sleep_log_that_cannot_be_read_rejects_the_run(self):
@@ -619,25 +736,6 @@ class Refusals(Sim):
                                 "other Lima machines (not named mf-*): 2, of which 1 Running")
         self.assertNotIn("privatebox", self.out)
 
-    def test_a_vm_process_lima_does_not_list_at_the_start_refuses_a_full_run(self):
-        rc = self.run_sh(host_vms="start")
-        self.assert_refused(rc, "a full run needs the Mac to itself; other machines are running:\n"
-                                "VM processes on the host that Lima does not list: 1, of 1 in all")
-        self.assertNotIn("VMware", self.out)
-        self.assertIsNone(self.state(VM), "the VM was created")
-
-    def test_a_vm_process_that_is_gone_when_counted_again_does_not_refuse_a_full_run(self):
-        # A VM of this slice's own that is starting or stopping shows for a moment beyond Lima's Running ones.
-        rc = self.run_sh(host_vm_blip=1, versions_rc=1)
-        self.assertIn("versions.sh failed", self.out)  # it got past the start's checks
-        self.assertNotIn("needs the Mac to itself", self.out)
-        self.assertEqual(self.lines("sleeps")[:1], ["5"])
-
-    def test_a_failed_process_listing_at_the_start_refuses_a_full_run(self):
-        rc = self.run_sh(ps_fails=1)
-        self.assert_refused(rc, "the machine list (limactl list, ps) could not be read, so it cannot be shown that "
-                                "no other machine is running")
-
     def test_a_restore_vm_of_another_shape_refuses_a_run_and_is_left_as_it_is(self):
         self.machine(VM, "Stopped")
         for args in ((), ("--quick",)):
@@ -673,14 +771,29 @@ class Refusals(Sim):
 
     def test_a_failed_listing_at_the_start_refuses_a_full_run(self):
         rc = self.run_sh(list_fails="start")
-        self.assert_refused(rc, "the machine list (limactl list, ps) could not be read, so it cannot be shown that "
+        self.assert_refused(rc, "the machine list (limactl list) could not be read, so it cannot be shown that "
                                 "no other machine is running")
 
     def test_uncommitted_changes_refuse_a_full_run(self):
         (self.repo / "vm" / "new.sh").write_text("echo\n")
         rc = self.run_sh()
-        self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under repo/:\n?? vm/new.sh")
+        self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under restore-load/ or in "
+                                "../lib/vm-census.sh:\n?? vm/new.sh")
         self.assertIsNone(self.state(VM), "the VM was created")
+
+    def test_uncommitted_changes_to_the_census_helper_refuse_a_full_run(self):
+        with open(self.root / "lib" / "vm-census.sh", "a") as f:
+            f.write("# changed\n")
+        rc = self.run_sh()
+        self.assert_refused(rc, " M ../lib/vm-census.sh")
+        self.assertIsNone(self.state(VM), "the VM was created")
+
+    def test_a_failed_first_census_sample_refuses_a_full_run(self):
+        rc = self.run_sh(ps_fails="start")
+        self.assert_refused(rc, "the census of the host's virtual machines failed (ps failed), so it cannot show "
+                                "what runs beside this run")
+        self.assertIsNone(self.state(VM), "the VM was created")
+        self.assertEqual(self.census_left(), [], "the census samples were left")
 
     def test_a_failed_versions_check_stops_before_measuring_and_stops_the_vm(self):
         rc = self.run_sh(versions_rc=1)
@@ -708,6 +821,9 @@ class Stopping(Sim):
         self.assertEqual(self.lines("loads")[-1], f"stop {L1}")
         self.assert_nothing_left_running()
         self.assertEqual(sorted(self.stops()), [VM, L1])
+        # The load VM the cleanup stopped trips no census finding, and the census samples are deleted.
+        self.assertNotIn("census", self.out)
+        self.assertEqual(self.census_left(), [], "the census samples were left")
 
     def test_an_interrupt_stops_the_load_and_every_vm_the_run_started(self):
         for sig, code in (("INT", 130), ("TERM", 143), ("HUP", 129)):
@@ -762,6 +878,186 @@ class Stopping(Sim):
         self.assertIn(f"load VM {L1} has 2 CPUs, not lima-load.yaml's 4", self.out)
         self.assert_nothing_left_running()
         self.assertEqual(sorted(self.stops()), [VM, L1])
+
+
+class Census(Sim):
+    """The census of the host's Virtualization.framework VMs (../lib/vm-census.sh), with one repeat of each step.
+    Other VMs' loads are shares of its limit far enough from it (0.3, 3) that CPU times in hundredths of a second,
+    over runs of a few seconds here, cannot move them across it. This slice's machines are 4 cores busy each while
+    they run, so counting any of them as another VM would reject the run."""
+    full_reps = 1
+
+    def census_reads(self):
+        """Indexes in the call log of the census's machine listings (limactl list with the directory)."""
+        return [i for i, c in enumerate(self.calls()) if c.startswith("list ") and "{{.Dir}}" in c]
+
+    def test_an_idle_vm_running_from_the_start_is_accepted_and_reported_anonymously(self):
+        self.other_vm(0.3)
+        rc = self.run_sh()
+        self.assertEqual(rc, 0, self.out)
+        versions = (self.repo / "results" / "versions.txt").read_text()
+        self.assertIn("  census verdict: pass\n", versions)
+        self.assertRegex(versions, r"(?m)^  at the start: other VM 1 started \S+ \S+$")
+        self.assertRegex(versions, r"census helper measurements/lib/vm-census.sh \(not in the source hash\): SHA-256 "
+                                   r"[0-9a-f]{64}\n")
+        self.assertIn("uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh at "
+                      "start: 0\n", versions)
+        # The restore VM and the load VMs, all started after the first sample and busy, are this run's own
+        # machines: none is new, and none is another VM.
+        self.assertIn("  new since the start (not an own VM): none\n", versions)
+        self.assertNotIn("other VM 2", versions)
+        # The report names no process id, path or other machine, and no census sample is left behind.
+        self.assertNotRegex(versions, PIDS)
+        for word in (str(self.tmp), "privatebox", "Virtualization.VirtualMachine.xpc", "qemu"):
+            self.assertNotIn(word, versions)
+        self.assertEqual(self.census_left(), [], "the census samples were left")
+
+    def test_the_pid_check_finds_a_pid_and_passes_a_hash_and_a_figure(self):
+        # The control for the anonymity check above: it must not pass a report that names a pid.
+        self.assertRegex("  other VM 1 pid 701 started", PIDS)
+        self.assertRegex("701\n", PIDS)
+        self.assertNotRegex("SHA-256 a701b500c\n  0.701 core 5012 MiB, 1:5.00\n", PIDS)
+
+    def test_a_busy_vm_rejects_the_run_and_keeps_the_output_as_rejects_do(self):
+        self.other_vm(3)
+        rc = self.run_sh()
+        self.assert_rejected(rc, f"the census found the other virtual machines together over {LIMIT_TEXT} core in a "
+                                 "sample interval; the run's timings are not valid")
+        self.assertIn("census verdict: reject (other-vm-cpu)", (self.stage() / "versions.txt").read_text())
+        self.assertEqual(self.census_left(), [], "the census samples were left")
+
+    def test_a_vm_started_during_the_run_rejects_it(self):
+        rc = self.run_sh(new_vm="sample,end")
+        self.assert_rejected(rc, "the census found a virtual machine that was not running at the start; the run's "
+                                 "timings are not valid")
+        self.assertIn("census verdict: reject (new-vm)", (self.stage() / "versions.txt").read_text())
+
+    def test_a_vm_seen_only_by_the_end_sample_rejects_the_run(self):
+        # The VM starts once the measurement has finished: only the census sample at the end can see it.
+        rc = self.run_sh(new_vm="end")
+        self.assert_rejected(rc, "the census found a virtual machine that was not running at the start; the run's "
+                                 "timings are not valid")
+
+    def test_the_limit_in_the_message_is_the_helpers(self):
+        # A changed limit in the helper reaches the message with no edit to run.sh. The helper's change leaves the
+        # tree dirty, so this is a quick run, which notes the finding.
+        helper = self.root / "lib" / "vm-census.sh"
+        text = helper.read_text()
+        self.assertEqual(text.count(f"VM_CENSUS_CPU_LIMIT={LIMIT_TEXT}\n"), 1)
+        helper.write_text(text.replace(f"VM_CENSUS_CPU_LIMIT={LIMIT_TEXT}\n", "VM_CENSUS_CPU_LIMIT=2.5\n"))
+        self.other_vm(40)
+        rc = self.run_sh("--quick")
+        self.assertEqual(rc, 0, self.out)
+        self.assertIn("[run] note: the census found the other virtual machines together over 2.5 core in a sample "
+                      "interval\n", self.out)
+
+    def test_a_failed_census_sample_rejects_the_run(self):
+        rc = self.run_sh(ps_fails="sample")
+        self.assert_rejected(rc, "a census sample of the host's virtual machines failed; the run's timings are not "
+                                 "valid")
+
+    def test_a_quick_run_notes_the_census_findings_and_keeps_its_output(self):
+        self.other_vm(3)
+        rc = self.run_sh("--quick", new_vm="sample,end")
+        self.assertEqual(rc, 0, self.out)
+        self.assertIn("[run] note: the census found a virtual machine that was not running at the start\n", self.out)
+        self.assertIn("[run] note: the census found the other virtual machines together over", self.out)
+        self.assertIn("census verdict: reject (new-vm other-vm-cpu)",
+                      (self.repo / "quick-results" / "versions.txt").read_text())
+
+    def test_a_quick_run_goes_on_after_a_failed_first_census_sample(self):
+        rc = self.run_sh("--quick", ps_fails="start")
+        self.assertEqual(rc, 0, self.out)
+        self.assertIn("[run] note: the census of the host's virtual machines failed at the start\n", self.out)
+        self.assertIn("[run] note: a census sample of the host's virtual machines failed\n", self.out)
+
+    def test_each_start_and_stop_lies_between_two_census_samples_and_none_is_read_during_it(self):
+        # The sample after a start sees the machine holding its disk, so it is this run's own machine from its first
+        # sample on, however soon it stops again; a machine half up or half down can be Running in Lima's list before
+        # or after its process holds its disk, so no sample is read during a start or stop; and the samples on each
+        # side come just before and just after it, so the interval spanning it spans only it. Only the sampler's
+        # machine listings may come between.
+        rc = self.run_sh("--quick", slow_vm=1)
+        self.assertEqual(rc, 0, self.out)
+        calls, reads = self.calls(), self.census_reads()
+        listing = "list --format {{.Name}} "
+        self.assertLess(reads[0], calls.index(f"start --tty=false {VM}"), "no census sample before the first start")
+        for begin, end in ((f"start --tty=false {VM}", f"started {VM}"), (f"start --tty=false {L1}", f"started {L1}"),
+                           (f"stop {L1}", f"stopped {L1}")):
+            b, e = calls.index(begin), calls.index(end)
+            self.assertFalse([i for i in reads if b < i < e], calls[b:e + 1])
+            before, after = max(i for i in reads if i < b), min(i for i in reads if i > e)
+            between = calls[before + 1:b] + calls[e + 1:after]
+            self.assertTrue(all(c.startswith(listing) for c in between), (begin, calls[before:after + 1]))
+
+    def test_long_starts_stops_and_setup_are_no_census_gap_nor_is_40_s(self):
+        # Each start and stop of this run's machines takes 100 s on the census's clock and the restore VM's setup
+        # 600 s: the intervals spanning a start or stop, and the one before the measurement, are not bounded. The
+        # sample at the end comes 40 s after the sampler's last, within the 45 s bound.
+        rc = self.run_sh(op_span_s=100, setup_s=600, census_late_s=40)
+        self.assertEqual(rc, 0, self.out)
+        self.assertNotIn("census", self.out)
+
+    def test_a_census_gap_outside_a_start_or_stop_rejects_the_run(self):
+        # The sample at the end comes 50 s after the sampler's last: another VM's burst between them would be
+        # averaged over 50 s.
+        rc = self.run_sh(census_late_s=50)
+        self.assert_rejected(rc, "outside a start or stop of this run's machines (more than 45 s), so another VM's "
+                                 "burst could be averaged away; the run's timings are not valid")
+        self.assertRegex(self.out, r"the census samples left a gap of 5[01] s outside")
+
+    def test_a_census_sample_that_ends_with_no_census_line_rejects_the_run(self):
+        # The helper exits 3 with nothing printed (killed, say) once while the measurement runs: the sample is
+        # recorded as failed, not as a blank line across which the judge would join two intervals into one.
+        self.wrap_census('[[ $1 == sample && $(cat "$MF_SIM/phase" 2>/dev/null) == measuring && ! -e $MF_SIM/aborted ]] '
+                         '&& { touch "$MF_SIM/aborted"; exit 3; }')
+        rc = self.run_sh()
+        self.assertTrue((self.sim / "aborted").exists(), "no census sample was aborted")
+        self.assert_rejected(rc, "a census sample of the host's virtual machines failed; the run's timings are not "
+                                 "valid")
+
+    def test_an_aborted_first_census_sample_refuses_a_full_run_and_says_so(self):
+        self.wrap_census('[[ $1 == sample && ! -e $MF_SIM/first ]] && { touch "$MF_SIM/first"; exit 3; }')
+        rc = self.run_sh()
+        self.assert_refused(rc, "the census of the host's virtual machines failed (sample aborted, exit 3), so it "
+                                "cannot show what runs beside this run\n")
+        self.assertIsNone(self.state(VM), "the VM was created")
+
+    def test_a_first_census_sample_with_no_census_line_refuses_a_full_run(self):
+        self.wrap_census('[[ $1 == sample && ! -e $MF_SIM/first ]] && { touch "$MF_SIM/first"; echo stray; exit 0; }')
+        rc = self.run_sh()
+        self.assert_refused(rc, "the census of the host's virtual machines failed (no census line), so it cannot show "
+                                "what runs beside this run\n")
+
+    def test_the_refusal_names_the_failed_samples_reason_only(self):
+        # Any other line of the sample stays out of the message.
+        self.wrap_census('[[ $1 == sample && ! -e $MF_SIM/first ]] && { touch "$MF_SIM/first"; echo "a stray line"; }')
+        rc = self.run_sh(ps_fails="start")
+        self.assert_refused(rc, "the census of the host's virtual machines failed (ps failed), so it cannot show "
+                                "what runs beside this run\n")
+
+    def test_a_census_lock_held_too_long_stops_the_run(self):
+        # Something holds the lock from measure.sh prepare on, while the sampler lives: the load VM's start waits
+        # more than CENSUS_LOCK_WAIT_S (2 s here, at least 8 waits of 0.2 s and their overhead), then the run stops
+        # as a failed step.
+        run = (self.repo / "run.sh").read_text()
+        self.assertEqual(run.count(" CENSUS_LOCK_WAIT_S=20\n"), 1)
+        (self.repo / "run.sh").write_text(run.replace(" CENSUS_LOCK_WAIT_S=20\n", " CENSUS_LOCK_WAIT_S=2\n"))
+        rc = self.run_sh("--quick", census_lock_stuck=1, timeout=60)
+        self.assertTrue((self.sim / "lock_taken").exists(), "the lock was not taken")
+        self.assert_rejected_early(rc, "the census lock was held for more than 2 s, so no machine could be started "
+                                       "or stopped")
+        self.assertGreaterEqual(len(self.lines("census_waits")), 8)
+        self.assertNotIn(f"start --tty=false {L1}", self.calls())
+        self.assert_nothing_left_running()
+
+    def test_a_load_vm_listed_running_before_it_holds_its_disk_is_sampled_again_and_accepted(self):
+        # The census takes the sample again (its 1 s retry), and the second read finds the load VM holding its disk.
+        rc = self.run_sh(lsof_late=L1)
+        self.assertEqual(rc, 0, self.out)
+        self.assertTrue((self.sim / "lsof_late").exists(), "no census read found the load VM's disk unheld")
+        self.assertEqual(self.lines("sleeps").count("1"), 1)
+        self.assertIn("  census verdict: pass\n", (self.repo / "results" / "versions.txt").read_text())
 
 
 class Quick(Sim):

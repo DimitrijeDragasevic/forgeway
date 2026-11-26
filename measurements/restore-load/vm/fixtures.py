@@ -158,8 +158,7 @@ def step_records(plan, arm, step, rep, during=None):
 def machine_lines(*running, others=0, others_running=0, stopped=()):
     lines = [f"{n} Running vz aarch64 cpus=4 memory=4GiB" for n in running]
     lines += [f"{n} Stopped vz aarch64 cpus=4 memory=1GiB" for n in stopped]
-    return lines + [f"other Lima machines (not named mf-*): {others}, of which {others_running} Running",
-                    f"VM processes on the host that Lima does not list: 0, of {len(running)} in all"]
+    return lines + [f"other Lima machines (not named mf-*): {others}, of which {others_running} Running"]
 
 
 def series_record(arm, step, rep, copies):

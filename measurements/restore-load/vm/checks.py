@@ -249,27 +249,25 @@ def mem_on_target(mib, target):
 
 # --- machines ----------------------------------------------------------------------------------------
 def running_machines(lines):
-    """From run.sh's machine lines: the mf-* machines that are Running, how
-    many other Lima machines (not named) are Running, and how many VM
-    processes run on the host that Lima does not list (None: not counted)."""
-    named, others, host_vms = set(), 0, None
+    """From run.sh's machine lines: the mf-* machines that are Running, and
+    how many other Lima machines (not named) are Running."""
+    named, others = set(), 0
     for line in lines:
         f = line.split()
         if line.startswith("other Lima machines"):
             others = int(f[-2])
-        elif line.startswith("VM processes on the host"):
-            host_vms = int(line.split(": ", 1)[1].split(",")[0])
         elif len(f) >= 2 and f[1] == "Running":
             named.add(f[0])
-    return named, others, host_vms
+    return named, others
 
 
 def check_machines(rep, plan, r, strict):
-    """A step's machine list: nothing outside the slice may run (a Lima
-    machine, or a VM process Lima does not list), the load VMs must be stopped
-    in the in-VM arm, and the step's target VMs must run in the beside arm.
-    strict (a full run): a foreign machine fails; a quick run notes it, since
-    quick runs may overlap other slices' quick runs."""
+    """A step's machine list (Lima's machines; the VMs Lima does not list are
+    run.sh's census, judged over the whole run): no Lima machine outside the
+    slice may run, the load VMs must be stopped in the in-VM arm, and the
+    step's target VMs must run in the beside arm. strict (a full run): a
+    foreign machine fails; a quick run notes it, since quick runs may overlap
+    other slices' quick runs."""
     w, lines = where(r), r.get("lines")
 
     def finding(msg):
@@ -279,18 +277,14 @@ def check_machines(rep, plan, r, strict):
             rep.notes.append(f"{w}: {msg}")
 
     if lines is None:
-        finding("the machine list (Lima's list and the host's VM processes) could not be read")
+        finding("the machine list (Lima's list) could not be read")
         return
-    named, others, host_vms = running_machines(lines)
+    named, others = running_machines(lines)
     foreign = sorted(named - {plan["restore_vm"], *plan["load_vm_names"]})
     if others:
         foreign.append(f"{others} Lima machines not named mf-*")
-    if host_vms:
-        foreign.append(f"{host_vms} VM processes Lima does not list")
     if foreign:
         finding(f"other machines were running: {foreign}")
-    if host_vms is None:
-        finding("the host's VM processes were not counted")
     loads = sorted(named & set(plan["load_vm_names"]))
     if r.get("arm") == "invm" and loads:
         finding(f"load VMs {loads} were running during the in-VM arm")

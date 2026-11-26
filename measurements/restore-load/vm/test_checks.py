@@ -291,29 +291,19 @@ class Machines(Base):
         self.assertFails("other machines were running: ['mf-compute-fork']")
 
     def test_a_machine_not_named_mf_running_in_a_step_fails_a_full_run(self):
-        self.lines(at="after")["lines"][-2] = "other Lima machines (not named mf-*): 2, of which 1 Running"
+        self.lines(at="after")["lines"][-1] = "other Lima machines (not named mf-*): 2, of which 1 Running"
         self.assertFails("other machines were running: ['1 Lima machines not named mf-*']")
 
-    def test_a_vm_process_lima_does_not_list_fails_a_full_run(self):
-        self.lines("beside", "cpu-4")["lines"][-1] = "VM processes on the host that Lima does not list: 1, of 4 in all"
-        self.assertFails("other machines were running: ['1 VM processes Lima does not list']")
-
-    def test_a_list_without_the_hosts_vm_process_count_fails_a_full_run(self):
-        self.lines()["lines"].pop()
-        self.assertFails("the host's VM processes were not counted")
-
     def test_other_machines_that_are_stopped_pass(self):
-        self.lines()["lines"][-2] = "other Lima machines (not named mf-*): 2, of which 0 Running"
+        self.lines()["lines"][-1] = "other Lima machines (not named mf-*): 2, of which 0 Running"
         self.lines()["lines"].insert(0, "mf-compute-fork Stopped vz aarch64 cpus=4 memory=4GiB")
         self.assertNotFailed()
 
     def test_another_machine_in_a_quick_run_is_a_note_not_a_failure(self):
         fx.find(self.recs, kind="plan")["quick"] = True
         self.lines()["lines"].insert(0, "mf-compute-fork Running vz aarch64 cpus=4 memory=4GiB")
-        self.lines(at="after")["lines"][-1] = "VM processes on the host that Lima does not list: 2, of 3 in all"
         rep = self.assertNotFailed()
         self.assertTrue(any("mf-compute-fork" in n for n in rep.notes), rep.notes)
-        self.assertTrue(any("2 VM processes Lima does not list" in n for n in rep.notes), rep.notes)
 
     def test_a_load_vm_running_during_the_in_vm_arm_fails(self):
         self.lines()["lines"].insert(0, f"{L1} Running vz aarch64 cpus=4 memory=1GiB")
@@ -326,7 +316,7 @@ class Machines(Base):
 
     def test_an_unreadable_machine_list_fails_a_full_run(self):
         self.lines()["lines"] = None
-        self.assertFails("the machine list (Lima's list and the host's VM processes) could not be read")
+        self.assertFails("the machine list (Lima's list) could not be read")
 
     def test_a_step_without_its_machine_list_fails(self):
         r = self.lines(at="after")

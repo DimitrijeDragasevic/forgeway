@@ -33,23 +33,27 @@
 # go to load.jsonl; checks.py turns them into achieved figures and judges
 # them.
 #
-# A machine list (machines) holds Lima's mf-* machines, a count of Lima's
-# other machines, and a count of the VM processes on the host that Lima does
-# not list (another hypervisor's, Docker Desktop's, another Lima home's),
-# never their names.
+# A machine list (machines) holds Lima's mf-* machines and a count of Lima's
+# other machines, never their names. The census of the host's
+# Virtualization.framework VMs (../lib/vm-census.sh, ../lib/README.md) sees
+# the VMs Lima does not list (Docker Desktop's, Colima's, another Lima
+# home's); the restore VM and every load VM are its own machines.
 #
 # A run is refused before anything starts when this slice's restore VM or a
 # load VM exists with other CPUs, memory or disk than its yaml file (run.sh
 # never edits or deletes a machine). A full run is also refused when Lima's
-# machine list cannot be read, when any machine other than this slice's
-# restore VM is Running (another measurement's, the owner's, one of this
-# slice's own load VMs, or a VM process Lima does not list), when the host is
-# not on mains power, when this directory has uncommitted changes, or when
-# versions.sh fails in the restore VM. It stops at a failed step and is
-# rejected. It is rejected at the end when anything made its timings
-# untrustworthy: another machine Running in a sample or at the end, a sample
-# whose machine list could not be read, a sampler that died or left a gap of
-# more than SAMPLE_GAP_MAX seconds, a host sleep (or a sleep log that cannot
+# machine list cannot be read, when any Lima machine other than this slice's
+# restore VM is Running (another measurement's, the owner's, or one of this
+# slice's own load VMs), when the census's first sample fails, when the host
+# is not on mains power, when this directory or ../lib/vm-census.sh has
+# uncommitted changes, or when versions.sh fails in the restore VM. It stops
+# at a failed step and is rejected. It is rejected at the end when anything
+# made its timings untrustworthy: another Lima machine Running in a sample or
+# at the end, a sample whose machine list could not be read, a VM the census
+# found new since its first sample, the other VMs over the census's CPU limit
+# in a sample interval, a census sample that failed, a census interval longer
+# than CENSUS_GAP_MAX seconds outside a start or stop of this run's machines, a
+# sampler that died or left a gap of more than SAMPLE_GAP_MAX seconds, a host sleep (or a sleep log that cannot
 # be read), a failed measure.sh (one whose page-cache residency is unreadable
 # among them), or a failed check in summarize.py (a load that missed its step,
 # a VM that was not idle, a machine in a step's list, a copy with the wrong
@@ -57,8 +61,8 @@
 # many vCPU waits, a missing record). It is also rejected when an output file
 # is missing or the output names the local user or the battery. A rejected run leaves the
 # output directory as it was, prints where its output stays, and exits 1. A
-# quick run notes the machine findings instead of refusing or rejecting on
-# them.
+# quick run notes the machine and census findings instead of refusing or
+# rejecting on them.
 set -euo pipefail
 # A sleeping Mac pauses the VMs, and every timing taken across the pause is
 # wrong, so the run holds the host awake (caffeinate is part of macOS).
@@ -74,6 +78,16 @@ LOAD_DIR=$(. "$HERE/vm/config.sh" && echo "$LOAD_DIR")
 # The sampler writes every 30 s. A gap of up to 75 s tolerates one late
 # sample; a longer one means two or more were missing in a row.
 SAMPLE_EVERY=30 SAMPLE_GAP_MAX=75
+# The census samples every SAMPLE_EVERY s too, and judges the other VMs' CPU
+# averaged over each interval, so a longer interval averages a burst away: 0.5
+# core for 30 s is over the 0.25-core limit over 30 s or 45 s, under it over
+# 75 s. An interval outside a start or stop of this run's machines may last up
+# to CENSUS_GAP_MAX s: the period and 15 s for a slow sample. A sample took
+# 0.5 to 0.8 s on the host with four listed machines, so about 4.4 s at most
+# with its two retries 1 s apart; run.sh waits up to CENSUS_LOCK_WAIT_S s, a
+# few times that, for the sampler to finish one before it starts or stops a
+# machine.
+CENSUS_GAP_MAX=45 CENSUS_LOCK_WAIT_S=20
 # Seconds the load runs alone between its start reading and its settled
 # reading; checks.py judges the load's achieved figure over that window.
 LOAD_SETTLE_S=10
@@ -94,10 +108,6 @@ BOOT_SETTLE_S=20
 # still carry from one step to the next (the README says so); the rest keeps
 # a CPU step's tail out of the next step's readings.
 COOL_S=15
-# A VM process that Lima does not list is counted again this many seconds
-# later, and only the second count is kept, so a VM of this slice that is
-# just starting or stopping is not taken for another.
-RECHECK_S=5
 # The step order of each repeat is drawn from this seed (order records in
 # load.jsonl), so a step's neighbours change from repeat to repeat.
 ORDER_SEED=${ORDER_SEED:-$(date +%s)}
@@ -124,6 +134,12 @@ for ((i = 1; i <= LOAD_VMS; i++)); do
   LOAD_VM_NAMES="$LOAD_VM_NAMES $LOAD_PREFIX$i"
 done
 LOAD_VM_NAMES=${LOAD_VM_NAMES# }
+# The census helper, read-only, runs on the host and is not copied into the
+# VMs, so it is not in the source hash; a full run needs it committed, and
+# versions.txt records its SHA-256. Its own machines are the restore VM and
+# this run's load VMs.
+CENSUS=$HERE/../lib/vm-census.sh
+CENSUS_VMS="$VM,${LOAD_VM_NAMES// /,}"
 
 command -v limactl >/dev/null || { echo "limactl not found: install Lima first" >&2; exit 1; }
 # A Mac on battery that has idle-slept keeps returning to sleep even while
@@ -134,59 +150,36 @@ if [[ -z $QUICK && $power_start != *"'AC Power'"* ]]; then
   exit 1
 fi
 # Which code makes the run: the commit, the number of uncommitted changes
-# under this directory (a full run needs 0), and one SHA-256 over every
-# tracked file of this directory outside results/ and README.md, as they are
-# copied in.
+# under this directory and in the census helper (a full run needs 0), and one
+# SHA-256 over every tracked file of this directory outside results/ and
+# README.md, as they are copied in.
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 src_commit=$(git -C "$HERE" rev-parse HEAD)
-src_dirty=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
+src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh | wc -l | tr -d ' ')
 src_hash=$(cd "$HERE" && tracked | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 if [[ -z $QUICK && $src_dirty != 0 ]]; then
-  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/:" >&2
-  git -C "$HERE" status --short -- . >&2
+  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh:" >&2
+  git -C "$HERE" status --short -- . ../lib/vm-census.sh >&2
   exit 1
 fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
 lvm() { limactl shell --workdir / "$1" -- "${@:2}"; }
 load_py() { lvm "$1" python3 -I "$GUEST_SRC/vm/load.py" "${@:2}"; }
-# The host's VM processes, by the name of their program: Apple's
-# Virtualization framework runs one per VM whoever started it (Lima's vz
-# machines, Docker Desktop, Colima, UTM), and QEMU, VMware, VirtualBox and
-# Parallels run their own. ps only reads; the count is all that is kept.
-HOST_VM_PROGRAMS='^(com[.]apple[.]Virtualization[.]VirtualMachine|qemu-system-.*|vmware-vmx|VBoxHeadless|VirtualBoxVM|prl_vm_app)$'
-# other_vms RUNNING: "OTHER ALL", the host's VM processes beyond RUNNING (one
-# per Running Lima machine), and all of them. The only place this slice looks
-# at the host's VMs.
-other_vms() {
-  local out all
-  out=$(ps -axo comm=) || return 1
-  all=$(awk -F/ -v re="$HOST_VM_PROGRAMS" '$NF ~ re {n++} END {print n + 0}' <<<"$out")
-  echo "$((all > $1 ? all - $1 : 0)) $all"
-}
 # Lima's machines: those named mf-* with their state, and only a count of the
-# others, so no other machine's name reaches the results; then the count of
-# the host's VM processes beyond one per Running Lima machine (counted again
-# RECHECK_S later when there are any). The directory column is left out (it
-# holds the home directory, and so the user name).
+# others, so no other machine's name reaches the results. The directory column
+# is left out (it holds the home directory, and so the user name).
 machines() {
-  local out vms try
-  for try in 1 2; do
-    out=$(limactl list --format '{{.Name}} {{.Status}} {{.VMType}} {{.Arch}} cpus={{.CPUs}} memory={{.Memory}}') ||
-      return 1
-    vms=$(other_vms "$(awk '$2 == "Running" {n++} END {print n + 0}' <<<"$out")") || return 1
-    ((${vms% *} > 0 && try == 1)) || break
-    sleep "$RECHECK_S"
-  done
+  local out
+  out=$(limactl list --format '{{.Name}} {{.Status}} {{.VMType}} {{.Arch}} cpus={{.CPUs}} memory={{.Memory}}') ||
+    return 1
   awk '$1 ~ /^mf-/ {print; next} {n++; if ($2 == "Running") r++}
        END {printf "other Lima machines (not named mf-*): %d, of which %d Running\n", n, r}' <<<"$out"
-  echo "VM processes on the host that Lima does not list: ${vms% *}, of ${vms#* } in all"
 }
 # The Running machines that are not this slice's restore VM or one of its
-# LOAD_VMS load VMs, in machine lines (the count lines when they count any).
+# LOAD_VMS load VMs, in machine lines (the count line when it counts any).
 foreign_running() {
   awk -v vm="$VM" -v own=" $LOAD_VM_NAMES " '
     /^other Lima machines/ { if ($(NF - 1) + 0 > 0) print; next }
-    /^VM processes on the host/ { split($0, f, ": "); if (f[2] + 0 > 0) print; next }
     $1 ~ /^mf-/ && $2 == "Running" && $1 != vm && index(own, " " $1 " ") == 0' | sort -u
 }
 # The load VMs that are Running, in machine lines.
@@ -210,10 +203,10 @@ refuse_or_note() {
 
 if ! machines_start=$(machines); then
   if [[ -z $QUICK ]]; then
-    echo "[run] the machine list (limactl list, ps) could not be read, so it cannot be shown that no other machine is running" >&2
+    echo "[run] the machine list (limactl list) could not be read, so it cannot be shown that no other machine is running" >&2
     exit 1
   fi
-  echo "[run] note: the machine list (limactl list, ps) could not be read at the start" >&2
+  echo "[run] note: the machine list (limactl list) could not be read at the start" >&2
   machines_start='(machine list failed)'
 fi
 others=$(foreign_running <<<"$machines_start")
@@ -255,12 +248,14 @@ stop_load() {
   load_py "$1" stop --dir "$LOAD_DIR" >/dev/null 2>&1 || echo "[run] load.py stop failed in $1" >&2
   LOAD_ACTIVE=$(tr ' ' '\n' <<<"$LOAD_ACTIVE" | awk -v v="$1" 'NF && $0 != v' | tr '\n' ' ')
 }
-# stop_load_vms: stops the load VMs this run started, and only those.
+# stop_load_vms [census]: stops the load VMs this run started, and only those;
+# with "census", each stop between census samples (census_op).
 stop_load_vms() {
   local v
   for v in $STARTED_LOAD_VMS; do
     echo "[run] stopping load VM $v"
-    limactl stop "$v" >/dev/null 2>&1 || echo "[run] limactl stop $v failed" >&2
+    if [[ ${1:-} == census ]]; then census_op limactl stop "$v"; else limactl stop "$v" >/dev/null 2>&1; fi ||
+      echo "[run] limactl stop $v failed" >&2
   done
   STARTED_LOAD_VMS=''
 }
@@ -279,8 +274,9 @@ cleanup() {
   for v in $LOAD_ACTIVE; do echo "[run] stopping the load in $v"; stop_load "$v"; done
   stop_load_vms
   stop_vm
+  [[ -z $census_samples ]] || rm -rf "$census_samples" "$census_samples.ops" "$census_samples.lock"
 }
-STAGE=''
+STAGE='' census_samples=''
 # interrupted SIGNAL CODE: says where the output stays and exits; the EXIT trap then cleans up.
 interrupted() {
   echo "[run] interrupted by SIG$1; ${OUTDIR#"$HERE"/}/ is unchanged${STAGE:+; output stays in $STAGE}" >&2
@@ -290,6 +286,75 @@ trap cleanup EXIT
 trap 'interrupted HUP 129' HUP
 trap 'interrupted INT 130' INT
 trap 'interrupted TERM 143' TERM
+
+# The census of the host's Virtualization.framework VMs (../lib/README.md):
+# its first sample now, before this run starts any machine; one just before
+# and one just after each start or stop of this run's machines (census_op);
+# one with each machine sample; and one at the end. The samples hold process
+# ids, so they stay in a file of their own outside the output, deleted at
+# exit; their anonymous report goes to versions.txt. The sampler and run.sh
+# both append to it, and the lock keeps the samples whole and in the order
+# they were taken. run.sh holds it from the sample before a start or stop to
+# the sample after it, and the sampler skips its census sample then, so no
+# sample is read while one of this run's machines is half up or half down,
+# and the sample that first sees a started machine finds it holding its disk.
+census_samples=$(mktemp "${TMPDIR:-/tmp}/mf-restore-load-census.XXXXXX")
+# census_samples.ops: the census times ("BEFORE AFTER") of each start or stop's two samples, for the gap check.
+: >"$census_samples.ops"
+census_now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
+# census_add: appends one census sample, whole, and prints the times on its
+# first and last census lines. A helper that exits non-zero without printing
+# its own "failed" line (killed, or aborted before it printed) leaves a blank
+# or partial line that the judge would skip, joining the intervals either
+# side of it; a failed line in the helper's format is appended then, as the
+# other census slices do. Its time comes from the helper's clock (census_now),
+# since the gap check compares it with the helper's own times.
+census_add() {
+  local c rc=0 t
+  c=$("$CENSUS" sample "$CENSUS_VMS" 2>&1) || rc=$?
+  if ((rc != 0)) && ! grep -q '^census [^ ]* [^ ]* [^ ]* failed' <<<"$c"; then
+    t=$(census_now)
+    c+="${c:+$'\n'}census $t $(date -r "${t%.*}" '+%Y-%m-%d %H:%M:%S') failed sample aborted, exit $rc"
+  fi
+  printf '%s\n' "$c" >>"$census_samples"
+  awk '$1 == "census" { if (!f) f = $2; l = $2 } END { print f, l }' <<<"$c"
+}
+# census_lock: waits for the sampler to finish its census sample; a lock left
+# by a sampler that died is let go, and one held longer than
+# CENSUS_LOCK_WAIT_S s is stuck. SECONDS counts whole seconds, so the wait
+# ends between CENSUS_LOCK_WAIT_S and CENSUS_LOCK_WAIT_S + 1 s.
+census_lock() {
+  local t0=$SECONDS
+  until mkdir "$census_samples.lock" 2>/dev/null; do
+    [[ -n $sampler ]] && kill -0 "$sampler" 2>/dev/null || census_unlock
+    ((SECONDS - t0 <= CENSUS_LOCK_WAIT_S)) ||
+      fail "the census lock was held for more than $CENSUS_LOCK_WAIT_S s, so no machine could be started or stopped"
+    sleep 0.2
+  done
+}
+census_unlock() { rmdir "$census_samples.lock" 2>/dev/null || true; }
+# census_op CMD...: runs CMD, a start or stop of one of this run's machines,
+# between two census samples with the lock held, so the census interval that
+# spans it spans only it; exits as CMD did.
+census_op() {
+  local b a rc=0
+  census_lock
+  b=$(census_add)
+  "$@" >/dev/null 2>&1 || rc=$?
+  a=$(census_add)
+  echo "${b##* } ${a%% *}" >>"$census_samples.ops"
+  census_unlock
+  return "$rc"
+}
+census_add >/dev/null
+if ! grep -q '^census [^ ]* [^ ]* [^ ]* ok$' "$census_samples"; then
+  if [[ -z $QUICK ]]; then
+    why=$(sed -n 's/^census [^ ]* [^ ]* [^ ]* failed //p' "$census_samples")
+    echo "[run] the census of the host's virtual machines failed (${why:-no census line}), so it cannot show what runs beside this run" >&2
+    exit 1
+  fi
+  echo "[run] note: the census of the host's virtual machines failed at the start" >&2
+fi
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mf-restore-load.XXXXXX")
 # fail MESSAGE: stops the run here; the EXIT trap stops the load and the VMs.
 fail() {
@@ -319,7 +384,7 @@ fi
 if [[ $status != Running ]]; then
   echo "[run] starting VM $VM"
   STARTED_VM=1
-  limactl start --tty=false "$VM" >/dev/null 2>&1
+  census_op limactl start --tty=false "$VM" || fail "limactl start $VM failed"
 fi
 vm sudo rm -rf "$GUEST_OUT"
 copy_in "$VM" sudo
@@ -489,7 +554,7 @@ start_load_vms() {
     else
       echo "[run] starting load VM $v"
       STARTED_LOAD_VMS="$STARTED_LOAD_VMS $v"
-      limactl start --tty=false "$v" >/dev/null 2>&1 || fail "limactl start $v failed"
+      census_op limactl start --tty=false "$v" || fail "limactl start $v failed"
     fi
     copy_in "$v"
     out=$(load_py "$v" versions) || fail "load.py versions failed in $v"
@@ -533,11 +598,13 @@ run_arm() {
 
 # Every SAMPLE_EVERY s while the measurement runs: the host's clock, load
 # averages and CPU busy share, and the machine list, so the results show
-# whether another machine ran beside it, and when. A machine list that cannot
-# be read is written as such; the sampler goes on.
+# whether another machine ran beside it, and when; and a census sample, unless
+# run.sh holds the census lock. A machine list that cannot be read is written
+# as such; the sampler goes on.
 SAMPLES_TXT=$STAGE/lima-machines-during-run.txt
 sample_machines() {
   while :; do
+    if mkdir "$census_samples.lock" 2>/dev/null; then census_add >/dev/null; census_unlock; fi
     {
       echo "sample $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') load averages $(sysctl -n vm.loadavg)"
       echo "  host CPU busy: $(host_busy || echo unreadable)%"
@@ -548,6 +615,8 @@ sample_machines() {
 }
 echo "[run] measuring (log: $STAGE/measure.log)"
 t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
+# The census samples so far: the gap check starts at the sampler's first.
+census_from=$(grep -c '^census ' "$census_samples" || true)
 sample_machines &
 sampler=$!
 mrc=0
@@ -568,7 +637,7 @@ calibrate_all start
 # shellcheck disable=SC2086
 run_arm beside $BESIDE_STEPS
 calibrate_all end
-stop_load_vms
+stop_load_vms census
 
 vm sudo bash "$GUEST_SRC/vm/measure.sh" finish --out "$GUEST_OUT" 2>&1 | tee -a "$STAGE/measure.log" || mrc=$?
 t_end=$(date '+%Y-%m-%d %H:%M:%S') e_end=$(date +%s)
@@ -577,6 +646,9 @@ kill -0 "$sampler" 2>/dev/null || sampler_alive=0
 kill "$sampler" 2>/dev/null || true
 wait "$sampler" 2>/dev/null || true
 sampler=''
+# The sampler may have been ended while it held the census lock; nothing else takes a sample now.
+census_unlock
+census_add >/dev/null
 if ((mrc != 0)); then
   echo "[run] measure.sh exited $mrc (an error stopped the measurement)" >&2
   rc=1
@@ -585,7 +657,7 @@ end_listing_ok=1
 machines_end=$(machines) || { end_listing_ok=0 machines_end='(machine list failed)'; }
 { echo "end $e_end $t_end (end of the measurement)"; sed 's/^/  /' <<<"$machines_end"; } >>"$SAMPLES_TXT"
 
-((end_listing_ok)) || note_or_reject "the machine list (limactl list, ps) could not be read at the end of the measurement"
+((end_listing_ok)) || note_or_reject "the machine list (limactl list) could not be read at the end of the measurement"
 others=$(sed -n 's/^  //p' "$SAMPLES_TXT" | foreign_running)
 if [[ -n $others ]]; then
   note_or_reject "other machines were running during the measurement"
@@ -599,6 +671,21 @@ gap=$( { echo "$e_start"; awk '$1 == "sample" {print $2}' "$SAMPLES_TXT"; echo "
   awk 'NR > 1 && $1 - p > m {m = $1 - p} {p = $1} END {print m + 0}')
 ((gap <= SAMPLE_GAP_MAX)) ||
   note_or_reject "the machine samples left a gap of $gap s (more than $SAMPLE_GAP_MAX s), so a machine could have run unseen"
+# The census: a VM new since its first sample, the other VMs over its CPU limit, a census sample that failed.
+for reason in $("$CENSUS" reasons "$CENSUS_VMS" "$census_samples" || echo census-failed); do
+  case $reason in
+    new-vm) note_or_reject "the census found a virtual machine that was not running at the start" ;;
+    other-vm-cpu) note_or_reject "the census found the other virtual machines together over $("$CENSUS" limit) core in a sample interval" ;;
+    *) note_or_reject "a census sample of the host's virtual machines failed" ;;
+  esac
+done
+# The census intervals from the sampler's first sample to the end: none
+# longer than CENSUS_GAP_MAX s but those spanning a start or stop (the ops).
+census_gap=$(awk -v ops="$census_samples.ops" -v from="$census_from" -v max="$CENSUS_GAP_MAX" '
+  FILENAME == ops { op[$1 " " $2] = 1; next }
+  $1 == "census" { k++; if (k > from + 1 && $2 - p > max && !((p " " $2) in op) && $2 - p > m) m = $2 - p; p = $2 }
+  END { if (m) printf "%.0f\n", m }' "$census_samples.ops" "$census_samples")
+[[ -z $census_gap ]] || note_or_reject "the census samples left a gap of $census_gap s outside a start or stop of this run's machines (more than $CENSUS_GAP_MAX s), so another VM's burst could be averaged away"
 
 # Any host sleep between start and end paused the VMs in the middle of timings.
 slept='' sleeplog_ok=1
@@ -625,8 +712,9 @@ fi
   echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
-  echo "uncommitted changes under measurements/restore-load at start: $src_dirty"
+  echo "uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh at start: $src_dirty"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
+  echo "census helper measurements/lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
   else
@@ -636,6 +724,7 @@ fi
   sed 's/^/  /' <<<"$machines_start"
   echo "Lima machines at end:"
   sed 's/^/  /' <<<"$machines_end"
+  "$CENSUS" report "$CENSUS_VMS" "$census_samples" || true
   cat "$STAGE/versions-vm.txt"
 } >"$STAGE/versions.txt"
 rm "$STAGE/versions-vm.txt"
