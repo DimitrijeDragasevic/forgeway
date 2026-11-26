@@ -145,7 +145,8 @@ class Bench:
     def reading(self, method, exp, rep, at, full=False, k=""):
         """An allocation reading (C.alloc_reading); full adds the accounting by file. Every reading records, under
         the unit it belongs to (method, exp, rep; k in a series), the bytes of removed WAL segments still open that
-        it counted as WAL (held_wal_bytes, 0 when none), the warm-up's and the unrecorded idle readings' included."""
+        it counted as WAL (held_wal_bytes, 0 when none) and how far its metadata figure can be from the one after their
+        close (held_wal_meta_bound_bytes, 0 when none held), the warm-up's and the unrecorded idle readings' included."""
         # The driver's backend keeps open the WAL segment it last wrote to, also after a checkpoint has removed it,
         # and btrfs keeps the segment's extents allocated while it is open (seen with FILE_COPY, whose few WAL records
         # leave the driver on an old segment). It is closed while reading, so that it holds none; a segment another
@@ -155,6 +156,8 @@ class Bench:
         r = C.alloc_reading(self.servers(), self.datadirs(), self.src_dir if full else None)
         self.rec(method, exp, rep, "held_wal_bytes", r["held_wal"], "bytes",
                  f"reading {at}: removed WAL segments still open, counted as WAL", k=k)
+        self.rec(method, exp, rep, "held_wal_meta_bound_bytes", r["held_meta_bound"], "bytes",
+                 f"reading {at}: its metadata is within +- this of the metadata after their close", k=k)
         if had:
             self.driver = self.src.conn("postgres")
         return r

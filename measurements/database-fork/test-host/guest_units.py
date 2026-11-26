@@ -6,6 +6,7 @@ import contextlib
 import csv
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -191,20 +192,25 @@ for name, raise_it in (("a clock step just before the exception that ends a unit
 
 
 # ---- common.alloc_reading: a write during the walks, removed files still open, the split of a reading
+# The stand-ins answer at the commands (sudo find for held_deleted, sudo ... heldwal.py for the count), so that these
+# proofs run unchanged against earlier guest code and fail there on what it does.
 HELD_BYTES = 16 << 20      # one removed WAL segment still open, all of its extents its own
+TITLES = {"background writer": "postgres: background writer ", "backend": "postgres: postgres bench 127.0.0.1(5432) idle"}
 
 
 class Disk:
     """A data disk whose allocation (btrfs filesystem df) shows a write only after a sync, while the walks
     (compsize) see it at once, as btrfs does with delayed allocation and delayed references.
-    held: what held_deleted answers, call by call, then held_forever on every later call. A removed file still open
-    is allocated (held_bytes) and no walk sees it. counts: what the held-bytes count answers, call by call (a value,
-    or an exception it raises), then held_bytes."""
+    held: what each find for removed files still open answers, call by call (a list of (holder, path relative to
+    MNT, fd path), or a finished command such as a failed find), then held_forever on every later call. A removed
+    file still open is allocated (held_bytes) and no walk sees it. counts: what each run of the count helper answers,
+    call by call (bytes; a finished command; an exception it raises; or a function, called, whose result is used),
+    then held_bytes; the helper reports the bytes as one extent."""
     def __init__(self, write_on_walk=0, held=(), always_moving=False, held_forever=(), held_bytes=0, counts=()):
         self.alloc, self.files, self.pending = 3_000_000 + held_bytes, 3_000_000, 0
         self.write_on_walk, self.held, self.always_moving = write_on_walk, list(held), always_moving
         self.held_forever, self.held_bytes, self.counts, self.counted = list(held_forever), held_bytes, list(counts), []
-        self.syncs, self.sleeps, self.logs, self.now, self.reads = 0, [], [], 0.0, 0
+        self.syncs, self.sleeps, self.logs, self.now, self.reads, self.titles = 0, [], [], 0.0, 0, {}
 
     def btrfs_alloc(self):
         self.reads += 1
@@ -225,28 +231,38 @@ class Disk:
             return self.files
         return 200_000 if paths[0].endswith(C.XACT_DIRS) else 1_000_000
 
-    def held_deleted(self):
-        return self.held.pop(0) if self.held else list(self.held_forever)
-
-    def held_wal_bytes(self, fd_paths):
-        self.counted.append((list(fd_paths), self.syncs))
-        if not fd_paths:
-            return 0
-        c = self.counts.pop(0) if self.counts else self.held_bytes
-        if isinstance(c, Exception):
-            raise c
-        return c
+    def sudo(self, *args, check=True, timeout=None):
+        if args[0] == "find":
+            a = self.held.pop(0) if self.held else list(self.held_forever)
+            if not isinstance(a, list):
+                return a
+            for holder, _, fd in a:
+                self.titles[fd.split("/")[2]] = TITLES[holder]
+            return done("".join(f"{fd}\t{C.MNT}/{path} (deleted)\n" for _, path, fd in a))
+        if "python3" in args:
+            fds = list(args[args.index("python3") + 2:])
+            self.counted.append((fds, self.syncs, args[:args.index("python3")], timeout))
+            c = self.counts.pop(0) if self.counts else self.held_bytes
+            c = c() if callable(c) else c
+            if isinstance(c, Exception):
+                raise c
+            return done(f"{c} 1\n") if isinstance(c, int) else c
+        raise AssertionError(f"unexpected command {args[0]}")
 
     def sleep(self, s):
         self.sleeps.append(s)
         self.now += s
 
 
+def done(stdout="", returncode=0, stderr=""):
+    return types.SimpleNamespace(stdout=stdout, returncode=returncode, stderr=stderr)
+
+
 src = tempfile.mkdtemp()
 for e in ("base", "pg_wal", "global") + C.XACT_DIRS:
     os.mkdir(os.path.join(src, e))
 saved = {k: getattr(C, k) for k in ("settle_disk", "fs_sync", "btrfs_alloc", "compsize_bytes", "wal_bytes",
-                                    "held_deleted", "held_wal_bytes", "time", "log", "maintenance_state")}
+                                    "sudo", "proc_title", "time", "log", "maintenance_state")}
 LIVE = [os.path.join(C.MNT, "src")]     # the live clusters' data directories, as alloc_reading is given them
 IDLE = {"autovacuum_on": False, "workers": 0, "vacuums": 0, "analyzes": 0}
 
@@ -257,8 +273,9 @@ def busy(**k):
 
 def reading(disk, servers=(), states=(), **limits):
     """states: what maintenance_state answers, call by call (IDLE once the list is used up)."""
-    for k in ("btrfs_alloc", "fs_sync", "compsize_bytes", "held_deleted", "held_wal_bytes"):
+    for k in ("btrfs_alloc", "fs_sync", "compsize_bytes", "sudo"):
         setattr(C, k, getattr(disk, k))
+    C.proc_title = lambda pid: disk.titles.get(pid, "")
     C.settle_disk, C.wal_bytes, C.log = (lambda s: None), (lambda dd: 100_000), disk.logs.append
     states = list(states)
     C.maintenance_state = lambda s: states.pop(0) if states else IDLE
@@ -270,16 +287,26 @@ def reading(disk, servers=(), states=(), **limits):
         return C.alloc_reading(list(servers), LIVE, src)
     except C.Stop as e:
         return e
+    except Exception as e:      # earlier guest code may lack what a proof relies on: a failed proof, not a crash
+        return e
     finally:
         for k, v in old.items():
             setattr(C, k, v)
 
 
+def accepted_at_2(r, disk, held, why, data=2_900_000):
+    """The reading was taken again once, for why, and the second try was accepted with held bytes counted."""
+    return (isinstance(r, dict) and r.get("held_wal") == held and r["data"] == data and r["unacc"] == 0
+            and disk.sleeps == [C.READ_PAUSE_S] and why in disk.logs[0] and "accepted at try 2" in disk.logs[-1])
+
+
 disk = Disk()
 r = reading(disk)
-report("a reading splits the data allocation into its parts, WAL out, every part where it is",
+report("a reading splits the data allocation into its parts, WAL out, every part where it is; with nothing held the "
+       "count helper is not run",
        r == {"data": 2_900_000, "meta": 1_000_000, "unacc": 0, "src_xact": 200_000, "src_other": 1_000_000,
-             "elsewhere": 1_700_000, "held_wal": 0} and not disk.logs, (r, disk.logs))
+             "elsewhere": 1_700_000, "held_wal": 0, "held_extents": 0, "held_meta_bound": 0}
+       and not disk.logs and not disk.counted, (r, disk.logs))
 disk = Disk(write_on_walk=8192)
 r = reading(disk)
 report("a write made while the walks ran is caught by the sync before the second allocation read, "
@@ -302,46 +329,89 @@ report("a removed file that is not WAL still open is waited for, logged with its
        and len(disk.logs) == 1 and f"{rel} held by backend" in disk.logs[0], (r, disk.sleeps, disk.syncs, disk.logs))
 for name, path in (("a removed file that is not WAL", rel),
                    ("a removed WAL segment of a cluster that is not live (not among the reading's data directories)",
-                    "forks/f_snap_loaded_1/pg_wal/000000010000000000000003")):
-    disk = Disk(held_forever=[("backend", path, "/proc/42/fd/9")])
+                    "forks/f_snap_loaded_1/pg_wal/000000010000000000000003"),
+                   ("a partial WAL segment", seg + ".partial"), ("a timeline history file", "src/pg_wal/00000002.history")):
+    disk = Disk(held_forever=[("backend", path, "/proc/42/fd/9"), ("backend", path, "/proc/42/fd/11")])
     r = reading(disk, HELD_LIMIT_S=2)
-    report(f"{name}, held past the limit, stops the run with the file and its holder",
-           isinstance(r, C.Stop) and f"{path} held by backend" in str(r) and "waited 2 s" in str(r) and not disk.counted, r)
+    report(f"{name}, held past the limit by two fds, stops the run naming the file once with its holder",
+           isinstance(r, C.Stop) and str(r).count(f"{path} held by backend") == 1 and "waited 2 s" in str(r)
+           and not disk.counted, r)
 # the background writer keeps the segment it last wrote WAL to open until it writes WAL into another, which an idle
 # source may never do: at 18b566b the reading waited for it and stopped the run after HELD_LIMIT_S
 disk = Disk(held_forever=BGW, held_bytes=HELD_BYTES)
 r = reading(disk)
 report("a removed WAL segment held open forever is counted as WAL, out of data and unacc, at once, with one log line "
-       "naming its holder, and counted only after the reading's sync",
-       isinstance(r, dict) and r["data"] == 3_000_000 - 100_000 and r["unacc"] == 0 and r["held_wal"] == HELD_BYTES
-       and r["elsewhere"] == 1_700_000 and not disk.sleeps and disk.counted == [(["/proc/41/fd/7"], 1)]
+       "naming its holder; counted after the reading's sync, as root under a time limit, then synced and checked "
+       "again; its metadata bound comes with it",
+       isinstance(r, dict) and r.get("held_wal") == HELD_BYTES and r["data"] == 2_900_000 and r["unacc"] == 0
+       and r.get("held_extents") == 1 and r.get("held_meta_bound") == 49152 and "within +-49152 bytes" in disk.logs[0]
+       and r["elsewhere"] == 1_700_000 and not disk.sleeps and disk.syncs == 2
+       and disk.counted == [(["/proc/41/fd/7"], 1, ("timeout", "120"), 150)]
        and len(disk.logs) == 1 and f"{seg} held by background writer" in disk.logs[0]
        and f"counted {HELD_BYTES} bytes" in disk.logs[0], (r, disk.sleeps, disk.counted, disk.logs))
 disk = Disk(held_forever=BGW + [("backend", seg, "/proc/42/fd/3")], held_bytes=HELD_BYTES)
 r = reading(disk)
 report("one segment held by two processes is counted from both fds in one count and named once per holder",
-       isinstance(r, dict) and r["held_wal"] == HELD_BYTES and disk.counted == [(["/proc/41/fd/7", "/proc/42/fd/3"], 1)]
+       isinstance(r, dict) and r.get("held_wal") == HELD_BYTES and [c[0] for c in disk.counted] == [["/proc/42/fd/3", "/proc/41/fd/7"]]
        and disk.logs[0].count(seg) == 2, (r, disk.counted, disk.logs))
-disk = Disk(held_forever=BGW, held_bytes=HELD_BYTES, counts=[C.HeldCountFailed("ENOENT")])
-r = reading(disk)
-report("a count that fails (its holder closed the file in between) takes the reading again, as a moved allocation "
-       "does, and is never taken as 0",
-       isinstance(r, dict) and r["held_wal"] == HELD_BYTES and r["data"] == 2_900_000 and disk.sleeps == [C.READ_PAUSE_S]
-       and "failed (ENOENT)" in disk.logs[0] and "accepted at try 2" in disk.logs[-1], (r, disk.sleeps, disk.logs))
-disk = Disk(held_forever=BGW, held_bytes=HELD_BYTES, counts=[C.HeldCountFailed("ENOENT")] * C.READ_TRIES)
+for name, answer, why in (
+        ("its helper fails (its holder closed the file in between)", done("", 1, "ENOENT\n"), "counting them failed (ENOENT)"),
+        ("its helper prints no figure", done(""), "counting them failed (exit 0)"),
+        ("its helper is ended by its time limit", done("", 124), "counting them took longer than 120 s"),
+        ("its helper does not end", subprocess.TimeoutExpired("sudo", 150), "counting them took longer than 120 s")):
+    disk = Disk(held_forever=BGW, held_bytes=HELD_BYTES, counts=[answer])
+    r = reading(disk)
+    report(f"a count whose {name} takes the reading again, as a moved allocation does, and is never taken as 0",
+           accepted_at_2(r, disk, HELD_BYTES, why), (r, disk.sleeps, disk.logs))
+disk = Disk(held_forever=BGW, held_bytes=HELD_BYTES, counts=[done("", 1, "ENOENT\n")] * C.READ_TRIES)
 r = reading(disk)
 report("a count that fails in every try stops the run with why, and no reading is returned",
-       isinstance(r, C.Stop) and "failed (ENOENT)" in str(r) and len(disk.counted) == C.READ_TRIES, r)
+       isinstance(r, C.Stop) and "counting them failed (ENOENT)" in str(r) and len(disk.counted) == C.READ_TRIES, r)
 disk = Disk(held=[[]], held_forever=BGW, held_bytes=HELD_BYTES)
 r = reading(disk)
 report("a WAL segment removed while a try was read (held at its end, not at its start) takes the reading again",
-       isinstance(r, dict) and r["held_wal"] == HELD_BYTES and r["data"] == 2_900_000 and disk.sleeps == [C.READ_PAUSE_S]
-       and "WAL segments still open changed" in disk.logs[0] and len(disk.counted) == 1, (r, disk.sleeps, disk.logs))
-disk = Disk(held=[BGW], held_bytes=0)
+       accepted_at_2(r, disk, HELD_BYTES, "WAL segments still open changed") and len(disk.counted) == 1,
+       (r, disk.sleeps, disk.logs))
+disk = Disk(held=[BGW])
 r = reading(disk)
 report("a WAL segment closed while a try was read (held at its start, not at its end) takes the reading again",
-       isinstance(r, dict) and r["held_wal"] == 0 and disk.sleeps == [C.READ_PAUSE_S]
-       and "WAL segments still open changed" in disk.logs[0], (r, disk.sleeps, disk.logs))
+       accepted_at_2(r, disk, 0, "WAL segments still open changed") and not disk.counted, (r, disk.sleeps, disk.logs))
+# the count opens the fds anew: the holder may have closed the segment and opened a live file at the same fd number
+disk = Disk(held=[BGW, BGW, []], held_forever=BGW, held_bytes=HELD_BYTES)
+r = reading(disk)
+report("held fds that changed while they were counted take the reading again",
+       accepted_at_2(r, disk, HELD_BYTES, "changed while they were counted") and len(disk.counted) == 2,
+       (r, disk.sleeps, disk.logs))
+disk = Disk(held_forever=BGW, held_bytes=HELD_BYTES)
+def write_8k():
+    disk.pending, disk.files = disk.pending + 8192, disk.files + 8192
+    return HELD_BYTES
+disk.counts = [write_8k]
+r = reading(disk)
+report("a write while they were counted (it can end another file's share of a held extent) takes the reading again",
+       accepted_at_2(r, disk, HELD_BYTES, "moved while the removed WAL segments still open were counted: data +8192",
+                     data=2_900_000 + 8192), (r, disk.sleeps, disk.logs))
+GONE = "find: '/proc/77/fd': No such file or directory\n"
+disk = Disk(held=[done("", 1, GONE)] * 2, held_forever=BGW, held_bytes=HELD_BYTES)
+r = reading(disk)
+report("a find that only saw a process end while it walked /proc is a listing, not a failure",
+       isinstance(r, dict) and r.get("held_wal") == 0 and not disk.sleeps, (r, disk.logs))
+for name, answer in (("finds an error other than a process that ended", done("", 1, GONE + "find: '/proc': Input/output error\n")),
+                     ("exits 1 with no error printed", done("", 1)),
+                     ("cannot run as root", done("", 1, "sudo: a password is required\n"))):
+    disk = Disk(held=[answer], held_forever=BGW, held_bytes=HELD_BYTES)
+    r = reading(disk)
+    report(f"a listing of the removed files still open that {name} takes the reading again, never as nothing held",
+           accepted_at_2(r, disk, HELD_BYTES, "listing them failed"), (r, disk.sleeps, disk.logs))
+disk = Disk(held=[done("", 2, "find: unknown predicate\n")] * C.READ_TRIES)
+r = reading(disk)
+report("a listing that fails in every try stops the run", isinstance(r, C.Stop) and "listing them failed" in str(r), r)
+
+bound = getattr(C, "held_meta_bound", None)
+got = [bound(h, n) for h, n in ((0, 0), (8192, 1), (16 << 20, 1), (16 << 20, 2048))] if bound else "no bound"
+report("the metadata bound of a reading that counted held WAL is the nodes the extents' items and the checksums fill, "
+       "plus one node; 0 with nothing held",
+       got == [0, 32768, 49152, 688128], got)
 
 # ---- common.check_maintenance: no reading while background maintenance could write (README.md, Background maintenance)
 report("clusters with autovacuum off and no maintenance running let a reading run",
@@ -381,42 +451,57 @@ for k, v in saved.items():
 finds = ("/proc/41/fd/7\t/mnt/data/src/pg_wal/000000010000000000000003 (deleted)\n"
          "/proc/42/fd/9\t/mnt/data/forks/f_dump_loaded_1/base/16384/16397 (deleted)\n"
          "/proc/42/fd/11\t/mnt/data/forks/f_dump_loaded_1/base/16384/16397 (deleted)\n")
-titles = {"41": "postgres: background writer ", "42": "postgres: postgres bench 127.0.0.1(5432) idle"}
 saved_sudo, saved_title = C.sudo, C.proc_title
-C.sudo = lambda *a, **k: types.SimpleNamespace(stdout=finds, returncode=0)
-C.proc_title = titles.get
+C.sudo = lambda *a, **k: done(finds)
+C.proc_title = {"41": TITLES["background writer"], "42": TITLES["backend"]}.get
 got = C.held_deleted()
 C.sudo, C.proc_title = saved_sudo, saved_title
 report("removed files still open are named by their path on the data disk, their holder and each fd that holds them",
        got == [("backend", rel, "/proc/42/fd/11"), ("backend", rel, "/proc/42/fd/9"),
                ("background writer", seg, "/proc/41/fd/7")], got)
-report("a file held by two fds of one holder is described once",
-       C.describe_held(got) == f"{rel} held by backend; {seg} held by background writer", C.describe_held(got))
-wal_cases = [(seg, True), ("src/pg_wal/000000010000000000000003.partial", False), ("src/pg_wal/00000002.history", False),
-             ("src/base/16384/16397", False), ("forks/f_snap_loaded_1/pg_wal/000000010000000000000003", False)]
-got = [(p, C.is_wal(p, LIVE)) for p, _ in wal_cases]
-report("a WAL segment is a 24-hex-digit file directly in a live cluster's pg_wal, and nothing else", got == wal_cases, got)
-calls = []
-def fake_sudo(*a, **k):
-    calls.append(a)
-    return fake_sudo.answer
-C.sudo = fake_sudo
-results = []
-for answer in (types.SimpleNamespace(returncode=0, stdout="16777216\n", stderr=""),
-               types.SimpleNamespace(returncode=1, stdout="", stderr="ENOENT\n"),
-               types.SimpleNamespace(returncode=0, stdout="", stderr="")):
-    fake_sudo.answer = answer
-    try:
-        results.append(C.held_wal_bytes(["/proc/41/fd/7"]))
-    except C.HeldCountFailed as e:
-        results.append(f"failed: {e}")
-n_calls = len(calls)
-results.append(C.held_wal_bytes([]))
-C.sudo = saved_sudo
-report("the held-bytes count gives the helper's integer, its one-line error as a failure, no output as a failure, and "
-       "0 without running it when nothing is held",
-       results == [16777216, "failed: ENOENT", "failed: exit 0", 0] and n_calls == 3 == len(calls)
-       and calls[0][:2] == ("python3", C.HELDWAL), (results, calls))
+
+# ---- heldwal.py: what it counts, and what it refuses to count (its btrfs ioctls stand in; the VM step runs them)
+try:
+    import heldwal as H     # noqa: E402
+except ImportError as e:
+    H = None
+    report("heldwal.py counts what closing removed files would free", False, e)
+if H is not None:
+    def count(paths, ext, refs, target=" (deleted)"):
+        """freed_bytes with extents ext [(bytenr, bytes)] for every file and refs {bytenr: {(root, ino)}}; OWN
+        stands for the held file's own identity."""
+        saved_h = H.root_of, H.extents, H.refs, H.fd_target
+        H.root_of = lambda fd: 5
+        H.extents = lambda fd, ino: list(ext)
+        H.refs = lambda fd, b: {(5, ino) if x == "OWN" else x for x in refs[b]}
+        H.fd_target = lambda fd: "/mnt/data/src/pg_wal/000000010000000000000003" + target
+        try:
+            return H.freed_bytes(paths)
+        except H.Failed as e:
+            return f"failed: {e}"
+        finally:
+            H.root_of, H.extents, H.refs, H.fd_target = saved_h
+    f = tempfile.NamedTemporaryFile(dir=d, delete=False)
+    f.write(b"x")
+    f.flush()
+    ino = os.fstat(f.fileno()).st_ino
+    linked = count([f.name], [(4096, 8 << 20)], {4096: {"OWN"}})
+    os.unlink(f.name)
+    fd_path = f"/dev/fd/{f.fileno()}"       # opens the removed file again, as /proc/PID/fd/N does on the guest
+    E2 = [(4096, 8 << 20), (12 << 20, 4 << 20)]       # (bytenr, its on-disk bytes)
+    got = [count([fd_path], E2, {4096: {"OWN"}, 12 << 20: {"OWN", (6, ino)}}),
+           count([fd_path, fd_path], E2, {4096: {"OWN"}, 12 << 20: {"OWN"}}),
+           count([fd_path], E2, {4096: {"OWN"}, 12 << 20: set()}),
+           count([fd_path], E2, {4096: {"OWN"}, 12 << 20: {(6, ino)}}),
+           count([fd_path], E2, {4096: {"OWN"}, 12 << 20: {"OWN"}}, target="")]
+    f.close()
+    report("the count takes each extent whose references are all the held files' once, whole, however many fds hold "
+           "it; leaves out one another file shares; fails on an extent with no reference to its file, and on an fd "
+           "that names a file with a link or no longer a removed one",
+           linked == "failed: a given fd no longer names a removed file"
+           and got == [(8 << 20, 1), (12 << 20, 2), "failed: an extent of a held file has no reference to that file",
+                       "failed: an extent of a held file has no reference to that file",
+                       "failed: a given fd no longer names a removed file"], (linked, got))
 
 
 # ---- bench.py: room on the root disk, the minimum load before a fork, the write test's count, idle readings
@@ -455,17 +540,23 @@ report("the write test records its number of transactions", [r["value"] for r in
 
 fresh()
 saved_reading = C.alloc_reading
-C.alloc_reading = lambda servers, datadirs, src_dir=None: {"data": 1, "meta": 1, "held_wal": HELD_BYTES if src_dir else 0}
+C.alloc_reading = lambda servers, datadirs, src_dir=None: {"data": 1, "meta": 1, "held_wal": HELD_BYTES if src_dir else 0,
+                                                           "held_meta_bound": 49152 if src_dir else 0}
 b.driver, b.forks, b.src, b.src_dir = None, [], None, "/mnt/data/src"
 try:
     bench.Bench.reading(b, "snap", "idle_ckpt", 2, "u0", full=True)
     bench.Bench.reading(b, "snap", "series_fan", 1, "with 3 forks", k=3)
+    hr = [(r["method"], r["experiment"], r["rep"], r["k"], r["metric"], r["value"]) for r in csv.DictReader(open(f"{d}/raw.csv"))]
+except TypeError as e:      # earlier guest code: a reading knew no unit to record under
+    hr = e
 finally:
     C.alloc_reading = saved_reading
-hr = [(r["method"], r["experiment"], r["rep"], r["k"], r["metric"], r["value"]) for r in csv.DictReader(open(f"{d}/raw.csv"))]
-report("every reading records the held WAL it counted, 0 included, under its unit (and fork count in a series)",
+report("every reading records the held WAL it counted and its metadata bound, 0 included, under its unit (and fork "
+       "count in a series)",
        hr == [("snap", "idle_ckpt", "2", "", "held_wal_bytes", str(HELD_BYTES)),
-              ("snap", "series_fan", "1", "3", "held_wal_bytes", "0")], hr)
+              ("snap", "idle_ckpt", "2", "", "held_wal_meta_bound_bytes", "49152"),
+              ("snap", "series_fan", "1", "3", "held_wal_bytes", "0"),
+              ("snap", "series_fan", "1", "3", "held_wal_meta_bound_bytes", "0")], hr)
 
 
 class Stopped(Exception):
@@ -607,7 +698,10 @@ rows = [row("snap", "loaded", 1, "time_to_answer_ms", 9, "load ended before the 
         row("dump", "idle_ckpt", 1, "write_xacts", 10000), row("dump", "idle_ckpt", 2, "write_xacts", 14000),
         row("neon", "idle_ckpt", 1, "write_xacts", 4000),
         row("snap", "idle_ckpt", 1, "held_wal_bytes", 0), row("snap", "idle_ckpt", 1, "held_wal_bytes", 9379840),
-        row("dump", "idle_ckpt", 0, "held_wal_bytes", 16777216), dict(row("snap", "series_fan", 1, "held_wal_bytes", 0), k="2")]
+        row("dump", "idle_ckpt", 0, "held_wal_bytes", 16777216), dict(row("snap", "series_fan", 1, "held_wal_bytes", 0), k="2"),
+        row("snap", "idle_ckpt", 1, "held_wal_meta_bound_bytes", 0), row("snap", "idle_ckpt", 1, "held_wal_meta_bound_bytes", 32768),
+        row("dump", "idle_ckpt", 0, "held_wal_meta_bound_bytes", 49152),
+        dict(row("snap", "series_fan", 1, "held_wal_meta_bound_bytes", 0), k="2")]
 for exp, tps in (("loaded", 50), ("loaded_nofork", 95)):
     rows += [row("snap", exp, 1, "src_tps_window", tps), row("snap", exp, 1, "src_tps_ref", 100),
              row("snap", exp, 1, "src_max_latency_window_ms", 30), row("snap", exp, 1, "src_max_latency_ref_ms", 10)]
@@ -633,9 +727,11 @@ report("the summary prints what an idle unit left in the source cluster, both pa
        and "| 5 Neon branch | 0 |" not in out, out)
 report("the summary lists an attempt stopped by an exception", "- dump loaded_repeated stopped: Stop: a reason" in out, out)
 report("the summary counts the readings that counted removed WAL segments still open as WAL, the warm-up's included, "
-       "with the largest, and keeps them out of the tables",
+       "with the largest, says their metadata is within the largest bound, not exact, and keeps both out of the tables",
        "Readings with removed WAL segments still open (held_wal_bytes, counted as WAL): 2 of 4 readings; largest "
-       "16,777,216 bytes" in out and "| held_wal_bytes |" not in out, out)
+       "16,777,216 bytes. Their metadata is not adjusted: a metadata figure built from one of them is within +- that "
+       "reading's bound (held_wal_meta_bound_bytes), largest 49,152 bytes, not exact" in out
+       and "| held_wal_bytes |" not in out and "| held_wal_meta_bound_bytes |" not in out, out)
 
 # Bench on an empty data disk (clean_data_disk leaves nothing on it): it makes the subject's base folder, the parent
 # that `btrfs subvolume create` needs for the golden copy. HOME points at a temporary folder, so that the logs folder

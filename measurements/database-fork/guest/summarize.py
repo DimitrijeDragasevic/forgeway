@@ -11,6 +11,7 @@ from collections import defaultdict
 from check import CONTROL_BOUND, floors, quantity
 
 HELD = "held_wal_bytes"     # one row per disk reading, summarized on its own line (held_wal), not in the tables
+HELD_META = "held_wal_meta_bound_bytes"     # likewise: the metadata bound of a reading that counted held WAL
 
 NAMES = {
     "source": "source, never forked", "harness": "harness (no fork)",
@@ -116,11 +117,16 @@ def left_in_source(rows):
 
 
 def held_wal(rows):
-    """How many disk readings counted removed WAL segments still open as WAL, and the largest such count."""
+    """How many disk readings counted removed WAL segments still open as WAL, and the largest such count; when any
+    did, that the metadata figures built from them are within their bound, not exact, with the largest bound."""
     held = [int(r["value"]) for r in rows if r["metric"] == HELD]
+    bounds = [int(r["value"]) for r in rows if r["metric"] == HELD_META]
     if held:
         print(f"Readings with removed WAL segments still open (held_wal_bytes, counted as WAL): "
-              f"{sum(v > 0 for v in held)} of {len(held)} readings; largest {max(held):,} bytes\n")
+              f"{sum(v > 0 for v in held)} of {len(held)} readings; largest {max(held):,} bytes"
+              + (f". Their metadata is not adjusted: a metadata figure built from one of them is within +- that "
+                 f"reading's bound (held_wal_meta_bound_bytes), largest {max(bounds, default=0):,} bytes, not exact"
+                 if any(held) else "") + "\n")
 
 
 def main():
@@ -140,7 +146,7 @@ def main():
         g = defaultdict(list)
         units = {}
         for r in rows:
-            if r["experiment"] == exp and r["rep"] != "0" and r["metric"] != HELD:
+            if r["experiment"] == exp and r["rep"] != "0" and r["metric"] not in (HELD, HELD_META):
                 v = num(r["value"])
                 if v is not None:
                     g[(r["method"], r["metric"])].append(v)
@@ -165,7 +171,7 @@ def main():
         if r["metric"] == "forks_made":
             made[key].append(int(r["value"]))
             stops[key].add(r["note"])
-        elif num(r["value"]) is not None and r["k"] and r["metric"] != HELD:
+        elif num(r["value"]) is not None and r["k"] and r["metric"] not in (HELD, HELD_META):
             s[key][(r["metric"], int(r["k"]))].append(float(r["value"]))
             units[r["metric"]] = r["unit"]
     if made:

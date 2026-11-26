@@ -12,8 +12,10 @@
 #      and after a sync (the reason common.py's alloc_reading syncs before it compares); then the real start of a
 #      subject on a cleaned data disk (Bench, the golden copy at pgbench scale 1, the source); then that a dump fork
 #      of that source gets no autovacuum or autoanalyze run and a reading after it is accepted at once; then that a
-#      removed WAL segment held open is counted as WAL: a reading while it is held equals the reading after its close,
-#      with a snap fork sharing its extents and with none, and mutants of the count are caught. Skipped with --no-vm.
+#      removed WAL segment held open is counted as WAL: a reading while it is held equals the reading after its close
+#      (data and unaccounted; metadata within the reading's bound), with a snap fork sharing its extents, with none,
+#      and with a segment written under load, mutants of the count are caught, and the reading of 18b566b stops the
+#      run. Skipped with --no-vm.
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NOVM=0; [ "${1:-}" = --no-vm ] && NOVM=1
@@ -240,14 +242,21 @@ PY
 )
 echo "$MAINT" | grep -qx 'maintenance check: autovacuum off; 0 autovacuum and autoanalyze runs in a restored fork in 15 s; 0 reading tries moved or waited' &&
   ok "$(echo "$MAINT" | grep '^maintenance check: ')" || bad "background maintenance in a dump fork: $(echo "$MAINT" | tail -2 | tr '\n' ' ')"
-# A removed WAL segment held open is counted as WAL (README.md, Allocation): a helper process holds the source's current
-# segment open twice, a checkpoint with wal_recycle off removes it, and a reading taken while it is held must equal
-# the reading after the helper closes it (data and unaccounted, to the byte), with a snap fork sharing part of the
-# segment's extents and with none. First the count itself on a reflink copy, whose sharing is known. Mutants of the
-# count must each break an equality: counting every extent the files reference (the snap case), counting an extent
-# once per fd (both cases), not counting (both cases); and the wait 18b566b had for a removed WAL segment stops the run.
+# A removed WAL segment held open is counted as WAL (README.md, Allocation). First the count on files whose sharing is
+# known (reflink copies), and its refusal of an fd that is not a removed file. Then a helper process holds the
+# source's current segment open through two fds, checkpoints with wal_recycle off remove it, and a reading taken while
+# it is held must equal the reading after the helper closes it (data and unaccounted to the byte, metadata within the
+# reading's bound), with a snap fork sharing part of the segment's extents, with none, and with the segment written
+# by pgbench first (many extents, so a bound that grows with them). Mutants of the count must each break an equality:
+# counting every extent the files reference (the snap case), counting an extent once per fd (both cases), not
+# counting (both cases), and resolving references at the extent's first byte only (no IGNORE_OFFSET; the self-test,
+# where one copy's first page was rewritten). And the reading of 18b566b, the code before this count, stops the run.
+OLD=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-18b566b.XXXXXX")
+git -C "$HERE" show 18b566b:./guest/common.py > "$OLD/common.py" &&
+  limactl copy "$OLD/common.py" mf-database-fork:/tmp/mf-common-18b566b.py || bad "the guest code of 18b566b did not reach the VM"
+rm -rf "$OLD"
 HELDW=$(limactl shell mf-database-fork -- python3 - mf 2>&1 <<'PY'
-import os, re, subprocess, sys, tempfile, time
+import importlib.util, os, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.expanduser("~/" + sys.argv[1]))
 import bench, common as C
 out = tempfile.mkdtemp()
@@ -255,7 +264,7 @@ bench.mount_data_disk()
 bench.clean_data_disk(out)
 b = bench.Bench(out, "mf-held-wal-check", "pgbench", "1", bench.QUICK)
 HOLD = "import sys, time; f, g = open(sys.argv[1], 'rb'), open(sys.argv[1], 'rb'); print('open', flush=True); time.sleep(3600)"
-bad, helper = [], None
+bad, helpers = [], []
 def say(m):
     print(f"held wal: {m}", flush=True)
 def want(ok, what):
@@ -265,13 +274,94 @@ def want(ok, what):
 def hold(path):
     h = subprocess.Popen(["python3", "-c", HOLD, path], stdout=subprocess.PIPE, text=True)
     h.stdout.readline()
+    helpers.append(h)
     return h
-def removed_fds(pid):
-    d = f"/proc/{pid}/fd"
-    return sorted(os.path.join(d, n) for n in os.listdir(d) if os.readlink(os.path.join(d, n)).endswith(" (deleted)"))
+def fds_of(h, removed=True):
+    d = f"/proc/{h.pid}/fd"
+    return sorted(os.path.join(d, n) for n in os.listdir(d)
+                  if os.readlink(os.path.join(d, n)).startswith(C.MNT + "/")
+                  and os.readlink(os.path.join(d, n)).endswith(" (deleted)") == removed)
 def close(h):
     h.kill()
     h.wait()
+    helpers.remove(h)
+MUTANTS = {"counted every extent the files reference": ("if r <= held:", "if True:"),
+           "counted an extent once per fd": ("if bytenr in seen:", "if False:"),
+           "references resolved at the extent's first byte only": ("IGNORE_OFFSET = 1", "IGNORE_OFFSET = 0")}
+def mutant(name):
+    a, z = MUTANTS[name]
+    src = open(C.HELDWAL).read()
+    assert src.count(a) == 1, f"mutant {name}: its line is not in heldwal.py once"
+    p = os.path.join(out, "heldwal-" + name.replace(" ", "-").replace("'", "") + ".py")
+    open(p, "w").write(src.replace(a, z))
+    return p
+def with_mutant(name, f):
+    """f() with heldwal.py replaced by the named mutant, or the count left out ("not counted")."""
+    real, count = C.HELDWAL, C.held_wal_bytes
+    if name == "not counted":
+        C.held_wal_bytes = lambda p: (0, 0)
+    else:
+        C.HELDWAL = mutant(name)
+    try:
+        return f()
+    finally:
+        C.HELDWAL, C.held_wal_bytes = real, count
+def count(fds):
+    """The bytes the count gives for these fds, or the text of its failure."""
+    try:
+        return C.held_wal_bytes(fds)[0]
+    except C.HeldFailed as e:
+        return f"failed: {e}"
+def selftest():
+    """A 16 MiB file held open after its removal: 0 counted while a reflink copy shares its extents, still 0 once the
+    copy's first page is rewritten (the copy references the rest of the first extent, from an offset past its start),
+    all of it once the copy is removed too, and that is what the close frees. An fd of a file with a name left, or with
+    a second link, is refused."""
+    d = os.path.join(C.MNT, "mf-heldwal-selftest")
+    C.sudo("mkdir", "-p", d)
+    C.sudo("chmod", "777", d)
+    with open(f"{d}/a", "wb") as f:
+        f.write(os.urandom(16 << 20))
+        f.flush()
+        os.fsync(f.fileno())
+    subprocess.run(["cp", "--reflink=always", f"{d}/a", f"{d}/b"], check=True)
+    h = hold(f"{d}/a")
+    want(count(fds_of(h, removed=False)) == "failed: counting them failed (a given fd no longer names a removed file)",
+         "self-test: an fd of a file that still has its name is refused")
+    os.remove(f"{d}/a")
+    C.fs_sync()
+    n1 = count(fds_of(h))
+    with open(f"{d}/b", "r+b") as f:
+        f.write(os.urandom(4096))
+        f.flush()
+        os.fsync(f.fileno())
+    C.fs_sync()
+    n2 = count(fds_of(h))
+    m2 = with_mutant("references resolved at the extent's first byte only", lambda: count(fds_of(h)))
+    os.remove(f"{d}/b")
+    C.fs_sync()
+    n3 = count(fds_of(h))
+    a0 = C.btrfs_alloc()[0]
+    close(h)
+    time.sleep(1)
+    C.fs_sync()
+    a1 = C.btrfs_alloc()[0]
+    want(n1 == 0 and n2 == 0 and n3 == 16 << 20 and a0 - a1 == n3,
+         f"self-test: with a reflink copy {n1}, its first page rewritten {n2}, copy removed {n3}, freed on close "
+         f"{a0 - a1} bytes")
+    want(m2 != 0, f"self-test: mutant 'references resolved at the extent's first byte only' is caught: {m2} with the "
+                  "copy's first page rewritten")
+    with open(f"{d}/c", "wb") as f:
+        f.write(os.urandom(1 << 20))
+    os.link(f"{d}/c", f"{d}/c2")
+    h = hold(f"{d}/c")
+    os.remove(f"{d}/c")
+    C.fs_sync()
+    n4 = count(fds_of(h))
+    close(h)
+    want(n4 == "failed: counting them failed (a given fd no longer names a removed file)",
+         f"self-test: an fd of a removed name whose file has another link is refused ({n4})")
+    C.sudo("rm", "-rf", d)
 def remove_old_segments():
     """Segment switches and checkpoints with wal_recycle off: the checkpoints remove the old segments, the held one too."""
     b.src.q("postgres", "ALTER SYSTEM SET wal_recycle = off")
@@ -284,92 +374,68 @@ def remove_old_segments():
     b.src.q("postgres", "ALTER SYSTEM RESET wal_recycle")
     b.src.q("postgres", "SELECT pg_reload_conf()")
 def reading():
-    r = C.alloc_reading(b.servers(), b.datadirs(), b.src_dir)
-    return r["data"], r["unacc"], r["held_wal"]
-MUTANTS = {"counted every extent the files reference": ("if refs(fd, bytenr) <= held:", "if True:"),
-           "counted an extent once per fd": ("if bytenr in seen:", "if False:")}
-def mutant(name):
-    a, z = MUTANTS[name]
-    src = open(C.HELDWAL).read()
-    assert src.count(a) == 1, f"mutant {name}: its line is not in heldwal.py once"
-    p = os.path.join(out, "heldwal-" + name.replace(" ", "-") + ".py")
-    open(p, "w").write(src.replace(a, z))
-    return p
-def case(label, shared):
-    """Hold the source's current segment, remove it, read while held (real count, then each mutant), close, read."""
-    global helper
+    """(data, unaccounted, metadata, held, its extents, the metadata bound) of a reading; the text of its Stop when no
+    try was accepted."""
+    try:
+        r = C.alloc_reading(b.servers(), b.datadirs(), b.src_dir)
+    except C.Stop as e:
+        return f"stopped: {e}"
+    return r["data"], r["unacc"], r["meta"], r["held_wal"], r["held_extents"], r["held_meta_bound"]
+def old_reading():
+    """A reading by the code of 18b566b, its wait cut to 2 s: what it does with the removed segment held."""
+    spec = importlib.util.spec_from_file_location("common_18b566b", "/tmp/mf-common-18b566b.py")
+    old = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(old)
+    old.HELD_LIMIT_S = 2
+    try:
+        old.alloc_reading(b.servers(), b.datadirs(), b.src_dir)
+        return "accepted"
+    except old.Stop as e:
+        return f"stopped: {e}"
+def case(label, shared, load=False):
+    """Hold the source's current segment, remove it, read while held (real count, then each mutant), close, read.
+    With load, the segment is first written by pgbench, a commit and its fsync at a time, so that it is many extents
+    (the case the metadata bound grows with); the mutants and the old code are left to the other cases."""
     seg = b.src.q("postgres", "SELECT pg_walfile_name(pg_current_wal_lsn())")
-    helper = hold(os.path.join(b.src_dir, "pg_wal", seg))
+    h = hold(os.path.join(b.src_dir, "pg_wal", seg))
     snap = None
     if shared:
         snap, el, err = b.fork("snap", b.srcT, "f_held_snap")
         want(err is None, f"{label}: the snap fork answered")
+    if load:
+        tps, _ = C.pgbench(b.srcT, ["-n", "-c", "4", "-j", "4", "-T", "5"], os.path.join(out, "pgbench-held.txt"))
+        want(tps is not None, f"{label}: pgbench wrote the held segment")
     remove_old_segments()
-    fds = removed_fds(helper.pid)
-    want(len(fds) == 2, f"{label}: the checkpoints removed the held segment ({len(fds)} fds of it held)")
+    n = len(fds_of(h))
+    want(n == 2, f"{label}: the checkpoints removed the held segment ({n} fds of it held)")
     x = reading()
-    figs = {}
-    real = C.HELDWAL
-    for name in MUTANTS:
-        C.HELDWAL = mutant(name)
-        try:
-            figs[name] = reading()
-        finally:
-            C.HELDWAL = real
-    count = C.held_wal_bytes
-    C.held_wal_bytes = lambda p: 0
-    try:
-        figs["not counted"] = reading()
-    finally:
-        C.held_wal_bytes = count
-    if not shared:      # the wait 18b566b had: every removed file held open, a WAL segment too, was waited for
-        C.HELD_LIMIT_S = 2
-        try:
-            C.wait_released([])
-            want(False, f"{label}: waiting for the removed WAL segment as 18b566b did stops the run (it was released)")
-        except C.Stop:
-            want(True, f"{label}: waiting for the removed WAL segment as 18b566b did stops the run")
-        C.HELD_LIMIT_S = 60
-    close(helper)
-    helper = None
+    figs = {} if load else {name: with_mutant(name, reading) for name in list(MUTANTS) + ["not counted"]}
+    if not shared and not load:
+        o = old_reading()
+        want(o.startswith("stopped: ") and "waited 2 s" in o and f"{seg} held by python3" in o,
+             f"{label}: the reading of 18b566b stops the run on the held segment ({o[:60]})")
+    close(h)
     y = reading()
-    want(x[2] > 0 and (x[0], x[1]) == (y[0], y[1]),
-         f"{label}: held {x[2]} bytes counted as WAL; the reading equals the one after the close: data {x[0] - y[0]:+d}, "
-         f"unaccounted {x[1] - y[1]:+d}")
-    for name, f in figs.items():
-        caught = (f[0], f[1]) != (y[0], y[1])
-        if name == "counted every extent the files reference" and not shared:
-            say(f"{label}: mutant '{name}', not gated where no extent is shared: data {f[0] - y[0]:+d}")
-        else:
-            want(caught, f"{label}: mutant '{name}' is caught: data {f[0] - y[0]:+d}, unaccounted {f[1] - y[1]:+d}")
+    if isinstance(x, str) or isinstance(y, str):
+        want(False, f"{label}: a reading was not accepted: {x if isinstance(x, str) else y}")
+    else:
+        want(x[3] > 0 and x[:2] == y[:2] and abs(x[2] - y[2]) <= x[5],
+             f"{label}: held {x[3]} bytes in {x[4]} extents counted as WAL; the reading equals the one after the close, "
+             f"metadata within its bound: data {x[0] - y[0]:+d}, unaccounted {x[1] - y[1]:+d}, metadata {x[2] - y[2]:+d} "
+             f"(bound {x[5]})")
+        if load:
+            want(x[4] >= 100, f"{label}: the segment written under load is many extents ({x[4]})")
+        for name, f in figs.items():
+            caught = isinstance(f, str) or f[:2] != y[:2]
+            fig = f[:60] if isinstance(f, str) else f"data {f[0] - y[0]:+d}, unaccounted {f[1] - y[1]:+d}"
+            if name == "counted every extent the files reference" and not shared:
+                say(f"{label}: mutant '{name}', not gated here (no other file references the segment's extents): {fig}")
+            elif name == "references resolved at the extent's first byte only":
+                say(f"{label}: mutant '{name}', not gated here (it depends on which bytes each side rewrote): {fig}")
+            else:
+                want(caught, f"{label}: mutant '{name}' is caught: {fig}")
     if snap is not None:
         b.drop(snap)
-def selftest():
-    """The count on a 16 MiB file held open after its removal: 0 while a reflink copy references its extents, all of
-    them once the copy is removed too, and that is what the close frees."""
-    d = os.path.join(C.MNT, "mf-heldwal-selftest")
-    C.sudo("mkdir", "-p", d)
-    C.sudo("chmod", "777", d)
-    with open(f"{d}/a", "wb") as f:
-        f.write(os.urandom(16 << 20))
-        f.flush()
-        os.fsync(f.fileno())
-    subprocess.run(["cp", "--reflink=always", f"{d}/a", f"{d}/b"], check=True)
-    h = hold(f"{d}/a")
-    os.remove(f"{d}/a")
-    C.fs_sync()
-    n1 = C.held_wal_bytes(removed_fds(h.pid))
-    os.remove(f"{d}/b")
-    C.fs_sync()
-    n2 = C.held_wal_bytes(removed_fds(h.pid))
-    a0 = C.btrfs_alloc()[0]
-    close(h)
-    time.sleep(1)
-    C.fs_sync()
-    a1 = C.btrfs_alloc()[0]
-    C.sudo("rm", "-rf", d)
-    want(n1 == 0 and n2 == 16 << 20 and a0 - a1 == n2,
-         f"self-test: with a reflink copy {n1}, copy removed {n2}, freed on close {a0 - a1} bytes")
 try:
     b.kill_all()
     selftest()          # on the cleaned disk, before any server runs: nothing else changes the allocation
@@ -379,18 +445,19 @@ try:
     b.src.q("postgres", "CREATE TABLE mf_held (x int)")
     case("snap fork sharing the extents", True)
     case("no fork", False)
+    case("written under load, no fork", False, load=True)
 except Exception as e:
     bad.append(f"raised {type(e).__name__}: {e}")
     say(f"FAIL raised {type(e).__name__}: {e}")
 finally:
-    if helper is not None:
-        close(helper)
+    for h in list(helpers):
+        close(h)
     b.kill_all()
     bench.clean_data_disk(out)
 say("passed" if not bad else f"{len(bad)} failed")
 PY
 )
-echo "$HELDW" | grep -E '^held wal: (ok|FAIL)'
+echo "$HELDW" | grep -E '^held wal: '
 echo "$HELDW" | grep -qx 'held wal: passed' && ok "a removed WAL segment held open is counted as WAL" ||
   bad "removed WAL segment held open: $(echo "$HELDW" | grep -v '^held wal: ok' | tail -3 | tr '\n' ' ')"
 limactl stop mf-database-fork >/dev/null 2>&1

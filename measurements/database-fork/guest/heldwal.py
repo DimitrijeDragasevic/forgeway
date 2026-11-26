@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Bytes of the data disk that closing the given removed-but-open files would free: sudo python3 heldwal.py
-/proc/PID/fd/N... Prints one integer. common.py's alloc_reading counts with it the removed WAL segments a process
+/proc/PID/fd/N... Prints two integers: the bytes, and the number of extents they are. common.py's alloc_reading counts with it the removed WAL segments a process
 still holds open, as WAL, after the reading's sync (an extent not yet committed is not found).
 
 An extent counts when every reference to it belongs to one of the given files: closing them frees it then, whole
 (its on-disk size, as compsize counts it) and once however many of the files, or fds of one file, reference it. An
 extent that another file still references (a snapshot's copy of the segment, a reflink) stays allocated after the
 close and is already counted through that file, so it does not count.
+
+It counts only removed files: each fd it opens must have no link left and its /proc link must end in " (deleted)",
+so an fd number its holder reused for another file in between (the background writer opening its next segment) fails
+the count instead of counting a live file. Every extent of a given file must have a reference to that file among its
+references; one without (a reference the backref walk did not find) fails the count too.
 
 Read-only: it opens each fd path read-only and uses three btrfs ioctls that read the trees (tree search, inode
 lookup, logical-to-inode resolution, which needs root). On any error it prints one line naming the error, harness
@@ -74,23 +79,34 @@ def refs(fd, bytenr):
     return {(v[i + 2], v[i]) for i in range(0, cnt, 3)}
 
 
+def fd_target(fd):
+    """What this process's fd names, as /proc shows it ("PATH (deleted)" once the file is removed)."""
+    return os.readlink(f"/proc/self/fd/{fd}")
+
+
 def freed_bytes(fd_paths):
     fds, held = [], set()
     try:
         for path in fd_paths:
             fd = os.open(path, os.O_RDONLY)
             fds.append(fd)
-            ino = os.fstat(fd).st_ino
-            held.add((root_of(fd), ino))
-        freed, seen = 0, set()
+            if os.fstat(fd).st_nlink != 0 or not fd_target(fd).endswith(" (deleted)"):
+                raise Failed("a given fd no longer names a removed file")
+            held.add((root_of(fd), os.fstat(fd).st_ino))
+        freed, counted, seen = 0, 0, set()
         for fd in fds:
-            for bytenr, dnb in extents(fd, os.fstat(fd).st_ino):
+            own = (root_of(fd), os.fstat(fd).st_ino)
+            for bytenr, dnb in extents(fd, own[1]):
                 if bytenr in seen:
                     continue
                 seen.add(bytenr)
-                if refs(fd, bytenr) <= held:
+                r = refs(fd, bytenr)
+                if own not in r:
+                    raise Failed("an extent of a held file has no reference to that file")
+                if r <= held:
                     freed += dnb
-        return freed
+                    counted += 1
+        return freed, counted
     finally:
         for fd in fds:
             os.close(fd)
@@ -98,7 +114,7 @@ def freed_bytes(fd_paths):
 
 def main():
     try:
-        print(freed_bytes(sys.argv[1:]))
+        print(*freed_bytes(sys.argv[1:]))
     except OSError as e:
         print(errno.errorcode.get(e.errno, f"errno {e.errno}"), file=sys.stderr)
         sys.exit(1)
