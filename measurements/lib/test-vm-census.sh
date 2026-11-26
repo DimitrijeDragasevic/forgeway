@@ -29,9 +29,11 @@ while read -r pid start cpu _ rss; do
     "$(awk -v s="$cpu" 'BEGIN { printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$rss" "$VMX"
 done < "$SIM/vms"
 EOF
-# lsof -t FILE: the pids that hold FILE open by the "pid file" lines of $SIM/open; like lsof, exit 1 when none does.
+# lsof -t FILE: the pids that hold FILE open by the "pid file" lines of $SIM/open; like lsof, exit 1 when none does. A
+# FILE is matched as lsof matches it, by the file it names, so any spelling of the same path is the same file.
 # lsof -F pn FILE...: for each pid holding any FILE, a "pPID" line, then an "fFD" and an "nPATH" line for each FILE it
-# holds, the path with its directory resolved, as lsof prints it; exit 1 when some FILE is held by none. Each call is
+# holds, the path as lsof prints it (seen on the host): each part that is a symlink resolved, the rest as given, so a
+# "./", "//" or relative path stays; exit 1 when some FILE is held by none. Each call is
 # logged to $SIM/lsof-calls. When $SIM/end-at-lsof names a pid, that VM ends just before the read (after the census
 # listed it): it leaves $SIM/vms and $SIM/open, and the own machine reads Stopped. When $SIM/start-at-lsof holds "pid
 # start rate rss [name]", that own machine (mf-x when no name is given) starts just before the first lsof read of the
@@ -51,18 +53,39 @@ if [ -e "$SIM/start-at-lsof" ]; then
   echo "$p $s 1000 $r $m" >> "$SIM/vms"; echo "$p $LIMA_HOME/$n/disk" >> "$SIM/open"
   sed -i '' "s/^$n|[A-Za-z]*|/$n|Running|/" "$SIM/lima"
 fi
+# the file a path names: its directory resolved (the path as given when that does not exist)
+named() { printf '%s/%s\n' "$( (cd -P "$(dirname "$1")" 2>/dev/null && pwd -P) || dirname "$1")" "$(basename "$1")"; }
+# the path as lsof prints it: each part that is a symlink replaced by where it leads, the rest as given
+spelled() {
+  local rest=$1 out= c sep
+  while [ -n "$rest" ]; do
+    case $rest in */*) c=${rest%%/*} rest=${rest#*/} sep=/ ;; *) c=$rest rest= sep= ;; esac
+    out+=$c
+    if [ -n "$c" ] && [ -L "$out" ]; then out=$(cd -P "$out" && pwd -P); fi
+    out+=$sep
+  done
+  printf '%s\n' "$out"
+}
+# held [PID] FILE: the pids of $SIM/open that hold FILE (only PID, when given)
+held() {
+  local q g
+  while read -r q g; do
+    [ "$g" = "$2" ] || [ "$(named "$g")" = "$(named "$2")" ] || continue
+    [ -z "$1" ] || [ "$q" = "$1" ] || continue
+    echo "$q"
+  done < "$SIM/open"
+}
 if [ "$1" = -t ]; then
-  out=$(awk -v f="$2" '$2 == f {print $1}' "$SIM/open")
+  out=$(held "" "$2")
   [ -n "$out" ] || exit 1
   echo "$out"; exit 0
 fi
 shift 2; rc=0
-for f in "$@"; do awk -v f="$f" '$2 == f { x = 1 } END { exit !x }' "$SIM/open" || rc=1; done
+for f in "$@"; do [ -n "$(held "" "$f")" ] || rc=1; done
 for p in $(awk '{print $1}' "$SIM/open" | awk '!s[$0]++'); do
   out=
   for f in "$@"; do
-    r=$( (cd -P "$(dirname "$f")" 2>/dev/null && pwd -P) || dirname "$f")/$(basename "$f")
-    if awk -v p="$p" -v f="$f" '$1 == p && $2 == f { x = 1 } END { exit !x }' "$SIM/open"; then out+="f4"$'\n'"n$r"$'\n'; fi
+    if [ -n "$(held "$p" "$f")" ]; then out+="f4"$'\n'"n$(spelled "$f")"$'\n'; fi
   done
   [ -z "$out" ] || printf 'p%s\n%s' "$p" "$out"
 done
@@ -330,6 +353,17 @@ sed -i '' -e "s#^500 .*#500 $W/link/.lima/mf-x/disk#" -e "s#^600 .*#600 $W/link/
 LIMA_HOME=$W/link/.lima sample; tick 30; LIMA_HOME=$W/link/.lima sample
 check "LIMA_HOME reached through a symlink, two own machines" "" 0
 expect '[ "$(grep -c "^vm 500 .* own mf-x$" $W/samples)" = 2 ] && [ "$(grep -c "^vm 600 .* own mf-y$" $W/samples)" = 2 ]'
+# a LIMA_HOME spelled with a trailing "/", with "./" or relative: lsof -F prints a path as given apart from its
+# symlinks, and each machine is still found by its disk
+mkdir -p "$W/plain/.lima/mf-x" "$W/plain/.lima/mf-y"
+for spelling in "trailing-slash $W/plain/.lima/" "dot-slash $W/plain/./.lima" "relative .lima"; do
+  home=${spelling#* }; name=own-list-lima-home-${spelling%% *}; fresh2; starty 3
+  for m in mf-x mf-y; do sed -i '' "s#^$m|Running|.*#$m|Running|$(cd -P "$W/plain/.lima/$m" && pwd -P)#" "$SIM/lima"; done
+  sed -i '' -e "s#^500 .*#500 $W/plain/.lima/mf-x/disk#" -e "s#^600 .*#600 $W/plain/.lima/mf-y/disk#" "$SIM/open"
+  (cd "$W/plain" || exit 1; LIMA_HOME=$home sample; tick 30; LIMA_HOME=$home sample)
+  check "LIMA_HOME spelled ${spelling%% *}, two own machines" "" 0
+  expect '[ "$(grep -c "^vm 500 .* own mf-x$" $W/samples)" = 2 ] && [ "$(grep -c "^vm 600 .* own mf-y$" $W/samples)" = 2 ]'
+done
 # the listed disks are read with one lsof call per sample, as each call costs about 0.2 s of system CPU
 name=own-list-one-lsof-call; fresh2; starty 3; sample
 expect '[ "$(grep -c . $SIM/lsof-calls)" = 1 ] && grep -q "^-F pn $D/.lima/mf-x/disk $D/.lima/mf-y/disk$" $SIM/lsof-calls'

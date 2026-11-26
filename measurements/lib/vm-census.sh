@@ -63,7 +63,7 @@ now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time' 2>/dev/null || date +
 # or a single "census EPOCH DATE TIME failed WHY" (exit 1). With more than one own machine, an own line ends
 # "own NAME", the machine whose disk that process holds.
 sample() {
-  local vm t stamp procs lima home dir status line pid lstart cpu rss start owners held n try again name disks paths
+  local vm t stamp procs lima home dir status line pid lstart cpu rss start owners held n try again name disks paths disk
   failed() { echo "census $t $stamp failed $*"; exit 1; }
   home=${LIMA_HOME:-$HOME/.lima}
   for try in $(seq "$VM_CENSUS_TRIES"); do
@@ -85,12 +85,14 @@ sample() {
       while read -r pid; do [ -z "$pid" ] || owners+="$pid $vm"$'\n'; done <<<"$held"
     elif [ -n "$procs" ]; then
       # One lsof call for all the listed disks, as each call costs about 0.2 s of system CPU. -F pn prints a "pPID" line
-      # for each holder, then an "fFD" and an "nPATH" line for each listed file it holds, the path with its symlinks
-      # resolved, so each disk is looked up by its resolved path. disks: "name<TAB>resolved path" lines.
+      # for each holder, then an "fFD" and an "nPATH" line for each listed file it holds. lsof prints that path with
+      # its symlinks resolved but otherwise as given (a "./", "//" or relative path stays), so it is given each disk's
+      # path resolved, which it prints back unchanged. disks: "name<TAB>resolved path" lines.
       disks='' paths=()
       for vm in "${OWN[@]}"; do
-        paths+=("$home/$vm/disk")
-        disks+="$vm"$'\t'"$(resolved "$home/$vm")/disk"$'\n'
+        disk=$(resolved "$home/$vm")/disk
+        paths+=("$disk")
+        disks+="$vm"$'\t'"$disk"$'\n'
       done
       owners=$(lsof -F pn "${paths[@]}" 2>/dev/null | awk '
         FNR == 1 { file++ }
