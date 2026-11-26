@@ -11,6 +11,7 @@ import checks  # noqa: E402
 import fixtures as fx  # noqa: E402
 
 VM, L1, L2 = fx.RESTORE_VM, fx.LOAD_VMS[0], fx.LOAD_VMS[1]
+TCK = fx.TCK
 
 
 def read_of(recs, arm, step, at, vm):
@@ -21,9 +22,16 @@ def with_step(recs, arm, step, during):
     """recs with one step's load.jsonl records remade: each worker achieved
     `during` vCPUs while the series ran."""
     plan = fx.find(recs, kind="plan")
-    kinds = ("machines", "load_start", "load_read", "load_stop")
+    kinds = ("machines", "load_start", "load_read", "load_stop", "cache", "host_cpu")
     keep = [r for r in recs if not (r.get("kind") in kinds and r.get("arm") == arm and r.get("step") == step)]
     return keep + fx.step_records(plan, arm, step, 1, during=during)
+
+
+def add_busy(recs, arm, step, vm, vcpus):
+    """Adds vcpus of busy work to vm from the start reading on: the settled
+    reading 10 s later and the end reading 40 s later."""
+    for at, s in (("settled", 10), ("end", 40)):
+        read_of(recs, arm, step, at, vm)["stat"]["user"] += int(vcpus * s * TCK)
 
 
 class Base(unittest.TestCase):
@@ -42,9 +50,14 @@ class Base(unittest.TestCase):
         self.assertEqual(rep.failed, [])
         return rep
 
-    def assertMissing(self, text):
-        rep = self.assertNotFailed()
+    def assertMissing(self, text, recs=None):
+        rep = self.assertNotFailed(recs)
         self.assertTrue(any(text in m for m in rep.missing), f"no missing reading with {text!r} in {rep.missing}")
+        return rep
+
+    def figs(self, arm, step, recs=None):
+        _, rows = self.analyse(recs)
+        return rows["steps"][(arm, step, 1)]
 
 
 class ValidRun(Base):
@@ -72,9 +85,6 @@ class RunRecords(Base):
         fx.find(self.recs, kind="plan")["steps"]["beside"].append("cpu-12")  # 2 load VMs make at most 8
         self.assertFails("step cpu-12 cannot be made in the beside arm")
 
-    def test_a_beside_arm_without_a_calibrated_work_rate_fails(self):
-        self.assertFails("no work rate", [r for r in self.recs if r.get("kind") != "calibration"])
-
     def test_a_missing_series_record_fails(self):
         recs = [r for r in self.recs if not (r.get("kind") == "series" and r.get("step") == "cpu-1")]
         self.assertFails("step arm=invm step=cpu-1 rep=1: no series record", recs)
@@ -97,27 +107,154 @@ class RunRecords(Base):
         self.assertMissing("the restore VM's memory pressure was not read")
 
 
+class Order(Base):
+    def test_a_repeat_without_its_step_order_fails(self):
+        r = fx.find(self.recs, kind="order", arm="beside", rep=1)
+        self.assertFails("no step order recorded for arm=beside rep=1", [x for x in self.recs if x is not r])
+
+    def test_an_order_that_is_not_the_plans_steps_once_each_fails(self):
+        fx.find(self.recs, kind="order", arm="invm")["steps"] = ["none", "cpu-1", "cpu-1", "mem-40"]
+        self.assertFails("arm=invm rep=1 ran ['none', 'cpu-1', 'cpu-1', 'mem-40']")
+
+    def test_an_order_without_its_seed_fails(self):
+        fx.find(self.recs, kind="order", arm="invm")["seed"] = None
+        self.assertFails("(seed None)")
+
+
+class Calibration(Base):
+    def cal(self, vm, at):
+        return fx.find(self.recs, kind="calibration", vm=vm, at=at)["out"]
+
+    def test_a_load_vm_without_its_start_calibration_fails(self):
+        r = fx.find(self.recs, kind="calibration", vm=L2, at="start")
+        self.assertFails(f"no work rate of one worker alone in {L2} at the start",
+                         [x for x in self.recs if x is not r])
+
+    def test_a_load_vm_without_its_end_calibration_fails(self):
+        self.cal(L1, "end")["rate"] = None
+        self.assertFails(f"no work rate of one worker alone in {L1} at the end")
+
+    def test_a_calibration_that_drifted_beyond_the_bound_fails(self):
+        self.cal(L1, "end")["rate"] = fx.RATE * 0.88
+        self.assertFails(f"{L1}'s work rate alone moved 12.0% from the start of the beside arm to its end")
+
+    def test_a_calibration_within_the_bound_passes_and_its_drift_is_reported(self):
+        self.cal(L1, "end")["rate"] = fx.RATE * 0.92
+        self.assertNotFailed()
+        _, rows = self.analyse()
+        self.assertAlmostEqual(rows["calibration_drift"][L1], 0.08)
+        self.assertAlmostEqual(rows["calibration_drift"][L2], 0.0)
+
+    def test_work_cores_uses_each_load_vms_own_mean_rate(self):
+        # L2's worker does twice the work alone (the mean of 1.95 and 2.05
+        # times), so its 4 workers' work is 2 cores' worth on its scale:
+        # 4 (L1) + 2 (L2).
+        self.cal(L2, "start")["rate"] = fx.RATE * 1.95
+        self.cal(L2, "end")["rate"] = fx.RATE * 2.05
+        self.assertAlmostEqual(self.figs("beside", "cpu-8")[0]["work_cores"], 6.0)
+
+    def test_an_in_vm_only_run_needs_no_calibration(self):
+        fx.find(self.recs, kind="plan")["steps"]["beside"] = []
+        self.assertNotFailed([r for r in self.recs if r.get("kind") != "calibration" and r.get("arm") != "beside"])
+
+
 class Host(Base):
-    def notes(self, **host):
-        fx.find(self.recs, kind="plan")["host"] |= host
-        rep, _ = self.analyse()
+    def host(self, **cores):
+        """Sets the host's cores, in the plan and in every step's host record."""
+        for r in self.recs:
+            if r.get("kind") == "plan":
+                r["host"] |= cores
+            elif r.get("kind") == "host_cpu":
+                r["cores"] |= cores
+
+    def notes(self, recs=None, **cores):
+        self.host(**cores)
+        rep, _ = self.analyse(recs)
         return " | ".join(rep.notes)
 
-    def test_a_top_step_within_the_hosts_cores_is_reported_as_not_oversubscribing(self):
-        # 8 load vCPUs + the restore VM's 4 = 12 on 14 cores.
-        self.assertIn("12 in all, on a host with 14 cores", self.notes(ncpu=14))
-        self.assertIn("cannot oversubscribe the host", self.notes(ncpu=14))
+    def test_the_measured_demand_within_the_hosts_cores_is_reported_without_claiming_no_wait(self):
+        n = self.notes()
+        self.assertIn("largest measured demand was 9.00 busy vCPUs (the load VMs' 8.00 plus the restore VM's 1.00, "
+                      "step cpu-8 rep 1) on a host with 14 cores (10 performance and 4 efficiency)", n)
+        self.assertIn("30% busy, about 4.2 of its cores", n)
+        self.assertIn("stayed within the host's cores; that alone does not show that no vCPU waited", n)
 
-    def test_a_top_step_beyond_the_hosts_cores_is_reported_as_oversubscribing(self):
-        self.assertIn("oversubscribes the host by 4", self.notes(ncpu=8, perflevel0_logicalcpu=4))
+    def test_the_demand_is_the_achieved_one_not_the_steps(self):
+        # cpu-8 reaching half its workers' vCPUs (4.00) falls below cpu-4's
+        # 4.00 plus the idle second load VM's 0.02, so cpu-4 is the largest.
+        recs = with_step(self.recs, "beside", "cpu-8", during=0.5)
+        self.assertIn("demand was 5.02 busy vCPUs (the load VMs' 4.02 plus the restore VM's 1.00, step cpu-4",
+                      self.notes(recs))
 
-    def test_a_top_step_beyond_the_performance_cores_is_reported(self):
-        self.assertIn("exceed the 10 performance cores", self.notes(perflevel0_logicalcpu=10))
-        self.assertNotIn("performance cores;", self.notes(perflevel0_logicalcpu=12))
+    def test_a_demand_beyond_the_hosts_cores_is_reported(self):
+        n = self.notes(ncpu=8, perflevel0_logicalcpu=4)
+        self.assertIn("counted more busy vCPUs than the host has cores", n)
+        self.assertNotIn("stayed within", n)
+
+    def test_a_demand_beyond_the_performance_cores_is_reported(self):
+        self.assertIn("exceeds the 8 performance cores", self.notes(perflevel0_logicalcpu=8))
+        self.assertNotIn("performance cores, so", self.notes(perflevel0_logicalcpu=9))
 
     def test_an_unread_host_core_count_is_a_missing_reading(self):
-        fx.find(self.recs, kind="plan")["host"]["ncpu"] = None
+        self.host(ncpu=None)
         self.assertMissing("hw.ncpu")
+
+    def test_an_unread_core_kind_is_a_missing_reading(self):
+        self.host(perflevel1_logicalcpu=None)
+        self.assertMissing("hw.perflevel0/1.logicalcpu")
+
+    def test_host_cores_that_change_during_the_run_fail(self):
+        fx.find(self.recs, kind="host_cpu", arm="beside", step="cpu-4")["cores"]["perflevel0_logicalcpu"] = 8
+        self.assertFails("step arm=beside step=cpu-4 rep=1: the host's cores read")
+
+    def test_a_step_without_its_host_record_fails(self):
+        r = fx.find(self.recs, kind="host_cpu", arm="invm", step="cpu-4")
+        self.assertFails("step arm=invm step=cpu-4 rep=1: no host_cpu record", [x for x in self.recs if x is not r])
+
+    def test_an_unread_host_busy_share_is_a_missing_reading(self):
+        fx.find(self.recs, kind="host_cpu", step="cpu-1")["busy_pct"] = []
+        self.assertMissing("the host's CPU busy share was not read during the series")
+        fx.find(self.recs, kind="host_cpu", step="cpu-1")["busy_pct"] = None
+        self.assertMissing("the host's CPU busy share was not read during the series")
+
+    def test_an_unread_load_average_is_a_missing_reading(self):
+        fx.find(self.recs, kind="host_cpu", step="cpu-1")["loadavg_after"] = None
+        self.assertMissing("the host's load average was not read after the series")
+
+    def test_the_host_figures_of_each_series_are_kept(self):
+        h = self.figs("beside", "cpu-4")[2]
+        self.assertEqual((h["host_busy_pct"], h["host_busy_pct_max"], h["loadavg_1m_before"], h["loadavg_1m_after"]),
+                         (30.0, 40.0, 2.0, 3.0))
+        self.assertAlmostEqual(h["host_busy_cores"], 4.2)
+
+
+class Cache(Base):
+    def files(self, step, arm="invm"):
+        return fx.find(self.recs, kind="cache", arm=arm, step=step)["files"]
+
+    def test_a_series_without_its_cache_record_fails(self):
+        r = fx.find(self.recs, kind="cache", arm="beside", step="none")
+        self.assertFails("step arm=beside step=none rep=1: no cache record", [x for x in self.recs if x is not r])
+
+    def test_a_cold_snapshot_file_before_a_series_fails(self):
+        self.files("cpu-4")[1]["resident_frac"] = 0.95
+        self.assertFails("/state/snap.mem was 95.0% in the page cache before the series, under 99%")
+
+    def test_a_file_at_the_threshold_passes_and_its_share_is_kept(self):
+        self.files("cpu-4")[2]["resident_frac"] = checks.RESIDENT_MIN_FRAC
+        self.assertNotFailed()
+        self.assertEqual(self.figs("invm", "cpu-4")[2]["cache_min_frac"], checks.RESIDENT_MIN_FRAC)
+
+    def test_a_cold_file_in_a_memory_step_is_noted_not_failed(self):
+        self.files("mem-40")[1]["resident_frac"] = 0.5
+        rep = self.assertNotFailed()
+        self.assertTrue(any("snap.mem was 50.0%" in n and "memory load evicts it" in n for n in rep.notes), rep.notes)
+
+    def test_an_unread_residency_is_a_missing_reading(self):
+        self.files("cpu-1")[0] = {"path": "/state/snap.vmstate", "error": "No such file"}
+        self.assertMissing("the page-cache residency of the snapshot files was not read")
+        fx.find(self.recs, kind="cache", arm="invm", step="cpu-1")["files"] = None
+        self.assertMissing("the page-cache residency of the snapshot files was not read")
 
 
 class Machines(Base):
@@ -126,22 +263,32 @@ class Machines(Base):
 
     def test_another_mf_machine_running_in_a_step_fails_a_full_run(self):
         self.lines()["lines"].insert(0, "mf-compute-fork Running vz aarch64 cpus=4 memory=4GiB")
-        self.assertFails("other Lima machines were running: ['mf-compute-fork']")
+        self.assertFails("other machines were running: ['mf-compute-fork']")
 
     def test_a_machine_not_named_mf_running_in_a_step_fails_a_full_run(self):
-        self.lines(at="after")["lines"][-1] = "other Lima machines (not named mf-*): 2, of which 1 Running"
-        self.assertFails("other Lima machines were running: ['1 not named mf-*']")
+        self.lines(at="after")["lines"][-2] = "other Lima machines (not named mf-*): 2, of which 1 Running"
+        self.assertFails("other machines were running: ['1 Lima machines not named mf-*']")
+
+    def test_a_vm_process_lima_does_not_list_fails_a_full_run(self):
+        self.lines("beside", "cpu-4")["lines"][-1] = "VM processes on the host that Lima does not list: 1, of 4 in all"
+        self.assertFails("other machines were running: ['1 VM processes Lima does not list']")
+
+    def test_a_list_without_the_hosts_vm_process_count_fails_a_full_run(self):
+        self.lines()["lines"].pop()
+        self.assertFails("the host's VM processes were not counted")
 
     def test_other_machines_that_are_stopped_pass(self):
-        self.lines()["lines"][-1] = "other Lima machines (not named mf-*): 2, of which 0 Running"
+        self.lines()["lines"][-2] = "other Lima machines (not named mf-*): 2, of which 0 Running"
         self.lines()["lines"].insert(0, "mf-compute-fork Stopped vz aarch64 cpus=4 memory=4GiB")
         self.assertNotFailed()
 
     def test_another_machine_in_a_quick_run_is_a_note_not_a_failure(self):
         fx.find(self.recs, kind="plan")["quick"] = True
         self.lines()["lines"].insert(0, "mf-compute-fork Running vz aarch64 cpus=4 memory=4GiB")
+        self.lines(at="after")["lines"][-1] = "VM processes on the host that Lima does not list: 2, of 3 in all"
         rep = self.assertNotFailed()
         self.assertTrue(any("mf-compute-fork" in n for n in rep.notes), rep.notes)
+        self.assertTrue(any("2 VM processes Lima does not list" in n for n in rep.notes), rep.notes)
 
     def test_a_load_vm_running_during_the_in_vm_arm_fails(self):
         self.lines()["lines"].insert(0, f"{L1} Running vz aarch64 cpus=4 memory=1GiB")
@@ -154,7 +301,7 @@ class Machines(Base):
 
     def test_an_unreadable_machine_list_fails_a_full_run(self):
         self.lines()["lines"] = None
-        self.assertFails("Lima's machine list could not be read")
+        self.assertFails("the machine list (Lima's list and the host's VM processes) could not be read")
 
     def test_a_step_without_its_machine_list_fails(self):
         r = self.lines(at="after")
@@ -165,6 +312,10 @@ class Load(Base):
     def test_a_missing_load_reading_fails(self):
         r = fx.find(self.recs, kind="load_read", arm="beside", step="cpu-4", at="settled", vm=L2)
         self.assertFails(f"no settled reading of {L2}", [x for x in self.recs if x is not r])
+
+    def test_a_missing_reading_of_the_restore_vm_in_the_beside_arm_fails(self):
+        r = fx.find(self.recs, kind="load_read", arm="beside", step="none", at="start", vm=VM)
+        self.assertFails(f"no start reading of {VM}", [x for x in self.recs if x is not r])
 
     def test_a_load_without_its_start_record_fails(self):
         r = fx.find(self.recs, kind="load_start", step="cpu-4", arm="invm")
@@ -203,9 +354,39 @@ class Load(Base):
         self.assertFails("load processes [200] in mf-restore-load were dead at end")
 
     def test_a_busy_load_vm_without_load_fails(self):
-        r = read_of(self.recs, "beside", "cpu-4", "settled", L2)
-        r["stat"]["user"] += 100 * 10  # one more busy vCPU over the 10 s alone
+        add_busy(self.recs, "beside", "cpu-4", L2, 1)
         self.assertFails(f"{L2} holds no load but kept 1.02 vCPUs busy")
+
+    def test_background_work_in_the_restore_vm_without_a_load_fails_and_is_its_figure(self):
+        # E1: two vCPUs of other work in the restore VM in the none step.
+        add_busy(self.recs, "invm", "none", VM, 2)
+        self.assertFails(f"{VM} holds no load but kept 2.02 vCPUs busy while the load ran alone")
+        figs = self.figs("invm", "none")[0]
+        self.assertAlmostEqual(figs["x"], 2.02)
+        self.assertAlmostEqual(figs["restore_other_vcpus"], 2.02)
+
+    def test_background_work_beside_a_cpu_load_in_the_restore_vm_fails(self):
+        add_busy(self.recs, "invm", "cpu-1", VM, 1)
+        self.assertFails(f"{VM} besides its load, kept 1.00 vCPUs busy")
+
+    def test_background_work_in_the_restore_vm_in_the_beside_arm_fails(self):
+        add_busy(self.recs, "beside", "cpu-8", VM, 0.5)
+        self.assertFails(f"{VM} holds no load but kept 0.52 vCPUs busy")
+
+    def test_other_work_at_the_bound_passes(self):
+        add_busy(self.recs, "invm", "none", VM, checks.IDLE_MAX_VCPUS - fx.IDLE)
+        self.assertNotFailed()
+
+    def test_the_hogs_own_cpu_time_is_its_load_not_other_work(self):
+        for at, s in (("settled", 10), ("end", 40)):
+            r = read_of(self.recs, "invm", "mem-40", at, VM)
+            r["stat"]["user"] += s * TCK
+            r["hog"]["cpu_ticks"] += s * TCK
+        self.assertNotFailed()
+
+    def test_an_unread_hog_cpu_time_is_a_missing_reading(self):
+        read_of(self.recs, "invm", "mem-40", "settled", VM)["hog"]["cpu_ticks"] = None
+        self.assertMissing(f"{VM}'s load processes' CPU time was not read")
 
     def test_a_cpu_load_off_target_while_alone_fails(self):
         a = read_of(self.recs, "invm", "cpu-4", "start", VM)
@@ -219,11 +400,15 @@ class Load(Base):
         s = read_of(self.recs, "invm", "cpu-4", "settled", VM)
         for x, y in zip(a["workers"], s["workers"]):
             y["cpu_ticks"] = x["cpu_ticks"] + 910  # 3.64 of 4
+        s["stat"]["user"] = a["stat"]["user"] + 4 * 910
         self.assertNotFailed()
 
     def test_a_load_vms_cpu_load_off_target_while_alone_fails(self):
         a = read_of(self.recs, "beside", "cpu-4", "start", L1)
-        read_of(self.recs, "beside", "cpu-4", "settled", L1)["stat"]["user"] = a["stat"]["user"] + 100 * 10 * 3
+        s = read_of(self.recs, "beside", "cpu-4", "settled", L1)
+        s["stat"]["user"] = a["stat"]["user"] + 100 * 10 * 3
+        for x, y in zip(a["workers"], s["workers"]):
+            y["cpu_ticks"] = x["cpu_ticks"] + 750
         self.assertFails(f"{L1} achieved 3.00 busy vCPUs alone, not 4")
 
     def test_a_cpu_load_off_target_during_the_series_is_counted_not_failed(self):
@@ -244,21 +429,33 @@ class Load(Base):
         rep = self.assertNotFailed()
         self.assertTrue(any("hog held 900.00 MiB at end" in x for x in rep.off_target), rep.off_target)
 
+    def test_a_missing_work_count_is_a_missing_reading(self):
+        # E3: the count file of one worker could not be read at the end.
+        read_of(self.recs, "beside", "cpu-8", "end", L2)["workers"][1]["count"] = None
+        self.assertMissing(f"{L2}'s workers' work count was not read")
+        self.assertIsNone(self.figs("beside", "cpu-8")[0]["work_cores"])
+
 
 class Figures(Base):
-    def figs(self, recs, arm, step):
-        _, rows = self.analyse(recs)
-        return rows["steps"][(arm, step, 1)][0]
-
     def test_the_plotted_figure_is_the_achieved_load_not_the_step(self):
         recs = with_step(self.recs, "invm", "cpu-4", during=0.75)
-        self.assertAlmostEqual(self.figs(recs, "invm", "cpu-4")["x"], 3.0, places=2)
+        self.assertAlmostEqual(self.figs("invm", "cpu-4", recs)[0]["x"], 3.0, places=2)
         recs = with_step(self.recs, "beside", "cpu-8", during=0.5)
-        self.assertAlmostEqual(self.figs(recs, "beside", "cpu-8")["x"], 4.0, places=2)
+        self.assertAlmostEqual(self.figs("beside", "cpu-8", recs)[0]["x"], 4.0, places=2)
 
-    def test_the_in_vm_memory_figure_is_the_memory_in_use_with_the_load_alone(self):
+    def test_the_in_vm_none_figure_is_the_vms_measured_work_not_zero(self):
+        self.assertAlmostEqual(self.figs("invm", "none")[0]["x"], fx.IDLE)
+
+    def test_the_beside_figure_is_the_load_vms_demand_without_the_restore_vm(self):
+        add_busy(self.recs, "beside", "cpu-8", VM, 0.2)
+        self.assertAlmostEqual(self.figs("beside", "cpu-8")[0]["x"], 8.0)
+
+    def test_the_in_vm_memory_figure_is_the_mean_over_the_series(self):
         read_of(self.recs, "invm", "mem-40", "settled", VM)["meminfo"]["MemAvailable"] = 1_000_000
-        self.assertAlmostEqual(self.figs(self.recs, "invm", "mem-40")["x"], 75.0)
+        read_of(self.recs, "invm", "mem-40", "end", VM)["hog"]["rss_kb"] = 1180 * 1024
+        figs = self.figs("invm", "mem-40")[0]
+        self.assertAlmostEqual(figs["x"], (75.0 + 25.0) / 2)
+        self.assertAlmostEqual(figs["hog_mib"], (1200 + 1180) / 2)
 
     def test_work_cores_counts_the_work_done_not_the_guests_cpu_time(self):
         # The guest charged the worker a full vCPU (its clock ran while the
@@ -278,6 +475,10 @@ class Figures(Base):
 class Copies(Base):
     def copy(self, **match):
         return fx.find(self.recs, kind="restore", **({"arm": "invm", "step": "cpu-1", "copy": 1} | match))
+
+    def row(self):
+        _, rows = self.analyse()
+        return next(x for x in rows["restore"] if x[0] is self.copy())[1]
 
     def test_a_copy_with_the_wrong_state_fails(self):
         self.copy()["probe"]["body"]["counter"] = 4
@@ -299,16 +500,15 @@ class Copies(Base):
 
     def test_a_copy_at_the_slow_line_is_slow_and_one_below_is_not(self):
         c = self.copy()
-        p = c["probe"]
-        p["first_response_mono_ns"] = p["t0_mono_ns"] + checks.SLOW_MS * fx.MS
+        fx.answer_at(c, c["probe"]["t0_mono_ns"] + checks.SLOW_MS * fx.MS)
         rep = self.assertNotFailed()
         self.assertEqual(len(rep.slow_copies), 1, rep.slow_copies)
-        p["first_response_mono_ns"] -= 1
+        fx.answer_at(c, c["probe"]["first_response_mono_ns"] - 1)
         self.assertEqual(self.assertNotFailed().slow_copies, [])
 
     def test_a_slow_warm_up_copy_is_not_counted(self):
-        p = fx.find(self.recs, kind="restore", arm="warmup")["probe"]
-        p["first_response_mono_ns"] = p["t0_mono_ns"] + 5000 * fx.MS
+        c = fx.find(self.recs, kind="restore", arm="warmup")
+        fx.answer_at(c, c["probe"]["t0_mono_ns"] + 5000 * fx.MS)
         self.assertEqual(self.assertNotFailed().slow_copies, [])
 
     def test_a_lost_pin_is_counted_and_an_unread_one_is_missing(self):
@@ -317,15 +517,63 @@ class Copies(Base):
         self.copy()["pin_held"] = None
         self.assertMissing("pinned neighbour entry was not read")
 
-    def test_a_copy_without_its_vcpu_thread_is_a_missing_reading(self):
-        c = self.copy()
-        c["threads"] = [t for t in c["threads"] if t["thread"] != "fc_vcpu 0"]
-        self.assertMissing("'fc_vcpu 0' thread was not read")
 
-    def test_the_vcpu_wait_is_the_vcpu_threads_run_queue_wait(self):
+class VcpuWait(Base):
+    """The vCPU thread's wait is read at the first answer (probe -pidfile),
+    and only a reading taken then is used."""
+
+    def copy(self):
+        return fx.find(self.recs, kind="restore", arm="beside", step="cpu-4", copy=2)
+
+    def reading(self):
+        return self.copy()["probe"]["threads_at_first_answer"]
+
+    def d(self):
         _, rows = self.analyse()
-        r, d, _ = next(x for x in rows["restore"] if x[0] is self.copy())
+        return next(x for x in rows["restore"] if x[0] is self.copy())[1]
+
+    def test_the_vcpu_wait_is_the_vcpu_threads_run_queue_wait_at_the_first_answer(self):
+        d = self.d()
         self.assertEqual(d["vcpu_wait_ms"], 0.5)
+        self.assertAlmostEqual(d["vcpu_read_lag_ms"], 0.2)
+
+    def test_a_reading_without_the_vcpu_thread_is_a_missing_reading(self):
+        t = self.reading()
+        t["threads"] = [x for x in t["threads"] if x["thread"] != "fc_vcpu 0"]
+        self.assertMissing("'fc_vcpu 0' thread was not read at its first answer (no 'fc_vcpu 0' thread)")
+        self.assertIsNone(self.d()["vcpu_wait_ms"])
+
+    def test_no_reading_at_the_first_answer_is_a_missing_reading(self):
+        del self.copy()["probe"]["threads_at_first_answer"]
+        self.assertMissing("'fc_vcpu 0' thread was not read at its first answer")
+
+    def test_a_reading_that_failed_is_a_missing_reading_with_its_reason(self):
+        self.reading()["error"] = "pidfile: no such file"
+        self.assertMissing("(pidfile: no such file)")
+
+    def test_a_reading_taken_before_the_first_answer_fails(self):
+        p = self.copy()["probe"]
+        self.reading()["read_start_mono_ns"] = p["first_response_mono_ns"] - 1
+        self.assertFails("is not between the first answer")
+
+    def test_a_reading_that_ends_after_the_probe_fails(self):
+        p = self.copy()["probe"]
+        self.reading()["read_end_mono_ns"] = p["end_mono_ns"] + 1
+        self.assertFails("is not between the first answer")
+
+    def test_a_reading_without_times_fails(self):
+        self.reading()["read_start_mono_ns"] = None
+        self.assertFails("the thread reading at the first answer has no time")
+
+    def test_a_reading_that_began_too_long_after_the_answer_is_missing_and_one_at_the_bound_is_kept(self):
+        p, t = self.copy()["probe"], self.reading()
+        p["end_mono_ns"] += 100 * fx.MS
+        t["read_start_mono_ns"] = p["first_response_mono_ns"] + int(checks.VCPU_READ_LAG_MAX_MS * fx.MS)
+        t["read_end_mono_ns"] = t["read_start_mono_ns"] + fx.MS
+        self.assertEqual(self.d()["vcpu_wait_ms"], 0.5)
+        t["read_start_mono_ns"] += 1
+        self.assertMissing("thread was read 10.0 ms after its first answer")
+        self.assertIsNone(self.d()["vcpu_wait_ms"])
 
 
 class Window(Base):
@@ -377,6 +625,11 @@ class Steps(unittest.TestCase):
         self.assertIsNone(checks.targets(plan, "beside", "cpu-6"))
         self.assertIsNone(checks.targets(plan, "beside", "mem-40"))
         self.assertEqual(checks.targets(plan, "invm", "mem-40"), [fx.RESTORE_VM])
+
+    def test_every_step_reads_the_restore_vm_and_the_beside_arm_every_load_vm(self):
+        plan = fx.plan_record(load_vms=2)
+        self.assertEqual(checks.readers(plan, "invm"), [fx.RESTORE_VM])
+        self.assertEqual(checks.readers(plan, "beside"), [fx.RESTORE_VM] + fx.LOAD_VMS[:2])
 
 
 if __name__ == "__main__":

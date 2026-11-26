@@ -8,6 +8,7 @@ uses only Python's standard library, so a load VM needs nothing installed.
     load.py stop --dir D                          stop the load in D (idempotent)
     load.py calibrate --seconds S                 one worker's work rate alone
     load.py versions                              python, CPUs and memory
+    load.py resident FILE...                      how much of each file is in the page cache
 
 A load is N CPU workers and, with --mem-pct, one memory hog:
 
@@ -21,13 +22,20 @@ A load is N CPU workers and, with --mem-pct, one memory hog:
   second. Its oom_score_adj is 1000, so if the VM runs out of memory the
   kernel kills the hog first, and the loss shows as a dead hog.
 
+start spawns the processes, then writes D/load.json with their pids. A worker
+or hog that, ORPHAN_GRACE_S after it started, is not listed in D/load.json
+exits by itself, so a start that died between the two leaves nothing
+running that stop cannot find.
+
 A reading holds the monotonic clock, /proc/stat's CPU line (clock ticks),
 /proc/meminfo, the pressure figures (PSI) and, when D holds a load, each of
-its processes: alive or not, CPU time, count, resident memory. A process is
+its processes: alive or not, CPU time, count, resident memory (the hog's CPU
+time too, so the restore VM's busy figure can be told apart from its load). A process is
 the load's only while its command line still names this file, so a reused
 pid never counts. checks.py turns two readings into achieved figures; this
 file only reads."""
 import argparse
+import ctypes
 import json
 import os
 import signal
@@ -40,6 +48,9 @@ CHUNK = 20_000  # loop iterations per counted chunk of work
 PAGE = 4096
 STAT_FIELDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
 START_TIMEOUT_S = 120  # allocating and writing a few GiB takes seconds
+# start writes load.json within a second of spawning; a load process not
+# listed there this long after it started is an orphan and exits.
+ORPHAN_GRACE_S = 10
 
 
 # --- readers (pure: text in, values out) ---------------------------------------------------------
@@ -152,11 +163,13 @@ def read(d=None, proc="/proc", now=time.monotonic_ns):
         out["workers"].append(w)
     if load.get("hog"):
         pid = load["hog"]
-        h = {"pid": pid, "alive": ours(pid, proc), "rss_kb": None, "passes": _count(f"{d}/hog.passes")}
+        h = {"pid": pid, "alive": ours(pid, proc), "cpu_ticks": None, "rss_kb": None,
+             "passes": _count(f"{d}/hog.passes")}
         if h["alive"]:
             try:
+                h["cpu_ticks"] = parse_pid_stat(_read(f"{proc}/{pid}/stat"))[1]
                 h["rss_kb"] = parse_rss_kb(_read(f"{proc}/{pid}/status"))
-            except OSError:
+            except (OSError, ValueError):
                 h["alive"] = False
         out["hog"] = h
     return out
@@ -192,18 +205,53 @@ def spin(write, stop=lambda count: False, now=time.monotonic):
     return count
 
 
-def worker(d, index):
+def listed(d, pid):
+    """True when d's load.json names pid as one of its processes."""
+    try:
+        return pid in pids_of(json.loads(_read(f"{d}/load.json")))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def orphan_check(d, pid=None, now=time.monotonic, every=1.0):
+    """A check for a load process to call often: it exits the process
+    (SystemExit) once ORPHAN_GRACE_S have passed since this call and d's
+    load.json does not list pid (start died before writing it, or the load
+    was stopped and its files removed). It reads load.json at most every
+    `every` s."""
+    pid = pid or os.getpid()
+    t0 = now()
+    last = [t0]
+
+    def check():
+        t = now()
+        if t - t0 < ORPHAN_GRACE_S or t - last[0] < every:
+            return
+        last[0] = t
+        if not listed(d, pid):
+            raise SystemExit(f"load.py: process {pid} is not in {d}/load.json; exiting")
+    return check
+
+
+def worker(d, index, now=time.monotonic, pid=None):
     path = f"{d}/worker-{index}.count"
+    check = orphan_check(d, pid, now)
     _write_atomic(path, "0\n")
-    spin(lambda c: _write_atomic(path, f"{c}\n"))
+
+    def write(c):
+        check()
+        _write_atomic(path, f"{c}\n")
+    spin(write, now=now)
 
 
 def hog(d, mib):
     with open("/proc/self/oom_score_adj", "w") as f:
         f.write("1000\n")
+    check = orphan_check(d)
     buf = bytearray(mib << 20)
     passes, v = 0, 1
     while True:
+        check()
         for off in range(0, len(buf), PAGE):
             buf[off] = v
         passes += 1
@@ -287,6 +335,57 @@ def calibrate(seconds, now=time.monotonic):
     return {"seconds": dt, "chunks": count, "rate": count / dt, "cpu_s": time.process_time() - c0}
 
 
+PROT_READ, MAP_SHARED, MINCORE_INCORE = 1, 1, 1
+
+
+def _libc():
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long)
+    libc.munmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+    libc.mincore.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
+    return libc
+
+
+def pages_resident(path):
+    """(pages, pages in the page cache) of the file at path, from mincore(2)
+    over a read-only shared mapping of it, which reads no page in."""
+    size = os.path.getsize(path)
+    page = os.sysconf("SC_PAGE_SIZE")
+    pages = (size + page - 1) // page
+    if not pages:
+        return 0, 0
+    libc = _libc()
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        addr = libc.mmap(None, size, PROT_READ, MAP_SHARED, fd, 0)
+        if addr in (None, ctypes.c_void_p(-1).value):
+            raise OSError(ctypes.get_errno(), f"mmap {path}")
+        try:
+            vec = (ctypes.c_ubyte * pages)()
+            if libc.mincore(addr, size, vec) != 0:
+                raise OSError(ctypes.get_errno(), f"mincore {path}")
+            return pages, sum(b & MINCORE_INCORE for b in vec)
+        finally:
+            libc.munmap(addr, size)
+    finally:
+        os.close(fd)
+
+
+def resident(paths, count=pages_resident):
+    """Per file: its pages and the share of them in the page cache, or the
+    error that kept it from being read."""
+    out = []
+    for p in paths:
+        try:
+            pages, res = count(p)
+            out.append({"path": p, "pages": pages, "resident_pages": res,
+                        "resident_frac": res / pages if pages else None})
+        except OSError as e:
+            out.append({"path": p, "error": str(e)})
+    return out
+
+
 def versions(proc="/proc"):
     mem = parse_meminfo(_read(f"{proc}/meminfo"))
     return {"python": sys.version.split()[0], "nproc": os.cpu_count(), "kernel": os.uname().release,
@@ -306,6 +405,7 @@ def main(argv):
         sub.add_parser(name).add_argument("--dir", required=True)
     sub.add_parser("calibrate").add_argument("--seconds", type=float, required=True)
     sub.add_parser("versions")
+    sub.add_parser("resident").add_argument("paths", nargs="+")
     w = sub.add_parser("worker")
     w.add_argument("--dir", required=True)
     w.add_argument("--index", type=int, required=True)
@@ -325,6 +425,8 @@ def main(argv):
         out = stop(a.dir)
     elif a.cmd == "calibrate":
         out = calibrate(a.seconds)
+    elif a.cmd == "resident":
+        out = resident(a.paths)
     else:
         out = versions()
     print(json.dumps(out))

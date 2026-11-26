@@ -10,9 +10,10 @@
 //	         snapshot; every step is timed on the monotonic clock
 //
 // A copy of restore-network's mftool (measurements/restore-network/src/mftool),
-// unchanged but for this comment. restore-load restores in pool mode only
-// (-claim); the cold mode (-steps) stays so the tool and its tests match the
-// slice it was copied from.
+// changed in two places: this comment, and probe's -pidfile, which reads the
+// restored process's threads at the first answer (threads.go). restore-load
+// restores in pool mode only (-claim); the cold mode (-steps) stays so the
+// tool and its tests match the slice it was copied from.
 package main
 
 import (
@@ -113,6 +114,9 @@ type probeResult struct {
 	ClockOffsetMoveMS float64 `json:"clock_offset_change_ms"`
 	ProbeCPUMS        float64 `json:"probe_cpu_ms"`
 	CommandCPUMS      float64 `json:"command_cpu_ms"`
+	// With -pidfile: the threads of the process in it, read as soon as the
+	// first answer arrived (threads.go).
+	ThreadsAtFirst *threadReading `json:"threads_at_first_answer,omitempty"`
 }
 
 func cpuMS(who int) float64 {
@@ -216,6 +220,9 @@ func probe(args []string) {
 		"the clock still starts with the command")
 	logPath := fs.String("log", "", "file for the command's stdout and stderr")
 	wait := fs.Duration("wait", 60*time.Second, "after the first response, wait this long for the command to exit")
+	pidFile := fs.String("pidfile", "", "at the first response, read the threads of the process whose pid this "+
+		"file holds")
+	proc := fs.String("proc", "/proc", "the proc file system -pidfile's process is read from")
 	fs.Parse(args)
 	cmdArgs := fs.Args()
 	if *url == "" || len(cmdArgs) == 0 {
@@ -234,7 +241,11 @@ func probe(args []string) {
 	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	res := runProbe(cmd, newProber(*url, *interval), *after, *startFile, *timeout, *wait)
+	var atFirst func() *threadReading
+	if *pidFile != "" {
+		atFirst = func() *threadReading { return readThreads(*proc, *pidFile) }
+	}
+	res := runProbe(cmd, newProber(*url, *interval), *after, *startFile, *timeout, *wait, atFirst)
 	json.NewEncoder(os.Stdout).Encode(res)
 	if !res.OK {
 		os.Exit(2)
@@ -248,7 +259,11 @@ func probe(args []string) {
 // up yet; the kernel drops that request and tries again only after its
 // retransmission timer (about 1 s), which would put a delay into a cold
 // restore that is not setup cost and that a pool restore never sees.
-func runProbe(cmd *exec.Cmd, p *prober, after bool, startFile string, timeout, wait time.Duration) probeResult {
+//
+// atFirst, when not nil, runs as soon as the first answer has arrived, before
+// the probe stops or waits for the command; its reading goes into the result.
+func runProbe(cmd *exec.Cmd, p *prober, after bool, startFile string, timeout, wait time.Duration,
+	atFirst func() *threadReading) probeResult {
 	var res probeResult
 	c0 := readClocks()
 	t0 := time.Now()
@@ -335,6 +350,9 @@ loop:
 		select {
 		case h := <-hits:
 			first = h
+			if atFirst != nil {
+				res.ThreadsAtFirst = atFirst()
+			}
 			break loop
 		case d := <-exited:
 			setExit(d)

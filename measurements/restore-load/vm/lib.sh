@@ -83,27 +83,6 @@ EOF
   echo "$cfg"
 }
 
-# fc_threads K: per thread of copy K's Firecracker process, the time it has
-# run on a CPU and the time it has waited for one while runnable (from the
-# thread's schedstat, ns), its number of timeslices and its name, as a JSON
-# array; null when the process cannot be read. compute-fork's reader. The
-# process started inside the copy's window, so its counters cover the window
-# up to the moment of reading, just after the first answer. PROC (default
-# /proc) is for the offline tests.
-fc_threads() {
-  local pid t run wait slices out
-  pid=$(cat "$RUN/fc$1.pid" 2>/dev/null) || { echo null; return; }
-  out=$(for t in "${PROC:-/proc}/$pid"/task/*; do
-    read -r run wait slices <"$t/schedstat" 2>/dev/null || continue
-    printf '%s %s %s %s\n' "$run" "$wait" "$slices" "$(cat "$t/comm" 2>/dev/null)"
-  done)
-  [[ -n $out ]] || { echo null; return; }
-  jq -Rsc '[split("\n")[] | select(length > 0)
-    | capture("^(?<r>[0-9]+) (?<w>[0-9]+) (?<n>[0-9]+) (?<c>.*)$")
-    | {thread: .c, on_cpu_ms: ((.r | tonumber) / 1e6), runqueue_wait_ms: ((.w | tonumber) / 1e6),
-       timeslices: (.n | tonumber)}]' <<<"$out"
-}
-
 # pid_gone PID: kills PID and waits until it has gone. A process this shell
 # started is a zombie until reaped, so the wait stops at that state and then
 # reaps it (wait fails harmlessly for a process that is not this shell's).

@@ -9,7 +9,7 @@
 # stand-ins), then, when Go is installed, gofmt, go vet (for this OS and for
 # linux/arm64, where the code runs) and go test of each Go module.
 # test_run_sim.py needs the slice's files tracked by git (it copies them as
-# run.sh does) and takes about four minutes.
+# run.sh does) and takes about five minutes.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 rc=0

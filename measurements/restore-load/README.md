@@ -10,25 +10,34 @@ Not yet run. The results table is written from `results/summary.md` after the fi
 
 **Machines.** Everything runs in Lima `vz` VMs (Ubuntu 26.04 arm64, no host directory mounted):
 
-- `mf-restore-load` (`lima.yaml`): the restore VM, with 4 CPUs, 4 GiB of memory and nested virtualisation, so that `/dev/kvm` appears in it. `vm/versions.sh` refuses the run when KVM does not run in it, or when its Go is older than 1.24.
+- `mf-restore-load` (`lima.yaml`): the restore VM, with 4 CPUs, 4 GiB of memory, a 30 GiB disk and nested virtualisation, so that `/dev/kvm` appears in it. `vm/versions.sh` refuses the run when KVM does not run in it, or when its Go is older than 1.24.
 - `mf-restore-load-1` to `-3` (`lima-load.yaml`): the load VMs, each with 4 CPUs, 1 GiB of memory and a 10 GiB disk. They run nothing but `vm/load.py`, with the image's own `python3`.
 
-`run.sh` checks that each load VM has 4 CPUs. Nothing of the measurement runs on macOS itself, apart from `run.sh`.
+Before anything starts, `run.sh` compares each of these VMs that exists with its yaml file: CPUs, memory and disk, as `limactl list` gives them. On a mismatch it refuses, and prints the command that lets the next run make the VM again (`limactl delete NAME`); it never edits or deletes a VM itself. Once the load VMs run, it also checks that each sees 4 CPUs. Nothing of the measurement runs on macOS itself, apart from `run.sh`.
 
 **The restores.** These follow compute-fork's series, with restore-network's pool. One source microVM is booted and its counter advanced, then a full snapshot is taken. The source has 1 vCPU and 256 MiB, and runs Firecracker v1.18 with the guest kernel and root filesystem from Firecracker's CI. A series restores 10 copies one after the other, each kept alive while the next one is restored.
 
 Each copy's network namespace is made before its window and claimed inside it, with the guest's neighbour entry pinned. The network setup is therefore not in the time, and neither are the roughly 1 s neighbour-resolution waits that compute-fork found. A fixed 2 s wait comes before every window.
 
-`mftool probe` times each restore. Its clock starts just before the restore command and stops at the first `200` to `GET /state`. A copy that does not answer is asked once more at the end of its series. That second ask tells a hung copy from a slow one.
+Before each series, `measure.sh` reads the snapshot's state and memory files and the root filesystem through once, then measures the share of each file's pages in the page cache (`load.py resident`, `mincore(2)`). A share under 99% fails the run, except in a memory step, where it is noted: the memory load is what evicts it.
 
-Right after a copy's first answer, `measure.sh` reads the schedstat of its Firecracker threads. The `fc_vcpu 0` thread's run-queue wait is the time the copy's vCPU was ready to run but waited for one of the restore VM's CPUs. One warm-up restore comes first and is left out of every table.
+`mftool probe` times each restore. Its clock starts just before the restore command and stops at the first `200` to `GET /state`. A copy that does not answer is asked once more at the end of its series. That second ask tells a hung copy from a slow one. One warm-up restore comes first and is left out of every table.
+
+**The vCPU wait.** When a copy's first answer arrives, the probe reads the schedstat of the copy's Firecracker threads (`-pidfile`). A reading cannot come before the answer it waits for, so it is taken right after it, and its lag (reading start minus first answer) is recorded per copy. `checks.py` uses the `fc_vcpu 0` thread's run-queue wait: the time the copy's vCPU was ready to run but waited for one of the restore VM's CPUs.
+
+- A reading that does not lie between the first answer and the probe's end fails the run.
+- A reading taken more than 10 ms after the first answer, a failed reading, and one without the vCPU thread are each a missing reading.
+
+This wait is the guest's own count. It cannot show the host holding a vCPU off a core: a vCPU thread that macOS has descheduled is, for the guest, still running. The host's figures below are the beside arm's measure of contention.
 
 **The load** (`vm/load.py`, Python's standard library only) is made of two kinds of process:
 
 - *CPU workers.* Each spins at 100% of one CPU at normal priority, and counts the chunks of work it has done.
 - *Memory hog.* It allocates P% of the `MemAvailable` measured just before it starts, and writes to every page of it every second. Its `oom_score_adj` is 1000, so if memory runs out, the hog is the process killed.
 
-There are two arms. The order of the steps changes from one repeat to the next.
+From 10 s after it starts, each load process checks about once a second that `load.json` lists it, and exits when it does not, so a load whose start failed or that was stopped cannot outlive it.
+
+There are two arms, run in this order.
 
 | Arm | Where the load runs | Steps |
 |---|---|---|
@@ -37,22 +46,32 @@ There are two arms. The order of the steps changes from one repeat to the next.
 
 The in-VM arm shows contention inside the restore VM's own 4 vCPUs. The beside arm shows contention for the Mac's cores between VMs, which is what slice 2's slow copies met.
 
+**Order and rests.**
+
+- Each repeat runs its arm's steps in a shuffled order. The seed is `ORDER_SEED` (the start time unless set) plus the repeat, and 1,000 more in the beside arm; each order and its seed are recorded.
+- After each CPU step, the run rests 15 s.
+- After the restore VM boots, and again after the load VMs boot, the run waits 20 s before it measures.
+
+The rests do not reset the host. Heat and clock speed carry from one step to the next, and from the in-VM arm into the beside arm, so a step's figures depend in part on the steps before it. The shuffle spreads that over the steps; it does not remove it.
+
 **A step.** These follow in order:
 
-1. Lima's machine list is recorded, and the load is started.
-2. The load is read at three moments: *start*; *settled*, after it has run alone for 10 s; and *end*, after the series. In between the settled and end readings, one series of 10 copies is made.
+1. The machine list is recorded, and the load is started.
+2. Every VM of the arm is read at three moments: *start*; *settled*, after the load has run alone for 10 s; and *end*, after the series. In between the settled and end readings, one series of 10 copies is made. While the series runs, `run.sh` reads the host's CPU busy share about once a second (`top -l 2 -n 0 -s 1`) and its load average before and after (`sysctl vm.loadavg`).
 3. The machine list is recorded again.
 4. The load is stopped.
 
-Each reading holds the VM's monotonic clock, `/proc/stat`, `/proc/meminfo`, the pressure files (PSI), and the CPU time, work count and resident memory of each load process.
+A reading holds the VM's monotonic clock, `/proc/stat`, `/proc/meminfo`, the pressure files (PSI), and the CPU time, work count and resident memory of each load process. Each step also records the host's core counts.
 
-**Achieved load** is computed by `vm/checks.py` from two readings. It is the figure the plot uses, never the requested step:
+**Achieved load** is computed by `vm/checks.py` from the readings. It is the figure the plots use, never the requested step:
 
-- In-VM CPU: the workers' own CPU time, in vCPUs. The copies' share of the VM is what is measured, so it is left out.
-- In-VM memory: memory in use, as a % of the VM's (`MemTotal - MemAvailable`).
-- Beside CPU: the busy vCPUs in all the load VMs together, from their `/proc/stat` (user, nice, system, irq, softirq).
+- In-VM CPU: the workers' CPU time over the series, in vCPUs, plus the restore VM's other work while the load ran alone. In the `none` step it is that other work alone, as measured. The copies' share of the VM is what is measured, so it is left out.
+- In-VM memory: memory in use, as a % of the VM's (`MemTotal - MemAvailable`), the mean of the settled and end readings. The hog's resident memory is given the same way.
+- Beside CPU, the load's *achieved demand*: the busy vCPUs of the load VMs together over the series, from their `/proc/stat` (user, nice, system, irq, softirq). The restore VM is not in it.
 
-Under `vz`, steal reads 0, so a guest cannot see the share of the host it was denied. For that reason the beside arm also gives the *host cores the load got*: the workers' work rate over one worker's rate measured alone in a load VM (`load.py calibrate`, 5 s).
+**Work rate, a measured outcome.** Under `vz`, steal reads 0, so a guest cannot see the share of the host it was denied. The beside arm therefore also gives the *host cores the load's work came to*: each load VM's work count over the series, divided by one worker's work rate measured alone in that VM (`load.py calibrate`, 5 s). Each load VM calibrates at the start of the beside arm and again at its end; a rate that moved more than 10% between the two fails the run, and both rates and the drift are reported. The work rate is an outcome, not a share of the host: it falls when macOS holds a vCPU off a core, and also when the cores clock lower with more of them busy, or when a worker runs on an efficiency core. The figures do not tell these apart.
+
+**The host's figures.** Per step, the summary gives the host's CPU busy share over the series (mean and busiest sample, from `top`), the cores that share comes to, and the 1-minute load average after the series. These see what the guests cannot: work of the host and of every VM on it.
 
 For the restore VM, each series gives its busy and stolen vCPUs and its CPU, memory and I/O pressure.
 
@@ -60,15 +79,17 @@ For the restore VM, each series gives its busy and stolen vCPUs and its CPU, mem
 
 - A CPU step of N vCPUs is on target within 10% of N. That allows for the VM's own background work, while a worker at half speed or a missing worker still misses.
 - A memory step is on target when the hog's resident memory is within 5% of its target.
-- In the beside arm, a load VM with no load in the step must stay idle: at most 0.25 busy vCPUs.
+- Besides its load, a VM may keep at most 0.25 vCPUs busy while the load runs alone: the restore VM in every step (its busy vCPUs less its workers' and hog's CPU time), and a load VM the step does not load.
 
-A step that misses its target **while the load runs alone** (start to settled) is a *failed check*, and the run is rejected: such a step did not apply the load it states, so its copies say nothing about that load. A figure that misses **during the series** (settled to end) is counted as *off target* and reported, not failed: a load that loses ground to the copies beside it is the contention being measured, and the plot places those copies at the achieved figure either way.
+A step that misses its target **while the load runs alone** (start to settled) is a *failed check*, and the run is rejected: such a step did not apply the load it states, so its copies say nothing about that load. A figure that misses **during the series** (settled to end) is counted as *off target* and reported, not failed: a load that loses ground to the copies beside it is the contention being measured, and the plots place those copies at the achieved figure either way.
 
-**Host cores.** At the start of each run, `run.sh` reads the host's core counts with `sysctl hw.ncpu`, `hw.perflevel0.logicalcpu` (performance cores) and `hw.perflevel1.logicalcpu` (efficiency cores), and records them in the plan. On the Mac this slice was written on, they read 14 cores: an M4 Max's 10 performance and 4 efficiency cores.
+**Host cores and demand.** At the start of the run, and again at every step, `run.sh` reads the host's core counts with `sysctl hw.ncpu`, `hw.perflevel0.logicalcpu` (performance cores) and `hw.perflevel1.logicalcpu` (efficiency cores). A step whose counts differ from the start's fails the run. On the Mac this slice was written on, they read 14 cores: an M4 Max's 10 performance and 4 efficiency cores.
 
-The top beside step asks for 12 load vCPUs plus the restore VM's 4, 16 in all, which oversubscribes those 14 cores by 2. The summary states this as a note, worked out from the cores read at run time. A host on which the top step fits gets the note "cannot oversubscribe" instead, so that case is never a silent pass.
+The summary notes the beside arm's largest measured demand: the load VMs' busy vCPUs plus the restore VM's over the same series, with the host's busy share over that series beside it.
 
-`run.sh` cannot pin a vCPU to either kind of core, because macOS places the VMs' threads. From the 12-vCPU step on, the demand exceeds the 10 performance cores, so some load may have run on efficiency cores, and the summary notes that too.
+- When the demand exceeds the host's cores, the guests counted more busy vCPUs than there were cores, so some vCPUs were held off a core part of the time they counted as busy, and the note says so.
+- When it does not, the note says so too, and that this alone does not show that no vCPU waited: macOS places the threads, and other host work shares the cores.
+- When the demand exceeds the performance cores, the note adds that some busy vCPUs ran on efficiency cores or shared a core on average. `run.sh` cannot pin a vCPU to either kind of core, and the run cannot tell which happened.
 
 **Checks** (`vm/checks.py`, run by `vm/summarize.py`; each has an offline test that catches its bad case). A *failed check* rejects the run. These are:
 
@@ -76,13 +97,18 @@ The top beside step asks for 12 load vCPUs plus the restore VM's 4, 16 in all, w
 - a load process dead at the settled or end reading;
 - a load that outlived `load.py stop`;
 - a VM holding a load the step does not start, or the wrong load;
-- an idle load VM that was busy;
+- a VM busier than 0.25 vCPUs besides its load while the load ran alone;
 - a step's load VM not running;
 - a load VM running during the in-VM arm;
-- another Lima machine running in a step's list;
+- another machine running in a step's list: another Lima machine, or a VM process on the host that Lima does not list;
+- a snapshot file under 99% in the page cache before a series (a CPU or `none` step);
+- a load VM's calibration that drifted more than 10%;
+- host core counts that changed during the run;
+- a step order that is not the plan's steps once each;
+- a vCPU reading taken outside the first answer and the probe's end;
 - a timed window without its pool claim, setup steps inside it, or readings out of order;
 - a copy that answers with the wrong state, or did not answer and was not asked again;
-- a missing record, reading or calibration;
+- a missing record (the plan, a step's machine lists, load, cache or host record, a load reading, a calibration, a series);
 - a step the plan cannot make.
 
 Some findings are counted and listed but do not reject the run:
@@ -91,22 +117,24 @@ Some findings are counted and listed but do not reject the run:
 - *slow copies*: 1,000 ms or more, or no answer;
 - *off target*: load readings during series;
 - *lost pins*: the neighbour entry was gone at the first answer;
-- *missing readings*: a copy's threads or a pressure figure not read.
+- *missing readings*: a figure that could not be read. These are a copy's vCPU wait (as above), a pressure figure, a load process's CPU time, a load VM's work count, the page-cache share, the host's busy share or load average, and the host's core counts. Each is counted only; the figure it feeds is left blank.
 
 **Repeats.**
 
 - A full run makes 5 repeats of each step, with 10 copies per series and 3 load VMs.
-- A quick run makes 1 repeat with 3 copies and 1 load VM. It checks the plumbing of both arms. Its beside arm tops out at 4 + 4 vCPUs, so **a quick run cannot oversubscribe the host**, and its figures say nothing about the top steps.
+- A quick run makes 1 repeat with 3 copies and 1 load VM. It checks the plumbing of both arms. Its beside arm tops out at 4 + 4 vCPUs, so **a quick run cannot oversubscribe a 14-core host**, and its figures say nothing about the top steps.
 
-Timings are given as median [minimum–maximum] (n).
+Timings are given as median [minimum–maximum] (n). Per step, the summary also gives the number and share of copies whose vCPU wait was over 1, 10 and 100 ms, out of the copies whose wait was read.
 
 ## How to run
 
 ```sh
 measurements/restore-load/run.sh           # full run, on mains power, from a clean tree, the Mac to itself; output to results/
 measurements/restore-load/run.sh --quick   # each arm and step once, 1 load VM; output to quick-results/ (ignored by git)
-bash measurements/restore-load/test.sh     # offline tests on the host, with stand-ins only (about 4 minutes)
+bash measurements/restore-load/test.sh     # offline tests on the host, with stand-ins only (about 5 minutes)
 ```
+
+A full run takes about 11 to 12 minutes longer than the steps alone, for the rests (15 s after each of 35 CPU steps), the two boot settles and the calibrations.
 
 `run.sh` follows restore-network's:
 
@@ -114,7 +142,7 @@ bash measurements/restore-load/test.sh     # offline tests on the host, with sta
 - It copies the tracked files of this directory, except `results/` and this README, into each VM, and checks a SHA-256 over them inside it.
 - It runs `vm/setup.sh`, `vm/versions.sh`, `vm/measure.sh`, `vm/load.py` and `vm/summarize.py`, and holds the Mac awake with `caffeinate -i`.
 
-**Which machines it stops.** An `EXIT` trap stops every load that is still running, then every VM this run started, and only those. It does this on success, on a failed step, and on an interrupt (`INT`, `TERM`, `HUP`). A VM that was already running when the run began is never stopped. The load VMs are left in place, stopped, and are not deleted.
+**Which machines it stops.** An `EXIT` trap stops every load that is still running, then every VM this run started, and only those. It does this on success, on a failed step, and on an interrupt (`INT`, `TERM`, `HUP`). Once the cleanup has begun it ignores those signals, so a second interrupt cannot cut it short. A VM that was already running when the run began is never stopped. The load VMs are left in place, stopped, and are not deleted.
 
 To delete them and their disks, the owner runs:
 
@@ -123,11 +151,20 @@ limactl delete --force mf-restore-load-1 mf-restore-load-2 mf-restore-load-3
 limactl delete --force mf-restore-load   # the restore VM, when it is no longer needed
 ```
 
+**Machine lists.** A machine list holds:
+
+- Lima's `mf-*` machines, by name and status;
+- a count of Lima's other machines, and how many of them are Running;
+- a count of the VM processes on the host that Lima does not list.
+
+That last count comes from `ps` (read only): the processes of Apple's Virtualization framework, which runs one per VM whoever started it (Lima, Docker Desktop, Colima, UTM), and those of QEMU, VMware, VirtualBox and Parallels, less one per Running Lima machine. When it is above 0, the list is read again 5 s later, so a VM that was stopping is not counted. Other machines appear only as counts, so the owner's machine names never reach the results.
+
 **When a full run is refused.** A full run is refused before it starts when:
 
+- the restore VM or a load VM exists with other CPUs, memory or disk than its yaml file (a quick run is refused too);
 - the host is not on mains power;
-- Lima's machine list cannot be read;
-- any Lima machine other than `mf-restore-load` is Running, whether another measurement's, the owner's, or one of this slice's own load VMs;
+- the machine list cannot be read;
+- any machine other than `mf-restore-load` is Running: another measurement's, the owner's, one of this slice's own load VMs, or a VM process Lima does not list, such as Docker Desktop's;
 - this directory has uncommitted changes;
 - `versions.sh` fails.
 
@@ -148,38 +185,40 @@ A full run is also rejected when any of the following happens; a quick run only 
 
 The counts are printed last.
 
-**Machine lists.** The machine lists in the output give `mf-*` machines by name and status. Other machines appear only as a count, and as how many of them were Running, so the owner's machine names never reach the results.
-
 **Outputs.** `results/` holds:
 
-- `samples.jsonl`, the restore VM's records;
-- `load.jsonl`: the plan with the host's cores, the load readings, starts and stops, the machine lists of each step, the load VMs and the calibration;
-- `summary.md` and `summary.json`, per arm and step: the achieved load, the host cores the load got, the time to first answer, the vCPU run-queue wait, snapshot loaded to first answer, the restore VM's busy and stolen vCPUs and pressure, and the failed, slow and off-target counts;
-- `first-answer-vs-load.svg`. Each copy is a dot, and each step's median a diamond. The y axis is logarithmic, with the 1,000 ms line. A copy with no answer is a cross above the plot, and every mark has a tooltip.
+- `samples.jsonl`, the restore VM's records, including each copy's vCPU reading and each series' page-cache shares;
+- `load.jsonl`: the plan with the host's cores and the order seed, each repeat's step order, the load readings, starts and stops, the machine lists and host figures of each step, the load VMs and their calibrations;
+- `summary.md` and `summary.json`, per arm and step: the achieved load (the beside arm's achieved demand), the host cores the load's work came to, the restore VM's other work, the time to first answer, the vCPU wait and its reading's lag, the copies over each wait line, snapshot loaded to first answer, the restore VM's busy and stolen vCPUs and pressure, the host's busy share and load average, the lowest page-cache share, and the failed, slow and off-target counts; then the calibrations, and every check, finding and note;
+- `first-answer-vs-load.svg`: the time to first answer against the achieved load. Each copy is a dot, and each step's median a diamond. The y axis is logarithmic, with the 1,000 ms line. A copy with no answer is a cross above the plot.
+- `vcpu-wait-vs-load.svg`: the vCPU wait against the achieved load, drawn the same way. A copy without a wait reading is left out, and a wait under 0.01 ms is drawn at 0.01 ms. Every mark in both plots has a tooltip.
 - `measure.log`;
-- `versions.txt`: the commit, source hash, times, power, host cores, sleeps, Lima machines and tool versions;
-- `lima-machines-during-run.txt`;
+- `versions.txt`: the commit, source hash, times, power, host cores, sleeps, machine lists and tool versions;
+- `lima-machines-during-run.txt`: every 30 s, the host's load averages, its CPU busy share and the machine list;
 - `timesync-journal.txt`.
 
-To recompute the summary and the plot without measuring again, run `python3 vm/summarize.py <dir>` on a directory that holds `samples.jsonl` and `load.jsonl`.
+To recompute the summary and the plots without measuring again, run `python3 vm/summarize.py <dir>` on a directory that holds `samples.jsonl` and `load.jsonl`.
 
 **Offline tests.** `test.sh` runs the Python tests:
 
 - every check against its bad case;
-- the summary and the plot;
+- the summary and the plots;
 - `load.py` on a made-up `/proc`;
 - `lib.sh`;
-- `run.sh` under stand-ins for Lima, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, and which machines and loads are stopped.
+- `run.sh` under stand-ins for Lima, `ps`, `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, and which machines and loads are stopped, including on a second interrupt during the cleanup.
 
-When Go is installed, it also runs `gofmt`, `go vet` and `go test` of the two Go modules. It starts no VM, Firecracker or load.
+When Go is installed, it also runs `gofmt`, `go vet` and `go test` of the two Go modules, including the probe's reading at the first answer. It starts no VM, Firecracker or load.
 
 ## What this does not cover
 
-- **The host's own load.** The load is made only in Lima VMs, never as processes on macOS, so contention from host processes (a browser, a build) is not measured. The host's load averages are sampled every 30 s, but not controlled.
-- **Where vCPUs run.** They cannot be pinned to performance or efficiency cores. The beside arm's figures above 10 vCPUs therefore mix both kinds in proportions macOS chose, and those proportions are not recorded.
+- **The host's own load.** The load is made only in Lima VMs, never as processes on macOS, so contention from host processes (a browser, a build) is not stepped. The host's busy share and load average are recorded for each series, but not controlled.
+- **VMs the count cannot see.** A VM process whose program is not one of those listed above is not counted, and a Lima machine listed as Running without a VM process of its own hides one other VM from the count.
+- **Host contention in the vCPU wait.** The wait is read only in the guest, which cannot see a vCPU held off a core by macOS. The beside arm's contention shows only in the host's figures and the work rate, per series, not per copy.
+- **Where vCPUs run, and at what clock.** They cannot be pinned to performance or efficiency cores, and the cores clock lower as more of them are busy. The beside arm's figures mix both kinds and clocks in proportions macOS chose, and those are not recorded.
+- **Shared caches and memory bandwidth.** The workers spin on a few integers and the hog writes one byte per page; contention for the chip's shared caches and memory bandwidth is not stepped or measured.
 - **Memory pressure beside the restore VM.** It is not measured. The load VMs run only CPU load, in 1 GiB each, so memory steps are made only inside the restore VM. Pressure on the Mac's own memory is not stepped.
-- **Disk and network load.** These are not stepped. The page cache is warm for every restore. compute-fork measures restores with the caches dropped.
-- **Steal.** It reads 0 under `vz`. The host share a load got is inferred from its work rate against a calibration in one load VM; it is not read from the hypervisor.
+- **Disk and network load, and a cold cache.** These are not stepped. The page cache is checked warm before every series; in a memory step, the hog can evict snapshot pages, which is noted, not prevented. compute-fork measures restores with the caches dropped.
+- **Steal.** It reads 0 under `vz`. The load's work rate against its calibration is the only stand-in, and it mixes waiting, clock speed and core kind.
 - **One restore setup.** Only a 1-vCPU, 256 MiB microVM with a small Go service is restored, in series of 10. Larger guests, or many copies restored at once, are not measured.
 - **Slow copies are counted, not diagnosed.** Each comes with its vCPU wait and its restore VM's pressure, but compute-fork's per-copy diagnostics are not repeated here.
 - **The load's own shape.** The load is steady. Bursty load, or load that starts during a restore, is not measured.

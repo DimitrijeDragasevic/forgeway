@@ -117,7 +117,9 @@ class Read(Base):
         Path(self.d, "hog.passes").write_text("3\n")
         r = load.read(self.d, self.p)
         self.assertEqual(r["workers"], [{"index": 0, "pid": 100, "alive": True, "cpu_ticks": 320, "count": 42}])
-        self.assertEqual(r["hog"], {"pid": 200, "alive": True, "rss_kb": 1_200_000, "passes": 3})
+        # The hog's CPU time is read too: the restore VM's busy figure less its
+        # load's processes is what else ran there.
+        self.assertEqual(r["hog"], {"pid": 200, "alive": True, "cpu_ticks": 320, "rss_kb": 1_200_000, "passes": 3})
 
     def test_a_zombie_worker_is_dead(self):
         self.proc.add(100)
@@ -227,6 +229,71 @@ class Start(Base):
         with self.assertRaisesRegex(SystemExit, "not running after 120 s"):
             load.start(self.d, 1, 40, self.p, spawn=self.spawner(hog_passes=0),
                        kill=lambda p, s: self.proc.zombie(p), sleep=sleep, now=now)
+
+
+class Orphans(Base):
+    """A load process exits by itself once load.json does not list it, so a
+    start that died between spawning and writing load.json leaves nothing
+    spinning that stop cannot find."""
+
+    def clock(self, step=0.5, limit=100000):
+        """A clock STEP s on per reading; a process still running after LIMIT
+        readings fails the test instead of spinning on."""
+        t = [0.0]
+
+        def now():
+            t[0] += step
+            if t[0] > step * limit:
+                raise AssertionError(f"still running after {limit} clock readings")
+            return t[0]
+        return now
+
+    def test_an_unlisted_process_exits_after_the_grace_and_not_before(self):
+        check = load.orphan_check(self.d, pid=4242, now=self.clock(1.0))
+        for _ in range(int(load.ORPHAN_GRACE_S) - 2):
+            check()  # within the grace: start may not have written load.json yet
+        with self.assertRaisesRegex(SystemExit, "not in"):
+            for _ in range(5):
+                check()
+
+    def test_a_listed_process_keeps_running(self):
+        self.put_load([4242])
+        check = load.orphan_check(self.d, pid=4242, now=self.clock(1.0))
+        for _ in range(int(load.ORPHAN_GRACE_S) * 3):
+            check()
+
+    def test_a_worker_whose_pid_is_not_in_load_json_stops_working(self):
+        self.put_load([999])
+        with self.assertRaises(SystemExit):
+            load.worker(self.d, 0, now=self.clock(0.3), pid=4242)
+        self.assertTrue(Path(self.d, "worker-0.count").exists())
+
+
+class Resident(unittest.TestCase):
+    def test_a_file_just_written_and_read_is_counted_in_the_page_cache(self):
+        # The real mmap and mincore path (macOS and Linux both have them).
+        page = os.sysconf("SC_PAGE_SIZE")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "f")
+            Path(p).write_bytes(os.urandom(3 * page + 1))
+            Path(p).read_bytes()
+            (r,) = load.resident([p])
+        self.assertEqual(r["pages"], 4)
+        self.assertGreater(r["resident_pages"], 0)
+        self.assertLessEqual(r["resident_pages"], 4)
+        self.assertEqual(r["resident_frac"], r["resident_pages"] / 4)
+
+    def test_the_share_is_the_resident_pages_over_the_files_pages(self):
+        (r,) = load.resident(["/snap.mem"], count=lambda p: (4, 1))
+        self.assertEqual(r, {"path": "/snap.mem", "pages": 4, "resident_pages": 1, "resident_frac": 0.25})
+
+    def test_an_unreadable_file_reports_its_error_and_an_empty_one_no_share(self):
+        with tempfile.TemporaryDirectory() as d:
+            empty = os.path.join(d, "empty")
+            Path(empty).write_bytes(b"")
+            got = load.resident([os.path.join(d, "missing"), empty])
+        self.assertIn("error", got[0])
+        self.assertEqual(got[1], {"path": empty, "pages": 0, "resident_pages": 0, "resident_frac": None})
 
 
 class Spin(unittest.TestCase):

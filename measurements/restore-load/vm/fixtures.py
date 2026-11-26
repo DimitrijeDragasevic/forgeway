@@ -45,14 +45,31 @@ def restore(arm="invm", step="none", rep=1, copy_=1, total_ms=20.0, clock=None):
     times |= {"fc_start_ns": clock(0.5), "socket_ns": clock(6), "loaded_ns": clock(9), "end_ns": clock(0.1)}
     first = t0 + int(total_ms * MS)
     clock.t = max(clock.t, first)
+    # The probe reads the threads right after the first answer (0.2 ms
+    # later), well before it ends.
+    threads = {"read_start_mono_ns": first + int(0.2 * MS), "read_end_mono_ns": first + int(0.4 * MS), "pid": 4242,
+               "threads": [{"thread": "firecracker", "on_cpu_ms": 4.0, "runqueue_wait_ms": 0.1, "timeslices": 9},
+                           {"thread": "fc_api", "on_cpu_ms": 1.0, "runqueue_wait_ms": 0.0, "timeslices": 3},
+                           {"thread": "fc_vcpu 0", "on_cpu_ms": 8.0, "runqueue_wait_ms": 0.5, "timeslices": 20}]}
     probe = {"ok": True, "t0_mono_ns": t0, "probe_start_mono_ns": probe_start, "first_response_mono_ns": first,
-             "first_response_from_cmd_start_ms": total_ms, "body": dict(STATE, listener_protocol=6)}
-    threads = [{"thread": "firecracker", "on_cpu_ms": 4.0, "runqueue_wait_ms": 0.1, "timeslices": 9},
-               {"thread": "fc_api", "on_cpu_ms": 1.0, "runqueue_wait_ms": 0.0, "timeslices": 3},
-               {"thread": "fc_vcpu 0", "on_cpu_ms": 8.0, "runqueue_wait_ms": 0.5, "timeslices": 20}]
+             "end_mono_ns": first + 2 * MS, "first_response_from_cmd_start_ms": total_ms,
+             "body": dict(STATE, listener_protocol=6), "threads_at_first_answer": threads}
+    clock.t = max(clock.t, first + 2 * MS)
     return {"seq": next(SEQ), "kind": "restore", "arm": arm, "step": step, "rep": rep, "copy": copy_,
             "settle": settle, "probe": probe, "times": times, "pool_entry": entry, "pin_held": True,
-            "threads": threads, "want": dict(STATE)}
+            "want": dict(STATE)}
+
+
+def answer_at(r, first):
+    """Moves restore record r's first answer to first (ns), and its thread
+    reading and probe end with it."""
+    p = r["probe"]
+    shift = first - p["first_response_mono_ns"]
+    p["first_response_mono_ns"] = first
+    p["end_mono_ns"] += shift
+    t = p["threads_at_first_answer"]
+    t["read_start_mono_ns"] += shift
+    t["read_end_mono_ns"] += shift
 
 
 def unanswered(r, asked_again=True, body=None):
@@ -65,10 +82,11 @@ def unanswered(r, asked_again=True, body=None):
             "curl_rc": 0 if body is not None else 28, "body": body}
 
 
-def reading(t_s, busy_s=0.0, ncpu=4, load=None, workers=(), hog=None, mem_avail_kb=3_000_000):
+def reading(t_s, busy_s=0.0, ncpu=4, load=None, workers=(), hog=None, mem_avail_kb=3_000_000, hog_cpu_s=0.0):
     """A load.py reading taken t_s seconds into a step: the VM's CPUs were
     busy for busy_s CPU-seconds since t=0; workers: one (CPU-seconds, count)
-    per worker since t=0; hog: its resident MiB, or None for no hog."""
+    per worker since t=0; hog: its resident MiB, or None for no hog, and
+    hog_cpu_s its CPU-seconds since t=0."""
     busy = int(round(busy_s * TCK))
     stat = {f: 0 for f in checks.BUSY_FIELDS + ("idle", "iowait", "steal")}
     stat["user"] = busy
@@ -82,7 +100,8 @@ def reading(t_s, busy_s=0.0, ncpu=4, load=None, workers=(), hog=None, mem_avail_
         out["workers"].append({"index": i, "pid": 100 + i, "alive": True, "cpu_ticks": int(round(cpu_s * TCK)),
                                "count": int(count)})
     if hog is not None:
-        out["hog"] = {"pid": 200, "alive": True, "rss_kb": int(hog * 1024), "passes": int(t_s)}
+        out["hog"] = {"pid": 200, "alive": True, "rss_kb": int(hog * 1024), "passes": int(t_s),
+                      "cpu_ticks": int(round(hog_cpu_s * TCK))}
     return out
 
 
@@ -92,6 +111,8 @@ def load_json(cpu=0, mem_pct=0, target_mib=0):
 
 
 AT_S = {"start": 1.0, "settled": 11.0, "end": 41.0}
+IDLE = 0.02  # busy vCPUs of a VM's own background work
+HOG_CPU = 0.1  # busy vCPUs of the memory hog's page writes
 
 
 def step_records(plan, arm, step, rep, during=None):
@@ -101,7 +122,12 @@ def step_records(plan, arm, step, rep, during=None):
     kind, n = checks.parse_step(step)
     tg = checks.targets(plan, arm, step)
     recs = [{"kind": "machines", "arm": arm, "step": step, "rep": rep, "at": "before",
-             "lines": machine_lines(RESTORE_VM, *([] if arm == "invm" else plan["load_vm_names"]))}]
+             "lines": machine_lines(RESTORE_VM, *([] if arm == "invm" else plan["load_vm_names"]))},
+            {"kind": "cache", "arm": arm, "step": step, "rep": rep,
+             "files": [{"path": p, "pages": 100, "resident_pages": 100, "resident_frac": 1.0}
+                       for p in ("/state/snap.vmstate", "/state/snap.mem", "/state/rootfs.ext4")]},
+            {"kind": "host_cpu", "arm": arm, "step": step, "rep": rep, "cores": dict(plan["host"]),
+             "loadavg_before": [2.0, 1.5, 1.0], "loadavg_after": [3.0, 2.0, 1.2], "busy_pct": [20.0, 30.0, 40.0]}]
     for vm in checks.readers(plan, arm):
         loaded = vm in tg
         cpu = (n if arm == "invm" else plan["load_vm_cpus"]) if kind == "cpu" and loaded else 0
@@ -113,10 +139,13 @@ def step_records(plan, arm, step, rep, during=None):
         per = during if during is not None else 1.0
         for at, t in AT_S.items():
             # Each worker runs at one vCPU alone, at `per` during the series
-            # (from settled to end); an unloaded VM idles at 0.02 vCPUs.
+            # (from settled to end); a VM with no CPU load idles at IDLE
+            # vCPUs, plus its hog's HOG_CPU in a memory step.
             run_s = t if at != "end" else AT_S["settled"] + (t - AT_S["settled"]) * per
             w = [(run_s, RATE * run_s)] * cpu
-            r = reading(t, busy_s=cpu * run_s if cpu else 0.02 * t, load=lj, workers=w, hog=target if mem else None)
+            hog_s = HOG_CPU * t if mem else 0.0
+            r = reading(t, busy_s=cpu * run_s if cpu else IDLE * t + hog_s, load=lj, workers=w,
+                        hog=target if mem else None, hog_cpu_s=hog_s)
             recs.append({"kind": "load_read", "arm": arm, "step": step, "rep": rep, "at": at, "vm": vm, "out": r})
     recs.append({"kind": "machines", "arm": arm, "step": step, "rep": rep, "at": "after",
                  "lines": machine_lines(RESTORE_VM, *([] if arm == "invm" else plan["load_vm_names"]))})
@@ -129,7 +158,8 @@ def step_records(plan, arm, step, rep, during=None):
 def machine_lines(*running, others=0, others_running=0, stopped=()):
     lines = [f"{n} Running vz aarch64 cpus=4 memory=4GiB" for n in running]
     lines += [f"{n} Stopped vz aarch64 cpus=4 memory=1GiB" for n in stopped]
-    return lines + [f"other Lima machines (not named mf-*): {others}, of which {others_running} Running"]
+    return lines + [f"other Lima machines (not named mf-*): {others}, of which {others_running} Running",
+                    f"VM processes on the host that Lima does not list: 0, of {len(running)} in all"]
 
 
 def series_record(arm, step, rep, copies):
@@ -143,6 +173,7 @@ def plan_record(reps=1, copies=2, load_vms=2, quick=False, ncpu=14, perf=10, eff
             "load_settle_s": 10, "restore_vm": RESTORE_VM, "load_vm_names": names,
             "steps": {"invm": ["none", "cpu-1", "cpu-4", "mem-40"],
                       "beside": ["none"] + [f"cpu-{4 * i}" for i in range(1, load_vms + 1)]},
+            "order_seed": 7, "cool_s": 15, "boot_settle_s": 20,
             "host": {"ncpu": ncpu, "perflevel0_logicalcpu": perf, "perflevel1_logicalcpu": eff}}
 
 
@@ -152,9 +183,12 @@ def run(reps=1, copies=2, load_vms=2, quick=False):
     recs = [{"kind": "config", "quick": quick, "copies": copies, "counter_target": 3, "guest_mem_mib": 256,
              "guest_vcpus": 1, "settle_s": 2, "restore_vm_cpus": 4},
             {"kind": "snapshot", "create_ms": 300.0, "source_state": dict(STATE), "memory_file_bytes": 256 << 20},
-            restore("warmup", "none", 0), plan,
-            {"kind": "calibration", "vm": LOAD_VMS[0], "out": {"seconds": 5.0, "chunks": 5000, "rate": RATE,
-                                                               "cpu_s": 5.0}}]
+            restore("warmup", "none", 0), plan]
+    recs += [{"kind": "calibration", "vm": vm, "at": at,
+              "out": {"seconds": 5.0, "chunks": int(RATE * 5), "rate": RATE, "cpu_s": 5.0}}
+             for at in ("start", "end") for vm in plan["load_vm_names"]]
+    recs += [{"kind": "order", "arm": arm, "rep": n, "seed": 7 + n, "steps": list(reversed(plan["steps"][arm]))}
+             for arm in checks.ARMS for n in range(1, reps + 1)]
     for arm, step, rep in checks.planned(plan):
         recs += step_records(plan, arm, step, rep)
         clock = Clock()

@@ -2,20 +2,22 @@
 
 run.sh runs under /bin/bash (3.2 on macOS) in a throwaway git repository that
 holds this directory's tracked files, with stand-ins first on PATH for
-limactl, pmset, caffeinate, sleep, date, sysctl and journalctl, and with
-stand-ins for the scripts it runs in the VMs (setup.sh, versions.sh,
+limactl, ps, top, pmset, caffeinate, sleep, date, sysctl and journalctl, and
+with stand-ins for the scripts it runs in the VMs (setup.sh, versions.sh,
 measure.sh, load.py, summarize.py).
 
 The stand-in limactl keeps each mf-restore-load* machine's state in a file,
 runs "VM" commands on the host with the VM's /tmp/mf-restore-load* paths moved
 into a directory of its own, and lists two other machines: mf-neighbour
 (another measurement's) and privatebox (not named mf-*), each Stopped unless a
-scenario makes it Running in phases of the run (a comma list of "start", "sample"
-and "end"): "start" (before measure.sh
-prepare), "sample" (while the measurement runs) or "end" (after measure.sh
-finish). The stand-in load.py marks a VM as holding a load from its start to
-its stop, and the stand-in measure.sh records, at each series, which VMs held
-one; it can also fail a series or send run.sh a signal there.
+scenario makes it Running in phases of the run (a comma list of "start",
+"sample" and "end"): "start" (before measure.sh prepare), "sample" (while the
+measurement runs) or "end" (after measure.sh finish). The stand-in ps shows
+one VM process per Running machine of that listing, and a VM process Lima
+does not list in the phases a scenario names. The stand-in load.py marks a VM
+as holding a load from its start to its stop, and the stand-in measure.sh
+records, at each series, which VMs held one; it can also fail a series or
+send run.sh a signal there.
 
 Each test proves one rule: what a full run refuses at the start or rejects
 at the end, that the steps load the VMs they name, and that the machines
@@ -52,6 +54,13 @@ case $1 in
       # SIM_APPEARS=NAME: something else starts NAME while the measurement runs.
       [[ ${SIM_APPEARS:-} != "$4" || $(phase) != sample ]] || echo Running >"$S/vms/$4"
       [[ -f $S/vms/$4 ]] || exit 1
+      if [[ $3 == *CPUs* ]]; then
+        # Each machine has its yaml's shape, but SIM_SHAPE="NAME:CPUS MEMORY DISK".
+        if [[ ${SIM_SHAPE:-} == "$4:"* ]]; then echo "${SIM_SHAPE#*:}"
+        elif [[ $4 == mf-restore-load ]]; then echo "4 4294967296 32212254720"
+        else echo "4 1073741824 10737418240"; fi
+        exit 0
+      fi
       cat "$S/vms/$4"
       exit 0
     fi
@@ -66,7 +75,14 @@ case $1 in
     ;;
   create) echo Stopped >"$S/vms/$3"; echo "$3 ${5##*/}" >>"$S/created" ;;
   start) echo Running >"$S/vms/${!#}" ;;
-  stop) echo Stopped >"$S/vms/$2" ;;
+  stop)
+    echo Stopped >"$S/vms/$2"
+    # SIM_SIGNAL_AT_STOP=SIG: run.sh gets SIG while it stops its first machine (a second ^C during cleanup).
+    if [[ -n ${SIM_SIGNAL_AT_STOP:-} && ! -e $S/signalled_at_stop ]]; then
+      touch "$S/signalled_at_stop"
+      kill -"$SIM_SIGNAL_AT_STOP" "$(cat "$S/runpid")"
+    fi
+    ;;
   shell)
     vm=$4; shift 5
     [[ $1 != sudo ]] || shift
@@ -89,8 +105,37 @@ case $1 in
 esac
 '''
 
+PS = r'''#!/bin/bash
+# ps -axo comm=: host programs, among them one Virtualization process per Running machine of the stand-in
+# listing; SIM_HOST_VMS (phases): one more VM, of a hypervisor Lima does not list; SIM_HOST_VM_BLIP: one more
+# Virtualization process in the first listing only (a VM of the slice's own that is starting or stopping).
+S=$MF_SIM
+[[ "$*" == "-axo comm=" ]] || { echo "stand-in ps: unknown arguments $*" >&2; exit 1; }
+[[ -z ${SIM_PS_FAILS:-} ]] || exit 1
+case $(cat "$S/phase" 2>/dev/null) in measuring) p=sample ;; measured) p=end ;; *) p=start ;; esac
+VZ=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+echo /sbin/launchd
+echo /usr/libexec/com.apple.Virtualization.VirtualMachine.helper
+n=$(cat "$S"/vms/* 2>/dev/null | grep -c '^Running$')
+[[ ,${SIM_OTHER_RUNNING:-}, != *,$p,* ]] || n=$((n + 1))
+for ((i = 0; i < n; i++)); do echo "$VZ"; done
+[[ ,${SIM_PRIVATE_RUNNING:-}, != *,$p,* ]] || echo /opt/homebrew/bin/qemu-system-x86_64
+[[ ,${SIM_HOST_VMS:-}, != *,$p,* ]] || echo "/Applications/VMware Fusion.app/Contents/Library/vmware-vmx"
+if [[ -n ${SIM_HOST_VM_BLIP:-} && ! -e $S/blipped ]]; then touch "$S/blipped"; echo "$VZ"; fi
+echo /usr/sbin/cfprefsd
+'''
+
 STANDINS = {
     "limactl": LIMACTL,
+    "ps": PS,
+    # Two samples, as top -l 2 prints them; the first (since boot) differs from the second.
+    "top": r'''#!/bin/bash
+[[ "$*" == "-l 2 -n 0 -s 1" ]] || { echo "stand-in top: unknown arguments $*" >&2; exit 1; }
+[[ -z ${SIM_TOP_FAILS:-} ]] || exit 1
+/bin/sleep 0.02
+printf 'Processes: 500 total\nLoad Avg: 1.00, 1.00, 1.00\nCPU usage: 50.0%% user, 0.0%% sys, 50.0%% idle\n'
+printf 'Processes: 500 total\nLoad Avg: 1.00, 1.00, 1.00\nCPU usage: 10.0%% user, 5.0%% sys, 85.0%% idle\n'
+''',
     "pmset": r'''#!/bin/bash
 case "$*" in
   "-g batt") printf "Now drawing from '%s'\n -InternalBattery-0 (id=4242)\t100%%; charged; 0:00 remaining present: true\n" \
@@ -104,14 +149,15 @@ esac
 echo "$1" >"$MF_SIM/caffeinate_interpreter"
 exec "$@"
 ''',
-    # The sampler's sleep (30 s) takes 0.1 s, or ends the sampler when a scenario says so;
-    # the load's settle (10 s) takes none.
+    # The sampler's sleep (30 s) takes 0.1 s, or ends the sampler when a scenario says so; the host
+    # watcher's pause (1 s) takes 0.02 s; every other sleep (the settles and rests) takes none and is
+    # logged with its length.
     "sleep": r'''#!/bin/bash
 case $1 in
   30) if [[ -n ${SIM_KILL_SAMPLER:-} ]]; then touch "$MF_SIM/killed_sampler"; kill "$PPID"; exit 0; fi
       exec /bin/sleep 0.1 ;;
-  10) echo settle >>"$MF_SIM/settles" ;;
-  *) exec /bin/sleep "$@" ;;
+  1) exec /bin/sleep 0.02 ;;
+  *) echo "$1" >>"$MF_SIM/sleeps"; echo "sleep $1" >>"$MF_SIM/calls" ;;
 esac
 ''',
     # Epoch seconds step by SIM_DATE_STEP per reading, under a lock (the sampler and
@@ -220,6 +266,7 @@ rc = int(os.environ.get("SIM_SUMMARIZE_RC", "0"))
 (d / "summary.md").write_text("# summary\n")
 if not os.environ.get("SIM_NO_PLOT"):
     (d / "first-answer-vs-load.svg").write_text("<svg/>\n")
+(d / "vcpu-wait-vs-load.svg").write_text("<svg/>\n")
 (d / "summary.json").write_text(json.dumps({"counts": {"failed_checks": rc, "failed_copies": 2, "slow_copies": 5,
                                                        "off_target": 6, "missing_readings": 3, "lost_pins": 4}}))
 sys.exit(rc)
@@ -228,8 +275,10 @@ sys.exit(rc)
 COUNTS = ("summarize.py counted {} failed checks, 2 failed copies (no answer), 5 slow copies, "
           "6 off-target load readings during series, 3 missing readings\n")
 RESULTS = ["first-answer-vs-load.svg", "lima-machines-during-run.txt", "load.jsonl", "measure.log", "samples.jsonl",
-           "summary.json", "summary.md", "timesync-journal.txt", "versions.txt"]
+           "summary.json", "summary.md", "timesync-journal.txt", "vcpu-wait-vs-load.svg", "versions.txt"]
 INVM_STEPS = ["none", "cpu-1", "cpu-2", "cpu-3", "cpu-4", "mem-40", "mem-60", "mem-80"]
+BESIDE_STEPS = ["none", "cpu-4", "cpu-8", "cpu-12"]
+SEED = 1700000000
 
 
 FULL_SIZES = "REPS=5 COPIES=10 LOAD_VMS=3"
@@ -278,7 +327,7 @@ class Sim(unittest.TestCase):
 
     def run_sh(self, *args, **scenario):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
-               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C"}
+               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C", "ORDER_SEED": str(SEED)}
         env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
         p = subprocess.Popen([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True)
@@ -301,6 +350,11 @@ class Sim(unittest.TestCase):
 
     def stage(self):
         return Path(self.out.rsplit("output stays in ", 1)[1].split()[0])
+
+    def records(self, kind, where=None):
+        where = where or self.repo / "results"
+        recs = [json.loads(line) for line in (where / "load.jsonl").read_text().splitlines()]
+        return [r for r in recs if r["kind"] == kind]
 
     def assert_nothing_left_running(self):
         self.assertEqual(sorted(p.name for p in (self.sim / "active").iterdir())
@@ -336,7 +390,8 @@ class Full(Sim):
         self.assertEqual((self.sim / "caffeinate_interpreter").read_text().strip(), BASH)
         self.assertEqual(self.results(), RESULTS)
         self.assertTrue(self.out.endswith(f"[run] stopping VM {VM}\n[run] results in results/ (summary.md, "
-                                          f"first-answer-vs-load.svg)\n[run] {COUNTS.format(0)}"), self.out)
+                                          f"first-answer-vs-load.svg, vcpu-wait-vs-load.svg)\n"
+                                          f"[run] {COUNTS.format(0)}"), self.out)
         # Every machine was created from its own file, and stopped again.
         self.assertEqual(self.lines("created"), [f"{VM} lima.yaml", f"{L1} lima-load.yaml", f"{L2} lima-load.yaml",
                                                  f"{L3} lima-load.yaml"])
@@ -350,12 +405,48 @@ class Full(Sim):
         for line in loaded:
             at, held = line.split(":", 1)
             self.assertEqual(held, want[at.rsplit(" ", 1)[0]], line)
-        self.assertEqual(len(self.lines("settles")), 60)
+        # Rests: a settle of the load in each step, one after each boot, and one after each cpu-* step. The
+        # machine list's recount (RECHECK_S, 5 s) is left out: a sample taken while run.sh starts or stops a
+        # load VM can see its process before or after Lima's listing does, and counts again, as it should.
+        sleeps = [s for s in self.lines("sleeps") if s != "5"]
+        self.assertEqual({s: sleeps.count(s) for s in set(sleeps)}, {"10": 60, "20": 2, "15": 5 * 4 + 5 * 3})
         self.assertIn(f"start {VM} cpu=0 mem=80", self.lines("loads"))
         self.assertIn(f"start {L3} cpu=4 mem=0", self.lines("loads"))
-        # Each repeat starts its arm's steps at a different one.
-        firsts = [line.split()[1] for line in loaded if line.startswith("invm ")][::8]
-        self.assertEqual(firsts, INVM_STEPS[:5])
+        # Each repeat runs its arm's steps in an order drawn from its own seed, recorded; the series ran in
+        # that order, and the orders differ between repeats.
+        res = self.repo / "results"
+        orders = self.records("order")
+        self.assertEqual([(o["arm"], o["rep"], o["seed"]) for o in orders],
+                         [("invm", r, SEED + r) for r in range(1, 6)] + [("beside", r, SEED + 1000 + r)
+                                                                          for r in range(1, 6)])
+        for o in orders:
+            self.assertEqual(sorted(o["steps"]), sorted(INVM_STEPS if o["arm"] == "invm" else BESIDE_STEPS), o)
+        self.assertEqual([line.split(":")[0] for line in loaded],
+                         [f"{o['arm']} {s} {o['rep']}" for o in orders for s in o["steps"]])
+        self.assertGreater(len({tuple(o["steps"]) for o in orders if o["arm"] == "invm"}), 1)
+        # The rest follows each cpu-* series and only those, before the next series.
+        events = [c.split()[1] if c.startswith("sleep ") else c.split("--step ")[1].split()[0]
+                  for c in self.calls() if c.startswith("sleep 15") or "measure.sh series" in c]
+        for prev, nxt in zip(events, events[1:] + ["end"]):
+            if prev.startswith("cpu-"):
+                self.assertEqual(nxt, "15", events)
+            elif prev == "15":
+                self.assertNotEqual(nxt, "15", events)
+        self.assertEqual(events.count("15"), 35)
+        # The host's figures over each series: the cores, the load averages and the busy share (100 - top's
+        # second idle figure), one record per series.
+        host = self.records("host_cpu")
+        self.assertEqual([(h["arm"], h["step"], h["rep"]) for h in host],
+                         [(o["arm"], s, o["rep"]) for o in orders for s in o["steps"]])
+        for h in host:
+            self.assertEqual(h["cores"], {"ncpu": 14, "perflevel0_logicalcpu": 10, "perflevel1_logicalcpu": 4})
+            self.assertEqual((h["loadavg_before"], h["loadavg_after"]), ([1.0, 1.0, 1.0], [1.0, 1.0, 1.0]))
+            self.assertTrue(h["busy_pct"] and set(h["busy_pct"]) == {15.0}, h)
+        # In the beside arm the restore VM is read beside the load VMs; each load VM calibrates at both ends.
+        readers = {(r["arm"], r["vm"]) for r in self.records("load_read")}
+        self.assertEqual(readers, {("invm", VM), ("beside", VM), ("beside", L1), ("beside", L2), ("beside", L3)})
+        self.assertEqual([(c["vm"], c["at"]) for c in self.records("calibration")],
+                         [(v, at) for at in ("start", "end") for v in (L1, L2, L3)])
         # The load VMs ran only in the beside arm: started after the last in-VM series, stopped before finish.
         calls = self.calls()
         last_invm = max(i for i, c in enumerate(calls) if "measure.sh series" in c and "--arm invm" in c)
@@ -364,15 +455,18 @@ class Full(Sim):
         self.assertLess(last_invm, first_start)
         self.assertLess(max(i for i, c in enumerate(calls) if c == f"stop {L1}"), finish)
         # The plan and the host's cores, read at run time.
-        res = self.repo / "results"
         plan = json.loads((res / "load.jsonl").read_text().splitlines()[0])
         self.assertEqual((plan["kind"], plan["reps"], plan["copies"], plan["load_vms"]), ("plan", 5, 10, 3))
-        self.assertEqual(plan["steps"], {"invm": INVM_STEPS, "beside": ["none", "cpu-4", "cpu-8", "cpu-12"]})
+        self.assertEqual((plan["order_seed"], plan["cool_s"], plan["boot_settle_s"]), (SEED, 15, 20))
+        self.assertEqual(plan["steps"], {"invm": INVM_STEPS, "beside": BESIDE_STEPS})
         self.assertEqual(plan["host"], {"ncpu": 14, "perflevel0_logicalcpu": 10, "perflevel1_logicalcpu": 4})
-        self.assertIn("host cores: hw.ncpu=14 hw.perflevel0.logicalcpu=10 (performance)", (res / "versions.txt").read_text())
-        # Other machines appear only as a count, in every file.
-        self.assertIn("  other Lima machines (not named mf-*): 2, of which 0 Running\n",
-                      (res / "lima-machines-during-run.txt").read_text())
+        self.assertIn("host cores at start: hw.ncpu=14 hw.perflevel0.logicalcpu=10 (performance)",
+                      (res / "versions.txt").read_text())
+        # Other machines appear only as counts, in every file; the samples hold the host's busy share.
+        samples = (res / "lima-machines-during-run.txt").read_text()
+        self.assertIn("  other Lima machines (not named mf-*): 2, of which 0 Running\n", samples)
+        self.assertIn("  VM processes on the host that Lima does not list: 0, of 1 in all\n", samples)
+        self.assertIn("  host CPU busy: 15.0%\n", samples)
         for f in res.rglob("*"):
             self.assertNotIn("privatebox", f.read_text(), f)
 
@@ -383,29 +477,38 @@ class Rejections(Sim):
 
     def test_a_machine_not_named_mf_running_in_a_sample_rejects_the_run(self):
         rc = self.run_sh(private_running="sample")
-        self.assert_rejected(rc, "other Lima machines were running during the measurement; the run's timings are "
+        self.assert_rejected(rc, "other machines were running during the measurement; the run's timings are "
                                  "not valid\nother Lima machines (not named mf-*): 2, of which 1 Running")
         self.assertNotIn("privatebox", self.out)
 
     def test_another_measurement_machine_in_a_sample_rejects_the_run(self):
         rc = self.run_sh(other_running="sample")
-        self.assert_rejected(rc, "other Lima machines were running during the measurement; the run's timings are "
+        self.assert_rejected(rc, "other machines were running during the measurement; the run's timings are "
                                  "not valid\nmf-neighbour Running")
+
+    def test_a_vm_process_lima_does_not_list_in_a_sample_rejects_the_run(self):
+        rc = self.run_sh(host_vms="sample")
+        self.assert_rejected(rc, "other machines were running during the measurement; the run's timings are "
+                                 "not valid\nVM processes on the host that Lima does not list: 1, of ")
+        self.assertNotIn("VMware", self.out)
+        self.assertIn("5", self.lines("sleeps"), "the extra VM process was not counted again")
 
     def test_another_machine_at_the_end_rejects_the_run(self):
         rc = self.run_sh(private_running="end")
-        self.assert_rejected(rc, "other Lima machines were running during the measurement")
+        self.assert_rejected(rc, "other machines were running during the measurement")
         end_block = (self.stage() / "lima-machines-during-run.txt").read_text().rsplit("\nend ", 1)[1]
         self.assertIn("  other Lima machines (not named mf-*): 2, of which 1 Running", end_block)
 
     def test_a_sample_that_could_not_list_the_machines_rejects_the_run(self):
         rc = self.run_sh(list_fails="sample")
-        self.assert_rejected(rc, "samples could not read Lima's machine list; the run's timings are not valid")
+        self.assert_rejected(rc, "samples could not read the machine list; the run's timings are not valid")
 
     def test_a_gap_between_samples_rejects_the_run(self):
         rc = self.run_sh(date_step=100)
-        self.assert_rejected(rc, "the machine samples left a gap of 100 s (more than 75 s), so a machine could have "
-                                 "run unseen")
+        # Every clock reading is 100 s on. A sample that read the clock but was stopped at the end before it
+        # wrote its line leaves 200 s between the last line and the end; on a real clock that sample costs no time.
+        self.assert_rejected(rc, "so a machine could have run unseen")
+        self.assertRegex(self.out, r"the machine samples left a gap of [12]00 s \(more than 75 s\), so a machine")
 
     def test_a_sampler_that_died_rejects_the_run(self):
         rc = self.run_sh(kill_sampler=1)
@@ -417,7 +520,8 @@ class Rejections(Sim):
 
     def test_a_failed_listing_at_the_end_rejects_the_run(self):
         rc = self.run_sh(list_fails="end")
-        self.assert_rejected(rc, "limactl list failed at the end of the measurement; the run's timings are not valid")
+        self.assert_rejected(rc, "the machine list (limactl list, ps) could not be read at the end of the measurement; "
+                                 "the run's timings are not valid")
 
     def test_a_sleep_log_that_cannot_be_read_rejects_the_run(self):
         rc = self.run_sh(pmlog_fails=1)
@@ -454,15 +558,54 @@ class Rejections(Sim):
 class Refusals(Sim):
     def test_another_measurement_machine_at_the_start_refuses_a_full_run(self):
         rc = self.run_sh(other_running="start")
-        self.assert_refused(rc, "a full run needs the Mac to itself; other Lima machines are running:\n"
+        self.assert_refused(rc, "a full run needs the Mac to itself; other machines are running:\n"
                                 "mf-neighbour Running")
         self.assertIsNone(self.state(VM), "the VM was created")
 
     def test_a_machine_not_named_mf_running_at_the_start_refuses_a_full_run(self):
         rc = self.run_sh(private_running="start")
-        self.assert_refused(rc, "a full run needs the Mac to itself; other Lima machines are running:\n"
+        self.assert_refused(rc, "a full run needs the Mac to itself; other machines are running:\n"
                                 "other Lima machines (not named mf-*): 2, of which 1 Running")
         self.assertNotIn("privatebox", self.out)
+
+    def test_a_vm_process_lima_does_not_list_at_the_start_refuses_a_full_run(self):
+        rc = self.run_sh(host_vms="start")
+        self.assert_refused(rc, "a full run needs the Mac to itself; other machines are running:\n"
+                                "VM processes on the host that Lima does not list: 1, of 1 in all")
+        self.assertNotIn("VMware", self.out)
+        self.assertIsNone(self.state(VM), "the VM was created")
+
+    def test_a_vm_process_that_is_gone_when_counted_again_does_not_refuse_a_full_run(self):
+        # A VM of this slice's own that is starting or stopping shows for a moment beyond Lima's Running ones.
+        rc = self.run_sh(host_vm_blip=1, versions_rc=1)
+        self.assertIn("versions.sh failed", self.out)  # it got past the start's checks
+        self.assertNotIn("needs the Mac to itself", self.out)
+        self.assertEqual(self.lines("sleeps")[:1], ["5"])
+
+    def test_a_failed_process_listing_at_the_start_refuses_a_full_run(self):
+        rc = self.run_sh(ps_fails=1)
+        self.assert_refused(rc, "the machine list (limactl list, ps) could not be read, so it cannot be shown that "
+                                "no other machine is running")
+
+    def test_a_restore_vm_of_another_shape_refuses_a_run_and_is_left_as_it_is(self):
+        self.machine(VM, "Stopped")
+        for args in ((), ("--quick",)):
+            with self.subTest(args):
+                rc = self.run_sh(*args, shape=f"{VM}:4 2147483648 32212254720")
+                self.assert_refused(rc, f"[run] {VM} has cpus, memory and disk (bytes) 4 2147483648 32212254720, "
+                                        "but lima.yaml asks for 4 4294967296 32212254720\n[run] run.sh does not "
+                                        f"change or delete a machine; to have the next run make it again: "
+                                        f"limactl delete {VM}")
+                self.assertEqual(self.state(VM), "Stopped")
+                self.assertEqual([c for c in self.calls() if c.split()[0] not in ("list", "sleep")], [])
+
+    def test_a_load_vm_of_another_shape_refuses_a_run_before_anything_starts(self):
+        self.machine(L1, "Stopped")
+        rc = self.run_sh("--quick", shape=f"{L1}:2 1073741824 10737418240")
+        self.assert_refused(rc, f"[run] {L1} has cpus, memory and disk (bytes) 2 1073741824 10737418240, "
+                                "but lima-load.yaml asks for 4 1073741824 10737418240")
+        self.assertIsNone(self.state(VM), "the restore VM was created")
+        self.assertEqual(self.state(L1), "Stopped")
 
     def test_a_load_vm_already_running_refuses_a_full_run_and_is_not_stopped(self):
         self.machine(L2, "Running")
@@ -479,7 +622,8 @@ class Refusals(Sim):
 
     def test_a_failed_listing_at_the_start_refuses_a_full_run(self):
         rc = self.run_sh(list_fails="start")
-        self.assert_refused(rc, "limactl list failed, so it cannot be shown that no other machine is running")
+        self.assert_refused(rc, "the machine list (limactl list, ps) could not be read, so it cannot be shown that "
+                                "no other machine is running")
 
     def test_uncommitted_changes_refuse_a_full_run(self):
         (self.repo / "vm" / "new.sh").write_text("echo\n")
@@ -533,6 +677,15 @@ class Stopping(Sim):
                 self.assertEqual(self.lines("measure_calls")[-1].split()[:1], ["series"])
                 self.assertIn("--arm beside --step cpu-4 --rep 1", self.lines("measure_calls")[-1])
 
+    def test_a_second_signal_during_the_cleanup_does_not_cut_it_short(self):
+        # TERM in a beside step starts the cleanup; another TERM arrives while it stops the first machine.
+        rc = self.run_sh("--quick", signal_at="TERM: beside cpu-4 1", signal_at_stop="TERM")
+        self.assertEqual(rc, 143, self.out)
+        self.assertTrue((self.sim / "signalled_at_stop").exists(), "the second TERM was not sent")
+        self.assertEqual(self.out.count("[run] interrupted by SIGTERM"), 1, self.out)
+        self.assert_nothing_left_running()
+        self.assertEqual(sorted(self.stops()), [VM, L1])
+
     def test_machines_the_run_did_not_start_are_never_stopped(self):
         # A quick run may use a restore VM and a load VM someone else started; it notes the load VM and stops neither.
         self.machine(VM, "Running")
@@ -574,8 +727,8 @@ class Quick(Sim):
     def test_a_quick_run_notes_another_machine_and_keeps_its_output(self):
         rc = self.run_sh("--quick", private_running="start,sample")
         self.assertEqual(rc, 0, self.out)
-        self.assertIn("[run] note: a full run needs the Mac to itself; other Lima machines are running:", self.out)
-        self.assertIn("[run] note: other Lima machines were running during the measurement", self.out)
+        self.assertIn("[run] note: a full run needs the Mac to itself; other machines are running:", self.out)
+        self.assertIn("[run] note: other machines were running during the measurement", self.out)
         self.assertTrue((self.repo / "quick-results" / "summary.md").exists())
 
 

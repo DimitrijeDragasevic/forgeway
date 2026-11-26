@@ -14,35 +14,49 @@
 # results/ and README.md) are copied into each VM, and results are copied back
 # into a temporary staging directory.
 #
-# The run, after measure.sh prepare (the source snapshot):
-#   in-VM arm:  for each repeat, each step of INVM_STEPS (rotated by repeat):
-#               the load runs in the restore VM itself; the load VMs are stopped.
-#   beside arm: the load VMs are started, one of them measures a worker's work
-#               rate alone (calibrate), then for each repeat, each step of
-#               BESIDE_STEPS (rotated): the load runs in the load VMs, 4 busy
-#               vCPUs in each VM the step needs; then the load VMs are stopped.
-# Each step (step_run): the Lima machine list, the load started, read, read
-# again after LOAD_SETTLE_S of running alone, one series of COPIES copies
-# (measure.sh series), the load read a third time, the machine list again,
-# the load stopped. The readings go to load.jsonl; checks.py turns them into
-# achieved figures and judges them.
+# The run, after BOOT_SETTLE_S of rest and measure.sh prepare (the source
+# snapshot):
+#   in-VM arm:  for each repeat, each step of INVM_STEPS in an order shuffled
+#               for that repeat: the load runs in the restore VM itself; the
+#               load VMs are stopped.
+#   beside arm: the load VMs are started and left alone BOOT_SETTLE_S, each
+#               measures a worker's work rate alone (calibrate), then for each
+#               repeat, each step of BESIDE_STEPS (shuffled): the load runs in
+#               the load VMs, 4 busy vCPUs in each VM the step needs; then each
+#               load VM calibrates again and they are stopped.
+# Each step (step_run): the machine list, the load started, every VM of the
+# arm read, read again after LOAD_SETTLE_S of the load running alone, one
+# series of COPIES copies (measure.sh series) while the host's CPU busy share
+# is sampled about every second, the VMs read a third time, the machine list
+# again, the load stopped; after a cpu-* step, COOL_S of rest. The readings
+# go to load.jsonl; checks.py turns them into achieved figures and judges
+# them.
 #
-# A full run is refused before anything starts when Lima's machine list
-# cannot be read, when any Lima machine other than this slice's restore VM is
-# Running (another measurement's, the owner's, or one of this slice's own load
-# VMs), when the host is not on mains power, when this directory has
-# uncommitted changes, or when versions.sh fails in the restore VM. It stops
-# at a failed step and is rejected. It is rejected at the end when anything
-# made its timings untrustworthy: a machine other than this slice's Running in
-# a sample or at the end, a sample whose machine list could not be read, a
-# sampler that died or left a gap of more than SAMPLE_GAP_MAX seconds, a host
-# sleep (or a sleep log that cannot be read), a failed measure.sh, or a failed
-# check in summarize.py (a load that missed its step, a machine in a step's
-# list, a copy with the wrong state, a missing record). It is also rejected
-# when an output file is missing or the output names the local user or the
-# battery. A rejected run leaves the output directory as it was, prints where
-# its output stays, and exits 1. A quick run notes the machine findings
-# instead of refusing or rejecting on them.
+# A machine list (machines) holds Lima's mf-* machines, a count of Lima's
+# other machines, and a count of the VM processes on the host that Lima does
+# not list (another hypervisor's, Docker Desktop's, another Lima home's),
+# never their names.
+#
+# A run is refused before anything starts when this slice's restore VM or a
+# load VM exists with other CPUs, memory or disk than its yaml file (run.sh
+# never edits or deletes a machine). A full run is also refused when Lima's
+# machine list cannot be read, when any machine other than this slice's
+# restore VM is Running (another measurement's, the owner's, one of this
+# slice's own load VMs, or a VM process Lima does not list), when the host is
+# not on mains power, when this directory has uncommitted changes, or when
+# versions.sh fails in the restore VM. It stops at a failed step and is
+# rejected. It is rejected at the end when anything made its timings
+# untrustworthy: another machine Running in a sample or at the end, a sample
+# whose machine list could not be read, a sampler that died or left a gap of
+# more than SAMPLE_GAP_MAX seconds, a host sleep (or a sleep log that cannot
+# be read), a failed measure.sh, or a failed check in summarize.py (a load
+# that missed its step, a VM that was not idle, a machine in a step's list, a
+# copy with the wrong state, a cold page cache, a calibration that drifted, a
+# missing record). It is also rejected when an output file is missing or the
+# output names the local user or the battery. A rejected run leaves the
+# output directory as it was, prints where its output stays, and exits 1. A
+# quick run notes the machine findings instead of refusing or rejecting on
+# them.
 set -euo pipefail
 # A sleeping Mac pauses the VMs, and every timing taken across the pause is
 # wrong, so the run holds the host awake (caffeinate is part of macOS).
@@ -64,6 +78,21 @@ LOAD_SETTLE_S=10
 # lima-load.yaml's cpus: one load VM's step is this many busy vCPUs.
 LOAD_VM_CPUS=4
 CALIBRATE_S=5
+# Seconds of rest after this run's machines boot, before anything is read or
+# calibrated in them, so a fresh boot's own work is not in the first step.
+BOOT_SETTLE_S=20
+# Seconds of rest after every cpu-* step. Heat and the cores' clock state
+# still carry from one step to the next (the README says so); the rest keeps
+# a CPU step's tail out of the next step's readings.
+COOL_S=15
+# A VM process that Lima does not list is counted again this many seconds
+# later, and only the second count is kept, so a VM of this slice that is
+# just starting or stopping is not taken for another.
+RECHECK_S=5
+# The step order of each repeat is drawn from this seed (order records in
+# load.jsonl), so a step's neighbours change from repeat to repeat.
+ORDER_SEED=${ORDER_SEED:-$(date +%s)}
+[[ $ORDER_SEED =~ ^[0-9]+$ ]] || { echo "ORDER_SEED must be a whole number" >&2; exit 2; }
 
 QUICK='' QUICK_ARG=()
 case ${1:-} in
@@ -111,20 +140,44 @@ fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
 lvm() { limactl shell --workdir / "$1" -- "${@:2}"; }
 load_py() { lvm "$1" python3 -I "$GUEST_SRC/vm/load.py" "${@:2}"; }
+# The host's VM processes, by the name of their program: Apple's
+# Virtualization framework runs one per VM whoever started it (Lima's vz
+# machines, Docker Desktop, Colima, UTM), and QEMU, VMware, VirtualBox and
+# Parallels run their own. ps only reads; the count is all that is kept.
+HOST_VM_PROGRAMS='^(com[.]apple[.]Virtualization[.]VirtualMachine|qemu-system-.*|vmware-vmx|VBoxHeadless|VirtualBoxVM|prl_vm_app)$'
+# other_vms RUNNING: "OTHER ALL", the host's VM processes beyond RUNNING (one
+# per Running Lima machine), and all of them. The only place this slice looks
+# at the host's VMs.
+other_vms() {
+  local out all
+  out=$(ps -axo comm=) || return 1
+  all=$(awk -F/ -v re="$HOST_VM_PROGRAMS" '$NF ~ re {n++} END {print n + 0}' <<<"$out")
+  echo "$((all > $1 ? all - $1 : 0)) $all"
+}
 # Lima's machines: those named mf-* with their state, and only a count of the
-# others, so no other machine's name reaches the results. The directory
-# column is left out (it holds the home directory, and so the user name).
+# others, so no other machine's name reaches the results; then the count of
+# the host's VM processes beyond one per Running Lima machine (counted again
+# RECHECK_S later when there are any). The directory column is left out (it
+# holds the home directory, and so the user name).
 machines() {
-  local out
-  out=$(limactl list --format '{{.Name}} {{.Status}} {{.VMType}} {{.Arch}} cpus={{.CPUs}} memory={{.Memory}}') || return 1
+  local out vms try
+  for try in 1 2; do
+    out=$(limactl list --format '{{.Name}} {{.Status}} {{.VMType}} {{.Arch}} cpus={{.CPUs}} memory={{.Memory}}') ||
+      return 1
+    vms=$(other_vms "$(awk '$2 == "Running" {n++} END {print n + 0}' <<<"$out")") || return 1
+    ((${vms% *} > 0 && try == 1)) || break
+    sleep "$RECHECK_S"
+  done
   awk '$1 ~ /^mf-/ {print; next} {n++; if ($2 == "Running") r++}
        END {printf "other Lima machines (not named mf-*): %d, of which %d Running\n", n, r}' <<<"$out"
+  echo "VM processes on the host that Lima does not list: ${vms% *}, of ${vms#* } in all"
 }
 # The Running machines that are not this slice's restore VM or one of its
-# LOAD_VMS load VMs, in machine lines (the count line when it counts any).
+# LOAD_VMS load VMs, in machine lines (the count lines when they count any).
 foreign_running() {
   awk -v vm="$VM" -v own=" $LOAD_VM_NAMES " '
     /^other Lima machines/ { if ($(NF - 1) + 0 > 0) print; next }
+    /^VM processes on the host/ { split($0, f, ": "); if (f[2] + 0 > 0) print; next }
     $1 ~ /^mf-/ && $2 == "Running" && $1 != vm && index(own, " " $1 " ") == 0' | sort -u
 }
 # The load VMs that are Running, in machine lines.
@@ -148,20 +201,45 @@ refuse_or_note() {
 
 if ! machines_start=$(machines); then
   if [[ -z $QUICK ]]; then
-    echo "[run] limactl list failed, so it cannot be shown that no other machine is running" >&2
+    echo "[run] the machine list (limactl list, ps) could not be read, so it cannot be shown that no other machine is running" >&2
     exit 1
   fi
-  echo "[run] note: limactl list failed at the start" >&2
-  machines_start='(limactl list failed)'
+  echo "[run] note: the machine list (limactl list, ps) could not be read at the start" >&2
+  machines_start='(machine list failed)'
 fi
 others=$(foreign_running <<<"$machines_start")
-[[ -z $others ]] || refuse_or_note "a full run needs the Mac to itself; other Lima machines are running" "$others"
+[[ -z $others ]] || refuse_or_note "a full run needs the Mac to itself; other machines are running" "$others"
 running_loads=$(load_vms_running <<<"$machines_start")
 [[ -z $running_loads ]] ||
   refuse_or_note "load VMs of this slice are already running (the in-VM arm needs them stopped)" "$running_loads"
 
+# yaml_shape FILE: "CPUS MEMORY DISK" (bytes, as limactl list prints them)
+# from a Lima yaml's cpus, memory and disk, which this slice gives in GiB.
+yaml_shape() {
+  awk 'function b(v) { return v ~ /^[0-9]+GiB$/ ? sprintf("%.0f", int(v) * 1073741824) : "unreadable" }
+       /^cpus:/ {c = $2} /^memory:/ {m = b($2)} /^disk:/ {d = b($2)} END {print c, m, d}' "$1"
+}
+# shape_check NAME YAML: a machine NAME that exists must have YAML's CPUs,
+# memory and disk, or its figures are not this slice's. run.sh never edits or
+# deletes a machine, so it refuses and gives the command that lets the next
+# run make it again from YAML.
+shape_check() {
+  local have want
+  have=$(limactl list --format '{{.CPUs}} {{.Memory}} {{.Disk}}' "$1" 2>/dev/null) || return 0
+  [[ -n $have ]] || return 0
+  want=$(yaml_shape "$2")
+  [[ $have != "$want" ]] && {
+    echo "[run] $1 has cpus, memory and disk (bytes) $have, but ${2##*/} asks for $want" >&2
+    echo "[run] run.sh does not change or delete a machine; to have the next run make it again: limactl delete $1" >&2
+    exit 1
+  }
+  return 0
+}
+shape_check "$VM" "$HERE/lima.yaml"
+for v in $LOAD_VM_NAMES; do shape_check "$v" "$HERE/lima-load.yaml"; done
+
 # --- machines this run starts, and the trap that stops them --------------------------------------
-STARTED_VM=0 STARTED_LOAD_VMS='' LOAD_ACTIVE='' sampler=''
+STARTED_VM=0 STARTED_LOAD_VMS='' LOAD_ACTIVE='' sampler='' watcher=''
 stop_vm() { ((STARTED_VM)) && { echo "[run] stopping VM $VM"; limactl stop "$VM" >/dev/null 2>&1; }; STARTED_VM=0; true; }
 # stop_load VM: stops the load running in VM (idempotent), and forgets it.
 stop_load() {
@@ -180,10 +258,14 @@ stop_load_vms() {
 # Runs on every exit: success, a failed step (set -e or fail) and an interrupt
 # (the signal traps below turn INT, TERM and HUP into an exit). A load still
 # running is stopped first, so none is left spinning in a VM this run did not
-# start; then the machines this run started are stopped.
+# start; then the machines this run started are stopped. INT, TERM and HUP
+# are ignored from here on, so a second one (an impatient ^C, a TERM sent
+# twice) cannot cut the cleanup short and leave a VM running.
 cleanup() {
+  trap '' INT TERM HUP
   set +e
   [[ -z $sampler ]] || kill "$sampler" 2>/dev/null
+  [[ -z $watcher ]] || kill "$watcher" 2>/dev/null
   local v
   for v in $LOAD_ACTIVE; do echo "[run] stopping the load in $v"; stop_load "$v"; done
   stop_load_vms
@@ -240,22 +322,26 @@ if ! vm sudo bash "$GUEST_SRC/vm/versions.sh" >"$STAGE/versions-vm.txt"; then
   fail "versions.sh failed, so nothing was measured; its output is in $STAGE/versions-vm.txt"
 fi
 
-# The host's cores, read now, not assumed: the beside arm states each step as
-# load vCPUs plus the restore VM's against them. perflevel0 is the
-# performance cores, perflevel1 the efficiency cores (absent on a Mac with
-# one kind).
+# The host's cores, read now and again at every step, not assumed: checks.py
+# sets the measured demand against them. perflevel0 is the performance cores,
+# perflevel1 the efficiency cores (absent on a Mac with one kind).
 sysint() { local v; v=$(sysctl -n "$1" 2>/dev/null) && [[ $v =~ ^[0-9]+$ ]] && echo "$v" || echo null; }
-host_ncpu=$(sysint hw.ncpu) host_perf=$(sysint hw.perflevel0.logicalcpu) host_eff=$(sysint hw.perflevel1.logicalcpu)
+host_cores() {
+  jq -cn --argjson ncpu "$(sysint hw.ncpu)" --argjson perf "$(sysint hw.perflevel0.logicalcpu)" \
+    --argjson eff "$(sysint hw.perflevel1.logicalcpu)" \
+    '{ncpu: $ncpu, perflevel0_logicalcpu: $perf, perflevel1_logicalcpu: $eff}'
+}
+cores_start=$(host_cores)
 LOADS=$STAGE/load.jsonl
 lrec() { jq -cn "$@" >>"$LOADS"; }
 lrec --argjson quick "$([[ -n $QUICK ]] && echo true || echo false)" --argjson reps "$REPS" --argjson copies "$COPIES" \
   --argjson lvms "$LOAD_VMS" --argjson lcpus "$LOAD_VM_CPUS" --argjson settle "$LOAD_SETTLE_S" \
   --arg invm "$INVM_STEPS" --arg beside "$BESIDE_STEPS" --arg vm "$VM" --arg lnames "$LOAD_VM_NAMES" \
-  --argjson ncpu "$host_ncpu" --argjson perf "$host_perf" --argjson eff "$host_eff" \
+  --argjson host "$cores_start" --argjson seed "$ORDER_SEED" --argjson cool "$COOL_S" --argjson boot "$BOOT_SETTLE_S" \
   '{kind: "plan", quick: $quick, reps: $reps, copies: $copies, load_vms: $lvms, load_vm_cpus: $lcpus,
-    load_settle_s: $settle, restore_vm: $vm, load_vm_names: ($lnames | split(" ")),
-    steps: {invm: ($invm | split(" ")), beside: ($beside | split(" "))},
-    host: {ncpu: $ncpu, perflevel0_logicalcpu: $perf, perflevel1_logicalcpu: $eff}}'
+    load_settle_s: $settle, cool_s: $cool, boot_settle_s: $boot, order_seed: $seed, restore_vm: $vm,
+    load_vm_names: ($lnames | split(" ")), steps: {invm: ($invm | split(" ")), beside: ($beside | split(" "))},
+    host: $host}'
 
 # machines_rec ARM STEP REP AT: Lima's machine list into load.jsonl (null when it failed).
 machines_rec() {
@@ -274,23 +360,36 @@ read_all() {
       '{kind: "load_read", arm: $arm, step: $step, rep: $rep, at: $at, vm: $vm, out: $o}'
   done
 }
-# rotate N WORD...: the words, starting from the Nth (0-based), wrapping round.
-rotate() {
-  local n=$1 i
+# shuffle SEED WORD...: the words, one per line, in an order drawn from SEED.
+shuffle() {
+  local seed=$1
   shift
-  local w=("$@")
-  for ((i = 0; i < ${#w[@]}; i++)); do echo "${w[$(((i + n) % ${#w[@]}))]}"; done
+  printf '%s\n' "$@" | awk -v s="$seed" 'BEGIN {srand(s)} {printf "%.12f %s\n", rand(), $0}' | sort -n | cut -d' ' -f2-
+}
+# host_busy: the host's CPU busy share in %, over one second: top's second
+# sample (its first covers the time since boot). Fails when top gives none.
+host_busy() {
+  top -l 2 -n 0 -s 1 2>/dev/null |
+    awk '/^CPU usage/ {i = $(NF - 1)} END {sub("%", "", i); if (i !~ /^[0-9.]+$/) exit 1; printf "%.1f\n", 100 - i}'
+}
+# host_watch FILE: host_busy, one figure per line into FILE, until FILE.stop exists.
+host_watch() { while [[ ! -e $1.stop ]]; do host_busy >>"$1" || sleep 1; done; }
+# loadavg_json TEXT: sysctl vm.loadavg's "{ 1.00 2.00 3.00 }" as [1.00,2.00,3.00], or null.
+loadavg_json() {
+  awk '{gsub(/[{}]/, "")} NF == 3 && $1 $2 $3 ~ /^[0-9.]+$/ {printf "[%s,%s,%s]\n", $1, $2, $3; ok = 1}
+       END {if (!ok) print "null"}' <<<"$1"
 }
 # step_run ARM STEP REP: one step of one repeat, as the header says.
 step_run() {
-  local arm=$1 step=$2 rep=$3 kind n targets='' readers cpu=0 mem=0 v out i
+  local arm=$1 step=$2 rep=$3 kind n targets='' readers cpu=0 mem=0 v out i la0 la1 hw=$STAGE/host-busy
   kind=${step%%-*} n=${step#*-}
   if [[ $arm == invm ]]; then
     readers=$VM
     [[ $kind == cpu ]] && targets=$VM cpu=$n
     [[ $kind == mem ]] && targets=$VM mem=$n
   else
-    readers=$LOAD_VM_NAMES
+    # The restore VM is read too: checks.py needs it idle but for the copies.
+    readers="$VM $LOAD_VM_NAMES"
     if [[ $kind == cpu ]]; then
       cpu=$LOAD_VM_CPUS
       for ((i = 1; i <= n / LOAD_VM_CPUS; i++)); do targets="$targets $LOAD_PREFIX$i"; done
@@ -310,9 +409,26 @@ step_run() {
   sleep "$LOAD_SETTLE_S"
   # shellcheck disable=SC2086
   read_all "$arm" "$step" "$rep" settled $readers
+  # The host's own figures over the series: the guest cannot see host
+  # contention (a vCPU thread descheduled on the host is not waiting in the
+  # guest's run queue), so these are the beside arm's contention measure.
+  rm -f "$hw" "$hw.stop"
+  la0=$(sysctl -n vm.loadavg 2>/dev/null) || la0=''
+  host_watch "$hw" &
+  watcher=$!
   vm sudo bash "$GUEST_SRC/vm/measure.sh" series --out "$GUEST_OUT" --arm "$arm" --step "$step" --rep "$rep" \
     --copies "$COPIES" 2>&1 | tee -a "$STAGE/measure.log" ||
     fail "measure.sh series failed at $arm $step rep $rep (log: $STAGE/measure.log)"
+  touch "$hw.stop"
+  wait "$watcher" || true
+  watcher=''
+  la1=$(sysctl -n vm.loadavg 2>/dev/null) || la1=''
+  lrec --arg arm "$arm" --arg step "$step" --argjson rep "$rep" --argjson cores "$(host_cores)" \
+    --argjson la0 "$(loadavg_json "$la0")" --argjson la1 "$(loadavg_json "$la1")" \
+    --argjson busy "$(jq -Rsc '[split("\n")[] | select(test("^[0-9.]+$")) | tonumber]' "$hw" 2>/dev/null || echo null)" \
+    '{kind: "host_cpu", arm: $arm, step: $step, rep: $rep, cores: $cores, loadavg_before: $la0,
+      loadavg_after: $la1, busy_pct: $busy}'
+  rm -f "$hw" "$hw.stop"
   # shellcheck disable=SC2086
   read_all "$arm" "$step" "$rep" end $readers
   machines_rec "$arm" "$step" "$rep" after
@@ -353,16 +469,44 @@ start_load_vms() {
       '{kind: "load_vm", vm: $vm, versions: $o, started_by_run: $here}'
   done
 }
+# calibrate_all AT: each load VM in turn measures one worker's work rate alone
+# (the others idle), at the start of the beside arm and again at its end;
+# checks.py fails a drift between the two beyond its bound.
+calibrate_all() {
+  local v out
+  for v in $LOAD_VM_NAMES; do
+    out=$(load_py "$v" calibrate --seconds "$CALIBRATE_S") || fail "load.py calibrate failed in $v"
+    lrec --arg vm "$v" --arg at "$1" --argjson o "$out" '{kind: "calibration", vm: $vm, at: $at, out: $o}'
+  done
+}
+# run_arm ARM STEP...: every repeat of the arm's steps, each repeat in its own
+# shuffled order (recorded), with COOL_S of rest after each cpu-* step.
+run_arm() {
+  local arm=$1 rep seed off=0 order step
+  shift
+  [[ $arm == beside ]] && off=1000
+  for ((rep = 1; rep <= REPS; rep++)); do
+    seed=$((ORDER_SEED + off + rep))
+    order=$(shuffle "$seed" "$@")
+    lrec --arg arm "$arm" --argjson rep "$rep" --argjson seed "$seed" --arg order "$order" \
+      '{kind: "order", arm: $arm, rep: $rep, seed: $seed, steps: ($order | split("\n"))}'
+    for step in $order; do
+      step_run "$arm" "$step" "$rep"
+      [[ $step != cpu-* ]] || sleep "$COOL_S"
+    done
+  done
+}
 
-# Every SAMPLE_EVERY s while the measurement runs: the host's clock and load
-# averages, and Lima's machines, so the results show whether another machine
-# ran beside it, and when. A machine list that cannot be read is written as
-# such; the sampler goes on.
+# Every SAMPLE_EVERY s while the measurement runs: the host's clock, load
+# averages and CPU busy share, and the machine list, so the results show
+# whether another machine ran beside it, and when. A machine list that cannot
+# be read is written as such; the sampler goes on.
 SAMPLES_TXT=$STAGE/lima-machines-during-run.txt
 sample_machines() {
   while :; do
     {
       echo "sample $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') load averages $(sysctl -n vm.loadavg)"
+      echo "  host CPU busy: $(host_busy || echo unreadable)%"
       machines | sed 's/^/  /' || echo "  listing failed"
     } >>"$SAMPLES_TXT"
     sleep "$SAMPLE_EVERY"
@@ -373,23 +517,23 @@ t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
 sample_machines &
 sampler=$!
 mrc=0
+echo "[run] letting the restore VM settle for $BOOT_SETTLE_S s"
+sleep "$BOOT_SETTLE_S"
 vm sudo bash "$GUEST_SRC/vm/measure.sh" prepare --out "$GUEST_OUT" --copies "$COPIES" ${QUICK_ARG[@]+"${QUICK_ARG[@]}"} \
   2>&1 | tee -a "$STAGE/measure.log" || fail "measure.sh prepare failed (log: $STAGE/measure.log)"
 
 echo "[run] in-VM arm: the load runs in $VM"
-for ((rep = 1; rep <= REPS; rep++)); do
-  # shellcheck disable=SC2086 # the step lists are words
-  for step in $(rotate $((rep - 1)) $INVM_STEPS); do step_run invm "$step" "$rep"; done
-done
+# shellcheck disable=SC2086 # the step lists are words
+run_arm invm $INVM_STEPS
 
 echo "[run] beside arm: the load runs in $LOAD_VM_NAMES"
 start_load_vms
-out=$(load_py "${LOAD_PREFIX}1" calibrate --seconds "$CALIBRATE_S") || fail "load.py calibrate failed"
-lrec --arg vm "${LOAD_PREFIX}1" --argjson o "$out" '{kind: "calibration", vm: $vm, out: $o}'
-for ((rep = 1; rep <= REPS; rep++)); do
-  # shellcheck disable=SC2086
-  for step in $(rotate $((rep - 1)) $BESIDE_STEPS); do step_run beside "$step" "$rep"; done
-done
+echo "[run] letting the load VMs settle for $BOOT_SETTLE_S s"
+sleep "$BOOT_SETTLE_S"
+calibrate_all start
+# shellcheck disable=SC2086
+run_arm beside $BESIDE_STEPS
+calibrate_all end
 stop_load_vms
 
 vm sudo bash "$GUEST_SRC/vm/measure.sh" finish --out "$GUEST_OUT" 2>&1 | tee -a "$STAGE/measure.log" || mrc=$?
@@ -404,17 +548,17 @@ if ((mrc != 0)); then
   rc=1
 fi
 end_listing_ok=1
-machines_end=$(machines) || { end_listing_ok=0 machines_end='(limactl list failed)'; }
+machines_end=$(machines) || { end_listing_ok=0 machines_end='(machine list failed)'; }
 { echo "end $e_end $t_end (end of the measurement)"; sed 's/^/  /' <<<"$machines_end"; } >>"$SAMPLES_TXT"
 
-((end_listing_ok)) || note_or_reject "limactl list failed at the end of the measurement"
+((end_listing_ok)) || note_or_reject "the machine list (limactl list, ps) could not be read at the end of the measurement"
 others=$(sed -n 's/^  //p' "$SAMPLES_TXT" | foreign_running)
 if [[ -n $others ]]; then
-  note_or_reject "other Lima machines were running during the measurement"
+  note_or_reject "other machines were running during the measurement"
   echo "$others" >&2
 fi
 failed_samples=$(grep -c '^  listing failed$' "$SAMPLES_TXT" || true)
-((failed_samples == 0)) || note_or_reject "$failed_samples samples could not read Lima's machine list"
+((failed_samples == 0)) || note_or_reject "$failed_samples samples could not read the machine list"
 ((sampler_alive)) || note_or_reject "the machine sampler died during the measurement"
 # Gaps from the start to the first sample, between samples, and from the last to the end.
 gap=$( { echo "$e_start"; awk '$1 == "sample" {print $2}' "$SAMPLES_TXT"; echo "$e_end"; } |
@@ -439,8 +583,8 @@ if [[ -n $slept ]]; then
 fi
 {
   echo "host: $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string), $(($(sysctl -n hw.memsize) / 1073741824)) GiB"
-  echo "host cores: hw.ncpu=$host_ncpu hw.perflevel0.logicalcpu=$host_perf (performance)" \
-    "hw.perflevel1.logicalcpu=$host_eff (efficiency)"
+  jq -r '"host cores at start: hw.ncpu=\(.ncpu) hw.perflevel0.logicalcpu=\(.perflevel0_logicalcpu) (performance)" +
+    " hw.perflevel1.logicalcpu=\(.perflevel1_logicalcpu) (efficiency)"' <<<"$cores_start"
   echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
   echo "host Lima: $(limactl --version)"
   echo "host power at start: $power_start"
@@ -471,7 +615,7 @@ if ((src != 0)); then
   echo "[run] summarize.py exited $src (a failed check, listed in summary.md, or an error)" >&2
   rc=1
 fi
-for f in samples.jsonl summary.json summary.md first-answer-vs-load.svg; do
+for f in samples.jsonl summary.json summary.md first-answer-vs-load.svg vcpu-wait-vs-load.svg; do
   limactl copy "$VM:$GUEST_OUT/$f" "$STAGE/$f" || { echo "[run] $f is missing in the VM" >&2; rc=1; }
 done
 # The output is committed, so it must not name the local user (Lima names the
@@ -497,5 +641,5 @@ if ((rc != 0)); then
 fi
 rm -rf "$OUTDIR"
 mv "$STAGE" "$OUTDIR"
-echo "[run] results in ${OUTDIR#"$HERE"/}/ (summary.md, first-answer-vs-load.svg)"
+echo "[run] results in ${OUTDIR#"$HERE"/}/ (summary.md, first-answer-vs-load.svg, vcpu-wait-vs-load.svg)"
 echo "$counts"

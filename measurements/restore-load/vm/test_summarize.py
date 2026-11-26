@@ -47,13 +47,16 @@ class Main(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(so.strip(), "failed checks 0, missing readings 0, failed copies 0, slow copies 0, "
                                      "off target 0, lost pins 0")
-        for name in ("summary.json", "summary.md", summarize.PLOT):
+        for name in ("summary.json", "summary.md", *summarize.PLOTS.values()):
             self.assertTrue((self.out / name).stat().st_size > 0, name)
         s = self.summary()
         self.assertEqual(set(s["steps"]), {"invm none", "invm cpu-1", "invm cpu-4", "invm mem-40",
                                            "beside none", "beside cpu-4", "beside cpu-8"})
         self.assertAlmostEqual(s["steps"]["invm cpu-4"]["achieved"]["median"], 4.0, places=2)
         self.assertEqual(s["steps"]["beside cpu-8"]["copies"], 2)
+        b8 = s["steps"]["beside cpu-8"]
+        self.assertEqual((b8["host_busy_pct"]["median"], b8["cache_min_frac"]["median"]), (30.0, 1.0))
+        self.assertEqual(s["calibration"]["mf-restore-load-1"], {"rate": 1000.0, "drift": 0.0})
 
     def test_a_failed_check_exits_1_and_is_printed(self):
         self.write([r for r in self.recs if r.get("kind") != "end"])
@@ -97,9 +100,41 @@ class Counting(unittest.TestCase):
         invm = md.split("## Load in the restore VM")[1].split("## Load in VMs beside")[0]
         beside = md.split("## Load in VMs beside the restore VM")[1].split("## Checks")[0]
         self.assertIn("| figure | none | cpu-1 | cpu-4 | mem-40 |", invm)
-        self.assertNotIn("host cores the load got", invm)
-        self.assertIn("host cores the load got", beside)
+        self.assertNotIn("host cores the load's work came to", invm)
+        self.assertIn("host cores the load's work came to", beside)
+        self.assertIn("| achieved demand: load VMs' busy vCPUs (plotted) |", beside)
+        self.assertNotIn("achieved demand", invm)
         self.assertIn("14 cores, 10 performance and 4 efficiency", md)
+
+    def test_copies_over_each_wait_line_are_counted_and_shared_among_the_copies_read(self):
+        # cpu-1 has 2 repeats' worth of copies here: waits 5, 150, 10 (at the
+        # line, not over it) and one copy whose reading is missing.
+        recs = fx.run(reps=2)
+        waits = {(1, 1): 5.0, (1, 2): 150.0, (2, 1): 10.0, (2, 2): None}
+        for (rep_n, k), w in waits.items():
+            r = fx.find(recs, kind="restore", arm="invm", step="cpu-1", rep=rep_n, copy=k)
+            if w is None:
+                del r["probe"]["threads_at_first_answer"]
+            else:
+                next(t for t in r["probe"]["threads_at_first_answer"]["threads"]
+                     if t["thread"] == "fc_vcpu 0")["runqueue_wait_ms"] = w
+        s, pts = summarize.summarize(recs)
+        st = s["steps"]["invm cpu-1"]
+        self.assertEqual((st["wait_read"], st["wait_over_1ms"], st["wait_over_10ms"], st["wait_over_100ms"]),
+                         (3, 3, 1, 1))
+        self.assertAlmostEqual(st["wait_over_10ms_share"], 1 / 3)
+        self.assertIn("| copies with a vCPU wait over 10 ms (share of those read) | 0 (0%) | 1 (33%) |",
+                      summarize.markdown(s))
+        self.assertEqual(sorted(p["y"] for p in pts["wait"] if p["step"] == "cpu-1"), [5.0, 10.0, 150.0])
+
+    def test_a_step_without_a_wait_reading_has_no_share(self):
+        for r in self.recs:
+            if r.get("kind") == "restore" and r.get("step") == "cpu-4" and r.get("arm") == "invm":
+                del r["probe"]["threads_at_first_answer"]
+        s, _ = summarize.summarize(self.recs)
+        st = s["steps"]["invm cpu-4"]
+        self.assertEqual((st["wait_read"], st["wait_over_1ms_share"]), (0, None))
+        self.assertIn("0 (-)", summarize.markdown(s))
 
 
 if __name__ == "__main__":

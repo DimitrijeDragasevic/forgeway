@@ -63,41 +63,5 @@ class Lib(unittest.TestCase):
         self.assertEqual(bash("ip() { return 1; }; pin_held 3").strip(), "null")
 
 
-class Threads(unittest.TestCase):
-    """fc_threads on a made-up /proc: the vCPU thread's run-queue wait is
-    what checks.py reads as the copy's vCPU wait."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        (self.root / "run").mkdir()
-        (self.root / "run" / "fc2.pid").write_text("4321\n")
-        for tid, sched, comm in (("4321", "5000000 1000000 7", "firecracker"),
-                                 ("4325", "12000000 2500000 30", checks.VCPU_THREAD)):
-            t = self.root / "proc" / "4321" / "task" / tid
-            t.mkdir(parents=True)
-            (t / "schedstat").write_text(sched + "\n")
-            (t / "comm").write_text(comm + "\n")
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def threads(self, k=2):
-        return json.loads(bash(f"fc_threads {k}", env=f'RUN="{self.root}/run" PROC="{self.root}/proc"'))
-
-    def test_each_thread_is_read_in_ms_with_a_name_that_holds_a_space(self):
-        got = {t["thread"]: t for t in self.threads()}
-        self.assertEqual(got[checks.VCPU_THREAD], {"thread": checks.VCPU_THREAD, "on_cpu_ms": 12.0,
-                                                   "runqueue_wait_ms": 2.5, "timeslices": 30})
-        self.assertEqual(got["firecracker"]["runqueue_wait_ms"], 1.0)
-
-    def test_a_copy_without_a_pid_file_reads_null(self):
-        self.assertIsNone(self.threads(k=3))
-
-    def test_a_process_that_has_gone_reads_null(self):
-        (self.root / "run" / "fc2.pid").write_text("9999\n")
-        self.assertIsNone(self.threads())
-
-
 if __name__ == "__main__":
     unittest.main()

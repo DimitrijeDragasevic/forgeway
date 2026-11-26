@@ -13,18 +13,22 @@
 #       each from a pool network made before its window (compute-fork's
 #       Slice 2 series, with restore-network's pool and pinned neighbour
 #       entry); then every copy that did not answer is asked once more, and
-#       the copies are removed. A series record holds the VM's /proc/stat and
-#       pressure readings before the first and after the last copy.
+#       the copies are removed. Before the first copy, the snapshot files and
+#       the rootfs are read through once and their page-cache residency is
+#       recorded (a cache record); a series record holds the VM's /proc/stat
+#       and pressure readings before the first and after the last copy.
 #   measure.sh finish --out DIR
 #       writes the end record and removes what the copies left.
 #
 # Every restore is timed by mftool probe: its clock starts just before the
 # restore command is executed and stops when GET /state first answers 200;
-# its first request waits until the copy's pool network is claimed. Right
-# after the first answer the copy's Firecracker threads' schedstat is read:
-# the vCPU thread's run-queue wait is the time it was runnable and waiting
-# for one of this VM's CPUs. This script only records; checks.py (through
-# summarize.py) judges the records.
+# its first request waits until the copy's pool network is claimed. As soon
+# as the first answer arrives, mftool probe -pidfile reads the schedstat of
+# the copy's Firecracker threads (threads_at_first_answer in the probe's
+# result): the vCPU thread's run-queue wait is the time it was runnable and
+# waiting for one of this VM's CPUs. Firecracker starts inside the window, so
+# its counters are 0 at the window's start. This script only records;
+# checks.py (through summarize.py) judges the records.
 set -euo pipefail
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 source "$SRC/vm/config.sh"
@@ -113,34 +117,33 @@ settle() {
 }
 
 # restore_copy ARM STEP REP K: settles, restores copy K from the snapshot in
-# namespace mfK (claimed from the pool) under mftool probe, reads its
-# Firecracker threads and whether the pinned neighbour entry held, and writes
-# the record: a sequence number, the settle's readings, the probe's result,
-# mftool restore's readings, the pool entry's readings, the threads, and the
-# state the copy must answer with (the source's at the snapshot). A copy that
-# did not answer is queued for ask_again.
+# namespace mfK (claimed from the pool) under mftool probe (which reads its
+# Firecracker threads at the first answer), reads whether the pinned
+# neighbour entry held, and writes the record: a sequence number, the settle's
+# readings, the probe's result, mftool restore's readings, the pool entry's
+# readings, and the state the copy must answer with (the source's at the
+# snapshot). A copy that did not answer is queued for ask_again.
 SEQ=0 PENDING=()
 restore_copy() {
-  local arm=$1 step=$2 rep=$3 k=$4 res times entry pin settled threads
+  local arm=$1 step=$2 rep=$3 k=$4 res times entry pin settled
   SEQ=$(($(wc -l <"$SAMPLES") + 1))
   fc_kill "$k"
   rm -f "$RUN/fc$k.times" "$RUN/fc$k.ready"
   entry=$(cat "$RUN/pool/entry-$k.json" 2>/dev/null) || entry=null
   settled=$(settle)
-  res=$("$MFT" probe -url "$(fc_url "$k")/state" -start-file "$RUN/fc$k.ready" -- \
+  res=$("$MFT" probe -url "$(fc_url "$k")/state" -start-file "$RUN/fc$k.ready" -pidfile "$RUN/fc$k.pid" -- \
     "$MFT" restore -ns "mf$k" -sock "$RUN/fc$k.sock" -snap "$STATE/snap.vmstate" -mem "$STATE/snap.mem" \
     -log "$RUN/fc$k.log" -pidfile "$RUN/fc$k.pid" -times "$RUN/fc$k.times" -ready "$RUN/fc$k.ready" \
     -claim "$(pool_claim "$k")") || true
-  threads=$(fc_threads "$k")
   [[ -n $res ]] || res='{"ok":false,"error":"probe printed nothing"}'
   pin=$(pin_held "$k")
   times=$(cat "$RUN/fc$k.times" 2>/dev/null) || times=null
   [[ -n $times ]] || times=null
   emit --argjson seq "$SEQ" --arg arm "$arm" --arg step "$step" --argjson rep "$rep" --argjson k "$k" \
     --argjson p "$res" --argjson t "$times" --argjson e "$entry" --argjson pin "$pin" --argjson st "$SNAP_STATE" \
-    --argjson settle "$settled" --argjson th "$threads" \
+    --argjson settle "$settled" \
     '{seq: $seq, kind: "restore", arm: $arm, step: $step, rep: $rep, copy: $k, settle: $settle, probe: $p,
-      times: $t, pool_entry: $e, pin_held: $pin, threads: $th,
+      times: $t, pool_entry: $e, pin_held: $pin,
       want: {counter: $st.counter, instance: $st.instance}}'
   jq -e .ok <<<"$res" >/dev/null || PENDING+=("$SEQ $k")
   say "$arm $step rep=$rep copy=$k ok=$(jq -r .ok <<<"$res") pin_held=$pin" \
@@ -173,9 +176,24 @@ teardown() {
   done
 }
 
+# The files every restore reads: the snapshot's state and memory, and the rootfs.
+CACHE_FILES=("$STATE/snap.vmstate" "$STATE/snap.mem" "$STATE/rootfs.ext4")
+
+# cache_check: reads the files every restore reads once through, then records
+# how much of each is in the page cache (load.py resident), so a series never
+# starts with a cache the step before left cold; checks.py judges the share.
+cache_check() {
+  local res
+  cat "${CACHE_FILES[@]}" >/dev/null
+  res=$(python3 -I "$SRC/vm/load.py" resident "${CACHE_FILES[@]}") || res=null
+  emit --arg arm "$ARM" --arg step "$STEP" --argjson rep "$REP" --argjson r "$res" \
+    '{kind: "cache", arm: $arm, step: $step, rep: $rep, files: $r}'
+}
+
 series() {
   local k before ks
   for ((k = 1; k <= COPIES; k++)); do pool_add "$k"; done
+  cache_check
   before=$(vm_read)
   for ((k = 1; k <= COPIES; k++)); do restore_copy "$ARM" "$STEP" "$REP" "$k"; done
   emit --arg arm "$ARM" --arg step "$STEP" --argjson rep "$REP" --argjson k "$COPIES" --argjson b "$before" \

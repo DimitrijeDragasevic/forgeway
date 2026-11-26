@@ -14,14 +14,18 @@ import plot  # noqa: E402
 NS = "{http://www.w3.org/2000/svg}"
 
 
-def points(recs):
+def points(recs, fig="first"):
     _, rows = checks.analyse(recs)
-    return plot.points_from(rows["restore"])
+    return plot.points_from(rows["restore"], fig)
+
+
+def vcpu(r):
+    return next(t for t in r["probe"]["threads_at_first_answer"]["threads"] if t["thread"] == "fc_vcpu 0")
 
 
 def remake(recs, arm, step, during):
     plan = fx.find(recs, kind="plan")
-    kinds = ("machines", "load_start", "load_read", "load_stop")
+    kinds = ("machines", "load_start", "load_read", "load_stop", "cache", "host_cpu")
     keep = [r for r in recs if not (r.get("kind") in kinds and r.get("arm") == arm and r.get("step") == step)]
     return keep + fx.step_records(plan, arm, step, 1, during=during)
 
@@ -51,6 +55,16 @@ class Points(unittest.TestCase):
         p = next(p for p in points(self.recs) if p["step"] == "cpu-8" and p["copy"] == 2)
         self.assertIsNone(p["y"])
         self.assertIsNotNone(p["x"])
+
+    def test_the_wait_plot_has_each_copys_vcpu_wait_and_leaves_out_copies_without_one(self):
+        r1 = fx.find(self.recs, kind="restore", arm="beside", step="cpu-8", copy=1)
+        r2 = fx.find(self.recs, kind="restore", arm="beside", step="cpu-8", copy=2)
+        vcpu(r1)["runqueue_wait_ms"] = 42.0
+        self.recs.append(fx.unanswered(r2))
+        pts = [p for p in points(self.recs, "wait") if p["step"] == "cpu-8"]
+        self.assertEqual([(p["copy"], p["y"]) for p in pts], [(1, 42.0)])
+        del r1["probe"]["threads_at_first_answer"]
+        self.assertEqual([p for p in points(self.recs, "wait") if p["step"] == "cpu-8"], [])
 
 
 class Medians(unittest.TestCase):
@@ -98,6 +112,17 @@ class Svg(unittest.TestCase):
         self.assertEqual(plot.y_range([20, 40]), (10.0, 3000.0))
         self.assertEqual(plot.y_range([4, 2500]), (1.0, 3000.0))
         self.assertEqual(plot.y_range([20, 2900]), (10.0, 10000.0))
+
+    def test_the_wait_plot_has_no_slow_line_and_draws_a_zero_wait_at_its_floor(self):
+        r = fx.find(self.recs, kind="restore", arm="invm", step="cpu-4", copy=1)
+        vcpu(r)["runqueue_wait_ms"] = 0.0
+        root = ET.fromstring(plot.svg(points(self.recs, "wait"), "test", "wait"))
+        self.assertEqual([x for x in root.iter(f"{NS}line") if x.get("class") == "slow"], [])
+        ticks = {t.text: float(t.get("y")) for t in root.iter(f"{NS}text")
+                 if t.get("class") == "tick" and t.get("text-anchor") == "end"}
+        dot = next(c for c in root.iter(f"{NS}circle") if c.get("data-copy") == "cpu-4/1/1")
+        self.assertAlmostEqual(float(dot.get("cy")), ticks["0.01"] - 4, places=0)  # a tick label sits 4 below its line
+        self.assertEqual(plot.y_range([0.0, 0.5], None, 0.01), (0.01, 1.0))
 
     def test_a_run_with_one_panel_draws_only_that_panel(self):
         pts = [p for p in points(self.recs) if p["panel"] == "beside-cpu"]
