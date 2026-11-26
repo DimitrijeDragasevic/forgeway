@@ -476,6 +476,24 @@ fullrun interrupt-b FAKE_STAGE=interrupt MF_S1_REPO="$(git -C "$SRC" rev-parse -
 result "$([[ $RC == 130 && $VM_END == Stopped && ! -e $S/results/sample/stage-b/full \
   && $(cleanup_order "$FAKE/calls.log" b) == 1 ]] && echo 1 || echo 0)" \
   "interrupt-b: a signal during stage B stops its unit, runs stage B's scrub, then stops the VM; exits 130"
+# A TERM while the sampler is in a census sample (slow) or in its sleep between two
+# samples (slow_sleep): the cleanup ends that sample or sleep rather than waiting for it
+# (neither runs its 10 s), and once run.sh has exited no process of the sampler is left,
+# neither the sample's helper, its ps (which takes 1 s to end after the TERM, past the
+# sampler's shell) nor that ps's sleep, nor the sampler's sleep. They
+# take that long because the cleanup after the TERM takes about 3 s here, and a shorter
+# one would end by itself before run.sh does. Whatever is left is ended, so that it does
+# not outlive the test.
+for mode in slow slow-sleep; do
+  fullrun "interrupt-b-$mode" FAKE_STAGE=interrupt FAKE_CENSUS=${mode/-/_} MF_S1_REPO="$(git -C "$SRC" rev-parse --show-toplevel)" -- --stage b
+  left=0
+  for p in $(cat "$FAKE/state/run-pids" 2>/dev/null); do
+    if kill -0 "$p" 2>/dev/null; then left=$((left + 1)); kill -KILL "$p" 2>/dev/null || true; fi
+  done
+  result "$([[ $RC == 130 && $VM_END == Stopped && -s $FAKE/state/run-pids && ! -e $FAKE/state/slow-done && $left == 0 ]] \
+    && echo 1 || echo 0)" \
+    "interrupt-b-$mode: a signal ends the sampler with its $([[ $mode == slow ]] && echo 'sample' || echo 'sleep') in progress; no process of it outlives run.sh ($left left)"
+done
 # A second TERM during the cleanup's scrub is ignored: the cleanup still ends with the VM stopped.
 fullrun interrupt-twice FAKE_STAGE=interrupt_twice
 result "$([[ $RC == 130 && $TERM_OUT == *"stopped early"* && $VM_END == Stopped && ! -e $FAKE/state/second-signal \

@@ -74,7 +74,8 @@ for a full run, with uncommitted changes in this directory (untracked files
 included; for stage B also in the census helper `../lib/vm-census.sh`). It starts the VM if it is stopped, stops it again at the end, and samples
 `limactl list` and the power source every 30 s. On an interrupt (INT or TERM) it
 stops the stage's unit in the VM, then removes every copy of the subject's data from
-the VM, then stops the VM, and exits 130 (3 when the cleanup did not complete,
+the VM, then ends the sampler with the sample or sleep it is in (it runs in a process
+group of its own, so none of its commands outlives `run.sh`), then stops the VM, and exits 130 (3 when the cleanup did not complete,
 below). A second interrupt during that cleanup is ignored. Each command of the
 cleanup is ended after 300 s (`MF_CLEANUP_LIMIT`), so a hung one cannot keep the
 cleanup from going on to stop the VM.
@@ -1319,7 +1320,9 @@ outside one. Its scenarios:
 - interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,
   scrubs the VM and stops it, in that order, exits 130 and writes nothing to
   `results/`; a second TERM during the cleanup's scrub is ignored and the VM is still
-  stopped; a cleanup scrub that hangs is ended at the cleanup's time limit, and the VM
+  stopped; a TERM during a stage B census sample, or during the sampler's sleep between
+  two samples, ends that sample or sleep instead of waiting for it, and no process of
+  the sampler is left once `run.sh` has exited; a cleanup scrub that hangs is ended at the cleanup's time limit, and the VM
   is still stopped;
 - cleanup not complete, each stated on the terminal and in `cleanup.log` with exit 3:
   the hung scrub above; a scrub that fails after an accepted run, which stays

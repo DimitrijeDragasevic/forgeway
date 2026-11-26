@@ -167,6 +167,23 @@ limited() {
     1 while waitpid($pid, 0) == -1 && $!{EINTR};
     exit($? & 127 ? 128 + ($? & 127) : $? >> 8);' "$@" </dev/null
 }
+# end_group PID: ends the process group that PID leads (the sampler's), with the sample in
+# progress and whatever that sample runs, and waits until no process of it is left: a
+# kill of PID alone would leave the sample's commands running past run.sh, or keep the
+# shell waiting for them. PID is signalled by itself too, in case it leads no group. What
+# is still there after 5 s is killed, and the wait for PID comes only once it is gone, so
+# that nothing in the group can keep it waiting.
+end_group() {
+  kill -TERM -- "-$1" "$1" 2>/dev/null || true
+  kill -CONT -- "-$1" 2>/dev/null || true
+  local i=0
+  while { kill -0 "$1" || kill -0 -- "-$1"; } 2>/dev/null && ((i < 60)); do
+    ((i != 50)) || kill -KILL -- "-$1" "$1" 2>/dev/null || true
+    sleep 0.1
+    i=$((i + 1))
+  done
+  wait "$1" 2>/dev/null || true
+}
 # LIMIT is set during the cleanup only.
 LIMIT=''
 vm() {
@@ -319,8 +336,7 @@ finish() {
     r=0; vm sudo rm -rf "$VR" || r=$?
     ((r == 0)) || unfinished "removing the run's folder in the VM" "$r" "its files stay in the VM; remove them with: limactl shell $VM sudo rm -rf $VR"
   fi
-  # Waited for, so that the shell prints no job notice for it.
-  if [[ -n $SAMPLER ]]; then kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; fi
+  [[ -z $SAMPLER ]] || end_group "$SAMPLER"
   if ((STARTED_HERE)); then
     say "stopping the VM"
     r=0; limited "$LIMIT" limactl stop "$VM" >>"$PRIV/limactl.log" 2>&1 || r=$?
@@ -349,9 +365,14 @@ if [[ $status != Running ]]; then
   limactl start --tty=false --timeout 5m "$VM" >>"$PRIV/limactl.log" 2>&1 || die "the VM did not start"
 fi
 # Which machines run, every 30 s from here to the end of the run, and for stage B the
-# census with each sample.
-(while :; do machine_sample; census_sample; sleep 30; done) > "$PRIV/machine-samples.txt" &
+# census with each sample. The sampler runs in a process group of its own (set -m), so
+# that end_group can end it together with the sample in progress; job control gives a
+# background job no /dev/null input of its own, hence the redirection, and its stderr
+# (the shell's notice of a command ended by the signal) goes to the private folder.
+set -m
+(while :; do machine_sample; census_sample; sleep 30; done) < /dev/null > "$PRIV/machine-samples.txt" 2>>"$PRIV/sampler.log" &
 SAMPLER=$!
+set +m
 
 TOUCHED=1
 say "copying the harness"
@@ -523,8 +544,7 @@ UNIT=''
 say "stage $STAGE_UC exited $STAGE_RC"
 fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
-kill "$SAMPLER" 2>/dev/null || true
-wait "$SAMPLER" 2>/dev/null || true
+end_group "$SAMPLER"
 SAMPLER=''
 machine_sample >> "$PRIV/machine-samples.txt"
 census_sample

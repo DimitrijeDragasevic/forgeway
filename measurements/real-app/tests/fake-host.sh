@@ -39,7 +39,12 @@
 #   FAKE_CENSUS     quiet (default): the two other virtual machine processes use no CPU;
 #                   busy: they use far more than the limit; new: a third appears once the
 #                   stage starts; unfound: no process holds the running VM's disk; failed:
-#                   ps fails; ended: one other VM ends once the stage starts
+#                   ps fails; ended: one other VM ends once the stage starts; slow: once the
+#                   stage starts, each sample's ps takes 10 s (its pid, its sleep's and its
+#                   caller's go to state/run-pids, as do the sampler's sleeps; one that
+#                   ran its 10 s leaves state/slow-done; on a TERM it takes 1 s more to
+#                   end), and the interrupt waits until such a sample is in progress; slow_sleep: the same with the sampler's
+#                   sleep between two samples taking 10 s
 #   FAKE_CLEANUP    scrub_fail: a scrub after the stage fails; stop_hang: stopping the VM
 #                   hangs for 60 s and leaves it running; unit_stop_fail: stopping the
 #                   stage unit fails while it still runs (a stage unit that has ended
@@ -98,7 +103,18 @@ case $me in
   sleep)
     # The interrupt scenario: run.sh's own wait for the stage (sleep 10, called from
     # run.sh's shell) sends that shell a TERM, as a Ctrl-C or a kill would.
-    if [[ $1 == 10 && -e $st/interrupt ]]; then rm -f "$st/interrupt"; kill -TERM "$PPID"; fi
+    if [[ $1 == 10 && -e $st/interrupt ]]; then
+      if [[ ${FAKE_CENSUS:-} == slow* ]]; then
+        for _ in $(seq 1 100); do [[ -e $st/slow-now ]] && break; /bin/sleep 0.05; done
+      fi
+      rm -f "$st/interrupt"; kill -TERM "$PPID"
+    fi
+    if [[ $1 == 30 && ${FAKE_CENSUS:-} == slow* ]]; then   # the sampler's sleep
+      echo "$$" >> "$st/run-pids"
+      if [[ $FAKE_CENSUS == slow_sleep && -e $st/stage-time ]]; then
+        touch "$st/slow-now"; /bin/sleep 10; touch "$st/slow-done"; rm -f "$st/slow-now"; exit 0
+      fi
+    fi
     exec /bin/sleep 0.2 ;;
   pmset)
     case "$*" in
@@ -125,6 +141,13 @@ case $me in
     # FAKE_CENSUS=new adds a third other (104) and FAKE_CENSUS=ended drops 103.
     [[ $* == "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ]] || { echo "fake-host: ps $* is not handled" >&2; exit 97; }
     [[ ${FAKE_CENSUS:-} != failed ]] || exit 1
+    if [[ ${FAKE_CENSUS:-} == slow && -e $st/stage-time ]]; then
+      # A TERM finds it winding down for 1 s after it has closed its output, as a command
+      # may: it outlives the sampler's shell, and only a wait for the whole group sees it.
+      /bin/sleep 10 & echo "$$ $! $PPID" >> "$st/run-pids"
+      trap 'exec >/dev/null 2>&1; /bin/sleep 1; exit 143' TERM
+      touch "$st/slow-now"; wait $!; touch "$st/slow-done"; rm -f "$st/slow-now"
+    fi
     n=$(($(cat "$st/ps-calls" 2>/dev/null || echo 0) + 1)); echo "$n" > "$st/ps-calls"
     vmx=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
     echo "    1 Fri Nov 13 09:00:00 2026      1:02.03   1024 /sbin/launchd"
