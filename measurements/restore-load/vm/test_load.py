@@ -1,0 +1,247 @@
+"""load.py's readers and its start and stop, on a made-up /proc tree with
+injected spawn, kill, sleep and clock: no process is started or signalled."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import load  # noqa: E402
+
+STAT = """cpu  100 2 30 900 5 1 4 7 0 0
+cpu0 50 1 15 450 2 0 2 3 0 0
+cpu1 50 1 15 450 3 1 2 4 0 0
+intr 12345
+"""
+MEMINFO = "MemTotal:        4000000 kB\nMemFree:  1000000 kB\nMemAvailable:    3000000 kB\nCached: 5 kB\nSwapTotal: 0 kB\n"
+PSI = "some avg10=0.00 avg60=0.00 avg300=0.00 total=1234\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=56\n"
+
+
+def pid_stat(pid, state="R", utime=300, stime=20, name="python3"):
+    rest = [state] + ["0"] * 10 + [str(utime), str(stime)] + ["0"] * 30
+    return f"{pid} ({name}) " + " ".join(rest)
+
+
+class Proc:
+    """A /proc tree in a temporary directory."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        (self.root / "pressure").mkdir(parents=True)
+        (self.root / "stat").write_text(STAT)
+        (self.root / "meminfo").write_text(MEMINFO)
+        for r in ("cpu", "memory", "io"):
+            (self.root / "pressure" / r).write_text(PSI)
+
+    def add(self, pid, state="R", utime=300, cmd="python3\0-I\0/tmp/x/load.py\0worker\0", rss_kb=None):
+        p = self.root / str(pid)
+        p.mkdir(exist_ok=True)
+        (p / "stat").write_text(pid_stat(pid, state, utime))
+        (p / "cmdline").write_bytes(cmd.encode())
+        (p / "status").write_text(f"Name: python3\nVmRSS:\t{rss_kb or 0} kB\n")
+
+    def zombie(self, pid):
+        (self.root / str(pid) / "stat").write_text(pid_stat(pid, "Z"))
+
+    def gone(self, pid):
+        for f in (self.root / str(pid)).iterdir():
+            f.unlink()
+        (self.root / str(pid)).rmdir()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.proc = Proc(os.path.join(self.tmp.name, "proc"))
+        self.d = os.path.join(self.tmp.name, "load")
+        self.p = str(self.proc.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def put_load(self, workers, hog=None, counts=()):
+        os.makedirs(self.d, exist_ok=True)
+        rec = {"cpu": len(workers), "mem_pct": 40 if hog else 0, "mem_available_before_kb": 3_000_000,
+               "mem_target_mib": 1172 if hog else 0, "workers": workers, "hog": hog}
+        Path(self.d, "load.json").write_text(json.dumps(rec))
+        for i, c in enumerate(counts):
+            Path(self.d, f"worker-{i}.count").write_text(f"{c}\n")
+
+
+class Parsers(unittest.TestCase):
+    def test_the_aggregate_cpu_line_and_the_cpu_count_are_read(self):
+        cpu, n = load.parse_stat(STAT)
+        self.assertEqual((cpu["user"], cpu["idle"], cpu["steal"], n), (100, 900, 7, 2))
+
+    def test_a_cpu_line_without_steal_is_refused(self):
+        with self.assertRaises(ValueError):
+            load.parse_stat("cpu 1 2 3 4 5 6 7\n")
+
+    def test_a_process_name_with_spaces_and_parentheses_does_not_shift_the_fields(self):
+        self.assertEqual(load.parse_pid_stat(pid_stat(7, "S", 40, 2, name="a) (b c")), ("S", 42))
+
+    def test_pressure_totals_are_read_for_some_and_full(self):
+        self.assertEqual(load.parse_psi(PSI), {"some": 1234, "full": 56})
+
+    def test_meminfo_and_rss_are_read_in_kb(self):
+        self.assertEqual(load.parse_meminfo(MEMINFO)["MemAvailable"], 3_000_000)
+        self.assertEqual(load.parse_rss_kb("Name: x\nVmRSS:\t  2048 kB\n"), 2048)
+        self.assertIsNone(load.parse_rss_kb("Name: x\n"))
+
+    def test_the_hog_is_sized_from_memavailable_before_the_load(self):
+        self.assertEqual(load.mem_target_mib(40, 3_000_000), 1172)
+        self.assertEqual(load.mem_target_mib(80, 1024 * 1000), 800)
+
+
+class Read(Base):
+    def test_a_reading_without_a_load(self):
+        r = load.read(None, self.p, now=lambda: 5)
+        self.assertEqual((r["mono_ns"], r["ncpu"], r["load"], r["workers"], r["hog"]), (5, 2, None, [], None))
+        self.assertEqual(r["psi"]["memory"], {"some": 1234, "full": 56})
+        self.assertEqual(r["meminfo"]["SwapTotal"], 0)
+
+    def test_a_missing_pressure_file_reads_as_none(self):
+        (self.proc.root / "pressure" / "io").unlink()
+        self.assertIsNone(load.read(None, self.p)["psi"]["io"])
+
+    def test_a_directory_without_a_load_reads_as_no_load(self):
+        os.makedirs(self.d)
+        self.assertIsNone(load.read(self.d, self.p)["load"])
+
+    def test_live_workers_and_the_hog_are_read(self):
+        self.proc.add(100, utime=300)
+        self.proc.add(200, rss_kb=1_200_000)
+        self.put_load([100], hog=200, counts=[42])
+        Path(self.d, "hog.passes").write_text("3\n")
+        r = load.read(self.d, self.p)
+        self.assertEqual(r["workers"], [{"index": 0, "pid": 100, "alive": True, "cpu_ticks": 320, "count": 42}])
+        self.assertEqual(r["hog"], {"pid": 200, "alive": True, "rss_kb": 1_200_000, "passes": 3})
+
+    def test_a_zombie_worker_is_dead(self):
+        self.proc.add(100)
+        self.proc.zombie(100)
+        self.put_load([100], counts=[1])
+        self.assertEqual(load.read(self.d, self.p)["workers"][0]["alive"], False)
+
+    def test_a_reused_pid_is_not_the_load(self):
+        self.proc.add(100, cmd="sshd\0")
+        self.put_load([100], counts=[1])
+        w = load.read(self.d, self.p)["workers"][0]
+        self.assertEqual((w["alive"], w["cpu_ticks"]), (False, None))
+
+    def test_a_vanished_worker_is_dead_and_its_last_count_is_kept(self):
+        self.put_load([100], counts=[9])
+        w = load.read(self.d, self.p)["workers"][0]
+        self.assertEqual((w["alive"], w["count"]), (False, 9))
+
+
+class Stop(Base):
+    def test_stop_kills_only_the_loads_live_processes_and_clears_the_directory(self):
+        self.proc.add(100)
+        self.proc.add(101, cmd="sshd\0")  # a reused pid
+        self.put_load([100, 101, 102])
+        killed = []
+        out = load.stop(self.d, self.p, kill=lambda p, s: (killed.append(p), self.proc.zombie(p)), sleep=lambda s: None)
+        self.assertEqual(killed, [100])
+        self.assertEqual(out, {"stopped": [100], "still_alive": []})
+        self.assertFalse(os.path.exists(self.d))
+
+    def test_a_process_that_outlives_the_kill_is_reported(self):
+        self.proc.add(100)
+        self.put_load([100])
+        out = load.stop(self.d, self.p, kill=lambda p, s: None, sleep=lambda s: None)
+        self.assertEqual(out["still_alive"], [100])
+
+    def test_stop_without_a_load_does_nothing(self):
+        self.assertEqual(load.stop(self.d, self.p, kill=self.fail), {"stopped": [], "still_alive": []})
+
+
+class Start(Base):
+    def spawner(self, write_count=True, hog_passes=1):
+        pids = iter(range(100, 200))
+
+        def spawn(kind, _dir, d, flag, val):
+            pid = next(pids)
+            self.proc.add(pid, cmd=f"python3\0/x/load.py\0{kind}\0")
+            if kind == "worker" and write_count:
+                Path(d, f"worker-{val}.count").write_text("0\n")
+            if kind == "hog" and hog_passes:
+                Path(d, "hog.passes").write_text(f"{hog_passes}\n")
+            self.spawned.append((kind, flag, val))
+            return pid
+        self.spawned = []
+        return spawn
+
+    def clock(self):
+        t = [0.0]
+
+        def sleep(s):
+            t[0] += s
+        return sleep, lambda: t[0]
+
+    def test_a_cpu_and_memory_load_starts_and_is_recorded(self):
+        sleep, now = self.clock()
+        rec = load.start(self.d, 2, 40, self.p, spawn=self.spawner(), kill=self.fail, sleep=sleep, now=now)
+        self.assertEqual(self.spawned, [("worker", "--index", "0"), ("worker", "--index", "1"), ("hog", "--mib", "1172")])
+        self.assertEqual((rec["workers"], rec["hog"], rec["mem_target_mib"]), ([100, 101], 102, 1172))
+        self.assertEqual(json.loads(Path(self.d, "load.json").read_text()), rec)
+
+    def test_mem_pct_zero_starts_no_hog(self):
+        sleep, now = self.clock()
+        rec = load.start(self.d, 1, 0, self.p, spawn=self.spawner(), kill=self.fail, sleep=sleep, now=now)
+        self.assertEqual((rec["hog"], rec["mem_target_mib"], len(self.spawned)), (None, 0, 1))
+
+    def test_a_load_whose_process_exits_is_stopped_and_refused_even_after_its_first_count(self):
+        sleep, now = self.clock()
+        spawn = self.spawner()
+
+        def dying(*a):
+            pid = spawn(*a)
+            self.proc.zombie(pid)
+            return pid
+        with self.assertRaisesRegex(SystemExit, r"processes \[100\] exited"):
+            load.start(self.d, 1, 0, self.p, spawn=dying, kill=lambda p, s: None, sleep=sleep, now=now)
+        self.assertFalse(os.path.exists(self.d))
+
+    def test_a_hog_that_never_finishes_its_first_pass_times_out_and_is_killed(self):
+        sleep, now = self.clock()
+        killed = []
+        with self.assertRaisesRegex(SystemExit, "not running after 120 s"):
+            load.start(self.d, 1, 60, self.p, spawn=self.spawner(hog_passes=0),
+                       kill=lambda p, s: (killed.append(p), self.proc.zombie(p)), sleep=sleep, now=now)
+        self.assertEqual(killed, [100, 101])
+        self.assertGreaterEqual(now(), load.START_TIMEOUT_S)
+
+    def test_a_second_start_beside_a_running_load_is_refused(self):
+        self.proc.add(100)
+        self.put_load([100])
+        with self.assertRaisesRegex(SystemExit, "already running"):
+            load.start(self.d, 1, 0, self.p, spawn=self.fail, kill=self.fail)
+
+    def test_a_dead_loads_hog_pass_does_not_make_a_new_hog_look_ready(self):
+        self.put_load([100], hog=101, counts=[5])
+        Path(self.d, "hog.passes").write_text("3\n")
+        sleep, now = self.clock()
+        with self.assertRaisesRegex(SystemExit, "not running after 120 s"):
+            load.start(self.d, 1, 40, self.p, spawn=self.spawner(hog_passes=0),
+                       kill=lambda p, s: self.proc.zombie(p), sleep=sleep, now=now)
+
+
+class Spin(unittest.TestCase):
+    def test_spin_writes_its_count_every_interval_and_once_at_the_end(self):
+        t = [0.0]
+
+        def now():
+            t[0] += 0.1
+            return t[0]
+        writes = []
+        n = load.spin(writes.append, stop=lambda c: c >= 10, now=now)
+        self.assertEqual(n, 10)
+        # 0.1 s per chunk: written after chunks 3, 6 and 9 (0.3 s apart), then 10 at the end.
+        self.assertEqual(writes, [3, 6, 9, 10])
+
+
+if __name__ == "__main__":
+    unittest.main()

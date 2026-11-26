@@ -1,0 +1,15 @@
+# Lima VM for the restore-load measurement's beside arm (created by run.sh as
+# "mf-restore-load-1" to "-3"): a load VM. It only runs vm/load.py with the
+# image's own python3, so it needs no KVM, no packages, and little memory or
+# disk. run.sh checks that it has these 4 vCPUs (LOAD_VM_CPUS).
+base:
+- template:_images/ubuntu-26.04
+vmType: vz
+arch: aarch64
+cpus: 4
+memory: 1GiB
+disk: 10GiB
+mounts: []
+containerd:
+  system: false
+  user: false
