@@ -256,28 +256,30 @@ which is kept awake with `caffeinate`.
 A full run needs mains power, no uncommitted change in this directory or in
 the census helper `../lib/vm-census.sh`, and a first census sample of the
 host's virtual machines that succeeds, and is refused otherwise (exit 2, before
-the VM is touched). The census ([`../lib/README.md`](../lib/README.md)) covers
-the Virtualization.framework virtual machines on the host, Colima's and Docker
-Desktop's included: one sample before the VM starts, one when the bench starts,
-one at each 15 s poll and one at the end. The output lands
-in `results.incoming/` and replaces `results/` only if `pmset -g log` shows no
-host sleep during the run (exit 3), the bench finished within 2 hours (25
-minutes for `--quick`; past that its process group is stopped, exit 4), the
-code in the VM still hashes as on the host (exit 5), the output was copied out
-of the VM in full (exit 8), the bench finished (exit 7: it exited with a status
-other than 0 or 1, as `bench.py` does with 7 on an uncaught error, or left no
-`summary.json`, which it writes last), and nothing in it names the local user
-(exit 6; every `.tar.gz` in it, at any depth, is searched whole once
-decompressed, member headers (owner and member names) included, and one that
-cannot be read counts as naming the user; `bench.py` writes its archive with
-no owner name. An archive inside an archive is not
-opened, and the bench writes none), and, in a full run, the census found no
-virtual machine that was not running at the start, no sample interval in which
-the other machines together passed its CPU limit, and no failed sample (exit 9;
-a quick run records the census and is not judged by it). When more than one fails, the first in
-that order is the exit status. Otherwise the exit status is the bench's: 0, or
-1 when a check failed. "Uncommitted change" is what `git status` lists under
-this directory: changed and untracked files, not ignored ones.
+the VM is touched). Any run is refused the same way when `limactl list` fails,
+since it then cannot show whether the VM exists. The census
+([`../lib/README.md`](../lib/README.md)) covers the Virtualization.framework
+virtual machines on the host, Colima's and Docker Desktop's included: one
+sample before the VM starts, one when the bench starts, one at each 15 s poll
+and one at the end. The output lands in `results.incoming/` and replaces
+`results/` only if `pmset -g log` shows no host sleep during the run (exit 3),
+the bench finished within 2 hours (25 minutes for `--quick`; past that its
+process group is stopped, exit 4), the code in the VM still hashes as on the
+host (exit 5), the output was copied out of the VM in full (exit 8), the bench
+finished (exit 7: it exited with a status other than 0 or 1, as `bench.py`
+does with 7 on an uncaught error, or left no `summary.json`, which it writes
+last), and nothing in it names the local user (exit 6; every `.tar.gz` in it,
+at any depth, is searched whole once decompressed, member headers (owner and
+member names) included, and one that cannot be read counts as naming the user;
+`bench.py` writes its archive with no owner name. An archive inside an archive
+is not opened, and the bench writes none), and, in a full run, the census
+found no virtual machine that was not running at the start, no sample interval
+in which the other machines together passed its CPU limit, and no failed
+sample (exit 9; a quick run records the census and is not judged by it). When
+more than one fails, the first in that order is the exit status. Otherwise the
+exit status is the bench's: 0, or 1 when a check failed. "Uncommitted change"
+is what `git status` lists under this directory: changed and untracked files,
+not ignored ones.
 
 Output, in `results/`:
 
@@ -291,15 +293,19 @@ Output, in `results/`:
 | `recordings.tar.gz` | every recording |
 | `console.log`, `exit-status` | the bench's output and exit status |
 
-`test.sh` runs `vm/test_analysis.py`, `test/exits.sh` and the tests of the
-census helper `run.sh` uses (`../lib/test-vm-census.sh`). `test/exits.sh` runs the
+`test.sh` runs `vm/test_analysis.py`, `test/exits.sh`, `test/pipe-guard.sh`
+and the tests of the census helper `run.sh` uses (`../lib/test-vm-census.sh`).
+`test/pipe-guard.sh` fails if a shell script of the slice pipes a command into
+`grep -q`, which can end the writer with SIGPIPE and, under `pipefail`, fail
+the pipeline although the match was found. `test/exits.sh` runs the
 host side of `run.sh` without a VM, through `RC_TEST_*` variables, on a copy of
 this directory and `../lib` committed in a throwaway repository, with a
 stand-in `limactl` that only lists and stand-ins for the `ps` and `lsof` the
 census reads; `run.sh` refuses to start (exit 2) if any of the variables is
 set without `RC_TEST_VM`. It proves each exit status above against a control
-that differs only in that condition, and that an accepted full run's
-`host.txt` names the commit and the hash.
+that differs only in that condition, that an accepted full run's
+`host.txt` names the commit and the hash, and that a VM which `limactl list`
+names before it dies of SIGPIPE is found, not created again.
 
 ## What this does not cover
 

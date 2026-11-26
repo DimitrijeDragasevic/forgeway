@@ -3,15 +3,20 @@
 # prove its refusals and rejections, each beside a control that differs only
 # in the condition. The slice and ../lib are copied into a throwaway git
 # repository, so the clean-tree check sees a commit of its own and the real
-# tree is not touched. limactl is a stand-in that only answers list and
-# --version; every call is logged, and the test fails if any other call is
-# made. ps and lsof are stand-ins for the census of the host's virtual
-# machines, which lists the machines of $tmp/vms.
+# tree is not touched. limactl is a stand-in that only answers list (the
+# slice's machine among others) and --version; every call is logged, and the
+# test fails if any other call, such as a create, is made. ps and lsof are
+# stand-ins for the census of the host's virtual machines, which lists the
+# machines of $tmp/vms.
 #   exit 2  a test variable without RC_TEST_VM, before limactl is called at all
 #   exit 2  a full run on battery (control: a full run on mains power -> 0)
 #   exit 2  a full run with uncommitted changes, in the slice or in the census
 #           helper (control: the same, committed -> 0)
 #   exit 2  a full run whose first census sample fails
+#   exit 2  a run whose limactl list fails, with no machine created (control:
+#           a limactl that lists the machine first and is then killed by
+#           SIGPIPE writing the rest, as a reader that stops at the first
+#           match would leave it -> 0, with no machine created)
 #   exit 3  a host sleep inside the run (control: no sleep -> 0)
 #   exit 4  the bench past the time limit, its processes gone (control: within the limit -> 0)
 #   exit 3  the limit passed and the host also slept
@@ -55,7 +60,7 @@ mkdir "$tmp/bin"
 # same: a new session, so the bench leads its own process group.
 printf '#!/bin/sh\nexec perl -MPOSIX -e '"'"'POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"'"'"' "$@"\n' > "$tmp/bin/setsid"
 # The census's list gets the slice's machine, Stopped: in these runs it never starts.
-printf '#!/bin/sh\necho "$*" >> "%s/limactl.log"\ncase "$*" in *{{.Dir}}*) echo "mf-replay-concurrency|Stopped|%s/lima/mf-replay-concurrency"; exit 0;; esac\ncase "$1" in list|--version) echo "fake-limactl"; exit 0;; esac\nexit 1\n' "$tmp" "$tmp" > "$tmp/bin/limactl"
+printf '#!/bin/sh\necho "$*" >> "%s/limactl.log"\ncase "$*" in "list -q") printf "other-machine\\nmf-replay-concurrency\\n"; exit 0;; esac\ncase "$*" in *{{.Dir}}*) echo "mf-replay-concurrency|Stopped|%s/lima/mf-replay-concurrency"; exit 0;; esac\ncase "$1" in list|--version) echo "fake-limactl"; exit 0;; esac\nexit 1\n' "$tmp" "$tmp" > "$tmp/bin/limactl"
 # ps, for the census: launchd and the virtual machines of $tmp/vms ("pid
 # start-epoch since-epoch cpu-rate rss-kib": rate cores of CPU since
 # since-epoch); fails while $tmp/psfail exists. Any other call is the real ps.
@@ -65,7 +70,7 @@ cat > "$tmp/bin/ps" <<'EOF'
 [ ! -e @TMP@/psfail ] || { echo "ps: stand-in failure" >&2; exit 1; }
 if [ -e @TMP@/psdie ]; then  # kill the census helper itself (its outermost process), before it prints anything
   p=$PPID
-  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && /bin/ps -o command= -p "$pp" | grep -q vm-census.sh; do p=$pp; done
+  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && [[ $(/bin/ps -o command= -p "$pp") == *vm-census.sh* ]]; do p=$pp; done
   kill -KILL "$p"; exit 1
 fi
 X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
@@ -251,8 +256,9 @@ staged_only "$tmp/vm-user-owner" && grep -q ": ./recordings.tar.gz$" "$tmp/out-u
 expect "archive naming the local user only as member owner rejected" 6 "$s" $?
 run anonymous "$done; $rec anonymous" --quick
 s=$?
-[ -e "$tmp/vm-anonymous/results-quick/recordings.tar.gz" ] && [ ! -e "$tmp/vm-anonymous/results-quick.incoming" ]
-expect "control: the same archive with bench.py's owner filter accepted" 0 "$s" $?
+c=1
+if [ -e "$tmp/vm-anonymous/results-quick/recordings.tar.gz" ] && [ ! -e "$tmp/vm-anonymous/results-quick.incoming" ]; then c=0; fi
+expect "control: the same archive with bench.py's owner filter accepted" 0 "$s" "$c"
 
 # The census of the Virtualization.framework VMs. Loads are shares of its
 # limit far enough from it (0.3, 3) that CPU times in hundredths of a second,
@@ -314,7 +320,8 @@ printf '#!/bin/sh\necho sleep >> "%s/benchstart-order"\nexec /bin/sleep "$@"\n' 
 chmod +x "$tmp/benchstart-bin/ps" "$tmp/benchstart-bin/sleep"
 PATH="$tmp/benchstart-bin:$PATH" run census-bench-start "while [ ! -e $tmp/benchstart-seen ]; do /bin/sleep 0.1; done; $done"
 s=$?
-head -n 1 "$tmp/benchstart-order" | grep -qx census
+first=$(head -n 1 "$tmp/benchstart-order")
+grep -qx census <<<"$first"
 expect "control: a census sample taken as the bench starts, before the first poll" 0 "$s" $?
 # A census sample that fails during the run, and one that fails at the start.
 # The failure begins once the first poll has slept, after the sample taken as
@@ -351,8 +358,32 @@ grep -q "needs a clean tree" "$tmp/out-dirty-census" && grep -q "lib/vm-census.s
   [ ! -e "$tmp/vm-dirty-census/rc" ]
 expect "full run with an uncommitted change to the census helper refused before the VM" 2 "$s" $?
 
+# Lima's list of machines. A limactl whose list -q writes the slice's machine
+# first and then more than a pipe holds, dying of SIGPIPE once its reader has
+# gone, as Go's limactl does (awk, by exec, does the same): a reader that stops
+# at the first match would see the list fail and create the machine, which the
+# stand-in refuses (exit 1) and the limactl log below shows. And a limactl
+# whose list -q fails: the run is refused before the VM.
+mkdir "$tmp/lima-pipe-bin" "$tmp/lima-fail-bin"
+printf '#!/bin/sh\nif [ "$*" = "list -q" ]; then\n  echo "$*" >> "%s/limactl.log"\n  exec awk '"'"'BEGIN { print "mf-replay-concurrency"; for (i = 0; i < 100000; i++) print "other-machine-" i }'"'"'\nfi\nexec "%s/bin/limactl" "$@"\n' \
+  "$tmp" "$tmp" > "$tmp/lima-pipe-bin/limactl"
+printf '#!/bin/sh\nif [ "$*" = "list -q" ]; then echo "$*" >> "%s/limactl.log"; echo "limactl: stand-in failure" >&2; exit 1; fi\nexec "%s/bin/limactl" "$@"\n' \
+  "$tmp" "$tmp" > "$tmp/lima-fail-bin/limactl"
+chmod +x "$tmp/lima-pipe-bin/limactl" "$tmp/lima-fail-bin/limactl"
+# The stand-in is a fair adversary: a reader that leaves after the first line kills it.
+"$tmp/lima-pipe-bin/limactl" list -q | head -n 1 > /dev/null
+killed=${PIPESTATUS[0]}
+PATH="$tmp/lima-pipe-bin:$PATH" run lima-long-list "echo fake bench; $done" --quick
+s=$?
+[ "$killed" != 0 ] && grep -q "fake bench" "$tmp/vm-lima-long-list/results-quick/console.log"
+expect "control: a machine listed first by a limactl then killed by SIGPIPE is found, not created" 0 "$s" $?
+PATH="$tmp/lima-fail-bin:$PATH" run lima-list-failed "echo fake bench; $done" --quick
+s=$?
+grep -q "refusing to run: limactl list failed" "$tmp/out-lima-list-failed" && [ ! -e "$tmp/vm-lima-list-failed/rc" ]
+expect "run whose limactl list fails refused before the VM, no machine created" 2 "$s" $?
+
 # No run may leave its census samples behind.
-if find "$tmp/tmpdir" -mindepth 1 | grep -q .; then
+if [ -n "$(find "$tmp/tmpdir" -mindepth 1)" ]; then
   echo "FAIL census samples left behind:"; ls -A "$tmp/tmpdir"
   failed=1
 fi

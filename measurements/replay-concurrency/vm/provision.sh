@@ -20,9 +20,10 @@ if ! sudo grep -q 'replay-concurrency' "$HBA"; then
   sudo sed -i '1i # replay-concurrency: trust on loopback\nhost bench bench 127.0.0.1/32 trust' "$HBA"
   sudo systemctl restart postgresql
 fi
-sudo -u postgres psql -qtAc "SELECT 1 FROM pg_roles WHERE rolname='bench'" | grep -q 1 ||
+# Outputs are read whole, never piped to grep -q (test/pipe-guard.sh says why).
+[ "$(sudo -u postgres psql -qtAc "SELECT 1 FROM pg_roles WHERE rolname='bench'")" = 1 ] ||
   sudo -u postgres psql -qc "CREATE ROLE bench LOGIN"
-sudo -u postgres psql -qtAc "SELECT 1 FROM pg_database WHERE datname='bench'" | grep -q 1 ||
+[ "$(sudo -u postgres psql -qtAc "SELECT 1 FROM pg_database WHERE datname='bench'")" = 1 ] ||
   sudo -u postgres psql -qc "CREATE DATABASE bench OWNER bench"
 psql -h 127.0.0.1 -U bench bench -qc "
 CREATE TABLE IF NOT EXISTS orders (
@@ -39,7 +40,7 @@ CGO_ENABLED=0 go build -trimpath -o "$BIN/goffsets" ./cmd/goffsets
 gcc -O2 -Wall -fPIC -shared -U_FORTIFY_SOURCE -o "$BIN/libctl.so" "$SRC/ctl/preload.c" -ldl -lpthread
 gcc -O2 -Wall -o "$BIN/tracer" "$SRC/ctl/tracer.c"
 cp "$SRC/py/service.py" "$BIN/service.py"
-file "$BIN/service-go" | grep -q 'statically linked' || { echo "service-go is not static" >&2; exit 1; }
+[[ $(file "$BIN/service-go") == *'statically linked'* ]] || { echo "service-go is not static" >&2; exit 1; }
 # Where the tracer finds the M and its generator state in this build of the
 # service (field offsets from its DWARF data; goffsets fails if one is missing).
 "$BIN/goffsets" "$BIN/service-go" > "$BIN/service-go.goff"

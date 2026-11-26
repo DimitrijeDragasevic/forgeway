@@ -14,15 +14,15 @@
 # Exit status: the bench's (0, or 1 when a check of vm/analysis.py failed);
 # 2 refused before the VM is touched (a stray test variable, a full run off
 # mains power, with uncommitted changes, or whose first census of the host's
-# virtual machines failed); 3 the host slept during the run; 4 the bench passed
-# the time limit; 5 the code in the VM is not the code hashed on the host,
-# before or after the bench; 8 the output could not be copied out of the VM;
-# 7 the bench did not finish (an exit status other than 0 or 1, or no
-# summary.json); 6 the output names the local user; 9 (a full run only) the
-# census found a virtual machine new since the start, the other virtual
-# machines over its CPU limit, or a census sample that failed. When more than
-# one applies, the first in that order is given. With 3 to 9 the output is kept
-# in results*.incoming/, not results*/.
+# virtual machines failed; any run whose limactl list failed); 3 the host
+# slept during the run; 4 the bench passed the time limit; 5 the code in the
+# VM is not the code hashed on the host, before or after the bench; 8 the
+# output could not be copied out of the VM; 7 the bench did not finish (an
+# exit status other than 0 or 1, or no summary.json); 6 the output names the
+# local user; 9 (a full run only) the census found a virtual machine new since
+# the start, the other virtual machines over its CPU limit, or a census sample
+# that failed. When more than one applies, the first in that order is given.
+# With 3 to 9 the output is kept in results*.incoming/, not results*/.
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 HERE=$(dirname "$SELF")
@@ -122,14 +122,23 @@ census() {
   printf '%s\n' "$c" >> "$CENSUS_SAMPLES"
 }
 
+# Lima's machines, read whole before they are searched: grep -q on a pipe from
+# limactl stops at the first match, limactl can then die of SIGPIPE, and
+# pipefail would turn that into "not listed" and create a machine that exists.
+# A listing that fails cannot show whether the machine exists, so the run is
+# refused. In a test run (RC_TEST_VM) limactl is test/exits.sh's stand-in.
+if ! LIMA_VMS=$(limactl list -q 2>/dev/null); then
+  echo "refusing to run: limactl list failed, so it cannot show whether $VM exists" >&2
+  exit 2
+fi
+if ! grep -qx -- "$VM" <<<"$LIMA_VMS"; then
+  limactl create --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 \
+    --mount-none --plain --tty=false template://ubuntu-26.04
+fi
 if [ -n "$FAKE" ]; then
   in_vm() { HOME="$FAKE" bash -c "$1"; }
   DEST="$FAKE/$(basename "$DEST")"
 else
-  if ! limactl list -q 2>/dev/null | grep -qx "$VM"; then
-    limactl create --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 \
-      --mount-none --plain --tty=false template://ubuntu-26.04
-  fi
   if [ "$(limactl list --format '{{.Status}}' "$VM")" != Running ]; then
     limactl start --tty=false "$VM"
   fi
