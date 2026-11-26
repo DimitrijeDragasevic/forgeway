@@ -159,12 +159,43 @@ Stage A is built while slices 1 to 4 finish. Stages B to D are built while the r
 
 **Measure.** Per differing replay exactly one label (thread, draws, mixed, unattributed, unobserved), and per connection the order, M and state at both points as same/differs; per load replay the differing fields as moved/new/changed, `seq`, reads and database rows. Checks: control held including no read past the log, recordings unchanged, startup options pinned, no GC cycle at startup, samples aligned, in flight at both the load tool and the service, every client key read, every load replay answered, keyed-c1 identical.
 
+## Slice 10: fork-filesystems
+
+**Question.** Slice 1's block-sharing forks on XFS with reflink, on ZFS and on Btrfs, in one VM at equal work: which gives the lowest disk cost after the same writes, and what does each cost at the fork and in time to first answer?
+
+**Subject.** Slice 1's pgbench subject (`pgbench-1gb`, scale 68; quick `pgbench-q1`, scale 5) and golden copy, on one Lima VM `mf-fork-filesystems` of slice 1's image and shape (Ubuntu 24.04 arm64, vz, 4 CPUs, 4 GiB, 20 GiB root). It has four raw data disks:
+
+- XFS (`mkfs.xfs -m reflink=1,rmapbt=0`, 4 KiB blocks, noatime);
+- a WAL filesystem made the same way;
+- a ZFS pool (ashift 12, compression off, atime off, ARC max 1 GiB);
+- Btrfs made as slice 1 made it (`-m single -d single`, `noatime,max_inline=0`, no compression).
+
+Provisioning refuses the run when ZFS (`modprobe zfs`, userland and module versions matching), XFS reflink or Btrfs is not as required.
+
+**Methods.** Five configurations, each with a fork unit and a never-forked baseline under `idle_ckpt`:
+
+- `btrfs_snap`: a subvolume snapshot;
+- `btrfs_reflink` and `xfs`: `cp -a --reflink=always` of the running data directory;
+- `zfs8k` and `zfs128k`: snapshot and clone, with recordsize 8K or 128K on the source and the clone.
+
+WAL is on its own filesystem and is reflink-copied inside the timed fork. There are 5 repetitions (quick 2) in a rotated order, after one unrecorded warm-up per configuration.
+
+**Measure.** Every unit runs the same work: `pgbench -n -c 4 -j 4 -t N`, with N = 30,000 per client (quick 9,000), about the size of slice 1's `-T60` load. Btrfs is measured again here at `-t N`, so its figures are not directly comparable with slice 1's. For each fork and baseline the slice records:
+
+- the disk cost after the writes, as allocated bytes from each filesystem's own reading: XFS from its free-space btrees, with statfs as a cross-check; ZFS from the pool's `allocated` after `zpool sync`, with the clone's used and written; Btrfs from `btrfs filesystem df` data plus metadata and system;
+- the fork's exclusive bytes;
+- time to first answer;
+- the write test's transactions, elapsed time and tps, and the WAL it wrote.
+
+**Checks.** Slice 1's rules for these units, plus the XFS cross-check, no fork file left after the drop, noise floors, and no write test (fork or source) at or above the checkpoint trigger computed from the recorded `max_wal_size`, `checkpoint_completion_target` and `wal_segment_size`. Any failure fails the run.
+
+**Other VMs.** The census takes `mf-fork-filesystems` as its own machine. It samples before the VM starts, at bench start, at each poll and at the end. A failed first sample refuses a full run; new-vm, other-vm-cpu or census-failed reject it.
+
 ## Follow-up measurements
 
 Questions that the slices raised and do not answer. None is started.
 
 - **Restore beside a stated load.** Slice 2's final run is made with the machine to itself. Series made while other measurement machines were running showed copies whose vCPU waited for a CPU, and one copy that took 115 seconds to answer; a run alone cannot show either. The same series beside a load of known size, to give the time to first answer against how busy the host is.
-- **Fork cost on other filesystems.** Slice 1 measures block-sharing forks on Btrfs, which keeps a partly overwritten extent allocated. The same methods on XFS with reflink and on ZFS, to see which gives the lowest disk cost after writes.
 
 ## Order and status
 
@@ -182,6 +213,7 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | browser-animation | harness, README and offline tests merged; reviewed (3 important and 4 minor findings fixed); to run on its own VM `mf-browser-animation`: a quick run, then the final full run alone |
 | restore-network | harness, README and offline tests merged; reviewed (7 important findings and the re-review's nits fixed); to run on its own VM `mf-restore-network`: a quick run, then the final full run alone |
 | replay-concurrency | harness, README and offline tests merged; reviewed (8 important findings and 6 nits fixed, then the re-review's leak-check finding); to run on its own VM `mf-replay-concurrency`: a quick run, then the final full run alone |
+| fork-filesystems | harness, README and offline tests merged (Btrfs, XFS and ZFS in one VM at equal work `-t N`, with the census wired in); reviewed (three rounds, findings fixed); to run on its own VM `mf-fork-filesystems`: a quick run (the first test of `modprobe zfs` in a vz guest), then the final full run alone |
 | real-app leak rule | merged: ordinary words pass the leak check by a rule shared by every application (host word list and plurals, `generic-words.txt`, keys named after a generic word), so the real profile passes with its allow list emptied; of its 1,061 catalog names 987 are checked (989 with the allow list); reviewed, two rounds narrowing the rule; not yet used by a VM run |
-| vm-census | shared helper merged and wired into browser-animation, restore-network and replay-concurrency; reviewed (1 important finding and nits fixed); a helper that exits without printing its own failed line is recorded as a failed sample in all three, so the run is rejected instead of joining the intervals across it; not yet run against a real VM |
+| vm-census | shared helper merged and wired into browser-animation, restore-network, replay-concurrency and fork-filesystems; reviewed (1 important finding and nits fixed); a helper that exits without printing its own failed line is recorded as a failed sample in all three, so the run is rejected instead of joining the intervals across it; not yet run against a real VM |
 | Final runs alone, index written | record-replay, compute-fork, browser-determinism and real-app stages A, C and D made; database-fork and real-app stage B to come; index (`measurements/README.md`) written for the merged slices, database-fork and stage B marked not yet merged; finished after the last merge |

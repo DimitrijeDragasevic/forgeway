@@ -1,0 +1,32 @@
+# Lima VM for the fork-filesystems measurement (created by run.sh as "mf-fork-filesystems").
+# The image and shape of database-fork's mf-database-fork: Ubuntu 24.04, vz, 4 CPUs, 4 GiB, 20 GiB root, plain mode.
+base:
+- template:_images/ubuntu-24.04
+vmType: vz
+arch: aarch64
+cpus: 4
+memory: 4GiB
+disk: 20GiB
+# No guest agent, so nothing steps the guest's clock.
+plain: true
+# No host directories: the code goes in and the results come out through limactl shell.
+mounts: []
+containerd:
+  system: false
+  user: false
+# One raw disk per filesystem, made by run.sh with the sizes in vm/disks.conf. Lima neither formats nor mounts them
+# (vm/filesystems.py formats them; a ZFS pool makes partitions, which Lima would otherwise try to mount).
+# These names must be vm/disks.conf's, in its order; run.sh refuses a run otherwise.
+additionalDisks:
+- name: mf-fork-filesystems-xfs
+  format: false
+  mount: false
+- name: mf-fork-filesystems-wal
+  format: false
+  mount: false
+- name: mf-fork-filesystems-zfs
+  format: false
+  mount: false
+- name: mf-fork-filesystems-btrfs
+  format: false
+  mount: false
