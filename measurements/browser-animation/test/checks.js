@@ -38,10 +38,10 @@ caught(M.series(5).filter(r => !(r.page === 'keyframes' && r.variant === 'unstep
   caught(s, /keyframes: every run of the unstepped control failed/, 'an unstepped control whose every run failed fails'); }
 
 // --- failed runs: at most max(1, 5%) per cell
-{ const s = M.series(5); Object.assign(cellOf(s, 'still', 'commit')[1], { error: 'boom' });
+{ const s = M.series(5); Object.assign(cellOf(s, 'still', 'init')[1], { error: 'boom' });
   assert.deepStrictEqual(failures(check(s)), []); pass('one failed run in a cell of 5 is within the limit'); }
-{ const s = M.series(5); for (const r of cellOf(s, 'still', 'commit').slice(1, 3)) r.error = 'boom';
-  caught(s, /still\|commit: 2 failed runs, more than 1; first: boom/, 'two failed runs in a cell of 5 fail'); }
+{ const s = M.series(5); for (const r of cellOf(s, 'still', 'init').slice(1, 3)) r.error = 'boom';
+  caught(s, /still\|init: 2 failed runs, more than 1; first: boom/, 'two failed runs in a cell of 5 fail'); }
 assert.strictEqual(K.failLimit(100), 5); assert.strictEqual(K.failLimit(5), 1);
 pass('the failure limit is max(1, 5% of the runs)');
 
@@ -51,10 +51,10 @@ pass("a correct series' browser version is the one its runs report");
 { const s = M.series(5); cellOf(s, 'still', 'base')[2].browser = 'Chromium 160.0.1.0';
   caught(s, /the runs launched 2 browser versions, not one: Chromium 159\.0\.8154\.6, Chromium 160\.0\.1\.0/, 'runs that launched two browser versions fail');
   assert.strictEqual(K.browserVersion(s), null); pass('a series of two browser versions has no browser version'); }
-{ const s = M.series(5); cellOf(s, 'keyframes', 'commit')[1].browser = null;
-  caught(s, /successful runs without a browser version: keyframes\|commit run 1/, 'a successful run without a browser version fails');
+{ const s = M.series(5); cellOf(s, 'keyframes', 'init')[1].browser = null;
+  caught(s, /successful runs without a browser version: keyframes\|init run 1/, 'a successful run without a browser version fails');
   assert.strictEqual(K.browserVersion(s), null); }
-{ const s = M.series(5); Object.assign(cellOf(s, 'keyframes', 'commit')[1], { error: 'launch failed', browser: null });
+{ const s = M.series(5); Object.assign(cellOf(s, 'keyframes', 'init')[1], { error: 'launch failed', browser: null });
   assert.deepStrictEqual(failures(check(s)), []); assert.strictEqual(K.browserVersion(s), M.BROWSER);
   pass('a failed run without a browser version leaves the series its version'); }
 
@@ -63,21 +63,21 @@ pass("a correct series' browser version is the one its runs report");
   caught(s, /runs that share one browser session, so their hashes are not a comparison across sessions: keyframes\|unstepped run 0 and/,
     'two runs that report the same session (boot, pid and start time) fail'); }
 { const s = M.series(5); s[4].session = null;
-  caught(s, /successful runs without a browser session: still\|commit run 0/, 'a successful run without a session fails'); }
+  caught(s, /successful runs without a browser session: still\|init run 0/, 'a successful run without a session fails'); }
 // the per-cell requirement on its own: one successful run (one session), the other failed before it had a browser;
 // no two runs share a session, so only the per-cell check can catch it
-{ const s = M.series(2); const r1 = cellOf(s, 'keyframes', 'commit')[1]; Object.assign(r1, { error: 'launch failed', session: null });
-  const f = caught(s, /keyframes\|commit: successful runs from 1 browser session\(s\); a cell needs at least 2/, 'a cell whose outcomes all come from one session fails', 2);
+{ const s = M.series(2); const r1 = cellOf(s, 'keyframes', 'init')[1]; Object.assign(r1, { error: 'launch failed', session: null });
+  const f = caught(s, /keyframes\|init: successful runs from 1 browser session\(s\); a cell needs at least 2/, 'a cell whose outcomes all come from one session fails', 2);
   assert.ok(!f.some(l => /share one browser session/.test(l)), 'the single-session cell is caught by the per-cell check, not the duplicate check');
   pass('the single-session cell is caught without any duplicate session'); }
 // a whole cell run in one browser process: caught both ways
 { const s = M.series(5); const c = cellOf(s, 'still', 'base'); for (const r of c) r.session = { ...c[0].session };
   caught(s, /still\|base: successful runs from 1 browser session\(s\)/, 'a cell whose every run came from one process fails'); }
 // the same pid with different start times: two processes, so two sessions
-{ const s = M.series(5); const c = cellOf(s, 'keyframes', 'commit');
+{ const s = M.series(5); const c = cellOf(s, 'keyframes', 'init');
   c.forEach((r, i) => { r.session = { boot: 'boot-1', pid: 4242, start: String(70000 + i), key: `boot-1:4242:${70000 + i}` }; });
   assert.deepStrictEqual(failures(check(s)), []);
-  const sum = K.summarize(s, { runs: 5, tag: 'quick' }).cells.find(x => x.page === 'keyframes' && x.variant === 'commit');
+  const sum = K.summarize(s, { runs: 5, tag: 'quick' }).cells.find(x => x.page === 'keyframes' && x.variant === 'init');
   assert.strictEqual(sum.sessions, 5);
   pass('runs that share a pid but have different start times count as separate sessions'); }
 // the same pid and start time in another boot of the VM: another process
@@ -86,24 +86,34 @@ pass("a correct series' browser version is the one its runs report");
   assert.deepStrictEqual(failures(check(s)), []); pass('the same pid and start time in different boots count as separate sessions'); }
 
 // --- frameTimeTicks follow the variant
-{ const s = M.series(5); const r = cellOf(s, 'keyframes', 'commit')[2]; r.frames = r.frames.map(f => ({ ...f, ticks: r.baseMs + 1024 + f.k * 16 }));
-  caught(s, /keyframes\|commit: 1 runs whose frames do not follow the variant; run 2: frame 1 sent frameTimeTicks 5040\.25, not 4018\.75/,
-    'a commit-variant run stepped from the virtual-time base instead of the commit fails'); }
-{ const s = M.series(5); const r = cellOf(s, 'keyframes', 'commit')[0]; r.frames = r.frames.map(f => ({ ...f, ticks: r.commitMs + (f.k - 1) * 16 }));
-  caught(s, /keyframes\|commit: .*frame 1 sent frameTimeTicks 4002\.75, not 4018\.75/, 'a commit-variant run off by one step (frame k at commit + (k-1) × 16) fails'); }
-{ const s = M.series(5); const r = cellOf(s, 'keyframes', 'commit')[0]; r.frames[40] = { ...r.frames[40], ticks: r.frames[40].ticks + 0.5 };
-  caught(s, /keyframes\|commit: .*frame 41 sent/, 'a commit-variant run whose capture frame alone is off fails'); }
-{ const s = M.series(5); cellOf(s, 'still', 'commit')[0].commitMs = null;
-  caught(s, /still\|commit: .*run 0: no commit timestamp/, 'a successful commit-variant run without a commit timestamp fails'); }
-{ const s = M.series(5); const r = cellOf(s, 'keyframes', 'base')[1]; r.frames = r.frames.map(f => ({ ...f, ticks: r.commitMs + f.k * 16 }));
-  caught(s, /keyframes\|base: .*run 1: frame 1 sent frameTimeTicks 4018\.75, not 5040\.25/, 'a base-variant run stepped from the commit fails'); }
+{ const s = M.series(5); const r = cellOf(s, 'keyframes', 'init')[2]; r.frames = r.frames.map(f => ({ ...f, ticks: r.baseMs + 1024 + f.k * 16 }));
+  caught(s, /keyframes\|init: 1 runs whose frames do not follow the variant; run 2: frame 1 sent frameTimeTicks 5040\.25, not 4018\.75/,
+    'an init-variant run stepped from the virtual-time base instead of the init event fails'); }
+{ const s = M.series(5); const r = cellOf(s, 'keyframes', 'init')[0]; r.frames = r.frames.map(f => ({ ...f, ticks: r.initMs + (f.k - 1) * 16 }));
+  caught(s, /keyframes\|init: .*frame 1 sent frameTimeTicks 4002\.75, not 4018\.75/, 'an init-variant run off by one step (frame k at init + (k-1) × 16) fails'); }
+{ const s = M.series(5); const r = cellOf(s, 'keyframes', 'init')[0]; r.frames[40] = { ...r.frames[40], ticks: r.frames[40].ticks + 0.5 };
+  caught(s, /keyframes\|init: .*frame 41 sent/, 'an init-variant run whose capture frame alone is off fails'); }
+{ const s = M.series(5); cellOf(s, 'still', 'init')[0].initMs = null;
+  caught(s, /still\|init: .*run 0: no init timestamp/, 'a successful init-variant run without an init timestamp fails'); }
+{ const s = M.series(5); const r = cellOf(s, 'keyframes', 'base')[1]; r.frames = r.frames.map(f => ({ ...f, ticks: r.initMs + f.k * 16 }));
+  caught(s, /keyframes\|base: .*run 1: frame 1 sent frameTimeTicks 4018\.75, not 5040\.25/, 'a base-variant run stepped from the init event fails'); }
 { const s = M.series(5); const r = cellOf(s, 'still', 'unstepped')[0]; r.frames[5] = { ...r.frames[5], ticks: 9999 };
   caught(s, /still\|unstepped: .*frame 6 sent frameTimeTicks 9999; this variant sends none/, 'an unstepped run that sends frameTimeTicks fails'); }
 { const s = M.series(5); cellOf(s, 'keyframes', 'base')[0].frames.pop();
   caught(s, /keyframes\|base: .*run 0: 40 frames, not 41/, 'a run with a frame missing fails'); }
 // a failed run is not judged on its frames (it may have stopped before them)
-{ const s = M.series(5); Object.assign(cellOf(s, 'keyframes', 'commit')[0], { error: 'no commit', frames: [], commitMs: null });
+{ const s = M.series(5); Object.assign(cellOf(s, 'keyframes', 'init')[0], { error: 'no init', frames: [], initMs: null });
   assert.deepStrictEqual(failures(check(s)), []); pass('a failed run is not judged on its frames'); }
+
+// --- the init anchor's offset from the base: reported for every init cell, whatever its value, and never a failure
+{ const s = M.series(5); const r = cellOf(s, 'keyframes', 'init')[2]; r.initMs = M.BASE_MS + 700;
+  r.frames = r.frames.map(f => ({ ...f, ticks: r.initMs + f.k * 16 })); cellOf(s, 'still', 'init')[0].error = 'boom';
+  const lines = check(s);
+  assert.deepStrictEqual(failures(lines), []);
+  assert.ok(lines.includes('check ok: keyframes|init: init − base (ms), reported, not limited: 2.500 in 4 runs, 700.000 in 1 runs'), lines.join('\n'));
+  assert.ok(lines.includes('check ok: still|init: init − base (ms), reported, not limited: 2.500 in 4 runs'), lines.join('\n'));
+  assert.ok(!lines.some(l => /\|(unstepped|base): init − base/.test(l)));
+  pass("checks.txt reports each init cell's init − base over its successful runs, and an unusual value fails nothing"); }
 
 // --- the still page
 { const s = M.series(5); cellOf(s, 'still', 'base')[3].shot = M.sha('other png');
@@ -124,7 +134,7 @@ pass("a correct series' browser version is the one its runs report");
   assert.deepStrictEqual(cell.stats.all.groups.slice(0, 2).map(g => [g.shot, g.dom]),
     [[M.sha(M.shotText('keyframes', 'unstepped')), M.sha(M.domText('keyframes'))], [M.sha('frame b'), M.sha(M.domText('keyframes'))]]);
   assert.strictEqual(sum.sessions.length, s.length);
-  assert.deepStrictEqual(cell.commitOffsetMs, [{ value: '2.500', runs: 4 }]);
+  assert.deepStrictEqual(cell.initOffsetMs, [{ value: '2.500', runs: 4 }]);
   pass('summary.json holds the digests, runs and sessions of every group, a failed run as a group of its own'); }
 
 // --- the session identity from /proc

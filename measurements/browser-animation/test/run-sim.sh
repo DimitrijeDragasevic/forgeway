@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Usage (on the host, by hand, from a clean checkout; needs bash and git, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
-# slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, and for the ps and lsof
-# that the census of the host's virtual machines reads: an accepted run replaces its
+# slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, for the ps and lsof
+# that the census of the host's virtual machines reads, and for the id and scutil of the leak check: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
 # sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once,
 # leaving no process of it (a census sample in progress included), and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
 # by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
 # Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit or on a failed
-# census sample, refuses one whose first census sample fails, and only records in a quick run. Exits 1 if any scenario
+# census sample, refuses one whose first census sample fails, and only records in a quick run; an output that names
+# the host user or the host or holds a home path is rejected, as is a run whose leak check could not run. Exits 1 if any scenario
 # fails.
 unset BA_TEST_SAMPLE_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
@@ -55,6 +56,14 @@ case "$1" in
           long-slow-census) touch $F/psslow; echo $$ > $F/measure-pid; exec sleep 20 ;;  # the same, census samples of 3 s
         esac
         mkdir -p $F/out; echo new > $F/out/table.md; echo '{}' > $F/out/summary.json
+        # STUB_LEAK=N: an output that holds leak pattern N of run.sh (the stand-in id and scutil give 1 and 2), pattern
+        # 1 in other case, pattern 4 in a nested file
+        case "${STUB_LEAK:-}" in
+          1) echo "browser: /x/SimUser.guest/pw" > $F/out/versions.txt ;;
+          2) echo "built on sim-host" > $F/out/versions.txt ;;
+          3) echo "at /Users/x" > $F/out/versions.txt ;;
+          4) mkdir -p $F/out/examples/a; echo "<p>/home/x</p>" > $F/out/examples/a/dom.html ;;
+        esac
         case "${STUB_CHECKS:-ok}" in
           fail) echo "CHECK FAILED: x" > $F/out/checks.txt; exit 1 ;;
           tests-fail) rm -f $F/out/checks.txt $F/out/table.md; echo "failures: 1" > $F/out/tests.txt; exit 1 ;;  # stops before the series
@@ -106,6 +115,18 @@ cat > "$W/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
 if [ "$*" = "-t ${LIMA_HOME:-$HOME/.lima}/mf-browser-animation/disk" ] && [ "$(cat $STUB/state)" = Running ]; then echo 500; exit 0; fi
 exit 1
+EOF
+# id -un and scutil --get LocalHostName, for run.sh's leak check: a user and a host name the stand-in outputs can hold;
+# STUB_NONAME makes the host name unreadable. Any other call: the real command.
+cat > "$W/bin/id" <<'EOF'
+#!/usr/bin/env bash
+if [ "$*" = -un ]; then echo simuser; else exec /usr/bin/id "$@"; fi
+EOF
+cat > "$W/bin/scutil" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = "--get LocalHostName" ] || exec /usr/sbin/scutil "$@"
+if [ -n "${STUB_NONAME:-}" ]; then echo "LocalHostName: not set" >&2; exit 1; fi
+echo sim-host
 EOF
 cat > "$W/bin/caffeinate" <<'EOF'
 #!/usr/bin/env bash
@@ -172,6 +193,18 @@ expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = host-slept ]
 # writer with SIGPIPE, and under pipefail the sleep would be missed and the run accepted
 name=host-slept-many-entries; setup_repo $name; old_results; run $name 3 "" STUB_SLEPT=3000
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = host-slept ] && [ "$(grep -c "Entering Sleep" $H/.rejected/*/host-power.txt)" = 3000 ]'
+# an output naming the host user, the host, or a home directory is rejected, in a full and in a quick run; the run's
+# messages name the file and the pattern's number, never the text matched
+for n in 1 2 3 4; do
+  name=leak-pattern-$n; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=$n
+  expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && ! grep -qiE "simuser|sim-host|/Users/x|/home/x" $W/$name.out'
+done
+expect 'grep -q "^leak: versions.txt holds pattern 3$" $W/leak-pattern-3.out && grep -q "^leak: examples/a/dom.html holds pattern 4$" $W/leak-pattern-4.out'
+name=leak-in-a-quick-run; setup_repo $name; run $name 3 --quick STUB_LEAK=2
+expect '[ ! -e $H/.quick-results ] && [ "$(rejected)" = leak ] && grep -q "^leak: versions.txt holds pattern 2$" $W/$name.out'
+# a pattern that cannot be read: the check did not run, and the run is rejected
+name=leak-check-failed; setup_repo $name; old_results; run $name 3 "" STUB_NONAME=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak-check-failed ] && grep -q "pattern 2 could not be read" $W/$name.out'
 name=not-alone-at-start; setup_repo $name; old_results; touch $F/others; run $name 5 ""
 expect '[ "$(cat $H/results/table.md)" = old ] && ! vm_started && clean && [ ! -e $H/.rejected ]'
 name=quick-not-refused-when-others-run; setup_repo $name; touch $F/others; run $name 0 --quick

@@ -1,6 +1,6 @@
 # Browser animation
 
-**Question.** Does a page with CSS `@keyframes` animations render identically, in its screenshot and its serialised page, on every run under Chromium's virtual time with frame control (`HeadlessExperimental.beginFrame`), when each frame's time is stepped from the navigation commit? And does that hold across separate browser processes, not only within one?
+**Question.** Does a page with CSS `@keyframes` animations render identically, in its screenshot and its serialised page, on every run under Chromium's virtual time with frame control (`HeadlessExperimental.beginFrame`), when each frame's time is stepped from the navigation's first lifecycle event (`init`) or from the virtual-time base? And does that hold across separate browser processes, not only within one?
 
 **Status.** The harness and its offline tests are written. No run has been made, so there are no results and `results/` does not exist yet.
 
@@ -16,7 +16,7 @@ Each page is run in three variants. They differ only in the `frameTimeTicks` tha
 | variant | frame k (1 to 41) is given |
 |---|---|
 | `unstepped` | no `frameTimeTicks`: Chromium takes the frame time from its own clock. This is the control. |
-| `commit` | commit + k × 16 ms, where commit is the timestamp of the navigation's `Page.lifecycleEvent` named `commit` |
+| `init` | init + k × 16 ms, where init is the timestamp of the navigation's `Page.lifecycleEvent` named `init`, its first lifecycle event. This build emits no event named `commit` ("What this does not cover"). |
 | `base` | base + 1024 + k × 16 ms, where base is the `virtualTimeTicksBase` that `Emulation.setVirtualTimePolicy` returns. This is the virtual time at which the frame is issued. The anchor is the one `measurements/browser-determinism/` uses, but the schedule is this slice's (below: no frame during the navigation), so this is not that slice's condition. |
 
 A cell is one page in one variant. A full run makes 100 runs per cell and a quick run 5, one run at a time.
@@ -28,12 +28,12 @@ Every run starts a browser process of its own (`runOne` in `harness/lib.js`):
 1. Start `chrome-headless-shell` with `--deterministic-mode` through Playwright's `chromium.launchServer`, which gives the process id, and drive it through `chromium.connect`. Record the version the browser reports (`browser.version()`); a browser that reports none fails the run. The context has a fixed viewport (800 × 600, scale 1), time zone `UTC` and locale `en-US`.
 2. Enable page lifecycle events and pause virtual time at a fixed epoch (2026-01-01 12:00 UTC); record the base it returns.
 3. Navigate, then grant 64 budgets of 16 ms (1024 ms of virtual time) under `pauseIfNetworkFetchesPending`, with no frame issued. The page must then be `complete` and carry its own title, or the run fails.
-4. Take the navigation's lifecycle events: those whose frame and loader are the ones `Page.navigate` returned. A `commit` run without a `commit` event fails here, before any frame, and names the events it saw.
+4. Take the navigation's lifecycle events: those whose frame and loader are the ones `Page.navigate` returned. An `init` run without an `init` event fails here, before any frame, and names the events it saw.
 5. Issue 41 frames, each after one more 16 ms budget, with `interval` 16. The 41st carries the PNG screenshot.
 6. Serialise the page (`page.content()`), then read diagnostics: `document.timeline.currentTime`, `performance.now()` and each animation's start and current time. They are read after both signals, so they cannot change them, and they are not compared.
 7. Close the browser and its server, whatever the outcome.
 
-Every variant runs this same schedule of budgets and frames; only the `frameTimeTicks` differ. The record of a run holds its session, the browser version, the base, the commit, the lifecycle events, the `frameTimeTicks` actually sent with each frame, the SHA-256 of the screenshot and of the serialised page, and the diagnostics; a failed run holds its error instead of the hashes.
+Every variant runs this same schedule of budgets and frames; only the `frameTimeTicks` differ. The record of a run holds its session, the browser version, the base, the `init` timestamp, the lifecycle events, the `frameTimeTicks` actually sent with each frame, the SHA-256 of the screenshot and of the serialised page, and the diagnostics; a failed run holds its error instead of the hashes.
 
 ## Sessions
 
@@ -49,7 +49,7 @@ For each cell, the runs are grouped by the exact SHA-256 of the screenshot, of t
 - the size of the largest group;
 - the number of distinct outcomes.
 
-It also reports, for each page and stepped variant, the largest group of each signal against the largest group of the `unstepped` control (`againstControl` in `summary.json`): `same` or `differs` when each side has one largest group; `tie` when a side has two or more groups of the largest size (among them a side whose every run is distinct), so that it has no largest group; `n/a` when a side has no successful run. It reports, for each cell, the offset commit − base in ms with the number of runs that had it.
+It also reports, for each page and stepped variant, the largest group of each signal against the largest group of the `unstepped` control (`againstControl` in `summary.json`): `same` or `differs` when each side has one largest group; `tie` when a side has two or more groups of the largest size (among them a side whose every run is distinct), so that it has no largest group; `n/a` when a side has no successful run. It reports, for each cell, the offset init − base in ms with the number of runs that had it (`initOffsetMs` in `summary.json`, the last column of `table.md`).
 
 ## Checks
 
@@ -61,18 +61,19 @@ It also reports, for each page and stepped variant, the largest group of each si
 - A cell has at most max(1, 5% of its runs) failed runs.
 - Every successful run has a session; no two runs share one; every cell's successful runs come from at least 2 sessions.
 - Every successful run reports a browser version, and all report the same one.
-- Every successful run sent 41 frames numbered 1 to 41, each with the `frameTimeTicks` its variant defines (none for `unstepped`), and a successful `commit` run has a commit timestamp.
+- Every successful run sent 41 frames numbered 1 to 41, each with the `frameTimeTicks` its variant defines (none for `unstepped`), and a successful `init` run has an `init` timestamp.
+- For each `init` cell, a `check ok:` line reports init − base over its successful runs. It is recorded, not limited: no value fails it.
 - Each variant of the `still` page gives one screenshot and one serialised page. A difference in `keyframes` is the measurement, not a failed check.
 
 ## Outputs
 
 An accepted run puts these files in `results/` (or `.quick-results/`):
 
-- `table.md`: the build; one row per cell with its failed runs, its sessions, the three measures for each signal and the commit offsets; then each stepped variant against the control.
+- `table.md`: the build; one row per cell with its failed runs, its sessions, the three measures for each signal and the init − base offsets; then each stepped variant against the control.
 - `summary.json`: per cell, the measures and every group with its digests, run count, member runs and session count; the comparison with the control; every session key; the build (`build`: the sources hash `run.sh` records in `source.txt`, the Node and Playwright versions, and the browser version the runs report from the browsers they launched, or null when they do not report one and the same).
 - `runs.jsonl`: one line per run.
 - `checks.txt` and `tests.txt` (the offline Node tests, run in the VM before the series).
-- `versions.txt`: the OS, Node and Playwright versions, the browser binary every run launches, the sources hash, the constants and the variant definitions.
+- `versions.txt`: the OS, Node and Playwright versions, the browser binary every run launches (its path under the VM user's home, written `~/`), the sources hash, the constants and the variant definitions.
 - `examples/<page>-<variant>/`: the screenshot and serialised page of the first run of each of the three largest groups, named with group size and run.
 - `measure.log`, `host-info.txt`, `host-power.txt` and `source.txt`.
 
@@ -105,28 +106,30 @@ measurements/browser-animation/test/offline.sh  # the offline tests; no browser 
 - Every run also takes a census of the Virtualization.framework virtual machines on the host, Colima's and Docker Desktop's included, with `../lib/vm-census.sh` (method, CPU limit and what it does not cover in `../lib/README.md`): before its machine starts, with each sample from the machine's start on, and at the end. Its anonymous report goes to `host-power.txt`. A full run whose first census sample fails refuses to start (exit 5), and a full run is rejected if a virtual machine appeared that was not there at the start, if the others together used more than the limit over a sample interval, or if a census sample failed. A quick run only records the census.
 - A full run refuses to start with uncommitted changes in `site/`, `harness/`, `test/`, `vm/`, `run.sh` or `../lib/vm-census.sh` (exit 2). The census helper is not in the sources hash; `source.txt` records its own SHA-256. In the VM, `vm/measure.sh` refuses `RUNS` for a full run, and refuses to run outside Linux (exit 2).
 - It holds `caffeinate -i` while it runs, and a run during which the host slept is rejected.
-- It creates the VM if it is missing and provisions it with `vm/provision.sh` (Node 22.11.0, Playwright 1.65.1, `chrome-headless-shell` only), which downloads once. It copies in the files git lists with `vm/sync.sh`, runs `vm/measure.sh`, copies the output out, and stops a VM it had to start.
+- A run whose output names the host user (`id -un`) or the host (`scutil --get LocalHostName`), both ignoring case, or holds `/Users/` or `/home/`, is rejected (`leak`): every text file of the output is searched, and the run's messages name the file and the pattern's number, never the text matched. A pattern that cannot be read or a search that fails rejects the run as `leak-check-failed`.
+- It creates the VM if it is missing and provisions it with `vm/provision.sh` (Node 22.11.0, Playwright 1.65.1, `chrome-headless-shell` only), which downloads once. The installers' output stays in the VM in `~/provision.log`; a failed step prints its end. It copies in the files git lists with `vm/sync.sh`, runs `vm/measure.sh`, copies the output out, and stops a VM it had to start.
 - An interrupted run exits 130, 143 or 129 and leaves the destination unchanged; a run that did not end leaves `.staging/`, and the next call refuses (exit 6) and says what to do.
 
-**Acceptance.** Output is collected in `.staging/`. A run is accepted only when every step and every check passed, the host did not sleep and, for a full run, no other machine ran and the census passed. An accepted run replaces the destination through the `.accepting` journal and `.replaced/`. Any other run goes to `.rejected/<time>-<reason>/` (git-ignored), with the reason `checks-failed`, `step-failed` (a failed offline test among them), `copy-failed`, `host-slept`, `not-alone`, `sample-failed`, `new-vm`, `other-vm-cpu`, `census-failed` or `replacement-in-progress`, and `run.sh` exits 3.
+**Acceptance.** Output is collected in `.staging/`. A run is accepted only when every step and every check passed, the host did not sleep, the output names no user, host or home directory and, for a full run, no other machine ran and the census passed. An accepted run replaces the destination through the `.accepting` journal and `.replaced/`. Any other run goes to `.rejected/<time>-<reason>/` (git-ignored), with the reason `checks-failed`, `step-failed` (a failed offline test among them), `copy-failed`, `host-slept`, `leak`, `leak-check-failed`, `not-alone`, `sample-failed`, `new-vm`, `other-vm-cpu`, `census-failed` or `replacement-in-progress`, and `run.sh` exits 3.
 
 ## Tests
 
 `test/offline.sh` runs the following and exits 1 if any fails. `--node` runs the Node tests only, as `vm/measure.sh` does.
 
 - `test/checks.js`: each check catches its bad case in a made-up series (`test/made-up.js`), among them a cell whose outcomes come from one session, and two runs that share a process id but not a start time counting as two sessions; the session key read from a stand-in `/proc`; runs of two browser versions, or a successful run without one.
-- `test/run-one.js`: the driver against a stand-in browser and CDP session: the `frameTimeTicks` of each variant, one schedule for all variants with no frame during navigation, the commit of the navigation's own loader and main frame (each other lifecycle event at a timestamp of its own, so an anchor on load, an earlier loader's commit or a subframe's gives another value), the browser version read from the launched browser, the failures, and the browser closed in every case.
+- `test/run-one.js`: the driver against a stand-in browser and CDP session: the `frameTimeTicks` of each variant, one schedule for all variants with no frame during navigation, the `init` event of the navigation's own loader and main frame (each other lifecycle event at a timestamp of its own, so an anchor on load, an earlier loader's `init` or a subframe's gives another value), the browser version read from the launched browser, the failures, and the browser closed in every case.
 - `test/analyze-compare.js`: `analyze.js` end to end on made-up files, including the build it requires and ties for the largest group, and each refusal and finding of `compare.js`, including a different build and the boots line.
 - `test/pipe-guard.sh`: no shell script of the slice pipes a command into `grep -q`. Under `pipefail` the writer can die of SIGPIPE once `grep -q` has matched and left, and the pipeline then fails. The guard first proves it flags the bad forms and passes the safe ones.
-- `test/run-sim.sh`: `run.sh` against stand-ins for `limactl`, `pmset`, `caffeinate`, `ps` and `lsof`: acceptance, rejections (the census's among them, and a host sleep logged in more entries than a pipe holds), refusals, interrupts (after which no process of the run is left, a census sample in progress included), the sync file list, and the sources hash passed to `vm/measure.sh`.
+- `test/run-sim.sh`: `run.sh` against stand-ins for `limactl`, `pmset`, `caffeinate`, `ps`, `lsof`, `id` and `scutil`: acceptance, rejections (the census's among them, a host sleep logged in more entries than a pipe holds, each of the four leak patterns, and a leak pattern that cannot be read), refusals, interrupts (after which no process of the run is left, a census sample in progress included), the sync file list, and the sources hash passed to `vm/measure.sh`.
 - `../lib/test-vm-census.sh`: the tests of the census helper `run.sh` uses, so that a change to the helper that breaks them fails this slice's tests too.
 
 ## What this does not cover
 
-- No run has been made. Whether `chrome-headless-shell` emits a `Page.lifecycleEvent` named `commit` for the navigation under paused virtual time is not verified; if it does not, every `commit` run fails and the run is rejected, naming the events seen.
+- This build (159.0.8154.6) emits no `Page.lifecycleEvent` named `commit` for the navigation under paused virtual time: in the quick run of 2026-11-27 the navigation's loader gave `init`, `DOMContentLoaded`, `load`, `networkAlmostIdle` and `networkIdle`. The variant therefore anchors on the navigation's first lifecycle event, `init`. Whether `init` is Chromium's commit point is not verified.
+- In that quick run `init` fell at the base to 0.000 ms in every run, so `init` frame k was given base + k × 16 ms: the same frames at the same virtual times as `base`, with frame times 1024 ms behind the virtual time at which each is issued.
 - One machine, a Lima `vz` guest with software rendering, and one `chrome-headless-shell` build on arm64 Linux. Other builds, GPUs and machines are not tested.
 - Two pages: CSS `@keyframes` on four properties, one capture frame, 656 ms of virtual time after the 1024 ms granted for load. CSS transitions, the Web Animations API, `requestAnimationFrame`, video, canvas, images and fonts are not tested.
-- Whether the `commit` lifecycle timestamp is on the same virtual clock as `virtualTimeTicksBase` and the `frameTimeTicks` sent is not verified. The commit − base offset in `summary.json` shows what a run saw; nothing checks it.
+- Whether the lifecycle timestamps are on the same virtual clock as `virtualTimeTicksBase` and the `frameTimeTicks` sent is not verified. The init − base offset in `checks.txt` and `summary.json` shows what each run saw; no value fails a check.
 - `base` takes the anchor of `measurements/browser-determinism/` but not its frame schedule, so its results say nothing about that slice's condition.
 - That slice's request-order and console signals are not compared here; neither page has a script or a subresource.
 - All sessions of a series run in one boot of one VM. Equality across boots is shown only by `compare.js` on two series whose `comparison.md` says they ran in different boots.

@@ -37,7 +37,7 @@ const cellsOf = records => {
 // ("Variants") rather than taken from lib.js, so that a driver that steps from anywhere else is caught.
 function expectedTicks(variant, r, k) {
   if (variant === 'unstepped') return null;
-  if (variant === 'commit') return typeof r.commitMs === 'number' ? r.commitMs + k * L.FRAME_MS : undefined;
+  if (variant === 'init') return typeof r.initMs === 'number' ? r.initMs + k * L.FRAME_MS : undefined;
   if (variant === 'base') return typeof r.baseMs === 'number' ? r.baseMs + L.NAV_VT_MS + k * L.FRAME_MS : undefined;
   return undefined;
 }
@@ -45,7 +45,7 @@ function expectedTicks(variant, r, k) {
 function anchorProblem(r) {
   const n = L.SETTLE_FRAMES + 1;
   if (!Array.isArray(r.frames) || r.frames.length !== n) return `${(r.frames || []).length} frames, not ${n}`;
-  if (r.variant === 'commit' && typeof r.commitMs !== 'number') return 'no commit timestamp';
+  if (r.variant === 'init' && typeof r.initMs !== 'number') return 'no init timestamp';
   for (let i = 0; i < n; i++) {
     const f = r.frames[i], k = i + 1, want = expectedTicks(r.variant, r, k);
     if (f.k !== k) return `frame ${i} is numbered ${f.k}, not ${k}`;
@@ -55,6 +55,11 @@ function anchorProblem(r) {
   }
   return null;
 }
+
+// Values and their run counts, the most frequent first.
+const tally = vals => { const m = new Map(); for (const v of vals) m.set(v, (m.get(v) || 0) + 1); return [...m.entries()].map(([value, n]) => ({ value, runs: n })).sort((a, b) => b.runs - a.runs); };
+// Each run's init event minus the virtual-time base in ms, to 3 decimals ('none' without an init event), tallied.
+const initOffsets = runs => tally(runs.map(r => (typeof r.initMs === 'number' && typeof r.baseMs === 'number' ? (r.initMs - r.baseMs).toFixed(3) : 'none')));
 
 // The distinct browser versions the successful runs report (lib.js runOne reads each from the browser it launched).
 const browserVersions = records => [...new Set(records.filter(r => ok(r) && r.browser).map(r => r.browser))].sort();
@@ -134,6 +139,13 @@ function checkSeries(records, { runs, tag }) {
     else pass(`${c}: every run's frameTimeTicks follow the variant`);
   }
 
+  // the init anchor: its offset from the virtual-time base, in every successful run of an init cell. Reported, not
+  // limited (the README says what it means); a successful run without it fails above, in the frameTimeTicks check.
+  for (const c of expected.filter(c => c.endsWith('|init'))) {
+    const offs = initOffsets((cells.get(c) || []).filter(ok));
+    pass(`${c}: init − base (ms), reported, not limited: ${offs.length ? offs.map(o => `${o.value} in ${o.runs} runs`).join(', ') : 'no successful run'}`);
+  }
+
   // the still page: with nothing animated, one screenshot and one serialised page in every variant, or the screenshot
   // method itself varies and no difference on the animated page can be put down to its animations
   for (const p of L.PAGE_KEYS.filter(p => !L.PAGES[p].animated)) {
@@ -147,12 +159,11 @@ function checkSeries(records, { runs, tag }) {
   return lines;
 }
 
-// summary.json: per cell, the measures and every group's digests for each signal and for both together, the commit's
+// summary.json: per cell, the measures and every group's digests for each signal and for both together, the init event's
 // offset from the virtual-time base, and the animations' start times at capture; with every session key of the series,
 // so that compare.js can tell whether two series share a browser session.
 function summarize(records, { runs, tag }) {
   const cells = cellsOf(records);
-  const tally = vals => { const m = new Map(); for (const v of vals) m.set(v, (m.get(v) || 0) + 1); return [...m.entries()].map(([value, n]) => ({ value, runs: n })).sort((a, b) => b.runs - a.runs); };
   const out = [];
   for (const p of L.PAGE_KEYS) for (const v of L.VARIANT_KEYS) {
     const rs = cells.get(`${p}|${v}`) || [], good = rs.filter(ok);
@@ -160,7 +171,7 @@ function summarize(records, { runs, tag }) {
       page: p, variant: v, runs: rs.length, failed: rs.length - good.length,
       sessions: new Set(good.map(r => r.session && r.session.key).filter(Boolean)).size,
       stats: Object.fromEntries([...SIGNALS, 'all'].map(s => [s, signalStats(rs, s)])),
-      commitOffsetMs: tally(good.map(r => (typeof r.commitMs === 'number' ? (r.commitMs - r.baseMs).toFixed(3) : 'none'))),
+      initOffsetMs: initOffsets(good),
       animationStarts: tally(good.map(r => JSON.stringify(((r.probe && r.probe.animations) || []).map(a => a.start)))),
       errors: tally(rs.filter(r => !ok(r)).map(r => r.error)),
     });

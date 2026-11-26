@@ -3,7 +3,8 @@
 #   --quick   5 runs per page per variant, output in .quick-results/ (git-ignored)
 #   (none)    the full run: 100 runs per page per variant, output in results/ (committed)
 # There is no repeat mode: a later series is checked against results/ with harness/compare.js (README).
-# A run is accepted only when every step and every check passed and the host did not sleep during it; a full run
+# A run is accepted only when every step and every check passed, the host did not sleep during it, and its output
+# names no host user, host or home directory; a full run
 # also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at its end,
 # and when every one of those listings succeeded; and when the census of the Virtualization.framework virtual
 # machines on the host (../lib/vm-census.sh, at the start, with each sample and at the end) found no new one and the
@@ -262,6 +263,25 @@ if [ "$MODE" = full ]; then
   for r in $("$CENSUS" reasons "$VM" "$STAGE/.census" || echo census-failed); do reasons+=("$r"); done
 fi
 rm -f "$STAGE/.samples" "$STAGE/.census" "$STAGE/.started-vm"
+# Leaks: results are committed, and must not name the host's user or machine or a home directory (the VM's home is
+# /home/<host user>.guest). Every staged text file is searched for four fixed strings: 1 the host user name and 2 the
+# host's LocalHostName (both ignoring case), 3 "/Users/", 4 "/home/". A hit rejects the run (leak) and is listed by file
+# and pattern number only, never by the text it matched. A pattern that cannot be read, or a search that fails,
+# rejects it as leak-check-failed: a check that did not run shows nothing.
+leak_found='' leak_failed=''
+leak1=$(id -un 2>/dev/null) || leak1=
+leak2=$(scutil --get LocalHostName 2>/dev/null) || leak2=
+n=0
+for p in "$leak1" "$leak2" /Users/ /home/; do
+  n=$((n + 1))
+  if [ -z "$p" ]; then echo "leak check: pattern $n could not be read" >&2; leak_failed=1; continue; fi
+  if [ $n -le 2 ]; then opt=-rIliF; else opt=-rIlF; fi
+  r=0; hits=$(cd "$STAGE" && grep "$opt" -e "$p" -- .) || r=$?
+  if [ "$r" -gt 1 ]; then echo "leak check: the search for pattern $n failed" >&2; leak_failed=1; continue; fi
+  while IFS= read -r f; do [ -z "$f" ] || { echo "leak: ${f#./} holds pattern $n" >&2; leak_found=1; }; done <<<"$hits"
+done
+[ -z "$leak_found" ] || reasons+=(leak)
+[ -z "$leak_failed" ] || reasons+=(leak-check-failed)
 # An acceptance or replacement started by someone else during this run: this run is not accepted over it.
 [ ! -e "$JOURNAL" ] && [ ! -e "$OLD" ] || reasons+=(replacement-in-progress)
 if [ ${#reasons[@]} -gt 0 ]; then
