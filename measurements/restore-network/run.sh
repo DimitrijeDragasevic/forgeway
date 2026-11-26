@@ -11,18 +11,22 @@
 # VM, and results are copied back out into a temporary staging directory.
 #
 # A full run is refused before anything starts when Lima's machine list cannot
-# be read, when another measurement machine (mf-*) is Running, when the host
-# is not on mains power, when this directory has uncommitted changes, or when
-# versions.sh fails in the VM. It is rejected at the end when anything made its
-# timings untrustworthy: another mf-* machine Running in a sample or at the
+# be read, when another measurement machine (mf-*) is Running, when the first
+# census of the host's virtual machines fails, when the host is not on mains
+# power, when this directory or ../lib/vm-census.sh has uncommitted changes, or
+# when versions.sh fails in the VM. It is rejected at the end when anything made
+# its timings untrustworthy: another mf-* machine Running in a sample or at the
 # end, a sample whose machine list could not be read, a sampler that died or
 # left a gap of more than SAMPLE_GAP_MAX seconds, a failed machine list at the
-# end, a host sleep (or a sleep log that cannot be read), a failed measure.sh,
+# end, a virtual machine that the census found new since the start, the other
+# virtual machines over the census's CPU limit, a census sample that failed,
+# a host sleep (or a sleep log that cannot be read), a failed measure.sh,
 # or a failed check in summarize.py (a copy that did not answer, or a missing
 # reading, is counted, not a failure). It is also rejected when an output file
 # is missing or the output names the local user or the battery. A rejected run
 # leaves the output directory as it was, prints where its output stays, and
-# exits 1. A quick run notes the machine findings instead of rejecting on them.
+# exits 1. A quick run notes the machine and census findings instead of
+# rejecting on them.
 set -euo pipefail
 # A sleeping Mac pauses the VM, and every timing taken across the pause is
 # wrong, so the run holds the host awake (caffeinate is part of macOS). The
@@ -58,14 +62,17 @@ fi
 # under this directory (a full run needs 0, so its results name a commit), and
 # one SHA-256 over every tracked file of this directory outside results/ and
 # README.md, as they are copied in. Only those files are copied: the README
-# describes the method and is not run.
+# describes the method and is not run. The census helper (below) runs on the
+# host and judges the host, not the measurement: it is not in the hash, but a
+# full run needs it committed too, and versions.txt records its own hash.
+CENSUS=$HERE/../lib/vm-census.sh
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 src_commit=$(git -C "$HERE" rev-parse HEAD)
-src_dirty=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
+src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh | wc -l | tr -d ' ')
 src_hash=$(cd "$HERE" && tracked | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 if [[ -z $QUICK && $src_dirty != 0 ]]; then
-  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/:" >&2
-  git -C "$HERE" status --short -- . >&2
+  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh:" >&2
+  git -C "$HERE" status --short -- . ../lib/vm-census.sh >&2
   exit 1
 fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
@@ -106,6 +113,20 @@ if [[ -n $others ]]; then
   echo "[run] note: other measurement machines are running:" >&2
   echo "$others" >&2
 fi
+# The census of every virtual machine on the host, Colima's and Docker
+# Desktop's included (../lib/README.md): its first sample now, before this run
+# starts its machine, then one with each machine sample and one at the end. The
+# samples hold process ids, so they stay in a file of their own, outside the
+# output, deleted at exit; their anonymous report goes to versions.txt.
+census_samples=$(mktemp "${TMPDIR:-/tmp}/mf-restore-network-census.XXXXXX")
+trap 'rm -f "$census_samples"' EXIT
+if ! "$CENSUS" sample "$VM" >"$census_samples"; then
+  if [[ -z $QUICK ]]; then
+    echo "[run] the census of the host's virtual machines failed ($(sed 's/^.* failed //' "$census_samples")), so it cannot show what runs beside this run" >&2
+    exit 1
+  fi
+  echo "[run] note: the census of the host's virtual machines failed at the start" >&2
+fi
 
 status=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
 if [[ -z $status ]]; then
@@ -120,7 +141,7 @@ if [[ $status != Running ]]; then
   started_here=1
 fi
 stop_vm() { ((started_here)) && { echo "[run] stopping VM $VM"; limactl stop "$VM" >/dev/null 2>&1; }; true; }
-trap stop_vm EXIT
+trap 'rm -f "$census_samples"; stop_vm' EXIT
 
 vm sudo rm -rf "$GUEST_SRC" "$GUEST_OUT"
 vm mkdir -p "$GUEST_SRC" "$GUEST_OUT"
@@ -156,6 +177,8 @@ sample_machines() {
       echo "sample $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') load averages $(sysctl -n vm.loadavg)"
       machines | sed 's/^/  /' || echo "  listing failed"
     } >>"$SAMPLES_TXT"
+    c=$("$CENSUS" sample "$VM" 2>&1) || true
+    printf '%s\n' "$c" >>"$census_samples"
     sleep "$SAMPLE_EVERY"
   done
 }
@@ -163,7 +186,7 @@ echo "[run] measuring (log: $STAGE/measure.log)"
 t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
 sample_machines &
 sampler=$!
-trap 'kill $sampler 2>/dev/null || true; stop_vm' EXIT
+trap 'kill $sampler 2>/dev/null || true; rm -f "$census_samples"; stop_vm' EXIT
 mrc=0
 vm sudo bash "$GUEST_SRC/vm/measure.sh" --out "$GUEST_OUT" ${MEASURE_ARGS[@]+"${MEASURE_ARGS[@]}"} 2>&1 |
   tee "$STAGE/measure.log" || mrc=$?
@@ -179,6 +202,8 @@ fi
 end_listing_ok=1
 machines_end=$(machines) || { end_listing_ok=0 machines_end='(limactl list failed)'; }
 { echo "end $e_end $t_end (end of the measurement)"; sed 's/^/  /' <<<"$machines_end"; } >>"$SAMPLES_TXT"
+c=$("$CENSUS" sample "$VM" 2>&1) || true
+printf '%s\n' "$c" >>"$census_samples"
 
 ((end_listing_ok)) || note_or_reject "limactl list failed at the end of the measurement"
 others=$(sed -n 's/^  //p' "$SAMPLES_TXT" | other_running)
@@ -194,6 +219,15 @@ gap=$( { echo "$e_start"; awk '$1 == "sample" {print $2}' "$SAMPLES_TXT"; echo "
   awk 'NR > 1 && $1 - p > m {m = $1 - p} {p = $1} END {print m + 0}')
 ((gap <= SAMPLE_GAP_MAX)) ||
   note_or_reject "the machine samples left a gap of $gap s (more than $SAMPLE_GAP_MAX s), so a machine could have run unseen"
+# The census: a virtual machine new since the start, the others over its CPU
+# limit, a census sample that failed.
+for reason in $("$CENSUS" reasons "$VM" "$census_samples" || echo census-failed); do
+  case $reason in
+    new-vm) note_or_reject "the census found a virtual machine that was not running at the start" ;;
+    other-vm-cpu) note_or_reject "the census found the other virtual machines together over $("$CENSUS" limit) core in a sample interval" ;;
+    *) note_or_reject "a census sample of the host's virtual machines failed" ;;
+  esac
+done
 
 # Any host sleep between start and end paused the VM in the middle of timings.
 # A sleep log that cannot be read cannot show there was none.
@@ -219,8 +253,9 @@ fi
   echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
-  echo "uncommitted changes under measurements/restore-network at start: $src_dirty"
+  echo "uncommitted changes under measurements/restore-network and in measurements/lib/vm-census.sh at start: $src_dirty"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
+  echo "census helper measurements/lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
   else
@@ -230,6 +265,7 @@ fi
   sed 's/^/  /' <<<"$machines_start"
   echo "Lima machines at end:"
   sed 's/^/  /' <<<"$machines_end"
+  "$CENSUS" report "$VM" "$census_samples" || true
   cat "$STAGE/versions-vm.txt"
 } >"$STAGE/versions.txt"
 rm "$STAGE/versions-vm.txt"
