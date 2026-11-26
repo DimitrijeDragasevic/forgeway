@@ -179,10 +179,10 @@ def proc_title(pid):
 
 
 def held_deleted(mnt, run_=None):
-    """Files under mnt that were removed while a process still holds them open: XFS and ZFS both keep their blocks
-    allocated until the close, and no path leads to them. Returns sorted [(holder, path relative to mnt)]. find exits 1
-    when a process ends while it walks /proc; any other error stops the run, since an empty answer would read as
-    nothing held."""
+    """Files under mnt that were removed while a process still holds them open: XFS, ZFS and Btrfs all keep their
+    blocks allocated until the close, and no path leads to them. Returns sorted [(holder, path relative to mnt)].
+    find exits 1 when a process ends while it walks /proc; any other error stops the run, since an empty answer would
+    read as nothing held."""
     r = (run_ or sudo)("find", "/proc", "-mindepth", "3", "-maxdepth", "3", "-path", "/proc/[0-9]*/fd/*",
                        "-lname", f"{mnt}/* (deleted)", "-printf", "%h/%f\t%l\n", check=False)
     if r.returncode != 0:

@@ -130,12 +130,13 @@ class Zfs(unittest.TestCase):
                 F.zfs_reading(pool, root)
 
 
-def btrfs_df(data, meta, system=16384, profile="single"):
-    """btrfs filesystem df -b of a filesystem with these used bytes (btrfs-progs 6.6's layout)."""
+def btrfs_df(data, meta, system=16384, profile="single", reserve=49152):
+    """btrfs filesystem df -b of a filesystem with these used bytes (btrfs-progs 6.6's layout). The global reserve
+    is in use, as while a transaction commits, so that a reading counting it again would differ."""
     return (f"Data, {profile}: total=1082130432, used={data}\n"
             f"System, {profile}: total=8388608, used={system}\n"
             f"Metadata, {profile}: total=268435456, used={meta}\n"
-            "GlobalReserve, single: total=5767168, used=0\n")
+            f"GlobalReserve, single: total=5767168, used={reserve}\n")
 
 
 def btrfs_du(*exclusive):
@@ -148,7 +149,7 @@ class Btrfs(unittest.TestCase):
     def test_df_reads_each_chunk_types_profile_total_and_used(self):
         self.assertEqual(F.btrfs_df(btrfs_df(500000, 120000)),
                          {"Data": ("single", 1082130432, 500000), "System": ("single", 8388608, 16384),
-                          "Metadata": ("single", 268435456, 120000), "GlobalReserve": ("single", 5767168, 0)})
+                          "Metadata": ("single", 268435456, 120000), "GlobalReserve": ("single", 5767168, 49152)})
 
     def test_reading_is_data_used_and_metadata_plus_system_used(self):
         """database-fork's figure: GlobalReserve is a reservation inside the metadata chunks, not counted again."""

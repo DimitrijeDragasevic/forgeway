@@ -1,8 +1,10 @@
-"""Offline tests of vm/bench.py's units and main, and of vm/check.py on the rows they record. The bench runs with its
-VM-side actions (servers, copies, filesystem commands) replaced by a simulation whose readings come from canned
-xfs_info, freesp, statfs, zpool/zfs and btrfs filesystem df output through vm/figures.py; check.py then judges what it
-recorded. The fork, the source's copy, the drop, the reading, the write test and the verification are also run as
-bench.py has them, with recording stand-ins for the commands they run.
+"""Offline tests of vm/bench.py's units and main, and of vm/check.py on the rows they record. The bench runs as
+bench.py has it, except for the actions that need the VM's servers and filesystems (the clusters' start and stop, the
+copies, the fork, the drop, the readings, the exclusive bytes), which a simulation replaces; its readings come from
+canned xfs_info, freesp, statfs, zpool/zfs and btrfs filesystem df output through vm/figures.py. Everything else runs
+unreplaced, the settings, the write test, the verification and the recordsize check included, with stand-ins only for
+the commands, queries and clock they use (run_main). check.py then judges what it recorded. The simulated actions are
+also run as bench.py has them, with recording stand-ins for the commands they run (Actions, Reading).
 
     python3 -I vm/test_bench.py
 """
@@ -11,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -47,6 +50,49 @@ def btrfs_reading(alloc):
 
 READINGS = {"xfs": None, "zfs": zfs_reading, "btrfs": btrfs_reading}
 RECORDSIZE_CHECKS = []     # the configurations check_recordsize was called for, in a run_main
+SIM = []                   # the simulated bench of the current run_main
+CLOCK = [0]                # bench.mono_ns in a run_main, in ns
+
+
+def ns(stdout=""):
+    return types.SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+
+def vm_run(args, check=True, **k):
+    """bench.run in a run_main: only versions() runs commands outside the simulated actions."""
+    return ns()
+
+
+def vm_sudo(*args, check=True, timeout=None):
+    """bench.sudo in a run_main: zfs get recordsize answers the configuration's (and counts the clone's check), zfs
+    list lists the clone and snapshot when the unit's plan leaves them (left), and any other command fails the test."""
+    sim = SIM[0]
+    if args[:2] == ("zfs", "get") and "recordsize" in args:
+        if args[-1] == f"{B.FS.POOL}/fork":
+            RECORDSIZE_CHECKS.append(sim.cfg.name)
+        return ns(f"recordsize\t{sim.cfg.recordsize}\n")
+    if args[:2] == ("zfs", "list"):
+        return ns("".join(f"{n}\n" for n in [f"{B.FS.POOL}/fork", f"{B.FS.POOL}/src@fork"][:sim.unit_plan.get("left", 0)]))
+    raise AssertionError(f"a command as root the simulation does not expect: {args}")
+
+
+def vm_pgbench(t, args, logfile, timeout=None):
+    """common.pgbench in a run_main: every transaction asked for done in 20 s, 90 MiB of WAL written."""
+    n = int(args[args.index("-t") + 1]) * B.CLIENTS
+    CLOCK[0] += 20 * 10**9
+    SIM[0].lsn += 90 * MIB
+    return "900.5", f"number of transactions actually processed: {n}/{n}\ntps = 900.5 (without initial connection time)\n"
+
+
+def vm_rowcount_hash(t):
+    """The fork's row counts differ from the source's when the unit's plan says complete 0."""
+    sim = SIM[0]
+    fork = sim.forkobj is not None and t is sim.forkobj.target
+    return "other" if fork and sim.unit_plan.get("complete", 1) == 0 else "h"
+
+
+def vm_independent(fork, parent, tag):
+    return "ok" if SIM[0].unit_plan.get("independent", 1) else "marker pattern 0111, expected 0011"
 
 
 class Server:
@@ -71,8 +117,10 @@ class SimBench(B.Bench):
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.src = Server(self)
+        self.srcT.server = self.src
         self.lsn = 1000
         self.df_offset = {}
+        SIM[:] = [self]
 
     def kill_all(self):
         pass
@@ -105,24 +153,8 @@ class SimBench(B.Bench):
         ex = {"excl": self.unit_plan.get("excl", 8192)}
         return ex if cfg.kind in ("xfs", "btrfs") else {**ex, "clone_written": 8192, "snap_used": 0}
 
-    def check_recordsize(self, cfg):
-        RECORDSIZE_CHECKS.append(cfg.name)
-
-    def verify(self, f, method, exp, rep):
-        self.rec(method, exp, rep, "complete", self.unit_plan.get("complete", 1), "flag", "")
-        self.rec(method, exp, rep, "independent", self.unit_plan.get("independent", 1), "flag", "")
-
-    def write_test(self, t, method, exp, rep):
-        self.rec(method, exp, rep, "write_tps", "900.5", "tps", "")
-        self.rec(method, exp, rep, "write_elapsed_s", "40.0", "s", "")
-        self.rec(method, exp, rep, "write_xacts", B.CLIENTS * self.p["xacts"], "count", "")
-        self.rec(method, exp, rep, "wal_writes_bytes", 90 * MIB, "bytes", "")
-
     def drop(self, cfg):
         self.forkobj = None
-
-    def left_after_drop(self, cfg, f):
-        return self.unit_plan.get("left", 0)
 
     def baseline(self, cfg, rep):
         self.rep, self.who = rep, "source"
@@ -145,8 +177,11 @@ class NoFs:
 
 
 def run_main(quick=True, change=None, fail_at=None):
-    """bench.main() on the simulation; returns (exit status, rows, summary.json or None, files in OUT)."""
+    """bench.main() on the simulation; returns (exit status, rows, summary.json or None, files in OUT). Besides the
+    simulated actions, only what touches the VM is replaced: the commands (run, sudo), pgbench, the verification's
+    queries, the clock and filesystems.verify (each filesystem's checks, tested in test_filesystems.py)."""
     RECORDSIZE_CHECKS.clear()
+    CLOCK[0] = 0
     with tempfile.TemporaryDirectory() as d:
         cls = type("Sim", (SimBench,), {"change": staticmethod(change or (lambda sim, cfg, rep: None))})
         if fail_at:
@@ -160,9 +195,11 @@ def run_main(quick=True, change=None, fail_at=None):
         argv = ["bench.py", f"{d}/out"] + (["--quick"] if quick else [])
         with mock.patch.object(B, "WORK", f"{d}/work"), mock.patch.object(B, "Bench", cls), \
                 mock.patch.object(B.fs, "Xfs", NoFs), mock.patch.object(B.fs, "Zfs", NoFs), \
-                mock.patch.object(B.fs, "Btrfs", NoFs), \
-                mock.patch.object(B.C, "rowcount_hash", lambda t: "h"), \
-                mock.patch.object(B, "versions", lambda out: None), mock.patch.object(B, "settings", lambda out, p: None), \
+                mock.patch.object(B.fs, "Btrfs", NoFs), mock.patch.object(B, "run", vm_run), \
+                mock.patch.object(B, "sudo", vm_sudo), mock.patch.object(B, "mono_ns", lambda: CLOCK[0]), \
+                mock.patch.object(B.C, "pgbench", vm_pgbench), mock.patch.object(B.C, "rowcount_hash", vm_rowcount_hash), \
+                mock.patch.object(B.C, "independent", vm_independent), \
+                mock.patch.object(B.FS, "verify", lambda run: ["filesystems checked (stand-in)"]), \
                 mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
             with self_exit() as ex:
                 B.main()
@@ -193,7 +230,7 @@ class Main(unittest.TestCase):
         code, rows, js, files = run_main(quick=True)
         self.assertEqual(check.check(rows, B.QUICK["min_n"]), [])
         self.assertEqual(code, 0)
-        self.assertEqual(files, ["checks.txt", "raw.csv", "summary.json", "summary.md"])
+        self.assertEqual(files, ["checks.txt", "raw.csv", "settings.txt", "summary.json", "summary.md", "versions.txt"])
         self.assertEqual(js["subject"], "pgbench-q1")
         self.assertTrue(js["finished"])
         units = {(r["method"], r["rep"]) for r in rows if r["metric"] == "alloc_after_writes_bytes"}
@@ -274,12 +311,15 @@ class Checks(unittest.TestCase):
         self.assertCaught(self.only("btrfs_snap")(lambda s: s.unit_plan.update(u0b=20480)),
                           "a btrfs_data control difference of 20480")
         rows = run_main()[1]
-        meta = next(r for r in rows if r["method"] == "btrfs_reflink_fork" and r["metric"] == "meta_control_bytes")
-        for v, caught in ((65536, False), (65537, True)):
-            with self.subTest(v=v):
-                meta["value"] = str(v)
-                bad = check.check(rows, B.QUICK["min_n"])
-                self.assertEqual(any(f"a btrfs_meta control difference of {v}" in b for b in bad), caught, bad)
+        for metric, q, bound in (("meta_control_bytes", "btrfs_meta", 65536), ("control_excl_bytes", "btrfs_excl", 16384),
+                                 ("alloc_control_bytes", "btrfs", 16384 + 65536)):
+            row = next(r for r in rows if r["method"] == "btrfs_reflink_fork" and r["metric"] == metric)
+            for v, caught in ((bound, False), (bound + 1, True)):
+                with self.subTest(q=q, v=v):
+                    row["value"] = str(v)
+                    bad = check.check(rows, B.QUICK["min_n"])
+                    self.assertEqual(any(f"a {q} control difference of {v}" in b for b in bad), caught, bad)
+            row["value"] = "0"
 
     def test_a_fork_with_wrong_rows_or_not_independent(self):
         for k in ("complete", "independent"):
@@ -414,6 +454,47 @@ class Recordsize(unittest.TestCase):
         self.check({"mfff/src": 8192, "mfff/fork": 8192})
 
 
+class Settings(unittest.TestCase):
+    def test_settings_name_every_configurations_method_and_the_write_test_of_each_run(self):
+        """settings.txt is written on every real run before the first unit; a configuration it cannot name stops the
+        run."""
+        texts = {"xfs": "XFS, block size 4096, a copy by cp -a --reflink=always",
+                 "zfs8k": "ZFS, recordsize 8192 on the source's dataset and on the clone",
+                 "zfs128k": "ZFS, recordsize 131072 on the source's dataset and on the clone",
+                 "btrfs_snap": "Btrfs, a snapshot of the source's subvolume",
+                 "btrfs_reflink": "Btrfs, a copy by cp -a --reflink=always of the source's subvolume"}
+        for p, n, limit in ((B.QUICK, 9000, 30), (B.FULL, 30000, 180)):
+            with self.subTest(n=n), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(B.FS, "verify", lambda run: ["/mnt/ff-xfs: checked"]):
+                B.settings(d, p)
+                with open(f"{d}/settings.txt") as f:
+                    lines = f.read().splitlines()
+            self.assertEqual(lines, ["/mnt/ff-xfs: checked"] + [f"configuration {c}: {texts[c]}" for c in B.CONFIGS] + [
+                f"write test: pgbench -n -c 4 -j 4 -t {n} ({n} transactions per client, {4 * n} in all), the same in "
+                f"every unit; stopped and the unit failed at {limit} s"])
+
+
+class Budget(unittest.TestCase):
+    """run.sh stops the bench past LIMIT_S (exit 4). A run whose write tests each run to their own limit, and so fail
+    as such, must still end before it, so that the run fails its checks rather than being cut off. The overheads are
+    estimates, not measured: per unit, the warm-ups (which write nothing) included, the source's copy, the row-count
+    pass, the readings and settles, the fork and the drop; and once the golden copy and the harness's overhead."""
+    UNIT_OVERHEAD_S = {"full": 120, "quick": 40}
+    SETUP_S = {"full": 300, "quick": 60}
+
+    def test_every_write_test_at_its_limit_still_fits_the_run_limit(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "run.sh")) as f:
+            text = f.read()
+        limits = {"full": int(re.search(r"^LIMIT_S=(\d+)", text, re.M).group(1)),
+                  "quick": int(re.search(r"--quick\).* LIMIT_S=(\d+)", text).group(1))}
+        for run, p in (("full", B.FULL), ("quick", B.QUICK)):
+            units = len(B.UNITS) * p["reps"]     # every recorded unit, fork or baseline, runs one write test
+            warmups = len(B.CONFIGS)
+            worst = units * p["write_timeout_s"] + (units + warmups) * self.UNIT_OVERHEAD_S[run] + self.SETUP_S[run]
+            with self.subTest(run=run):
+                self.assertLessEqual(worst, limits[run])
+
+
 class Summary(unittest.TestCase):
     def test_summary_has_a_column_per_configuration_and_the_forks_cost_beyond_the_source(self):
         rows = run_main()[1]
@@ -427,7 +508,7 @@ class Summary(unittest.TestCase):
         s = check.summary(run_main()[1], [])
         self.assertIn("pgbench -t 9000 for each of 4 clients, 36000 transactions in all.", s)
         self.assertIn("| fork: write test, transactions (count) | 36000 (36000-36000, n=2) |", s)
-        self.assertIn("| source: write test, elapsed (s) | 40.0 (40.0-40.0, n=2) |", s)
+        self.assertIn("| source: write test, elapsed (s) | 20.0 (20.0-20.0, n=2) |", s)
         self.assertIn("| fork: write test (tps) | 900.5 (900.5-900.5, n=2) |", s)
 
 
@@ -489,7 +570,7 @@ class WriteTest(unittest.TestCase):
 
     def test_a_write_test_past_its_time_fails_the_unit(self):
         _, m = self.run_test(B.subprocess.TimeoutExpired("pgbench", 50))
-        self.assertEqual(m["failed"], ("1", "write test: pgbench -n -c 4 -j 4 -t 9000 did not finish within 50 s"))
+        self.assertEqual(m["failed"], ("1", "write test: pgbench -n -c 4 -j 4 -t 9000 did not finish within 30 s"))
         self.assertNotIn("write_tps", m)
 
     def test_another_number_of_transactions_fails_the_unit(self):
@@ -648,6 +729,48 @@ class Actions(unittest.TestCase):
                 self.assertFalse(os.path.lexists(self.fork_wal))
                 if name in ("xfs", "btrfs_reflink"):
                     self.assertFalse(os.path.lexists(cfg.fork))
+
+    def test_what_is_left_after_the_drop_is_the_forks_directory_or_its_datasets_and_its_wal(self):
+        """On XFS and Btrfs the fork is a directory; on ZFS a clone and a snapshot, whose mount point is not counted."""
+        listed = ns("mfff/src\nmfff/fork\nmfff/src@fork\n")
+        for name, want in (("xfs", 2), ("btrfs_snap", 2), ("btrfs_reflink", 2), ("zfs8k", 3), ("zfs128k", 3)):
+            with self.subTest(name=name):
+                cfg, cmd, b = self.setup(name)
+                os.makedirs(cfg.fork)
+                os.makedirs(self.fork_wal, exist_ok=True)
+                with mock.patch.object(B, "sudo", lambda *a, **k: listed):
+                    self.assertEqual(b.left_after_drop(cfg, types.SimpleNamespace(files=[])), want)
+
+    def test_kill_all_removes_the_btrfs_source_and_fork_and_every_other_leftover(self):
+        d = self.tmp.name
+        b = self.setup("btrfs_snap")[2]
+        mnts = {k: f"{d}/{k}" for k in ("XFS_MNT", "ZFS_MNT", "BTRFS_MNT")}
+        left = [f"{mnts[m]}/{x}" for m in ("XFS_MNT", "BTRFS_MNT") for x in ("src", "fork")] + [self.src_wal, self.fork_wal]
+        for x in left:
+            os.makedirs(x)
+        removed, real = [], B.remove_dir
+        with mock.patch.multiple(B.FS, **mnts), mock.patch.object(B.time, "sleep", lambda s: None), \
+                mock.patch.object(B, "remove_dir", lambda p: (removed.append(p), real(p, ino=lambda q: 257))):
+            B.Bench.kill_all(b)
+        self.assertEqual(removed, [f"{mnts['BTRFS_MNT']}/fork", f"{mnts['BTRFS_MNT']}/src"])
+        self.assertEqual([x for x in left if os.path.lexists(x)], [])
+
+    def test_the_forks_own_bytes_are_read_by_each_filesystems_tool(self):
+        """XFS: filefrag, Btrfs: btrfs filesystem du (each fs.exclusive over the fork's files); ZFS: the clone's and
+        the snapshot's properties."""
+        for name in B.CONFIGS:
+            with self.subTest(name=name):
+                cfg, calls = B.Config(name), []
+                cfg.fsobj = types.SimpleNamespace(
+                    exclusive=lambda files: calls.append(("exclusive", files)) or {"exclusive": 12288, "files": 2},
+                    props=lambda ds, keys: calls.append(("props", ds)) or {"used": 5, "written": 7})
+                got = B.Bench.exclusive(B.Bench.__new__(B.Bench), cfg, types.SimpleNamespace(files=["a", "b"]))
+                if cfg.kind == "zfs":
+                    self.assertEqual(got, {"excl": 5, "clone_written": 7, "snap_used": 5})
+                    self.assertEqual(calls, [("props", "mfff/fork"), ("props", "mfff/src@fork")])
+                else:
+                    self.assertEqual(got, {"excl": 12288})
+                    self.assertEqual(calls, [("exclusive", ["a", "b"])])
 
     def test_a_leftover_subvolume_is_deleted_as_one_and_a_directory_removed(self):
         cfg, cmd, _ = self.setup("btrfs_snap")

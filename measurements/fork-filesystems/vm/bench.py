@@ -35,10 +35,11 @@ from common import Fatal, Server, Target, log, mono_ns, ms, run, sudo  # noqa: E
 
 # database-fork's FULL and QUICK, cut to the units this slice runs. The write test is a fixed amount of work, the same
 # for every unit: xacts transactions for each of CLIENTS clients (pgbench -t), about the size of database-fork's 60 s
-# (full) or 10 s (quick) write test. It is stopped, and the unit failed, at write_timeout_s.
+# (full) or 10 s (quick) write test. It is stopped, and the unit failed, at write_timeout_s, three times database-fork's
+# length, so that every unit at its limit still fits run.sh's LIMIT_S (test_bench.py Budget).
 CLIENTS = 4
-FULL = {"reps": 5, "xacts": 30000, "write_timeout_s": 300, "harness_reps": 20, "min_n": 5}
-QUICK = {"reps": 2, "xacts": 9000, "write_timeout_s": 50, "harness_reps": 5, "min_n": 2}
+FULL = {"reps": 5, "xacts": 30000, "write_timeout_s": 180, "harness_reps": 20, "min_n": 5}
+QUICK = {"reps": 2, "xacts": 9000, "write_timeout_s": 30, "harness_reps": 5, "min_n": 2}
 SUBJECTS = {False: ("pgbench-1gb", 68), True: ("pgbench-q1", 5)}     # database-fork's names and pgbench scales
 # name: (filesystem, fork method, ZFS recordsize)
 CONFIGS = {"xfs": ("xfs", "reflink", None), "zfs8k": ("zfs", "clone", 8192), "zfs128k": ("zfs", "clone", 131072),
@@ -55,7 +56,7 @@ def remove_dir(d, ino=lambda p: os.lstat(p).st_ino):
     btrfs subvolume delete can; any other directory is removed as a tree."""
     if not os.path.lexists(d):
         return
-    if not os.path.islink(d) and ino(d) == BTRFS_SUBVOL_INO:
+    if ino(d) == BTRFS_SUBVOL_INO:
         sudo("btrfs", "subvolume", "delete", d)
     else:
         shutil.rmtree(d)
@@ -474,16 +475,16 @@ def versions(out):
 
 
 CONFIG_TEXT = {"xfs": "XFS, block size 4096, a copy by cp -a --reflink=always",
-               "zfs": "ZFS, recordsize {rs} on the source's dataset and on the clone",
-               "btrfs_snapshot": "Btrfs, a snapshot of the source's subvolume",
+               "zfs8k": "ZFS, recordsize 8192 on the source's dataset and on the clone",
+               "zfs128k": "ZFS, recordsize 131072 on the source's dataset and on the clone",
+               "btrfs_snap": "Btrfs, a snapshot of the source's subvolume",
                "btrfs_reflink": "Btrfs, a copy by cp -a --reflink=always of the source's subvolume"}
 
 
 def settings(out, p):
     """The filesystems' checks again (filesystems.verify), the settings each configuration uses, and the write test."""
     lines = FS.verify(run=lambda a: FS.default_run(["sudo", "-n", *a]))
-    lines += [f"configuration {c}: " + CONFIG_TEXT.get(f"{k}_{m}", CONFIG_TEXT[k]).format(rs=rs)
-              for c, (k, m, rs) in CONFIGS.items()]
+    lines += [f"configuration {c}: {CONFIG_TEXT[c]}" for c in CONFIGS]
     lines.append(f"write test: pgbench -n -c {CLIENTS} -j {CLIENTS} -t {p['xacts']} ({p['xacts']} transactions per "
                  f"client, {CLIENTS * p['xacts']} in all), the same in every unit; stopped and the unit failed at "
                  f"{p['write_timeout_s']} s")
