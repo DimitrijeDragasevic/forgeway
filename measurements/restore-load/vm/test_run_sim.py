@@ -129,7 +129,8 @@ STANDINS = {
     "limactl": LIMACTL,
     "ps": PS,
     # Samples as top prints them: the first (since boot) differs from the rest. -l 2 prints two; -l 0
-    # (the series watcher) prints two, then one every 0.02 s until it is killed.
+    # (the series watcher) prints two, then one every 0.02 s until it is killed. The second comes
+    # SIM_TOP_SECOND_S (default 0.02) after the first, and like the real top it exits at once on TERM.
     "top": r'''#!/bin/bash
 case "$*" in
   "-l 2 -n 0 -s 1") forever='' ;;
@@ -137,13 +138,13 @@ case "$*" in
   *) echo "stand-in top: unknown arguments $*" >&2; exit 1 ;;
 esac
 [[ -z ${SIM_TOP_FAILS:-} ]] || exit 1
-stop=''
-trap 'stop=1' TERM
+s=''
+trap 'kill $s 2>/dev/null; exit 0' TERM
 sample() { printf 'Processes: 500 total\nLoad Avg: 1.00, 1.00, 1.00\nCPU usage: %s%% user, 0.0%% sys, %s%% idle\n' "$@"; }
 sample 50.0 50.0
-/bin/sleep 0.02
+/bin/sleep "${SIM_TOP_SECOND_S:-0.02}" & s=$!; wait $s
 sample 15.0 85.0
-while [[ -n $forever && -z $stop ]]; do /bin/sleep 0.02; [[ -n $stop ]] || sample 15.0 85.0; done
+while [[ -n $forever ]]; do /bin/sleep 0.02 & s=$!; wait $s; sample 15.0 85.0; done
 ''',
     "pmset": r'''#!/bin/bash
 case "$*" in
@@ -158,12 +159,14 @@ esac
 echo "$1" >"$MF_SIM/caffeinate_interpreter"
 exec "$@"
 ''',
-    # The sampler's sleep (30 s) takes 0.1 s, or ends the sampler when a scenario says so; every other
-    # sleep (the settles, rests and recounts) takes none and is logged with its length.
+    # The sampler's sleep (30 s) takes 0.1 s, or ends the sampler when a scenario says so; the wait for
+    # the watcher's sample (0.1 s) takes its time and is logged apart; every other sleep (the settles,
+    # rests and recounts) takes none and is logged with its length.
     "sleep": r'''#!/bin/bash
 case $1 in
   30) if [[ -n ${SIM_KILL_SAMPLER:-} ]]; then touch "$MF_SIM/killed_sampler"; kill "$PPID"; exit 0; fi
       exec /bin/sleep 0.1 ;;
+  0.1) echo "$1" >>"$MF_SIM/watch_waits"; exec /bin/sleep 0.1 ;;
   *) echo "$1" >>"$MF_SIM/sleeps"; echo "sleep $1" >>"$MF_SIM/calls" ;;
 esac
 ''',
@@ -771,6 +774,25 @@ class Quick(Sim):
         self.assertTrue((self.repo / "quick-results" / "summary.md").exists())
         self.assertEqual(self.results(), ["earlier.txt"])
         self.assert_nothing_left_running()
+
+    def test_a_series_over_before_tops_second_sample_still_gets_a_busy_share(self):
+        # The stand-in series end well within the second the real top takes to its first counted sample.
+        rc = self.run_sh("--quick", top_second_s=1)
+        self.assertEqual(rc, 0, self.out)
+        host = self.records("host_cpu", self.repo / "quick-results")
+        self.assertEqual(len(host), 8 + 2)
+        for h in host:
+            self.assertEqual(set(h["busy_pct"]), {15.0}, h)
+
+    def test_a_failed_top_leaves_every_busy_share_empty_without_holding_up_the_series(self):
+        # checks.py counts an empty busy share as a missing reading
+        # (test_checks.py, Host.test_an_unread_host_busy_share_is_a_missing_reading).
+        rc = self.run_sh("--quick", top_fails=1)
+        self.assertEqual(rc, 0, self.out)
+        self.assertEqual([h["busy_pct"] for h in self.records("host_cpu", self.repo / "quick-results")], [[]] * 10)
+        # Waiting out the full 5 s after each of the 10 series would be 500 waits of 0.1 s; the wait
+        # stops as soon as the watcher has exited.
+        self.assertLess(len(self.lines("watch_waits")), 100)
 
     def test_a_quick_run_notes_another_machine_and_keeps_its_output(self):
         rc = self.run_sh("--quick", private_running="start,sample")

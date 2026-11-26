@@ -58,7 +58,7 @@ The rests do not reset the host. Heat and clock speed carry from one step to the
 **A step.** These follow in order:
 
 1. The machine list is recorded, and the load is started.
-2. Every VM of the arm is read at three moments: *start*; *settled*, after the load has run alone for 10 s; and *end*, after the series. In between the settled and end readings, one series of 10 copies is made. While the series runs, `run.sh` reads the host's CPU busy share once a second from one `top -l 0 -s 1 -n 0` started for the series, and its load average before and after (`sysctl vm.loadavg`). That `top` costs the host about 0.05 of a core, plus about 0.3 s of CPU as it starts, and its own share is in the busy share it reports.
+2. Every VM of the arm is read at three moments: *start*; *settled*, after the load has run alone for 10 s; and *end*, after the series. In between the settled and end readings, one series of 10 copies is made. While the series runs, `run.sh` reads the host's CPU busy share once a second from one `top -l 0 -s 1 -n 0` started for the series, and its load average before and after (`sysctl vm.loadavg`). That `top` costs the host about 0.05 of a core, plus about 0.3 s of CPU as it starts, and its own share is in the busy share it reports. Its first sample covers the time since boot and is left out, and the next comes a second later, so after a series shorter than that `run.sh` waits (up to 5 s) for one counted sample before it stops `top`; the step's load still runs then, so that sample still measures the step. A series with no counted sample (`top` failed) records an empty busy share, which counts as a missing reading.
 3. The machine list is recorded again.
 4. The load is stopped.
 

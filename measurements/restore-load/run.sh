@@ -77,6 +77,10 @@ SAMPLE_EVERY=30 SAMPLE_GAP_MAX=75
 # Seconds the load runs alone between its start reading and its settled
 # reading; checks.py judges the load's achieved figure over that window.
 LOAD_SETTLE_S=10
+# top's first sample covers the time since boot and is left out, and the next
+# comes a second later, so a series shorter than that would get no busy share:
+# after the series, run.sh waits up to this many seconds for one counted sample.
+WATCH_WAIT_S=5
 # lima-load.yaml's cpus: one load VM's step is this many busy vCPUs.
 LOAD_VM_CPUS=4
 # One calibration is CALIBRATE_S of one worker alone; each load VM takes
@@ -437,6 +441,14 @@ step_run() {
   vm sudo bash "$GUEST_SRC/vm/measure.sh" series --out "$GUEST_OUT" --arm "$arm" --step "$step" --rep "$rep" \
     --copies "$COPIES" 2>&1 | tee -a "$STAGE/measure.log" ||
     fail "measure.sh series failed at $arm $step rep $rep (log: $STAGE/measure.log)"
+  # The step's load runs until after the end reading, so a sample that ends
+  # just after the series still measures this step. If none comes (top
+  # failed), busy_pct is empty and checks.py counts it missing.
+  for ((i = 0; i < WATCH_WAIT_S * 10; i++)); do
+    [[ $(grep -c '^CPU usage' "$hw" 2>/dev/null) -lt 2 ]] || break
+    kill -0 "$watcher" 2>/dev/null || break
+    sleep 0.1
+  done
   kill "$watcher" 2>/dev/null || true
   wait "$watcher" 2>/dev/null || true
   watcher=''
