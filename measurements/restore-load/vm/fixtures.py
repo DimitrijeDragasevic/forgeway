@@ -183,6 +183,7 @@ def run(reps=1, copies=2, load_vms=2, quick=False):
     recs = [{"kind": "config", "quick": quick, "copies": copies, "counter_target": 3, "guest_mem_mib": 256,
              "guest_vcpus": 1, "settle_s": 2, "restore_vm_cpus": 4},
             {"kind": "residency_check", "pages": 256, "resident_after_read": 256, "resident_after_drop": 0,
+             "files": ["/state/snap.vmstate", "/state/snap.mem", "/state/rootfs.ext4"], "without_standing": [],
              "ok": True},
             {"kind": "snapshot", "create_ms": 300.0, "source_state": dict(STATE), "memory_file_bytes": 256 << 20},
             restore("warmup", "none", 0), plan]

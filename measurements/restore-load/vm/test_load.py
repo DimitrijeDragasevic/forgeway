@@ -302,15 +302,19 @@ class ResidencyCheck(unittest.TestCase):
     """The decision only: count and drop are stand-ins. Whether the VM's
     mincore and posix_fadvise behave is tested by the check itself, in the VM."""
 
-    def check(self, after_read, after_drop, pages=load.RESIDENCY_CHECK_PAGES):
+    def check(self, after_read, after_drop, pages=load.RESIDENCY_CHECK_PAGES, files=(), lacking=()):
         dropped = []
 
         def count(path):
             self.assertTrue(os.path.exists(path))
             return pages, after_drop if dropped else after_read
 
+        def standing(paths):
+            self.assertEqual(paths, files)
+            return [{"path": p, "why": "x"} for p in paths if p in lacking]
+
         with tempfile.TemporaryDirectory() as d:
-            out = load.residency_check(d, count=count, drop=dropped.append, npages=4)
+            out = load.residency_check(d, files, count=count, drop=dropped.append, npages=4, standing=standing)
             self.assertEqual(os.listdir(d), [], "the check leaves its file behind")
         self.assertEqual(len(dropped), 1)
         return out
@@ -318,7 +322,8 @@ class ResidencyCheck(unittest.TestCase):
     def test_pages_resident_after_the_read_and_gone_after_the_drop_pass(self):
         n = load.RESIDENCY_CHECK_PAGES
         self.assertEqual(self.check(n, n // 10),
-                         {"pages": n, "resident_after_read": n, "resident_after_drop": n // 10, "ok": True})
+                         {"pages": n, "resident_after_read": n, "resident_after_drop": n // 10, "files": [],
+                          "without_standing": [], "ok": True})
 
     def test_pages_still_resident_after_the_drop_fail(self):
         # Linux's mincore for a caller it does not trust: every page resident.
@@ -331,21 +336,57 @@ class ResidencyCheck(unittest.TestCase):
         self.assertFalse(self.check(n - 1, 0)["ok"])
         self.assertFalse(self.check(0, 0, pages=0)["ok"])
 
-    def test_the_command_prints_the_result_and_exits_with_the_reason_when_it_fails(self):
-        out = io.StringIO()
+    def test_a_file_without_standing_fails_a_check_whose_own_file_passes(self):
+        n, files = load.RESIDENCY_CHECK_PAGES, ("/state/snap.mem", "/state/rootfs.ext4")
+        self.assertTrue(self.check(n, 0, files=files)["ok"])
+        out = self.check(n, 0, files=files, lacking=("/state/snap.mem",))
+        self.assertEqual((out["without_standing"], out["ok"]), ([{"path": "/state/snap.mem", "why": "x"}], False))
+
+    def test_the_command_checks_the_files_it_is_given_and_exits_with_the_reason_when_it_fails(self):
+        out, calls = io.StringIO(), []
         real = load.residency_check
         try:
-            load.residency_check = lambda d: {"pages": 4, "resident_after_read": 4, "resident_after_drop": 4,
-                                              "ok": False}
+            load.residency_check = lambda d, f: calls.append((d, f)) or {"ok": False}
             with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
-                load.main(["residency-check", "--dir", "/state"])
+                load.main(["residency-check", "--dir", "/state", "/state/snap.mem", "/state/rootfs.ext4"])
             self.assertIn("residency unreadable", str(e.exception.code))
             self.assertFalse(json.loads(out.getvalue())["ok"])
-            load.residency_check = lambda d: {"ok": True}
+            self.assertEqual(calls, [("/state", ["/state/snap.mem", "/state/rootfs.ext4"])])
+            load.residency_check = lambda d, f: {"ok": True}
             with contextlib.redirect_stdout(io.StringIO()):
                 load.main(["residency-check", "--dir", "/state"])
         finally:
             load.residency_check = real
+
+
+class Standing(unittest.TestCase):
+    """Who mincore shows a file's true residency to: root, the file's owner,
+    or a caller that may open it for writing. The snapshot files belong to
+    uid 0 here and the caller is uid 1000 unless a test says otherwise."""
+
+    def lacking(self, euid=1000, owner=0, writable=False, paths=("/state/snap.mem",)):
+        stat = lambda p: os.stat_result((0o100444, 0, 0, 1, owner, 0, 0, 0, 0, 0))  # noqa: E731
+        return load.without_standing(list(paths), euid=euid, stat=stat, access=lambda p, mode, **k: writable)
+
+    def test_a_caller_that_neither_owns_nor_may_write_the_file_lacks_standing(self):
+        self.assertEqual(self.lacking(),
+                         [{"path": "/state/snap.mem", "why": "owned by uid 0, not writable by uid 1000"}])
+
+    def test_root_has_standing_on_any_file(self):
+        self.assertEqual(self.lacking(euid=0, owner=1000, writable=False), [])
+
+    def test_the_owner_or_a_caller_that_may_write_has_standing(self):
+        self.assertEqual((self.lacking(owner=1000), self.lacking(writable=True)), ([], []))
+
+    def test_a_file_that_cannot_be_stated_lacks_standing(self):
+        with tempfile.TemporaryDirectory() as d:
+            (got,) = load.without_standing([os.path.join(d, "missing")], euid=1000)
+        self.assertIn("No such file", got["why"])
+
+    def test_a_file_the_caller_wrote_has_standing(self):
+        # The real stat and access path.
+        with tempfile.NamedTemporaryFile() as f:
+            self.assertEqual(load.without_standing([f.name]), [])
 
 
 class Spin(unittest.TestCase):

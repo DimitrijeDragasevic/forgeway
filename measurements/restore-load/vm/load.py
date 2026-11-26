@@ -9,7 +9,7 @@ uses only Python's standard library, so a load VM needs nothing installed.
     load.py calibrate --seconds S                 one worker's work rate alone
     load.py versions                              python, CPUs and memory
     load.py resident FILE...                      how much of each file is in the page cache
-    load.py residency-check --dir D               whether resident can tell (exits 1 when not)
+    load.py residency-check --dir D FILE...       whether resident can tell for FILE... (exits 1 when not)
 
 A load is N CPU workers and, with --mem-pct, one memory hog:
 
@@ -403,15 +403,39 @@ def drop_pages(path):
         os.close(fd)
 
 
-def residency_check(d, count=pages_resident, drop=drop_pages, npages=RESIDENCY_CHECK_PAGES):
-    """Whether mincore tells cached pages from dropped ones here. Since Linux
-    5.2 it reports every page resident to a caller that neither owns a file
-    nor may open it for writing (5.0 and 5.1 counted only mapped pages); then
-    resident() would read every file as cached. Writes a file of npages in d (the snapshot's filesystem), syncs
-    it and reads it back, so all its pages must read resident; drops them
-    (posix_fadvise DONTNEED), so at most RESIDENCY_DROP_MAX_FRAC of them may.
-    measure.sh runs it as the same user as resident(), in the snapshot's
-    directory, so it tests the standing resident() reads with."""
+def without_standing(paths, euid=None, stat=os.stat, access=os.access):
+    """The paths whose true residency Linux's mincore would not show this
+    caller, each with why: it shows it only to root (CAP_FOWNER), the file's
+    owner, or a caller that may open the file for writing; to anyone else it
+    reports every page resident (since 5.2; 5.0 and 5.1 counted only mapped
+    pages)."""
+    euid = os.geteuid() if euid is None else euid
+    if euid == 0:
+        return []
+    out = []
+    for p in paths:
+        try:
+            owner = stat(p).st_uid
+        except OSError as e:
+            out.append({"path": p, "why": str(e)})
+            continue
+        if owner != euid and not access(p, os.W_OK, effective_ids=access in os.supports_effective_ids):
+            out.append({"path": p, "why": f"owned by uid {owner}, not writable by uid {euid}"})
+    return out
+
+
+def residency_check(d, files=(), count=pages_resident, drop=drop_pages, npages=RESIDENCY_CHECK_PAGES,
+                    standing=without_standing):
+    """Whether resident() can tell cached pages from dropped ones for files:
+    the caller must have the standing mincore asks for on each of them
+    (without_standing), and mincore must then report true residency here.
+    The second part writes a file of npages in d (the snapshot's filesystem),
+    syncs it and reads it back, so all its pages must read resident; drops
+    them (posix_fadvise DONTNEED), so at most RESIDENCY_DROP_MAX_FRAC of them
+    may. That file is the caller's own, so it shows mincore working for a
+    file the caller owns; the standing check is what carries that over to the
+    files resident() reads."""
+    lacking = standing(files)
     fd, path = tempfile.mkstemp(dir=d, prefix=".residency-check.")
     try:
         with os.fdopen(fd, "wb") as f:
@@ -426,8 +450,9 @@ def residency_check(d, count=pages_resident, drop=drop_pages, npages=RESIDENCY_C
         _, after_drop = count(path)
     finally:
         os.unlink(path)
-    ok = pages > 0 and after_read == pages and after_drop <= RESIDENCY_DROP_MAX_FRAC * pages
-    return {"pages": pages, "resident_after_read": after_read, "resident_after_drop": after_drop, "ok": ok}
+    ok = pages > 0 and after_read == pages and after_drop <= RESIDENCY_DROP_MAX_FRAC * pages and not lacking
+    return {"pages": pages, "resident_after_read": after_read, "resident_after_drop": after_drop,
+            "files": list(files), "without_standing": lacking, "ok": ok}
 
 
 def versions(proc="/proc"):
@@ -450,7 +475,9 @@ def main(argv):
     sub.add_parser("calibrate").add_argument("--seconds", type=float, required=True)
     sub.add_parser("versions")
     sub.add_parser("resident").add_argument("paths", nargs="+")
-    sub.add_parser("residency-check").add_argument("--dir", required=True)
+    c = sub.add_parser("residency-check")
+    c.add_argument("--dir", required=True)
+    c.add_argument("files", nargs="*")
     w = sub.add_parser("worker")
     w.add_argument("--dir", required=True)
     w.add_argument("--index", type=int, required=True)
@@ -473,12 +500,12 @@ def main(argv):
     elif a.cmd == "resident":
         out = resident(a.paths)
     elif a.cmd == "residency-check":
-        out = residency_check(a.dir)
+        out = residency_check(a.dir, a.files)
     else:
         out = versions()
     print(json.dumps(out))
     if a.cmd == "residency-check" and not out["ok"]:
-        sys.exit("residency unreadable: mincore does not tell cached pages from dropped ones here")
+        sys.exit("residency unreadable: mincore would not tell cached pages from dropped ones for these files")
 
 
 if __name__ == "__main__":

@@ -5,11 +5,12 @@
 # run.sh starts, reads and stops it around each series (see run.sh).
 #
 #   measure.sh prepare --out DIR --copies K [--quick]
-#       empties OUT, writes the config record, checks that the page cache's
-#       residency can be read (load.py residency-check, a residency_check
-#       record; exits 1 when it cannot), boots the source microVM,
-#       advances its counter COUNTER_TARGET times and snapshots it, then
-#       makes one warm-up restore (arm "warmup", left out of every table).
+#       empties OUT, writes the config record, boots the source microVM,
+#       advances its counter COUNTER_TARGET times and snapshots it, checks
+#       that the page-cache residency of the files every restore reads can be
+#       read (load.py residency-check, a residency_check record; exits 1 when
+#       it cannot), then makes one warm-up restore (arm "warmup", left out of
+#       every table).
 #   measure.sh series --out DIR --arm ARM --step STEP --rep R --copies K
 #       one series: K copies restored one after the other and kept alive,
 #       each from a pool network made before its window (compute-fork's
@@ -215,14 +216,15 @@ case $CMD in
       --argjson ncpu "$(nproc)" \
       '{kind: "config", started: $started, quick: ($q == 1), copies: $copies, counter_target: $ct,
         guest_mem_mib: $mem, guest_vcpus: $vcpus, settle_s: $settle, restore_vm_cpus: $ncpu}'
-    # If mincore cannot tell dropped pages from cached ones here, every cache
-    # record would read full, so the run stops before its first series.
-    ok=1
-    res=$(python3 -I "$SRC/vm/load.py" residency-check --dir "$STATE") || ok=0
-    [[ -z $res ]] || emit --argjson r "$res" '{kind: "residency_check"} + $r'
-    ((ok)) || { say "residency unreadable: the run stops before its first series"; exit 1; }
     snapshot
     SNAP_STATE=$(<"$STATE/snap-state.json")
+    # If mincore cannot tell dropped pages from cached ones for the files the
+    # cache records read, every cache record would read full, so the run stops
+    # before its first series.
+    ok=1
+    res=$(python3 -I "$SRC/vm/load.py" residency-check --dir "$STATE" "${CACHE_FILES[@]}") || ok=0
+    [[ -z $res ]] || emit --argjson r "$res" '{kind: "residency_check"} + $r'
+    ((ok)) || { say "residency unreadable: the run stops before its first series"; exit 1; }
     pool_add 1
     restore_copy warmup none 0 1
     ask_again

@@ -19,7 +19,7 @@ Before anything starts, `run.sh` compares each of these VMs that exists with its
 
 Each copy's network namespace is made before its window and claimed inside it, with the guest's neighbour entry pinned. The network setup is therefore not in the time, and neither are the roughly 1 s neighbour-resolution waits that compute-fork found. A fixed 2 s wait comes before every window.
 
-Before each series, `measure.sh` reads the snapshot's state and memory files and the root filesystem through once, then measures the share of each file's pages in the page cache (`load.py resident`, `mincore(2)`). A share under 99% fails the run, except in a memory step, where it is noted: the memory load is what evicts it. Before the first series, `measure.sh prepare` checks that this share can be read at all (`load.py residency-check`): it writes a 256-page file beside the snapshot, reads it back, and drops its pages (`posix_fadvise(DONTNEED)`). Every page must then read as resident after the read, and at most 10% after the drop; otherwise `mincore` cannot tell cached pages from dropped ones in this VM, and the run stops as "residency unreadable". The offline tests cover only that decision; the check itself runs only in the VM.
+Before each series, `measure.sh` reads the snapshot's state and memory files and the root filesystem through once, then measures the share of each file's pages in the page cache (`load.py resident`, `mincore(2)`). A share under 99% fails the run, except in a memory step, where it is noted: the memory load is what evicts it. Before the first series, after the snapshot, `measure.sh prepare` checks that this share can be read at all (`load.py residency-check`), in two parts. Linux's `mincore` shows a file's true residency only to root, the file's owner, or a caller that may open it for writing (anyone else sees every page resident), so the caller must be one of these for each of the three files. And it writes a 256-page file of its own beside the snapshot, reads it back, and drops its pages (`posix_fadvise(DONTNEED)`): every page must read as resident after the read, and at most 10% after the drop. If either part fails, the run stops as "residency unreadable". The offline tests cover only these decisions; the check itself runs only in the VM.
 
 `mftool probe` times each restore. Its clock starts just before the restore command and stops at the first `200` to `GET /state`. A copy that does not answer is asked once more at the end of its series. That second ask tells a hung copy from a slow one. One warm-up restore comes first and is left out of every table.
 
@@ -205,7 +205,7 @@ To recompute the summary and the plots without measuring again, run `python3 vm/
 
 - every check against its bad case;
 - the summary and the plots;
-- `load.py` on a made-up `/proc`, and the residency check's decision on made-up page counts;
+- `load.py` on a made-up `/proc`, and the residency check's decisions on made-up page counts and file owners;
 - the step-order shuffle: consecutive seeds give unrelated orders;
 - `lib.sh`;
 - `run.sh` under stand-ins for Lima, `ps`, `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, and which machines and loads are stopped, including on a second interrupt during the cleanup.
