@@ -1,0 +1,118 @@
+host: Mac16,5, Apple M4 Max, 14 CPUs, 36 GiB
+host OS: macOS 26.6.2 (25G83); limactl 2.3.0
+run: full, 2026-11-26 08:32:05 to 2026-11-26 09:23:24 (host local time)
+commit: 8ff80af83eb981445c0a2b070d680241644d8a89
+slice files changed, added or untracked: 0 at start, 0 at end
+sha256 over the slice's tracked files except results and the README: 8891c93e5798704aaa6784e8cdbadd2e5e74c1979766a6f219fec18debd346b8
+sha256 over the profile's files: 9e1417c3ee1ca8d13d5817228acdf9a199c9083ca5ba9e4309daf0c599e3e52b
+stage: C
+sha256 over slice 3's tools as copied: fb24260d3a2cd3742f7960534c3bd6a1cb8f438dd1ae42a84554a93de13dc326
+sha256 over slice 4's harness as copied: 0b2a28775a66bb72b5c1d8acec25b15d69c87fd3fe07440e4f756d0b60d81ff7
+power: ac at start, ac at end
+sleep entries in the power log during the run: 0
+machine samples: samples=104 failed=0 without_vm=0 other_slice_running=0 other_running=0 not_ac=0
+machine samples (host local time; the slices' machines by name, others counted):
+  08:32:11 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:32:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:33:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:33:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:34:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:34:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:35:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:35:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:36:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:36:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:37:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:37:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:38:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:38:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:39:13 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:39:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:40:13 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:40:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:41:13 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:41:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:42:13 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:42:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:43:13 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:43:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:44:13 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:44:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:45:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:45:44 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:46:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:46:44 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:47:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:47:44 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:48:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:48:44 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:49:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:49:44 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:50:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:50:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:51:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:51:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:52:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:52:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:53:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:53:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:54:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:54:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:55:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:55:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:56:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:56:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:57:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:57:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:58:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:58:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:59:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  08:59:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:00:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:00:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:01:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:01:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:02:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:02:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:03:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:03:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:04:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:04:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:05:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:05:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:06:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:06:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:07:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:07:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:08:18 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:08:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:09:18 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:09:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:10:18 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:10:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:11:18 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:11:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:12:18 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:12:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:13:18 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:13:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:14:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:14:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:15:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:15:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:16:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:16:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:17:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:17:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:18:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:18:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:19:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:19:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:20:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:20:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:21:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:21:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:22:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:22:50 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:23:20 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0
+  09:23:24 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-cd=Running mf-record-replay=Stopped other machines running=0

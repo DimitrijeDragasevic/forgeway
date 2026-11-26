@@ -1,0 +1,8 @@
+names lists: match the machine's manifest
+files excluded as the profile's own: 0
+database catalog names: 1061, of which 989 checked
+profile path segment names: 11, of which 2 checked
+private names: 11, of which 11 checked
+files scanned: 77
+hits: 0
+self-test: passed
