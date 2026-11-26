@@ -92,6 +92,13 @@ elif cmd == "shell":
     os.execvp(rest[0], rest)
 elif cmd == "copy":
     rest = [guest(a) for a in args[1:]]
+    # limactl copy reads as the VM's user, not as root, which wrote the output: what others cannot read is refused.
+    for src in [a for a in rest if a != "-r"][:-1]:
+        for top, dirs, files in os.walk(src) if os.path.isdir(src) else [("", [], [src])]:
+            for p in [top] * bool(top) + [os.path.join(top, n) for n in files]:
+                need = 0o005 if os.path.isdir(p) else 0o004
+                if os.path.exists(p) and os.stat(p).st_mode & need != need:
+                    sys.exit(f"stand-in limactl copy: {p}: Permission denied")
     sys.exit(subprocess.call(["cp", "-R"] + [a for a in rest if a != "-r"]))
 else:
     sys.exit(f"stand-in limactl: unknown command {args}")
@@ -241,6 +248,9 @@ mkdir -p "$out/criu-logs"
 echo '{"kind":"config"}' >"$out/samples.jsonl"
 echo '{"kind":"end"}' >>"$out/samples.jsonl"
 echo log >"$out/criu-logs/dump-default-1.log"
+[[ -z ${SIM_LEAK:-} ]] || { echo "path $SIM_LEAK" >>"$out/criu-logs/dump-default-1.log"; echo "$SIM_LEAK" >>"$out/samples.jsonl"; }
+# CRIU writes its logs with mode 0600, and measure.sh's copies keep it.
+chmod 0600 "$out/criu-logs/dump-default-1.log"
 echo measured >"$MF_SIM/phase"
 exit "${SIM_MEASURE_RC:-0}"
 ''',
@@ -329,12 +339,16 @@ class RunSim(unittest.TestCase):
         self.assertEqual((self.sim / "measure_args").read_text().strip(), "")
         self.assertEqual(self.results(), ["criu-logs", "lima-machines-during-run.txt", "measure.log", "samples.jsonl",
                                           "summary.json", "summary.md", "timesync-journal.txt", "versions.txt"])
-        self.assertTrue((self.repo / "results" / "criu-logs" / "dump-default-1.log").exists())
+        # CRIU's log is 0600 and root's in the VM, and limactl copy reads as the VM's user: the first quick run was
+        # rejected for "criu-logs/ is missing in the VM".
+        self.assertEqual((self.repo / "results" / "criu-logs" / "dump-default-1.log").read_text(), "log\n")
         # The counts are the last line, after the VM was stopped.
         self.assertTrue(self.out.endswith("[run] stopping VM mf-restore-network\n[run] results in results/ (summary.md)\n"
                                           "[run] summarize.py counted 0 failed checks, 2 failed copies (no answer), "
                                           "3 missing readings, 4 lost pins\n"), self.out)
         self.assertEqual((self.sim / "vmstate").read_text(), "Stopped")
+        # Ending the sampler prints no job report ("Terminated: 15 sample_machines").
+        self.assertNotIn("Terminated", self.out)
         # Only tracked files went in, and other machines are only counted.
         guest = self.sim / "guest"
         self.assertTrue((guest / "run.sh").exists() and (guest / "lima.yaml").exists())
@@ -391,6 +405,21 @@ class RunSim(unittest.TestCase):
     def test_a_sampler_that_died_rejects_the_run(self):
         rc = self.run_sh(kill_sampler=1)
         self.assert_rejected(rc, "the machine sampler died during the measurement")
+
+    def test_output_naming_the_user_the_host_a_home_path_or_the_battery_is_rejected(self):
+        # Every matching file is named, and only its name is printed, not the text that matched.
+        host = subprocess.run(["/usr/sbin/scutil", "--get", "LocalHostName"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+        for leak, what in [(f"/x/{user.upper()}/y", "the local user name"), (f"{host.lower()}.local", "the host name"),
+                           ("/Users/someone/x", "a path under /Users/"), ("/home/someone.guest/x", "a path under /home/"),
+                           ("InternalBattery-0", "the battery's id")]:
+            with self.subTest(what=what):
+                self.setUp()
+                rc = self.run_sh(leak=leak)
+                self.assert_rejected(rc, f"[run] the output contains {what}, in:\n")
+                listed = self.out.split(f"contains {what}, in:\n", 1)[1].split("[run]", 1)[0]
+                self.assertEqual(sorted(listed.splitlines()), ["  criu-logs/dump-default-1.log", "  samples.jsonl"])
 
     def test_a_signal_during_a_census_sample_leaves_no_process_of_the_run(self):
         # run.sh ended by TERM while the sampler's census sample (3 s here) and the measurement run. Killing only the

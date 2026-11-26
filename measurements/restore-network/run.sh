@@ -178,14 +178,18 @@ run_processes() {
     }' | sort -u
 }
 # end_sampler [tree]: ends the sampler's group (and, with "tree", everything
-# else below run.sh) and waits for it.
+# else below run.sh) and waits for it. Its stderr is discarded as a whole:
+# bash reports the sampler's job as "Terminated" when it reaps it, which may
+# be before the wait.
 end_sampler() {
   local pids
-  [[ -z $sampler ]] || kill -TERM -- "-$sampler" 2>/dev/null || true
-  pids=$(run_processes "$sampler" "${1:-}")
-  # shellcheck disable=SC2086 # one pid per word
-  end_processes $pids
-  [[ -z $sampler ]] || wait "$sampler" 2>/dev/null || true
+  {
+    [[ -z $sampler ]] || kill -TERM -- "-$sampler" || true
+    pids=$(run_processes "$sampler" "${1:-}")
+    # shellcheck disable=SC2086 # one pid per word
+    end_processes $pids
+    [[ -z $sampler ]] || wait "$sampler" || true
+  } 2>/dev/null
   sampler=''
 }
 trap 'end_sampler tree; rm -f "$census_samples"; stop_vm' EXIT
@@ -340,21 +344,41 @@ if ((src != 0)); then
   echo "[run] summarize.py exited $src (a failed check, listed in summary.md, or an error)" >&2
   rc=1
 fi
+# The output was written as root, and some of it only root can read (CRIU
+# writes its logs with mode 0600, and measure.sh's copies keep it), while
+# limactl copy reads as the VM's user.
+vm sudo chmod -R a+rX "$GUEST_OUT" || { echo "[run] the output in the VM could not be made readable" >&2; rc=1; }
 for f in samples.jsonl summary.json summary.md; do
   limactl copy "$VM:$GUEST_OUT/$f" "$STAGE/$f" || { echo "[run] $f is missing in the VM" >&2; rc=1; }
 done
 limactl copy -r "$VM:$GUEST_OUT/criu-logs" "$STAGE/" || { echo "[run] criu-logs/ is missing in the VM" >&2; rc=1; }
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's) nor carry the battery's id.
-if grep -rqiF "$(id -un)" "$STAGE"; then
-  echo "[run] the output contains the local user name:" >&2
-  grep -rliF "$(id -un)" "$STAGE" >&2
+# VM's user after the host's, and that user's home, /home/<user>.guest), the
+# host, a path on the host or under a home directory, nor carry the battery's
+# id. Only the names of the files that match are printed, never the match.
+leak() { # WHAT GREP-ARGS...
+  local what=$1 files r=0
+  shift
+  files=$(grep -rl "$@" "$STAGE") || r=$?
+  ((r != 1)) || return 0
+  if ((r != 0)); then
+    echo "[run] the output could not be checked for $what (grep exited $r)" >&2
+  else
+    echo "[run] the output contains $what, in:" >&2
+    printf '%s\n' "${files//"$STAGE"\//}" | sed 's/^/  /' >&2
+  fi
+  rc=1
+}
+leak "the local user name" -iF -- "$(id -un)"
+if host=$(scutil --get LocalHostName 2>/dev/null) && [[ -n $host ]]; then
+  leak "the host name" -iF -- "$host"
+else
+  echo "[run] the host's LocalHostName could not be read, so the output was not checked for it" >&2
   rc=1
 fi
-if grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
-  echo "[run] the output contains the battery's id" >&2
-  rc=1
-fi
+leak "a path under /Users/" -F -- /Users/
+leak "a path under /home/" -F -- /home/
+leak "the battery's id" -E -- 'InternalBattery|\(id=[0-9]+\)'
 # What summarize.py counted: failed checks, copies that did not answer,
 # readings that are missing, and copies whose pinned neighbour entry was gone.
 # It is the last line printed, after the VM is stopped.
