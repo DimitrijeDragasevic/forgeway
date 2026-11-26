@@ -1,5 +1,6 @@
 # Every word the harness writes into a run's output and to the terminal from the VM.
 # vocab-check.sh fails a run whose output holds any other word.
+above
 absent
 ac
 add
@@ -10,6 +11,7 @@ after
 again
 against
 age
+alignment
 all
 alone
 an
@@ -37,6 +39,7 @@ bodies
 body
 bookkeeping
 both
+bound
 boundary
 bring
 broken
@@ -161,6 +164,7 @@ fail
 failed
 failing
 false
+fewer
 field
 fields
 figure
@@ -183,6 +187,7 @@ full
 function
 further
 gateway
+get
 gib
 given
 golden
@@ -200,6 +205,7 @@ hold
 hook
 hop
 host
+how
 http
 https
 icon
@@ -218,6 +224,7 @@ it
 items
 its
 itself
+judge
 keeps
 kept
 kernel
@@ -259,11 +266,15 @@ machine
 machines
 macos
 made
+make
+makes
 manifest
+many
 match
 matched
 matches
 matching
+mattered
 max
 maximum
 mb
@@ -418,6 +429,7 @@ rule
 run
 running
 runs
+runtime
 same
 sample
 samples
@@ -496,12 +508,14 @@ them
 then
 there
 these
+they
 this
 those
 threads
 through
 time
 timed
+timer
 timing
 to
 toc
@@ -533,6 +547,7 @@ unmatched
 unrecorded
 unresolved
 untracked
+unused
 up
 url
 use
@@ -552,10 +567,13 @@ wall
 warm
 was
 watch
+way
 what
 when
 where
+whether
 which
+whichever
 while
 window
 with

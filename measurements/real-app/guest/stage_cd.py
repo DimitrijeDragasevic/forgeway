@@ -120,6 +120,12 @@ REPLAY_ARMS = (
 CANARY_COUNTER = {"canary_clock": "wall_real", "canary_random": "random_real"}
 # The sources each control arm replays (the canaries leave one real).
 CONTROLLED = {"canary_clock": ("random",), "canary_random": ("wall",)}
+# Clock reads past the recording's end that a replay with full control may make. The
+# library answers clock reads in one order over the whole process, and a runtime timer
+# that runs on real time (Node's HTTP module refreshes its Date header's value once a
+# second) makes the number of reads in a session vary by one or two; more than that is
+# a lost control, not the timer. Random reads past the end always fail.
+CLOCK_PAST_END_BOUND = 2
 CTL_COUNTERS = ("wall_reads", "wall_replayed", "wall_real", "wall_exhausted", "random_calls", "random_replayed",
                 "random_real", "random_exhausted", "other_clock_reads", "random_dev_opens")
 
@@ -319,9 +325,10 @@ def served_ok(ref, steps):
 def replay_controlled_ok(st, arm, served):
     """The replay served every step, and no read of a source the arm controls went to the
     real source; an open of the random devices is a real read of the random source. A
-    full-control arm also answered at least one read from the recording and read nothing
-    past the recording's end. A canary is held to no real read only: how often it reads
-    the source it still controls, and whether it reads it past the end, follow the
+    full-control arm also answered at least one read from the recording, read no random
+    bytes past the recording's end, and at most CLOCK_PAST_END_BOUND clock reads past it
+    (clock_alignment reports them). A canary is held to no real read only: how often it
+    reads the source it still controls, and whether it reads it past the end, follow the
     application's path, which the source left real changes (canary_past_end_lines
     reports the reads past the end)."""
     sources = CONTROLLED.get(arm, ("wall", "random"))
@@ -330,7 +337,25 @@ def replay_controlled_ok(st, arm, served):
     real = any(st[f"{s}_real"] for s in sources) or ("random" in sources and st["random_dev_opens"] > 0)
     if arm in CANARY_COUNTER:
         return not real
-    return not real and sum(st[f"{s}_replayed"] for s in sources) > 0 and all(st[f"{s}_exhausted"] == 0 for s in sources)
+    return (not real and sum(st[f"{s}_replayed"] for s in sources) > 0 and st["random_exhausted"] == 0
+            and st["wall_exhausted"] <= CLOCK_PAST_END_BOUND)
+
+
+def log_wall_reads(path):
+    """The clock reads a control log holds: the library writes one line, starting with
+    W, per read."""
+    with open(path, "rb") as f:
+        return sum(1 for line in f if line.startswith(b"W"))
+
+
+def clock_alignment(st, recorded):
+    """How a replay with full control lined up with its recording's clock reads: the
+    reads it made past the recording's end, and the recorded reads it left unused. Either
+    one means the reads were out of line, so that answers went to other reads than the
+    ones they were recorded for. None when the library wrote no counts."""
+    if not st:
+        return None
+    return {"past_end": st["wall_exhausted"], "unused": recorded - st["wall_replayed"]}
 
 
 def canary_ok(arm, st, served):
@@ -837,6 +862,10 @@ class StageC(StageCD):
         if ctl is not None:
             st = ctl_stats(self.bench, f"{d}/ctl.stats")
             facts.update({k: st.get(k, -1) for k in CTL_COUNTERS})
+            if arm not in CANARY_COUNTER:
+                recorded = log_wall_reads(f"{d}/ctl.log")
+                al = clock_alignment(st, recorded) or {"past_end": -1, "unused": -1}
+                facts.update(clock_recorded=recorded, clock_past_end=al["past_end"], clock_unused=al["unused"])
             self.check("control_one_process", control_one_process_ok(watch), **where, **watch.facts())
             sources = CONTROLLED.get(arm, ("wall", "random"))
             self.check("replay_controlled", replay_controlled_ok(st, arm, served), **where,
@@ -1234,6 +1263,20 @@ def canary_past_end_lines(rp):
     return out
 
 
+def clock_alignment_rows(rp):
+    """Per arm with full control: the replays whose clock reads were out of line with
+    their recording's (any read past the end or any recorded read left unused), of the
+    replays the library wrote counts for, and the two counts summed."""
+    out = []
+    for arm in (a for a, _, c in REPLAY_ARMS if c is not None and a not in CANARY_COUNTER):
+        a = [s for s in rp if s["arm"] == arm and s.get("clock_past_end", -1) >= 0]
+        if a:
+            off = sum(1 for s in a if s["clock_past_end"] or s["clock_unused"])
+            out.append(f"| {arm.replace('_', ' ')} | {off} of {len(a)} | {sum(s['clock_past_end'] for s in a)} | "
+                       f"{sum(s['clock_unused'] for s in a)} |")
+    return out
+
+
 def summary_c(samples, checks, mode):
     by = collections.defaultdict(list)
     for s in samples:
@@ -1313,6 +1356,18 @@ def summary_c(samples, checks, mode):
                 "only the replays with the control are checked for it (replay_served).", ""]
         out += [f"- {s['arm'].replace('_', ' ')}, recording {s['rec']}: served {s['steps']} of {s['reference_steps']} steps."
                 for s in plain]
+    aligned = clock_alignment_rows(rp)
+    if aligned:
+        out += ["", "## Clock alignment in the replays with full control", "",
+                "The library answers clock reads in the order the process made them when recorded, whichever part of "
+                "the application reads. A runtime timer that runs on real time changes how many reads a session makes, "
+                "so a replay can make more reads than its recording (past the end, answered with the time zero) or "
+                "fewer (recorded reads left unused); either way the reads after the first one out of line get answers "
+                "recorded for other reads. A replay is out of line when it has either. The responses compared above "
+                f"and the checks replay_served and, with a database, state_matches_golden judge whether that mattered; more than {CLOCK_PAST_END_BOUND} reads past the end fail "
+                "replay_controlled. Replays the library wrote no counts for are left out; they fail that check.", "",
+                "| arm | replays out of line | clock reads past the end | recorded clock reads left unused |",
+                "|---|---|---|---|"] + aligned
     out += ["", "## Clock and random control in the replays", "",
             "Counts of the preload library, summed over the replays of the arm. Wall clock reads answered from the "
             "recording, from the real clock, or after the recording ran out (which answer the time zero); random bytes "

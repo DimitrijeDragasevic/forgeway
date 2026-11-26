@@ -113,11 +113,37 @@ class Rules(unittest.TestCase):
         for arm in ("fresh_ctl", "no_db_ctl"):
             self.assertTrue(stage_cd.replay_controlled_ok(good, arm, True))
             self.assertTrue(stage_cd.replay_controlled_ok({**good, "wall_replayed": 0, "random_replayed": 1}, arm, True))
-            for bad in ({"wall_replayed": 0}, {"random_dev_opens": 1}, {"wall_exhausted": 1}, {"random_exhausted": 8},
-                        {"wall_real": 1}, {"random_real": 16}):
+            for bad in ({"wall_replayed": 0}, {"random_dev_opens": 1}, {"random_exhausted": 8}, {"random_exhausted": 1},
+                        {"wall_real": 1}, {"random_real": 16}, {"wall_exhausted": stage_cd.CLOCK_PAST_END_BOUND + 1}):
                 with self.subTest(arm=arm, bad=bad):
                     self.assertFalse(stage_cd.replay_controlled_ok({**good, **bad}, arm, True))
             self.assertFalse(stage_cd.replay_controlled_ok({}, arm, True))
+
+    def test_a_full_control_replay_with_up_to_two_clock_reads_past_its_recording_passes_and_a_third_fails(self):
+        # a runtime timer on real time (Node's HTTP Date header) moves a session's clock
+        # reads by one or two; past the bound the control is lost
+        self.assertEqual(stage_cd.CLOCK_PAST_END_BOUND, 2)
+        good = {"wall_replayed": 181, "wall_real": 0, "wall_exhausted": 0, "random_replayed": 592, "random_real": 0,
+                "random_exhausted": 0, "random_dev_opens": 0}
+        for arm in ("fresh_ctl", "no_db_ctl"):
+            for past, ok in ((1, True), (2, True), (3, False)):
+                with self.subTest(arm=arm, past=past):
+                    self.assertEqual(stage_cd.replay_controlled_ok({**good, "wall_exhausted": past}, arm, True), ok)
+            self.assertFalse(stage_cd.replay_controlled_ok({**good, "wall_exhausted": 1, "random_exhausted": 1}, arm, True),
+                             "random past the end fails whatever the clock did")
+
+    def test_the_clock_alignment_counts_reads_past_the_end_and_recorded_reads_left_unused(self):
+        st = {"wall_replayed": 179, "wall_exhausted": 0}
+        self.assertEqual(stage_cd.clock_alignment(st, 181), {"past_end": 0, "unused": 2})
+        self.assertEqual(stage_cd.clock_alignment({**st, "wall_replayed": 181, "wall_exhausted": 1}, 181),
+                         {"past_end": 1, "unused": 0})
+        self.assertEqual(stage_cd.clock_alignment({**st, "wall_replayed": 181}, 181), {"past_end": 0, "unused": 0})
+        self.assertIsNone(stage_cd.clock_alignment({}, 181), "no counts written")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ctl.log")
+            with open(path, "wb") as f:
+                f.write(b"W 1764000000 1\nR 00ff\nW 1764000000 2\nR 01\nW 1764000001 0\n")
+            self.assertEqual(stage_cd.log_wall_reads(path), 3, "clock lines only, random lines left out")
 
     def test_a_canary_is_held_to_no_real_read_of_the_source_it_still_controls(self):
         # the clock canary reads the real clock (wall_real) and must replay every random read
@@ -506,7 +532,7 @@ class FakeServer:
             with open(env["CTL_STATS"], "wb") as f:
                 f.write(stats_bytes(wall_reads=10, random_calls=3))
             with open(env["CTL_LOG"], "wb") as f:
-                f.write(b"log")
+                f.write(b"W 1 0\n" * 10 + b"R 00ff\n")  # one line per clock read, as the library writes
         elif env.get("CTL_MODE") == "replay":
             clock, rnd = env.get("CTL_CLOCK") == "pass", env.get("CTL_RANDOM") == "pass"
             with open(env["CTL_STATS"], "wb") as f:
@@ -667,6 +693,10 @@ class StageCFlow(Fakes):
                                      "no_db_ctl": 10})
         summary = stage_cd.summary_c(st.samples, st.checks, "quick")
         self.assertIn("| fresh ctl | 2 | 2 | 10 of 10 | 0 |", summary)
+        self.assertIn("| fresh ctl | 0 of 2 | 0 | 0 |", summary, "replays in line with their clock recording")
+        self.assertNotIn("| canary clock | 0 of 2", summary, "no clock alignment figure for a canary")
+        self.assertEqual(sorted({s["arm"] for s in st.samples if s["kind"] == "replay" and "clock_unused" in s}),
+                         ["fresh_ctl", "no_db_ctl"], "a canary leaves a source real, so it has no alignment figure")
 
     def test_a_recording_the_boundary_did_not_write_on_its_term_fails(self):
         self.st.end_proc = lambda p, timeout=30.0: (stage_cd.end_process(p, timeout), False)[1]
@@ -731,10 +761,11 @@ class StageCFlow(Fakes):
                 self.assertEqual(passed, [("record", False, 1), ("record_ctl", False, 1)] * 2)
                 self.assertEqual(self.st.recordings, {})
 
-    def test_a_full_control_replay_with_one_read_past_its_recording_or_one_random_device_open_fails(self):
+    def test_a_full_control_replay_past_the_clock_bound_or_with_random_past_its_recording_or_a_device_open_fails(self):
         self.st.phase_record()
         self.replaying = True
-        for counts in ({"wall_exhausted": 1}, {"random_exhausted": 1}, {"random_dev_opens": 1}):
+        for counts in ({"wall_exhausted": stage_cd.CLOCK_PAST_END_BOUND + 1}, {"random_exhausted": 1},
+                       {"random_dev_opens": 1}):
             with self.subTest(counts=counts):
                 self.st.checks.clear()
                 self.stats_extra = counts
@@ -742,6 +773,30 @@ class StageCFlow(Fakes):
                     self.st.phase_replay()
                 self.assertEqual([(c["arm"], c["ok"]) for c in self.st.checks if c["check"] == "replay_controlled"],
                                  [("fresh_ctl", False), ("no_db_ctl", False)] * 2)
+
+    def test_full_control_replays_out_of_line_with_their_clock_recording_pass_and_the_summary_gives_their_share(self):
+        # recording 1's replays read one clock read past the end, recording 2's leave two
+        # recorded reads unused; both are out of line, within the bound
+        self.st.phase_record()
+        self.replaying = True
+        replay_arm = self.st.replay_arm
+
+        def out_of_line(rep, *a):
+            self.stats_extra = {"wall_exhausted": 1} if rep == 1 else {"wall_replayed": 8}
+            return replay_arm(rep, *a)
+        self.st.replay_arm = out_of_line
+        with mock.patch.object(stage_cd, "REPLAY_ARMS", (("fresh_ctl", True, {}), ("no_db_ctl", False, {}))):
+            self.st.phase_replay()
+            summary = stage_cd.summary_c(self.st.samples, self.st.checks, "quick")
+        self.assertEqual([(c["arm"], c["rec"], c["ok"]) for c in self.st.checks if c["check"] == "replay_controlled"],
+                         [("fresh_ctl", 1, True), ("no_db_ctl", 1, True), ("fresh_ctl", 2, True), ("no_db_ctl", 2, True)])
+        rp = [(s["arm"], s["rec"], s["clock_recorded"], s["clock_past_end"], s["clock_unused"])
+              for s in self.st.samples if s["kind"] == "replay"]
+        self.assertEqual(rp, [("fresh_ctl", 1, 10, 1, 0), ("no_db_ctl", 1, 10, 1, 0),
+                              ("fresh_ctl", 2, 10, 0, 2), ("no_db_ctl", 2, 10, 0, 2)])
+        for arm in ("fresh ctl", "no db ctl"):
+            with self.subTest(arm=arm):
+                self.assertIn(f"| {arm} | 2 of 2 | 1 | 2 |", summary)
 
     def test_a_canary_with_one_real_read_of_the_source_it_controls_fails(self):
         self.st.phase_record()

@@ -418,6 +418,33 @@ of its own (with how many units differ with and without it), and states no effec
 application may read randomness the library does not see, or its responses may not
 show it.
 
+**Clock alignment with full control.** The library (slice 3's preload) answers clock
+reads in the one order the process made them when recorded, whichever thread or part
+of the application reads, and it cannot tell one caller from another. Node's own HTTP
+module puts a `Date` header on every response as it writes the response's head
+(`node:_http_outgoing`), from a value cached in `node:internal/http` that a timer
+clears once a second. That timer runs on real time, also in a
+replay, so the number of times the cache is refilled during a session depends on where
+the real second boundaries fall, not on the recording. A replay can therefore make one
+or two clock reads more than its recording (past the end, answered with the time zero)
+or fewer (recorded reads left unused). From the first read out of line on, every later
+clock read gets the answer recorded for another read. With the real profile, that made
+the framework (the `next` package) take another path and read the clock less often in
+the later steps. Every clock read of the real profile's sessions is made on the main
+thread while a step is served; none comes between steps, after the last one or at
+shutdown, so the recordings are whole and recording until the application is quiet
+would change nothing.
+Whether a shifted answer mattered is judged by what judges every replay: the
+comparison of each response with the recorded one, `replay_served`, and, with a
+database, `state_matches_golden`. `summary.md` gives, per arm with full control, the
+replays out of line (any read past the end or any recorded read left unused) of all
+the replays, with the reads past the end and the recorded reads left unused, summed;
+the share out of line is the headline. A replay with more than two clock reads past
+the end fails `replay_controlled`; a random byte past the end always fails it (the
+random reads did not vary). The proper fix is in the library, not in this stage: it
+could hold the last recorded time past the end instead of answering the time zero,
+though it would still not know which caller a read belongs to.
+
 A canary is not a controlled replay. Leaving one source real can change the
 application's path and with it how many reads of the other source it makes, so a
 canary may read the source it still controls past the recording's end. The library
@@ -442,7 +469,7 @@ in every replay with the control); `replay_controlled` (the replay served every 
 and no read of a source the arm controls went to the real source, an open of the
 random devices counting as a real read of the random source; in the two arms with full
 control (`fresh_ctl`, `no_db_ctl`), the control also answered at least one read from
-the recording and none past its end; a canary is held only to no real read of the
+the recording, no random byte past its end and at most two clock reads past it; a canary is held only to no real read of the
 source it still controls, so a clock canary that reads no random passes, and a random
 canary may open the random devices); `canaries_live` (each canary's real source was
 really read, in a replay that served every step); `clock_canary_noticed` (above); `replay_no_database` (the stand-in served a
@@ -948,12 +975,14 @@ files beside the secrets, a dangling link included, and keeps the secrets. Each 
 of stage C is shown to fail on its own fault: a request through the inbound proxy, a
 recording arm that got another status or other cookies than the direct arm, the
 control in two processes (recording and replay), a read in an arm with full control
-answered by the real source or past the recording, a canary's real read of the source
+answered by the real source, a random byte or a third clock read past the recording, a canary's real read of the source
 it still controls, a random device opened, a clock canary that changes nothing or is
 missing, or an application that dies on its first request, which fails its replay,
 the control's checks and the clock canary and is compared with nothing. A canary that
 reads only past its recording, a clock canary that reads no random and a random canary
-that opens the random devices are shown to pass. The database's log of both stages is
+that opens the random devices are shown to pass, as are replays with full control that
+read up to two clock reads past their recording or leave recorded clock reads unused,
+whose share out of line the summary is shown to give. The database's log of both stages is
 shown to be written in the bulk folder, made for postgres before the database starts.
 The browsers' temporary folder is shown to leave room for Chromium's socket path
 whatever the profile's name and the run id.
