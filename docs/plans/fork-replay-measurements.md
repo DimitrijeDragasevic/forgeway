@@ -144,11 +144,23 @@ Stage A is built while slices 1 to 4 finish. Stages B to D are built while the r
 
 **Measure.** The window split into network, Firecracker start, API socket, snapshot load and first answer, and each cold setup step, with failed copies (and how many answered when asked again) and lost pins per mode; how a stale call fails and whether the database applied it (not judged when the database's counts were not read); whether retry and cosnap give the right answer from the right database; whether each MPTCP variant can be dumped and restored, and with which protocol the restored listener comes back, with CRIU's error lines.
 
+## Slice 8: replay-concurrency
+
+**Question.** With `AT_RANDOM` replayed, where do the Go build's remaining startup-order differences come from (another M, or the same M at another position of its generator)? Does a log kept per load client give identical replays of the Python service with 16 requests in flight, and which differences are left?
+
+**Subject.** Slice 3's order service and pricing stand-in, with `RC_LOCK_STARTUP` (Go: the connection loop on one OS thread), `RC_WAREHOUSE=system` (Python: `SystemRandom`) and `RC_INFLIGHT_OUT` (Python: the service's own count of requests in flight); slice 3's tracer and preload extended with a goroutine/M/ChaCha8 sample and a per-client key.
+
+**Methods.**
+
+1. Startup only, three arms (plain, observed, locked), 4 recordings × 25 replays each, with `GOGC=off` and the GC trace on so no collection runs. lib/pq draws a map-iteration offset twice per connection, with the dial between; the tracer samples the goroutine's M and generator state at the `.pgpass` stat (after the first draw, before the dial) and at the startup write. The service runs with no `PG*` variable and an empty home, so its option map stays at 8 entries and the hash seed plays no part.
+2. Load, four arms (keyed-c1, global-c16, keyed-c16, keyed-c16-system), 1,000 requests, 2 recordings × 25 replays each; the preload keys each thread's clock and random reads by the load client whose source port it first receives on.
+
+**Measure.** Per differing replay exactly one label (thread, draws, mixed, unattributed, unobserved), and per connection the order, M and state at both points as same/differs; per load replay the differing fields as moved/new/changed, `seq`, reads and database rows. Checks: control held including no read past the log, recordings unchanged, startup options pinned, no GC cycle at startup, samples aligned, in flight at both the load tool and the service, every client key read, every load replay answered, keyed-c1 identical.
+
 ## Follow-up measurements
 
 Questions that the slices raised and do not answer. None is started.
 
-- **Exact replay for Go and under concurrency.** Slice 3 reaches identical replays only for the Python build with one request in flight at a time. What it takes for a Go binary and for 16 requests in flight. In the Go build the order of the driver's startup traffic follows the random bytes the kernel hands the process, but not only those: with the bytes replayed, about 5 of 100 replays still differed, and the cause is not known.
 - **Restore beside a stated load.** Slice 2's final run is made with the machine to itself. Series made while other measurement machines were running showed copies whose vCPU waited for a CPU, and one copy that took 115 seconds to answer; a run alone cannot show either. The same series beside a load of known size, to give the time to first answer against how busy the host is.
 - **Fork cost on other filesystems.** Slice 1 measures block-sharing forks on Btrfs, which keeps a partly overwritten extent allocated. The same methods on XFS with reflink and on ZFS, to see which gives the lowest disk cost after writes.
 - **Leak check without exemptions per application.** Slice 5's leak check takes a name for an ordinary word only when the host's English word list holds it. That list lacks everyday programming words, so six had to be exempted by hand for the first application. A rule that recognises such words for any application, and what it would let through. The same rule has to cover matches that exist only because "_" and "-" are removed before comparing.
@@ -168,4 +180,5 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | real-app stages C and D | merged; final full runs of the real profile made alone on 2026-11-26 on mains power: stage C from 08:32 to 09:23 at `8ff80af`, accepted with 444 checks passed and none failed, 60 of 60 replays; stage D from 09:33 to 11:53 at `811ef2c`, accepted with 60 checks passed and none failed, 196 long cells of 100 runs; results in `measurements/real-app/results/real/stage-c/full/` and `stage-d/full/`; findings in the README: clock reads out of line under full control (Node's real-time Date-header timer, at most 2 past the end allowed and reported), the browser's own icon requests answered outside the recorded order, and the stand-in's password exchange differing under full control |
 | browser-animation | harness, README and offline tests merged; reviewed (3 important and 4 minor findings fixed); to run on its own VM `mf-browser-animation`: a quick run, then the final full run alone |
 | restore-network | harness, README and offline tests merged; reviewed (7 important findings and the re-review's nits fixed); to run on its own VM `mf-restore-network`: a quick run, then the final full run alone |
+| replay-concurrency | harness, README and offline tests merged; reviewed (8 important findings and 6 nits fixed, then the re-review's leak-check finding); to run on its own VM `mf-replay-concurrency`: a quick run, then the final full run alone |
 | Final runs alone, index written | record-replay, compute-fork, browser-determinism and real-app stages A, C and D made; database-fork and real-app stage B to come; index (`measurements/README.md`) written for the merged slices, database-fork and stage B marked not yet merged; finished after the last merge |

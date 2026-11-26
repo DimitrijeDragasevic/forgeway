@@ -1,0 +1,441 @@
+"""Offline tests of vm/analysis.py: each check the bench applies is shown to
+catch its bad case, beside a control that differs only in that case.
+
+    python3 -I vm/test_analysis.py
+"""
+
+import base64
+import itertools
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import analysis as A  # noqa: E402
+
+
+def startup_payload(order):
+    """A protocol-3 startup message body (after the length field) with the parameters in order."""
+    body = (196608).to_bytes(4, "big")
+    for k in order:
+        body += k.encode() + b"\0" + b"v\0"
+    return (body + b"\0").hex()
+
+
+ORDER_1 = ("extra_float_digits", "user", "database", "client_encoding", "datestyle")
+ORDER_2 = ORDER_1[2:] + ORDER_1[:2]
+
+
+def sample(m=1, state=("aa", 0, 0), g="c000"):
+    return {"k": 0, "thread": 0, "tid": 100, "g": g, "m": m, "state": list(state) if state else None}
+
+
+def obs(k, payload, m=1, state=("aa", 0, 0), pre_m=1, pre_state=("aa", 0, 0)):
+    """An S sample joined to its P sample, as parse_startup_log returns it."""
+    packet = (len(payload) // 2 + 4).to_bytes(4, "big").hex() + payload
+    return {**sample(m, state), "k": k, "packet": packet, "pre": sample(pre_m, pre_state), "pre_count": 1}
+
+
+def startup_run(name, mode="replay", arm="observed", rec="rec0", payloads=None, observed=True, **kw):
+    payloads = payloads or [startup_payload(ORDER_1)] * 16
+    run = {"job": "startup", "build": "go", "arm": arm, "mode": mode, "rec": rec, "name": name,
+           "payloads": payloads, "obs": [obs(k, p) for k, p in enumerate(payloads)] if observed else None,
+           "ctl": {"wall_real": 0, "random_real": 0, "random_dev_opens": 0, "wall_exhausted": 0,
+                   "random_exhausted": 0, "at_random": 1},
+           "env_keys": ["CTL_LOG", "GODEBUG", "GOGC", "HOME", "PATH"], "home_files": [],
+           "go_env": dict(A.STARTUP_GO_ENV), "gc_cycles": 0,
+           "rec_sha": "h", "rec_sha_before": "h" if mode == "replay" else None, "rec_sha_after": "h"}
+    run.update(kw)
+    return run
+
+
+class Shared(unittest.TestCase):
+    def test_dir_sha_follows_content_and_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "a"), "w") as f:
+                f.write("x")
+            h1 = A.dir_sha(d)
+            self.assertEqual(h1, A.dir_sha(d))
+            with open(os.path.join(d, "a"), "w") as f:
+                f.write("y")
+            h2 = A.dir_sha(d)
+            os.rename(os.path.join(d, "a"), os.path.join(d, "b"))
+            self.assertEqual(len({h1, h2, A.dir_sha(d)}), 3)
+
+    def test_replay_against_a_changed_recording_fails(self):
+        self.assertIsNone(A.check_recording_unchanged(startup_run("r")))
+        self.assertIn("rec_sha_before", A.check_recording_unchanged(startup_run("r", rec_sha_before="other")))
+        self.assertIn("rec_sha_after", A.check_recording_unchanged(startup_run("r", rec_sha_after="other")))
+        self.assertIsNotNone(A.check_recording_unchanged(startup_run("r", rec_sha=None, rec_sha_before=None,
+                                                                     rec_sha_after=None)))
+
+    def test_control_replay_with_real_or_exhausted_values_fails(self):
+        self.assertIsNone(A.check_control_replay(startup_run("r")))
+        for k in ("wall_real", "random_real", "random_dev_opens", "wall_exhausted", "random_exhausted"):
+            bad = startup_run("r")
+            bad["ctl"][k] = 1
+            self.assertIn(k, A.check_control_replay(bad))
+        self.assertIsNotNone(A.check_control_replay(startup_run("r", ctl=None)))
+
+    def test_at_random_required_for_go_only(self):
+        go = startup_run("r")
+        go["ctl"]["at_random"] = 0
+        self.assertIn("at_random", A.check_control_replay(go))
+        go["build"] = "py"
+        self.assertIsNone(A.check_control_replay(go))
+
+    def test_unread_counts_what_the_replay_left_of_its_log(self):
+        values = A.log_values("W -1 1 2\nR 3 0a0b0c\nA 00ff\nW 3 4 5\nR -1 0d\n")
+        self.assertEqual(values, {"wall": 2, "random": 4})  # the AT_RANDOM line is not a random read
+        self.assertEqual(A.unread(values, {"wall_replayed": 1, "random_replayed": 4}), {"wall": 1, "random": 0})
+
+
+class Startup(unittest.TestCase):
+    def test_parse_joins_each_write_to_its_goroutines_pgpass_sample(self):
+        text = ("W -1 1 2\n"
+                "P 0 3 105 c1 2 0aff 7 12\n"
+                "P 1 4 106 c2 5 0bff 1 1\n"
+                "S 0 4 106 c2 6 0cff 2 2 00000008\n"   # c2 moved from M 5 to M 6 during its dial
+                "S 1 3 105 c1 2 0aff 8 12 00000009\n"
+                "S 2 3 105 c1 -1 - - - 0000000a\n")    # c1's next write, with no P since its last one
+        got = A.parse_startup_log(text)
+        self.assertEqual([o["k"] for o in got], [0, 1, 2])
+        self.assertEqual((got[0]["g"], got[0]["m"], got[0]["pre"]["m"], got[0]["pre"]["state"]),
+                         ("c2", 6, 5, ["0bff", 1, 1]))
+        self.assertEqual((got[1]["packet"], got[1]["pre"]["k"], got[1]["state"]), ("00000009", 0, ["0aff", 8, 12]))
+        self.assertEqual((got[2]["pre"], got[2]["pre_count"], got[2]["m"], got[2]["state"]), (None, 0, -1, None))
+        two = A.parse_startup_log("P 0 0 1 c1 1 aa 0 0\nP 1 0 1 c1 1 aa 1 0\nS 0 0 1 c1 1 aa 2 0 00\n")
+        self.assertEqual((two[0]["pre"], two[0]["pre_count"]), (None, 2))
+        for bad in ("S 0 3 105 c1 2 0aff 7 00000008\n", "P 0 3 105 c1 2 0aff 7\n"):
+            with self.assertRaises(ValueError):
+                A.parse_startup_log(bad)
+
+    def test_proxy_startups_in_conn_order_without_ssl_requests(self):
+        def line(conn, payload_hex, typ="startup"):
+            return json.dumps({"conn": conn, "dir": "C", "type": typ,
+                               "payload": base64.b64encode(bytes.fromhex(payload_hex)).decode()})
+        ssl = (80877103).to_bytes(4, "big").hex()
+        p1, p2 = startup_payload(ORDER_1), startup_payload(ORDER_2)
+        lines = [line(2, p2), line(1, ssl), line(1, p1), line(1, "00", "Q"),
+                 json.dumps({"conn": 1, "dir": "S", "type": "ssl-reply", "payload": "Tg=="})]
+        self.assertEqual(A.proxy_startups(lines), [p1, p2])
+        self.assertEqual(A.param_order(p2), ORDER_2)
+
+    def test_startup_count(self):
+        self.assertIsNone(A.check_startup_count(startup_run("r")))
+        self.assertIn("15 startup", A.check_startup_count(startup_run("r", payloads=[startup_payload(ORDER_1)] * 15)))
+
+    def test_gc_cycles_counts_gctrace_lines_only(self):
+        text = ("service listening\ngc 1 @0.012s 2%: 0.01+0.2+0.01 ms clock, 4->4->1 MB\n"
+                "gc 2 @0.030s 3%: 0.02+0.3+0.01 ms clock\ngc failed to parse\n")
+        self.assertEqual(A.gc_cycles(text), 2)
+        self.assertEqual(A.gc_cycles("service listening\n"), 0)
+
+    def test_startup_with_gc_on_or_a_gc_cycle_fails(self):
+        self.assertIsNone(A.check_startup_gc(startup_run("r")))
+        for go_env in ({}, {"GOGC": "100", "GODEBUG": "gctrace=1"}, {"GOGC": "off"},
+                       {**A.STARTUP_GO_ENV, "GOMEMLIMIT": "1MiB"}):
+            self.assertIn("Go runtime settings", A.check_startup_gc(startup_run("r", go_env=go_env)), go_env)
+        self.assertIn("1 GC cycles", A.check_startup_gc(startup_run("r", gc_cycles=1)))
+        self.assertIn("None GC cycles", A.check_startup_gc(startup_run("r", gc_cycles=None)))
+
+    def test_startup_options_beyond_the_dsns_fail(self):
+        self.assertIsNone(A.check_startup_options(startup_run("r")))
+        self.assertIn("PG variables", A.check_startup_options(startup_run("r", env_keys=["HOME", "PGAPPNAME"])))
+        self.assertIn(".pgpass", A.check_startup_options(startup_run("r", home_files=[".pgpass"])))
+        self.assertIn("not recorded", A.check_startup_options(startup_run("r", env_keys=None)))
+        for order in (ORDER_1 + ("application_name",), ORDER_1[:4], ORDER_1[:4] + ("user",)):
+            run = startup_run("r")
+            run["payloads"] = list(run["payloads"])
+            run["payloads"][6] = startup_payload(order)
+            self.assertIn("message 6 carries", A.check_startup_options(run), order)
+
+    def test_observer_misaligned_fails(self):
+        self.assertIsNone(A.check_observer_aligned(startup_run("r")))
+        short = startup_run("r")
+        short["obs"] = short["obs"][:15]
+        self.assertIn("15 startup writes", A.check_observer_aligned(short))
+        swapped = startup_run("r")
+        swapped["obs"][3] = obs(3, startup_payload(ORDER_2))
+        self.assertIn("write 3 is not", A.check_observer_aligned(swapped))
+        unread = startup_run("r")
+        unread["obs"][5] = obs(5, unread["payloads"][5], m=-1, state=None)
+        self.assertIn("startup write 5 has no readable", A.check_observer_aligned(unread))
+        pre_unread = startup_run("r")
+        pre_unread["obs"][5] = obs(5, pre_unread["payloads"][5], pre_m=-1, pre_state=None)
+        self.assertIn(".pgpass sample 5 has no readable", A.check_observer_aligned(pre_unread))
+        for n in (0, 2):
+            unjoined = startup_run("r")
+            unjoined["obs"][8].update(pre=None, pre_count=n)
+            self.assertIn(f"{n} .pgpass samples", A.check_observer_aligned(unjoined))
+
+    def test_locked_arm_on_two_ms_at_either_point_fails(self):
+        run = startup_run("rep", arm="locked")
+        self.assertIsNone(A.check_held_fixed(run))
+        run["obs"][7]["m"] = 9
+        self.assertIn("2 Ms [1, 9]", A.check_held_fixed(run))
+        run = startup_run("rep", arm="locked")
+        run["obs"][7]["pre"]["m"] = 9
+        self.assertIn("2 Ms [1, 9]", A.check_held_fixed(run))
+
+    def _pair(self, k=4, observed=True, **rep_obs):
+        rec = startup_run("rec", mode="record", observed=observed)
+        rep = startup_run("rep", observed=observed)
+        rep["payloads"] = list(rep["payloads"])
+        rep["payloads"][k] = startup_payload(ORDER_2)
+        if observed:
+            rep["obs"][k] = obs(k, rep["payloads"][k], **rep_obs)
+        return rec, rep
+
+    def test_attribution_per_source_at_either_point(self):
+        rec = startup_run("rec", mode="record")
+        same = A.attribute_replay(rec, startup_run("rep"))
+        self.assertEqual((same["differing"], same["labels"]), ([], ["identical"]))
+        for rep_obs, want in [
+            ({"m": 2}, "thread"),                    # the startup draw on another M
+            ({"pre_m": 2}, "thread"),                # the copy draw on another M, the dial back on the same one
+            ({"m": 2, "state": ("bb", 0, 0)}, "thread"),
+            ({"state": ("bb", 0, 0)}, "draws"),      # the same Ms, the startup draw elsewhere in the stream
+            ({"pre_state": ("bb", 0, 0)}, "draws"),  # the same Ms, the copy draw elsewhere in the stream
+            ({}, "unattributed"),                    # every sample the same, the order not: the model failed
+        ]:
+            self.assertEqual(A.attribute_replay(*self._pair(**rep_obs))["labels"], [want], rep_obs)
+        rec, rep = self._pair(m=2)
+        rep["obs"][4].update(pre=None, pre_count=0)
+        self.assertEqual(A.attribute_replay(rec, rep)["labels"], ["unattributed"])
+        self.assertEqual(A.attribute_replay(*self._pair(observed=False))["labels"], ["unobserved"])
+
+    def test_every_differing_replay_gets_exactly_one_label(self):
+        """Over every combination of same/differs for the M and the state at
+        both points, in one or two differing connections, each differing
+        replay is labelled once and the tally accepts it."""
+        combos = list(itertools.product((False, True), repeat=4))
+
+        def rep_obs(c):
+            pm, ps, sm, ss = c
+            return {"pre_m": 2 if pm else 1, "pre_state": ("bb", 0, 0) if ps else ("aa", 0, 0),
+                    "m": 2 if sm else 1, "state": ("bb", 0, 0) if ss else ("aa", 0, 0)}
+        attributions = []
+        for c1, c2 in itertools.product(combos, repeat=2):
+            rec, rep = self._pair(k=4, **rep_obs(c1))
+            rep["payloads"][9] = startup_payload(ORDER_2)
+            rep["obs"][9] = obs(9, rep["payloads"][9], **rep_obs(c2))
+            at = A.attribute_replay(rec, rep)
+            self.assertEqual(len(at["labels"]), 1)
+            self.assertIn(at["labels"][0], A.SOURCE_LABELS)
+            attributions.append((f"{c1}{c2}", at))
+        tally, failures = A.tally_attribution(attributions)
+        self.assertEqual(failures, [])
+        self.assertEqual(sum(tally.values()), len(combos) ** 2)
+        self.assertEqual(tally["unattributed"], 2 * len(combos) - 1)  # either connection with every sample the same
+
+    def test_two_sources_are_mixed_not_two_labels(self):
+        rec, rep = self._pair(k=4, m=2)
+        rep["payloads"][9] = startup_payload(ORDER_2)
+        rep["obs"][9] = obs(9, rep["payloads"][9], pre_state=("bb", 0, 0))
+        at = A.attribute_replay(rec, rep)
+        self.assertEqual((at["differing"], at["labels"]), ([4, 9], ["mixed"]))
+        self.assertIn("order-differs P:m-same P:state-same S:m-differs S:state-same", at["contingency"])
+        self.assertIn("order-differs P:m-same P:state-differs S:m-same S:state-same", at["contingency"])
+        self.assertEqual(at["contingency"].count("order-same P:m-same P:state-same S:m-same S:state-same"), 14)
+
+    def test_tally_rejects_none_two_or_wrong_labels(self):
+        good = [("a", {"differing": [], "labels": ["identical"]}), ("b", {"differing": [1], "labels": ["thread"]})]
+        tally, failures = A.tally_attribution(good)
+        self.assertEqual((tally["identical"], tally["thread"], failures), (1, 1, []))
+        for bad, want in [
+            ({"differing": [1], "labels": []}, "0 labels"),
+            ({"differing": [1], "labels": ["thread", "draws"]}, "2 labels"),
+            ({"differing": [1], "labels": ["identical"]}, "labelled identical"),
+            ({"differing": [], "labels": ["draws"]}, "identical but labelled draws"),
+        ]:
+            _, failures = A.tally_attribution(good + [("c", bad)])
+            self.assertTrue(any(want in f for f in failures), (bad, failures))
+
+
+class Load(unittest.TestCase):
+    def test_max_in_flight_counts_touching_requests_once(self):
+        self.assertEqual(A.max_in_flight([(0, 10), (10, 20), (20, 30)]), 1)
+        self.assertEqual(A.max_in_flight([(0, 10), (5, 20), (9, 11), (12, 13)]), 3)
+
+    def test_in_flight_other_than_claimed_at_either_end_fails(self):
+        ok = {"name": "r", "clients": 16, "in_flight": 16, "service_in_flight": 16}
+        self.assertIsNone(A.check_in_flight(ok))
+        self.assertIn("15 requests in flight at the load tool, 16 claimed", A.check_in_flight({**ok, "in_flight": 15}))
+        self.assertIsNotNone(A.check_in_flight({**ok, "in_flight": 17}))
+        # the clients overlapped, but the service handled one request at a time
+        self.assertIn("1 requests in flight at the service", A.check_in_flight({**ok, "service_in_flight": 1}))
+        self.assertIn("None requests in flight at the service", A.check_in_flight({**ok, "service_in_flight": None}))
+
+    def test_keyed_arm_must_read_under_every_clients_key(self):
+        def run(seen, key="client"):
+            return {"name": "r", "key": key, "clients": 16, "ctl": {"keys_seen": seen}}
+        self.assertIsNone(A.check_keyed(run(0xffff)))
+        self.assertIn("missing [11]", A.check_keyed(run(0xffff & ~(1 << 11))))  # 15 of 16
+        self.assertIn("missing []", A.check_keyed(run(0x1ffff)))  # a key past the clients
+        self.assertIsNotNone(A.check_keyed({"name": "r", "key": "client", "clients": 16, "ctl": None}))
+        self.assertIsNone(A.check_keyed(run(0, key="global")))
+
+    def test_answered_counts(self):
+        kinds = {0: "create", 1: "create", 2: "stats", 3: "create"}
+        resps = {0: resp({}), 1: resp({}, 502), 2: resp({}, 599), 3: resp({}, 599)}
+        self.assertEqual(A.answered(kinds, resps), {"responses": 4, "transport_errors": 2, "created": 1})
+
+    def test_replay_with_unanswered_requests_fails(self):
+        ok = {"name": "r", "load": {"requests": 4}, "responses": 4, "transport_errors": 0, "rows": 2, "created": 2}
+        self.assertIsNone(A.check_load_answered(ok))
+        self.assertIn("3 responses to 4", A.check_load_answered({**ok, "responses": 3}))
+        self.assertIn("2 transport errors", A.check_load_answered({**ok, "transport_errors": 2}))
+        self.assertIn("1 rows after the replay, 2 creates", A.check_load_answered({**ok, "rows": 1}))
+
+    def test_bad_recording_fails(self):
+        ok = {"name": "r", "load": {"errors": 0}, "rows": 7, "expected_rows": 7}
+        self.assertIsNone(A.check_recording(ok))
+        self.assertIn("2 load errors", A.check_recording({**ok, "load": {"errors": 2}}))
+        self.assertIn("6 rows", A.check_recording({**ok, "rows": 6}))
+
+    def test_replay_reaching_the_real_downstream_fails(self):
+        self.assertIsNone(A.check_offline({"name": "r", "real_downstream_listening": False}))
+        self.assertIsNotNone(A.check_offline({"name": "r", "real_downstream_listening": True}))
+
+    def test_request_kinds(self):
+        lines = [json.dumps({"idx": 0, "method": "POST", "path": "/orders"}),
+                 json.dumps({"idx": 1, "method": "GET", "path": "/orders/recent?limit=5"}),
+                 json.dumps({"idx": 2, "method": "GET", "path": "/stats"})]
+        self.assertEqual(A.request_kinds(lines), {0: "create", 1: "recent", 2: "stats"})
+
+
+def create(seq, oid, wh="w1"):
+    return {"seq": seq, "order_id": oid, "customer": "c", "item": "i", "qty": 1, "warehouse": wh, "quote_id": "q",
+            "unit_cents": 1, "total_cents": 1, "created_at": "t", "quoted_at": "t"}
+
+
+def resp(body, status=200):
+    return (status, json.dumps(body).encode(), 0, 0, 1)
+
+
+class Compare(unittest.TestCase):
+    kinds = {0: "create", 1: "create", 2: "recent", 3: "stats"}
+
+    def rec(self):
+        return {0: resp(create(1, "a")), 1: resp(create(2, "b")), 2: resp([1, 2]), 3: resp({"orders": 2})}
+
+    def test_identical(self):
+        rows = [create(1, "a"), create(2, "b")]
+        c = A.compare_replay(self.kinds, self.rec(), self.rec(), rows, rows)
+        self.assertTrue(c["identical"])
+        self.assertEqual(c["create_fields"]["order_id"]["same"], 2)
+
+    def test_interleaving_differences_are_classified(self):
+        rep = self.rec()
+        rep[0] = resp(create(2, "a"))  # seq swapped: the inserts ran in the other order
+        rep[1] = resp(create(1, "b"))
+        rep[2] = resp([2, 1])
+        c = A.compare_load(self.kinds, self.rec(), rep)
+        self.assertEqual((c["differing"], c["creates_same_except_seq"], c["recent_differs"], c["stats_differs"]),
+                         (3, 2, 1, 0))
+        self.assertEqual(c["create_fields"]["seq"], {"same": 0, "changed": 2, "moved": 0, "new": 0})
+
+    def test_field_kinds(self):
+        many = {json.dumps(str(i)) for i in range(A.FEW_VALUES)}
+        self.assertEqual(A.field_kind(many, "3"), "moved")
+        self.assertEqual(A.field_kind(many, "zz"), "new")
+        self.assertEqual(A.field_kind({json.dumps("w1")}, "w2"), "changed")
+
+    def test_missing_response_counts_as_status_difference(self):
+        rep = self.rec()
+        del rep[3]
+        c = A.compare_load(self.kinds, self.rec(), rep)
+        self.assertEqual((c["differing"], c["status"]), (1, 1))
+
+    def test_rows_identical_except_seq(self):
+        rec = [create(1, "a"), create(2, "b")]
+        rep = [create(1, "b"), create(2, "a")]
+        self.assertEqual(A.compare_rows(rec, rep), {"identical": False, "identical_except_seq": True})
+        self.assertFalse(A.compare_rows(rec, [create(1, "a"), create(2, "c")])["identical_except_seq"])
+
+    def test_keyed_c1_must_be_identical(self):
+        self.assertIsNone(A.check_sanity_identical({"name": "r", "arm": "keyed-c1", "comparison": {"identical": True}}))
+        self.assertIsNotNone(A.check_sanity_identical({"name": "r", "arm": "keyed-c1",
+                                                       "comparison": {"identical": False, "differing": 3}}))
+        self.assertIsNone(A.check_sanity_identical({"name": "r", "arm": "keyed-c16",
+                                                    "comparison": {"identical": False, "differing": 3}}))
+
+
+class Evaluate(unittest.TestCase):
+    """evaluate() applies each check to the runs it is meant for and tallies per arm."""
+
+    def runs(self):
+        rows = [create(1, "a"), create(2, "b")]
+        kinds = {0: "create", 1: "create"}
+        rec_resps = {0: resp(create(1, "a")), 1: resp(create(2, "b"))}
+        load_base = {"job": "load", "build": "py", "arm": "keyed-c16", "key": "client", "clients": 16,
+                     "in_flight": 16, "service_in_flight": 16, "load": {"errors": 0, "requests": 2},
+                     "responses": 2, "transport_errors": 0, "created": 2, "rows": 2, "expected_rows": 2,
+                     "ctl": {"wall_real": 0, "random_real": 0, "random_dev_opens": 0, "wall_exhausted": 0,
+                             "random_exhausted": 0, "keyed_reads": 5, "keys_seen": 0xffff},
+                     "real_downstream_listening": False, "rec": "lrec", "rec_sha": "h", "rec_sha_after": "h"}
+        diff_rep = startup_run("srep1", unread={"wall": 3, "random": 0})
+        diff_rep["payloads"] = list(diff_rep["payloads"])
+        diff_rep["payloads"][2] = startup_payload(ORDER_2)
+        diff_rep["obs"][2] = obs(2, diff_rep["payloads"][2], m=4)
+        return [
+            startup_run("srec", mode="record"), startup_run("srep0", unread={"wall": 1, "random": 0}), diff_rep,
+            {**load_base, "mode": "record", "name": "lrec", "rec_sha_before": None},
+            {**load_base, "mode": "replay", "name": "lrep", "rec_sha_before": "h", "unread": {"wall": 0, "random": 0},
+             "comparison": A.compare_replay(kinds, rec_resps, rec_resps, rows, rows)},
+        ]
+
+    def test_clean_runs_pass_and_are_tallied(self):
+        summary, failures = A.evaluate(self.runs())
+        self.assertEqual(failures, [])
+        s = summary["startup"]["observed"]
+        self.assertEqual((s["replays"], s["differing_replays"], s["labels"]["identical"], s["labels"]["thread"]),
+                         (2, 1, 1, 1))
+        self.assertEqual((s["parameter_orders"], s["unread_wall"]), (2, [1, 3, 3]))
+        self.assertEqual((summary["load"]["keyed-c16"]["identical"], summary["load"]["keyed-c16"]["service_in_flight"]),
+                         (1, [16, 16, 16]))
+
+    def test_each_bad_case_reaches_the_failures(self):
+        ctl = self.runs()[4]["ctl"]
+        cases = [
+            (2, "rec_sha_after", "other", "rec_sha_after"),
+            (2, "env_keys", ["PGHOST"], "PG variables"),
+            (0, "home_files", [".pgpass"], ".pgpass"),
+            (1, "gc_cycles", 1, "1 GC cycles"),
+            (1, "ctl", {**startup_run("x")["ctl"], "wall_exhausted": 2}, "wall_exhausted"),
+            (4, "in_flight", 9, "9 requests in flight"),
+            (3, "in_flight", 9, "9 requests in flight"),
+            (4, "service_in_flight", 1, "1 requests in flight at the service"),
+            (3, "ctl", {**ctl, "keys_seen": 0x7fff}, "missing [15]"),
+            (4, "ctl", {**ctl, "random_exhausted": 8}, "random_exhausted"),
+            (4, "transport_errors", 16, "16 transport errors"),
+            (4, "rows", 1, "1 rows after the replay"),
+            (4, "real_downstream_listening", True, "real downstream"),
+            (3, "rows", 1, "1 rows after the recording"),
+            (1, "payloads", [startup_payload(ORDER_1)] * 15, "15 startup messages"),
+        ]
+        for i, key, value, want in cases:
+            runs = self.runs()
+            runs[i][key] = value
+            _, failures = A.evaluate(runs)
+            self.assertTrue(any(want in f for f in failures), (key, failures))
+        runs = self.runs()
+        runs[2]["rec"] = "missing"
+        _, failures = A.evaluate(runs)
+        self.assertTrue(any("not among the runs" in f for f in failures), failures)
+
+    def test_locked_arm_checks_the_thread_in_records_and_replays(self):
+        for i in (0, 1):
+            runs = [startup_run("lrec", mode="record", arm="locked", rec="lr"),
+                    startup_run("lrep", arm="locked", rec="lr")]
+            self.assertEqual(A.evaluate(runs)[1], [])
+            runs[i]["obs"][0]["m"] = 3
+            _, failures = A.evaluate(runs)
+            self.assertTrue(any(f.startswith(runs[i]["name"] + ": locked arm") for f in failures), failures)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
