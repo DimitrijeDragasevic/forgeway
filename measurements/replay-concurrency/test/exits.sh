@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Runs run.sh's host side without a VM (RC_TEST_* variables, see run.sh) to
+# prove its refusals and rejections, each beside a control that differs only
+# in the condition. The slice is copied into a throwaway git repository, so
+# the clean-tree check sees a commit of its own and the real tree is not
+# touched. limactl is a stand-in that only answers list and --version; every
+# call is logged, and the test fails if any other call is made.
+#   exit 2  a test variable without RC_TEST_VM, before limactl is called at all
+#   exit 2  a full run on battery (control: a full run on mains power -> 0)
+#   exit 2  a full run with uncommitted changes (control: the same, committed -> 0)
+#   exit 3  a host sleep inside the run (control: no sleep -> 0)
+#   exit 4  the bench past the time limit, its processes gone (control: within the limit -> 0)
+#   exit 3  the limit passed and the host also slept
+#   exit 5  the code in the VM changed by the bench
+#   exit 6  the output names the local user, also inside an archive
+# Every rejection (3 to 6) leaves the output in staging, not in the results
+# directory. The accepted full run's host.txt names the commit and the hash.
+# macOS only, like run.sh. About a minute.
+set -uo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# The slice as it is on disk, committed in a repository of its own.
+repo="$tmp/repo"
+slice="$repo/slice"
+mkdir -p "$slice"
+(cd "$here" && git ls-files -co --exclude-standard -z -- . | tar --null -T - -cf -) | tar -xf - -C "$slice"
+git -C "$repo" init -q
+git -C "$repo" add -A
+git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm slice
+
+mkdir "$tmp/bin"
+# The launch uses Linux setsid, which macOS lacks; a stand-in that does the
+# same: a new session, so the bench leads its own process group.
+printf '#!/bin/sh\nexec perl -MPOSIX -e '"'"'POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"'"'"' "$@"\n' > "$tmp/bin/setsid"
+printf '#!/bin/sh\necho "$*" >> "%s/limactl.log"\ncase "$1" in list|--version) echo "fake-limactl"; exit 0;; esac\nexit 1\n' "$tmp" > "$tmp/bin/limactl"
+chmod +x "$tmp/bin/setsid" "$tmp/bin/limactl"
+: > "$tmp/limactl.log"
+printf "Now drawing from 'AC Power'\n" > "$tmp/ac"
+printf "Now drawing from 'Battery Power'\n" > "$tmp/battery"
+export PATH="$tmp/bin:$PATH" RC_AWAKE=1
+failed=0
+
+expect() { # name, wanted exit, got exit, extra condition (0 = holds)
+  if [ "$3" = "$2" ] && [ "$4" = 0 ]; then echo "ok   $1 (exit $3)"; else echo "FAIL $1: exit $3, wanted $2, condition $4"; failed=1; fi
+}
+# run ARM BENCH [run.sh args]: run.sh against a fresh fake VM home $tmp/vm-ARM.
+# LIMIT, PMSET_LOG and BATT may be set by the caller.
+run() {
+  local arm=$1 bench=$2; shift 2
+  mkdir "$tmp/vm-$arm"
+  [ -e "$tmp/pmset-$arm" ] || : > "$tmp/pmset-$arm"
+  RC_TEST_VM="$tmp/vm-$arm" RC_TEST_BENCH="$bench" RC_TEST_PMSET_LOG="$tmp/pmset-$arm" \
+    RC_TEST_PMSET_BATT="${BATT:-$tmp/ac}" RC_TEST_LIMIT_S="${LIMIT:-3600}" RC_TEST_POLL_S=1 \
+    "$slice/run.sh" "$@" > "$tmp/out-$arm" 2>&1
+}
+# A bench command that appends a pmset-style Sleep entry dated now to $1.
+sleep_entry() {
+  echo "printf \"%s +0100 Sleep               \\tEntering Sleep state due to test\\n\" \"\$(date \"+%Y-%m-%d %H:%M:%S\")\" >> $1"
+}
+# True when no process of the bench's process group is left (allowing it 5 s to exit).
+group_gone() {
+  local pg; pg=$(cat "$1/rc/bench.pid" 2>/dev/null) || return 1
+  [ -n "$pg" ] || return 1
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$pg" 2>/dev/null || return 0; sleep 0.5; done
+  return 1
+}
+# True when the arm's output is only in staging: rejected, but kept.
+staged_only() { [ ! -e "$1/results-quick" ] && [ -e "$1/results-quick.incoming/host.txt" ]; }
+
+# exit 2 for a stray test variable, before limactl is called at all
+RC_TEST_PMSET_LOG=/dev/null "$slice/run.sh" --quick > "$tmp/out-stray" 2>&1
+s=$?
+grep -q "refusing to run: RC_TEST_PMSET_LOG set without RC_TEST_VM" "$tmp/out-stray" && [ ! -s "$tmp/limactl.log" ]
+expect "test variable without RC_TEST_VM refused before the VM" 2 "$s" $?
+
+# exit 2 for a full run on battery or with uncommitted changes; the control is
+# a full run of the committed slice on mains power, whose host.txt names them
+BATT="$tmp/battery" run battery "echo fake bench"
+s=$?
+grep -q "needs mains power" "$tmp/out-battery" && [ ! -e "$tmp/vm-battery/rc" ]
+expect "full run on battery refused before the VM" 2 "$s" $?
+echo "# changed" >> "$slice/vm/bench.py"
+run dirty "echo fake bench"
+s=$?
+grep -q "needs a clean tree" "$tmp/out-dirty" && [ ! -e "$tmp/vm-dirty/rc" ]
+expect "full run with uncommitted changes refused before the VM" 2 "$s" $?
+git -C "$repo" checkout -q -- .
+run clean "echo fake bench"
+s=$?
+host="$tmp/vm-clean/results/host.txt"
+hash=$(sed -n 's/^source hash .*: //p' "$host")
+grep -q "^source commit: $(git -C "$repo" rev-parse HEAD)$" "$host" &&
+  grep -q "^uncommitted changes under slice/ at start: 0$" "$host" &&
+  [ ${#hash} = 64 ] && grep -q "^guest hash before the bench: $hash$" "$host" &&
+  grep -q "^guest hash after the bench:  $hash$" "$host" &&
+  grep -q "fake bench" "$tmp/vm-clean/results/console.log" && [ ! -e "$tmp/vm-clean/results.incoming" ]
+expect "control: committed full run on mains power accepted, commit and hash recorded" 0 "$s" $?
+
+# exit 3, and the control without the sleep entry
+run sleep "$(sleep_entry "$tmp/pmset-sleep"); sleep 1; echo fake bench" --quick
+s=$?
+staged_only "$tmp/vm-sleep" && grep -q "Entering Sleep state due to test" "$tmp/vm-sleep/results-quick.incoming/host.txt"
+expect "host sleep during the run rejected, output only in staging" 3 "$s" $?
+run none "sleep 1; echo fake bench" --quick
+s=$?
+grep -q "fake bench" "$tmp/vm-none/results-quick/console.log" && [ ! -e "$tmp/vm-none/results-quick.incoming" ]
+expect "control: no sleep, output accepted" 0 "$s" $?
+
+# exit 4, its control inside a longer limit, and exit 3 when a sleep accompanies the passed limit
+LIMIT=2 run over "sleep 30" --quick
+s=$?
+staged_only "$tmp/vm-over" && grep -q "did not finish within 2s" "$tmp/out-over" && group_gone "$tmp/vm-over"
+expect "bench past the time limit stopped, its processes gone, output only in staging" 4 "$s" $?
+LIMIT=30 run within "sleep 3" --quick
+s=$?
+grep -qx 0 "$tmp/vm-within/results-quick/exit-status"
+expect "control: bench within the limit accepted" 0 "$s" $?
+LIMIT=2 run over-slept "$(sleep_entry "$tmp/pmset-over-slept"); sleep 30" --quick
+s=$?
+staged_only "$tmp/vm-over-slept" && grep -q "the host slept" "$tmp/out-over-slept" && group_gone "$tmp/vm-over-slept"
+expect "limit passed during a host sleep reported as the sleep" 3 "$s" $?
+
+# exit 5: the bench changes the code it runs from (control: the arms above)
+run tamper "echo x >> ~/rc/code/vm/analysis.py" --quick
+s=$?
+staged_only "$tmp/vm-tamper" && grep -q "changed during the bench" "$tmp/out-tamper"
+expect "code in the VM changed during the bench rejected" 5 "$s" $?
+
+# exit 6: the local user's name in a file, and in a file inside an archive
+run user "id -un > ~/rc/out/who.txt" --quick
+s=$?
+staged_only "$tmp/vm-user" && grep -q "who.txt" "$tmp/out-user"
+expect "output naming the local user rejected" 6 "$s" $?
+run user-tar "mkdir ~/w && id -un > ~/w/who.txt && tar -C ~/w -czf ~/rc/out/recordings.tar.gz who.txt" --quick
+s=$?
+staged_only "$tmp/vm-user-tar" && grep -q "recordings.tar.gz" "$tmp/out-user-tar"
+expect "output naming the local user inside an archive rejected" 6 "$s" $?
+
+# No arm may have asked limactl for more than its list and version.
+if grep -vqE '^(list|--version)( |$)' "$tmp/limactl.log"; then
+  echo "FAIL limactl was asked for more than list and --version:"; grep -vE '^(list|--version)( |$)' "$tmp/limactl.log"
+  failed=1
+fi
+exit $failed
