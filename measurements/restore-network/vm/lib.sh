@@ -60,7 +60,7 @@ pin_held() {
 # fc_net_down K: removes copy K's veth (with its peer) and its namespace.
 # ip netns del only unmounts the namespace; the kernel destroys it later, in
 # a worker that takes the same lock as the next copy's setup, so measure.sh
-# waits SETTLE_S after every teardown, in both modes.
+# waits SETTLE_S just before every timed restore, in both modes.
 fc_net_down() {
   ip link del "mfh$1" 2>/dev/null || true
   ip netns del "mf$1" 2>/dev/null || true

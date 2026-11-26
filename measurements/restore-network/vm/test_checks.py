@@ -36,7 +36,7 @@ class Base(unittest.TestCase):
 
     def assertClean(self):
         rep, _ = analyse(self.recs)
-        self.assertEqual((rep.failed, rep.missing, rep.failed_copies, rep.lost_pins), ([], [], [], []))
+        self.assertEqual((rep.failed, rep.missing, rep.failed_copies, rep.lost_pins, rep.notes), ([], [], [], [], []))
 
 
 class ValidRun(Base):
@@ -64,10 +64,20 @@ class Window(Base):
         r["probe"]["t0_mono_ns"] = r["times"]["steps"][-1]["end_ns"] + 1  # window opened after the setup
         self.assertFails("negative duration")
 
-    def test_a_pool_entry_still_being_set_up_when_the_window_opens_fails(self):
+    def test_a_pool_entry_still_being_set_up_when_the_settle_starts_fails(self):
         r = self.pool()
-        r["pool_entry"]["end_ns"] = r["probe"]["t0_mono_ns"]
+        r["pool_entry"]["end_ns"] = r["settle"]["start_ns"]
+        self.assertFails("settle start")
         self.assertFails("comes before pool entry set up")
+
+    def test_a_settle_still_running_when_the_window_opens_fails(self):
+        r = self.cold()
+        r["settle"]["end_ns"] = r["probe"]["t0_mono_ns"] + 1
+        self.assertFails("comes before settle end")
+
+    def test_a_restore_without_a_settle_before_it_fails(self):
+        del self.cold()["settle"]
+        self.assertFails("no reading for settle start")
 
     def test_a_pool_restore_that_ran_setup_steps_in_its_window_fails(self):
         self.pool()["times"]["steps"] = self.cold()["times"]["steps"]
@@ -141,6 +151,9 @@ class Window(Base):
 class ModeGap(Base):
     """Snapshot loaded to first answer follows the network in both modes."""
 
+    def setUp(self):
+        self.recs = fx.run(runs=checks.GAP_MIN_COPIES)
+
     def delay_cold_answers(self, ms):
         for r in self.recs:
             if r.get("kind") == "restore" and r.get("group") == "single" and r.get("mode") == "cold":
@@ -150,9 +163,22 @@ class ModeGap(Base):
         self.delay_cold_answers(1000)  # the ARP retry the early probe caused
         self.assertFails("network single: snapshot loaded to first answer: median 1002.1 ms cold against 2.1 ms pool")
 
+    def test_a_gap_over_half_the_retransmission_timer_fails(self):
+        self.delay_cold_answers(600)
+        self.assertFails("network single: snapshot loaded to first answer: median 602.1 ms cold")
+
     def test_a_gap_under_half_the_retransmission_timer_passes(self):
         self.delay_cold_answers(400)
         self.assertClean()
+
+    def test_a_gap_with_too_few_copies_in_a_mode_is_a_note_not_a_failed_check(self):
+        # A quick run has one single restore per mode: one slow copy is the median.
+        self.recs = fx.run(runs=checks.GAP_MIN_COPIES - 1)
+        self.delay_cold_answers(1000)
+        rep, _ = analyse(self.recs)
+        self.assertEqual(rep.failed, [])
+        self.assertEqual(rep.notes, ["network single: snapshot loaded to first answer: median 1002.1 ms cold against "
+                                     "2.1 ms pool; not judged with 2 cold and 2 pool copies (fewer than 3 in a mode)"])
 
 
 class FailedCopies(Base):
@@ -322,6 +348,15 @@ class HeldConnection(Base):
         self.rec()["call"] = None
         self.assertMissing("no answer to POST /db")
 
+    def test_an_unread_forked_database_state_is_a_missing_reading(self):
+        self.rec()["fork_before"] = None
+        self.assertMissing("tcp case=dbext variant=stale group=single mode=pool run=1 copy=1: the forked database's "
+                           "state was not read")
+
+    def test_a_side_by_side_copy_without_an_answer_to_its_call_is_a_missing_reading(self):
+        fx.find(self.recs, kind="tcp_independence")["copies"][1]["call"] = {"ok": False, "reply": None}
+        self.assertMissing("copy 2 did not answer its database call")
+
     def test_the_retry_remedy_is_reported_when_it_works(self):
         self.assertEqual(outcomes(self.recs, "tcp", variant="retry"), ["remedy_ok", "remedy_ok"])
 
@@ -444,6 +479,17 @@ class Mptcp(Base):
     def test_an_unread_protocol_after_the_restore_is_a_missing_reading_not_works(self):
         self.assertEqual(self.restored_mptcp(None), "restored_protocol_unread")
         self.assertMissing("ss -M could not list MPTCP sockets after the restore")
+
+    def test_without_the_services_protocol_reading_the_kernels_listing_before_the_dump_is_compared(self):
+        # ss listed 1 MPTCP listener before the dump and 0 after the restore.
+        self.rec("default")["listener_protocol"] = None
+        self.assertEqual(self.restored_mptcp(0), "restored_as_tcp")
+        self.assertMissing("the listener's protocol was not read")
+
+    def test_with_neither_reading_before_the_dump_the_restored_protocol_is_not_judged(self):
+        r = self.rec("default")
+        r["listener_protocol"], r["ss_mptcp_listeners"] = None, None
+        self.assertEqual(self.restored_mptcp(0), "restored_protocol_unread")
 
 
 if __name__ == "__main__":

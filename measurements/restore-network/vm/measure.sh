@@ -27,8 +27,9 @@
 # restore command is executed and stops when GET /state first answers 200;
 # its first request waits until the copy's network is set up or claimed, in
 # both modes. A copy that does not answer is asked once more before its
-# series is removed (ask_again). Every teardown is followed by SETTLE_S of
-# waiting, in both modes, for the kernel to finish destroying the namespaces.
+# series is removed (ask_again). Every timed restore follows SETTLE_S of
+# waiting (settle), after its pool entry was made, in both modes, so the
+# kernel's destruction of earlier namespaces finishes outside the window.
 # mftool restore writes its own monotonic readings (setup steps or claim,
 # Firecracker start, API socket, snapshot loaded), so checks.py can show that
 # the window holds the network setup it claims to. This script only records;
@@ -158,19 +159,32 @@ snapshot() {
 }
 
 # --- restores -----------------------------------------------------------------
-# restore_copy KIND GROUP MODE RUN SERIES K SNAPSHOT: restores copy K from
-# snap-SNAPSHOT in namespace mfK under mftool probe, and sets REC to the
-# record (not yet written): a sequence number, the probe's result, mftool
-# restore's readings, for a pool restore the readings of the entry's earlier
-# setup, whether the guest's pinned neighbour entry held at the first answer,
-# and the state the copy must answer with (the source's at the snapshot).
+# settle: waits SETTLE_S and prints its start and end readings. restore_copy
+# runs it just before every timed window, after any pool entry was made, so
+# both modes get the same slack for the kernel's asynchronous destruction of
+# earlier namespaces (fc_net_down), which takes the same lock as a setup.
+settle() {
+  local s
+  s=$(mono_ns)
+  sleep "$SETTLE_S"
+  jq -cn --argjson s "$s" --argjson e "$(mono_ns)" '{start_ns: $s, end_ns: $e}'
+}
+
+# restore_copy KIND GROUP MODE RUN SERIES K SNAPSHOT: settles, then restores
+# copy K from snap-SNAPSHOT in namespace mfK under mftool probe, and sets REC
+# to the record (not yet written): a sequence number, the settle's readings,
+# the probe's result, mftool restore's readings, for a pool restore the
+# readings of the entry's earlier setup, whether the guest's pinned neighbour
+# entry held at the first answer, and the state the copy must answer with (the
+# source's at the snapshot). checks.py checks that the settle came after the
+# pool entry and before the window.
 # The probe's clock starts with mftool restore, but its first request waits
 # for the ready file mftool restore creates once the network is set up or
 # claimed (see runProbe in mftool), the same in both modes. A copy that did
 # not answer is queued for ask_again.
 SEQ=0 PENDING=()
 restore_copy() {
-  local kind=$1 group=$2 mode=$3 run=$4 series=$5 k=$6 snap=$7 res times entry=null net pin
+  local kind=$1 group=$2 mode=$3 run=$4 series=$5 k=$6 snap=$7 res times entry=null net pin settled
   SEQ=$((SEQ + 1))
   fc_kill "$k"
   rm -f "$RUN/fc$k.times" "$RUN/fc$k.ready"
@@ -181,6 +195,7 @@ restore_copy() {
     entry=$(cat "$RUN/pool/entry-$k.json" 2>/dev/null) || entry=null
     net=(-claim "$(pool_claim "$k")")
   fi
+  settled=$(settle)
   res=$("$MFT" probe -url "$(fc_url "$k")/state" -start-file "$RUN/fc$k.ready" -- \
     "$MFT" restore -ns "mf$k" -sock "$RUN/fc$k.sock" -snap "$STATE/snap-$snap.vmstate" -mem "$STATE/snap-$snap.mem" \
     -log "$RUN/fc$k.log" -pidfile "$RUN/fc$k.pid" -times "$RUN/fc$k.times" -ready "$RUN/fc$k.ready" "${net[@]}") ||
@@ -191,9 +206,10 @@ restore_copy() {
   [[ -n $times ]] || times=null
   REC=$(jq -cn --argjson seq "$SEQ" --arg kind "$kind" --arg group "$group" --arg mode "$mode" --argjson run "$run" \
     --argjson series "$series" --argjson k "$k" --arg snap "$snap" --argjson p "$res" --argjson t "$times" \
-    --argjson e "$entry" --argjson pin "$pin" --argjson st "$SNAP_STATE" \
+    --argjson e "$entry" --argjson pin "$pin" --argjson st "$SNAP_STATE" --argjson settle "$settled" \
     '{seq: $seq, kind: $kind, group: $group, mode: $mode, run: $run, series: $series, copy: $k, snapshot: $snap,
-      probe: $p, times: $t, pool_entry: $e, pin_held: $pin, want: {counter: $st.counter, instance: $st.instance}}')
+      settle: $settle, probe: $p, times: $t, pool_entry: $e, pin_held: $pin,
+      want: {counter: $st.counter, instance: $st.instance}}')
   jq -e .ok <<<"$res" >/dev/null || PENDING+=("$SEQ $k")
   say "$kind $group $mode run=$run series=$series copy=$k ok=$(jq -r .ok <<<"$res") pin_held=$pin" \
     "first_response_ms=$(jq -r '.first_response_from_cmd_start_ms // "-"' <<<"$res")"
@@ -218,8 +234,8 @@ ask_again() {
 }
 
 # teardown K...: stops copies K... and removes their networks, each timed
-# outside any window, then waits SETTLE_S for the kernel to finish destroying
-# the namespaces (fc_net_down), the same after both modes.
+# outside any window. The kernel finishes destroying the namespaces later
+# (fc_net_down); the next restore_copy settles before its window.
 teardown() {
   local t0 k
   for k in "$@"; do
@@ -228,7 +244,6 @@ teardown() {
     fc_net_down "$k"
     emit --arg ms "$(ms_since "$t0")" '{kind: "teardown", ms: ($ms | tonumber)}'
   done
-  sleep "$SETTLE_S"
 }
 
 # order RUN: the two network modes, the first one alternating by RUN.

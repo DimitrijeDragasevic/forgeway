@@ -86,6 +86,14 @@ class Summarize(unittest.TestCase):
         self.assertEqual(s["counts"]["lost_pins"], 1)
         self.assertIn("### Lost pins", md)
 
+    def test_a_mode_gap_with_too_few_copies_is_listed_as_a_note_and_does_not_reject_the_run(self):
+        recs = fx.run(runs=1)  # a quick run's one single restore per mode
+        fx.find(recs, kind="restore", group="single", mode="cold")["probe"]["first_response_mono_ns"] += 1000 * fx.MS
+        p, s, md = run(recs)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(s["notes"]), 1)
+        self.assertIn("### Notes\n\n- network single: snapshot loaded to first answer", md)
+
 
 if __name__ == "__main__":
     unittest.main()

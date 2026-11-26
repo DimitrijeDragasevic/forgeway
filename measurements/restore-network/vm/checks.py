@@ -1,6 +1,6 @@
 """Checks on the raw records of the restore-network measurement (samples.jsonl).
 
-analyse(records) sorts what it finds into four kinds:
+analyse(records) sorts what it finds into five kinds:
 
 - failed checks: something that makes a reading untrustworthy (a timed window
   that does not hold the network setup it claims to, a copy that answers with
@@ -14,6 +14,8 @@ analyse(records) sorts what it finds into four kinds:
   its first answer. Counted and listed, as in compute-fork; the run stands.
 - missing readings: a reading that should be there and is not (no answer to the
   database call, a CRIU failure without an error line). Counted and listed.
+- notes: a finding a check would fail on but has too few readings to judge
+  (the mode gap with fewer than GAP_MIN_COPIES copies in a mode). Listed.
 - outcomes: what the measurement found (how a stale connection failed, whether
   the retry remedy worked, whether CRIU could checkpoint an MPTCP listener).
   An outcome is a result, never a failed check.
@@ -37,11 +39,14 @@ PROTO_TCP, PROTO_MPTCP = 6, 262
 # timer or more means something other than setup cost entered one mode's
 # windows (such as an address resolution started too early and retried).
 ANSWER_GAP_MS = 500
+# The answered copies each mode needs in a group before that gap fails the
+# run; below it, one slow copy sets the median and the gap is a note.
+GAP_MIN_COPIES = 3
 
 
 class Report:
     def __init__(self):
-        self.failed, self.failed_copies, self.missing, self.lost_pins = [], [], [], []
+        self.failed, self.failed_copies, self.missing, self.lost_pins, self.notes = [], [], [], [], []
 
     def fail(self, where, msg):
         self.failed.append(f"{where}: {msg}")
@@ -68,10 +73,13 @@ def window(r):
     The window is the probe's: from t0 (just before the restore command
     starts) to the first answer. A cold restore must have every setup step,
     in order, inside it; a pool restore must have only the claim inside it and
-    its entry's setup finished before t0. Then Firecracker's start, its API
-    socket and the loaded snapshot follow, in that order, before the answer."""
-    p, t, mode = r.get("probe") or {}, r.get("times") or {}, r.get("mode")
-    problems, chain, d = [], [("t0", p.get("t0_mono_ns"))], {}
+    its entry's setup finished before t0. In both modes the settle (SETTLE_S
+    of waiting) lies between the pool entry, if any, and t0. Then
+    Firecracker's start, its API socket and the loaded snapshot follow, in
+    that order, before the answer."""
+    p, t, mode, st = r.get("probe") or {}, r.get("times") or {}, r.get("mode"), r.get("settle") or {}
+    problems, d = [], {}
+    chain = [("settle start", st.get("start_ns")), ("settle end", st.get("end_ns")), ("t0", p.get("t0_mono_ns"))]
     steps, claim = t.get("steps") or [], t.get("claim")
     if mode == "cold":
         if claim:
@@ -304,31 +312,43 @@ def mptcp_outcome(rep, r):
         return None, note
     # The service's own protocol reading comes back from memory as it was at
     # the dump; only the kernel's listing after the restore shows what the
-    # restored listener is.
+    # restored listener is. It is compared with the service's reading before
+    # the dump or, when that is missing, with the kernel's listing then.
     after = res.get("ss_mptcp_listeners")
     if not isinstance(after, int):
         rep.miss(w, "ss -M could not list MPTCP sockets after the restore")
         return "restored_protocol_unread", note
-    if proto == PROTO_MPTCP and after == 0:
+    was_mptcp = proto == PROTO_MPTCP if proto in (PROTO_TCP, PROTO_MPTCP) else ss > 0 if isinstance(ss, int) else None
+    if was_mptcp is None:
+        return "restored_protocol_unread", note
+    if was_mptcp and after == 0:
         return "restored_as_tcp", note
-    if proto == PROTO_TCP and after > 0:
+    if not was_mptcp and after > 0:
         return "restored_as_mptcp", note
     return "works", note
 
 
 def check_mode_gap(rep, rows):
     """Cold and pool must agree on the time from snapshot loaded to the first
-    answer (see ANSWER_GAP_MS), per group."""
+    answer (see ANSWER_GAP_MS), per group. With fewer than GAP_MIN_COPIES
+    answered copies in a mode, one slow copy is its median, so a gap is only
+    noted."""
     for group in ("single", "series"):
-        med = {}
+        med, n = {}, {}
         for mode in NET_MODES:
             v = sorted(d["to_answer_ms"] for r, d in rows if d and r.get("group") == group and r.get("mode") == mode)
+            n[mode] = len(v)
             if v:
                 med[mode] = v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2
-        if len(med) == 2 and abs(med["cold"] - med["pool"]) >= ANSWER_GAP_MS:
-            rep.fail(f"network {group}", f"snapshot loaded to first answer: median {med['cold']:.1f} ms cold against "
-                                         f"{med['pool']:.1f} ms pool; that part follows the network setup in both "
-                                         f"modes, so something other than setup cost is in one mode's windows")
+        if len(med) < 2 or abs(med["cold"] - med["pool"]) < ANSWER_GAP_MS:
+            continue
+        msg = f"snapshot loaded to first answer: median {med['cold']:.1f} ms cold against {med['pool']:.1f} ms pool"
+        if min(n.values()) >= GAP_MIN_COPIES:
+            rep.fail(f"network {group}", f"{msg}; that part follows the network setup in both modes, so something "
+                                         f"other than setup cost is in one mode's windows")
+        else:
+            rep.notes.append(f"network {group}: {msg}; not judged with {n['cold']} cold and {n['pool']} pool "
+                             f"copies (fewer than {GAP_MIN_COPIES} in a mode)")
 
 
 def expected(cfg):

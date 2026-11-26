@@ -38,6 +38,7 @@ def restore(mode, group="single", run=1, series=0, copy_=1, kind="restore", snap
     if mode == "pool":
         st = clock()
         entry = {"start_ns": st, "steps": steps(clock), "end_ns": clock(0.1)}
+    settle = {"start_ns": clock(0.5), "end_ns": clock(2000)}
     t0 = clock(5)
     times = {"start_ns": clock(0.05)}
     if mode == "cold":
@@ -50,7 +51,7 @@ def restore(mode, group="single", run=1, series=0, copy_=1, kind="restore", snap
     probe = {"ok": True, "t0_mono_ns": t0, "probe_start_mono_ns": probe_start, "first_response_mono_ns": first,
              "first_response_from_cmd_start_ms": (first - t0) / MS, "body": dict(STATE, listener_protocol=6)}
     return {"seq": next(SEQ), "kind": kind, "group": group, "mode": mode, "run": run, "series": series,
-            "copy": copy_, "snapshot": snapshot, "probe": probe, "times": times, "pool_entry": entry,
+            "copy": copy_, "snapshot": snapshot, "settle": settle, "probe": probe, "times": times, "pool_entry": entry,
             "pin_held": True, "want": dict(STATE)}
 
 

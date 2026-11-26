@@ -6,7 +6,7 @@ OUT/summary.md.
 Every timing is given as median [min-max] (n). The checks are checks.py's;
 this exits 1 when one failed (run.sh then rejects the run) and 0 otherwise.
 Failed copies, lost pins and missing readings are counted and listed but do
-not fail."""
+not fail; notes are listed."""
 import json
 import statistics
 import sys
@@ -115,7 +115,7 @@ def summarize(records):
     out["counts"] = {"failed_checks": len(rep.failed), "missing_readings": len(rep.missing),
                      "failed_copies": len(rep.failed_copies), "lost_pins": len(rep.lost_pins)}
     out["failed_checks"], out["missing_readings"], out["failed_copies"] = rep.failed, rep.missing, rep.failed_copies
-    out["lost_pins"] = rep.lost_pins
+    out["lost_pins"], out["notes"] = rep.lost_pins, rep.notes
     return out
 
 
@@ -156,7 +156,7 @@ def markdown(s):
                                    f"{c['missing_readings']}. Failed copies: {c['failed_copies']}. "
                                    f"Lost pins: {c['lost_pins']}.", ""]
     for title, key in (("Failed checks", "failed_checks"), ("Missing readings", "missing_readings"),
-                       ("Failed copies", "failed_copies"), ("Lost pins", "lost_pins")):
+                       ("Failed copies", "failed_copies"), ("Lost pins", "lost_pins"), ("Notes", "notes")):
         if s[key]:
             lines += [f"### {title}", ""] + [f"- {x}" for x in s[key]] + [""]
     return "\n".join(lines) + "\n"
