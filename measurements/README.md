@@ -35,7 +35,7 @@ Slice README: [compute-fork/README.md](compute-fork/README.md).
 - CRIU stopped at 13 or 14 copies in every series, at the memory reserve of the 4 GiB VM; neither method was measured beyond its count.
 - Memory is measured after reads; writes make pages private.
 - No open connections across a snapshot; copies keep the source's instance id and random state.
-- Run conditions ([results/versions.txt](compute-fork/results/versions.txt)): one full run on 2026-11-24, 20:44 to 22:26 host local time, commit 3f3a724, on mains power at start and end, no Sleep entry, no other measurement VM running.
+- Run conditions ([results/versions.txt](compute-fork/results/versions.txt)): one full run on 2026-11-24, 20:44 to 22:26 host local time, commit 3f3a724, on mains power at start and end, no Sleep entry, no other measurement VM running. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
 
 ## record-replay
 
@@ -55,7 +55,7 @@ Slice README: [record-replay/README.md](record-replay/README.md).
 - One run of 5 repetitions; only differences its ranges resolve are reported. The identity side also varies between runs: the Go control startup packets matched in 95 of 100 replays at 1 client here ("Sources of difference", go-control-c1), and the README reports a lower share in an earlier full run of the same code, which is not in `results/`.
 - The control replays run real PostgreSQL, whose own random key data differs; a database recorded at the wire level is not covered.
 - Concurrent interleaving is not reproduced; control-serial gives up concurrency to get exact replays.
-- Run conditions ([results/host.txt](record-replay/results/host.txt)): 2026-11-24, 14:10 to 14:28 host local time, on mains power at start and end, no Sleep entry; commit stated in README, not recorded in `results/`. Other host activity was not controlled (README, "Results").
+- Run conditions ([results/host.txt](record-replay/results/host.txt)): 2026-11-24, 14:10 to 14:28 host local time, on mains power at start and end, no Sleep entry; commit stated in README, not recorded in `results/`. Other host activity was not controlled (README, "Results"). Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
 
 ## browser-determinism
 
@@ -77,7 +77,7 @@ Slice README: [browser-determinism/README.md](browser-determinism/README.md).
 - The 3 left-out cells were judged after a 5000 ms wait of real time; a longer wait was not tried.
 - One series of 40 live visits per page; a class that did not occur in it is not measured.
 - How the timing-dependent figures move on an idle host is not measured; they differ between the two runs.
-- Run conditions: two full runs of commit 5dfca3e on 2026-11-25; the host was in use and partly on battery (pmset log, not committed) (see [Run conditions](browser-determinism/README.md#run-conditions); each run's `host-power.txt` has its power and machine samples).
+- Run conditions: two full runs of commit 5dfca3e on 2026-11-25; the host was in use and partly on battery (pmset log, not committed) (see [Run conditions](browser-determinism/README.md#run-conditions); each run's `host-power.txt` has its power and machine samples). Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
 
 ## real-app stage A: restore and start
 
