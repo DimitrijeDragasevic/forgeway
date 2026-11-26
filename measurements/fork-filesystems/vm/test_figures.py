@@ -1,0 +1,169 @@
+"""Offline tests of vm/figures.py: each parser reads the tools' output into the figure README.md defines, and refuses
+output it cannot read rather than reading it as 0.
+
+    python3 -I vm/test_figures.py
+"""
+import os
+import sys
+import unittest
+from types import SimpleNamespace
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import figures as F  # noqa: E402
+
+# xfs_info of a 24 GiB filesystem made by mkfs.xfs -m reflink=1,rmapbt=0 -b size=4096 (xfsprogs 6.6's layout)
+XFS_INFO = """\
+meta-data=/dev/vdb               isize=512    agcount=4, agsize=1572864 blks
+         =                       sectsz=512   attr=2, projid32bit=1
+         =                       crc=1        finobt=1, sparse=1, rmapbt=0
+         =                       reflink=1    bigtime=1 inobtcount=1 nrext64=0
+data     =                       bsize=4096   blocks=6291456, imaxpct=25
+         =                       sunit=0      swidth=0 blks
+naming   =version 2              bsize=4096   ascii-ci=0, ftype=1
+log      =internal log           bsize=4096   blocks=16384, version=2
+         =                       sectsz=512   sunit=0 blks, lazy-count=1
+realtime =none                   extsz=4096   blocks=0, rtextents=0
+"""
+
+
+def freesp(blocks):
+    return f"""\
+   from      to extents  blocks    pct
+      1       1       3       3   0.00
+ 524288 1048575       4 {blocks - 3}  99.99
+total free extents 7
+total free blocks {blocks}
+average free extent size {blocks / 7:.1f}
+"""
+
+
+def statvfs(blocks, bfree, frsize=4096):
+    return SimpleNamespace(f_blocks=blocks, f_bfree=bfree, f_frsize=frsize)
+
+
+def filefrag(*files):
+    """filefrag -v output; files are (path, block size, [(length, expected, flags)])."""
+    out = ["Filesystem type is: 58465342"]
+    for path, bs, extents in files:
+        n = sum(e[0] for e in extents)
+        out.append(f"File size of {path} is {n * bs} ({n} block{'s' if n != 1 else ''} of {bs} bytes)")
+        out.append(" ext:     logical_offset:        physical_offset: length:   expected: flags:")
+        lo = 0
+        for i, (length, expected, flags) in enumerate(extents):
+            exp = f"{expected:10d}:" if expected else " " * 11
+            out.append(f"{i:4d}: {lo:10d}..{lo + length - 1:10d}: {1000 + lo:10d}..{1000 + lo + length - 1:10d}: "
+                       f"{length:6d}: {exp} {flags}")
+            lo += length
+        out.append(f"{path}: {len(extents)} extent{'s' if len(extents) != 1 else ''} found")
+    return "\n".join(out) + "\n"
+
+
+class Xfs(unittest.TestCase):
+    def test_geometry_reads_block_size_blocks_reflink_and_rmapbt(self):
+        self.assertEqual(F.xfs_geometry(XFS_INFO), (4096, 6291456, "1", "0"))
+
+    def test_geometry_takes_the_data_sections_blocks_not_the_logs(self):
+        info = XFS_INFO.replace("blocks=6291456", "blocks=100")
+        self.assertEqual(F.xfs_geometry(info)[1], 100)
+
+    def test_geometry_refuses_output_without_reflink(self):
+        with self.assertRaises(F.Unreadable):
+            F.xfs_geometry(XFS_INFO.replace("reflink=1", "refl1nk=1"))
+
+    def test_geometry_refuses_output_without_a_data_section(self):
+        with self.assertRaises(F.Unreadable):
+            F.xfs_geometry("\n".join(ln for ln in XFS_INFO.splitlines() if not ln.startswith("data")))
+
+    def test_freesp_reads_the_total_free_blocks_line(self):
+        self.assertEqual(F.freesp_free_blocks(freesp(6000000)), 6000000)
+
+    def test_freesp_refuses_output_without_the_total(self):
+        with self.assertRaises(F.Unreadable):
+            F.freesp_free_blocks(freesp(6000000).replace("total free blocks", "free blocks"))
+
+    def test_reading_is_allocated_blocks_by_the_btrees_and_by_statfs(self):
+        r = F.xfs_reading(XFS_INFO, freesp(6000000), statvfs(6275072, 5990000))
+        self.assertEqual(r, {"alloc": (6291456 - 6000000) * 4096, "df": (6275072 - 5990000) * 4096})
+
+    def test_reading_refuses_more_free_blocks_than_the_filesystem_has(self):
+        with self.assertRaises(F.Unreadable):
+            F.xfs_reading(XFS_INFO, freesp(6291457), statvfs(1, 1))
+
+    def test_filefrag_splits_extents_by_the_shared_flag_in_each_files_block_size(self):
+        text = filefrag(("/m/fork/base/5/16384", 4096, [(10, None, "shared"), (3, None, ""), (2, 25, "last,shared,eof")]),
+                        ("/m/fork/PG_VERSION", 1024, [(1, None, "last,eof")]),
+                        ("/m/fork/empty", 4096, []))
+        self.assertEqual(F.filefrag_bytes(text), {"shared": 12 * 4096, "exclusive": 3 * 4096 + 1024, "files": 3,
+                                                  "extents": 4})
+
+    def test_filefrag_refuses_an_extent_not_yet_on_disk(self):
+        for flags in ("last,delalloc,eof", "unknown_loc,last", "inline,last"):
+            with self.subTest(flags=flags), self.assertRaises(F.Unreadable):
+                F.filefrag_bytes(filefrag(("/m/f", 4096, [(1, None, flags)])))
+
+    def test_filefrag_refuses_an_extent_before_any_file_header(self):
+        with self.assertRaises(F.Unreadable):
+            F.filefrag_bytes("   0:        0..       1:      24..        25:      2:             last,eof\n")
+
+
+class Zfs(unittest.TestCase):
+    def test_versions_read_userland_and_module(self):
+        self.assertEqual(F.zfs_versions("zfs-2.2.2-0ubuntu9.5\nzfs-kmod-2.2.2-0ubuntu9.4\n"),
+                         ("2.2.2-0ubuntu9.5", "2.2.2-0ubuntu9.4"))
+
+    def test_versions_refuse_output_without_a_module_line(self):
+        with self.assertRaises(F.Unreadable):
+            F.zfs_versions("zfs-2.2.2-0ubuntu9.5\nzfs-kmod-unknown\n")
+
+    def test_upstream_is_the_openzfs_release(self):
+        self.assertEqual(F.upstream("2.2.2-0ubuntu9.5"), "2.2.2")
+        with self.assertRaises(F.Unreadable):
+            F.upstream("unknown")
+
+    def test_reading_is_the_pools_allocated_its_root_datasets_used_and_their_difference(self):
+        self.assertEqual(F.zfs_reading("allocated\t1200000000\n", "used\t1150000000\n"),
+                         {"alloc": 1200000000, "zfsused": 1150000000, "pool_other": 50000000})
+
+    def test_reading_refuses_a_missing_or_extra_or_non_numeric_property(self):
+        for pool, root in (("", "used\t1\n"), ("allocated\t1\nfree\t2\n", "used\t1\n"), ("allocated\t-\n", "used\t1\n")):
+            with self.subTest(pool=pool), self.assertRaises(F.Unreadable):
+                F.zfs_reading(pool, root)
+
+
+CONF = "# role name GiB\nxfs mf-fork-filesystems-xfs 24\nwal mf-fork-filesystems-wal 16\nzfs mf-fork-filesystems-zfs 40\n"
+LSBLK = "vda 21474836480 disk\nvdb 25769803776 disk\nvdc 17179869184 disk\nvdd 42949672960 disk\nsr0 1048576 rom\n"
+
+
+class Disks(unittest.TestCase):
+    def test_each_role_is_the_one_whole_disk_of_its_size(self):
+        self.assertEqual(F.find_disks(LSBLK, F.read_conf(CONF)), {"xfs": "/dev/vdb", "wal": "/dev/vdc", "zfs": "/dev/vdd"})
+
+    def test_a_missing_or_doubled_disk_is_refused(self):
+        for lsblk in (LSBLK.replace("vdc 17179869184", "vdc 17179869185"), LSBLK + "vde 42949672960 disk\n"):
+            with self.subTest(lsblk=lsblk), self.assertRaises(F.Unreadable):
+                F.find_disks(lsblk, F.read_conf(CONF))
+
+    def test_a_partition_of_the_right_size_is_not_a_disk(self):
+        with self.assertRaises(F.Unreadable):
+            F.find_disks(LSBLK.replace("vdd 42949672960 disk", "vdd1 42949672960 part"), F.read_conf(CONF))
+
+    def test_conf_needs_each_role_once(self):
+        for text in (CONF.replace("wal ", "xfs "), CONF + "zfs other 8\n", CONF.replace(" 24", " 24GiB")):
+            with self.subTest(text=text), self.assertRaises(F.Unreadable):
+                F.read_conf(text)
+
+
+class Figures(unittest.TestCase):
+    def test_deltas_are_later_less_earlier_per_quantity(self):
+        self.assertEqual(F.deltas({"alloc": 10, "df": 4}, {"alloc": 15, "df": 3}), {"alloc": 5, "df": -1})
+
+    def test_deltas_refuse_readings_of_different_quantities(self):
+        with self.assertRaises(F.Unreadable):
+            F.deltas({"alloc": 1}, {"alloc": 1, "df": 1})
+
+    def test_crosscheck_bound_is_one_mib_plus_two_percent(self):
+        self.assertEqual(F.crosscheck_bound(-100 * 1048576), 1048576 + 2 * 1048576)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

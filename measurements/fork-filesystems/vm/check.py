@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Fail a run (exit 1) when a result the README relies on does not hold, and write its summary. Standard library only.
+
+usage: check.py OUT_DIR --min-n N      checks OUT_DIR/raw.csv, prints one line per failure (or "all checks passed"),
+                                       and writes OUT_DIR/summary.md
+
+Rules (database-fork's, for the units this slice runs, and two of its own):
+  failed       any row with metric `failed` (a fork that did not answer, a write test that printed no result, a run
+               that stopped)
+  verified     every `complete`, `independent` and `consistent` flag is 1; `consistent` is this slice's: the source
+               wrote no WAL while its data and its WAL were copied, which are two steps here (README.md "Method")
+  count        every metric of the units has at least N values, and each configuration has N fork and N source units
+  control      no control difference (two readings with nothing in between) is larger than CONTROL_BOUND
+  disk         no disk figure is below minus the noise floor of its quantity
+  crosscheck   this slice's: on XFS, each figure by statfs (df_*) is within crosscheck_bound of the same figure by
+               the free-space btrees (alloc_*)
+  files        no file of the fork is left once it is dropped (fork_files_left)
+The noise floor of a quantity is its largest absolute control difference.
+"""
+import argparse
+import csv
+import os
+import sys
+from collections import defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import figures as F  # noqa: E402
+
+CONFIGS = ("xfs", "zfs8k", "zfs128k")
+UNIT_EXPERIMENTS = ("idle_ckpt", "control")
+# (experiment, method, metric) that must have N values even when no row of them was recorded at all
+EXPECTED = [("idle_ckpt", f"{c}_{who}", k) for c in CONFIGS
+            for who, k in (("fork", "time_to_answer_ms"), ("fork", "alloc_after_writes_bytes"),
+                           ("source", "write_tps"), ("source", "alloc_after_writes_bytes"))]
+# The largest control difference each quantity may have before the run is rejected. Provisional until the first
+# real run (README.md "What this does not cover"): XFS one 4 KiB block four times over, as database-fork allowed
+# for Btrfs data; ZFS one 128 KiB record, since the pool's own metadata (space maps, the MOS) moves in larger steps;
+# the exclusive bytes and the WAL filesystem as XFS.
+CONTROL_BOUND = {"xfs": 16384, "zfs": 131072, "xfs_excl": 16384, "zfs_excl": 16384, "walfs": 16384}
+# Disk figures that may be negative by more than the noise floor and are not gated: the WAL filesystem's (PostgreSQL
+# removes and recycles segments) and the pool's own metadata.
+UNGATED = ("walfs_", "pool_other_")
+
+
+def fs_of(method):
+    return "xfs" if method.startswith("xfs") else "zfs"
+
+
+def quantity(method, metric):
+    """Which noise floor and control bound applies to a disk metric, or None for a metric that is not a disk figure
+    (timings, WAL positions, settle_freed_*, left_after_drop_bytes, counts)."""
+    if not metric.endswith("_bytes"):
+        return None
+    if metric.startswith("walfs_"):
+        return "walfs"
+    if metric.startswith(("alloc_", "df_", "zfsused_", "pool_other_")):
+        return fs_of(method)
+    if metric.startswith(("excl_", "clone_written_", "snap_used_")) or metric == "control_excl_bytes":
+        return fs_of(method) + "_excl"
+    return None
+
+
+def floors(rows):
+    fl = dict.fromkeys(CONTROL_BOUND, 0)
+    for r in rows:
+        if r["experiment"] == "control":
+            q = quantity(r["method"], r["metric"])
+            if q:
+                fl[q] = max(fl[q], abs(int(r["value"])))
+    return fl
+
+
+def check(rows, min_n):
+    if not rows:
+        return ["no results were recorded"]
+    bad = []
+    fl = floors(rows)
+    for q, v in fl.items():
+        if v > CONTROL_BOUND[q]:
+            bad.append(f"a {q} control difference of {v} bytes is above its bound {CONTROL_BOUND[q]}")
+    count = defaultdict(int)
+    by_unit = defaultdict(dict)
+    for r in rows:
+        m, e, k, v = r["method"], r["experiment"], r["metric"], r["value"]
+        where = f"{m} {e} rep {r['rep']}"
+        if k == "failed":
+            bad.append(f"{where}: failed: {r['note']}")
+        elif k in ("complete", "independent", "consistent") and v != "1":
+            bad.append(f"{where}: {k} = {v} ({r['note']})")
+        elif k == "fork_files_left" and v != "0":
+            bad.append(f"{where}: {v} of the fork's files or directories left after its drop")
+        q = quantity(m, k)
+        if q and e != "control" and not k.startswith(UNGATED) and int(v) < -fl[q]:
+            bad.append(f"{where}: {k} = {v}, below minus the noise floor {fl[q]}")
+        if e in UNIT_EXPERIMENTS and r["rep"] not in ("-", "0"):
+            count[(e, m, k)] += 1
+            by_unit[(m, e, r["rep"])][k] = v
+    for (m, e, rep), ks in sorted(by_unit.items()):
+        if fs_of(m) != "xfs":
+            continue
+        for k, v in sorted(ks.items()):
+            if k.startswith("alloc_") and "df_" + k[len("alloc_"):] in ks:
+                d = int(ks["df_" + k[len("alloc_"):]])
+                if abs(d - int(v)) > F.crosscheck_bound(int(v)):
+                    bad.append(f"{m} {e} rep {rep}: {k} = {v} but by statfs {d}, more than "
+                               f"{F.crosscheck_bound(int(v)):.0f} apart")
+    for (e, m, k), n in sorted(count.items()):
+        if n < min_n:
+            bad.append(f"{m} {e}: {k} has {n} values, fewer than {min_n}")
+    for e, m, k in EXPECTED:
+        if (e, m, k) not in count:
+            bad.append(f"{m} {e}: {k} has {count[(e, m, k)]} values, fewer than {min_n}")
+    return bad
+
+
+# ---------------------------------------------------------------- summary
+MIB = 1048576
+ROWS = [  # (label, method suffix, metric, unit)
+    ("fork: time to first answer", "fork", "time_to_answer_ms", "ms"),
+    ("fork: allocated at the fork", "fork", "alloc_at_fork_bytes", "MiB"),
+    ("fork: allocated after the writes", "fork", "alloc_after_writes_bytes", "MiB"),
+    ("source never forked: allocated after the same writes", "source", "alloc_after_writes_bytes", "MiB"),
+    ("fork: exclusive bytes after the writes", "fork", "excl_after_writes_bytes", "MiB"),
+    ("fork: freed by its drop", "fork", "alloc_freed_on_drop_bytes", "MiB"),
+    ("fork: WAL filesystem allocated after the writes", "fork", "walfs_alloc_after_writes_bytes", "MiB"),
+    ("fork: write test", "fork", "write_tps", "tps"),
+    ("source: write test", "source", "write_tps", "tps"),
+    ("fork: WAL written by the write test", "fork", "wal_writes_bytes", "MiB"),
+]
+
+
+def values(rows, method, metric):
+    return [float(r["value"]) for r in rows if r["method"] == method and r["metric"] == metric
+            and r["experiment"] == "idle_ckpt" and r["rep"] not in ("-", "0")]
+
+
+def cell(vals, unit):
+    if not vals:
+        return "-"
+    med, lo, hi = F.median_range(vals)
+    s = (lambda x: f"{x / MIB:.1f}") if unit == "MiB" else (lambda x: f"{x:.1f}")
+    return f"{s(med)} ({s(lo)}-{s(hi)}, n={len(vals)})"
+
+
+def summary(rows, bad):
+    subject = rows[0]["subject"] if rows else "-"
+    out = [f"# fork-filesystems: {subject}", "",
+           "Median (min-max, n) per configuration. Allocated figures are the measured filesystem's allocated blocks "
+           "from before the fork, WAL excluded (it is on its own filesystem). README.md \"Figures\" defines each.", "",
+           "| figure | " + " | ".join(CONFIGS) + " |", "|---|" + "---|" * len(CONFIGS)]
+    for label, who, metric, unit in ROWS:
+        out.append(f"| {label} ({unit}) | " + " | ".join(cell(values(rows, f"{c}_{who}", metric), unit) for c in CONFIGS) + " |")
+    extra = []
+    for c in CONFIGS:
+        f_, s_ = values(rows, f"{c}_fork", "alloc_after_writes_bytes"), values(rows, f"{c}_source", "alloc_after_writes_bytes")
+        extra.append(f"{(F.median_range(f_)[0] - F.median_range(s_)[0]) / MIB:.1f}" if f_ and s_ else "-")
+    out.append("| fork's cost beyond the same writes on a source never forked: difference of the medians (MiB) | "
+               + " | ".join(extra) + " |")
+    out += ["", "Compare with database-fork's Btrfs figure: method 4 (snap), idle_ckpt, alloc_data_after_writes_bytes "
+            "+ alloc_meta_after_writes_bytes, on its pgbench-1gb subject (README.md \"Comparing with Btrfs\").", "",
+            "Checks: " + ("all passed" if not bad else f"{len(bad)} failed (checks.txt)")]
+    return "\n".join(out) + "\n"
+
+
+def medians(rows):
+    out = {}
+    for c in CONFIGS:
+        for who in ("fork", "source"):
+            m = f"{c}_{who}"
+            for metric in sorted({r["metric"] for r in rows if r["method"] == m and r["experiment"] == "idle_ckpt"}):
+                v = values(rows, m, metric)
+                if v:
+                    out[f"{m} {metric}"] = F.median_range(v)[0]
+    return out
+
+
+def read(path):
+    with open(path) as f:
+        return list(csv.DictReader(f))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out")
+    ap.add_argument("--min-n", type=int, required=True)
+    a = ap.parse_args(argv)
+    rows = read(os.path.join(a.out, "raw.csv"))
+    bad = check(rows, a.min_n)
+    with open(os.path.join(a.out, "summary.md"), "w") as f:
+        f.write(summary(rows, bad))
+    print("\n".join(f"CHECK FAILED: {b}" for b in bad) if bad else "all checks passed")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
