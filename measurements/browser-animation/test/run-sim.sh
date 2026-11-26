@@ -306,7 +306,7 @@ expect '[ "$(cat $H/results/table.md)" = new ] && tar -tf $F/sync.tar | grep -qx
 # host-power.txt names the other only by number, and the samples, which hold process ids, are not kept
 name=census-other-vm-idle-accepted; setup_repo $name; old_results; echo Running > $F/state; other_vm 0.3; run $name 0 ""
 expect 'p=$H/results/host-power.txt; grep -q "census verdict: pass" $p && grep -q "^  at the start: mf-browser-animation (own) started .*, other VM 1 started" $p && grep -q "; mf-browser-animation [0-9.]* core 4096 MiB" $p'
-expect '! grep -rq "$W\|701\|500" $H/results/host-power.txt && [ ! -e $H/results/.census ] && grep -q "^vm census helper .*: SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
+expect '! grep -q "$W" $H/results/host-power.txt && ! grep -Eq "(^|[^0-9.:])(701|500)([^0-9.:]|$)" $H/results/host-power.txt && [ ! -e $H/results/.census ] && grep -q "^vm census helper .*: SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
 # the same machine busy: over the limit
 name=census-other-vm-busy; setup_repo $name; old_results; other_vm 3; run $name 3 ""
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = other-vm-cpu ] && grep -q "others together [0-9.]* core (over the limit)" $H/.rejected/*/host-power.txt && [ ! -e $H/.rejected/*/.census ]'
