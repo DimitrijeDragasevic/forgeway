@@ -460,9 +460,22 @@ stand-in sends the recorded answers up to the next recorded message of the
 application, whatever it sent; nothing is computed. It counts the connections it
 served, those left without a recorded one, and the application's messages as
 recorded, differing, and past the recorded connection's end (which closes the
-connection). With no control the application's password exchange differs from the
-recorded one (its nonce is random), so the recorded answer is wrong; that arm's
-figures show it, as a result, not a failure.
+connection). The application's password exchange differs from the recorded one in
+both arms with no database, with the control as without it: in the real profile's
+final run, each connection of every such replay had one message as recorded and the
+next one differing, so the recorded answer to the exchange is wrong. The replays with
+no database therefore answered every step with another status than recorded; they
+show the application's error path, not a working replay, and with full control they
+make far fewer clock reads than their recording (the clock alignment table in
+`summary.md`). It is not the controlled random source that makes the exchange
+differ: with a database, as many of the application's messages differ in the replay
+that leaves the random source real (`canary_random`) as in the one with full control.
+Why it still differs under full control is not verified; one possibility is that the
+crypto library mixes data the preload does not control, such as the process id or a
+high-resolution time, into its generator. For a stand-in this means that replaying
+the password exchange byte for byte does not work, even under full control: a
+stand-in has to answer the authentication itself. These figures are results, not
+failures.
 
 Checks: `replay_served` (above, in every replay with the control); `control_one_process` (as above,
 in every replay with the control); `replay_controlled` (the replay served every step,
