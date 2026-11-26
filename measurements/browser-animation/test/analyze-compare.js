@@ -15,8 +15,9 @@ let passed = 0;
 const pass = msg => { passed++; console.log('ok:', msg); };
 const node = (script, args) => cp.spawnSync(process.execPath, [path.join(HARNESS, script), ...args], { encoding: 'utf8' });
 const read = f => fs.readFileSync(f, 'utf8');
-const BUILD = { sources: 'a'.repeat(64), node: 'v22.11.0', playwright: '1.65.1', browser: 'Chromium 159.0.8154.6' };
-const BUILD_ARGS = Object.entries(BUILD).flatMap(([k, v]) => ['--' + k, v]);
+// the build analyze.js is given; the browser version it takes from the records (made-up.js BROWSER)
+const BUILD = { sources: 'a'.repeat(64), node: 'v22.11.0', playwright: '1.65.1', browser: M.BROWSER };
+const BUILD_ARGS = Object.entries(BUILD).filter(([k]) => k !== 'browser').flatMap(([k, v]) => ['--' + k, v]);
 const analyze = (IN, OUT, extra = BUILD_ARGS) => node('analyze.js', ['--in', IN, '--out', OUT, '--runs', '5', '--tag', 'quick', ...extra]);
 
 // a series on disk as harness/run.js leaves it: runs.jsonl, and each run's files with the content its hashes name. A
@@ -88,6 +89,18 @@ function writeSeries(name, recs) {
   const s = JSON.parse(read(path.join(OUT, 'summary.json')));
   assert.deepStrictEqual(s.againstControl.filter(a => a.page === 'keyframes').map(a => [a.variant, a.shot]), [['commit', 'differs'], ['base', 'tie']]);
   pass('analyze: a stepped variant with two groups of the largest size is a tie against the control'); }
+
+// --- analyze: the browser version is the one the runs recorded from the browser each launched
+{ const recs = M.series(5); recs.find(r => r.page === 'still' && r.variant === 'commit' && r.run === 3).browser = 'Chromium 160.0.1.0';
+  const IN = writeSeries('two-browsers', recs), OUT = path.join(TMP, 'two-browsers-res');
+  assert.strictEqual(analyze(IN, OUT, [...BUILD_ARGS, '--browser', M.BROWSER]).status, 1);
+  const s = JSON.parse(read(path.join(OUT, 'summary.json')));
+  assert.strictEqual(s.build.browser, null);
+  assert.match(read(path.join(OUT, 'checks.txt')), /CHECK FAILED: the runs launched 2 browser versions, not one/);
+  assert.match(read(path.join(OUT, 'table.md')), /browser not one version \(checks\.txt\)\./);
+  const r = node('compare.js', ['--a', OUT, '--b', OUT, '--out', path.join(TMP, 'two-browsers.md')]);
+  assert.strictEqual(r.status, 1); assert.match(r.stderr, /a series does not record its build/);
+  pass('analyze: runs of two browser versions record no browser version (a --browser argument is ignored), fail the check, and compare refuses the series'); }
 
 // --- analyze: the build must be given
 { const IN = writeSeries('no-build', M.series(5)), OUT = path.join(TMP, 'no-build-res');

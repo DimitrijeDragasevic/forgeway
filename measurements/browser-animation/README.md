@@ -25,7 +25,7 @@ A cell is one page in one variant. A full run makes 100 runs per cell and a quic
 
 Every run starts a browser process of its own (`runOne` in `harness/lib.js`):
 
-1. Start `chrome-headless-shell` with `--deterministic-mode` through Playwright's `chromium.launchServer`, which gives the process id, and drive it through `chromium.connect`. The context has a fixed viewport (800 × 600, scale 1), time zone `UTC` and locale `en-US`.
+1. Start `chrome-headless-shell` with `--deterministic-mode` through Playwright's `chromium.launchServer`, which gives the process id, and drive it through `chromium.connect`. Record the version the browser reports (`browser.version()`); a browser that reports none fails the run. The context has a fixed viewport (800 × 600, scale 1), time zone `UTC` and locale `en-US`.
 2. Enable page lifecycle events and pause virtual time at a fixed epoch (2026-01-01 12:00 UTC); record the base it returns.
 3. Navigate, then grant 64 budgets of 16 ms (1024 ms of virtual time) under `pauseIfNetworkFetchesPending`, with no frame issued. The page must then be `complete` and carry its own title, or the run fails.
 4. Take the navigation's lifecycle events: those whose frame and loader are the ones `Page.navigate` returned. A `commit` run without a `commit` event fails here, before any frame, and names the events it saw.
@@ -33,7 +33,7 @@ Every run starts a browser process of its own (`runOne` in `harness/lib.js`):
 6. Serialise the page (`page.content()`), then read diagnostics: `document.timeline.currentTime`, `performance.now()` and each animation's start and current time. They are read after both signals, so they cannot change them, and they are not compared.
 7. Close the browser and its server, whatever the outcome.
 
-Every variant runs this same schedule of budgets and frames; only the `frameTimeTicks` differ. The record of a run holds its session, the base, the commit, the lifecycle events, the `frameTimeTicks` actually sent with each frame, the SHA-256 of the screenshot and of the serialised page, and the diagnostics; a failed run holds its error instead of the hashes.
+Every variant runs this same schedule of budgets and frames; only the `frameTimeTicks` differ. The record of a run holds its session, the browser version, the base, the commit, the lifecycle events, the `frameTimeTicks` actually sent with each frame, the SHA-256 of the screenshot and of the serialised page, and the diagnostics; a failed run holds its error instead of the hashes.
 
 ## Sessions
 
@@ -60,6 +60,7 @@ It also reports, for each page and stepped variant, the largest group of each si
 - There are no cells outside the series, and every cell holds runs 0 to N−1, each once.
 - A cell has at most max(1, 5% of its runs) failed runs.
 - Every successful run has a session; no two runs share one; every cell's successful runs come from at least 2 sessions.
+- Every successful run reports a browser version, and all report the same one.
 - Every successful run sent 41 frames numbered 1 to 41, each with the `frameTimeTicks` its variant defines (none for `unstepped`), and a successful `commit` run has a commit timestamp.
 - Each variant of the `still` page gives one screenshot and one serialised page. A difference in `keyframes` is the measurement, not a failed check.
 
@@ -68,10 +69,10 @@ It also reports, for each page and stepped variant, the largest group of each si
 An accepted run puts these files in `results/` (or `.quick-results/`):
 
 - `table.md`: the build; one row per cell with its failed runs, its sessions, the three measures for each signal and the commit offsets; then each stepped variant against the control.
-- `summary.json`: per cell, the measures and every group with its digests, run count, member runs and session count; the comparison with the control; every session key; the build (`build`: the sources hash `run.sh` records in `source.txt`, and the Node, Playwright and browser versions).
+- `summary.json`: per cell, the measures and every group with its digests, run count, member runs and session count; the comparison with the control; every session key; the build (`build`: the sources hash `run.sh` records in `source.txt`, the Node and Playwright versions, and the browser version the runs report from the browsers they launched, or null when they do not report one and the same).
 - `runs.jsonl`: one line per run.
 - `checks.txt` and `tests.txt` (the offline Node tests, run in the VM before the series).
-- `versions.txt`: the OS, Node, Playwright and browser versions, the sources hash, the constants and the variant definitions.
+- `versions.txt`: the OS, Node and Playwright versions, the browser binary every run launches, the sources hash, the constants and the variant definitions.
 - `examples/<page>-<variant>/`: the screenshot and serialised page of the first run of each of the three largest groups, named with group size and run.
 - `measure.log`, `host-info.txt`, `host-power.txt` and `source.txt`.
 
@@ -112,8 +113,8 @@ measurements/browser-animation/test/offline.sh  # the offline tests; no browser 
 
 `test/offline.sh` runs the following and exits 1 if any fails. `--node` runs the Node tests only, as `vm/measure.sh` does.
 
-- `test/checks.js`: each check catches its bad case in a made-up series (`test/made-up.js`), among them a cell whose outcomes come from one session, and two runs that share a process id but not a start time counting as two sessions; the session key read from a stand-in `/proc`.
-- `test/run-one.js`: the driver against a stand-in browser and CDP session: the `frameTimeTicks` of each variant, one schedule for all variants with no frame during navigation, the commit of the navigation's own loader and main frame (each other lifecycle event at a timestamp of its own, so an anchor on load, an earlier loader's commit or a subframe's gives another value), the failures, and the browser closed in every case.
+- `test/checks.js`: each check catches its bad case in a made-up series (`test/made-up.js`), among them a cell whose outcomes come from one session, and two runs that share a process id but not a start time counting as two sessions; the session key read from a stand-in `/proc`; runs of two browser versions, or a successful run without one.
+- `test/run-one.js`: the driver against a stand-in browser and CDP session: the `frameTimeTicks` of each variant, one schedule for all variants with no frame during navigation, the commit of the navigation's own loader and main frame (each other lifecycle event at a timestamp of its own, so an anchor on load, an earlier loader's commit or a subframe's gives another value), the browser version read from the launched browser, the failures, and the browser closed in every case.
 - `test/analyze-compare.js`: `analyze.js` end to end on made-up files, including the build it requires and ties for the largest group, and each refusal and finding of `compare.js`, including a different build and the boots line.
 - `test/run-sim.sh`: `run.sh` against stand-ins for `limactl`, `pmset` and `caffeinate`: acceptance, rejections, refusals, interrupts, the sync file list, and the sources hash passed to `vm/measure.sh`.
 

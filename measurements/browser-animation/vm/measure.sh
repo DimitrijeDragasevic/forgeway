@@ -31,11 +31,10 @@ trap 'bash vm/server.sh stop' EXIT
 # the checks and the driver are proven on stand-ins before they judge a real series
 bash test/offline.sh --node 2>&1 | tee "$RES/tests.txt"
 
-# the build summary.json records: without the browser version, compare.js could not tell two builds apart
-SHELL_BIN=$(find "$PLAYWRIGHT_BROWSERS_PATH" -path '*chrome-headless-shell-linux-arm64/chrome-headless-shell' -type f | head -1)
+# the build summary.json records. The browser's version is not read here: each run records the version of the browser
+# it launched (lib.js runOne), and analyze.js takes it from the records. The binary is the one every run launches.
+SHELL_BIN=$(node -p "require('./harness/lib').shellPath()")
 NODE_V=$(node -v); PW_V=$(node -p "require('playwright/package.json').version")
-BROWSER_V=$("$SHELL_BIN" --version 2>/dev/null) || BROWSER_V=
-[ -n "$BROWSER_V" ] || { echo "measure.sh: the browser version could not be read (${SHELL_BIN:-no chrome-headless-shell found})" >&2; exit 1; }
 
 bash vm/server.sh start
 {
@@ -44,7 +43,7 @@ bash vm/server.sh start
   echo "cpus: $(nproc)  memory_mb: $(free -m | awk '/Mem:/{print $2}')  system timezone: $(cat /etc/timezone 2>/dev/null || date +%Z) (every browser context sets UTC)"
   echo "node: $NODE_V"
   echo "playwright: $PW_V"
-  echo "browser: $BROWSER_V ($SHELL_BIN)"
+  echo "browser: $SHELL_BIN (its version, as each run's browser reports it, is in summary.json under build)"
   echo "sources hash: $SOURCES_HASH"
   echo "runs per cell: $RUNS  concurrency: 1"
   node -p "const L=require('./harness/lib');'constants: fixed epoch '+new Date(L.FIXED_EPOCH_MS).toISOString()+', frame '+L.FRAME_MS+' ms, navigation '+L.NAV_VT_MS+' virtual ms with no frame, '+L.SETTLE_FRAMES+' frames then the capture frame, flags '+L.LAUNCH_ARGS.join(' ')"
@@ -53,4 +52,4 @@ bash vm/server.sh start
 
 node harness/run.js --runs "$RUNS" --out "$RUN"
 node harness/analyze.js --in "$RUN" --out "$RES" --runs "$RUNS" --tag "$TAG" \
-  --sources "$SOURCES_HASH" --node "$NODE_V" --playwright "$PW_V" --browser "$BROWSER_V"
+  --sources "$SOURCES_HASH" --node "$NODE_V" --playwright "$PW_V"

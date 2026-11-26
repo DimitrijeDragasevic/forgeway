@@ -1,11 +1,13 @@
 // Usage: node harness/analyze.js --in RUNDIR --out RESULTSDIR --runs N --tag quick|full
-//          --sources HASH --node V --playwright V --browser V
+//          --sources HASH --node V --playwright V
 // Groups the runs of each cell (page, variant) by the exact SHA-256 of the screenshot, of the serialised page and of
 // both (nothing masked; a failed run is an outcome of its own), and writes to RESULTSDIR:
 //   summary.json  per cell: the measures and every group's digests, runs and sessions (checks.js summarize); per page
 //                 and signal, each stepped variant's largest group against the control's (same, differs, tie or n/a:
-//                 checks.js compareLargest); every session key; the build (the sources hash run.sh records, and the
-//                 Node, Playwright and browser versions), which compare.js requires to be the same in both series
+//                 checks.js compareLargest); every session key; the build (the sources hash run.sh records, the Node
+//                 and Playwright versions, and the browser version the runs report from the browser each launched;
+//                 null unless every successful run reports one and the same), which compare.js requires to be the
+//                 same in both series
 //   table.md      the measures as a table
 //   checks.txt    every check (checks.js checkSeries)
 //   runs.jsonl    the records of the series
@@ -18,14 +20,15 @@ const arg = k => { const i = process.argv.indexOf('--' + k); if (i < 0) throw ne
 const IN = path.resolve(arg('in')), OUT = path.resolve(arg('out')), RUNS = +arg('runs'), TAG = arg('tag');
 if (!Number.isInteger(RUNS) || RUNS < 1) throw new Error('--runs N: a whole number of at least 1');
 if (!['quick', 'full'].includes(TAG)) throw new Error('--tag quick|full');
-const BUILD = { sources: arg('sources'), node: arg('node'), playwright: arg('playwright'), browser: arg('browser') };
-for (const [k, v] of Object.entries(BUILD)) if (!v || v.startsWith('--')) throw new Error(`--${k} needs a value`);
-if (!/^[0-9a-f]{64}$/.test(BUILD.sources)) throw new Error('--sources HASH: the sources hash run.sh records, 64 hex digits');
+const GIVEN = { sources: arg('sources'), node: arg('node'), playwright: arg('playwright') };
+for (const [k, v] of Object.entries(GIVEN)) if (!v || v.startsWith('--')) throw new Error(`--${k} needs a value`);
+if (!/^[0-9a-f]{64}$/.test(GIVEN.sources)) throw new Error('--sources HASH: the sources hash run.sh records, 64 hex digits');
 const EXAMPLE_GROUPS = 3;
 const pad = n => String(n).padStart(3, '0');
 
 const text = fs.readFileSync(path.join(IN, 'runs.jsonl'), 'utf8').trim();
 const records = text ? text.split('\n').map(l => JSON.parse(l)) : [];
+const BUILD = { ...GIVEN, browser: K.browserVersion(records) };
 const checks = K.checkSeries(records, { runs: RUNS, tag: TAG });
 const summary = { ...K.summarize(records, { runs: RUNS, tag: TAG }), build: BUILD };
 
@@ -42,7 +45,7 @@ summary.againstControl = L.PAGE_KEYS.flatMap(p => L.VARIANT_KEYS.filter(v => v !
 const m3 = st => `${st.first} / ${st.largest} / ${st.distinct}`;
 const table = [
   `Series: ${TAG}, ${RUNS} runs per cell, ${summary.sessions.length} browser sessions. Each signal: runs identical to run 0 / size of the largest group / number of distinct outcomes (a failed run is an outcome of its own).`,
-  `Build: sources ${BUILD.sources}, Node ${BUILD.node}, Playwright ${BUILD.playwright}, browser ${BUILD.browser}.`,
+  `Build: sources ${BUILD.sources}, Node ${BUILD.node}, Playwright ${BUILD.playwright}, browser ${BUILD.browser || 'not one version (checks.txt)'}.`,
   '',
   '| page | variant | failed | sessions | screenshot | serialised page | both | commit − base (ms) |',
   '|---|---|---|---|---|---|---|---|',

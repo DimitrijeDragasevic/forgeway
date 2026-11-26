@@ -27,8 +27,10 @@ const LIFECYCLE = [
 ];
 // A stand-in for launchServer, connect and the /proc session, with options:
 //   commit: 'own' (every event of LIFECYCLE), 'other' (all but the navigation's own commit)
-//   title: the title the page reports; ready: its readyState
-function standIn({ commit = 'own', title = null, ready = 'complete', pid = 77 } = {}) {
+//   title: the title the page reports; ready: its readyState; pid: the launched process's id
+//   version: the version the connected browser reports, by default one naming the launched process, so a test can
+//   tell that a recorded version came from the browser of that launch
+function standIn({ commit = 'own', title = null, ready = 'complete', pid = 77, version } = {}) {
   const log = [], closed = { browser: false, server: false };
   let vt = 0;
   const cdp = new EventEmitter();
@@ -56,6 +58,7 @@ function standIn({ commit = 'own', title = null, ready = 'complete', pid = 77 } 
   const deps = {
     launchServer: async () => ({ process: () => ({ pid }), wsEndpoint: () => 'ws://stand-in', close: async () => { closed.server = true; } }),
     connect: async () => ({
+      version: () => (version === undefined ? `stand-in browser of process ${pid}` : version),
       newContext: async ctx => { log.push({ method: 'newContext', params: ctx }); return { newPage: async () => page, newCDPSession: async () => cdp }; },
       close: async () => { closed.browser = true; },
     }),
@@ -132,15 +135,20 @@ const schedule = log => log.map(c => { const p = { ...c.params }; delete p.frame
   // the session, the outputs, the failures
   { const { rec, closed } = await run('still', 'base', { pid: 4321 });
     assert.strictEqual(rec.session.key, 'b:4321:1');
+    assert.strictEqual(rec.browser, 'stand-in browser of process 4321');
     assert.ok(closed.browser && closed.server);
     const dir = path.join(TMP, `still-base-${passed}`, 'still-base', '000');
     assert.strictEqual(L.sha(fs.readFileSync(path.join(dir, 'shot.png'))), rec.shot);
     assert.strictEqual(L.sha(fs.readFileSync(path.join(dir, 'dom.html'))), rec.dom);
-    pass('the session is read from the launched process; the screenshot and page are saved with the hashes recorded; browser and server closed'); }
+    pass('the session and the browser version are read from the launched process; the screenshot and page are saved with the hashes recorded; browser and server closed'); }
   { const { rec, log, closed } = await run('keyframes', 'base', { title: 'Not found' });
     assert.match(rec.error, /page did not load: title "Not found", expected "keyframes"/);
     assert.strictEqual(frames(log).length, 0); assert.ok(closed.browser && closed.server);
     pass('a page with the wrong title fails the run before any frame'); }
+  { const { rec, log, closed } = await run('keyframes', 'commit', { version: '' });
+    assert.match(rec.error, /the browser did not report its version/);
+    assert.strictEqual(log.filter(c => c.method === 'Page.navigate').length, 0); assert.ok(closed.browser && closed.server);
+    pass('a browser that reports no version fails the run before the navigation, and is closed'); }
   { const { rec } = await run('keyframes', 'base', { ready: 'loading' });
     assert.match(rec.error, /page not loaded after 1024 ms of virtual time: readyState loading/);
     pass('a page not loaded after the navigation budgets fails the run'); }

@@ -5,7 +5,7 @@
 const crypto = require('crypto');
 const L = require('../harness/lib');
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
-const BASE_MS = 4000.25, COMMIT_MS = 4002.75;
+const BASE_MS = 4000.25, COMMIT_MS = 4002.75, BROWSER = 'Chromium 159.0.8154.6';
 const shotText = (page, variant) => (L.PAGES[page].animated ? `png ${page} ${variant}` : `png ${page}`);
 const domText = page => `<html><title>${page}</title></html>`;
 
@@ -19,7 +19,7 @@ function record(page, variant, run, n) {
   return {
     page, variant, run,
     session: { boot: 'boot-1', pid, start, key: `boot-1:${pid}:${start}` },
-    baseMs: BASE_MS, commitMs: COMMIT_MS,
+    browser: BROWSER, baseMs: BASE_MS, commitMs: COMMIT_MS,
     lifecycle: [{ name: 'commit', ms: COMMIT_MS }, { name: 'load', ms: COMMIT_MS + 5 }],
     frames: Array.from({ length: 41 }, (_, i) => ({ k: i + 1, ticks: ticks(variant, i + 1, BASE_MS, COMMIT_MS), damage: true })),
     probe: { timeline: 1700, now: 1700, animations: L.PAGES[page].animated ? [{ target: 'slide', name: 'slide', start: 1024, current: 676 }] : [] },
@@ -38,4 +38,4 @@ function series(runs = 5, { boot = 'boot-1', offset = 0 } = {}) {
   }
   return out;
 }
-module.exports = { series, sha, shotText, domText, BASE_MS, COMMIT_MS };
+module.exports = { series, sha, shotText, domText, BASE_MS, COMMIT_MS, BROWSER };

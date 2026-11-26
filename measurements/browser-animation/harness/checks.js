@@ -56,6 +56,15 @@ function anchorProblem(r) {
   return null;
 }
 
+// The distinct browser versions the successful runs report (lib.js runOne reads each from the browser it launched).
+const browserVersions = records => [...new Set(records.filter(r => ok(r) && r.browser).map(r => r.browser))].sort();
+// The series' browser version: the one version every successful run reports, or null (none, a run without one, or
+// several; checkSeries then fails).
+function browserVersion(records) {
+  const v = browserVersions(records);
+  return v.length === 1 && records.every(r => !ok(r) || r.browser) ? v[0] : null;
+}
+
 // Every check of a series. Returns lines "check ok: ..." and "CHECK FAILED: ..." in a fixed order.
 // runs: the runs per cell the series was asked for; tag: quick or full.
 function checkSeries(records, { runs, tag }) {
@@ -110,6 +119,13 @@ function checkSeries(records, { runs, tag }) {
     if (keys.size < 2) fail(`${c}: successful runs from ${keys.size} browser session(s); a cell needs at least 2 to compare across sessions`);
     else pass(`${c}: outcomes from ${keys.size} browser sessions`);
   }
+
+  // the browser: every successful run names the version of the browser it launched, and all name the same one, which
+  // summary.json records as the series' build
+  { const unnamed = records.filter(r => ok(r) && !r.browser), versions = browserVersions(records);
+    if (unnamed.length) fail(`successful runs without a browser version: ${unnamed.slice(0, 5).map(r => `${cellId(r)} run ${r.run}`).join('; ')}${unnamed.length > 5 ? ` and ${unnamed.length - 5} more` : ''}`);
+    if (versions.length > 1) fail(`the runs launched ${versions.length} browser versions, not one: ${versions.join(', ')}`);
+    if (!unnamed.length && versions.length === 1) pass(`every successful run launched ${versions[0]}`); }
 
   // frameTimeTicks: what each successful run sent follows its variant's definition
   for (const c of expected) {
@@ -169,4 +185,4 @@ function compareLargest(x, y, sig) {
   return a.digest === b.digest ? 'same' : 'differs';
 }
 
-module.exports = { SIGNALS, cellId, failLimit, signalStats, expectedTicks, anchorProblem, checkSeries, summarize, largest, compareLargest };
+module.exports = { SIGNALS, cellId, failLimit, signalStats, expectedTicks, anchorProblem, checkSeries, summarize, largest, compareLargest, browserVersion };

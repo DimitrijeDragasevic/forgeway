@@ -90,19 +90,22 @@ const PROBE = () => ({
 
 // One run: a fresh browser process and context, virtual time paused at FIXED_EPOCH_MS, the page navigated, NAV_VT_MS of
 // virtual time granted with no frame, then SETTLE_FRAMES frames and the capture frame, each after one FRAME_MS budget.
-// Returns the run's record: its session, the virtual-time base, the commit timestamp, the frameTimeTicks actually sent
+// Returns the run's record: its session, the browser's version, the virtual-time base, the commit timestamp, the frameTimeTicks actually sent
 // with each frame, the screenshot and serialised-page hashes and the probe; or the record with error set.
 async function runOne({ page: pageName, variant, run, outRoot }, deps = realDeps()) {
   const P = PAGES[pageName], V = VARIANTS[variant];
   if (!P || !V) throw new Error(`unknown page or variant: ${pageName} ${variant}`);
   const dir = path.join(outRoot, `${pageName}-${variant}`, String(run).padStart(3, '0'));
   fs.mkdirSync(dir, { recursive: true });
-  const rec = { page: pageName, variant, run, session: null, baseMs: null, commitMs: null, lifecycle: [], frames: [] };
+  const rec = { page: pageName, variant, run, session: null, browser: null, baseMs: null, commitMs: null, lifecycle: [], frames: [] };
   let server = null, browser = null;
   try {
     server = await deps.launchServer();
     rec.session = deps.session(server.process().pid);
     browser = await deps.connect(server.wsEndpoint());
+    // the version of the browser this run launched, as it reports it: summary.json's build takes it from the records
+    rec.browser = browser.version();
+    if (!rec.browser) throw new Error('the browser did not report its version');
     const ctx = await browser.newContext(CONTEXT);
     const page = await ctx.newPage();
     const cdp = await ctx.newCDPSession(page);
@@ -158,4 +161,4 @@ async function runOne({ page: pageName, variant, run, outRoot }, deps = realDeps
 }
 
 module.exports = { BASE, CONTEXT, FIXED_EPOCH_MS, FRAME_MS, NAV_VT_MS, SETTLE_FRAMES, FULL_RUNS, QUICK_RUNS, FAIL_SHARE, LAUNCH_ARGS,
-  VARIANTS, VARIANT_KEYS, PAGES, PAGE_KEYS, sha, parseStatStart, procSession, runOne };
+  VARIANTS, VARIANT_KEYS, PAGES, PAGE_KEYS, sha, parseStatStart, procSession, shellPath, runOne };

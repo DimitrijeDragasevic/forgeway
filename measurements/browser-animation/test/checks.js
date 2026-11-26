@@ -45,6 +45,19 @@ caught(M.series(5).filter(r => !(r.page === 'keyframes' && r.variant === 'unstep
 assert.strictEqual(K.failLimit(100), 5); assert.strictEqual(K.failLimit(5), 1);
 pass('the failure limit is max(1, 5% of the runs)');
 
+// --- the browser version: one, reported by every successful run
+assert.strictEqual(K.browserVersion(M.series(5)), M.BROWSER);
+pass("a correct series' browser version is the one its runs report");
+{ const s = M.series(5); cellOf(s, 'still', 'base')[2].browser = 'Chromium 160.0.1.0';
+  caught(s, /the runs launched 2 browser versions, not one: Chromium 159\.0\.8154\.6, Chromium 160\.0\.1\.0/, 'runs that launched two browser versions fail');
+  assert.strictEqual(K.browserVersion(s), null); pass('a series of two browser versions has no browser version'); }
+{ const s = M.series(5); cellOf(s, 'keyframes', 'commit')[1].browser = null;
+  caught(s, /successful runs without a browser version: keyframes\|commit run 1/, 'a successful run without a browser version fails');
+  assert.strictEqual(K.browserVersion(s), null); }
+{ const s = M.series(5); Object.assign(cellOf(s, 'keyframes', 'commit')[1], { error: 'launch failed', browser: null });
+  assert.deepStrictEqual(failures(check(s)), []); assert.strictEqual(K.browserVersion(s), M.BROWSER);
+  pass('a failed run without a browser version leaves the series its version'); }
+
 // --- sessions
 { const s = M.series(5); const [a, b] = [s[0], s[7]]; b.session = { ...a.session };
   caught(s, /runs that share one browser session, so their hashes are not a comparison across sessions: keyframes\|unstepped run 0 and/,
