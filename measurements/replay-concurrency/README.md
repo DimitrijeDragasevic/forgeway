@@ -257,8 +257,9 @@ A full run needs mains power, no uncommitted change in this directory or in
 the census helper `../lib/vm-census.sh`, and a first census sample of the
 host's virtual machines that succeeds, and is refused otherwise (exit 2, before
 the VM is touched). The census ([`../lib/README.md`](../lib/README.md)) covers
-every virtual machine on the host, Colima's and Docker Desktop's included: one
-sample before the VM starts, one at each 15 s poll and one at the end. The output lands
+the Virtualization.framework virtual machines on the host, Colima's and Docker
+Desktop's included: one sample before the VM starts, one when the bench starts,
+one at each 15 s poll and one at the end. The output lands
 in `results.incoming/` and replaces `results/` only if `pmset -g log` shows no
 host sleep during the run (exit 3), the bench finished within 2 hours (25
 minutes for `--quick`; past that its process group is stopped, exit 4), the
@@ -290,7 +291,8 @@ Output, in `results/`:
 | `recordings.tar.gz` | every recording |
 | `console.log`, `exit-status` | the bench's output and exit status |
 
-`test.sh` runs `vm/test_analysis.py` and `test/exits.sh`. The latter runs the
+`test.sh` runs `vm/test_analysis.py`, `test/exits.sh` and the tests of the
+census helper `run.sh` uses (`../lib/test-vm-census.sh`). `test/exits.sh` runs the
 host side of `run.sh` without a VM, through `RC_TEST_*` variables, on a copy of
 this directory and `../lib` committed in a throwaway repository, with a
 stand-in `limactl` that only lists and stand-ins for the `ps` and `lsof` the

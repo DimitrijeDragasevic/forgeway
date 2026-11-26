@@ -5,10 +5,10 @@
 # There is no repeat mode: a later series is checked against results/ with harness/compare.js (README).
 # A run is accepted only when every step and every check passed and the host did not sleep during it; a full run
 # also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at its end,
-# and when every one of those listings succeeded; and when the census of every virtual machine on the host
-# (../lib/vm-census.sh, at the start, with each sample and at the end) found no new one and the others within its CPU
-# limit. Only an accepted run replaces the destination; any other
-# run is kept in .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
+# and when every one of those listings succeeded; and when the census of the Virtualization.framework virtual
+# machines on the host (../lib/vm-census.sh, at the start, with each sample and at the end) found no new one and the
+# others within its CPU limit. Only an accepted run replaces the destination; any other run is kept in
+# .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
 # (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed or counted) or 6 (state left by an interrupted
 # run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT), 143 (TERM) or 129 (HUP) at
 # once, even during the measure step, which it ends; nothing run.sh starts outlives it, and its machine sampler and
@@ -27,7 +27,7 @@ case "${1:-}" in
 esac
 STAGE="$HERE/.staging" OLD="$HERE/.replaced" JOURNAL="$HERE/.accepting"
 SOURCES="site harness test vm"   # vm/sync.sh sends the files git lists under these (vm/sync.sh --list)
-CENSUS="$HERE/../lib/vm-census.sh"   # every virtual machine on the host, read-only (../lib/README.md)
+CENSUS="$HERE/../lib/vm-census.sh"   # the Virtualization.framework VMs on the host, read-only (../lib/README.md)
 refuse() { local code=$1; shift; echo "not starting: $*" >&2; exit "$code"; }
 
 # Test only: BA_TEST_SAMPLE_S shortens the machine-sampling interval so test/run-sim.sh can place a sample inside a
@@ -139,12 +139,24 @@ trap 'exit 129' HUP
 caffeinate -i -w $$ &
 {
   echo "commit: $COMMIT"
-  echo "uncommitted changes in $SOURCES run.sh: ${DIRTY:-none}"
+  echo "uncommitted changes in $SOURCES run.sh ../lib/vm-census.sh: ${DIRTY:-none}"
   echo "sources hash (SHA-256 of the SHA-256 list of the $SRC_FILES files git lists in $SOURCES, and run.sh): $SRC_HASH"
   echo "vm census helper (../lib/vm-census.sh, not in the sources hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
 } > "$STAGE/source.txt"
-# Running machines, sampled every SAMPLE_S seconds from here to the end of the run; a listing that failed is a failed
-# sample, which rejects a full run. Each sample also takes a census sample, appended to .census whole once complete,
+
+state=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
+if [ -z "$state" ]; then
+  echo "creating VM $VM"
+  limactl create --name="$VM" --vm-type=vz --arch=aarch64 --cpus=4 --memory=4 --disk=30 \
+    --mount-none --containerd=none --tty=false template:ubuntu-24.04
+  state=Stopped
+fi
+if [ "$state" != Running ]; then echo "starting VM $VM"; STARTED_VM=1; : > "$STAGE/.started-vm"; limactl start "$VM" --tty=false; fi
+
+# Running machines, sampled every SAMPLE_S seconds from the machine's start to the end of the run; a listing that failed is
+# a failed sample, which rejects a full run. The sampler starts once the machine runs, so no census sample is read
+# while the machine's process appears (the first census sample, taken before the start, stays the baseline, and a VM
+# that appeared meanwhile is still new). Each sample also takes a census sample, appended to .census whole once complete,
 # so a sampler ended during one appends nothing. The sampler looks every second whether run.sh ($$, in the subshell
 # too) still exists and ends itself when it does not, so a run.sh ended by KILL, which no trap sees, leaves no sampler
 # behind.
@@ -155,15 +167,6 @@ caffeinate -i -w $$ &
     i=0; while [ $i -lt "$SAMPLE_S" ] && kill -0 $$ 2>/dev/null; do sleep 1; i=$((i + 1)); done
   done ) > "$STAGE/.samples" 2>&1 &
 SAMPLER=$!
-
-state=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
-if [ -z "$state" ]; then
-  echo "creating VM $VM"
-  limactl create --name="$VM" --vm-type=vz --arch=aarch64 --cpus=4 --memory=4 --disk=30 \
-    --mount-none --containerd=none --tty=false template:ubuntu-24.04
-  state=Stopped
-fi
-if [ "$state" != Running ]; then echo "starting VM $VM"; STARTED_VM=1; : > "$STAGE/.started-vm"; limactl start "$VM" --tty=false; fi
 
 set +e
 # The measure step runs in the background, in a process group of its own (set -m), and run.sh waits for it: bash acts

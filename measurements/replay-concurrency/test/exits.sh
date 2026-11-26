@@ -249,7 +249,7 @@ s=$?
 [ -e "$tmp/vm-anonymous/results-quick/recordings.tar.gz" ] && [ ! -e "$tmp/vm-anonymous/results-quick.incoming" ]
 expect "control: the same archive with bench.py's owner filter accepted" 0 "$s" $?
 
-# The census of every virtual machine on the host. Loads are shares of its
+# The census of the Virtualization.framework VMs. Loads are shares of its
 # limit far enough from it (0.3, 3) that CPU times in hundredths of a second,
 # over the runs of a few seconds here, cannot move them across it. Another
 # machine running from the start, idle: accepted; host.txt names it only by
@@ -289,9 +289,30 @@ PATH="$tmp/newvm-bin:$PATH" run census-new-vm "sleep 2; $done"
 s=$?
 staged_only_full "$tmp/vm-census-new-vm" && grep -q "rejects the run (new-vm;" "$tmp/out-census-new-vm"
 expect "full run during which a virtual machine started rejected" 9 "$s" $?
-# A census sample that fails during the run, and one that fails at the start
+# A census sample is taken as the bench starts, before the first poll's sleep,
+# so the first judged interval does not reach back over the VM's start and
+# provisioning. This arm's ps logs a census taken while the bench runs, and its
+# sleep logs each poll's sleep; the bench waits for such a census, so it cannot
+# end before one.
 : > "$tmp/vms"
-run census-failed "touch $tmp/psfail; sleep 3; rm -f $tmp/psfail; $done"
+mkdir "$tmp/benchstart-bin"
+printf '#!/bin/sh\nif [ -e "%s/vm-census-bench-start/rc/out" ] && [ ! -e "%s/vm-census-bench-start/rc/out/exit-status" ]; then\n  echo census >> "%s/benchstart-order"; : > "%s/benchstart-seen"\nfi\nexec "%s/bin/ps" "$@"\n' \
+  "$tmp" "$tmp" "$tmp" "$tmp" "$tmp" > "$tmp/benchstart-bin/ps"
+printf '#!/bin/sh\necho sleep >> "%s/benchstart-order"\nexec /bin/sleep "$@"\n' "$tmp" > "$tmp/benchstart-bin/sleep"
+chmod +x "$tmp/benchstart-bin/ps" "$tmp/benchstart-bin/sleep"
+PATH="$tmp/benchstart-bin:$PATH" run census-bench-start "while [ ! -e $tmp/benchstart-seen ]; do /bin/sleep 0.1; done; $done"
+s=$?
+head -n 1 "$tmp/benchstart-order" | grep -qx census
+expect "control: a census sample taken as the bench starts, before the first poll" 0 "$s" $?
+# A census sample that fails during the run, and one that fails at the start.
+# The failure begins once the first poll has slept, after the sample taken as
+# the bench starts, and ends before the bench does, so only the polls' samples
+# fail. This arm's sleep marks that the first poll has slept.
+: > "$tmp/vms"
+mkdir "$tmp/pollslept-bin"
+printf '#!/bin/sh\n: > "%s/poll-slept"\nexec /bin/sleep "$@"\n' "$tmp" > "$tmp/pollslept-bin/sleep"
+chmod +x "$tmp/pollslept-bin/sleep"
+PATH="$tmp/pollslept-bin:$PATH" run census-failed "while [ ! -e $tmp/poll-slept ]; do /bin/sleep 0.1; done; touch $tmp/psfail; /bin/sleep 3; rm -f $tmp/psfail; $done"
 s=$?
 staged_only_full "$tmp/vm-census-failed" && grep -q "rejects the run (census-failed;" "$tmp/out-census-failed"
 expect "full run with a failed census sample rejected" 9 "$s" $?

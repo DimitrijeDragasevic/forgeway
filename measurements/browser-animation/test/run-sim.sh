@@ -143,7 +143,7 @@ expect '[ "$(cat $H/.quick-results/table.md)" = new ] && clean && [ "$(cat $F/st
 expect 'h=$(sed -n "s/^sources hash .*: \([0-9a-f]\{64\}\)$/\1/p" $H/.quick-results/source.txt) && [ -n "$h" ] && grep -q "vm/measure.sh quick $h\$" $F/measure-cmd'
 expect '! grep -q "id=" $H/.quick-results/host-power.txt && grep -q "AC Power" $H/.quick-results/host-power.txt && grep -q "^[0-9:]* running: " $H/.quick-results/host-power.txt'
 name=full-accepted-replaces; setup_repo $name; old_results; run $name 0 ""
-expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh: none" $H/results/source.txt'
+expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh ../lib/vm-census.sh: none" $H/results/source.txt'
 name="step-failed"; setup_repo $name; old_results; run $name 3 "" STUB_STATUS=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = step-failed ] && clean && [ "$(cat $F/state)" = Stopped ]'
 name=checks-failed; setup_repo $name; old_results; run $name 3 "" STUB_CHECKS=fail
@@ -303,8 +303,8 @@ expect '[ ! -e $W/no-home ]'
 name=ignored-file-not-sent; setup_repo $name; echo x > $H/harness/scratch.tmp; echo browser-animation/harness/scratch.tmp >> $R/.git/info/exclude; run $name 0 ""
 expect '[ "$(cat $H/results/table.md)" = new ] && tar -tf $F/sync.tar | grep -qx "harness/lib.js" && tar -tf $F/sync.tar | grep -qx "test/offline.sh" && ! tar -tf $F/sync.tar | grep -q scratch.tmp'
 
-# the census of every virtual machine on the host. Loads are shares of its limit far enough from it (0.3, 3) that CPU
-# times in hundredths of a second, over the runs of about a second here, cannot move them across it.
+# the census of the Virtualization.framework VMs on the host. Loads are shares of its limit far enough from it
+# (0.3, 3) that CPU times in hundredths of a second, over the runs of about a second here, cannot move them across it.
 # Another machine running at the start, idle, and the slice's machine Running at the start: accepted; the report in
 # host-power.txt names the other only by number, and the samples, which hold process ids, are not kept
 name=census-other-vm-idle-accepted; setup_repo $name; old_results; echo Running > $F/state; other_vm 0.3; run $name 0 ""

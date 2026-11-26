@@ -95,9 +95,10 @@ if [ -z "$QUICK" ] && [ "$SRC_DIRTY" != 0 ]; then
   exit 2
 fi
 
-# The census of every virtual machine on the host, Colima's and Docker
-# Desktop's included (../lib/README.md): its first sample now, before the VM
-# starts, then one at each poll and one at the end. The samples hold process
+# The census of the Virtualization.framework VMs on the host, Colima's and
+# Docker Desktop's included (../lib/README.md): its first sample now, before
+# the VM starts, then one when the bench starts, one at each poll and one at
+# the end. The samples hold process
 # ids, so they stay in a file of their own outside the output, deleted at
 # exit; their anonymous report goes to host.txt.
 CENSUS_SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-replay-concurrency-census.XXXXXX")
@@ -158,6 +159,9 @@ fi
 # limit is stopped by that group alone. Only the setsid command goes in the
 # background (the braces), so no shell holds the session open.
 in_vm "rm -rf ~/rc/out ~/rc/bench.pid && mkdir -p ~/rc/out && { setsid nohup bash -c 'echo \$\$ > ~/rc/bench.pid; { $BENCH; } > ~/rc/out/console.log 2>&1; echo \$? > ~/rc/out/exit-status' >/dev/null 2>&1 < /dev/null & }"
+# A census sample as the bench starts, so the first judged interval covers the
+# bench alone, not the VM's start and provisioning as well.
+census
 shown=0
 began=$SECONDS
 timed_out=

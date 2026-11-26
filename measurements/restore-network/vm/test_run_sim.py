@@ -431,8 +431,8 @@ class RunSim(unittest.TestCase):
         self.assertIn("summarize.py exited 1", self.out)
         self.assertFalse((self.repo / "quick-results").exists())
 
-    # The census of every virtual machine on the host. Loads are shares of its limit far enough from it (0.3, 3) that
-    # CPU times in hundredths of a second, over the runs of a second or two here, cannot move them across it.
+    # The census of the Virtualization.framework VMs on the host. Loads are shares of its limit far enough
+    # from it (0.3, 3) that CPU times in hundredths of a second, over the runs of a second or two here, cannot move them across it.
     def test_an_idle_virtual_machine_running_from_the_start_is_accepted_and_reported_anonymously(self):
         self.other_vm(0.3)
         rc = self.run_sh()

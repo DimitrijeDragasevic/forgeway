@@ -27,7 +27,9 @@ done < "$SIM/vms"
 EOF
 # lsof -t FILE: the pids that hold FILE open by the "pid file" lines of $SIM/open; like lsof, exit 1 when none does.
 # When $SIM/end-at-lsof names a pid, that VM ends just before the read (after the census listed it): it leaves
-# $SIM/vms and $SIM/open, and the own machine reads Stopped.
+# $SIM/vms and $SIM/open, and the own machine reads Stopped. When $SIM/start-at-lsof holds "pid start rate rss", the
+# own VM starts just before the read (after the census listed the processes without it): it joins $SIM/vms, holds
+# LIMA_HOME/mf-x/disk, and the own machine reads Running.
 cat > "$W/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = -t ] && [ $# = 2 ] || { echo "lsof stand-in: unexpected $*" >&2; exit 2; }
@@ -35,6 +37,11 @@ if [ -e "$SIM/end-at-lsof" ]; then
   p=$(cat "$SIM/end-at-lsof"); rm "$SIM/end-at-lsof"
   for f in vms open; do awk -v p="$p" '$1 != p' "$SIM/$f" > "$SIM/x"; mv "$SIM/x" "$SIM/$f"; done
   sed -i '' "s/^mf-x|[A-Za-z]*|/mf-x|Stopped|/" "$SIM/lima"
+fi
+if [ -e "$SIM/start-at-lsof" ]; then
+  read -r p s r m < "$SIM/start-at-lsof"; rm "$SIM/start-at-lsof"
+  echo "$p $s 1000 $r $m" >> "$SIM/vms"; echo "$p $LIMA_HOME/mf-x/disk" >> "$SIM/open"
+  sed -i '' "s/^mf-x|[A-Za-z]*|/mf-x|Running|/" "$SIM/lima"
 fi
 out=$(awk -v f="$2" '$2 == f {print $1}' "$SIM/open")
 [ -n "$out" ] || exit 1
@@ -146,6 +153,23 @@ check "the own disk also held by a process that is not a VM" "" 0
 name=own-ended-before-lsof; fresh; sample; tick 30; echo 500 > "$SIM/end-at-lsof"; sample; tick 30; sample
 check "the own VM ended between the listing and the lsof read" "" 0
 expect '[ "$(grep -c "^census .* ok$" $W/samples)" = 3 ] && grep -q "^vm 500 .* other$" $W/samples'
+# the own VM starts during a sample: ps listed the processes without it, then lsof and limactl see it holding its disk
+# and Running. The sample is taken again, finds it listed and holding its disk, and stands.
+name=own-started-during-sample; fresh; gone 500; unheld 500; state Stopped; sample; tick 30
+echo "500 1800000025 4 4194304" > "$SIM/start-at-lsof"; sample; tick 30; sample
+check "the own VM started between the listing and the lsof read" "" 0
+expect '[ "$(grep -c "^census .* ok$" $W/samples)" = 3 ] && [ "$(grep -c "^vm 500 .* own$" $W/samples)" = 2 ]'
+# a symlinked LIMA_HOME: Lima reports the machine's directory resolved, the census is given it through the link
+name=lima-home-symlinked; fresh; mkdir -p "$W/real/.lima/mf-x"; ln -sfn "$W/real" "$W/link"
+sed -i '' "s#^mf-x|Running|.*#mf-x|Running|$(cd -P "$W/real/.lima/mf-x" && pwd -P)#" "$SIM/lima"
+sed -i '' "s#^500 .*#500 $W/link/.lima/mf-x/disk#" "$SIM/open"
+LIMA_HOME=$W/link/.lima sample; tick 30; LIMA_HOME=$W/link/.lima sample
+check "LIMA_HOME reached through a symlink" "" 0
+expect '[ "$(grep -c "^vm 500 .* own$" $W/samples)" = 2 ]'
+# another VM that ends between two samples: reported with the interval its load is missing from, not a reject
+name=other-ended; fresh; sample; tick 30; gone 703; sample; tick 30; sample
+check "another VM ended between the first and the second sample" "" 0
+expect '[ "$(grep -c "^  other VM 2 ended between [0-9:]* and [0-9:]*; its load in that interval was not recorded$" $W/report)" = 1 ]'
 # no VM process at all, the own machine stopped: every sample stands, and nothing ran beside it
 name=no-vm-at-all; fresh; : > "$SIM/vms"; : > "$SIM/open"; state Stopped; sample; tick 30; sample
 check "no VM process at all" "" 0

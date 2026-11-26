@@ -113,8 +113,8 @@ if [[ -n $others ]]; then
   echo "[run] note: other measurement machines are running:" >&2
   echo "$others" >&2
 fi
-# The census of every virtual machine on the host, Colima's and Docker
-# Desktop's included (../lib/README.md): its first sample now, before this run
+# The census of the Virtualization.framework VMs on the host, Colima's and
+# Docker Desktop's included (../lib/README.md): its first sample now, before this run
 # starts its machine, then one with each machine sample and one at the end. The
 # samples hold process ids, so they stay in a file of their own, outside the
 # output, deleted at exit; their anonymous report goes to versions.txt.
