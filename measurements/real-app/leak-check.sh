@@ -48,10 +48,15 @@
 #   A private name is always checked and is found as a whole token (a run of letters,
 #   digits, "_" and "-").
 #   A catalog name or path segment is checked when it has at least 4 characters, is
-#   not an English word or the plural of one (in /usr/share/dict/words, as it is or
-#   without a trailing "s" or "es") and is not on the allow list (compared the same
-#   way); it is found anywhere,
-#   inside other letters too.
+#   not an ordinary word and is not on the allow list (compared the same way); it is
+#   found anywhere, inside other letters too. A name is an ordinary word when it, as
+#   written or compared, or the plural of one (without a trailing "s" or "es", each
+#   tried, leaving 3 or more letters), is in /usr/share/dict/words or in
+#   generic-words.txt, the computing words that list lacks. A key named after a word
+#   of generic-words.txt, that word followed by "id" or "ids", is ordinary too; one
+#   named after a word only the dictionary holds is checked. No other
+#   inflection is taken off, and otherwise only the whole name is looked up, so a
+#   compound of an ordinary word and other letters is checked.
 # --exclude skips files under DIR: the sample's own profile and application, which
 # define the names they use. Nothing else is skipped; a file that cannot be read fails
 # the check.
@@ -84,6 +89,8 @@ MODE=${2:?mode}
 shift 2
 DICT=/usr/share/dict/words
 [[ -r $DICT ]] || { echo "leak check: no dictionary" >&2; exit 1; }
+GENERIC=$HERE/generic-words.txt
+grep -q '^[^#]' "$GENERIC" 2>/dev/null || { echo "leak check: no list of generic words" >&2; exit 1; }
 
 for f in catalog profile private allow; do
   [[ -r $NAMES/$f.txt ]] || { echo "leak check: a names list is missing" >&2; exit 1; }
@@ -170,10 +177,20 @@ perl -e '
   use strict; use warnings;
   use Cwd qw(realpath);
   use File::Basename qw(dirname basename);
-  my ($names, $dict, $list, $work, @excl) = @ARGV;
+  my ($names, $dict, $generic, $list, $work, @excl) = @ARGV;
   sub norm { my $s = lc shift; $s =~ s/[_-]//g; return $s }
-  my %dict;
+  my (%dict, %generic);
   open my $d, "<", $dict or die; while (<$d>) { chomp; $dict{lc $_} = 1 } close $d;
+  open my $g, "<", $generic or die; while (<$g>) { chomp; $dict{norm($_)} = $generic{norm($_)} = 1 if length && !/^#/ } close $g;
+  # A word on either list, or the plural of one: both the "s" and the "es" stem are tried.
+  sub word {
+    my $w = shift;
+    return 1 if $dict{$w};
+    for my $end ("s", "es") { return 1 if $w =~ /^(.{3,})$end$/ && $dict{$1} }
+    return 0;
+  }
+  # A key named after a generic word ("<word>_id") tells no more than the word.
+  sub ordinary { my $k = norm($_[0]); return word(lc $_[0]) || word($k) || ($k =~ /^(.{3,})ids?$/ && $generic{$1}) }
   my %allow;
   open my $al, "<", "$names/allow.txt" or die; while (<$al>) { chomp; $allow{norm($_)} = 1 if length } close $al;
   my (%sub, %tok, %stat, $plant_sub, $plant_tok);
@@ -192,8 +209,7 @@ perl -e '
         $plant_tok //= $name;
         next;
       }
-      my $english = $dict{$l} || ($l =~ /^(.+?)(?:es|s)$/ && $dict{$1});
-      next if length($l) < 4 || $english || $allow{norm($name)};
+      next if length($l) < 4 || ordinary($name) || $allow{norm($name)};
       my $k = norm($name);
       next if length($k) < 4;
       $sub{$k} //= "$kind#$n"; $stat{$kind}{checked}++;
@@ -379,6 +395,6 @@ perl -e '
   printf "self-test: %s\n", $ok ? "passed" : "FAILED";
   print STDERR "$_\n" for @hits;
   exit((@hits || !$ok || $unreadable || $miscount) ? 1 : 0);
-' "$NAMES" "$DICT" "$list" "$work" "${EXCLUDES[@]+"${EXCLUDES[@]}"}" || rc=$?
+' "$NAMES" "$DICT" "$GENERIC" "$list" "$work" "${EXCLUDES[@]+"${EXCLUDES[@]}"}" || rc=$?
 [[ ! -s $work/git-errors ]] || git_said
 exit "${rc:-0}"
