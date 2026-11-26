@@ -4,7 +4,7 @@
 
 ## Results
 
-The results are in `results/summary.md`, with `results/summary.json` and the raw `results/samples.jsonl` they are computed from. They come from one full run of `run.sh` on 2026-11-24; `results/versions.txt` names its commit, its start and end times, the host (Apple M4 Max, on mains power at start and end, no sleep during the measurement) and the software versions, and `results/lima-machines-during-run.txt` shows no other `mf-*` machine running during it. The run ended with 0 failed checks, 0 failed copies, 0 missing diagnostic readings and 0 pins lost (`summary.md`, first paragraph). Every figure below is copied from the `summary.md` section named in its row; times are median [minimum–maximum] (n).
+The results are in `results/summary.md`, with `results/summary.json` and the raw `results/samples.jsonl` they are computed from. They come from one full run of `run.sh` on 2026-11-24; `results/versions.txt` names its commit, its start and end times, the host (Apple M4 Max, on mains power at start and end, no sleep during the measurement) and the software versions, and `results/lima-machines-during-run.txt` shows no other `mf-*` machine running during it. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. The run ended with 0 failed checks, 0 failed copies, 0 missing diagnostic readings and 0 pins lost (`summary.md`, first paragraph). Every figure below is copied from the `summary.md` section named in its row; times are median [minimum–maximum] (n).
 
 | What | Podman + CRIU, go | Podman + CRIU, python | Firecracker, go | Firecracker, python | `summary.md` section |
 |---|---|---|---|---|---|

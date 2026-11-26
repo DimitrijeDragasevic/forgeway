@@ -1,0 +1,39 @@
+# Shared helpers of the measurement slices
+
+## vm-census.sh: the Virtualization.framework machines on the Mac
+
+`limactl list` sees only the Lima machines of the default `LIMA_HOME`. Colima's machines (under `~/.colima/_lima`), Docker Desktop's machine and any other user of Apple's Virtualization.framework are invisible to it. `vm-census.sh` sees every machine that runs on Virtualization.framework: each runs as its own process of `com.apple.Virtualization.VirtualMachine`, whatever started it. Machines on another hypervisor are not covered (see the end of this section).
+
+```sh
+measurements/lib/vm-census.sh limit             # the other-VM CPU limit, in cores
+measurements/lib/vm-census.sh sample VM         # one sample; exit 1 when it failed
+measurements/lib/vm-census.sh report VM FILE    # the anonymous report of FILE's samples; exit 0 pass, 1 reject
+measurements/lib/vm-census.sh reasons VM FILE   # the reject reasons, space-separated; an empty line is a pass
+bash measurements/lib/test-vm-census.sh         # offline tests, with stand-ins for ps, lsof, limactl and the clock
+```
+
+`VM` is the slice's own Lima machine and must be named `mf-*`. `FILE` holds the output of successive `sample` calls; the first is taken at the start of the run, before the slice starts its machine. The census only reads (`ps`, `lsof`, `limactl list`): it installs nothing and never signals or changes a process. Each slice that uses it runs `test-vm-census.sh` with its own offline tests.
+
+**A sample** lists every `com.apple.Virtualization.VirtualMachine` process with its start time, cumulative CPU time (user and system) and resident memory, all from one `ps -A` call, so no machine can end between being listed and being read. A machine is told apart by its process id together with its start time, so a reused process id is another machine. A sample holds process ids, so `FILE` stays out of `results/`.
+
+**The slice's own machine** is the listed machine process that holds the machine's disk open, as `lsof -t "${LIMA_HOME:-$HOME/.lima}/VM/disk"` reports it. Only machine processes count, so another process holding the disk (a backup tool, say) is not taken for it. The parent process is no help: the hostagent does not start these processes, and their parent is `launchd`. Seen once as the own machine, a process stays the own machine for the whole run, which covers the moments while it starts and stops and has its disk closed. `lsof` exits 1 when no process holds the disk, and that is an answer, not a failure. The machine's state is read from `limactl list` after `lsof`, so a machine that ends between the listing and the `lsof` read is not `Running` there.
+
+A machine that starts during a sample can be `Running` in `limactl list` while its process was not yet listed by `ps`, or did not yet hold its disk. A sample that finds `VM` `Running` and held by no machine process is therefore taken again whole (`ps`, `lsof`, `limactl list`), up to three reads in all, 1 s apart, and fails only if the third read finds the same. A sample also fails when `ps` or `limactl list` fails, when `limactl list` puts `VM` in another directory than `LIMA_HOME/VM` (both compared with their symlinks resolved, so a `LIMA_HOME` or home reached through a symlink still matches), or when two machine processes hold the disk.
+
+**The report** names the own machine by its `mf-*` name and every other one as "other VM 1..n", numbered by start time, with its start time, its CPU in cores and its resident memory. It names no process, path, other machine or user. Another machine that ended between two samples is reported as "other VM n ended between T1 and T2; its load in that interval was not recorded": its CPU time from the last sample to its end is unknown, so that interval leaves it out. This does not reject the run. The report ends with `census verdict: pass` or `census verdict: reject (REASONS)`. A slice appends it to the file where it records the run's host conditions.
+
+**Reject reasons**, in this order:
+
+- `new-vm`: a machine other than the own one, absent from the first sample, was seen by any later sample, even if it was gone again by the end. A machine that appeared and ended between two samples is seen by none and is not reported.
+- `other-vm-cpu`: the machines other than the own one together used more than the limit, averaged over each sample interval of at least 10 s; shorter ones are joined to the next (the last, which has no next, to the one before), because a CPU-time difference over a few seconds is mostly noise.
+- `census-failed`: a sample failed, or fewer than two samples succeeded.
+
+**The limit**, `VM_CENSUS_CPU_LIMIT` in `vm-census.sh`, is 0.25 core: the other machines together may use a quarter of one core, about 1.8% of a 14-core host, averaged over each sample interval. Exactly 0.25 passes; 0.251 is rejected. It is defined there only; slices and tests read it with `vm-census.sh limit`, and the tests set their loads as shares of it, so a change of the value needs no other edit. It was set against idle machines, which are not free. On 2026-11-26, over 20 intervals of 31 s, Docker Desktop's idle machine used 0.076 to 0.089 core, the two idle Colima machines 0.006 to 0.012 core each, and all three together 0.090 to 0.105 core (mean 0.096). The limit leaves room for that idle load and rejects a machine doing real work beside a run.
+
+**What it does not cover:**
+
+- Machines on another hypervisor than Virtualization.framework: QEMU-based Lima or Colima instances (`vmType: qemu`), UTM's QEMU machines, Parallels and VMware. They run as processes of their own executables, which the census does not list.
+- The own machine's CPU: it is reported but never judged.
+- Machines whose files `lsof` cannot see. The machine process runs as the user, so no root is needed for the own machine.
+- Another Lima layout than the disk at `LIMA_HOME/VM/disk` (Lima 2.x).
+- The CPU an ended machine used between the last sample that listed it and its end.

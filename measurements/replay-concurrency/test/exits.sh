@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Runs run.sh's host side without a VM (RC_TEST_* variables, see run.sh) to
 # prove its refusals and rejections, each beside a control that differs only
-# in the condition. The slice is copied into a throwaway git repository, so
-# the clean-tree check sees a commit of its own and the real tree is not
-# touched. limactl is a stand-in that only answers list and --version; every
-# call is logged, and the test fails if any other call is made.
+# in the condition. The slice and ../lib are copied into a throwaway git
+# repository, so the clean-tree check sees a commit of its own and the real
+# tree is not touched. limactl is a stand-in that only answers list and
+# --version; every call is logged, and the test fails if any other call is
+# made. ps and lsof are stand-ins for the census of the host's virtual
+# machines, which lists the machines of $tmp/vms.
 #   exit 2  a test variable without RC_TEST_VM, before limactl is called at all
 #   exit 2  a full run on battery (control: a full run on mains power -> 0)
-#   exit 2  a full run with uncommitted changes (control: the same, committed -> 0)
+#   exit 2  a full run with uncommitted changes, in the slice or in the census
+#           helper (control: the same, committed -> 0)
+#   exit 2  a full run whose first census sample fails
 #   exit 3  a host sleep inside the run (control: no sleep -> 0)
 #   exit 4  the bench past the time limit, its processes gone (control: within the limit -> 0)
 #   exit 3  the limit passed and the host also slept
@@ -21,8 +25,14 @@
 #           8 MB, and only as the owner in an archive's member headers
 #           (control: bench.py's owner filter -> 0), with the paths named
 #           relative to the staging directory
-# Every rejection (3 to 8) leaves the output in staging, not in the results
-# directory. The accepted full run's host.txt names the commit and the hash.
+#   exit 9  a full run with another virtual machine over the census's CPU
+#           limit, one that appeared during the run, or a census sample that
+#           failed (controls: the same machine idle -> 0, and a quick run with
+#           it busy -> 0, the census recorded); exit 6 when the output also
+#           names the user
+# Every rejection (3 to 9) leaves the output in staging, not in the results
+# directory, and no run leaves its census samples behind. The accepted full
+# run's host.txt names the commit and the hash.
 # A bench that finishes writes summary.json last, as bench.py does ($done).
 # macOS only, like run.sh. About a minute.
 set -uo pipefail
@@ -35,6 +45,7 @@ repo="$tmp/repo"
 slice="$repo/slice"
 mkdir -p "$slice"
 (cd "$here" && git ls-files -co --exclude-standard -z -- . | tar --null -T - -cf -) | tar -xf - -C "$slice"
+cp -R "$here/../lib" "$repo/lib"
 git -C "$repo" init -q
 git -C "$repo" add -A
 git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm slice
@@ -43,8 +54,31 @@ mkdir "$tmp/bin"
 # The launch uses Linux setsid, which macOS lacks; a stand-in that does the
 # same: a new session, so the bench leads its own process group.
 printf '#!/bin/sh\nexec perl -MPOSIX -e '"'"'POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"'"'"' "$@"\n' > "$tmp/bin/setsid"
-printf '#!/bin/sh\necho "$*" >> "%s/limactl.log"\ncase "$1" in list|--version) echo "fake-limactl"; exit 0;; esac\nexit 1\n' "$tmp" > "$tmp/bin/limactl"
-chmod +x "$tmp/bin/setsid" "$tmp/bin/limactl"
+# The census's list gets the slice's machine, Stopped: in these runs it never starts.
+printf '#!/bin/sh\necho "$*" >> "%s/limactl.log"\ncase "$*" in *{{.Dir}}*) echo "mf-replay-concurrency|Stopped|%s/lima/mf-replay-concurrency"; exit 0;; esac\ncase "$1" in list|--version) echo "fake-limactl"; exit 0;; esac\nexit 1\n' "$tmp" "$tmp" > "$tmp/bin/limactl"
+# ps, for the census: launchd and the virtual machines of $tmp/vms ("pid
+# start-epoch since-epoch cpu-rate rss-kib": rate cores of CPU since
+# since-epoch); fails while $tmp/psfail exists. Any other call is the real ps.
+cat > "$tmp/bin/ps" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ] || exec /bin/ps "$@"
+[ ! -e @TMP@/psfail ] || { echo "ps: stand-in failure" >&2; exit 1; }
+X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+echo "    1 Mon Nov 23 09:00:00 2026      1:02.03   1024 /sbin/launchd"
+cat @TMP@/vms 2>/dev/null | while read -r pid start since rate rss; do
+  printf '%5d %s %12s %6d %s\n' "$pid" "$(LC_ALL=C /bin/date -j -r "$start" '+%a %b %e %T %Y')" \
+    "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$rss" "$X"
+done
+EOF
+sed -i '' "s|@TMP@|$tmp|g" "$tmp/bin/ps"
+# lsof, for the census: no process holds the slice's machine, which never starts here (lsof's exit 1)
+printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/lsof"
+chmod +x "$tmp/bin/setsid" "$tmp/bin/limactl" "$tmp/bin/ps" "$tmp/bin/lsof"
+# The census keeps its samples in TMPDIR; none may be left after a run.
+mkdir "$tmp/tmpdir"
+export TMPDIR="$tmp/tmpdir" LIMA_HOME="$tmp/lima"
+CPU_LIMIT=$(bash "$here/../lib/vm-census.sh" limit)
 : > "$tmp/limactl.log"
 printf "Now drawing from 'AC Power'\n" > "$tmp/ac"
 printf "Now drawing from 'Battery Power'\n" > "$tmp/battery"
@@ -78,6 +112,11 @@ group_gone() {
 }
 # True when the arm's output is only in staging: rejected, but kept.
 staged_only() { [ ! -e "$1/results-quick" ] && [ -e "$1/results-quick.incoming/host.txt" ]; }
+staged_only_full() { [ ! -e "$1/results" ] && [ -e "$1/results.incoming/host.txt" ]; }
+# Another virtual machine, started days ago, using a share of the census's CPU limit from now on.
+other_vm() {
+  echo "701 1789000000 $(perl -MTime::HiRes=time -e 'printf "%.3f", time') $(awk -v f="$1" -v l="$CPU_LIMIT" 'BEGIN { printf "%.6f", f * l }') 307200" >> "$tmp/vms"
+}
 
 # exit 2 for a stray test variable, before limactl is called at all
 RC_TEST_PMSET_LOG=/dev/null "$slice/run.sh" --quick > "$tmp/out-stray" 2>&1
@@ -102,7 +141,7 @@ s=$?
 host="$tmp/vm-clean/results/host.txt"
 hash=$(sed -n 's/^source hash .*: //p' "$host")
 grep -q "^source commit: $(git -C "$repo" rev-parse HEAD)$" "$host" &&
-  grep -q "^uncommitted changes under slice/ at start: 0$" "$host" &&
+  grep -q "^uncommitted changes under slice/ and in ../lib/vm-census.sh at start: 0$" "$host" &&
   [ ${#hash} = 64 ] && grep -q "^guest hash before the bench: $hash$" "$host" &&
   grep -q "^guest hash after the bench:  $hash$" "$host" &&
   grep -q "fake bench" "$tmp/vm-clean/results/console.log" && [ ! -e "$tmp/vm-clean/results.incoming" ]
@@ -209,6 +248,102 @@ run anonymous "$done; $rec anonymous" --quick
 s=$?
 [ -e "$tmp/vm-anonymous/results-quick/recordings.tar.gz" ] && [ ! -e "$tmp/vm-anonymous/results-quick.incoming" ]
 expect "control: the same archive with bench.py's owner filter accepted" 0 "$s" $?
+
+# The census of the Virtualization.framework VMs. Loads are shares of its
+# limit far enough from it (0.3, 3) that CPU times in hundredths of a second,
+# over the runs of a few seconds here, cannot move them across it. Another
+# machine running from the start, idle: accepted; host.txt names it only by
+# number and records the helper's hash.
+# names_pid FILE: FILE holds one of the stand-in process ids (701, 500) as a
+# number of its own, not as digits inside a hash or a figure.
+names_pid() { grep -Eq "(^|[^0-9A-Za-z.:])(701|500)([^0-9A-Za-z.:]|$)" "$1"; }
+printf 'source commit: 3fa701bc500e\n  other VM 1 0.701 core 500.5 MiB\n' > "$tmp/pid-hash"
+printf '  other VM pid 701 started\n' > "$tmp/pid-named"
+! names_pid "$tmp/pid-hash" && names_pid "$tmp/pid-named"
+expect "control: the anonymity check ignores 701 and 500 inside a hash or a figure, and finds pid 701" 0 0 $?
+other_vm 0.3
+run census-idle "sleep 2; $done"
+s=$?
+host="$tmp/vm-census-idle/results/host.txt"
+grep -q "^  census verdict: pass$" "$host" && grep -q "^  at the start: other VM 1 started " "$host" &&
+  ! names_pid "$host" && ! grep -q "$tmp" "$host" &&
+  grep -q "^census helper ../lib/vm-census.sh (not in the source hash): SHA-256 [0-9a-f]\{64\}$" "$host"
+expect "control: a full run beside an idle virtual machine accepted, reported anonymously" 0 "$s" $?
+# The same machine busy
+: > "$tmp/vms"; other_vm 3
+run census-busy "sleep 2; $done"
+s=$?
+staged_only_full "$tmp/vm-census-busy" && grep -q "rejects the run (other-vm-cpu; limit for the others together $CPU_LIMIT core)" "$tmp/out-census-busy" &&
+  grep -q "census verdict: reject (other-vm-cpu)" "$tmp/vm-census-busy/results.incoming/host.txt"
+expect "full run beside a busy virtual machine rejected, output only in staging" 9 "$s" $?
+run census-quick "sleep 2; $done" --quick
+s=$?
+grep -q "census verdict: reject (other-vm-cpu)" "$tmp/vm-census-quick/results-quick/host.txt"
+expect "control: a quick run beside a busy virtual machine accepted, the census recorded" 0 "$s" $?
+run census-and-user "sleep 2; $done; id -un > ~/rc/out/who.txt"
+s=$?
+grep -q "the output names the local user" "$tmp/out-census-and-user"
+expect "output naming the user beside a busy virtual machine reported as naming the user" 6 "$s" $?
+# A machine that starts during the run, idle, after the bench has ended: only
+# the census at the end can see it. The guest hash taken after the bench (its
+# sha256sum, here a stand-in for this arm) starts it.
+: > "$tmp/vms"
+mkdir "$tmp/newvm-bin"
+printf '#!/bin/sh\nif [ -e "%s/vm-census-new-vm/rc/out/exit-status" ] && [ ! -e "%s/newvm-started" ]; then\n  : > "%s/newvm-started"; echo "702 $(date +%%s) $(date +%%s) 0 102400" >> "%s/vms"\nfi\nexec /sbin/sha256sum "$@"\n' \
+  "$tmp" "$tmp" "$tmp" "$tmp" > "$tmp/newvm-bin/sha256sum"
+chmod +x "$tmp/newvm-bin/sha256sum"
+PATH="$tmp/newvm-bin:$PATH" run census-new-vm "sleep 2; $done"
+s=$?
+staged_only_full "$tmp/vm-census-new-vm" && grep -q "rejects the run (new-vm;" "$tmp/out-census-new-vm"
+expect "full run during which a virtual machine started rejected" 9 "$s" $?
+# A census sample is taken as the bench starts, before the first poll's sleep,
+# so the first judged interval does not reach back over the VM's start and
+# provisioning. This arm's ps logs a census taken while the bench runs, and its
+# sleep logs each poll's sleep; the bench waits for such a census, so it cannot
+# end before one.
+: > "$tmp/vms"
+mkdir "$tmp/benchstart-bin"
+printf '#!/bin/sh\nif [ -e "%s/vm-census-bench-start/rc/out" ] && [ ! -e "%s/vm-census-bench-start/rc/out/exit-status" ]; then\n  echo census >> "%s/benchstart-order"; : > "%s/benchstart-seen"\nfi\nexec "%s/bin/ps" "$@"\n' \
+  "$tmp" "$tmp" "$tmp" "$tmp" "$tmp" > "$tmp/benchstart-bin/ps"
+printf '#!/bin/sh\necho sleep >> "%s/benchstart-order"\nexec /bin/sleep "$@"\n' "$tmp" > "$tmp/benchstart-bin/sleep"
+chmod +x "$tmp/benchstart-bin/ps" "$tmp/benchstart-bin/sleep"
+PATH="$tmp/benchstart-bin:$PATH" run census-bench-start "while [ ! -e $tmp/benchstart-seen ]; do /bin/sleep 0.1; done; $done"
+s=$?
+head -n 1 "$tmp/benchstart-order" | grep -qx census
+expect "control: a census sample taken as the bench starts, before the first poll" 0 "$s" $?
+# A census sample that fails during the run, and one that fails at the start.
+# The failure begins once the first poll has slept, after the sample taken as
+# the bench starts, and ends before the bench does, so only the polls' samples
+# fail. This arm's sleep marks that the first poll has slept.
+: > "$tmp/vms"
+mkdir "$tmp/pollslept-bin"
+printf '#!/bin/sh\n: > "%s/poll-slept"\nexec /bin/sleep "$@"\n' "$tmp" > "$tmp/pollslept-bin/sleep"
+chmod +x "$tmp/pollslept-bin/sleep"
+PATH="$tmp/pollslept-bin:$PATH" run census-failed "while [ ! -e $tmp/poll-slept ]; do /bin/sleep 0.1; done; touch $tmp/psfail; /bin/sleep 3; rm -f $tmp/psfail; $done"
+s=$?
+staged_only_full "$tmp/vm-census-failed" && grep -q "rejects the run (census-failed;" "$tmp/out-census-failed"
+expect "full run with a failed census sample rejected" 9 "$s" $?
+touch "$tmp/psfail"
+run census-failed-start "echo fake bench; $done"
+s=$?
+rm -f "$tmp/psfail"
+grep -q "refusing to run: the census of the host's virtual machines failed (ps failed)" "$tmp/out-census-failed-start" &&
+  [ ! -e "$tmp/vm-census-failed-start/rc" ]
+expect "full run whose first census fails refused before the VM" 2 "$s" $?
+# The census helper is part of what a full run needs committed
+echo "# changed" >> "$repo/lib/vm-census.sh"
+run dirty-census "echo fake bench; $done"
+s=$?
+git -C "$repo" checkout -q -- .
+grep -q "needs a clean tree" "$tmp/out-dirty-census" && grep -q "lib/vm-census.sh" "$tmp/out-dirty-census" &&
+  [ ! -e "$tmp/vm-dirty-census/rc" ]
+expect "full run with an uncommitted change to the census helper refused before the VM" 2 "$s" $?
+
+# No run may leave its census samples behind.
+if find "$tmp/tmpdir" -mindepth 1 | grep -q .; then
+  echo "FAIL census samples left behind:"; ls -A "$tmp/tmpdir"
+  failed=1
+fi
 
 # No arm may have asked limactl for more than its list and version.
 if grep -vqE '^(list|--version)( |$)' "$tmp/limactl.log"; then
