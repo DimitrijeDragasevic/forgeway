@@ -183,6 +183,11 @@ class Bench:
                  "count", "user tables including pgbench_* and fork_marker")
         self.rec("-", "setup", "-", "data_checksums", g.q("postgres", "SHOW data_checksums"), "setting", "")
         self.rec("-", "setup", "-", "server_version", g.q("postgres", "SHOW server_version_num"), "version", "")
+        for k, sql, unit in (("max_wal_size_bytes", "SELECT pg_size_bytes(current_setting('max_wal_size'))", "bytes"),
+                             ("checkpoint_completion_target", "SHOW checkpoint_completion_target", "setting"),
+                             ("wal_segment_size_bytes", "SELECT pg_size_bytes(current_setting('wal_segment_size'))",
+                              "bytes")):
+            self.rec("-", "setup", "-", k, g.q("postgres", sql), unit, "the checkpoint trigger's (check.py)")
         self.stop_cluster(self.golden)
         self.rec("-", "setup", "-", "golden_build_s", f"{(mono_ns() - t0) / 1e9:.1f}", "s", "")
 
@@ -286,9 +291,9 @@ class Bench:
             except FileNotFoundError:
                 pass
         os.symlink(FORK_WAL, f"{cfg.fork}/pg_wal")
-        f = Fork(cfg, subprocess.Popen([C.pgbin("postgres"), "-D", cfg.fork, "-p", str(FORK_PORT)],
-                                       stdout=open(logfile, "w"), stderr=subprocess.STDOUT, start_new_session=True),
-                 logfile)
+        with open(logfile, "w") as out:     # the server keeps its own copy of the descriptor
+            f = Fork(cfg, subprocess.Popen([C.pgbin("postgres"), "-D", cfg.fork, "-p", str(FORK_PORT)],
+                                           stdout=out, stderr=subprocess.STDOUT, start_new_session=True), logfile)
         self.forkobj = f
         t1 = C.first_answer(f.target, t0 + 1800 * 10**9, alive=lambda: f.proc.poll() is None)
         f.files = [os.path.join(cfg.fork, e) for e in os.listdir(cfg.fork) if e != "pg_wal"]

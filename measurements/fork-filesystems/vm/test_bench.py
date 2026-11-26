@@ -1,10 +1,12 @@
-"""Offline tests of vm/bench.py's units and main, and of vm/check.py on the rows they record. The bench runs as
-bench.py has it, except for the actions that need the VM's servers and filesystems (the clusters' start and stop, the
-copies, the fork, the drop, the readings, the exclusive bytes), which a simulation replaces; its readings come from
-canned xfs_info, freesp, statfs, zpool/zfs and btrfs filesystem df output through vm/figures.py. Everything else runs
-unreplaced, the settings, the write test, the verification and the recordsize check included, with stand-ins only for
-the commands, queries and clock they use (run_main). check.py then judges what it recorded. The simulated actions are
-also run as bench.py has them, with recording stand-ins for the commands they run (Actions, Reading).
+"""Offline tests of vm/bench.py's units, and of vm/check.py's checks and summary on the rows they record. run_main runs
+bench.main() on a simulation that can be set to go wrong in one unit, so that each check is shown against its bad
+case: the golden copy, each source's preparation, the harness and the actions that need the VM's servers and
+filesystems (the clusters' start and stop, the copies, the fork, the drop, the readings, the exclusive bytes) are
+simulated, the readings from canned xfs_info, freesp, statfs, zpool/zfs and btrfs filesystem df output through
+vm/figures.py; the settings, the write test, the verification and the recordsize check run as bench.py has them, with
+stand-ins for the commands, queries and clock they use. The simulated actions are run as bench.py has them here with
+recording stand-ins for their commands (Actions, Reading), and the whole of main, with only the operating system
+stood in for, in vm/test_main.py.
 
     python3 -I vm/test_bench.py
 """
@@ -77,10 +79,11 @@ def vm_sudo(*args, check=True, timeout=None):
 
 
 def vm_pgbench(t, args, logfile, timeout=None):
-    """common.pgbench in a run_main: every transaction asked for done in 20 s, 90 MiB of WAL written."""
+    """common.pgbench in a run_main: every transaction asked for done in 20 s, 90 MiB of WAL written unless the unit's
+    plan says another amount (wal)."""
     n = int(args[args.index("-t") + 1]) * B.CLIENTS
     CLOCK[0] += 20 * 10**9
-    SIM[0].lsn += 90 * MIB
+    SIM[0].lsn += SIM[0].unit_plan.get("wal", 90 * MIB)
     return "900.5", f"number of transactions actually processed: {n}/{n}\ntps = 900.5 (without initial connection time)\n"
 
 
@@ -127,6 +130,9 @@ class SimBench(B.Bench):
 
     def build_golden(self):
         self.rec("-", "setup", "-", "db_bytes", 1000 * MIB, "bytes", "")
+        for k, v in (("max_wal_size_bytes", 2 * 1024**3), ("checkpoint_completion_target", "0.9"),
+                     ("wal_segment_size_bytes", 16 * MIB)):
+            self.rec("-", "setup", "-", k, v, "", "")
 
     def prep(self, cfg):
         self.cfg, self.unit_plan, self.lsn, self.df_offset = cfg, None, 1000, {}
@@ -193,7 +199,8 @@ def run_main(quick=True, change=None, fail_at=None):
                 return orig(self, cfg, at)
             cls.reading = reading
         argv = ["bench.py", f"{d}/out"] + (["--quick"] if quick else [])
-        with mock.patch.object(B, "WORK", f"{d}/work"), mock.patch.object(B, "Bench", cls), \
+        with mock.patch.object(B, "WORK", f"{d}/work"), mock.patch.object(B.C, "SOCK", f"{d}/sock"), \
+                mock.patch.object(B, "Bench", cls), \
                 mock.patch.object(B.fs, "Xfs", NoFs), mock.patch.object(B.fs, "Zfs", NoFs), \
                 mock.patch.object(B.fs, "Btrfs", NoFs), mock.patch.object(B, "run", vm_run), \
                 mock.patch.object(B, "sudo", vm_sudo), mock.patch.object(B, "mono_ns", lambda: CLOCK[0]), \
@@ -226,35 +233,12 @@ def failures(change):
 
 
 class Main(unittest.TestCase):
-    def test_quick_run_records_every_unit_and_passes_its_checks(self):
-        code, rows, js, files = run_main(quick=True)
-        self.assertEqual(check.check(rows, B.QUICK["min_n"]), [])
-        self.assertEqual(code, 0)
-        self.assertEqual(files, ["checks.txt", "raw.csv", "settings.txt", "summary.json", "summary.md", "versions.txt"])
-        self.assertEqual(js["subject"], "pgbench-q1")
-        self.assertTrue(js["finished"])
-        units = {(r["method"], r["rep"]) for r in rows if r["metric"] == "alloc_after_writes_bytes"}
-        self.assertEqual(units, {(u, str(r)) for u in B.UNITS for r in range(1, B.QUICK["reps"] + 1)})
-        self.assertFalse([r for r in rows if r["rep"] == "0"], "the warm-up is recorded")
-        setup = {r["metric"]: r["value"] for r in rows if r["experiment"] == "setup"}
-        self.assertEqual((setup["write_xacts_per_client"], setup["write_xacts_total"]), ("9000", "36000"))
-
     def test_every_zfs_fork_has_its_recordsize_checked_and_no_other(self):
         """The clone takes the pool root's recordsize unless it is set on it; each ZFS fork, warm-ups included, is
         checked before its first reading."""
         run_main(quick=True)
         self.assertEqual(collections.Counter(RECORDSIZE_CHECKS), {"zfs8k": 1 + B.QUICK["reps"],
                                                                   "zfs128k": 1 + B.QUICK["reps"]})
-
-    def test_full_run_uses_database_forks_subject_and_repetitions(self):
-        code, rows, js, _ = run_main(quick=False)
-        self.assertEqual((code, js["subject"]), (0, "pgbench-1gb"))
-        self.assertEqual(check.check(rows, B.FULL["min_n"]), [])
-        for m in ("zfs8k_fork", "btrfs_snap_fork", "btrfs_reflink_source"):
-            reps = {r["rep"] for r in rows if r["method"] == m and r["metric"] == "write_tps"}
-            self.assertEqual(reps, {str(r) for r in range(1, 6)}, m)
-        setup = {r["metric"]: r["value"] for r in rows if r["experiment"] == "setup"}
-        self.assertEqual((setup["write_xacts_per_client"], setup["write_xacts_total"]), ("30000", "120000"))
 
     def test_the_figures_are_differences_of_the_readings(self):
         _, rows, js, _ = run_main()
@@ -360,6 +344,42 @@ class Checks(unittest.TestCase):
         with mock.patch.object(SimBench, "fork", fork):
             bad = failures(None)
         self.assertTrue(any("xfs_fork idle_ckpt rep 1: consistent = 0" in b for b in bad), bad)
+
+    def test_a_write_test_at_or_above_the_checkpoint_trigger(self):
+        """The comparison assumes no checkpoint during a write test (README.md "Method"): a fork's or a source's write
+        test whose WAL reaches the trigger, 1040 MiB with the golden copy's settings, fails the run; one byte less
+        passes."""
+        trigger = 1040 * MIB
+        for name, who in (("zfs8k", "fork"), ("btrfs_snap", "source")):
+            for wal, caught in ((trigger, True), (trigger - 1, False)):
+                with self.subTest(name=name, who=who, wal=wal):
+                    bad = failures(lambda sim, cfg, rep: sim.unit_plan.update(wal=wal)
+                                   if (cfg.name, sim.who, rep) == (name, who, 1) else None)
+                    self.assertEqual(bad, [f"{name}_{who} idle_ckpt rep 1: the write test wrote {wal} bytes of WAL, at "
+                                           f"or above the checkpoint trigger {trigger}: a checkpoint may have run during "
+                                           "it"] if caught else [])
+
+    def test_the_checkpoint_trigger_is_postgresqls_from_the_settings(self):
+        """CheckPointSegments (xlog.c) is max_wal_size in segments over 1 + checkpoint_completion_target, rounded down;
+        the trigger is two segments less."""
+        def rows(max_wal, cct, seg=16 * MIB):
+            return [{"experiment": "setup", "metric": k, "value": str(v)} for k, v in
+                    (("max_wal_size_bytes", max_wal), ("checkpoint_completion_target", cct),
+                     ("wal_segment_size_bytes", seg))]
+        for max_wal, cct, seg, want in ((2 * 1024**3, 0.9, 16 * MIB, 1040 * MIB),    # 128 / 1.9: 67 segments
+                                        (1024**3, 0.9, 16 * MIB, 496 * MIB),         # 64 / 1.9: 33
+                                        (2 * 1024**3, 0.5, 16 * MIB, 1328 * MIB),    # 128 / 1.5: 85
+                                        (2 * 1024**3, 0.9, 64 * MIB, 896 * MIB)):    # 32 / 1.9: 16
+            with self.subTest(max_wal=max_wal, cct=cct, seg=seg):
+                self.assertEqual(check.checkpoint_trigger(rows(max_wal, cct, seg)), want)
+        self.assertIsNone(check.checkpoint_trigger(rows(2 * 1024**3, 0.9)[1:]))
+
+    def test_the_checkpoint_triggers_settings_not_recorded(self):
+        for k in check.CHECKPOINT_SETTINGS:
+            with self.subTest(k=k):
+                rows = [r for r in run_main()[1] if r["metric"] != k]
+                self.assertIn("the settings of the checkpoint trigger were not recorded: max_wal_size_bytes, "
+                              "checkpoint_completion_target, wal_segment_size_bytes", check.check(rows, 2))
 
     def test_too_few_values(self):
         rows = [r for r in run_main()[1] if not (r["method"] == "zfs8k_source" and r["rep"] == "2")]
@@ -510,6 +530,19 @@ class Summary(unittest.TestCase):
         self.assertIn("| fork: write test, transactions (count) | 36000 (36000-36000, n=2) |", s)
         self.assertIn("| source: write test, elapsed (s) | 20.0 (20.0-20.0, n=2) |", s)
         self.assertIn("| fork: write test (tps) | 900.5 (900.5-900.5, n=2) |", s)
+
+    def test_summary_shows_the_checkpoint_trigger_and_each_units_write_tests_at_or_above_it(self):
+        rows = run_main(change=lambda sim, cfg, rep: sim.unit_plan.update(wal=1040 * MIB)
+                        if (cfg.name, sim.who, rep) == ("xfs", "source", 2) else None)[1]
+        s = check.summary(rows, [])
+        self.assertIn("Checkpoint trigger: 1040 MiB of WAL in a write test, from max_wal_size 2048 MiB and "
+                      "checkpoint_completion_target 0.9; a write test at or above it fails the run", s)
+        self.assertIn("| fork: write tests with WAL at or above the checkpoint trigger | 0 of 2 | 0 of 2 | 0 of 2 | "
+                      "0 of 2 | 0 of 2 |", s)
+        self.assertIn("| source: write tests with WAL at or above the checkpoint trigger | 1 of 2 | 0 of 2 | 0 of 2 | "
+                      "0 of 2 | 0 of 2 |", s)
+        self.assertIn("| source: WAL written by the write test (MiB) | 565.0 (90.0-1040.0, n=2) | 90.0 (90.0-90.0, n=2) |",
+                      s)
 
 
 class Recorder:
@@ -740,6 +773,10 @@ class Actions(unittest.TestCase):
                 os.makedirs(self.fork_wal, exist_ok=True)
                 with mock.patch.object(B, "sudo", lambda *a, **k: listed):
                     self.assertEqual(b.left_after_drop(cfg, types.SimpleNamespace(files=[])), want)
+                    # each of the fork's files still there counts too, and one that is gone does not
+                    kept, gone = f"{cfg.fork}/base", f"{cfg.fork}/PG_VERSION"
+                    os.makedirs(kept)
+                    self.assertEqual(b.left_after_drop(cfg, types.SimpleNamespace(files=[kept, gone])), want + 1)
 
     def test_kill_all_removes_the_btrfs_source_and_fork_and_every_other_leftover(self):
         d = self.tmp.name
@@ -776,8 +813,8 @@ class Actions(unittest.TestCase):
         cfg, cmd, _ = self.setup("btrfs_snap")
         os.makedirs(cfg.fork)
         os.makedirs(cfg.src)
-        B.remove_dir(cfg.fork, ino=lambda p: B.BTRFS_SUBVOL_INO)
-        B.remove_dir(cfg.src, ino=lambda p: B.BTRFS_SUBVOL_INO + 1)
+        B.remove_dir(cfg.fork, ino=lambda p: 256)     # the inode number of every Btrfs subvolume's root
+        B.remove_dir(cfg.src, ino=lambda p: 257)
         B.remove_dir(f"{self.tmp.name}/absent")
         self.assertEqual(cmd.sudos, [["btrfs", "subvolume", "delete", cfg.fork]])
         self.assertFalse(os.path.lexists(cfg.src))

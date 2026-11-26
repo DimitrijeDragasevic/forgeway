@@ -12,6 +12,8 @@ Rules (database-fork's, for the units this slice runs, and two of its own):
   crosscheck   this slice's: on XFS, each figure by statfs (df_*) is within crosscheck_bound of the same figure by
                the free-space btrees (alloc_*)
   files        no file of the fork is left once it is dropped (fork_files_left)
+  checkpoint   this slice's: no write test, of a fork or of a source, wrote WAL at or above the checkpoint trigger
+               (checkpoint_trigger), and the settings the trigger is computed from were recorded
 The noise floor of a quantity is its largest absolute control difference.
 """
 import csv
@@ -44,6 +46,24 @@ def fs_of(method):
     return next(k for k in ("xfs", "zfs", "btrfs") if method.startswith(k))
 
 
+CHECKPOINT_SETTINGS = ("max_wal_size_bytes", "checkpoint_completion_target", "wal_segment_size_bytes")
+
+
+def checkpoint_trigger(rows):
+    """The least WAL a write test can write that may have started a checkpoint, from the golden copy's settings (setup
+    rows), or None when one of them was not recorded. PostgreSQL (xlog.c) requests a checkpoint when it finishes the
+    WAL segment CheckPointSegments - 1 past the one holding the last checkpoint's redo point, CheckPointSegments being
+    max_wal_size in segments over 1 + checkpoint_completion_target, rounded down: at the least CheckPointSegments - 1
+    segments after the redo point. One segment less covers the WAL written between the last CHECKPOINT and the write
+    test (its own record, the verification's markers)."""
+    s = {r["metric"]: r["value"] for r in rows if r["experiment"] == "setup"}
+    if any(k not in s for k in CHECKPOINT_SETTINGS):
+        return None
+    seg = int(s["wal_segment_size_bytes"])
+    segments = max(int(int(s["max_wal_size_bytes"]) // seg / (1 + float(s["checkpoint_completion_target"]))), 1)
+    return max(segments - 2, 0) * seg
+
+
 def quantity(method, metric):
     """Which noise floor and control bound applies to a disk metric, or None for a metric that is not a disk figure
     (timings, WAL positions, settle_freed_*, left_after_drop_bytes, counts)."""
@@ -74,6 +94,9 @@ def check(rows, min_n):
     if not rows:
         return ["no results were recorded"]
     bad = []
+    trigger = checkpoint_trigger(rows)
+    if trigger is None:
+        bad.append("the settings of the checkpoint trigger were not recorded: " + ", ".join(CHECKPOINT_SETTINGS))
     fl = floors(rows)
     for q, v in fl.items():
         if v > CONTROL_BOUND[q]:
@@ -89,6 +112,9 @@ def check(rows, min_n):
             bad.append(f"{where}: {k} = {v} ({r['note']})")
         elif k == "fork_files_left" and v != "0":
             bad.append(f"{where}: {v} of the fork's files or directories left after its drop")
+        elif k == "wal_writes_bytes" and trigger is not None and int(v) >= trigger:
+            bad.append(f"{where}: the write test wrote {v} bytes of WAL, at or above the checkpoint trigger {trigger}: "
+                       "a checkpoint may have run during it")
         q = quantity(m, k)
         if q and e != "control" and not k.startswith(UNGATED) and int(v) < -fl[q]:
             bad.append(f"{where}: {k} = {v}, below minus the noise floor {fl[q]}")
@@ -130,6 +156,7 @@ ROWS = [  # (label, method suffix, metric, unit)
     ("fork: write test, elapsed", "fork", "write_elapsed_s", "s"),
     ("source: write test, elapsed", "source", "write_elapsed_s", "s"),
     ("fork: WAL written by the write test", "fork", "wal_writes_bytes", "MiB"),
+    ("source: WAL written by the write test", "source", "wal_writes_bytes", "MiB"),
 ]
 
 
@@ -166,9 +193,21 @@ def summary(rows, bad):
         extra.append(f"{(F.median_range(f_)[0] - F.median_range(s_)[0]) / MIB:.1f}" if f_ and s_ else "-")
     out.append("| fork's cost beyond the same writes on a source never forked: difference of the medians (MiB) | "
                + " | ".join(extra) + " |")
+    trigger = checkpoint_trigger(rows)
+    for who in ("fork", "source"):
+        cells = []
+        for c in CONFIGS:
+            v = values(rows, f"{c}_{who}", "wal_writes_bytes")
+            cells.append(f"{sum(x >= trigger for x in v)} of {len(v)}" if v and trigger is not None else "-")
+        out.append(f"| {who}: write tests with WAL at or above the checkpoint trigger | " + " | ".join(cells) + " |")
     out += ["", "btrfs_snap and btrfs_reflink are database-fork's two Btrfs cluster methods, measured here with the same "
             "write test as the others; database-fork's own Btrfs figures were taken with a timed write test and are not "
             "directly comparable (README.md \"Comparing the filesystems\").", "",
+            "Checkpoint trigger: " + (f"{trigger / MIB:.0f} MiB of WAL in a write test, from max_wal_size "
+                                      f"{int(setup_value(rows, 'max_wal_size_bytes')) / MIB:.0f} MiB and "
+                                      f"checkpoint_completion_target {setup_value(rows, 'checkpoint_completion_target')}"
+                                      "; a write test at or above it fails the run, since it may have had a checkpoint"
+                                      if trigger is not None else "not recorded") + " (README.md \"Method\").", "",
             "Checks: " + ("all passed" if not bad else f"{len(bad)} failed (checks.txt)")]
     return "\n".join(out) + "\n"
 
