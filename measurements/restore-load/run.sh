@@ -351,6 +351,8 @@ if ! grep -q '^census [^ ]* [^ ]* [^ ]* ok$' "$census_samples"; then
   if [[ -z $QUICK ]]; then
     why=$(sed -n 's/^census [^ ]* [^ ]* [^ ]* failed //p' "$census_samples")
     echo "[run] the census of the host's virtual machines failed (${why:-no census line}), so it cannot show what runs beside this run" >&2
+    # The helper's other output (a usage error, say), which would go with the samples file at exit.
+    grep -v '^census \|^vm ' "$census_samples" | sed 's/^/[run] the census helper printed: /' >&2 || true
     exit 1
   fi
   echo "[run] note: the census of the host's virtual machines failed at the start" >&2

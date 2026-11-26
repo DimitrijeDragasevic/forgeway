@@ -504,9 +504,13 @@ class Sim(unittest.TestCase):
         (lib / "vm-census.sh").rename(lib / "vm-census-real.sh")
         (lib / "vm-census.sh").write_text(f'#!/bin/bash\n{script}\nexec bash "$(dirname "$0")/vm-census-real.sh" "$@"\n')
         (lib / "vm-census.sh").chmod(0o755)
+        self.commit("wrapped census")
+
+    def commit(self, message):
+        """Commits the sim tree as it is now, so that a full run, which needs a committed tree, takes the change."""
         git = ["git", "-C", str(self.root), "-c", "user.name=sim", "-c", "user.email=sim@example.invalid"]
         subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ["commit", "-qm", "wrapped census"], check=True)
+        subprocess.run(git + ["commit", "-qm", message], check=True)
 
     def lines(self, name):
         p = self.sim / name
@@ -1008,13 +1012,15 @@ class Census(Sim):
 
     def test_a_census_sample_that_ends_with_no_census_line_rejects_the_run(self):
         # The helper exits 3 with nothing printed (killed, say) once while the measurement runs: the sample is
-        # recorded as failed, not as a blank line across which the judge would join two intervals into one.
+        # recorded as failed, not as a blank line across which the judge would join two intervals into one. The
+        # failed line is timed by the census's clock, so it leaves no census gap, which the date clock would.
         self.wrap_census('[[ $1 == sample && $(cat "$MF_SIM/phase" 2>/dev/null) == measuring && ! -e $MF_SIM/aborted ]] '
                          '&& { touch "$MF_SIM/aborted"; exit 3; }')
         rc = self.run_sh()
         self.assertTrue((self.sim / "aborted").exists(), "no census sample was aborted")
         self.assert_rejected(rc, "a census sample of the host's virtual machines failed; the run's timings are not "
                                  "valid")
+        self.assertNotIn("the census samples left a gap", self.out)
 
     def test_an_aborted_first_census_sample_refuses_a_full_run_and_says_so(self):
         self.wrap_census('[[ $1 == sample && ! -e $MF_SIM/first ]] && { touch "$MF_SIM/first"; exit 3; }')
@@ -1030,11 +1036,25 @@ class Census(Sim):
                                 "what runs beside this run\n")
 
     def test_the_refusal_names_the_failed_samples_reason_only(self):
-        # Any other line of the sample stays out of the message.
+        # Any other line of the sample stays out of the reason, and is shown after it.
         self.wrap_census('[[ $1 == sample && ! -e $MF_SIM/first ]] && { touch "$MF_SIM/first"; echo "a stray line"; }')
         rc = self.run_sh(ps_fails="start")
         self.assert_refused(rc, "the census of the host's virtual machines failed (ps failed), so it cannot show "
                                 "what runs beside this run\n")
+        self.assertIn("[run] the census helper printed: a stray line\n", self.out)
+
+    def test_a_census_helper_usage_error_is_named_in_the_refusal(self):
+        # A load machine name outside mf-*: the helper refuses its arguments (exit 2) and prints why on stderr, which
+        # the refusal shows, as the samples file holding it is removed at exit.
+        run = (self.repo / "run.sh").read_text()
+        self.assertEqual(run.count("\nLOAD_PREFIX=mf-restore-load-\n"), 1)
+        (self.repo / "run.sh").write_text(run.replace("\nLOAD_PREFIX=mf-restore-load-\n", "\nLOAD_PREFIX=rl-load-\n"))
+        self.commit("load machines outside mf-*")
+        rc = self.run_sh()
+        self.assert_refused(rc, "the census of the host's virtual machines failed (sample aborted, exit 2), so it "
+                                "cannot show what runs beside this run\n"
+                                "[run] the census helper printed: vm-census.sh: VM must be a measurement machine, mf-*\n")
+        self.assertIsNone(self.state(VM), "the VM was created")
 
     def test_a_census_lock_held_too_long_stops_the_run(self):
         # Something holds the lock from measure.sh prepare on, while the sampler lives: the load VM's start waits

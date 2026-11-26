@@ -177,7 +177,7 @@ It takes a sample:
 - the host is not on mains power;
 - the machine list cannot be read;
 - any Lima machine other than `mf-restore-load` is Running: another measurement's, the owner's, or one of this slice's own load VMs;
-- the census's first sample fails;
+- the census's first sample fails (the message gives the sample's reason, then any other line the census helper printed, such as a usage error);
 - this directory or `../lib/vm-census.sh` has uncommitted changes;
 - `versions.sh` fails.
 
