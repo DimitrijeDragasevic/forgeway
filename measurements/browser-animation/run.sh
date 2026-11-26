@@ -124,11 +124,22 @@ mkdir -p "$STAGE"
 # host-power.txt.
 echo "$census0" > "$STAGE/.census"
 SAMPLER="" STARTED_VM="" MEASURE=""
+# end_group PID: ends the process group that the background job PID leads (started under set -m) and waits until no
+# process of it is left: TERM to the whole group, CONT (a group stopped by a signal acts on TERM only once continued),
+# wait for its leader, then for the rest of the group; what is still there after 5 s is killed.
+end_group() {
+  kill -TERM -- "-$1" 2>/dev/null || true; kill -CONT -- "-$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+  local i=0
+  while kill -0 -- "-$1" 2>/dev/null && [ $i -lt 60 ]; do
+    [ $i -ne 50 ] || kill -KILL -- "-$1" 2>/dev/null || true
+    sleep 0.1; i=$((i + 1))
+  done
+}
 cleanup() {
-  [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true
-  # the measure step runs in a process group of its own: end all of it, and wait until it has ended
-  # (CONT: a group stopped by a signal acts on TERM only once continued)
-  if [ -n "$MEASURE" ]; then kill -TERM -- "-$MEASURE" 2>/dev/null || true; kill -CONT -- "-$MEASURE" 2>/dev/null || true; wait "$MEASURE" 2>/dev/null || true; fi
+  # the sampler and the measure step each run in a process group of its own: end all of each
+  [ -z "$SAMPLER" ] || end_group "$SAMPLER"
+  [ -z "$MEASURE" ] || end_group "$MEASURE"
   if [ -n "$STARTED_VM" ]; then echo "stopping VM $VM"; limactl stop "$VM" || true; fi
   if [ -e "$STAGE" ] && [ ! -e "$JOURNAL" ]; then echo "run interrupted: output kept in $(keep_rejected interrupted)" >&2; fi
 }
@@ -173,13 +184,18 @@ census_sample() {
   fi
   printf '%s\n' "$c" >> "$1"
 }
+# The sampler runs in a process group of its own (set -m), so that end_group ends it together with a sample in
+# progress (the census helper and what it runs): killing the sampler's shell alone would leave that sample running
+# until it returned. Its stdin is /dev/null and its output goes to a file, so it never reads or writes the terminal.
+set -m
 ( while kill -0 $$ 2>/dev/null; do
     if l=$(limactl list --format '{{.Name}} {{.Status}}'); then echo "$(date '+%H:%M:%S') running: $(awk '$2 == "Running" {print $1}' <<<"$l" | paste -sd' ' -)"
     else echo "$(date '+%H:%M:%S') sample failed"; fi
     census_sample "$STAGE/.census"
     i=0; while [ $i -lt "$SAMPLE_S" ] && kill -0 $$ 2>/dev/null; do sleep 1; i=$((i + 1)); done
-  done ) > "$STAGE/.samples" 2>&1 &
+  done ) < /dev/null > "$STAGE/.samples" 2>&1 &
 SAMPLER=$!
+set +m
 
 set +e
 # The measure step runs in the background, in a process group of its own (set -m), and run.sh waits for it: bash acts
@@ -200,14 +216,14 @@ set -m
 MEASURE=$!
 set +m
 wait "$MEASURE"; status=$?
-kill -TERM -- "-$MEASURE" 2>/dev/null; MEASURE=   # the watcher
+end_group "$MEASURE"; MEASURE=   # the watcher
 # Everything the VM produced is copied out whatever the outcome, so a rejected run can be examined.
 limactl shell "$VM" -- bash -c "tar -C \"\$HOME/ba/res/$MODE\" -cf - ." | tar -C "$STAGE" -xf -
 copied=$?
 set -e
 
 # Host record. The VM is paused while the host sleeps, which changes timing-dependent results.
-kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; SAMPLER=
+end_group "$SAMPLER"; SAMPLER=
 END_TS=$(date '+%Y-%m-%d %H:%M:%S'); END_VMS=$(limactl list || echo "(limactl list failed)")
 end_listed=1; others_end=$(others_running) || { end_listed=; others_end=; }
 census_sample "$STAGE/.census"

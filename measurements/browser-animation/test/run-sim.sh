@@ -5,8 +5,8 @@
 # that the census of the host's virtual machines reads: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
-# sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once
-# and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
+# sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once,
+# leaving no process of it (a census sample in progress included), and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
 # by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
 # Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit or on a failed
 # census sample, refuses one whose first census sample fails, and only records in a quick run. Exits 1 if any scenario
@@ -52,6 +52,7 @@ case "$1" in
           replaced) mkdir -p "$STUB_HERE/.replaced" ;;
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
+          long-slow-census) touch $F/psslow; echo $$ > $F/measure-pid; exec sleep 20 ;;  # the same, census samples of 3 s
         esac
         mkdir -p $F/out; echo new > $F/out/table.md; echo '{}' > $F/out/summary.json
         case "${STUB_CHECKS:-ok}" in
@@ -86,6 +87,9 @@ if [ -e $STUB/psdie ]; then  # kill the census helper itself (its outermost proc
   p=$PPID
   while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && c=$(/bin/ps -o command= -p "$pp") && grep -q vm-census.sh <<<"$c"; do p=$pp; done
   kill -KILL "$p"; exit 1
+fi
+if [ -e $STUB/psslow ]; then  # a census sample that takes 3 s: this process and its sleep are recorded in slow-pids
+  sleep 3 & echo "$$ $!" >> $STUB/slow-pids; wait $!
 fi
 X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
 now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
@@ -224,6 +228,15 @@ name=term-acted-on-at-once; signal_case TERM 143 Stopped; expect '[ "$(cat $F/st
 name=int-acted-on-at-once; signal_case INT 130 Stopped; expect '[ "$(cat $F/state)" = Stopped ]'
 name=hup-acted-on-at-once; signal_case HUP 129 Stopped; expect '[ "$(cat $F/state)" = Stopped ]'
 name=term-machine-running-at-start-left-running; signal_case TERM 143 Running; expect '[ "$(cat $F/state)" = Running ] && ! grep -q "^limactl stop" $F/calls'
+# a census sample in progress when TERM comes (samples of 3 s, one each second) ends with the run: once run.sh has
+# exited, no process of the run is left, neither the sampler's shell, the census helper, nor what the helper runs
+none_alive() { local p; for p in $(cat "$1" 2>/dev/null); do ! kill -0 "$p" 2>/dev/null || return 1; done; }
+name=term-ends-a-census-sample-in-progress; setup_repo $name; old_results; start_bg STUB_DURING=long-slow-census BA_TEST_SAMPLE_S=1
+for i in $(seq 100); do [ -s $F/slow-pids ] && break; sleep 0.1; done
+kill -TERM "$(cat $F/runsh-pid)"; wait $BG; got=$?
+if [ "$got" = 143 ] && [ -s $F/slow-pids ]; then echo "ok: $name exit 143 during a census sample"; else echo "FAILED: $name exit $got, wanted 143 during a census sample"; fails=$((fails+1)); fi
+expect '! pgrep -f "$H/" >/dev/null && none_alive $F/slow-pids && ! kill -0 "$(cat $F/measure-pid)" 2>/dev/null && [ "$(rejected)" = interrupted ] && clean'
+pkill -f "$H/"; kill "$(cat $F/measure-pid)" 2>/dev/null; rm -f $F/psslow
 # a measure step whose group was stopped (STOP) is still ended by TERM: cleanup continues the group after the TERM
 name=term-ends-a-stopped-step; setup_repo $name; old_results; start_bg STUB_DURING=long
 kill -STOP -- "-$(ps -o pgid= -p "$(cat $F/measure-pid)" | tr -d ' ')"; kill -TERM "$(cat $F/runsh-pid)"
