@@ -131,6 +131,7 @@ RUN_KINDS = ("passed", "stall", "unrecorded", "fulfil", "error")
 VERDICTS = ("passed", "stalled", "mixed", "other")
 SIGNALS = ("shot", "dom", "requests", "console", "all")
 CLASSES = ("none", "R", "X", "R+X")
+ICON_COUNTS = ("runs", "answered", "with", "max", "fulfil_failed")
 
 
 def load_bench(path=None):
@@ -422,6 +423,14 @@ def num(v):
         return int(v)
     except (ValueError, TypeError):
         return -1
+
+
+def icon_counts(icons):
+    """The icon requests stage_d.cjs answered outside the recorded order in a tryout group's
+    or a long cell's runs (stage_d.cjs, iconTotals), as icon_* sample fields; -1 for a value
+    that is not a number."""
+    icons = icons if isinstance(icons, dict) else {}
+    return {"icon_" + k: num(icons.get(k)) for k in ICON_COUNTS}
 
 
 def runs_complete(rc, cells, expected, short):
@@ -904,7 +913,7 @@ class StageD(StageCD):
         cfg = {"base": mf.BASE_URL, "harness": HARNESS, "bulk": self.bulk, "settle_ms": 300,
                "pages": self.pages, "login": self.login_spec(), "login_log": self.login_log,
                "session_file": f"{self.bulk}/session.json", "record_failed": self.record_failed,
-               "visits": self.n["visits"]}
+               "icon_log": f"{self.bulk}/icons.jsonl", "visits": self.n["visits"]}
         fd = os.open(D_CONFIG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(cfg, f)
@@ -1001,10 +1010,8 @@ class StageD(StageCD):
     def recording_icons(self, icons):
         """Per page (stage_d.cjs, record): a recording_icons sample for each recording (build
         full, its number) and each shell visit (build shell, its number) with its icon
-        requests before the target's document and in all, in recorded order, and how many
-        of them were moved to the end of it (a shell visit's are not: -1), the first
-        RECORDING_ICONS_MAX in all. A page that is not the stage's is left out; a value that
-        is not a number is -1."""
+        requests before the target's document and in all, the first RECORDING_ICONS_MAX in
+        all. A page that is not the stage's is left out; a value that is not a number is -1."""
         letters, rows = {p["letter"] for p in self.pages}, 0
         for letter, by in (icons if isinstance(icons, dict) else {}).items():
             if letter not in letters or not isinstance(by, dict):
@@ -1018,8 +1025,7 @@ class StageD(StageCD):
                     n = c.get(key)
                     self.sample("recording_icons", page=letter, build=build,
                                 number=num(n[1:] if isinstance(n, str) and n.startswith("r") else n),
-                                before_target=num(c.get("before_target")), total=num(c.get("total")),
-                                moved=num(c.get("moved")) if build == "full" else -1)
+                                before_target=num(c.get("before_target")), total=num(c.get("total")))
 
     def record_failed_sample(self, rc):
         """The visit the recording failed in: its page's letter, the visits of that page
@@ -1082,7 +1088,8 @@ class StageD(StageCD):
 
     def tryout_groups(self, groups, letters, modes):
         """Per page and mode of the tryout (stage_d.cjs, tryoutGroups): a tryout_group sample
-        with its cells, verdicts, stops and tries per kind, and a tryout_failed sample for each
+        with its cells, verdicts, stops, tries per kind and icon counts (icon_counts), and a
+        tryout_failed sample for each
         cause of its failed tries (numbers from stage_d.cjs's tables), the first
         TRYOUT_FAILED_MAX in all. A group of an unknown page or mode is left out; a value
         that is not a number is -1."""
@@ -1094,7 +1101,7 @@ class StageD(StageCD):
             self.sample("tryout_group", page=g["page"], mode=g["mode"], cells=num(g.get("cells")),
                         left_out=num(g.get("left_out")), stops=num(g.get("stops")),
                         **{"verdict_" + v: num(verdicts.get(v, 0)) for v in VERDICTS},
-                        **{"tries_" + k: num(kinds.get(k, 0)) for k in RUN_KINDS})
+                        **{"tries_" + k: num(kinds.get(k, 0)) for k in RUN_KINDS}, **icon_counts(g.get("icons")))
             for f in g.get("failures") or []:
                 if rows == TRYOUT_FAILED_MAX:
                     return
@@ -1132,7 +1139,8 @@ class StageD(StageCD):
                         rec=c["rec"] if re.fullmatch(r"r[0-9]+", str(c["rec"])) else "live",
                         rec_class=c["class"] or "live", runs=c["runs"], failed=c["failed"],
                         **{"failed_" + k: kinds.get(k, 0) for k in RUN_KINDS if k != "passed"},
-                        **{f"{s}_{m}": c["stats"][s][m] for s in SIGNALS for m in ("first", "largest", "distinct")})
+                        **{f"{s}_{m}": c["stats"][s][m] for s in SIGNALS for m in ("first", "largest", "distinct")},
+                        **icon_counts(c.get("icons")))
         return {**t, "cells": kept}
 
     def summary(self):

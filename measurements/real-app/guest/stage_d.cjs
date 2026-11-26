@@ -9,7 +9,8 @@
 //   node stage_d.cjs CONFIG table RUNS TRYOUT HAR OUT  counts of the tryout and the long runs, as JSON
 // CONFIG (written by stage_cd.py, mode 0600): base, harness, settle_ms, visits, login (the request the page's own fetch
 // sends), login_log (where each login is logged), session_file (where discovery keeps its login's cookies),
-// record_failed (where record names the visit that failed and its failed requests, as numbers), pages:
+// record_failed (where record names the visit that failed and its failed requests, as numbers), icon_log (where each
+// run counts the icon requests answered outside the recorded order, countIcons), pages:
 // [{ letter, path, target, title }]. The harness's pages are replaced by these, named by letter: the login page (A, no
 // target), and each page of the session (target: its path), reached from the login page by navigating to the target
 // signed in, once the login page has no request in flight (untilQuiet). Everything written goes to the run's bulk
@@ -20,7 +21,8 @@
 // missing from the HAR, 6 the login answered with another status, 7 a Playwright time-out or a login page that does
 // not go quiet, 1 anything else.
 'use strict';
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), os = require('os'), path = require('path');
+const { AsyncLocalStorage } = require('async_hooks');
 
 const [configPath, command, ...rest] = process.argv.slice(2);
 const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -149,7 +151,12 @@ function watchLaunches(chromium) {
   chromium.launch = async (...a) => {
     const browser = await launch.apply(chromium, a), newContext = browser.newContext;
     if (typeof newContext === 'function') {
-      browser.newContext = async (...o) => { const ctx = await newContext.apply(browser, o); watchContext(ctx); return ctx; };
+      browser.newContext = async (...o) => {
+        const ctx = await newContext.apply(browser, o), newPage = ctx.newPage;
+        watchContext(ctx);
+        if (typeof newPage === 'function') ctx.newPage = async (...a) => { const page = await newPage.apply(ctx, a); iconRoutes(page); return page; };
+        return ctx;
+      };
     }
     return browser;
   };
@@ -213,10 +220,7 @@ async function record(harDir, work) {
       }
       throw e;
     }
-    // its icon requests are counted on the recorded order, then moved to the end of it (moveIcons)
-    const icons = iconCounts(har, targetOf(name)), moved = moveIcons(har);
-    if (moved) fs.writeFileSync(file, JSON.stringify(har, null, 2) + '\n');
-    series[name].push({ visit: v, file, har, icons: { ...icons, moved } });
+    series[name].push({ visit: v, file, har });
   }
   // SHELL_VISITS more visits of every page, recorded the same way with the headless shell build, for their icon
   // requests only (below); they are not chosen or replayed, and one that fails counts -1 (its message goes to the log).
@@ -235,14 +239,15 @@ async function record(harDir, work) {
     fs.mkdirSync(path.join(harDir, name), { recursive: true });
     for (const o of c.orders) fs.copyFileSync(vs[o.visits[0]].file, path.join(harDir, name, o.rec + '.har'));
     rec.pages[name] = c;
-    // per page, as numbers: the icon requests (iconCounts, on the recorded order) of each recording (full build) with
-    // how many were moved (moveIcons), and of each shell visit
-    rec.icons[name] = { full: c.orders.map(o => ({ rec: o.rec, ...vs[o.visits[0]].icons })), shell: shell[name] };
+    // per page, as numbers: the icon requests (iconCounts) of each recording (full build) and of each shell visit
+    rec.icons[name] = { full: c.orders.map(o => ({ rec: o.rec, ...iconCounts(vs[o.visits[0]].har, targetOf(name)) })),
+      shell: shell[name] };
   }
   fs.writeFileSync(path.join(harDir, 'recordings.json'), JSON.stringify(rec, null, 1) + '\n');
 }
 
 function runHarness(args) {
+  countIcons();
   process.argv = [process.argv[0], path.join(H, 'run.js'), ...args];
   require(path.join(H, 'run.js')); // runs at require time and exits non-zero on a failure
 }
@@ -358,18 +363,87 @@ function iconCounts(har, target) {
   const at = es.map((e, i) => (icons.has(hrefOf(e.request.url)) ? i : -1)).filter(i => i >= 0);
   return { before_target: target && doc < 0 ? -1 : at.filter(i => doc < 0 || i < doc).length, total: at.length };
 }
-// Moves a recorded visit's icon requests (iconUrls) to the end of its recorded order, in their own recorded order, the
-// order of every other entry kept, by numbering _arrival 0..n-1 in the new order. The browser makes its icon requests
-// on its own schedule, not the page's: in the recorded order one waits among the page's requests, and a replay that
-// asks for it later stalls on it. At the end an icon answer is held only until the browser asks for it; it can add a
-// stall that names an icon request the replay never made, never hide one of the page's own requests. No entry is
-// removed, and the entries stay in the file's order (Playwright's HAR replay reads that, not _arrival). Returns how
-// many were moved: the icon requests recorded before some other entry.
-function moveIcons(har) {
-  const es = byArrival(har), icons = iconUrls(es), isIcon = e => icons.has(hrefOf(e.request.url));
-  const lastOther = es.map(e => !isIcon(e)).lastIndexOf(true);
-  es.filter(e => !isIcon(e)).concat(es.filter(isIcon)).forEach((e, i) => { e._arrival = i; });
-  return es.filter((e, i) => isIcon(e) && i < lastOther).length;
+// The browser's own icon requests are answered at once from the recording, outside any recorded order, in every replay
+// mode and build. The browser makes them on its own schedule, not the page's: left in the ordered replay's order, an
+// icon request the browser makes after a page request recorded later holds that page answer, and an icon request it
+// makes but the replay holds keeps the login page from going quiet (untilQuiet), so the flow never asks for the next
+// page request. Each recording keeps its icon entries; the ordered replay (L.orderedReplay, replaced in place, since
+// every harness module holds the same L) is given the recording without them, so they take no part in its order,
+// and each page route a replay mode registers (page.route of the ordered replay, page.routeFromHAR) is followed by
+// stage D's own route on the same URLs. Playwright tries the route registered last first: ours answers each recorded
+// icon entry (by method and URL, once each, as the ordered replay answers an entry) and passes every other request
+// back to the harness's route (route.fallback), as it would have gone. An icon request asked for more times than it
+// was recorded thus goes to the harness's route too. A build that never asks for an icon has nothing held here, and
+// untilQuiet still waits on every request of the login page, icon requests included.
+const recordedIcons = har => { const icons = iconUrls(byArrival(har)); return har.log.entries.filter(e => icons.has(hrefOf(e.request.url))); };
+const replayIcons = new WeakMap(); // an ordered replay's handler -> its recording's icon entries
+function iconsApart(L) {
+  const orderedReplay = L.orderedReplay;
+  L.orderedReplay = (harFile, o) => {
+    const har = JSON.parse(fs.readFileSync(harFile, 'utf8')), icons = recordedIcons(har);
+    if (!icons.length) return orderedReplay(harFile, o);
+    // orderedReplay reads its file when called, so the file without the icon entries is removed at once
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mf-order-')), file = path.join(dir, 'order.har');
+    let replay;
+    try {
+      fs.writeFileSync(file, JSON.stringify({ ...har, log: { ...har.log, entries: har.log.entries.filter(e => !icons.includes(e)) } }));
+      replay = orderedReplay(file, o);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    replayIcons.set(replay.handler, icons);
+    return replay;
+  };
+}
+// The recorded answer as the ordered replay gives it (lib.js, respond): its status, headers but those that describe
+// the recorded connection, and its body.
+function answerOf(e) {
+  const r = e.response, c = r.content || {}, headers = {};
+  for (const h of r.headers || []) if (!/^(content-length|transfer-encoding|connection|keep-alive|date)$/i.test(h.name)) headers[h.name] = h.value;
+  return { status: r.status, headers, body: c.text === undefined ? '' : Buffer.from(c.text, c.encoding === 'base64' ? 'base64' : 'utf8') };
+}
+// The counts of the run-one.js run in progress (countIcons), as numbers: answered, the icon requests answered here;
+// fulfil_failed, those whose answer could not be given (the request then fails, and so does the run).
+const iconRun = new AsyncLocalStorage();
+function iconRoute(page, route, url, icons) {
+  const counts = iconRun.getStore(), left = icons.map(e => ({ e, key: e.request.method + ' ' + e.request.url }));
+  if (!left.length) return undefined;
+  return route.call(page, url, async r => {
+    const req = r.request(), key = req.method() + ' ' + req.url(), i = left.findIndex(x => x.key === key);
+    if (i < 0) return r.fallback();
+    const [{ e }] = left.splice(i, 1);
+    if (counts) counts.answered++;
+    return r.fulfill(answerOf(e)).catch(() => { if (counts) counts.fulfil_failed++; });
+  });
+}
+function iconRoutes(page) {
+  const route = page.route, fromHar = page.routeFromHAR;
+  if (typeof route !== 'function') return;
+  page.route = async (url, handler, ...o) => {
+    const done = await route.call(page, url, handler, ...o);
+    if (replayIcons.has(handler)) await iconRoute(page, route, url, replayIcons.get(handler));
+    return done;
+  };
+  if (typeof fromHar === 'function') {
+    page.routeFromHAR = async (harFile, options, ...o) => {
+      const done = await fromHar.call(page, harFile, options, ...o);
+      await iconRoute(page, route, (options && options.url) || '**/*', recordedIcons(JSON.parse(fs.readFileSync(harFile, 'utf8'))));
+      return done;
+    };
+  }
+}
+// Each run of run.js, as one JSON line in cfg.icon_log: its set (the last part of its outRoot: tryout, tryout-2, or
+// the long runs' folder), page, mode, recording and run, and its counts (iconRun). run.js takes runOne from
+// run-one.js's exports when it is required, so they are wrapped before.
+function countIcons() {
+  const R = require(path.join(H, 'run-one')), runOne = R.runOne;
+  R.runOne = async job => {
+    const counts = { answered: 0, fulfil_failed: 0 };
+    try { return await iconRun.run(counts, () => runOne(job)); } finally {
+      if (cfg.icon_log) {
+        fs.appendFileSync(cfg.icon_log, JSON.stringify({ set: path.basename(String(job.outRoot)), page: job.page, mode: job.mode,
+          rec: job.rec, run: job.run, ...counts }) + '\n');
+      }
+    }
+  };
 }
 // Per page and mode: the tryout's cells, verdicts, stops and left-out cells, its tries per kind (both sets), and its
 // failed tries per cause (tryFailure), each with how many tries had it.
@@ -405,9 +479,25 @@ function tryoutGroups(C, tr, runsDir, harDir) {
   return [...groups.values()].map(g => ({ ...g, failures: [...g.failures.values()] }));
 }
 
+// The runs' icon counts (cfg.icon_log, countIcons) added up per page and mode of the tryout (both sets) and per long
+// cell: runs, how many runs were counted; answered, the icon requests answered outside the order in all; with, the
+// runs with at least one; max, the most in one run; fulfil_failed, the answers that could not be given.
+function iconTotals() {
+  const by = new Map(), lines = cfg.icon_log && fs.existsSync(cfg.icon_log) ? fs.readFileSync(cfg.icon_log, 'utf8').split('\n') : [];
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const r = JSON.parse(line), k = /^tryout/.test(r.set) ? `tryout|${r.page}|${r.mode}` : `long|${r.page}|${r.mode}|${r.rec}`;
+    const t = by.get(k) || { runs: 0, answered: 0, with: 0, max: 0, fulfil_failed: 0 };
+    t.runs++; t.answered += r.answered; t.with += r.answered > 0 ? 1 : 0; t.max = Math.max(t.max, r.answered);
+    t.fulfil_failed += r.fulfil_failed;
+    by.set(k, t);
+  }
+  return k => by.get(k) || { runs: 0, answered: 0, with: 0, max: 0, fulfil_failed: 0 };
+}
+
 // Counts only. kinds: per kind of run ('passed', or the failure kind of run-one.js), how many.
 function table(runsDir, tryoutFile, harDir, out) {
-  const C = require(path.join(H, 'cells')), T = require(path.join(H, 'table'));
+  const C = require(path.join(H, 'cells')), T = require(path.join(H, 'table')), icons = iconTotals();
   const rec = JSON.parse(fs.readFileSync(path.join(harDir, 'recordings.json'), 'utf8'));
   const pages = Object.keys(L.PAGES), modes = L.MODE_KEYS;
   const kindsOf = rows => rows.reduce((k, r) => { const x = r.error ? r.errorKind || 'error' : 'passed'; k[x] = (k[x] || 0) + 1; return k; }, {});
@@ -419,7 +509,8 @@ function table(runsDir, tryoutFile, harDir, out) {
       for (const s of [t.counts, t.first ? t.first.counts : {}]) for (const [k, n] of Object.entries(s)) kinds[k] = (kinds[k] || 0) + n;
     }
     result.tryout = { cells: tr.length, left_out: C.leftOut(tr).length, stops: C.stops(tr).length,
-      tried_twice: C.triedTwice(tr).length, verdicts, kinds, groups: tryoutGroups(C, tr, runsDir, harDir) };
+      tried_twice: C.triedTwice(tr).length, verdicts, kinds,
+      groups: tryoutGroups(C, tr, runsDir, harDir).map(g => ({ ...g, icons: icons(`tryout|${g.page}|${g.mode}`) })) };
     if (!C.stops(tr).length) result.expected_cells = C.expectedCells(C.cellsOf(rec, pages, modes), tr).length;
   }
   const runsFile = path.join(runsDir, 'runs.jsonl'), byCell = new Map();
@@ -434,7 +525,8 @@ function table(runsDir, tryoutFile, harDir, out) {
   for (const rows of byCell.values()) {
     const r0 = rows[0];
     result.cells.push({ page: r0.page, mode: r0.mode, rec: r0.rec, class: r0.class, runs: rows.length,
-      failed: rows.filter(r => r.error).length, kinds: kindsOf(rows), stats: T.stats(rows) });
+      failed: rows.filter(r => r.error).length, kinds: kindsOf(rows), stats: T.stats(rows),
+      icons: icons(`long|${r0.page}|${r0.mode}|${r0.rec}`) });
   }
   const order = (a, b) => pages.indexOf(a.page) - pages.indexOf(b.page) || modes.indexOf(a.mode) - modes.indexOf(b.mode)
     || String(a.rec).localeCompare(String(b.rec), 'en', { numeric: true });
@@ -444,6 +536,7 @@ function table(runsDir, tryoutFile, harDir, out) {
 
 setPages();
 if (L.chromium && typeof L.chromium.launch === 'function') watchLaunches(L.chromium);
+if (typeof L.orderedReplay === 'function') iconsApart(L);
 const commands = {
   discover: () => discover(rest[0]),
   record: () => record(rest[0], rest[1]),
@@ -457,4 +550,4 @@ const exitCodeOf = e => (e && e.name === 'TimeoutError' ? 7
   : (FAILURE_KINDS.find(([re]) => re.test(String(e && e.message))) || [null, 1])[1]);
 const ran = Promise.resolve(commands[command]()).catch(e => { console.error(e); process.exit(exitCodeOf(e)); });
 
-module.exports = { loginAccepted, exitCodeOf, loginFlow, watchContext, untilQuiet, moveIcons, tryFailure, table, ran };
+module.exports = { loginAccepted, exitCodeOf, loginFlow, watchContext, untilQuiet, iconRun, tryFailure, table, ran };

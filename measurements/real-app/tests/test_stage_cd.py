@@ -566,7 +566,7 @@ elif cmd == "record":
         open(os.path.join(har, x, "r1.har"), "w").write("{}")
     json.dump({"visits": cfg["visits"], "pages": {x: {"visits": cfg["visits"], "orders": [{"rec": "r1", "visits": [0]}],
               "chosen": ["r1"], "classes": {"none": cfg["visits"] - 1, "R": 1}} for x in letters},
-               "icons": {x: {"full": [{"rec": "r1", "before_target": 1, "total": 1, "moved": 1}],
+               "icons": {x: {"full": [{"rec": "r1", "before_target": 1, "total": 1}],
                              "shell": [{"visit": 1, "before_target": 0, "total": 0}]} for x in letters}},
               open(os.path.join(har, "recordings.json"), "w"))
 elif cmd == "run":
@@ -580,14 +580,17 @@ elif cmd == "table":
         for mode, rec, cls in ((fake["modes"][0], None, None), (fake["modes"][-1], "r1", "R"),
                                *(((fake["modes"][0], "r2", "Q"), ("zz", None, None)) if x == letters[0] else ())):
             cells.append({"page": x, "mode": mode, "rec": rec, "class": cls, "runs": fake["runs"], "failed": 1,
-                          "kinds": {"passed": fake["runs"] - 1, "stall": 1}, "stats": stats})
+                          "kinds": {"passed": fake["runs"] - 1, "stall": 1}, "stats": stats,
+                          "icons": {"runs": fake["runs"], "answered": 1 if rec else 0, "with": 1 if rec else 0,
+                                    "max": 1 if rec else 0, "fulfil_failed": 0}})
     json.dump({"modes": fake["modes"], "pages": letters, "cells": cells, "expected_cells": 2 * len(letters),
                "tryout": {"cells": 2 * len(letters), "left_out": 0, "stops": 0, "tried_twice": 1,
                           "verdicts": {"passed": 2 * len(letters) - 1, "stalled": 1},
                           "kinds": {"passed": 5, "stall": 1, "unrecorded": 1, "fulfil": 1, "error": 1, "odd": 1},
                           "groups": [{"page": x, "mode": fake["modes"][0], "cells": 1, "left_out": 0, "stops": 1,
                                       "verdicts": {"stalled": 1}, "kinds": {"stall": 2},
-                                      "failures": [{"cause": 1, "net": 0, "type": 13, "part": 0, "icon": 1, "tries": 2}]}
+                                      "failures": [{"cause": 1, "net": 0, "type": 13, "part": 0, "icon": 1, "tries": 2}],
+                                      "icons": {"runs": 4, "answered": 3, "with": 2, "max": 2, "fulfil_failed": 1}}
                                      for x in letters + ["Z"]]}},
               open(rest[3], "w"))
 sys.exit(fake.get("exit", {}).get(cmd, 0))
@@ -918,10 +921,14 @@ class StageDFlow(Fakes):
         cells = [s for s in st.samples if s["kind"] == "cell"]
         self.assertEqual([(c["page"], c["rec"], c["rec_class"]) for c in cells],
                          [("A", "live", "live"), ("A", "r1", "R"), ("B", "live", "live"), ("B", "r1", "R")])
-        self.assertEqual([(s["page"], s["build"], s["number"], s["before_target"], s["total"], s["moved"])
+        # each cell's icon requests answered outside the recorded order, as stage_d.cjs's table counts them
+        self.assertEqual([tuple(c["icon_" + k] for k in stage_cd.ICON_COUNTS) for c in cells],
+                         [(2, 0, 0, 0, 0), (2, 1, 1, 1, 0)] * 2)
+        self.assertEqual([tuple(s["icon_" + k] for k in stage_cd.ICON_COUNTS) for s in st.samples if s["kind"] == "tryout_group"],
+                         [(4, 3, 2, 2, 1)] * 2)
+        self.assertEqual([(s["page"], s["build"], s["number"], s["before_target"], s["total"])
                           for s in st.samples if s["kind"] == "recording_icons"],
-                         [("A", "full", 1, 1, 1, 1), ("A", "shell", 1, 0, 0, -1), ("B", "full", 1, 1, 1, 1),
-                          ("B", "shell", 1, 0, 0, -1)])
+                         [("A", "full", 1, 1, 1), ("A", "shell", 1, 0, 0), ("B", "full", 1, 1, 1), ("B", "shell", 1, 0, 0)])
         self.assertFalse(os.path.exists(stage_cd.D_CONFIG))
         self.assertTrue(st.server.stopped)
         st.pg.stop.assert_called()
@@ -1036,6 +1043,7 @@ class StageDFlow(Fakes):
         ok = {"cause": 1, "net": -3, "type": 8, "part": 1, "icon": 0, "match": 1, "wait": 2, "error": 3, "tries": 2}
         many = [ok] * (stage_cd.TRYOUT_FAILED_MAX + 3)
         st.tryout_groups([{"page": "A", "mode": "1", "cells": "x", "verdicts": {"passed": 1}, "kinds": {"stall": 2},
+                           "icons": {"runs": 2, "answered": 1, "with": "a word", "max": 1, "fulfil_failed": 0},
                            "failures": [ok, {"cause": "a word", "tries": None}, "not a row"]},
                           {"page": "A", "mode": "zz", "failures": [ok]},       # a mode outside the table's
                           {"page": "visit-a.har", "mode": "1", "failures": [ok]},  # not a page letter
@@ -1044,6 +1052,9 @@ class StageDFlow(Fakes):
         groups = [s for s in st.samples if s["kind"] == "tryout_group"]
         self.assertEqual([(s["page"], s["cells"], s["verdict_passed"], s["tries_stall"], s["stops"]) for s in groups],
                          [("A", -1, 1, 2, -1), ("B", -1, 0, 0, -1)])
+        # the icon counts as numbers; a group with none has -1 for each
+        self.assertEqual([tuple(s["icon_" + k] for k in stage_cd.ICON_COUNTS) for s in groups],
+                         [(2, 1, -1, 1, 0), (-1, -1, -1, -1, -1)])
         rows = [s for s in st.samples if s["kind"] == "tryout_failed"]
         self.assertEqual(len(rows), stage_cd.TRYOUT_FAILED_MAX)
         self.assertEqual([{k: s[k] for k in ok} for s in rows[:3]],
@@ -1054,17 +1065,15 @@ class StageDFlow(Fakes):
         st = self.st
         st.pages = [{"letter": "A"}, {"letter": "B"}, {"letter": "C"}]
         many = [{"visit": 1, "before_target": 0, "total": 0}] * (stage_cd.RECORDING_ICONS_MAX + 3)
-        st.recording_icons({"A": {"full": [{"rec": "r2", "before_target": 1, "total": 2, "moved": 1}, {"rec": "x", "total": "a word"},
-                                           "no"],
-                                  "shell": [{"visit": 1, "before_target": -1, "total": -1, "moved": 3}]},
+        st.recording_icons({"A": {"full": [{"rec": "r2", "before_target": 1, "total": 2}, {"rec": "x", "total": "a word"}, "no"],
+                                  "shell": [{"visit": 1, "before_target": -1, "total": -1}]},
                             "visit-a.har": {"full": [{"rec": "r1", "before_target": 1, "total": 1}]},  # not a page letter
                             "B": "not a page's counts",
                             "C": {"shell": many}})
-        rows = [(s["page"], s["build"], s["number"], s["before_target"], s["total"], s["moved"])
+        rows = [(s["page"], s["build"], s["number"], s["before_target"], s["total"])
                 for s in st.samples if s["kind"] == "recording_icons"]
-        # a shell visit's icon requests are never moved, whatever its counts say
-        self.assertEqual(rows[:5], [("A", "full", 2, 1, 2, 1), ("A", "full", -1, -1, -1, -1), ("A", "full", -1, -1, -1, -1),
-                                    ("A", "shell", 1, -1, -1, -1), ("C", "shell", 1, 0, 0, -1)])
+        self.assertEqual(rows[:5], [("A", "full", 2, 1, 2), ("A", "full", -1, -1, -1), ("A", "full", -1, -1, -1),
+                                    ("A", "shell", 1, -1, -1), ("C", "shell", 1, 0, 0)])
         self.assertEqual(len(rows), stage_cd.RECORDING_ICONS_MAX)
         self.assertEqual({r[0] for r in rows}, {"A", "C"})
 
@@ -1370,10 +1379,9 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_record_counts_the_icon_requests_of_each_recording_and_of_shell_visits_made_after_it(self):
-        # the recorded visits (full build) are chosen as before, each with its icon requests counted on the recorded
-        # order and then moved to the end of it; then every page is visited twice with the shell build, for its icon
-        # requests only: those visits are not chosen, and one that fails counts -1 without failing the recording or
-        # naming a failed visit
+        # the recorded visits (full build) are chosen as before, each recording kept as it was recorded; then every
+        # page is visited twice with the shell build, for its icon requests only: those visits are not chosen, and one
+        # that fails counts -1 without failing the recording or naming a failed visit
         failed = os.path.join(self.root, "record-failed.json")
         u = "http://127.0.0.1:1"
         fake = """
@@ -1416,39 +1424,85 @@ m.ran.then(() => {
                                       ".map(v => ({ rec: 'r' + (v.visit + 1), visits: [v.visit] })) }; } };\n"})
         self.assertEqual(got["calls"], ["A full 0", "B full 0", "A full 1", "B full 1",
                                         "A shell 0", "B shell 0", "A shell 1", "B shell 1"])
-        # only the recorded visits are chosen from, each with its icon requests at the end of its order, in their own
-        # order, every other request keeping its order
+        # only the recorded visits are chosen from, each in its recorded order
         self.assertEqual(got["chose"], [[["/in", "/favicon.ico"], []],
-                                        [["/in", "/b", "/favicon.ico", "/i.png", "/favicon.ico"], ["/in", "/i.png"]]])
-        # the chosen recording's file holds the new order: every entry, in the file's own order, renumbered
-        self.assertEqual(got["b1"], [[4, "/favicon.ico"], [1, "/b"], [3, "/i.png"], [2, "/favicon.ico"], [0, "/in"]])
+                                        [["/in", "/favicon.ico", "/i.png", "/b", "/favicon.ico"], ["/in", "/i.png"]]])
+        # the chosen recording's file is the recorded one, unchanged
+        self.assertEqual(got["b1"], [[4, "/favicon.ico"], [3, "/b"], [2, "/i.png"], [1, "/favicon.ico"], [0, "/in"]])
         self.assertFalse(got["failed"])
         c = lambda before, total, **k: {**k, "before_target": before, "total": total}
         self.assertEqual(got["rec"]["icons"], {
-            # A has no target: every icon request counts as before it; its one icon request was last already, so none
-            # moved; A's second visit recorded nothing, so the stand-in's choice gives it no recording
-            "A": {"full": [c(1, 1, rec="r1", moved=0)], "shell": [c(0, 0, visit=1), c(0, 0, visit=2)]},
-            # B, counted on the recorded order: the default and the declared icon before the target (both moved), the
-            # default once more after it (last already); its second recording has no target document
-            "B": {"full": [c(2, 3, rec="r1", moved=2), c(-1, 1, rec="r2", moved=0)],
+            # A has no target: every icon request counts as before it; A's second visit recorded nothing, so the
+            # stand-in's choice gives it no recording
+            "A": {"full": [c(1, 1, rec="r1")], "shell": [c(0, 0, visit=1), c(0, 0, visit=2)]},
+            # B, counted on the recorded order: the default and the declared icon before the target, the
+            # default once more after it; its second recording has no target document
+            "B": {"full": [c(2, 3, rec="r1"), c(-1, 1, rec="r2")],
                   "shell": [c(0, 0, visit=1), c(-1, -1, visit=2)]}})
 
-    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
-    def test_with_icons_moved_to_the_end_the_ordered_replay_does_not_wait_for_icons_the_browser_asks_for_late(self):
-        # slice 4's own ordered replay (its lib.js, on a stepped clock as its tests use) answers a recording where the
-        # browser asked for its icons between the page's own requests. A browser that never asks for them stalls the
-        # replay on the recorded order and passes once they are at the end; one that asks for them early passes both
-        # ways, with every request answered
+    def stand_in_browser(self):
+        """A stand-in harness lib.js for stage_d_cjs: slice 4's own orderedReplay (its lib.js,
+        Playwright stubbed; also as slice4Replay, which stage D does not replace), and a browser
+        whose pages try their routes as Playwright's do (the one registered last first,
+        route.fallback() to the one before). page.ask(path, after) sends a request through
+        them (and the context's request events) and runs AFTER once it is answered; page.log
+        holds each answer and abort, page.answers each answer given with a body (path, status, headers,
+        body in base64); with page.fulfilFails set, an answer fails."""
         lib_js = os.path.join(SLICE, "..", "browser-determinism", "harness", "lib.js")
-        got = self.stage_d_cjs("""
-process.exit = () => {};
-const Module = require('module'), load = Module._load;
+        return """
+const fs = require('fs'), { EventEmitter } = require('events'), Module = require('module'), load = Module._load;
 Module._load = function (r, ...a) { return r === 'playwright' ? { chromium: {} } : load.call(this, r, ...a); };
-const R = require(%r), fs = require('fs'), u = 'http://127.0.0.1:1';
-const e = (a, t, p, text) => ({ _arrival: a, _resourceType: t, time: 10, request: { method: 'GET', url: u + p },
+const R = require(%r), BASE = 'http://127.0.0.1:1';
+function newPage(ctx) {
+  const routes = [], page = { context: () => ctx, log: [], answers: [] };
+  page.route = async (url, handler) => { routes.push(handler); };
+  page.routeFromHAR = async file => {  // answers a recorded URL at once, aborts any other
+    const urls = JSON.parse(fs.readFileSync(file, 'utf8')).log.entries.map(e => e.request.url);
+    routes.push(r => (urls.includes(r.request().url()) ? r.fulfill({ status: 200 }) : r.abort()));
+  };
+  page.ask = (p, after) => {
+    const req = { method: () => 'GET', url: () => BASE + p, resourceType: () => 'other', redirectedFrom: () => null,
+      failure: () => ({ errorText: 'net::ERR_ABORTED' }), frame: () => ({ page: () => page }) };
+    ctx.emit('request', req);
+    const at = i => routes[i]({ request: () => req, fallback: async () => at(i - 1),
+      fulfill: async a => { if (page.fulfilFails) throw new Error('closed'); page.log.push(p);
+        if (a && a.body !== undefined) page.answers.push([p, a.status, a.headers, Buffer.from(a.body).toString('base64')]); ctx.emit('requestfinished', req); if (after) after(); },
+      abort: async () => { page.log.push('abort ' + p); ctx.emit('requestfailed', req); } }, req);
+    at(routes.length - 1);
+  };
+  return page;
+}
+module.exports = { PAGES: {}, BASE, NAV_VT_MS: 1, launchOptions: () => ({}), orderedReplay: R.orderedReplay,
+  slice4Replay: R.orderedReplay, ORDER_WAIT_MS: R.ORDER_WAIT_MS,
+  chromium: { launch: async () => ({ close: async () => {}, newContext: async () => {
+    const c = new EventEmitter(); c.close = async () => {}; c.addCookies = async () => {}; c.newPage = async () => newPage(c); return c; } }) } };
+""" % lib_js
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_icon_requests_are_answered_outside_the_order_so_a_login_page_that_waits_for_its_icon_does_not_deadlock(self):
+        # slice 4's own ordered replay (its lib.js, on a stepped clock as its tests use) behind stage D's page routes,
+        # on a stand-in page whose routes are tried as Playwright's are (the one registered last first, fallback to the
+        # one before); the flow is stage D's own (sessionFlow: untilQuiet, then the target). The full-build page asks
+        # for its login icon as the login page loads; the shell page never asks for it.
+        # - a12885b's order (the icon moved after the target) with no icon route: the icon answer waits for the target,
+        #   and the flow asks for the target only once the icon is done, so the replay stalls on the target, never
+        #   requested until the stall aborts the held icon
+        # - the recorded order with no icon route (before a12885b): the shell page never asks for the icon the order
+        #   waits for, and stalls on it
+        # - with stage D's routes, in either order and with Playwright's HAR replay: every request answered, the icon
+        #   at once by stage D's route and counted, nothing for the shell page to count
+        session = os.path.join(self.root, "session.json")
+        with open(session, "w") as f:
+            json.dump([], f)
+        lib = self.stand_in_browser()
+        got = self.stage_d_cjs("""
+process.exit = () => {}; // the discover command, run at load, has no driver in this stand-in harness
+const fs = require('fs'), L = require(require('path').join(JSON.parse(fs.readFileSync(cfg, 'utf8')).harness, 'lib'));
+const e = (a, t, p, text) => ({ _arrival: a, _resourceType: t, time: 10, request: { method: 'GET', url: L.BASE + p },
   response: { status: 200, headers: [], content: text ? { text } : {} } });
-const recorded = () => ({ log: { entries: [e(0, 'document', '/in', '<link rel=icon href=/i.png>'), e(1, 'other', '/favicon.ico'),
-  e(2, 'script', '/app.js'), e(3, 'other', '/i.png'), e(4, 'document', '/b')] } });
+const login = e(0, 'document', '/in', '<link rel=icon href=/i.png>');
+const orders = { recorded: [login, e(1, 'other', '/i.png'), e(2, 'script', '/app.js'), e(3, 'document', '/b')],
+  a12885b: [login, e(1, 'script', '/app.js'), e(2, 'document', '/b'), e(3, 'other', '/i.png')] };
 function steppedClock() {  // as slice 4's test/replay-queue.js
   let now = 0, ids = 0; const timers = new Map();
   const clock = { now: () => now, setTimeout: (fn, ms) => { const id = ++ids; timers.set(id, { at: now + Math.max(0, ms || 0), fn, id }); return id; }, clearTimeout: id => timers.delete(id) };
@@ -1460,32 +1514,97 @@ function steppedClock() {  // as slice 4's test/replay-queue.js
   }
   return { clock, run };
 }
-// the stand-in browser: the login page, then its script (and, early, both icons), then the target once the script runs
-async function replay(har, early) {
-  const f = out + '.har'; fs.writeFileSync(f, JSON.stringify(har));
-  const k = steppedClock(), rp = R.orderedReplay(f, { clock: k.clock }), got = [];
-  const after = { '/in': () => { if (early) { ask('/favicon.ico'); ask('/i.png'); } ask('/app.js'); }, '/app.js': () => ask('/b') };
-  const ask = p => rp.handler({ fulfill: async () => { got.push(p); if (after[p]) after[p](); }, abort: async () => { got.push('abort ' + p); } },
-    { method: () => 'GET', url: () => u + p });
-  ask('/in');
-  await k.run(3 * R.ORDER_WAIT_MS); rp.stop();
-  return { kind: rp.failureKind(), got };
+// one visit: the login page, then its script (and, in the full build, its icon), then the target once it is quiet
+async function visit(build, order, how) {
+  const f = out + '.har'; fs.writeFileSync(f, JSON.stringify({ log: { entries: orders[order] } }));
+  const k = steppedClock(), counts = { answered: 0, fulfil_failed: 0 };
+  const page = await (await (await L.chromium.launch()).newContext()).newPage();
+  let replay = null;
+  await m.iconRun.run(counts, async () => {
+    if (how === 'har') await page.routeFromHAR(f, { url: /127\\.0\\.0\\.1/ });
+    else { replay = (how === 'fix' ? L.orderedReplay : L.slice4Replay)(f, { clock: k.clock }); await page.route(/127\\.0\\.0\\.1/, replay.handler); }
+  });
+  page.ask('/in', () => { if (build === 'full') page.ask('/i.png'); page.ask('/app.js'); });
+  let done = false;
+  const flow = L.PAGES.B.flow(page, { nav: async u => page.ask(new URL(u).pathname) }).then(() => { done = true; });
+  for (let i = 0; i < 200 && !done; i++) { await k.run(100); await new Promise(r => setTimeout(r, 5)); }
+  await flow; await k.run(1000);
+  if (replay) replay.stop();
+  return { kind: replay ? replay.failureKind() : null, failure: replay && replay.failure() ? replay.failure().split(L.BASE).join('') : null,
+    log: page.log, answered: counts.answered };
 }
 (async () => {
-  const moved = recorded(), n = m.moveIcons(moved), r = {};
-  for (const early of [false, true]) r[early ? 'early' : 'never'] = { recorded: await replay(recorded(), early), moved: await replay(moved, early) };
-  console.log(JSON.stringify({ n, r }));
+  const r = {};
+  for (const [build, order, how] of [['full', 'a12885b', 'slice4'], ['shell', 'a12885b', 'slice4'], ['shell', 'recorded', 'slice4'],
+    ['full', 'recorded', 'fix'], ['full', 'a12885b', 'fix'], ['shell', 'recorded', 'fix'], ['full', 'recorded', 'har']])
+    r[[build, order, how].join(' ')] = await visit(build, order, how);
+  console.log(JSON.stringify(r));
 })();
-""" % lib_js)
-        self.assertEqual(got["n"], 2)
-        never, early = got["r"]["never"], got["r"]["early"]
-        self.assertEqual(never["recorded"], {"kind": "stall", "got": ["/in", "abort /app.js"]})
-        self.assertEqual(never["moved"], {"kind": None, "got": ["/in", "/app.js", "/b"]})
-        for how in ("recorded", "moved"):
-            self.assertIsNone(early[how]["kind"])
-            self.assertEqual(sorted(early[how]["got"]), ["/app.js", "/b", "/favicon.ico", "/i.png", "/in"])
-        # moved, the icons are answered last, after the page's own requests
-        self.assertEqual(early["moved"]["got"], ["/in", "/app.js", "/b", "/favicon.ico", "/i.png"])
+""", lib=lib, session_file=session,
+            pages=[{"letter": "A", "path": "/in"}, {"letter": "B", "path": "/in", "target": "/b"}])
+        stall = "replay: GET %s (%s), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
+        self.assertEqual(got["full a12885b slice4"], {"kind": "stall", "failure": stall % ("/b", "document"),
+                                                      "log": ["/in", "/app.js", "abort /i.png", "abort /b"], "answered": 0})
+        self.assertEqual(got["shell a12885b slice4"], {"kind": None, "failure": None, "log": ["/in", "/app.js", "/b"], "answered": 0})
+        self.assertEqual(got["shell recorded slice4"], {"kind": "stall", "failure": stall % ("/i.png", "other"),
+                                                        "log": ["/in", "abort /app.js", "abort /b"], "answered": 0})
+        for order in ("recorded", "a12885b"):
+            self.assertEqual(got["full %s fix" % order], {"kind": None, "failure": None, "log": ["/in", "/i.png", "/app.js", "/b"],
+                                                           "answered": 1})
+        self.assertEqual(got["shell recorded fix"], {"kind": None, "failure": None, "log": ["/in", "/app.js", "/b"], "answered": 0})
+        self.assertEqual(got["full recorded har"], {"kind": None, "failure": None, "log": ["/in", "/i.png", "/app.js", "/b"],
+                                                    "answered": 1})
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_each_run_logs_its_own_icon_counts_while_runs_overlap_and_when_one_fails(self):
+        # run.js runs its jobs at once; each run's icon requests must count for that run alone, a run that throws must
+        # still be logged, an icon recorded once and asked for twice goes to the harness's route the second time, and
+        # an answer that cannot be given is counted apart
+        u = "http://127.0.0.1:1"
+        har = os.path.join(self.root, "r1.har")
+        with open(har, "w") as f:
+            json.dump({"log": {"entries": [{"_arrival": a, "_resourceType": t, "request": {"method": "GET", "url": u + p},
+                                            "response": {"status": status, "headers": headers, "content": content}}
+                                           for a, t, p, status, headers, content in (
+                (0, "document", "/in", 200, [], {"text": "<link rel=icon href=/i.png>"}),
+                (1, "other", "/favicon.ico", 404, [{"name": "Content-Type", "value": "text/plain"}], {"text": "no"}),
+                (2, "other", "/i.png", 200, [{"name": "Content-Type", "value": "image/png"}, {"name": "Content-Length", "value": "3"},
+                                             {"name": "Date", "value": "x"}, {"name": "Connection", "value": "close"}],
+                 {"text": "AAEC", "encoding": "base64"}))]}}, f)
+        icon_log = os.path.join(self.root, "icons.jsonl")
+        run_one = """
+const L = require('./lib'), tick = () => new Promise(r => setTimeout(r, 5));
+module.exports = { runOne: async job => {
+  const page = await (await (await L.chromium.launch()).newContext()).newPage();
+  page.fulfilFails = !!job.fails;
+  await page.routeFromHAR(job.harFile, { url: /127\\.0\\.0\\.1/ });
+  for (const p of job.asks) { await tick(); page.ask(p); }
+  await tick();
+  if (job.throws) throw new Error('a failed run');
+  return { log: page.log, answers: page.answers };
+} };
+"""
+        run_js = """
+const { runOne } = require('./run-one'), fs = require('fs');
+const job = (run, outRoot, asks, x = {}) => ({ page: 'B', mode: '2', rec: 'r1', run, outRoot, harFile: %r, asks, ...x });
+Promise.all([runOne(job(0, '/x/runs/tryout', ['/in', '/i.png', '/favicon.ico', '/i.png'])),
+  runOne(job(1, '/x/runs/tryout-2', ['/in', '/i.png'])), runOne(job(2, '/x/runs', ['/in'])),
+  runOne(job(3, '/x/runs', ['/favicon.ico'], { throws: true })).catch(() => 'threw'),
+  runOne(job(4, '/x/runs', ['/i.png'], { fails: true }))])
+  .then(r => console.log(JSON.stringify({ logs: r.map(x => x.log || x), answers: r[0].answers, icons: fs.readFileSync(%r, 'utf8') })));
+""" % (har, icon_log)
+        got = self.stage_d_cjs("", lib=self.stand_in_browser(), command="run", icon_log=icon_log,
+                               modules={"run-one.js": run_one, "run.js": run_js})
+        # the harness's route (the stand-in HAR replay) answered the second /i.png of run 0
+        self.assertEqual(got["logs"], [["/in", "/i.png", "/favicon.ico", "/i.png"], ["/in", "/i.png"], ["/in"], "threw", []])
+        # each icon answered with its recorded status, headers (less those the answer's own body sets) and body
+        self.assertEqual(got["answers"], [["/i.png", 200, {"Content-Type": "image/png"}, "AAEC"],
+                                          ["/favicon.ico", 404, {"Content-Type": "text/plain"}, "bm8="]])
+        rows = sorted((json.loads(x) for x in got["icons"].splitlines()), key=lambda r: r["run"])
+        row = lambda run, set_, answered, failed=0: {"set": set_, "page": "B", "mode": "2", "rec": "r1", "run": run,
+                                                     "answered": answered, "fulfil_failed": failed}
+        self.assertEqual(rows, [row(0, "tryout", 2), row(1, "tryout-2", 1), row(2, "runs", 0), row(3, "runs", 1),
+                                row(4, "runs", 1, 1)])
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_a_failed_visit_records_each_failed_request_as_numbers_and_whether_its_context_was_closing(self):
@@ -1606,23 +1725,34 @@ process.exit = c => console.log(JSON.stringify({ exit: c, failed: require('fs').
             cell("A", "4v", "stalled", {"stall": 2}),  # left out: a stall under virtual time
             cell("B", "2o", "stalled", {"stall": 2}),  # stops: a stall in a mode outside slice 4's stall modes
             cell("B", "4v", "other", {"error": 1, "unrecorded": 1}, first={"counts": {"error": 2}})]}))
+        # each run's icon counts (countIcons): three tries of B 2o over both sets, and one long run of it
+        icon_log = os.path.join(self.root, "icons.jsonl")
+        run = lambda set_, n, answered, failed=0: json.dumps({"set": set_, "page": "B", "mode": "2o", "rec": "r1", "run": n,
+                                                              "answered": answered, "fulfil_failed": failed})
+        write(icon_log, "\n".join([run("tryout", 0, 1), run("tryout-2", 0, 2, 1), run("tryout", 1, 0), run("runs", 0, 1)]) + "\n")
+        write(os.path.join(runs, "runs.jsonl"), json.dumps({"page": "B", "mode": "2o", "rec": "r1", "class": "R", "run": 0}) + "\n")
         out = os.path.join(self.root, "table.json")
         got = self.stage_d_cjs("m.table(%r, %r, %r, %r); console.log(require('fs').readFileSync(%r, 'utf8'));"
                                % (runs, tryout, har, out, out), lib=lib, command="run",
                                modules={"cells.js": cells_js, "table.js": "module.exports = { stats: () => ({}) };\n",
-                                        "run.js": ""},
+                                        "run.js": "", "run-one.js": "module.exports = { runOne: async () => ({}) };\n"},
+                               icon_log=icon_log,
                                pages=[{"letter": "A", "path": "/login"}, {"letter": "B", "path": "/login", "target": "/b"}])
         f = lambda cause, net, type_, part, icon, tries, match=-1, wait=-1, error=-1: {
             "cause": cause, "net": net, "type": type_, "part": part, "icon": icon, "match": match, "wait": wait, "error": error,
             "tries": tries}
-        g = lambda page, mode, left_out, stops, verdicts, kinds, failures: {
+        icons = lambda runs=0, answered=0, with_=0, max_=0, failed=0: {
+            "runs": runs, "answered": answered, "with": with_, "max": max_, "fulfil_failed": failed}
+        g = lambda page, mode, left_out, stops, verdicts, kinds, failures, counted=icons(): {
             "page": page, "mode": mode, "cells": 1, "left_out": left_out, "stops": stops, "verdicts": verdicts,
-            "kinds": kinds, "failures": failures}
+            "kinds": kinds, "failures": failures, "icons": counted}
+        # the long run's icon counts go to its cell, not to the tryout's group
+        self.assertEqual([(c["page"], c["mode"], c["icons"]) for c in got["cells"]], [("B", "2o", icons(1, 1, 1, 1))])
         self.assertEqual(got["tryout"]["groups"], [
             g("A", "2o", 0, 0, {"passed": 1}, {"passed": 3, "error": 1}, [f(4, -2, 2, 0, 0, 1), f(1, 0, 2, -1, -1, 1)]),
             g("A", "4v", 1, 0, {"stalled": 1}, {"stall": 2}, [f(1, 0, 2, 0, 0, 2), f(1, 0, 5, -1, 0, 1)]),
             g("B", "2o", 0, 1, {"stalled": 1}, {"stall": 2}, [f(1, 0, 2, 0, 0, 1), f(1, 0, 8, 1, 0, 1), f(1, 0, 13, 0, 1, 2),
-                                                               f(1, 0, 13, 0, 0, 1)]),
+                                                               f(1, 0, 13, 0, 0, 1)], icons(3, 3, 2, 2, 1)),
             g("B", "4v", 0, 1, {"other": 1}, {"error": 3, "unrecorded": 1},
               [f(5, 0, 0, -1, -1, 1), f(0, 0, 0, -1, -1, 1, error=0), f(9, -3, 0, -1, -1, 1), f(2, 0, 0, -1, 0, 2, match=0),  # with the other method's
                f(2, 0, 8, 1, 0, 1, match=1), f(2, 0, 1, 1, 0, 1, match=2),

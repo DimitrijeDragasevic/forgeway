@@ -477,26 +477,17 @@ One server run, from a fresh copy, serves the whole stage:
    flight after 5 s is a time-out (exit 7, or a failed run in the runs).
 2. **Visits.** Each page is visited live 5 times in a quick run and 40 in a full one,
    pages interleaved, each recorded as a HAR file as slice 4's `record-har.js` does.
-   In each visit the browser's own icon requests (Chromium's default `/favicon.ico`
-   and each icon a recorded document declares) are then moved to the end of its
-   recorded order, in their own order, every other request keeping its place; no
-   request is removed. The browser makes them on its own schedule, not the page's:
-   left among the page's requests, the ordered replay holds the page's later answers
-   until the browser asks for the icon, and a replay whose browser asks later
-   stalls. At the end, the one side effect is that an icon answer can still wait
-   there for a request the replay never makes, a stall that names that icon request;
-   it cannot hide a failure of the page's own requests. Playwright's HAR replay does
-   not use the recorded order, so its modes are not changed by the move. Slice 4's
-   `recordings.js` then sorts the visits by request order and chooses the recordings
-   the replay modes answer from; every page needs one (`recordings_made`). Then each
-   page is visited twice more the same way with the headless shell build; those
-   visits are not chosen or replayed. A `recording_icons` sample per recording
+   Slice 4's `recordings.js` then sorts the visits by request order and chooses the
+   recordings the replay modes answer from; every page needs one (`recordings_made`).
+   Then each page is visited twice more the same way with the headless shell build;
+   those visits are not chosen or replayed. A `recording_icons` sample per recording
    (`build` full, its number) and per shell visit (`build` shell, its number) counts
-   the icon requests in it, in recorded order before the move: before the target's
-   document (`before_target`: every one on a page without a target, -1 when the
-   target's document is missing), in all (`total`), and how many the move put after
-   a request recorded later (`moved`; -1 for a shell visit). A shell visit that fails
-   counts -1.
+   the browser's own icon requests in it (Chromium's default `/favicon.ico` and each
+   icon a recorded document declares): before the target's document
+   (`before_target`: every one on a page without a target, -1 when the target's
+   document is missing) and in all (`total`). A shell visit that fails counts -1.
+   The recordings keep these requests, but the replay modes answer them apart
+   (below, "The browser's own icon requests").
 3. **Tryout.** Slice 4's `run.js tryout`, 2 tries per cell in a quick run and 3 in a
    full one, judged by its `cells.js`: a cell whose every try stalled in a mode with
    virtual time and the ordered replay (4v, 4, 5) is left out of the long runs; a
@@ -521,9 +512,38 @@ One server run, from a fresh copy, serves the whole stage:
    call, 0 none named. For an error no cause names, `error` is its entry in the list
    of error kinds in `stage_d.cjs`, 0 for none. Each of the three is -1 for any
    other cause. All of these are numbers.
+   A `tryout_group` sample also has the group's icon counts (below).
 4. **Long runs.** Slice 4's `run.js long`, 2 runs per cell in a quick run and 100 in a
    full one, for every page, mode and recording the tryout kept. Every kept cell must
-   have run, with every run (`runs_complete`).
+   have run, with every run (`runs_complete`). Each `cell` sample has the cell's icon
+   counts (below).
+
+**The browser's own icon requests.** The browser asks for the page's icon on its own schedule, not the page's, so its place
+in a recorded order says nothing about when a replay's browser will ask for it. Left in
+the order, the ordered replay holds every later answer until the icon is asked for, and
+a page whose flow waits for its icon before navigating (as every flow does: it leaves
+the login page only once nothing is in flight) deadlocks; a build that never asks for
+the icon (the headless shell) stalls on it instead. So in every mode, build, page and
+recording, `stage_d.cjs` answers each recorded icon request at once from the
+recording, outside the order:
+
+- the ordered replay is given the recording without its icon entries, so the order
+  holds only the page's own requests;
+- on each page the harness makes, a route of `stage_d.cjs` registered after the
+  harness's own (Playwright tries the last one first) answers a request with the method
+  and URL of a recorded icon entry, once per entry, and passes every other request on
+  to the harness's route unchanged: the ordered replay, or Playwright's HAR replay;
+- the wait for quiet before leaving the login page is unchanged, so it still waits on
+  every request of the page, icons included.
+
+A build that never asks for the icon has nothing held and nothing answered. Each run
+logs how many icon requests were answered this way and how many of those answers could
+not be given (the request was gone); a `tryout_group` sample per page and mode, and a
+`cell` sample per long cell, count over its runs: `icon_runs` (runs logged),
+`icon_answered` (icon requests answered), `icon_with` (runs with at least one),
+`icon_max` (the most in one run) and `icon_fulfil_failed` (answers not given); -1 for a
+value that is not a number. Slice 4's files are unchanged; `stage_d.cjs` wraps its
+`orderedReplay`, `runOne` and the pages its modules make.
 
 The modes are slice 4's (its README, "Modes"), with its harness unchanged; only its
 pages are replaced by the session's. `summary.md` gives the pages and their visits by
