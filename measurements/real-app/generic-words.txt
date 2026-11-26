@@ -1,8 +1,8 @@
 # Computing words that /usr/share/dict/words lacks. The leak check does not look for
-# a catalog name or path segment that is one of these, or a regular inflection of one
-# (README, "The leak check"). One word per line, compared after lower-casing and removing
-# "_" and "-"; a line starting with "#" is a comment. Only words any application may
-# use belong here, never a name of one application.
+# a catalog name or path segment that is one of these, the plural of one, or a key
+# named after one (README, "The leak check"). One word per line, compared after
+# lower-casing and removing "_" and "-"; a line starting with "#" is a comment. Only
+# words any application may use belong here, never a name of one application.
 api
 async
 auth

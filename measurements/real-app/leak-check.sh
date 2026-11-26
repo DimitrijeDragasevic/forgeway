@@ -50,14 +50,12 @@
 #   A catalog name or path segment is checked when it has at least 4 characters, is
 #   not an ordinary word and is not on the allow list (compared the same way); it is
 #   found anywhere, inside other letters too. A name is an ordinary word when it, as
-#   written or compared, or a regular inflection of it, is in /usr/share/dict/words
-#   or in generic-words.txt, the computing words that list lacks. The inflections
-#   taken off are "s", "es", "ed", "ing", "er" and "est", with a final "e" put back,
-#   "ies", "ied", "ier" and "iest" read as a "y", and a doubled last consonant read
-#   once, each leaving a stem of 3 or more letters. A key named after an ordinary
-#   word, that word followed by "id" or "ids", is ordinary too. Otherwise only the
-#   whole name is looked up, so a compound of an ordinary word and other letters is
-#   checked.
+#   written or compared, or the plural of one (without a trailing "s" or "es", each
+#   tried, leaving 3 or more letters), is in /usr/share/dict/words or in
+#   generic-words.txt, the computing words that list lacks. A key named after an
+#   ordinary word, that word followed by "id" or "ids", is ordinary too. No other
+#   inflection is taken off, and otherwise only the whole name is looked up, so a
+#   compound of an ordinary word and other letters is checked.
 # --exclude skips files under DIR: the sample's own profile and application, which
 # define the names they use. Nothing else is skipped; a file that cannot be read fails
 # the check.
@@ -183,15 +181,11 @@ perl -e '
   my %dict;
   open my $d, "<", $dict or die; while (<$d>) { chomp; $dict{lc $_} = 1 } close $d;
   open my $g, "<", $generic or die; while (<$g>) { chomp; $dict{norm($_)} = 1 if length && !/^#/ } close $g;
-  # A word and the stems a regular inflection leaves.
-  my @inflections = ([qr/^(.+)s$/, ""], [qr/^(.+)es$/, ""], [qr/^(.+)ed$/, ""], [qr/^(.+)ed$/, "e"],
-    [qr/^(.+)ing$/, ""], [qr/^(.+)ing$/, "e"], [qr/^(.+)er$/, ""], [qr/^(.+)er$/, "e"],
-    [qr/^(.+)est$/, ""], [qr/^(.+)est$/, "e"], [qr/^(.+)ies$/, "y"], [qr/^(.+)ied$/, "y"],
-    [qr/^(.+)ier$/, "y"], [qr/^(.+)iest$/, "y"], [qr/^(.+([b-df-hj-np-tv-z]))\2(?:ed|ing|er|est)$/, ""]);
+  # A word on either list, or the plural of one: both the "s" and the "es" stem are tried.
   sub word {
     my $w = shift;
     return 1 if $dict{$w};
-    for (@inflections) { my ($re, $add) = @$_; return 1 if $w =~ $re && length($1) >= 3 && $dict{"$1$add"} }
+    for my $end ("s", "es") { return 1 if $w =~ /^(.{3,})$end$/ && $dict{$1} }
     return 0;
   }
   # A key named after an ordinary word ("<word>_id") tells no more than the word.
