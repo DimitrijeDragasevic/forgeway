@@ -1116,12 +1116,32 @@ class StageDFlow(Fakes):
     def test_the_summary_variants_run_every_line_of_its_writer(self):
         self.run_stage()
         variants = [(self.st.samples, self.st.checks), ([], [])]
-        self.assertEqual(missed_lines(stage_cd.summary_d, variants, helpers=[stage_cd._icon_table]), [])
+        self.assertEqual(missed_lines(stage_cd.summary_d, variants, helpers=[stage_cd._icon_table, stage_cd._known_count,
+                                                                             stage_cd._fields_found, stage_cd._landing_check]), [])
         text = stage_cd.summary_d(self.st.samples, self.st.checks, "quick")
         # the fake's long cell of a recording: one icon answered as type 13 (other), one of type 3 (image) passed on;
         # a tryout group: three answered as type 13, none passed on
         self.assertIn(f"| long | A | {MODE_KEYS[-1]} | r1 | 2 | 1 | 1 | 1 | 0 | 13: 1 | 3: 1 |", text)
         self.assertIn(f"| tryout | A | {MODE_KEYS[0]} | all | 4 | 3 | 2 | 2 | 1 | 13: 3 | none |", text)
+
+
+class SummaryPages(unittest.TestCase):
+    def test_the_pages_table_says_how_each_target_is_checked_and_shows_a_missing_count_as_unknown(self):
+        # the landing check compares password fields only where discovery counted none at the target; elsewhere the
+        # URL alone is checked, and a count discovery did not take (-1, missing, not a number) is unknown, not "no"
+        page = lambda letter, logged_in, **k: {"kind": "page", "page": letter, "logged_in": logged_in, "body_chars": 5, **k}
+        samples = [page("A", 0, off_target=0, password_fields=1), page("B", 1, off_target=0, password_fields=0),
+                   page("C", 1, off_target=1, password_fields=2), page("D", 1, off_target=-1, password_fields=-1),
+                   page("E", 1), page("F", 1, off_target=True, password_fields="0")]
+        text = stage_cd.summary_d(samples, [], "quick")
+        rows = [line.split(" | ")[:5] for line in text.splitlines() if line[:4] in ("| A ", "| B ", "| C ", "| D ", "| E ", "| F ")]
+        self.assertEqual(rows, [["| A", "no", "no target", "none", "no"],
+                                ["| B", "yes", "0", "URL and password field", "no"],
+                                ["| C", "yes", "2", "URL only", "yes"],
+                                ["| D", "yes", "unknown", "unknown", "unknown"],
+                                ["| E", "yes", "unknown", "unknown", "unknown"],
+                                ["| F", "yes", "unknown", "unknown", "unknown"]])
+        self.assertIn("A signed-out view that keeps the target's URL and shows no password field passes either check", text)
 
 
 def missed_lines(fn, variants, helpers=()):
@@ -1563,12 +1583,12 @@ function steppedClock() {  // as slice 4's test/replay-queue.js
 }
 // one visit: the login page, then its script (and, in the full build, its icon), then the target once it is quiet;
 // the logo page's script and then its image, and in the full build the browser's icon fetch first. With failIcon,
-// the answer to the full build's icon fetch fails.
+// the answer to the full build's icon fetch fails, and endedAt is the stepped clock's time when the flow ended.
 async function visit(build, order, how, failIcon) {
   const f = out + '.har'; fs.writeFileSync(f, JSON.stringify({ log: { entries: orders[order] } }));
   const k = steppedClock(), counts = { answered: 0, fulfil_failed: 0, matched: {}, passed: {} };
   const page = await (await (await L.chromium.launch()).newContext()).newPage();
-  if (failIcon) { page.fulfilFails = '/i.png'; m.quiet.limitMs = 300; }  // the icon stays in flight: the quiet wait ends
+  if (failIcon) page.fulfilFails = '/i.png';
   let replay = null;
   await m.iconRun.run(counts, async () => {
     if (how === 'har') await page.routeFromHAR(f, { url: /127\\.0\\.0\\.1/ });
@@ -1583,16 +1603,15 @@ async function visit(build, order, how, failIcon) {
       page.ask('/app.js', null, 'script');
     } else { if (build === 'full') page.ask('/i.png'); page.ask('/app.js', null, 'script'); }
   }, 'document');
-  let done = false, error = null;
+  let done = false, error = null, endedAt = null;
   const flow = L.PAGES.B.flow(page, { nav: async u => { page.at = u; page.ask(new URL(u).pathname, null, 'document'); } })
-    .catch(e => { error = e.name; }).then(() => { done = true; });
+    .catch(e => { error = e.name; }).then(() => { done = true; endedAt = k.clock.now(); });
   for (let i = 0; i < 200 && !done; i++) { await k.run(100); await new Promise(r => setTimeout(r, 5)); }
   await flow; await k.run(1000);
   if (replay) replay.stop();
-  m.quiet.limitMs = 15000;
   return { kind: replay ? replay.failureKind() : null, failure: replay && replay.failure() ? replay.failure().split(L.BASE).join('') : null,
     log: page.log, answered: counts.answered, matched: counts.matched, passed: counts.passed, fulfil_failed: counts.fulfil_failed,
-    ...(error ? { error } : {}), ...(order === 'logo' ? { imageAt } : {}) };
+    ...(error ? { error } : {}), ...(order === 'logo' ? { imageAt } : {}), ...(failIcon ? { endedAt } : {}) };
 }
 (async () => {
   const r = {};
@@ -1626,12 +1645,17 @@ async function visit(build, order, how, failIcon) {
         self.assertEqual(got["shell logo fix"], {"kind": None, "failure": None, "log": ["/in", "/app.js", "/logo.png", "/b"],
                                                  **none, "passed": {"3": 1}, "imageAt": 3000})
         # an icon answer that cannot be given fails the run: with the ordered replay as its own failure, of kind
-        # fulfil (run-one.js classes the run by it); with the HAR replay the request is aborted, a failed request
+        # fulfil (run-one.js classes the run by it); with the HAR replay as a failed request. In both the request is
+        # aborted, so it ends at once: the quiet wait (its limit 15 s) does not run out, and the flow ends within the
+        # recording's own 1.2 s or so on the stepped clock, as the same visit whose icon was answered does (a request
+        # left in flight would end it past 15 s); the clock steps 100 ms against real time, so the bound is 2 s
         failed = {"answered": 1, "matched": {"13": 1}, "passed": {}, "fulfil_failed": 1}
+        ended = {k: got[k].pop("endedAt") for k in ("full recorded fix fails", "full recorded har fails")}
         self.assertEqual(got["full recorded fix fails"], {"kind": "fulfil", "failure": "replay: fulfil failed for GET /i.png: closed",
-                                                          "log": ["/in", "/app.js"], **failed, "error": "TimeoutError"})
+                                                          "log": ["/in", "abort /i.png", "/app.js", "/b"], **failed})
         self.assertEqual(got["full recorded har fails"], {"kind": None, "failure": None, "log": ["/in", "/app.js", "abort /i.png", "/b"],
                                                           **failed})
+        self.assertTrue(all(isinstance(v, int) and v <= 2000 for v in ended.values()), ended)
 
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
     def test_a_login_answer_the_replay_holds_fails_as_the_replays_stall_before_the_quiet_wait_times_out(self):
@@ -2047,13 +2071,14 @@ L.app.drift = '/d';   // and D's reaches its target, then lands on the login pag
 const outcome = (e, step) => (e ? { step, off: String(e.message).startsWith('the visit did not reach its target signed in') ? 1 : 0,
   exit: m.exitCodeOf(e), cause: m.tryFailure(String(e.message) + '\\n', 'no recording', '/b').cause } : 'passed');
 // a run (run-one.js: the flow, then the capture) or a recorded visit (record-har.js: the flow, then the context's close)
-async function visit(x, end, drift) {
+async function visit(x, end, drift, brief) {
   const ctx = await (await L.chromium.launch()).newContext(), page = await ctx.newPage(), t = L.realDriver(page);
   let step = 'flow';  // where the visit failed: its flow (at the navigation to the target), its capture or its close
   try {
     await t.nav(L.BASE + '/in');
     await L.PAGES[x].flow(page, t, false);
     if (drift) { page.at = L.BASE + '/in?next=/' + x.toLowerCase(); page.fields = 1; }  // the session ends during the visit
+    if (brief) page.fields = 0;  // the target's login form was there only until the page's session check returned
     step = end;
     if (end === 'capture') { await t.capture(); await t.capture(); step = 'close'; }
     await ctx.close();
@@ -2068,6 +2093,8 @@ m.ran.then(async () => {
   L.app.refuse = null; L.app.drift = null;
   const r = { live: await visit('B', 'capture'), baselineOne: (L.app.formAt = '/c', await visit('C', 'capture')) };
   r.formAtTarget = (L.app.formAt = '/b', await visit('B', 'capture'));
+  r.briefForm = await visit('B', 'capture', false, true);
+  r.briefFormRecorded = await visit('B', 'close', false, true);
   L.app.formAt = null;
   r.endedRun = await visit('B', 'capture', true);
   r.endedRecording = await visit('B', 'close', true);
@@ -2084,8 +2111,13 @@ m.ran.then(async () => {
         self.assertEqual(got["live"], {"outcome": "passed", "shots": 2, "closed": 1})
         # a target that shows a password field signed in is checked by its URL alone
         self.assertEqual(got["baselineOne"], {"outcome": "passed", "shots": 2, "closed": 1})
-        # a login form at the target's own URL, where discovery saw none
-        self.assertEqual(got["formAtTarget"], {"outcome": off("flow"), "shots": 0, "closed": 1})
+        # a login form at the target's own URL, where discovery saw none at the end of its visit: the field count is
+        # compared at the visit's end only, the moment discovery took it, so the run fails before its capture
+        self.assertEqual(got["formAtTarget"], {"outcome": off("capture"), "shots": 0, "closed": 1})
+        # a signed-in target that shows a login form right after the navigation, until its session check returns,
+        # and none at the visit's end, as at the end of discovery's: the run and the recorded visit pass
+        self.assertEqual(got["briefForm"], {"outcome": "passed", "shots": 2, "closed": 1})
+        self.assertEqual(got["briefFormRecorded"], {"outcome": "passed", "shots": 0, "closed": 1})
         # a visit that reached its target and was sent to the login page before its end: the run fails before its
         # capture, the recorded visit at its context's close (which still closes it)
         self.assertEqual(got["endedRun"], {"outcome": off("capture"), "shots": 0, "closed": 1})

@@ -470,7 +470,7 @@ One server run, from a fresh copy, serves the whole stage:
    and a stage makes far more visits than that. Each page must load with a title and
    text, its login must be answered as the profile states, and its visit must reach
    its target signed in (`pages_load_live`). Discovery also counts the password fields
-   each page shows.
+   each page shows at the end of its visit.
 
    *Leaving the login page.* Every flow, the login and the later visits alike, in
    every command and mode, leaves the login page only once no request of its own frame
@@ -488,13 +488,22 @@ One server run, from a fresh copy, serves the whole stage:
 
    *Reaching the target.* Each visit of a page with a target must reach it signed in,
    checked without the page's title (an application may give its login page the same
-   one): right after the navigation to the target and again at the visit's end (before
-   a run's screenshot, when a recorded visit's context closes, and at the end of
-   discovery's visit). The page's URL path and query must be the target's, and a page
-   whose target showed no password field in discovery must show none either (a login
-   form at the target's own URL). A visit that does not reach its target, for example
-   with an expired session cookie, fails as its own kind (exit 8, tryout cause 12,
-   `off_target` in the page samples and `failed_off_target` in the cell samples).
+   one). Right after the navigation to the target, the page's URL path and query must
+   be the target's. At the visit's end (before a run's screenshot, when a recorded
+   visit's context closes, and at the end of discovery's visit) the URL must still be
+   the target's, and a page whose target showed no password field at the end of
+   discovery's visit must show none either (a login form at the target's own URL). The
+   field count is compared only at a visit's end, the moment discovery took it, so a
+   signed-in page that shows its login form for a moment while it checks its session
+   passes. A page whose target showed a password field, and discovery's own visit, get
+   the URL check only. `summary.md` says per page which check it got ("URL and password
+   field", "URL only", or unknown when discovery did not count the fields), with the
+   count discovery took. The check has a limit: a signed-out view that keeps the
+   target's URL and shows no password field in the document passes it, such as a
+   "please sign in" page with only a link, an error page served without a redirect, or
+   a form inside a frame or a shadow root. A visit that does not reach its target, for
+   example with an expired session cookie, fails as its own kind (exit 8, tryout cause
+   12, `off_target` in the page samples and `failed_off_target` in the cell samples).
 2. **Visits.** Each page is visited live 5 times in a quick run and 40 in a full one,
    pages interleaved, each recorded as a HAR file as slice 4's `record-har.js` does.
    Slice 4's `recordings.js` then sorts the visits by request order and chooses the
@@ -564,7 +573,8 @@ the same URL, an `<img>` of its icon, say, is of another type and stays the page
   Playwright's HAR replay, which answers the page's own requests by its own rules;
 - an icon answer that cannot be given fails the run as an answer of the replay does:
   with the ordered replay, as the replay's own failure (kind `fulfil`, tryout cause 3);
-  with Playwright's HAR replay, the request is aborted, a failed request;
+  with Playwright's HAR replay, as a failed request. In both the request is aborted, so
+  it ends at once and does not hold the wait for quiet (below) to its limit;
 - the wait for quiet before leaving the login page is unchanged, so it still waits on
   every request of the page, icons included.
 
@@ -583,8 +593,8 @@ files are unchanged; `stage_d.cjs` wraps its `orderedReplay`, `runOne` and the p
 its modules make.
 
 The modes are slice 4's (its README, "Modes"), with its harness unchanged; only its
-pages are replaced by the session's. `summary.md` gives the pages and their visits by
-request-order class, the tryout's verdicts, and per page, mode and recording, for the
+pages are replaced by the session's. `summary.md` gives the pages, how each is checked for reaching its target (above), and
+their visits by request-order class, the tryout's verdicts, and per page, mode and recording, for the
 screenshot, the serialised page, the request order, the console and all four: the
 runs identical to the first, the largest group of identical runs, and the number of
 distinct outcomes. A failed run is an outcome of its own. It also counts the visits
@@ -903,9 +913,12 @@ clock and virtual time it first gives the login page 50 ms of its own time, that
 wait's margin it becomes ready (on one stepped clock that both poll, the same outcome
 every time, and the quiet wait's time-out instead with the two limits equal), that a
 visit landing on the login page fails as its own kind, at the navigation to its target
-(an expired session cookie, a login form at the target, a target discovery could not
-reach) or at the visit's end (a session that ends during a run, a recorded visit or
-discovery's settle), and that a target that shows a password field signed in passes, the tryout's
+(an expired session cookie, a target discovery could not reach) or at the visit's end
+(a login form at the target, a session that ends during a run, a recorded visit or
+discovery's settle), that a target that shows a password field signed in passes, and
+one that shows a login form only right after the navigation passes too, that the
+summary's pages table says how each page is checked and shows a count discovery did
+not take as unknown, the tryout's
 counts per page and mode under slice 4's own `cells.js` with each failed try's cause,
 error code, request type and part of the recording and whether it is an icon request,
 each long cell's runs off their target and its icon requests per resource type added up
@@ -914,7 +927,8 @@ replay behind stage D's routes on a stand-in page: the full build's icon answere
 apart in either order and with Playwright's HAR replay, no deadlock and no stall for
 the headless shell, a page that declares `/logo.png` as its icon and shows it as an
 image (in both builds the image is passed on to the replay and answered by its rules),
-and an icon answer that fails, which fails the run. Each run's icon counts, by
+and an icon answer that fails, which fails the run and is aborted, so the run ends
+without waiting for the quiet wait's limit. Each run's icon counts, by
 resource type, are logged for that run alone while runs overlap and when one fails,
 and each recording's and shell visit's icon requests are counted on the recorded
 order, a page's image at its icon's URL apart. The tryout's counts reach the samples even when

@@ -1354,14 +1354,21 @@ def summary_d(samples, checks, mode):
     out += ["Pages are named by the letter of their step: A is the login page, the others the session's pages, each "
             "reached after logging in. Modes are slice four's browser modes.", ""]
     out += _fresh(by)
-    out += ["## Pages and recordings", "", "| page | logged in | off its target, live | text characters, live | "
-            "visits recorded | distinct orders | chosen for the long runs | visits of class none / R / X / R+X |",
-            "|---|---|---|---|---|---|---|---|"]
+    out += ["## Pages and recordings", "",
+            "A page with a target is checked at each visit for reaching it signed in: by its URL and, when its target "
+            "showed no password field at the end of discovery's visit, by having none at the visit's end either; by its "
+            "URL only when the target showed one. A signed-out view that keeps the target's URL and shows no password "
+            "field passes either check (see the README).", "",
+            "| page | logged in | password fields at the target, discovered | checked by | off its target, live | "
+            "text characters, live | visits recorded | distinct orders | chosen for the long runs | "
+            "visits of class none / R / X / R+X |",
+            "|---|---|---|---|---|---|---|---|---|---|"]
     recs = {s["page"]: s for s in by["recordings"]}
     for p in by["page"]:
         r = recs.get(p["page"], {})
-        out.append(f"| {p['page']} | {'yes' if p['logged_in'] else 'no'} | {'yes' if p.get('off_target') == 1 else 'no'} | "
-                   f"{p['body_chars']} | {r.get('visits', 0)} | {r.get('orders', 0)} | {r.get('chosen', 0)} | "
+        off = {1: "yes", 0: "no"}.get(_known_count(p.get("off_target")), "unknown")
+        out.append(f"| {p['page']} | {'yes' if p['logged_in'] else 'no'} | {_fields_found(p)} | {_landing_check(p)} | "
+                   f"{off} | {p['body_chars']} | {r.get('visits', 0)} | {r.get('orders', 0)} | {r.get('chosen', 0)} | "
                    + " / ".join(str(r.get("class_" + c.replace("+", "_"), 0)) for c in CLASSES) + " |")
     tr = by["tryout"][-1] if by["tryout"] else None
     if tr:
@@ -1386,6 +1393,25 @@ def summary_d(samples, checks, mode):
         out.append("")
     out += _icon_table(by)
     return "\n".join(out + _checks(checks)) + "\n"
+
+
+def _known_count(v):
+    """A count from the samples, or None when it is missing or not a count (-1)."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _fields_found(p):
+    """The password fields discovery counted at a page's target: "no target" for a page without one, unknown when
+    discovery did not count them."""
+    n = _known_count(p.get("password_fields"))
+    return "no target" if not p.get("logged_in") else "unknown" if n is None else str(n)
+
+
+def _landing_check(p):
+    """How a page's visits are checked for reaching their target signed in (README, "Reaching the target")."""
+    n = _known_count(p.get("password_fields"))
+    return ("none" if not p.get("logged_in") else "unknown" if n is None
+            else "URL and password field" if n == 0 else "URL only")
 
 
 def _icon_table(by):

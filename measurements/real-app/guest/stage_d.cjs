@@ -226,25 +226,28 @@ async function leaveFor(page, t, target) {
     if (e instanceof Error) e.stack = String(e.stack) + '\n' + TARGET_NAV;
     throw e;
   }
-  await requireLanding(page, target);
+  await requireLanding(page, target, false);
   w.left = { page, target };
 }
 
 // Each visit of a page with a target must reach its target signed in, checked without its title (an application may
-// give every page the same one): right after the flow's navigation to the target (leaveFor) and again at the visit's
-// end (visitEnd: before run-one.js's capture, when record-har.js closes the visit's context, at the end of discovery's
-// visit). It has when the page's URL, path and query, is the target, and, for a page whose target showed no password
-// field when discovery opened it signed in (cfg.pages[].password_fields 0), it shows none either: that is a login
-// form at the target's own URL. A page whose target showed one, and discovery itself (which counts them), have the URL
-// check only. A visit that has not reached its target fails with OFF_TARGET (tryout cause 12, exit 8), as numbers.
+// give every page the same one). Right after the flow's navigation to the target (leaveFor) the page's URL, path and
+// query, must be the target. At the visit's end (visitEnd: before run-one.js's capture, when record-har.js closes the
+// visit's context, at the end of discovery's visit) the URL must still be the target and, for a page whose target
+// showed no password field at the end of discovery's visit signed in (cfg.pages[].password_fields 0), the page must
+// show none either: that is a login form at the target's own URL. The field count is compared only at the moment
+// discovery took it, a visit's end, since a page may show a login form briefly while it checks its session. A page
+// whose target showed one, and discovery itself (which counts them), have the URL check only. A signed-out view that
+// keeps the target's URL and shows no password field in the document passes (the README states this limit). A visit
+// that has not reached its target fails with OFF_TARGET (tryout cause 12, exit 8), as numbers.
 const OFF_TARGET = 'the visit did not reach its target signed in';
 const passwordFields = () => document.querySelectorAll('input[type=password]').length;
 const fieldsOf = target => { const p = cfg.pages.find(x => x.target === target); return p && Number.isInteger(p.password_fields) ? p.password_fields : -1; };
-async function requireLanding(page, target) {
+async function requireLanding(page, target, atEnd) {
   let at = null;
   try { const u = new URL(page.url()); at = u.pathname + u.search; } catch (e) { /* no URL: not the target */ }
   const path_ = at === target ? 1 : 0, fields = await page.evaluate(passwordFields);
-  if (path_ && !(fieldsOf(target) === 0 && fields > 0)) return;
+  if (path_ && !(atEnd && fieldsOf(target) === 0 && fields > 0)) return;
   throw new Error(`${OFF_TARGET}: path ${path_}, password fields ${fields}`);
 }
 // The end of a visit that left for its target: checked once (the watch's left is cleared first).
@@ -252,7 +255,7 @@ async function visitEnd(w) {
   const x = w && w.left;
   if (!x) return;
   w.left = null;
-  await requireLanding(x.page, x.target);
+  await requireLanding(x.page, x.target, true);
 }
 // The harness's page time drivers, replaced in place (lib.js, called through L when each run or visit makes its
 // driver): each one's capture first checks its visit's end (visitEnd); the clock's and virtual time's are marked as
@@ -460,8 +463,9 @@ function iconCounts(har, target) {
 // untilQuiet still waits on every request of the login page, icon requests included.
 // An icon answer that cannot be given fails the run as the ordered replay fails it on its own answers (lib.js,
 // respond): in an ordered mode the replay run-one.js holds reports it as its failure, of kind 'fulfil', when it came
-// before the replay's own; in a HAR mode, which has no such replay, the request is aborted, a failed request, which
-// fails a replay mode's run.
+// before the replay's own. In every mode the request is then aborted, so that it ends at once (a request left in
+// flight would hold the quiet wait to its limit, and virtual time with it); in a HAR mode, which has no such replay,
+// that failed request is what fails the run.
 const recordedIcons = har => { const icons = iconUrls(byArrival(har)); return har.log.entries.filter(e => isIcon(icons, e)); };
 const replayIcons = new WeakMap(); // an ordered replay's handler -> { icons: its recording's icon entries, replay }
 function iconsApart(L) {
@@ -513,7 +517,7 @@ function iconRoute(page, route, url, icons, replay) {
     if (counts) { counts.answered++; addType(counts.matched, type); }
     return r.fulfill(answerOf(e)).catch(err => {
       if (counts) counts.fulfil_failed++;
-      if (replay) return replay.iconFailed('replay: fulfil failed for ' + key + ': ' + String(err && err.message).split('\n')[0]);
+      if (replay) replay.iconFailed('replay: fulfil failed for ' + key + ': ' + String(err && err.message).split('\n')[0]);
       return r.abort().catch(() => {});
     });
   });
