@@ -13,13 +13,16 @@
 #
 # Exit status: the bench's (0, or 1 when a check of vm/analysis.py failed);
 # 2 refused before the VM is touched (a stray test variable, a full run off
-# mains power or with uncommitted changes); 3 the host slept during the run;
-# 4 the bench passed the time limit; 5 the code in the VM is not the code
-# hashed on the host, before or after the bench; 8 the output could not be
-# copied out of the VM; 7 the bench did not finish (an exit status other than
-# 0 or 1, or no summary.json); 6 the output names the local user. When more
-# than one applies, the first in that order is given. With 3 to 8 the output
-# is kept in results*.incoming/, not results*/.
+# mains power, with uncommitted changes, or whose first census of the host's
+# virtual machines failed); 3 the host slept during the run; 4 the bench passed
+# the time limit; 5 the code in the VM is not the code hashed on the host,
+# before or after the bench; 8 the output could not be copied out of the VM;
+# 7 the bench did not finish (an exit status other than 0 or 1, or no
+# summary.json); 6 the output names the local user; 9 (a full run only) the
+# census found a virtual machine new since the start, the other virtual
+# machines over its CPU limit, or a census sample that failed. When more than
+# one applies, the first in that order is given. With 3 to 9 the output is kept
+# in results*.incoming/, not results*/.
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 HERE=$(dirname "$SELF")
@@ -75,20 +78,38 @@ if [ -z "$QUICK" ] && [[ $(head -1 <<<"$POWER_START") != *"'AC Power'"* ]]; then
 fi
 
 # Which code makes the run: the commit, the number of uncommitted changes under
-# this directory (git status: changed and untracked files, not ignored ones; a
-# full run needs 0, so its results name a commit), and one
-# SHA-256 over every tracked file of this directory outside results/ and
-# README.md. Only those files are copied in: the README describes the method
-# and is not run.
+# this directory and in the census helper (git status: changed and untracked
+# files, not ignored ones; a full run needs 0, so its results name a commit),
+# and one SHA-256 over every tracked file of this directory outside results/
+# and README.md. Only those files are copied in: the README describes the
+# method and is not run. The census helper runs on the host and judges the
+# host, not the bench, so it is not in the hash; host.txt records its own.
+CENSUS=$HERE/../lib/vm-census.sh
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 SRC_COMMIT=$(git -C "$HERE" rev-parse HEAD)
-SRC_DIRTY=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
+SRC_DIRTY=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh | wc -l | tr -d ' ')
 SRC_HASH=$(tracked | (cd "$HERE" && xargs -0 shasum -a 256) | shasum -a 256 | cut -d' ' -f1)
 if [ -z "$QUICK" ] && [ "$SRC_DIRTY" != 0 ]; then
-  echo "refusing to run: a full run needs a clean tree; uncommitted changes under ${HERE##*/}/:" >&2
-  git -C "$HERE" status --short -- . >&2
+  echo "refusing to run: a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh:" >&2
+  git -C "$HERE" status --short -- . ../lib/vm-census.sh >&2
   exit 2
 fi
+
+# The census of every virtual machine on the host, Colima's and Docker
+# Desktop's included (../lib/README.md): its first sample now, before the VM
+# starts, then one at each poll and one at the end. The samples hold process
+# ids, so they stay in a file of their own outside the output, deleted at
+# exit; their anonymous report goes to host.txt.
+CENSUS_SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-replay-concurrency-census.XXXXXX")
+trap 'rm -f "$CENSUS_SAMPLES"' EXIT
+if ! "$CENSUS" sample "$VM" > "$CENSUS_SAMPLES"; then
+  if [ -z "$QUICK" ]; then
+    echo "refusing to run: the census of the host's virtual machines failed ($(sed 's/^.* failed //' "$CENSUS_SAMPLES")), so it cannot show what runs beside the bench" >&2
+    exit 2
+  fi
+  echo "note: the census of the host's virtual machines failed at the start" >&2
+fi
+census() { c=$("$CENSUS" sample "$VM" 2>&1) || true; printf '%s\n' "$c" >> "$CENSUS_SAMPLES"; }
 
 if [ -n "$FAKE" ]; then
   in_vm() { HOME="$FAKE" bash -c "$1"; }
@@ -101,7 +122,7 @@ else
   if [ "$(limactl list --format '{{.Status}}' "$VM")" != Running ]; then
     limactl start --tty=false "$VM"
   fi
-  trap 'limactl stop "$VM" >/dev/null 2>&1 || true' EXIT
+  trap 'rm -f "$CENSUS_SAMPLES"; limactl stop "$VM" >/dev/null 2>&1 || true' EXIT
   in_vm() { limactl shell --workdir=/ "$VM" bash -c "$1"; }
 fi
 
@@ -147,6 +168,7 @@ until in_vm 'test -f ~/rc/out/exit-status' 2>/dev/null; do
     break
   fi
   sleep "$POLL_S"
+  census
   n=$(in_vm "wc -l < ~/rc/out/console.log" 2>/dev/null || echo "$shown")
   if [ "$n" -gt "$shown" ]; then in_vm "sed -n '$((shown + 1)),${n}p' ~/rc/out/console.log" 2>/dev/null && shown=$n; fi
 done
@@ -154,6 +176,7 @@ in_vm "sed -n '$((shown + 1)),\$p' ~/rc/out/console.log" || true
 status=$(in_vm 'cat ~/rc/out/exit-status 2>/dev/null' || true)
 GUEST_AFTER=$(guest_hash || true)
 END=$(date '+%Y-%m-%d %H:%M:%S')
+census
 
 # The output lands in a staging directory and replaces $DEST only once every
 # check below has accepted it, so a rejected run never sits in results/.
@@ -179,14 +202,16 @@ fi
   echo "run start $START"
   echo "run end   $END"
   echo "source commit: $SRC_COMMIT"
-  echo "uncommitted changes under ${HERE##*/}/ at start: $SRC_DIRTY"
+  echo "uncommitted changes under ${HERE##*/}/ and in ../lib/vm-census.sh at start: $SRC_DIRTY"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $SRC_HASH"
+  echo "census helper ../lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
   echo "guest hash before the bench: $GUEST_BEFORE"
   echo "guest hash after the bench:  $GUEST_AFTER"
   echo "power at start:"; echo "$POWER_START"
   echo "power at end:"; batt || true
   echo "Lima machines at start:"; echo "$VMS_START"
   echo "Lima machines at end:"; machines || true
+  "$CENSUS" report "$VM" "$CENSUS_SAMPLES" || true
   if ((sleeplog_ok)); then
     echo "host sleep entries between start and end (pmset -g log): ${slept:-none}"
   else
@@ -240,6 +265,14 @@ done < <(find "$STAGE" -name '*.tar.gz' -print0)
 if [ -n "$named" ]; then
   echo "the output names the local user; $KEPT:" $named >&2
   exit 6
+fi
+# The census, last: what ran beside the bench. A quick run only records it.
+if [ -z "$QUICK" ]; then
+  census_reasons=$("$CENSUS" reasons "$VM" "$CENSUS_SAMPLES" || echo census-failed)
+  if [ -n "$census_reasons" ]; then
+    echo "the census of the host's virtual machines rejects the run ($census_reasons; limit for the others together $("$CENSUS" limit) core); $KEPT" >&2
+    exit 9
+  fi
 fi
 rm -rf "$DEST" && mv "$STAGE" "$DEST"
 echo "results in ${DEST##*/}/ (bench exit $status)"

@@ -253,8 +253,12 @@ SHA-256 as on the host, provisions and builds inside the VM
 copies the output back and stops the VM. Nothing is installed on the host,
 which is kept awake with `caffeinate`.
 
-A full run needs mains power and no uncommitted change in this directory,
-and is refused otherwise (exit 2, before the VM is touched). The output lands
+A full run needs mains power, no uncommitted change in this directory or in
+the census helper `../lib/vm-census.sh`, and a first census sample of the
+host's virtual machines that succeeds, and is refused otherwise (exit 2, before
+the VM is touched). The census ([`../lib/README.md`](../lib/README.md)) covers
+every virtual machine on the host, Colima's and Docker Desktop's included: one
+sample before the VM starts, one at each 15 s poll and one at the end. The output lands
 in `results.incoming/` and replaces `results/` only if `pmset -g log` shows no
 host sleep during the run (exit 3), the bench finished within 2 hours (25
 minutes for `--quick`; past that its process group is stopped, exit 4), the
@@ -266,7 +270,10 @@ other than 0 or 1, as `bench.py` does with 7 on an uncaught error, or left no
 decompressed, member headers (owner and member names) included, and one that
 cannot be read counts as naming the user; `bench.py` writes its archive with
 no owner name. An archive inside an archive is not
-opened, and the bench writes none). When more than one fails, the first in
+opened, and the bench writes none), and, in a full run, the census found no
+virtual machine that was not running at the start, no sample interval in which
+the other machines together passed its CPU limit, and no failed sample (exit 9;
+a quick run records the census and is not judged by it). When more than one fails, the first in
 that order is the exit status. Otherwise the exit status is the bench's: 0, or
 1 when a check failed. "Uncommitted change" is what `git status` lists under
 this directory: changed and untracked files, not ignored ones.
@@ -275,7 +282,7 @@ Output, in `results/`:
 
 | file | what it holds |
 |---|---|
-| `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, power and Lima's machines at both ends, host sleeps |
+| `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the census helper's hash, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
 | `versions.txt` | kernel, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, and the DWARF offsets the tracer used |
 | `runs.jsonl` | one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
 | `summary.json` | per arm: Job 1 the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
@@ -285,8 +292,9 @@ Output, in `results/`:
 
 `test.sh` runs `vm/test_analysis.py` and `test/exits.sh`. The latter runs the
 host side of `run.sh` without a VM, through `RC_TEST_*` variables, on a copy of
-this directory committed in a throwaway repository, with a stand-in `limactl`
-that only lists; `run.sh` refuses to start (exit 2) if any of the variables is
+this directory and `../lib` committed in a throwaway repository, with a
+stand-in `limactl` that only lists and stand-ins for the `ps` and `lsof` the
+census reads; `run.sh` refuses to start (exit 2) if any of the variables is
 set without `RC_TEST_VM`. It proves each exit status above against a control
 that differs only in that condition, and that an accepted full run's
 `host.txt` names the commit and the hash.
