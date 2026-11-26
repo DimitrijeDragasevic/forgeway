@@ -13,9 +13,10 @@
 #      subject on a cleaned data disk (Bench, the golden copy at pgbench scale 1, the source); then that a dump fork
 #      of that source gets no autovacuum or autoanalyze run and a reading after it is accepted at once; then that a
 #      removed WAL segment held open is counted as WAL: a reading while it is held equals the reading after its close
-#      (data and unaccounted; metadata within the reading's bound), with a snap fork sharing its extents, with none,
-#      and with a segment written under load, mutants of the count are caught, and the reading of 18b566b stops the
-#      run. Skipped with --no-vm.
+#      (data and unaccounted; metadata within the sum of the two readings' bounds), with a snap fork sharing part of
+#      its extents, with none, with a segment written under load, and with a snap fork sharing all of a segment
+#      written under load; mutants of the count are caught, each on the figure it breaks, and the reading of 18b566b
+#      stops the run. Skipped with --no-vm.
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NOVM=0; [ "${1:-}" = --no-vm ] && NOVM=1
@@ -246,11 +247,15 @@ echo "$MAINT" | grep -qx 'maintenance check: autovacuum off; 0 autovacuum and au
 # known (reflink copies), and its refusal of an fd that is not a removed file. Then a helper process holds the
 # source's current segment open through two fds, checkpoints with wal_recycle off remove it, and a reading taken while
 # it is held must equal the reading after the helper closes it (data and unaccounted to the byte, metadata within the
-# reading's bound), with a snap fork sharing part of the segment's extents, with none, and with the segment written
-# by pgbench first (many extents, so a bound that grows with them). Mutants of the count must each break an equality:
-# counting every extent the files reference (the snap case), counting an extent once per fd (both cases), not
-# counting (both cases), and resolving references at the extent's first byte only (no IGNORE_OFFSET; the self-test,
-# where one copy's first page was rewritten). And the reading of 18b566b, the code before this count, stops the run.
+# sum of the two readings' bounds), with a snap fork sharing part of the segment's extents, with none, with the
+# segment written by pgbench first (many extents, so a bound that grows with them), and with a snap fork made after
+# such a segment was complete (it shares all of its extents: nothing counted, yet the segment is recorded with a
+# bound from its extents). Mutants of the count must each break the figure they change, by the amount expected:
+# counting every extent the files reference (the snap case: data and unaccounted low alike), counting an extent once
+# per fd (both cases: low by the held bytes), not counting (both cases: high by the held bytes), and resolving
+# references at the extent's first byte only (no IGNORE_OFFSET; the self-test, where one copy's first page was
+# rewritten: a count above 0 where 0 is right). A mutant whose reading or count fails is not caught. And the reading
+# of 18b566b, the code before this count, stops the run.
 OLD=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-18b566b.XXXXXX")
 git -C "$HERE" show 18b566b:./guest/common.py > "$OLD/common.py" &&
   limactl copy "$OLD/common.py" mf-database-fork:/tmp/mf-common-18b566b.py || bad "the guest code of 18b566b did not reach the VM"
@@ -299,7 +304,7 @@ def with_mutant(name, f):
     """f() with heldwal.py replaced by the named mutant, or the count left out ("not counted")."""
     real, count = C.HELDWAL, C.held_wal_bytes
     if name == "not counted":
-        C.held_wal_bytes = lambda p: (0, 0)
+        C.held_wal_bytes = lambda p: (0, 0, 0, 0)
     else:
         C.HELDWAL = mutant(name)
     try:
@@ -349,7 +354,7 @@ def selftest():
     want(n1 == 0 and n2 == 0 and n3 == 16 << 20 and a0 - a1 == n3,
          f"self-test: with a reflink copy {n1}, its first page rewritten {n2}, copy removed {n3}, freed on close "
          f"{a0 - a1} bytes")
-    want(m2 != 0, f"self-test: mutant 'references resolved at the extent's first byte only' is caught: {m2} with the "
+    want(isinstance(m2, int) and m2 > 0, f"self-test: mutant 'references resolved at the extent's first byte only' is caught: {m2} with the "
                   "copy's first page rewritten")
     with open(f"{d}/c", "wb") as f:
         f.write(os.urandom(1 << 20))
@@ -374,13 +379,14 @@ def remove_old_segments():
     b.src.q("postgres", "ALTER SYSTEM RESET wal_recycle")
     b.src.q("postgres", "SELECT pg_reload_conf()")
 def reading():
-    """(data, unaccounted, metadata, held, its extents, the metadata bound) of a reading; the text of its Stop when no
-    try was accepted."""
+    """(data, unaccounted, metadata, held bytes counted, the held segments' extents, the metadata bound, the held
+    segments) of a reading; the text of its Stop when no try was accepted."""
     try:
         r = C.alloc_reading(b.servers(), b.datadirs(), b.src_dir)
     except C.Stop as e:
         return f"stopped: {e}"
-    return r["data"], r["unacc"], r["meta"], r["held_wal"], r["held_extents"], r["held_meta_bound"]
+    return (r["data"], r["unacc"], r["meta"], r["held_wal"], r["held_extents"], r["held_meta_bound"],
+            r["held_segments"])
 def old_reading():
     """A reading by the code of 18b566b, its wait cut to 2 s: what it does with the removed segment held."""
     spec = importlib.util.spec_from_file_location("common_18b566b", "/tmp/mf-common-18b566b.py")
@@ -394,17 +400,23 @@ def old_reading():
         return f"stopped: {e}"
 def case(label, shared, load=False):
     """Hold the source's current segment, remove it, read while held (real count, then each mutant), close, read.
-    With load, the segment is first written by pgbench, a commit and its fsync at a time, so that it is many extents
-    (the case the metadata bound grows with); the mutants and the old code are left to the other cases."""
+    shared: None, "part" (a snap fork made while the segment is written: it shares what was written before it) or
+    "all" (a snap fork made after the segment is complete: it shares all of it). With load, the segment is first
+    written by pgbench, a commit and its fsync at a time, so that it is many extents (the case the metadata bound
+    grows with); the mutants and the old code are left to the other cases."""
     seg = b.src.q("postgres", "SELECT pg_walfile_name(pg_current_wal_lsn())")
     h = hold(os.path.join(b.src_dir, "pg_wal", seg))
     snap = None
-    if shared:
+    if shared == "part":
         snap, el, err = b.fork("snap", b.srcT, "f_held_snap")
         want(err is None, f"{label}: the snap fork answered")
     if load:
         tps, _ = C.pgbench(b.srcT, ["-n", "-c", "4", "-j", "4", "-T", "5"], os.path.join(out, "pgbench-held.txt"))
         want(tps is not None, f"{label}: pgbench wrote the held segment")
+    if shared == "all":
+        b.src.q("postgres", "SELECT pg_switch_wal()")
+        snap, el, err = b.fork("snap", b.srcT, "f_held_snap")
+        want(err is None, f"{label}: the snap fork answered")
     remove_old_segments()
     n = len(fds_of(h))
     want(n == 2, f"{label}: the checkpoints removed the held segment ({n} fds of it held)")
@@ -419,14 +431,22 @@ def case(label, shared, load=False):
     if isinstance(x, str) or isinstance(y, str):
         want(False, f"{label}: a reading was not accepted: {x if isinstance(x, str) else y}")
     else:
-        want(x[3] > 0 and x[:2] == y[:2] and abs(x[2] - y[2]) <= x[5],
-             f"{label}: held {x[3]} bytes in {x[4]} extents counted as WAL; the reading equals the one after the close, "
-             f"metadata within its bound: data {x[0] - y[0]:+d}, unaccounted {x[1] - y[1]:+d}, metadata {x[2] - y[2]:+d} "
-             f"(bound {x[5]})")
+        bound = x[5] + y[5]     # a metadata figure is a difference of two readings
+        want((x[3] == 0 if shared == "all" else x[3] > 0) and x[6] == 1 and x[:2] == y[:2] and abs(x[2] - y[2]) <= bound,
+             f"{label}: {x[6]} segment held, {x[4]} extents, {x[3]} bytes counted as WAL; the reading equals the one "
+             f"after the close, metadata within the sum of their bounds: data {x[0] - y[0]:+d}, unaccounted "
+             f"{x[1] - y[1]:+d}, metadata {x[2] - y[2]:+d} (bound {bound})")
         if load:
             want(x[4] >= 100, f"{label}: the segment written under load is many extents ({x[4]})")
         for name, f in figs.items():
-            caught = isinstance(f, str) or f[:2] != y[:2]
+            if isinstance(f, str):
+                caught = False
+            elif name == "not counted":
+                caught = f[0] - y[0] == f[1] - y[1] == x[3] > 0
+            elif name == "counted an extent once per fd":
+                caught = f[0] - y[0] == f[1] - y[1] == -x[3] < 0
+            else:
+                caught = f[0] - y[0] == f[1] - y[1] < 0
             fig = f[:60] if isinstance(f, str) else f"data {f[0] - y[0]:+d}, unaccounted {f[1] - y[1]:+d}"
             if name == "counted every extent the files reference" and not shared:
                 say(f"{label}: mutant '{name}', not gated here (no other file references the segment's extents): {fig}")
@@ -443,9 +463,10 @@ try:
     b.prep()
     b.close_driver()
     b.src.q("postgres", "CREATE TABLE mf_held (x int)")
-    case("snap fork sharing the extents", True)
-    case("no fork", False)
-    case("written under load, no fork", False, load=True)
+    case("snap fork sharing part of the extents", "part")
+    case("no fork", None)
+    case("written under load, no fork", None, load=True)
+    case("written under load, a snap fork sharing all of it", "all", load=True)
 except Exception as e:
     bad.append(f"raised {type(e).__name__}: {e}")
     say(f"FAIL raised {type(e).__name__}: {e}")

@@ -497,11 +497,12 @@ HELDWAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "heldwal.py")
 
 
 def held_wal_bytes(fd_paths):
-    """What closing these removed files would free (heldwal.py): (bytes, the number of extents they are), (0, 0) for
-    none. Raises HeldFailed with the helper's one-line error (harness text only), and when the count takes longer
-    than HELD_COUNT_LIMIT_S (timeout(1) as root ends the helper)."""
+    """What closing these removed files would free (heldwal.py): (bytes, the number of extents they are, the number
+    of extents of the files, shared ones included, the number of files), (0, 0, 0, 0) for none. Raises HeldFailed
+    with the helper's one-line error (harness text only), and when the count takes longer than HELD_COUNT_LIMIT_S
+    (timeout(1) as root ends the helper)."""
     if not fd_paths:
-        return 0, 0
+        return 0, 0, 0, 0
     try:
         r = sudo("timeout", str(HELD_COUNT_LIMIT_S), "python3", HELDWAL, *fd_paths, check=False,
                  timeout=HELD_COUNT_LIMIT_S + 30)
@@ -510,25 +511,29 @@ def held_wal_bytes(fd_paths):
     if r is None or r.returncode == 124:
         raise HeldFailed(f"counting them took longer than {HELD_COUNT_LIMIT_S} s")
     out = r.stdout.split()
-    if r.returncode != 0 or len(out) != 2 or not all(x.isdigit() for x in out):
+    if r.returncode != 0 or len(out) != 4 or not all(x.isdigit() for x in out):
         why = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1][:120]
         raise HeldFailed(f"counting them failed ({why})")
-    return int(out[0]), int(out[1])
+    return tuple(int(x) for x in out)
 
 
-# Closing a removed file also frees metadata: per extent its extent item and its file extent item (about 80 bytes
-# each with their headers), and the data checksums (4 bytes per 4 KiB block). btrfs filesystem df shows metadata in
-# whole tree nodes, and a reading's own writes can split or merge one, so the metadata of a reading that counted held
-# WAL is not adjusted; it is within +- this bound of what it would be after the close. 320 bytes per extent is twice
-# the items' size, as leaves that are half full would hold them: a segment written under pgbench (1,601 extents) freed
-# 344,064 bytes, about 200 bytes per extent beyond its checksums, which 160 did not cover (test.sh).
+# Closing a removed file also frees metadata: for every extent of the file its file extent item and its reference in
+# the extent's item (about 80 and 30 to 50 bytes with their headers), shared extents included; for an extent it frees
+# (counted) also the extent item and the data checksums (4 bytes per 4 KiB block); and the file's inode and orphan
+# items. btrfs filesystem df shows metadata in whole tree nodes, and a reading's own writes can split or merge one, so
+# the metadata of a reading that holds WAL segments is not adjusted; it is within +- this bound of what it would be
+# after their close. 320 bytes per extent is twice the items' size, as leaves that are half full would hold them; it
+# rests on one observation: a segment written under pgbench (1,601 extents) freed 344,064 bytes, about 200 bytes per
+# extent beyond its checksums, which 160 did not cover (test.sh).
 META_NODE, META_PER_EXTENT = 16384, 320
 
 
-def held_meta_bound(held, extents):
-    """How far the metadata of a reading that counted held bytes in that many extents can be from the metadata after
-    their close: the nodes their items and checksums fill, plus one node of tree churn; 0 when nothing is held."""
-    if not held:
+def held_meta_bound(held, extents, files):
+    """How far the metadata of a reading that holds files (removed WAL segments still open) with that many extents,
+    shared ones included, and held bytes counted can be from the metadata after their close: the nodes their items and
+    the counted bytes' checksums fill, plus one node of tree churn (at least one node whenever a file is held); 0 when
+    none is held. A metadata figure is the difference of two readings: it is within the sum of their bounds."""
+    if not files:
         return 0
     items = extents * META_PER_EXTENT + held // 1024
     return META_NODE * (1 + -(-items // META_NODE))
@@ -597,7 +602,7 @@ def read_try(datadirs, src_dir):
     held_wal = [e for e in held_deleted() if is_wal(e[1], datadirs)]
     if held_wal != wal_before:
         return None, "the removed WAL segments still open changed"
-    held, extents = held_wal_bytes([e[2] for e in held_wal])
+    held, counted, extents, segments = held_wal_bytes([e[2] for e in held_wal])
     if held_wal:
         # the count opened the fds anew: what it counted holds only if the same fds still hold the same segments
         # and nothing was written meanwhile (a write that ends another file's share of an extent moves the allocation)
@@ -611,18 +616,21 @@ def read_try(datadirs, src_dir):
     r["data"] -= held
     if src_dir is not None:
         r["unacc"] -= held
-    r["held_wal"], r["held_extents"], r["held_meta_bound"] = held, extents, held_meta_bound(held, extents)
-    if held:
-        log(f"disk reading: counted {held} bytes ({extents} extents) of removed WAL segments still open as WAL, "
-            f"metadata within +-{r['held_meta_bound']} bytes: {describe_held(held_wal)}")
+    r.update(held_wal=held, held_segments=segments, held_extents=extents,
+             held_meta_bound=held_meta_bound(held, extents, segments))
+    if held_wal:
+        log(f"disk reading: {segments} removed WAL segments still open, {extents} extents ({counted} of them only "
+            f"theirs): counted {held} bytes as WAL, metadata within +-{r['held_meta_bound']} bytes: "
+            f"{describe_held(held_wal)}")
     return r, None
 
 
 def alloc_reading(servers, datadirs, src_dir=None):
     """One allocation reading: {'data': data bytes without WAL, 'meta': metadata bytes, 'held_wal': the bytes of
-    removed WAL segments still open, counted as WAL, 'held_extents': the extents they are, 'held_meta_bound': how
-    far 'meta' can be from the metadata after their close (held_meta_bound), 0 with nothing held}. With src_dir, the data allocation is also accounted for by
-    file, every extent whole and once (compsize):
+    removed WAL segments still open, counted as WAL, 'held_segments': how many such segments, 'held_extents': their
+    extents, shared ones included, 'held_meta_bound': how far 'meta' can be from the metadata after their close
+    (held_meta_bound), 0 with none held}. With src_dir, the data allocation is also accounted for by file, every
+    extent whole and once (compsize):
       unacc       data allocated that no file on the data disk references (orphans not yet cleaned up): data
                   used minus the compsize total of the whole disk
       src_xact    the source cluster's transaction status directories (XACT_DIRS)
@@ -640,7 +648,8 @@ def alloc_reading(servers, datadirs, src_dir=None):
     among them. After the count, a sync and the allocation and the held fds again: the try is accepted only when
     they are as before. A try is also taken again, the same way, when the held fds differ between the start of the
     try and its end, or when listing or counting them fails: never counted as 0.
-    Every reading that was taken more than once, waited, or counted held WAL is logged. No reading starts, and no try
+    Every reading that was taken more than once, waited, or found removed WAL segments still open (also when
+    nothing of them counted, all their extents shared) is logged. No reading starts, and no try
     is accepted or taken again, while a live cluster has autovacuum on or maintenance running (check_maintenance):
     that stops the run."""
     check_maintenance(servers, "before it started")

@@ -205,12 +205,15 @@ class Disk:
     MNT, fd path), or a finished command such as a failed find), then held_forever on every later call. A removed
     file still open is allocated (held_bytes) and no walk sees it. counts: what each run of the count helper answers,
     call by call (bytes; a finished command; an exception it raises; or a function, called, whose result is used),
-    then held_bytes; the helper reports the bytes as one extent."""
-    def __init__(self, write_on_walk=0, held=(), always_moving=False, held_forever=(), held_bytes=0, counts=()):
+    then held_bytes; with the bytes the helper reports shape: the extents they are, the files' extents, shared ones
+    included, and the files (one extent of one file by default)."""
+    def __init__(self, write_on_walk=0, held=(), always_moving=False, held_forever=(), held_bytes=0, counts=(),
+                 shape=(1, 1, 1)):
         self.alloc, self.files, self.pending = 3_000_000 + held_bytes, 3_000_000, 0
         self.write_on_walk, self.held, self.always_moving = write_on_walk, list(held), always_moving
         self.held_forever, self.held_bytes, self.counts, self.counted = list(held_forever), held_bytes, list(counts), []
         self.syncs, self.sleeps, self.logs, self.now, self.reads, self.titles = 0, [], [], 0.0, 0, {}
+        self.shape = shape
 
     def btrfs_alloc(self):
         self.reads += 1
@@ -246,7 +249,7 @@ class Disk:
             c = c() if callable(c) else c
             if isinstance(c, Exception):
                 raise c
-            return done(f"{c} 1\n") if isinstance(c, int) else c
+            return done(" ".join(map(str, (c,) + self.shape)) + "\n") if isinstance(c, int) else c
         raise AssertionError(f"unexpected command {args[0]}")
 
     def sleep(self, s):
@@ -305,7 +308,7 @@ r = reading(disk)
 report("a reading splits the data allocation into its parts, WAL out, every part where it is; with nothing held the "
        "count helper is not run",
        r == {"data": 2_900_000, "meta": 1_000_000, "unacc": 0, "src_xact": 200_000, "src_other": 1_000_000,
-             "elsewhere": 1_700_000, "held_wal": 0, "held_extents": 0, "held_meta_bound": 0}
+             "elsewhere": 1_700_000, "held_wal": 0, "held_segments": 0, "held_extents": 0, "held_meta_bound": 0}
        and not disk.logs and not disk.counted, (r, disk.logs))
 disk = Disk(write_on_walk=8192)
 r = reading(disk)
@@ -344,11 +347,22 @@ report("a removed WAL segment held open forever is counted as WAL, out of data a
        "naming its holder; counted after the reading's sync, as root under a time limit, then synced and checked "
        "again; its metadata bound comes with it",
        isinstance(r, dict) and r.get("held_wal") == HELD_BYTES and r["data"] == 2_900_000 and r["unacc"] == 0
-       and r.get("held_extents") == 1 and r.get("held_meta_bound") == 49152 and "within +-49152 bytes" in disk.logs[0]
+       and r.get("held_segments") == 1 and r.get("held_extents") == 1 and r.get("held_meta_bound") == 49152
+       and "within +-49152 bytes" in disk.logs[0]
        and r["elsewhere"] == 1_700_000 and not disk.sleeps and disk.syncs == 2
        and disk.counted == [(["/proc/41/fd/7"], 1, ("timeout", "120"), 150)]
        and len(disk.logs) == 1 and f"{seg} held by background writer" in disk.logs[0]
        and f"counted {HELD_BYTES} bytes" in disk.logs[0], (r, disk.sleeps, disk.counted, disk.logs))
+# a snap fork's copy of the segment shares all of its extents: nothing of it counts, but closing it still frees the
+# segment's items for every extent, so the reading records and logs the segment with a bound
+disk = Disk(held_forever=BGW, counts=[0] * 2, shape=(0, 300, 1))
+r = reading(disk)
+report("a removed WAL segment held open whose extents a snapshot's copy all shares counts 0 bytes, yet is recorded "
+       "with its extents and a metadata bound from them, and logged",
+       isinstance(r, dict) and r.get("held_wal") == 0 and r["data"] == 2_900_000 and r.get("held_segments") == 1
+       and r.get("held_extents") == 300 and r.get("held_meta_bound") == 114688 and len(disk.logs) == 1
+       and f"{seg} held by background writer" in disk.logs[0] and "300 extents (0 of them only theirs)" in disk.logs[0]
+       and "within +-114688 bytes" in disk.logs[0], (r, disk.logs))
 disk = Disk(held_forever=BGW + [("backend", seg, "/proc/42/fd/3")], held_bytes=HELD_BYTES)
 r = reading(disk)
 report("one segment held by two processes is counted from both fds in one count and named once per holder",
@@ -408,10 +422,15 @@ r = reading(disk)
 report("a listing that fails in every try stops the run", isinstance(r, C.Stop) and "listing them failed" in str(r), r)
 
 bound = getattr(C, "held_meta_bound", None)
-got = [bound(h, n) for h, n in ((0, 0), (8192, 1), (16 << 20, 1), (16 << 20, 2048))] if bound else "no bound"
-report("the metadata bound of a reading that counted held WAL is the nodes the extents' items and the checksums fill, "
-       "plus one node; 0 with nothing held",
-       got == [0, 32768, 49152, 688128], got)
+try:
+    got = [bound(*a) for a in ((0, 0, 0), (0, 0, 1), (0, 300, 1), (8192, 1, 1), (16 << 20, 1, 1),
+                               (16 << 20, 2048, 1))]
+except TypeError as e:      # earlier guest code: a bound from the counted bytes and extents only
+    got = e
+report("the metadata bound of a reading that holds WAL segments is the nodes the items of all their extents, shared "
+       "ones included, and the counted bytes' checksums fill, plus one node: at least a node whenever one is held, "
+       "also with nothing counted; 0 with none held",
+       got == [0, 16384, 114688, 32768, 49152, 688128], got)
 
 # ---- common.check_maintenance: no reading while background maintenance could write (README.md, Background maintenance)
 report("clusters with autovacuum off and no maintenance running let a reading run",
@@ -473,7 +492,7 @@ if H is not None:
         saved_h = H.root_of, H.extents, H.refs, H.fd_target
         H.root_of = lambda fd: 5
         H.extents = lambda fd, ino: list(ext)
-        H.refs = lambda fd, b: {(5, ino) if x == "OWN" else x for x in refs[b]}
+        H.refs = lambda fd, b: {(5, os.fstat(fd).st_ino) if x == "OWN" else x for x in refs[b]}
         H.fd_target = lambda fd: "/mnt/data/src/pg_wal/000000010000000000000003" + target
         try:
             return H.freed_bytes(paths)
@@ -494,14 +513,22 @@ if H is not None:
            count([fd_path], E2, {4096: {"OWN"}, 12 << 20: set()}),
            count([fd_path], E2, {4096: {"OWN"}, 12 << 20: {(6, ino)}}),
            count([fd_path], E2, {4096: {"OWN"}, 12 << 20: {"OWN"}}, target="")]
+    g = tempfile.NamedTemporaryFile(dir=d, delete=False)
+    os.unlink(g.name)
+    both = {(5, ino), (5, os.fstat(g.fileno()).st_ino)}
+    # two removed files sharing both extents (a segment and a snapshot's copy of it, both held)
+    got.append(count([fd_path, f"/dev/fd/{g.fileno()}"], E2, {4096: both, 12 << 20: both}))
+    g.close()
     f.close()
     report("the count takes each extent whose references are all the held files' once, whole, however many fds hold "
-           "it; leaves out one another file shares; fails on an extent with no reference to its file, and on an fd "
-           "that names a file with a link or no longer a removed one",
+           "it; leaves out one another file shares; reports every extent of each file once per file, shared ones "
+           "included, and the files; fails on an extent with no reference to its file, and on an fd that names a "
+           "file with a link or no longer a removed one",
            linked == "failed: a given fd no longer names a removed file"
-           and got == [(8 << 20, 1), (12 << 20, 2), "failed: an extent of a held file has no reference to that file",
+           and got == [(8 << 20, 1, 2, 1), (12 << 20, 2, 2, 1),
                        "failed: an extent of a held file has no reference to that file",
-                       "failed: a given fd no longer names a removed file"], (linked, got))
+                       "failed: an extent of a held file has no reference to that file",
+                       "failed: a given fd no longer names a removed file", (12 << 20, 2, 4, 2)], (linked, got))
 
 
 # ---- bench.py: room on the root disk, the minimum load before a fork, the write test's count, idle readings
@@ -541,6 +568,8 @@ report("the write test records its number of transactions", [r["value"] for r in
 fresh()
 saved_reading = C.alloc_reading
 C.alloc_reading = lambda servers, datadirs, src_dir=None: {"data": 1, "meta": 1, "held_wal": HELD_BYTES if src_dir else 0,
+                                                           "held_segments": 1 if src_dir else 0,
+                                                           "held_extents": 2 if src_dir else 0,
                                                            "held_meta_bound": 49152 if src_dir else 0}
 b.driver, b.forks, b.src, b.src_dir = None, [], None, "/mnt/data/src"
 try:
@@ -551,12 +580,28 @@ except TypeError as e:      # earlier guest code: a reading knew no unit to reco
     hr = e
 finally:
     C.alloc_reading = saved_reading
-report("every reading records the held WAL it counted and its metadata bound, 0 included, under its unit (and fork "
-       "count in a series)",
-       hr == [("snap", "idle_ckpt", "2", "", "held_wal_bytes", str(HELD_BYTES)),
+report("every reading records the removed WAL segments still open it found, their extents, the bytes it counted and "
+       "its metadata bound, 0 included, under its unit (and fork count in a series)",
+       hr == [("snap", "idle_ckpt", "2", "", "held_wal_segments", "1"), ("snap", "idle_ckpt", "2", "", "held_wal_extents", "2"),
+              ("snap", "idle_ckpt", "2", "", "held_wal_bytes", str(HELD_BYTES)),
               ("snap", "idle_ckpt", "2", "", "held_wal_meta_bound_bytes", "49152"),
+              ("snap", "series_fan", "1", "3", "held_wal_segments", "0"), ("snap", "series_fan", "1", "3", "held_wal_extents", "0"),
               ("snap", "series_fan", "1", "3", "held_wal_bytes", "0"),
               ("snap", "series_fan", "1", "3", "held_wal_meta_bound_bytes", "0")], hr)
+fresh()
+try:
+    bench.Bench.rec_alloc(b, "snap", "idle_ckpt", 1, "at_fork", {"data": 0, "meta": 0, "held_meta_bound": 32768},
+                          {"data": 8192, "meta": 16384, "held_meta_bound": 49152})
+    bench.Bench.rec_alloc(b, "snap", "idle_ckpt", 1, "after_writes", {"data": 0, "meta": 0, "held_meta_bound": 0},
+                          {"data": 8192, "meta": 16384, "held_meta_bound": 0})
+    fr = [(r["metric"], r["value"]) for r in csv.DictReader(open(f"{d}/raw.csv"))]
+except KeyError as e:
+    fr = e
+report("every metadata figure records its bound, the sum of its two readings' bounds, 0 included",
+       fr == [("alloc_data_at_fork_bytes", "8192"), ("alloc_meta_at_fork_bytes", "16384"),
+              ("held_wal_meta_bound_at_fork_bytes", "81920"),
+              ("alloc_data_after_writes_bytes", "8192"), ("alloc_meta_after_writes_bytes", "16384"),
+              ("held_wal_meta_bound_after_writes_bytes", "0")], fr)
 
 
 class Stopped(Exception):
@@ -697,11 +742,18 @@ rows = [row("snap", "loaded", 1, "time_to_answer_ms", 9, "load ended before the 
         row("dump", "idle_ckpt", 1, "left_src_other_bytes", 0), row("dump", "idle_ckpt", 2, "left_src_other_bytes", 8192),
         row("dump", "idle_ckpt", 1, "write_xacts", 10000), row("dump", "idle_ckpt", 2, "write_xacts", 14000),
         row("neon", "idle_ckpt", 1, "write_xacts", 4000),
+        # four readings: none held; one held, 9,379,840 bytes counted; the warm-up's held, 16 MiB counted; one held
+        # with all its extents shared, 0 counted. Two figures carry a bound (the sum of their readings').
+        row("snap", "idle_ckpt", 1, "held_wal_segments", 0), row("snap", "idle_ckpt", 1, "held_wal_segments", 1),
+        row("dump", "idle_ckpt", 0, "held_wal_segments", 1), dict(row("snap", "series_fan", 1, "held_wal_segments", 1), k="2"),
         row("snap", "idle_ckpt", 1, "held_wal_bytes", 0), row("snap", "idle_ckpt", 1, "held_wal_bytes", 9379840),
         row("dump", "idle_ckpt", 0, "held_wal_bytes", 16777216), dict(row("snap", "series_fan", 1, "held_wal_bytes", 0), k="2"),
         row("snap", "idle_ckpt", 1, "held_wal_meta_bound_bytes", 0), row("snap", "idle_ckpt", 1, "held_wal_meta_bound_bytes", 32768),
         row("dump", "idle_ckpt", 0, "held_wal_meta_bound_bytes", 49152),
-        dict(row("snap", "series_fan", 1, "held_wal_meta_bound_bytes", 0), k="2")]
+        dict(row("snap", "series_fan", 1, "held_wal_meta_bound_bytes", 114688), k="2"),
+        row("snap", "idle_ckpt", 1, "held_wal_meta_bound_at_fork_bytes", 32768),
+        row("snap", "idle_ckpt", 1, "held_wal_meta_bound_after_writes_bytes", 0),
+        dict(row("snap", "series_fan", 1, "held_wal_meta_bound_remaining_bytes", 147456), k="2")]
 for exp, tps in (("loaded", 50), ("loaded_nofork", 95)):
     rows += [row("snap", exp, 1, "src_tps_window", tps), row("snap", exp, 1, "src_tps_ref", 100),
              row("snap", exp, 1, "src_max_latency_window_ms", 30), row("snap", exp, 1, "src_max_latency_ref_ms", 10)]
@@ -726,12 +778,23 @@ report("the summary prints what an idle unit left in the source cluster, both pa
        "| 4.10 (4.10 to 4.10) |" in out and "| 4 btrfs snapshot | 1 | 49,152 | 73,728 | 12,000 | 4.10 |" in out
        and "| 5 Neon branch | 0 |" not in out, out)
 report("the summary lists an attempt stopped by an exception", "- dump loaded_repeated stopped: Stop: a reason" in out, out)
-report("the summary counts the readings that counted removed WAL segments still open as WAL, the warm-up's included, "
-       "with the largest, says their metadata is within the largest bound, not exact, and keeps both out of the tables",
-       "Readings with removed WAL segments still open (held_wal_bytes, counted as WAL): 2 of 4 readings; largest "
-       "16,777,216 bytes. Their metadata is not adjusted: a metadata figure built from one of them is within +- that "
-       "reading's bound (held_wal_meta_bound_bytes), largest 49,152 bytes, not exact" in out
-       and "| held_wal_bytes |" not in out and "| held_wal_meta_bound_bytes |" not in out, out)
+report("the summary counts the readings that found removed WAL segments still open, those with all extents shared "
+       "and the warm-up's included, and those that counted bytes of them, with the largest; says the metadata figures "
+       "built from them are within the sum of their readings' bounds, not exact, how many, and the largest sum; and "
+       "keeps every held_wal_ row out of the tables",
+       "Readings with removed WAL segments still open (held_wal_segments): 3 of 4 readings; 2 of them counted bytes "
+       "of them as WAL (held_wal_bytes), largest 16,777,216 bytes. Their metadata is not adjusted: a metadata figure "
+       "built from such a reading is within +- the sum of its two readings' bounds (held_wal_meta_bound_<figure>_bytes), "
+       "not exact: 2 figures, largest 147,456 bytes" in out
+       and "| held_wal_" not in out, out)
+# segments held whose extents a snapshot's copy all shared: nothing counted, and still the caveat
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    summarize.held_wal([row("snap", "idle_ckpt", 1, "held_wal_segments", 1), row("snap", "idle_ckpt", 1, "held_wal_bytes", 0),
+                        row("snap", "idle_ckpt", 1, "held_wal_meta_bound_at_fork_bytes", 114688)])
+out = out.getvalue()
+report("the summary states the metadata caveat for readings that held segments but counted no bytes of them",
+       "1 of 1 readings; 0 of them counted bytes" in out and "not exact: 1 figures, largest 114,688 bytes" in out, out)
 
 # Bench on an empty data disk (clean_data_disk leaves nothing on it): it makes the subject's base folder, the parent
 # that `btrfs subvolume create` needs for the golden copy. HOME points at a temporary folder, so that the logs folder

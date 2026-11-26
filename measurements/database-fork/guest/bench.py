@@ -144,9 +144,11 @@ class Bench:
 
     def reading(self, method, exp, rep, at, full=False, k=""):
         """An allocation reading (C.alloc_reading); full adds the accounting by file. Every reading records, under
-        the unit it belongs to (method, exp, rep; k in a series), the bytes of removed WAL segments still open that
-        it counted as WAL (held_wal_bytes, 0 when none) and how far its metadata figure can be from the one after their
-        close (held_wal_meta_bound_bytes, 0 when none held), the warm-up's and the unrecorded idle readings' included."""
+        the unit it belongs to (method, exp, rep; k in a series), the removed WAL segments still open it found
+        (held_wal_segments, and their extents, shared ones included: held_wal_extents), the bytes of them it counted as
+        WAL (held_wal_bytes; 0 when all their extents are shared) and how far its metadata can be from the metadata
+        after their close (held_wal_meta_bound_bytes); all 0 when none is held. The warm-up's and the unrecorded idle
+        readings' included."""
         # The driver's backend keeps open the WAL segment it last wrote to, also after a checkpoint has removed it,
         # and btrfs keeps the segment's extents allocated while it is open (seen with FILE_COPY, whose few WAL records
         # leave the driver on an old segment). It is closed while reading, so that it holds none; a segment another
@@ -154,6 +156,10 @@ class Bench:
         had = self.driver is not None
         self.close_driver()
         r = C.alloc_reading(self.servers(), self.datadirs(), self.src_dir if full else None)
+        self.rec(method, exp, rep, "held_wal_segments", r["held_segments"], "count",
+                 f"reading {at}: removed WAL segments still open", k=k)
+        self.rec(method, exp, rep, "held_wal_extents", r["held_extents"], "count",
+                 f"reading {at}: their extents, shared ones included", k=k)
         self.rec(method, exp, rep, "held_wal_bytes", r["held_wal"], "bytes",
                  f"reading {at}: removed WAL segments still open, counted as WAL", k=k)
         self.rec(method, exp, rep, "held_wal_meta_bound_bytes", r["held_meta_bound"], "bytes",
@@ -446,8 +452,14 @@ class Bench:
         self.rec(method, exp, rep, "wal_writes_bytes", t.server.lsn() - w0, "bytes", "LSN advance during the write test")
 
     def rec_alloc(self, method, exp, rep, metric, a, b, note="", k=""):
+        """The data and metadata differences of two readings, and the metadata figure's bound: the sum of the two
+        readings' (C.held_meta_bound), 0 when neither held a removed WAL segment. Recorded with every figure, so that
+        every unit has the same rows (check.py counts each metric's values)."""
         self.rec(method, exp, rep, f"alloc_data_{metric}_bytes", b["data"] - a["data"], "bytes", note, k=k)
         self.rec(method, exp, rep, f"alloc_meta_{metric}_bytes", b["meta"] - a["meta"], "bytes", note, k=k)
+        self.rec(method, exp, rep, f"held_wal_meta_bound_{metric}_bytes", a["held_meta_bound"] + b["held_meta_bound"],
+                 "bytes", f"alloc_meta_{metric}_bytes is within +- this of its value after the removed WAL segments "
+                 "still open were closed: the sum of its two readings' bounds", k=k)
 
     def rec_unacc(self, method, exp, rep, metric, a, b):
         self.rec(method, exp, rep, f"unacc_change_{metric}_bytes", b["unacc"] - a["unacc"], "bytes",

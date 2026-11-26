@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Bytes of the data disk that closing the given removed-but-open files would free: sudo python3 heldwal.py
-/proc/PID/fd/N... Prints two integers: the bytes, and the number of extents they are. common.py's alloc_reading counts with it the removed WAL segments a process
-still holds open, as WAL, after the reading's sync (an extent not yet committed is not found).
+/proc/PID/fd/N... Prints four integers: the bytes, the number of extents they are, the number of extents of the
+files (each file's file extent items, shared ones included: closing a file frees its items for every extent, whether
+or not the extent itself is freed), and the number of files (several fds of one file count once). common.py's
+alloc_reading counts with it the removed WAL segments a process still holds open, as WAL, after the reading's sync (an
+extent not yet committed is not found), and bounds their metadata with the last three.
 
 An extent counts when every reference to it belongs to one of the given files: closing them frees it then, whole
 (its on-disk size, as compsize counts it) and once however many of the files, or fds of one file, reference it. An
@@ -93,10 +96,14 @@ def freed_bytes(fd_paths):
             if os.fstat(fd).st_nlink != 0 or not fd_target(fd).endswith(" (deleted)"):
                 raise Failed("a given fd no longer names a removed file")
             held.add((root_of(fd), os.fstat(fd).st_ino))
-        freed, counted, seen = 0, 0, set()
+        freed, counted, items, files, seen = 0, 0, 0, set(), set()
         for fd in fds:
             own = (root_of(fd), os.fstat(fd).st_ino)
+            first = own not in files
+            files.add(own)
             for bytenr, dnb in extents(fd, own[1]):
+                if first:
+                    items += 1
                 if bytenr in seen:
                     continue
                 seen.add(bytenr)
@@ -106,7 +113,7 @@ def freed_bytes(fd_paths):
                 if r <= held:
                     freed += dnb
                     counted += 1
-        return freed, counted
+        return freed, counted, items, len(files)
     finally:
         for fd in fds:
             os.close(fd)
