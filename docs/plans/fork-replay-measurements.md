@@ -130,6 +130,20 @@ Stage A is built while slices 1 to 4 finish. Stages B to D are built while the r
 
 **Measure.** 100 runs per page and variant. Per cell and signal (screenshot, serialised page, both): runs identical to run 0, the largest group, distinct outcomes, and the largest group against the control's as same, differs, tie or n/a. A run's session is its process (boot id, pid, start time); no two runs may share one, and every cell's outcomes come from at least 2 sessions. `summary.json` commits every group's digests and sessions and the build (sources hash, Node, Playwright, browser version from each run's browser); `harness/compare.js` checks a later series against `results/`, refuses a different build, and states whether the two series ran in different VM boots. There is no repeat mode in `run.sh`.
 
+## Slice 7: restore-network
+
+**Question.** What does a Firecracker restore cost once the copy's network is set up inside the timed window, and how much does a pool of ready-made namespaces take away? What happens to a TCP connection the guest held to a database when it is restored beside a forked database on the same address, and do a client retry or a snapshot that holds the database too fix it? Can CRIU checkpoint a Go 1.24+ service whose listener asks for MPTCP by default, with and without `GODEBUG=multipathtcp=0`?
+
+**Subject.** A small Go service (`go 1.24`) holding a counter and one connection to a stand-in database that counts, in a Firecracker microVM (as in slice 2) and natively for CRIU.
+
+**Methods.**
+
+1. Restores with the copy's network set up inside the window (cold: 14 steps, namespace to DNAT, with the guest's neighbour entry pinned as in slice 2) against a namespace made ahead and only claimed in the window (pool); single copies and series of 10. In both modes the clock starts with the restore command and the first request waits until the network is set up or claimed; every timed window is preceded by the same 2 s settle; a copy that does not answer is asked again before its series is removed; whether the pin held is read at each first answer.
+2. A held database connection: the database outside the microVM, forked to a new process at the snapshot's value on the same address, called without retry (stale) and with retry; the database inside the microVM, so the snapshot holds both ends (cosnap); two copies side by side.
+3. CRIU dump and restore of the native service, default and `GODEBUG=multipathtcp=0`, with the listener's protocol read from the socket and from `ss -M`, and again from `ss -M` after the restore.
+
+**Measure.** The window split into network, Firecracker start, API socket, snapshot load and first answer, and each cold setup step, with failed copies (and how many answered when asked again) and lost pins per mode; how a stale call fails and whether the database applied it (not judged when the database's counts were not read); whether retry and cosnap give the right answer from the right database; whether each MPTCP variant can be dumped and restored, and with which protocol the restored listener comes back, with CRIU's error lines.
+
 ## Follow-up measurements
 
 Questions that the slices raised and do not answer. None is started.
@@ -153,4 +167,5 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | real-app stage B | being built on stage A at `4dd3a35`; the CRIU and Firecracker quick steps accepted; Neon and the full sample quick run to come |
 | real-app stages C and D | merged; final full runs of the real profile made alone on 2026-11-26 on mains power: stage C from 08:32 to 09:23 at `8ff80af`, accepted with 444 checks passed and none failed, 60 of 60 replays; stage D from 09:33 to 11:53 at `811ef2c`, accepted with 60 checks passed and none failed, 196 long cells of 100 runs; results in `measurements/real-app/results/real/stage-c/full/` and `stage-d/full/`; findings in the README: clock reads out of line under full control (Node's real-time Date-header timer, at most 2 past the end allowed and reported), the browser's own icon requests answered outside the recorded order, and the stand-in's password exchange differing under full control |
 | browser-animation | harness, README and offline tests merged; reviewed (3 important and 4 minor findings fixed); to run on its own VM `mf-browser-animation`: a quick run, then the final full run alone |
+| restore-network | harness, README and offline tests merged; reviewed (7 important findings and the re-review's nits fixed); to run on its own VM `mf-restore-network`: a quick run, then the final full run alone |
 | Final runs alone, index written | record-replay, compute-fork, browser-determinism and real-app stages A, C and D made; database-fork and real-app stage B to come; index (`measurements/README.md`) written for the merged slices, database-fork and stage B marked not yet merged; finished after the last merge |
