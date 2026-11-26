@@ -99,7 +99,7 @@ else:
 
 # ps, for the census: launchd, the machine's VM process (pid 500) while it is Running, and the virtual machines of
 # MF_SIM/vms ("pid start-epoch since-epoch cpu-rate rss-kib": rate cores of CPU since since-epoch); fails in the phase
-# SIM_PS_FAILS names. Any other call is the real ps.
+# SIM_PS_FAILS names, or kills the census helper silently in the phase SIM_PS_DIES names. Any other call is the real ps.
 PS = r'''#!/usr/bin/env python3
 import os, sys, time
 args = sys.argv[1:]
@@ -114,6 +114,16 @@ def read(name):
 phase = {"measuring": "sample", "measured": "end"}.get(read("phase").strip(), "start")
 if os.environ.get("SIM_PS_FAILS") == phase:
     sys.exit("ps: stand-in failure")
+if os.environ.get("SIM_PS_DIES") == phase:
+    # Kill the census helper itself (its outermost process, not the subshell reading ps), before it prints anything.
+    import subprocess
+    def ps_field(field, pid):
+        return subprocess.run(["/bin/ps", "-o", field + "=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    pid = os.getppid()
+    while "vm-census.sh" in ps_field("command", ps_field("ppid", pid)):
+        pid = int(ps_field("ppid", pid))
+    os.kill(pid, 9)
+    sys.exit(1)
 x = ("/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/"
      "com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine")
 now = time.time()
@@ -463,6 +473,16 @@ class RunSim(unittest.TestCase):
     def test_a_failed_census_sample_rejects_the_run(self):
         rc = self.run_sh(ps_fails="sample")
         self.assert_rejected(rc, "a census sample of the host's virtual machines failed; the run's timings are not valid")
+
+    def test_a_census_helper_killed_before_it_prints_rejects_the_run_as_a_failed_sample(self):
+        # Without the exit status the sample file gets a blank line, the judge joins the intervals either side of it
+        # and the report says pass with no failed sample.
+        rc = self.run_sh(ps_dies="sample")
+        self.assert_rejected(rc, "a census sample of the host's virtual machines failed; the run's timings are not valid")
+        stage = Path(self.out.rsplit("output stays in ", 1)[1].split()[0])
+        versions = (stage / "versions.txt").read_text()
+        self.assertIn("census verdict: reject (census-failed)", versions)
+        self.assertRegex(versions, r"failed sample at [0-9:]+ \(sample aborted, exit 137\)")
 
     def test_a_failed_first_census_refuses_the_run(self):
         rc = self.run_sh(ps_fails="start")

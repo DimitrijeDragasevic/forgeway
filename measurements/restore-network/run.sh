@@ -171,14 +171,24 @@ fi
 # measurement machine ran beside it, and when. A machine list that cannot be
 # read is written as such; the sampler goes on.
 SAMPLES_TXT=$STAGE/lima-machines-during-run.txt
+# Appends one census sample to the file $1, whole. A helper that exits non-zero without printing its own "failed" line
+# (killed, or aborted before it printed) leaves a blank or partial line that the judge would skip, joining the intervals
+# either side of it; a failed line in the helper's format is appended then, so the judge counts a failed sample.
+census_sample() {
+  local c rc=0
+  c=$("$CENSUS" sample "$VM" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ] && ! grep -q '^census [^ ]* [^ ]* [^ ]* failed' <<<"$c"; then
+    c+="${c:+$'\n'}census $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') failed sample aborted, exit $rc"
+  fi
+  printf '%s\n' "$c" >>"$1"
+}
 sample_machines() {
   while :; do
     {
       echo "sample $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') load averages $(sysctl -n vm.loadavg)"
       machines | sed 's/^/  /' || echo "  listing failed"
     } >>"$SAMPLES_TXT"
-    c=$("$CENSUS" sample "$VM" 2>&1) || true
-    printf '%s\n' "$c" >>"$census_samples"
+    census_sample "$census_samples"
     sleep "$SAMPLE_EVERY"
   done
 }
@@ -202,8 +212,7 @@ fi
 end_listing_ok=1
 machines_end=$(machines) || { end_listing_ok=0 machines_end='(limactl list failed)'; }
 { echo "end $e_end $t_end (end of the measurement)"; sed 's/^/  /' <<<"$machines_end"; } >>"$SAMPLES_TXT"
-c=$("$CENSUS" sample "$VM" 2>&1) || true
-printf '%s\n' "$c" >>"$census_samples"
+census_sample "$census_samples"
 
 ((end_listing_ok)) || note_or_reject "limactl list failed at the end of the measurement"
 others=$(sed -n 's/^  //p' "$SAMPLES_TXT" | other_running)

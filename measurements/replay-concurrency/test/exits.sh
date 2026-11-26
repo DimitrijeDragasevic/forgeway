@@ -63,6 +63,11 @@ cat > "$tmp/bin/ps" <<'EOF'
 #!/usr/bin/env bash
 [ "$*" = "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ] || exec /bin/ps "$@"
 [ ! -e @TMP@/psfail ] || { echo "ps: stand-in failure" >&2; exit 1; }
+if [ -e @TMP@/psdie ]; then  # kill the census helper itself (its outermost process), before it prints anything
+  p=$PPID
+  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && /bin/ps -o command= -p "$pp" | grep -q vm-census.sh; do p=$pp; done
+  kill -KILL "$p"; exit 1
+fi
 X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
 now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 echo "    1 Mon Nov 23 09:00:00 2026      1:02.03   1024 /sbin/launchd"
@@ -323,6 +328,13 @@ PATH="$tmp/pollslept-bin:$PATH" run census-failed "while [ ! -e $tmp/poll-slept 
 s=$?
 staged_only_full "$tmp/vm-census-failed" && grep -q "rejects the run (census-failed;" "$tmp/out-census-failed"
 expect "full run with a failed census sample rejected" 9 "$s" $?
+# A census helper killed during a poll's sample before it prints anything: its exit status makes the sample a failed
+# one, where a blank line would be skipped by the judge and the intervals either side of it joined.
+PATH="$tmp/pollslept-bin:$PATH" run census-killed "while [ ! -e $tmp/poll-slept ]; do /bin/sleep 0.1; done; touch $tmp/psdie; /bin/sleep 3; rm -f $tmp/psdie; $done"
+s=$?
+staged_only_full "$tmp/vm-census-killed" && grep -q "rejects the run (census-failed;" "$tmp/out-census-killed" &&
+  grep -q "failed sample at [0-9:]* (sample aborted, exit 137)" "$tmp/vm-census-killed/results.incoming/host.txt"
+expect "full run whose census helper is killed mid-sample rejected as a failed sample" 9 "$s" $?
 touch "$tmp/psfail"
 run census-failed-start "echo fake bench; $done"
 s=$?
