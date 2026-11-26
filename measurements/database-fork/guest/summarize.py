@@ -10,6 +10,8 @@ from collections import defaultdict
 
 from check import CONTROL_BOUND, floors, quantity
 
+HELD = "held_wal_bytes"     # one row per disk reading, summarized on its own line (held_wal), not in the tables
+
 NAMES = {
     "source": "source, never forked", "harness": "harness (no fork)",
     "dump": "1 pg_dump | pg_restore", "wal_log": "2 TEMPLATE WAL_LOG", "file_clone": "3 TEMPLATE FILE_COPY clone",
@@ -113,6 +115,14 @@ def left_in_source(rows):
     print()
 
 
+def held_wal(rows):
+    """How many disk readings counted removed WAL segments still open as WAL, and the largest such count."""
+    held = [int(r["value"]) for r in rows if r["metric"] == HELD]
+    if held:
+        print(f"Readings with removed WAL segments still open (held_wal_bytes, counted as WAL): "
+              f"{sum(v > 0 for v in held)} of {len(held)} readings; largest {max(held):,} bytes\n")
+
+
 def main():
     d = sys.argv[1]
     rows = list(csv.DictReader(open(f"{d}/raw.csv")))
@@ -130,7 +140,7 @@ def main():
         g = defaultdict(list)
         units = {}
         for r in rows:
-            if r["experiment"] == exp and r["rep"] != "0":
+            if r["experiment"] == exp and r["rep"] != "0" and r["metric"] != HELD:
                 v = num(r["value"])
                 if v is not None:
                     g[(r["method"], r["metric"])].append(v)
@@ -141,6 +151,7 @@ def main():
         for (m, k), vals in sorted(g.items(), key=lambda x: (ORDER.index(x[0][0]) if x[0][0] in ORDER else 99, x[0][1])):
             print(f"| {NAMES.get(m, m)} | {k} | {len(vals)} | {cell(vals, units[k], quantity(k), fl)} |")
         print()
+    held_wal(rows)
     left_in_source(rows)
     ratios(rows)
     # series
@@ -154,7 +165,7 @@ def main():
         if r["metric"] == "forks_made":
             made[key].append(int(r["value"]))
             stops[key].add(r["note"])
-        elif num(r["value"]) is not None and r["k"]:
+        elif num(r["value"]) is not None and r["k"] and r["metric"] != HELD:
             s[key][(r["metric"], int(r["k"]))].append(float(r["value"]))
             units[r["metric"]] = r["unit"]
     if made:

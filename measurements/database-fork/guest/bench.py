@@ -142,14 +142,19 @@ class Bench:
     def datadirs(self):
         return [self.src_dir] + [f.datadir for f in self.forks]
 
-    def reading(self, full=False):
-        """An allocation reading (C.alloc_reading); full adds the accounting by file."""
+    def reading(self, method, exp, rep, at, full=False, k=""):
+        """An allocation reading (C.alloc_reading); full adds the accounting by file. Every reading records, under
+        the unit it belongs to (method, exp, rep; k in a series), the bytes of removed WAL segments still open that
+        it counted as WAL (held_wal_bytes, 0 when none), the warm-up's and the unrecorded idle readings' included."""
         # The driver's backend keeps open the WAL segment it last wrote to, also after a checkpoint has removed it,
-        # and btrfs keeps the segment's extents allocated while it is open: up to ~30 MB of WAL counted as data
-        # (seen with FILE_COPY, whose few WAL records leave the driver on an old segment). Closed while reading.
+        # and btrfs keeps the segment's extents allocated while it is open (seen with FILE_COPY, whose few WAL records
+        # leave the driver on an old segment). It is closed while reading, so that it holds none; a segment another
+        # process holds is counted as WAL by the reading.
         had = self.driver is not None
         self.close_driver()
         r = C.alloc_reading(self.servers(), self.datadirs(), self.src_dir if full else None)
+        self.rec(method, exp, rep, "held_wal_bytes", r["held_wal"], "bytes",
+                 f"reading {at}: removed WAL segments still open, counted as WAL", k=k)
         if had:
             self.driver = self.src.conn("postgres")
         return r
@@ -561,14 +566,14 @@ class Bench:
         """The source never forked, with the same preparation and steps as a fork unit."""
         exp = "idle_ckpt"
         self.prep()
-        u0 = self.reading(full=True)
-        u0b = self.reading(full=True)
+        u0 = self.reading("source", exp, rep, "u0", full=True)
+        u0b = self.reading("source", exp, rep, "u0b", full=True)
         self.rec_alloc("source", "control", rep, "control", u0, u0b, "two readings with nothing in between")
         self.rec_unacc("source", "control", rep, "control", u0, u0b)
         C.rowcount_hash(self.srcT)
         self.src.q(C.DB, "INSERT INTO fork_marker VALUES ('baseline') RETURNING 1")
         self.write_test(self.srcT, "source", exp, rep)
-        u1 = self.reading(full=True)
+        u1 = self.reading("source", exp, rep, "u1", full=True)
         self.rec_alloc("source", exp, rep, "after_writes", u0, u1, "growth of a database that was never forked")
         self.rec_unacc("source", exp, rep, "after_writes", u0, u1)
         self.rec_left("source", exp, rep, u0, u1)
@@ -580,8 +585,8 @@ class Bench:
         self.prep(scan=cond != "pristine")
         # every idle condition takes the same two readings, so that every idle fork starts after the same walks of
         # the disk (they read the extent records of every file); only idle_ckpt records them
-        u0 = self.reading(full=True)
-        u0b = self.reading(full=True)
+        u0 = self.reading(method, exp, rep, "u0", full=True)
+        u0b = self.reading(method, exp, rep, "u0b", full=True)
         if disk and rec:
             self.rec_alloc(method, "control", rep, "control", u0, u0b, "two readings with nothing in between")
             self.rec_unacc(method, "control", rep, "control", u0, u0b)
@@ -598,7 +603,7 @@ class Bench:
         R(method, exp, rep, "time_to_answer_ms", ms(el), "ms", "")
         R(method, exp, rep, "wal_at_fork_bytes", self.wal_since(f, lsn0), "bytes", "LSN advance on every server involved")
         if disk and rec:
-            uf = self.reading(full=True)
+            uf = self.reading(method, exp, rep, "at_fork", full=True)
             ex = C.exclusive_bytes(f.files)
             self.rec_alloc(method, exp, rep, "at_fork", u0, uf)
             self.rec_unacc(method, exp, rep, "at_fork", u0, uf)
@@ -610,13 +615,13 @@ class Bench:
             self.verify(f, self.srcT, exp, rep)
         if disk and rec:
             self.write_test(f.target, method, exp, rep)
-            u1 = self.reading(full=True)
+            u1 = self.reading(method, exp, rep, "u1", full=True)
             self.rec(method, exp, rep, "excl_after_writes_bytes", C.exclusive_bytes(f.files), "bytes", "")
             self.rec_alloc(method, exp, rep, "after_writes", u0, u1, "growth from before the fork to after the write test")
             self.rec_unacc(method, exp, rep, "after_writes", u0, u1)
         self.drop(f)
         if disk and rec:
-            u2 = self.reading(full=True)
+            u2 = self.reading(method, exp, rep, "u2", full=True)
             self.rec_alloc(method, exp, rep, "freed_on_drop", u2, u1, "allocation released by dropping the fork")
             self.rec_unacc(method, exp, rep, "after_drop", u0, u2)
             self.rec_left(method, exp, rep, u0, u2)
@@ -628,7 +633,7 @@ class Bench:
     def loaded_unit(self, method, rep):
         exp = "loaded"
         self.prep()
-        u0 = self.reading(full=True)
+        u0 = self.reading(method, exp, rep, "u0", full=True)
         med = statistics.median(self.idle_median.get(method, [10**9])) / 1e9
         wait = self.load_wait(med)
         total = int(wait + max(5 * med, 10) + 10)
@@ -654,9 +659,9 @@ class Bench:
             inv = C.invariant(f.target)
             self.rec(method, exp, rep, "consistent", int(inv == "ok"), "flag", "" if inv == "ok" else inv)
         if f is not None:
-            u1 = self.reading(full=True)
+            u1 = self.reading(method, exp, rep, "u1", full=True)
             self.drop(f)
-            u2 = self.reading(full=True)
+            u2 = self.reading(method, exp, rep, "u2", full=True)
             self.rec_alloc(method, exp, rep, "after_load", u0, u1, "growth from before the load to after it, fork still present")
             self.rec_alloc(method, exp, rep, "freed_on_drop", u2, u1, "")
             self.rec_alloc(method, exp, rep, "left_on_source", u0, u2, "allocation remaining after the fork is gone")
@@ -669,7 +674,7 @@ class Bench:
         """The loaded unit without its fork: the same preparation, the same full reading before the load (with the
         held connection closed and reopened), the same load; one load serves every method of the repetition."""
         self.prep()
-        self.reading(full=True)
+        self.reading("-", "loaded_nofork", rep, "u0", full=True)
         waits = {m: self.load_wait(statistics.median(self.idle_median.get(m, [10**9])) / 1e9) for m in LOADED_METHODS}
         self.nofork_windows(waits, "loaded_nofork", rep, self.src.env(), f"{self.logs}/pgl")
 
@@ -761,11 +766,11 @@ class Bench:
         for k in marks:
             self.rec(method, exp, rep, "excl_total_bytes", C.exclusive_bytes([p for f in forks[:k] for p in f.files]), "bytes",
                      f"sum of btrfs exclusive bytes of forks 1..{k} (a lower bound for a chain)", k=k)
-        readings = {n: self.reading()}
+        readings = {n: self.reading(method, exp, rep, f"with {n} forks", k=n)}
         for i in range(n - 1, -1, -1):
             self.drop(forks[i])
             if i in marks or i == 0:
-                readings[i] = self.reading()
+                readings[i] = self.reading(method, exp, rep, f"with {i} forks", k=i)
         for k in marks:
             self.rec_alloc(method, exp, rep, "remaining", readings[0], readings[k], f"allocation with forks 1..{k} present, against none", k=k)
 

@@ -379,7 +379,8 @@ def wal_bytes(datadirs):
     byte of it is referenced: a recycled WAL segment overwritten in 8 KiB writes pins the rest of its old
     extents, which the referenced ranges alone would miss. Counted once, because a snapshot shares its
     source's WAL extents. Subtracted from the filesystem's allocation so that every disk figure excludes WAL,
-    which is reported as LSN bytes."""
+    which is reported as LSN bytes. A segment a checkpoint removed while a process still holds it open has no path
+    here; alloc_reading counts it as WAL too (held_wal_bytes)."""
     return compsize_bytes([os.path.join(d, "pg_wal") for d in datadirs if os.path.isdir(os.path.join(d, "pg_wal"))])
 
 
@@ -423,43 +424,84 @@ def proc_title(pid):
 def held_deleted():
     """Files on the data disk that were removed while a process still holds them open: btrfs keeps their extents
     allocated, and no path references them, so they would count as data no file accounts for. Returns sorted
-    [(holder, path relative to MNT)]; the holder is a PostgreSQL auxiliary process's name, "backend" for any other
-    PostgreSQL process, else the program name. Only harness-made names appear: data directories, WAL segment and
-    relation file numbers. A process in a container sees the disk under its own mount point, so a file it holds
-    does not match; that is harmless while no reading is taken with the Neon stack up (it starts after every bench
-    unit, and its own figures are du sizes, not readings), and would be a gap if one ever were."""
+    [(holder, path relative to MNT, fd path /proc/PID/fd/N)], one entry per open fd; the holder is a PostgreSQL
+    auxiliary process's name, "backend" for any other PostgreSQL process, else the program name. Only harness-made
+    names appear: data directories, WAL segment and relation file numbers. A process in a container sees the disk
+    under its own mount point, so a file it holds does not match; that is harmless while no reading is taken with the
+    Neon stack up (it starts after every bench unit, and its own figures are du sizes, not readings), and would be a
+    gap if one ever were."""
     r = sudo("find", "/proc", "-mindepth", "3", "-maxdepth", "3", "-path", "/proc/[0-9]*/fd/*",
-             "-lname", f"{MNT}/* (deleted)", "-printf", "%h\t%l\n", check=False)
+             "-lname", f"{MNT}/* (deleted)", "-printf", "%h/%f\t%l\n", check=False)
     held = set()
     for line in r.stdout.splitlines():
-        fd_dir, _, target = line.partition("\t")
-        pid = fd_dir.split("/")[2]
+        fd_path, _, target = line.partition("\t")
+        pid = fd_path.split("/")[2]
         title = proc_title(pid)
         if title.startswith("postgres"):
             holder = next((a for a in AUX_TITLES if a in title), "backend")
         else:
             holder = os.path.basename(title.split(" ")[0]) or "a process that has ended"
-        held.add((holder, os.path.relpath(target[:-len(" (deleted)")], MNT)))
+        held.add((holder, os.path.relpath(target[:-len(" (deleted)")], MNT), fd_path))
     return sorted(held)
 
 
+WAL_SEGMENT_RE = re.compile(r"[0-9A-F]{24}")
+
+
+def is_wal(path, datadirs):
+    """Whether a path relative to MNT is a WAL segment of one of these clusters (DATADIR/pg_wal/<24 hex digits>)."""
+    full = os.path.join(MNT, path)
+    return (WAL_SEGMENT_RE.fullmatch(os.path.basename(full)) is not None
+            and os.path.dirname(full) in {os.path.join(d, "pg_wal") for d in datadirs})
+
+
 def describe_held(held):
-    return "; ".join(f"{p} held by {h}" for h, p in held[:5]) + (f"; and {len(held) - 5} more" if len(held) > 5 else "")
+    files = sorted({(h, p) for h, p, *_ in held})
+    return "; ".join(f"{p} held by {h}" for h, p in files[:5]) + (f"; and {len(files) - 5} more" if len(files) > 5 else "")
 
 
-def wait_released():
-    """Wait until no removed file on the data disk is held open, up to HELD_LIMIT_S. PostgreSQL's WAL writer closes a
-    segment that a checkpoint removed at its next cycle (at most a few seconds when it is idle); a process that keeps
-    one open longer stops the run with what it held. Returns (the files held at the start, seconds waited)."""
+def held_files(held):
+    """The removed files of held_deleted's entries, each once, with their holders: what the bytes depend on."""
+    return sorted({(h, p) for h, p, *_ in held})
+
+
+def wait_released(datadirs):
+    """Wait until no removed file on the data disk other than a WAL segment of these clusters is held open, up to
+    HELD_LIMIT_S; a process that keeps one open longer stops the run with what it held. A removed WAL segment is not
+    waited for: PostgreSQL's background writer keeps the segment it last wrote WAL to open until it writes WAL into
+    another, which an idle source may never do, so alloc_reading counts such a segment as WAL instead. Returns (the
+    other files held at the start, seconds waited, the WAL segments held at the end)."""
     t0 = time.monotonic()
-    first = held = held_deleted()
-    while held:
+    held = held_deleted()
+    first = other = [e for e in held if not is_wal(e[1], datadirs)]
+    while other:
         if time.monotonic() - t0 > HELD_LIMIT_S:
             raise Stop(f"a disk reading waited {HELD_LIMIT_S} s for removed files on the data disk that are still open, "
-                       f"whose extents stay allocated: {describe_held(held)}")
+                       f"whose extents stay allocated: {describe_held(other)}")
         time.sleep(HELD_POLL_S)
         held = held_deleted()
-    return first, time.monotonic() - t0
+        other = [e for e in held if not is_wal(e[1], datadirs)]
+    return first, time.monotonic() - t0, [e for e in held if is_wal(e[1], datadirs)]
+
+
+HELDWAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "heldwal.py")
+
+
+class HeldCountFailed(Exception):
+    """heldwal.py could not count (a holder closed its file in between, an extent not yet committed, ...)."""
+
+
+def held_wal_bytes(fd_paths):
+    """What closing these removed files would free (heldwal.py), 0 for none; raises HeldCountFailed with the
+    helper's one-line error, harness text only."""
+    if not fd_paths:
+        return 0
+    r = sudo("python3", HELDWAL, *fd_paths, check=False)
+    out = r.stdout.strip()
+    if r.returncode != 0 or not out.isdigit():
+        why = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1][:120]
+        raise HeldCountFailed(why)
+    return int(out)
 
 
 def maintenance_state(server):
@@ -503,8 +545,9 @@ def check_maintenance(servers, when):
 
 
 def alloc_reading(servers, datadirs, src_dir=None):
-    """One allocation reading: {'data': data bytes without WAL, 'meta': metadata bytes}. With src_dir, the data
-    allocation is also accounted for by file, every extent whole and once (compsize):
+    """One allocation reading: {'data': data bytes without WAL, 'meta': metadata bytes, 'held_wal': the bytes of
+    removed WAL segments still open, counted as WAL}. With src_dir, the data allocation is also accounted for by
+    file, every extent whole and once (compsize):
       unacc       data allocated that no file on the data disk references (orphans not yet cleaned up): data
                   used minus the compsize total of the whole disk
       src_xact    the source cluster's transaction status directories (XACT_DIRS)
@@ -512,21 +555,27 @@ def alloc_reading(servers, datadirs, src_dir=None):
       elsewhere   everything else: other clusters (golden copy, forks) without their WAL, the guest-only files
     data == src_xact + src_other + elsewhere + unacc. The parts are meaningful while no fork shares extents
     with the source (before a fork and after its drop).
-    Each try first waits until no removed file is held open (wait_released). A try is accepted when the allocation
-    after a sync equals the one read before the walks: a write made while the walks ran is in the walks at once but
-    in the allocation only after btrfs processes it, which the sync forces, so such a write makes the try differ
-    and it is taken again after READ_PAUSE_S. Every reading that was taken more than once, or waited, is logged.
-    No reading starts, and no try is accepted or taken again, while a live cluster has autovacuum on or maintenance
-    running (check_maintenance): that stops the run."""
+    Each try first waits until no removed file other than a WAL segment is held open (wait_released). A try is
+    accepted when the allocation after a sync equals the one read before the walks: a write made while the walks ran
+    is in the walks at once but in the allocation only after btrfs processes it, which the sync forces, so such a
+    write makes the try differ and it is taken again after READ_PAUSE_S.
+    A removed WAL segment still open keeps its extents allocated with no path to them, so the walks miss it: after
+    the sync, the bytes closing it would free (heldwal.py) are counted as WAL, out of data and unacc, and reported
+    as held_wal. Extents a snapshot's copy of the segment still shares are counted through that copy and are not
+    among them. A try is also taken again, the same way, when the held segments differ between the start of the try
+    and its end, or when the count fails (a holder closed its file in between): never counted as 0.
+    Every reading that was taken more than once, waited, or counted held WAL is logged. No reading starts, and no try
+    is accepted or taken again, while a live cluster has autovacuum on or maintenance running (check_maintenance):
+    that stops the run."""
     check_maintenance(servers, "before it started")
     settle_disk(servers)
     seen = []
     for i in range(1, READ_TRIES + 1):
         check_maintenance(servers, f"before try {i}")
-        held, waited = wait_released()
-        if held:
+        waited_for, waited, wal_before = wait_released(datadirs)
+        if waited_for:
             log(f"disk reading: waited {waited:.1f} s until removed files still open on the data disk were closed: "
-                f"{describe_held(held)}")
+                f"{describe_held(waited_for)}")
             fs_sync()
         data, meta = btrfs_alloc()
         wal = wal_bytes(datadirs)
@@ -539,16 +588,35 @@ def alloc_reading(servers, datadirs, src_dir=None):
         fs_sync()
         after = btrfs_alloc()
         check_maintenance(servers, f"during try {i}")
-        if after == (data, meta):
+        moved = None
+        if after != (data, meta):
+            moved = f"the allocation moved: data {after[0] - data:+d}, metadata {after[1] - meta:+d} bytes"
+        else:
+            wal_after = [e for e in held_deleted() if is_wal(e[1], datadirs)]
+            if held_files(wal_after) != held_files(wal_before):
+                moved = "the removed WAL segments still open changed"
+            else:
+                try:
+                    held = held_wal_bytes([e[2] for e in wal_after])
+                except HeldCountFailed as e:
+                    moved = f"counting the removed WAL segments still open failed ({e})"
+        if moved is None:
+            r["data"] -= held
+            if src_dir is not None:
+                r["unacc"] -= held
+            r["held_wal"] = held
+            if held:
+                log(f"disk reading: counted {held} bytes of removed WAL segments still open as WAL: "
+                    f"{describe_held(wal_after)}")
             if i > 1:
-                log(f"disk reading: accepted at try {i} of {READ_TRIES}; earlier tries moved: {'; '.join(seen)}")
+                log(f"disk reading: accepted at try {i} of {READ_TRIES}; earlier tries: {'; '.join(seen)}")
             return r
-        seen.append(f"data {after[0] - data:+d}, metadata {after[1] - meta:+d} bytes")
-        log(f"disk reading: the allocation moved while try {i} of {READ_TRIES} was read ({seen[-1]}); "
+        seen.append(moved)
+        log(f"disk reading: try {i} of {READ_TRIES} was not accepted ({seen[-1]}); "
             + (f"taking it again in {READ_PAUSE_S} s" if i < READ_TRIES else "no tries left"))
         if i < READ_TRIES:
             time.sleep(READ_PAUSE_S)
-    raise Stop(f"the data disk's allocation moved while each of {READ_TRIES} tries of a reading was read, "
+    raise Stop(f"no try of a disk reading was accepted, each of {READ_TRIES} tries "
                f"{READ_PAUSE_S} s apart: {'; '.join(seen)}")
 
 
