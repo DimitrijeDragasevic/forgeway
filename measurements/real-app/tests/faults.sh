@@ -162,6 +162,37 @@ result "$([[ $(cr "$WORK/c-killed") == census_failed ]] \
   && grep -qE '^  failed sample at [0-9:]+ \(sample aborted, exit 137\)$' <<<"$killed_report" && echo 1 || echo 0)" \
   "census: a killed sample between two good ones rejects a full run (census_failed) instead of joining their intervals"
 
+# ------------------------------------------------------------------ data disk
+# data_disk_listed with a stand-in limactl (DISK_LIST: listed writes the disk, waits, and
+# writes more, so a reader that stopped at the match kills it with SIGPIPE; missing lists
+# other disks only; fail exits 1).
+mkdir -p "$WORK/disk-bin"
+cat > "$WORK/disk-bin/limactl" <<'EOF'
+#!/bin/bash
+[[ "$1 $2" == 'disk list' ]] || exit 97
+case $DISK_LIST in
+  listed) echo other-data; echo mf-real-app-b-data; /bin/sleep 0.3; for i in $(seq 1 2000); do echo "more-disk-$i"; done ;;
+  missing) echo other-data; echo mf-real-app-b-data-old ;;
+  fail) exit 1 ;;
+esac
+EOF
+chmod +x "$WORK/disk-bin/limactl"
+dl() {  # DISK_LIST: data_disk_listed's exit for mf-real-app-b-data
+  DISK_LIST=$1 DATA_DISK=mf-real-app-b-data PATH="$WORK/disk-bin:$PATH" \
+    bash -c "set -euo pipefail; . '$SLICE/lib.sh'; rc=0; data_disk_listed || rc=\$?; echo \$rc"
+}
+# The form the fix replaced, to prove the stand-in kills it ($g keeps tests/pipe-guard.sh
+# from flagging this one deliberate case).
+g='grep'
+piped=$(DISK_LIST=listed PATH="$WORK/disk-bin:$PATH" bash -c \
+  "set -o pipefail; limactl disk list --format '{{.Name}}' | $g -qx mf-real-app-b-data; echo \$?")
+result "$([[ $piped != 0 && $(dl listed) == 0 && $(dl missing) == 1 && $(dl fail) == 2 ]] && echo 1 || echo 0)" \
+  "data disk: a listed disk is found though a reader that stopped at it would kill limactl (that pipe exits $piped), a missing one is not, a failed listing is told apart"
+# The class of that bug: no code of the slice pipes into a reader that stops early.
+guard=$(bash "$SLICE/tests/pipe-guard.sh" 2>&1); rc=$?
+result "$([[ $rc == 0 ]] && echo 1 || echo 0)" "pipe guard: no pipe into grep -q, grep -m, grep -l or head (tests/pipe-guard.sh)"
+((rc == 0)) || grep '^FAIL' <<<"$guard"
+
 # ------------------------------------------------------------------ leak check
 names=$WORK/names; mkdir "$names"
 printf 'qzxwidget_vault\nkind\nqzx_spared_col\n' > "$names/catalog.txt"
@@ -746,7 +777,7 @@ if ((vm_b_reach)) || [[ ${1:-} == --vm-reach ]]; then
   # The probes are only as good as their reading of a way out: guest/fault-reach.sh gives
   # them one, to a stand-in for the outside inside the VM, and reports each case.
   reach_vm=mf-real-app-b reach_started=0
-  if ! limactl list --format '{{.Status}}' "$reach_vm" 2>/dev/null | grep -qx Running; then
+  if [[ $(limactl list --format '{{.Status}}' "$reach_vm" 2>/dev/null) != Running ]]; then
     reach_started=1
     limactl start --tty=false --timeout 5m "$reach_vm" > "$variants/reach-start.log" 2>&1
   fi

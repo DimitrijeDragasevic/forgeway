@@ -48,6 +48,9 @@
 #                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails;
 #                   window_scrub_fail: the first scrub of the run fails
 #   FAKE_SCRUB      fail: every scrub fails
+#   FAKE_DISK       none (default): limactl disk list lists no data disk; listed: it lists
+#                   each stage's data disk, waits, and writes more, so a reader that stopped
+#                   at the match would kill it with SIGPIPE; list_fail: the listing fails
 #
 # Left in FAKE/state for the test: profile-at-install and profile-at-stage, the profile
 # folder's entries when the install unit and the stage unit start.
@@ -158,7 +161,14 @@ case $1 in
       status
     fi
     exit 0 ;;
-  disk) exit 0 ;;
+  disk)
+    [[ $2 == list ]] || exit 0   # disk create
+    case ${FAKE_DISK:-none} in
+      listed) printf '%s\n' mf-real-app-data mf-real-app-b-data mf-real-app-cd-data; /bin/sleep 0.3
+              for i in $(seq 1 2000); do echo "other-disk-$i"; done ;;
+      list_fail) exit 1 ;;
+    esac
+    exit 0 ;;
   create) echo Stopped > "$st/vm-status"; exit 0 ;;
   yq) [[ ${FAKE_LIMA:-} != yq_fail ]] || exit 1; echo '[]'; exit 0 ;;
   edit) [[ ${FAKE_LIMA:-} != edit_fail ]]; exit ;;

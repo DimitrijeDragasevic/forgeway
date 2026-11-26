@@ -37,6 +37,7 @@ are not committed.
 ./run.sh --stage c|d [--quick] [--profile DIR]  # stage C or D (stage A is --stage a, the default)
 tests/faults.sh [--vm|--vm-b [CASE...]|--vm-reach]  # the fault tests (below)
 tests/fullrun.sh                    # run.sh's full-run path against stand-ins (below)
+tests/pipe-guard.sh                 # no pipe into a reader that stops early (Fault tests)
 python3 -I tests/test_diffclass.py  # the comparison's tests
 python3 -I tests/test_states.py     # the tests of the comparison between restores
 python3 -I tests/test_stage.py      # the install record, the stage's end, the summary's words
@@ -1059,6 +1060,14 @@ private list was filled.
     while printing leaves a failed line and the run goes on, such a sample between
     two good ones rejects a full run (`census_failed`), no sample is taken without a
     census file, and a census file that cannot be written does not stop the run;
+  - the data disk: with a stand-in `limactl` that writes on after listing the disk
+    (so a reader that stopped at it would kill the listing with SIGPIPE), the disk
+    reads as listed, a missing disk as missing, and a failed listing apart from both,
+    for `run.sh` to refuse; and `tests/pipe-guard.sh` passes: no shell, Python or
+    JavaScript file of the slice pipes into a reader that stops early (`grep -q`,
+    `--quiet`, `--silent`, `-m`, `-l`, `-L`, or `head`), which under `pipefail` can fail
+    a pipeline that found its answer. The guard first proves it flags the bad forms,
+    on one line and across continued lines, and passes the safe ones;
   - a name planted in results, inside other letters, and a private name on the allow
     list (the leak check fails);
   - with an empty allow list: generic computing words in other spellings and as
@@ -1280,6 +1289,10 @@ outside one. Its scenarios:
   own window; a quick run that reuses the install; a profile outside the slice, with
   a dump and a source archive, whose last message names the commit check; a quick
   run whose install is not current, which installs;
+- the data disk: a disk Lima does not list is created; one it lists is used, not
+  created again, though the listing writes on after it (a reader that stopped at the
+  disk would have killed the listing); a failed listing is refused before the disk or
+  the VM is created;
 - stages C and D: a quick run of stage C on its own VM, created with its own data
   disk, with slice 3's tools and slice 4's harness copied in, the setup of stages C
   and D run once in its own counted window and its marker named by its key, the

@@ -196,9 +196,9 @@ CENSUS=''
 [[ $STAGE != b ]] || CENSUS=$PRIV/vm-census.txt
 census_sample
 if [[ -z $status ]]; then
-  if ! limactl disk list --format '{{.Name}}' 2>/dev/null | grep -qx "$DATA_DISK"; then
-    limactl disk create "$DATA_DISK" --size 60GiB --format raw >>"$PRIV/limactl.log" 2>&1
-  fi
+  listed=0; data_disk_listed || listed=$?
+  ((listed != 2)) || die "refusing to create the VM: limactl disk list failed, so whether $DATA_DISK exists is unknown"
+  ((listed == 0)) || limactl disk create "$DATA_DISK" --size 60GiB --format raw >>"$PRIV/limactl.log" 2>&1
   say "creating the VM"
   # lima.yaml names stage A's data disk; stages B, C and D attach their own.
   limactl create --name "$VM" --tty=false --set ".additionalDisks[0].name = \"$DATA_DISK\"" "$SLICE/lima.yaml" \
@@ -541,7 +541,7 @@ fi
 POWER_END=$(power_state)
 {
   echo "host: $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) CPUs, $(($(sysctl -n hw.memsize) / 1073741824)) GiB"
-  echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)); limactl $(limactl --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
+  echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)); limactl $(limactl --version | grep -oE '[0-9]+(\.[0-9]+)+' | sed -n 1p)"
   echo "run: $MODE, $T_START to $T_END (host local time)"
   echo "commit: $COMMIT"
   if [[ $STAGE == b ]]; then

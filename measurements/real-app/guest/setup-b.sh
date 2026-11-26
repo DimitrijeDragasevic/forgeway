@@ -34,7 +34,7 @@ tar -xzf "$tmp/fc.tgz" -C "$tmp"
 install -m 0755 "$tmp/release-$FC_VERSION-aarch64/firecracker-$FC_VERSION-aarch64" "$FC/firecracker"
 install -m 0644 "$tmp/vmlinux" "$FC/vmlinux"
 rm -rf "$tmp"
-"$FC/firecracker" --version | grep -q "Firecracker $FC_VERSION"
+[[ $("$FC/firecracker" --version) == *"Firecracker $FC_VERSION"* ]]
 
 # The microVMs' root filesystem: this VM's root without its data, caches, logs, crash
 # and core dumps, spools, the default database cluster's folder, the browsers, the

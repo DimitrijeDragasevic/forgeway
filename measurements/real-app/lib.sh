@@ -32,7 +32,7 @@ slice_base() {
   head=$(git -C "$SLICE" rev-parse -q --verify HEAD) || return 1
   base=$(git -C "$SLICE" merge-base main HEAD 2>/dev/null) || return 1
   if [[ $base != "$head" ]]; then echo "$base"; return 0; fi
-  first=$(git -C "$SLICE" rev-list --topo-order --reverse HEAD -- . | head -n 1)
+  first=$(git -C "$SLICE" rev-list --topo-order --reverse HEAD -- . | sed -n 1p)
   [[ -n $first ]] && git -C "$SLICE" rev-parse -q --verify "$first^"
 }
 
@@ -104,7 +104,7 @@ sample_identity() {
 # ac, battery or unknown.
 power_state() {
   local p
-  p=$(pmset -g batt 2>/dev/null | head -1) || { echo unknown; return; }
+  p=$(pmset -g batt 2>/dev/null | sed -n 1p) || { echo unknown; return; }
   case $p in *"'AC Power'"*) echo ac ;; *"'Battery Power'"*) echo battery ;; *) echo unknown ;; esac
 }
 
@@ -159,6 +159,16 @@ census_sample() {
     c+="${c:+$'\n'}census $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') failed sample aborted, exit $rc"
   fi
   printf '%s\n' "$c" >> "$CENSUS" || true
+}
+
+# Whether Lima lists the data disk DATA_DISK: 0 listed, 1 not listed, 2 the listing
+# failed. The listing is read whole and then matched: piped into grep -q, grep would stop
+# at the match while limactl was still writing, limactl would die of SIGPIPE, and under
+# pipefail an existing disk would read as missing (and run.sh would create it again).
+data_disk_listed() {
+  local disks
+  disks=$(limactl disk list --format '{{.Name}}' 2>/dev/null) || return 2
+  grep -qxF -- "$DATA_DISK" <<<"$disks"
 }
 
 # The reasons to reject a run, one fixed identifier per line; none means accept.

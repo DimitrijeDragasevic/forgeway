@@ -105,6 +105,8 @@ fullrun created FAKE_VM=absent FAKE_SETUP=needed FAKE_INSTALL=needed
 ok=$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/full"* && $VM_END == Stopped \
   && -s $S/results/sample/full/checks.txt && $(cat "$PRIVATE/acceptance.txt") == accepted ]] && echo 1 || echo 0)
 result "$ok" "created: a VM that does not exist is created, set up and installed; the run is accepted and copied to results/sample/full"
+result "$([[ $(grep -c '^limactl disk create mf-real-app-data --size 60GiB ' "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
+  "created: a data disk Lima does not list is created"
 result "$([[ $(grep -cE '^(lsof|ps) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/vm-census.txt ]] \
   && ! grep -q 'census' "$S/results/sample/full/host.txt" && echo 1 || echo 0)" \
   "created: stage A takes no census of the host's virtual machines, and its host.txt holds none"
@@ -230,7 +232,7 @@ result "$(grep -qx "census helper ../lib/vm-census.sh (not in the slice's sha256
   && grep -qx 'slice files and ../lib/vm-census.sh changed, added or untracked: 0 at start, 0 at end' "$host" \
   && grep -q '^  at the start: other VM 1 started 2026-11-13 15:51:42, other VM 2 started 2026-11-13 15:51:43$' "$host" \
   && grep -qx '  new since the start (not the own VM): none' "$host" && grep -q '; mf-real-app-b 0\.033 core 200 MiB$' "$host" \
-  && grep -qx '  census verdict: pass' "$host" && ! sed -E 's/[0-9a-f]{16,}//g' "$host" | grep -qE '(^|[^0-9A-Za-z.:-])10[1-4]([^0-9A-Za-z.:]|$)' && echo 1 || echo 0)" \
+  && grep -qx '  census verdict: pass' "$host" && ! grep -qE '(^|[^0-9A-Za-z.:-])10[1-4]([^0-9A-Za-z.:]|$)' <<<"$(sed -E 's/[0-9a-f]{16,}//g' "$host")"&& echo 1 || echo 0)" \
   "stage-b-created: host.txt records the census helper's SHA-256, the helper in the clean-tree count, and its report, which names no process"
 rm -rf "$S/results/sample/stage-b"
 BVM=$WORK/fake/stage-b-created/vm
@@ -287,6 +289,15 @@ fullrun stage-b-hash MF_S1_REPO="$S1R" -- --stage b --quick
 refused stage-b-hash "refusing to run: slice 1's code does not have the recorded hash"
 git -C "$REPO" checkout -q -- s/run.sh
 fullrun stage-b-setup-fail FAKE_SETUP=fail_b MF_S1_REPO="$S1R" -- --stage b; refused stage-b-setup-fail "stage B setup failed"
+fullrun disk-listed FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_INSTALL=needed -- --quick
+result "$([[ $RC == 0 && $(grep -c '^limactl disk ' "$FAKE/calls.log") == 1 ]] \
+  && grep -q '^limactl create --name mf-real-app ' "$FAKE/calls.log" && echo 1 || echo 0)" \
+  "disk-listed: a data disk Lima lists is used, not created again, though a reader that stopped at it would have killed the listing"
+rm -rf "$S/results/sample/quick"
+fullrun disk-list-fail FAKE_VM=absent FAKE_DISK=list_fail
+refused disk-list-fail "refusing to create the VM: limactl disk list failed, so whether mf-real-app-data exists is unknown"
+result "$(! grep -qE '^limactl (disk )?create ' "$FAKE/calls.log" && echo 1 || echo 0)" \
+  "disk-list-fail: neither the data disk nor the VM is created"
 fullrun stage-a-copy-fault MF_FAULT=copy_left; refused stage-a-copy-fault "unknown fault"
 fullrun stage-b-servers FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --quick --servers criu,fc_both
 result "$([[ $RC == 0 && $(cat "$FAKE/state/stage-servers" 2>/dev/null) == criu,fc_both \

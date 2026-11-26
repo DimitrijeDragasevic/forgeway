@@ -68,7 +68,7 @@ step "grep FROM compute-node-v16 Dockerfile" grep -qx "FROM $COMPUTE16" "$DIR/co
 ARCHIVE='RUN sed -i "s|http://deb.debian.org/|http://archive.debian.org/|g" /etc/apt/sources.list'
 step "sed archive.debian.org Dockerfile" sed -i "/^USER root\$/a $ARCHIVE" "$DIR/compute_wrapper/Dockerfile"
 step "grep archive.debian.org Dockerfile" \
-  bash -c "grep -A1 -x 'USER root' '$DIR/compute_wrapper/Dockerfile' | tail -n 1 | grep -qxF '$ARCHIVE'"
+  bash -c "[[ \$(grep -A1 -x 'USER root' '$DIR/compute_wrapper/Dockerfile' | tail -n 1) == '$ARCHIVE' ]]"
 # Every mention, its header comment's too, so that no mount is left on the old path.
 step "sed /mnt/data/neon /data/neon docker-compose.yml" sed -i 's|/mnt/data/neon|/data/neon|g' "$DIR/docker-compose.yml"
 step "grep /data/neon docker-compose.yml" \
