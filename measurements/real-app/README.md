@@ -458,23 +458,43 @@ request, named by the step's letter, with the path the live session reached it a
 One server run, from a fresh copy, serves the whole stage:
 
 1. **Pages.** The HTTP session runs once (`session_steps` as in stage A). Each page is
-   then opened live once by `guest/stage_d.cjs`: the login page as it is, every other
-   page by logging in from the login page with the profile's HTTP login sent by the
-   page's own `fetch`, then, once the login's answer has been read whole, navigating
-   to the page (leaving earlier aborts the login request, which a recorded visit
-   counts as failed). Each must have a title and text,
-   and its login must be answered as the profile states (`pages_load_live`). The
-   browser logs in once, for the first page reached by logging in, and keeps that
-   login's cookies in the bulk folder; every later visit of such a page, in discovery,
-   the visits and the runs of every mode, adds them to its own browser context and
-   navigates from the login page to the page without logging in. An application may
-   refuse more than a few logins of one account within a minute, and a stage makes far
-   more visits than that. Every flow, the login and the later visits alike, in every
-   command and mode, leaves the login page only once no request of its own frame tree
-   has been in flight for 50 ms, polled in real time (the page's own time may be
-   paused): leaving earlier aborts what the login page still loads, which a recorded
-   visit counts as failed. A request still in
-   flight after 5 s is a time-out (exit 7, or a failed run in the runs).
+   then opened live once by `guest/stage_d.cjs`, in page order: the login page as it
+   is, and every other page from the login page. Only the first page with a target
+   logs in: the profile's HTTP login is sent by the page's own `fetch`, and once its
+   answer has been read whole (leaving earlier aborts the login request, which a
+   recorded visit counts as failed) the browser navigates to the page. That login's
+   cookies are kept in the bulk folder; every later visit of a page with a target, the
+   rest of discovery, the visits and the runs of every mode, adds them to its own
+   browser context and navigates from the login page to the page without logging in.
+   An application may refuse more than a few logins of one account within a minute,
+   and a stage makes far more visits than that. Each page must load with a title and
+   text, its login must be answered as the profile states, and its visit must reach
+   its target signed in (`pages_load_live`). Discovery also counts the password fields
+   each page shows.
+
+   *Leaving the login page.* Every flow, the login and the later visits alike, in
+   every command and mode, leaves the login page only once no request of its own frame
+   tree has been in flight for 50 ms, polled every 10 ms in real time: leaving earlier
+   aborts what the login page still loads, which a recorded visit counts as failed.
+   In the modes whose page time is paused between the harness's calls (the Playwright
+   clock's and virtual time's), the login page is first given 50 ms of its own time,
+   as the real-time modes give it during the wait. A request still in flight after
+   15 s is a time-out (exit 7, or a failed run in the runs). The limit is three times
+   the ordered replay's stall window (slice 4's `ORDER_WAIT_MS`, 5 s): when the replay
+   holds an answer of the login page, the replay's own stall, raised 5 s after the
+   held answer is ready, comes first and is the run's cause whenever that answer is
+   ready within 10 s of the wait's start. With the two at 5 s each, either could come
+   first. The limit stays below slice 4's real-time bound for its own waits (20 s).
+
+   *Reaching the target.* Each visit of a page with a target must reach it signed in,
+   checked without the page's title (an application may give its login page the same
+   one): right after the navigation to the target and again at the visit's end (before
+   a run's screenshot, when a recorded visit's context closes, and at the end of
+   discovery's visit). The page's URL path and query must be the target's, and a page
+   whose target showed no password field in discovery must show none either (a login
+   form at the target's own URL). A visit that does not reach its target, for example
+   with an expired session cookie, fails as its own kind (exit 8, tryout cause 12,
+   `off_target` in the page samples and `failed_off_target` in the cell samples).
 2. **Visits.** Each page is visited live 5 times in a quick run and 40 in a full one,
    pages interleaved, each recorded as a HAR file as slice 4's `record-har.js` does.
    Slice 4's `recordings.js` then sorts the visits by request order and chooses the
@@ -485,7 +505,10 @@ One server run, from a fresh copy, serves the whole stage:
    the browser's own icon requests in it (Chromium's default `/favicon.ico` and each
    icon a recorded document declares): before the target's document
    (`before_target`: every one on a page without a target, -1 when the target's
-   document is missing) and in all (`total`). A shell visit that fails counts -1.
+   document is missing) and in all (`total`), and the page's own requests of another
+   resource type at an icon's URL, an image of it, say (`other_type`). There is one
+   sample per recording and per shell visit, all of them. A shell visit that fails
+   counts -1.
    The recordings keep these requests, but the replay modes answer them apart
    (below, "The browser's own icon requests").
 3. **Tryout.** Slice 4's `run.js tryout`, 2 tries per cell in a quick run and 3 in a
@@ -501,7 +524,8 @@ One server run, from a fresh copy, serves the whole stage:
    for a request it names, the request's resource type and its part of the page's
    recording (0 before the target's document, 1 from it on, -1 not in the
    recording) and whether it is one of the browser's own icon requests of the
-   recording (`icon`: 1 yes, 0 no, -1 no request named or no recording). For a
+   recording (`icon`: 1 yes, 2 at an icon's URL but of another resource type, the
+   page's own, 0 no, -1 no request named or no recording). For a
    request not in the recording, `match` says how it stands to the recorded requests
    with its method and path: 1 one exists and only the query differs, 2 one with the
    same URL exists (it was asked for more times than recorded; the ordered replay
@@ -525,37 +549,52 @@ a page whose flow waits for its icon before navigating (as every flow does: it l
 the login page only once nothing is in flight) deadlocks; a build that never asks for
 the icon (the headless shell) stalls on it instead. So in every mode, build, page and
 recording, `stage_d.cjs` answers each recorded icon request at once from the
-recording, outside the order:
+recording, outside the order. An icon request is the browser's own icon fetch only:
+a request at Chromium's default `/favicon.ico` or at an icon a recorded document
+declares, of the resource type the icon fetch has (`other`, in the route, the request
+events and the HAR alike, by a probe of the harness's builds). A page's own request at
+the same URL, an `<img>` of its icon, say, is of another type and stays the page's:
 
 - the ordered replay is given the recording without its icon entries, so the order
   holds only the page's own requests;
 - on each page the harness makes, a route of `stage_d.cjs` registered after the
-  harness's own (Playwright tries the last one first) answers a request with the method
-  and URL of a recorded icon entry, once per entry, and passes every other request on
-  to the harness's route unchanged: the ordered replay, or Playwright's HAR replay;
+  harness's own (Playwright tries the last one first) answers a request with the
+  method, URL and resource type of a recorded icon entry, once per entry, and passes
+  every other request on to the harness's route unchanged: the ordered replay, or
+  Playwright's HAR replay, which answers the page's own requests by its own rules;
+- an icon answer that cannot be given fails the run as an answer of the replay does:
+  with the ordered replay, as the replay's own failure (kind `fulfil`, tryout cause 3);
+  with Playwright's HAR replay, the request is aborted, a failed request;
 - the wait for quiet before leaving the login page is unchanged, so it still waits on
   every request of the page, icons included.
 
 A build that never asks for the icon has nothing held and nothing answered. Each run
 logs how many icon requests were answered this way and how many of those answers could
-not be given (the request was gone); a `tryout_group` sample per page and mode, and a
+not be given, and by resource type how many requests at an icon's URL it answered
+(`matched`) and passed on (`passed`); a `tryout_group` sample per page and mode, and a
 `cell` sample per long cell, count over its runs: `icon_runs` (runs logged),
 `icon_answered` (icon requests answered), `icon_with` (runs with at least one),
 `icon_max` (the most in one run) and `icon_fulfil_failed` (answers not given); -1 for a
-value that is not a number. Slice 4's files are unchanged; `stage_d.cjs` wraps its
-`orderedReplay`, `runOne` and the pages its modules make.
+value that is not a number. An `icon_type` sample per resource type, for each of those
+groups and cells with a request at an icon's URL, holds the type's number in
+`stage_d.cjs`'s list (from 1), whether it was answered (`matched` 1) or passed on (0),
+and the number of requests. `summary.md` tables them under "Icon requests". Slice 4's
+files are unchanged; `stage_d.cjs` wraps its `orderedReplay`, `runOne` and the pages
+its modules make.
 
 The modes are slice 4's (its README, "Modes"), with its harness unchanged; only its
 pages are replaced by the session's. `summary.md` gives the pages and their visits by
 request-order class, the tryout's verdicts, and per page, mode and recording, for the
 screenshot, the serialised page, the request order, the console and all four: the
 runs identical to the first, the largest group of identical runs, and the number of
-distinct outcomes. A failed run is an outcome of its own.
+distinct outcomes. A failed run is an outcome of its own. It also counts the visits
+and runs that did not reach their target, and tables the icon requests.
 
 A command of `stage_d.cjs` that fails exits with the kind of its failure (listed at
 the top of the file: a request failed during a recorded visit, a HAR entry with no
 response event, an answered request missing from the HAR, the login answered with
-another status, a time-out of Playwright's or of a login page that does not go quiet),
+another status, a time-out of Playwright's or of a login page that does not go quiet,
+a visit that did not reach its target signed in),
 and that exit code, in the check and the `node` sample,
 is all the outputs say about it: its message may hold a path, so it stays in the
 command's log in the bulk folder. When the recording fails, a `record_failed` sample
@@ -858,10 +897,27 @@ that it logs in once whatever the number of pages, visits and runs (every later 
 adds the kept cookies and opens its page), the visit a failed recording names and its
 failed requests as numbers (whether each was at the app's host, at close and after
 leaving), that a flow leaves the login page only once its own requests have been done
-for a spell and times out (exit 7) on one that never ends, the tryout's counts per page
-and mode under slice 4's own `cells.js` with each failed try's cause, error code,
-request type and part of the recording, and the
-exit code of each kind of failure. The tryout's counts reach the samples even when
+for a spell and times out (exit 7) on one that never ends, that under the Playwright
+clock and virtual time it first gives the login page 50 ms of its own time, that a login answer slice
+4's ordered replay holds fails the run as the replay's stall wherever in the quiet
+wait's margin it becomes ready (on one stepped clock that both poll, the same outcome
+every time, and the quiet wait's time-out instead with the two limits equal), that a
+visit landing on the login page fails as its own kind, at the navigation to its target
+(an expired session cookie, a login form at the target, a target discovery could not
+reach) or at the visit's end (a session that ends during a run, a recorded visit or
+discovery's settle), and that a target that shows a password field signed in passes, the tryout's
+counts per page and mode under slice 4's own `cells.js` with each failed try's cause,
+error code, request type and part of the recording and whether it is an icon request,
+each long cell's runs off their target and its icon requests per resource type added up
+over its runs, and the exit code of each kind of failure. The icon tests run slice 4's own ordered
+replay behind stage D's routes on a stand-in page: the full build's icon answered
+apart in either order and with Playwright's HAR replay, no deadlock and no stall for
+the headless shell, a page that declares `/logo.png` as its icon and shows it as an
+image (in both builds the image is passed on to the replay and answered by its rules),
+and an icon answer that fails, which fails the run. Each run's icon counts, by
+resource type, are logged for that run alone while runs overlap and when one fails,
+and each recording's and shell visit's icon requests are counted on the recorded
+order, a page's image at its icon's URL apart. The tryout's counts reach the samples even when
 the tryout stops, and only for known pages and modes. Both stages then run their
 phases against stand-ins for the boundary, the server, the clock and random library's
 counts and `stage_d.cjs`, which proves that their checks pass on a good run, that

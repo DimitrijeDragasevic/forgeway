@@ -68,8 +68,6 @@ CHROMIUM_SOCKET_TAIL = len("/org.chromium.Chromium.XXXXXX/SingletonSocket")
 FAILED_REQUESTS_MAX = 50
 # The tryout's rows of failed tries by cause (stage_d.cjs, tryoutGroups) that become samples.
 TRYOUT_FAILED_MAX = 200
-# The recordings' and shell visits' icon counts (stage_d.cjs, record) that become samples.
-RECORDING_ICONS_MAX = 200
 
 
 def node_tmp(bulk):
@@ -368,8 +366,10 @@ def replays_complete(planned, finished):
 
 
 def page_ok(found):
-    """A page discovered live has a title and text, and its login was accepted."""
-    return bool(found.get("title")) and found.get("body_chars", 0) > 0 and found.get("login_ok", 0) == 1
+    """A page discovered live has a title and text, its visit passed (its login accepted)
+    and reached its target signed in."""
+    return (bool(found.get("title")) and found.get("body_chars", 0) > 0 and found.get("login_ok", 0) == 1
+            and found.get("off_target", 1) == 0)
 
 
 def pages_ok(rc, pages, failing, unresolved):
@@ -431,6 +431,19 @@ def icon_counts(icons):
     that is not a number."""
     icons = icons if isinstance(icons, dict) else {}
     return {"icon_" + k: num(icons.get(k)) for k in ICON_COUNTS}
+
+
+def icon_types(icons):
+    """The same runs' requests per resource type (stage_d.cjs, iconTotals: matched, those
+    answered as icons; passed, those at a recorded icon's method and URL passed on to the
+    harness's route), as (matched 1 or 0, type number, requests) rows in type order; a key
+    or count that is not a number is -1."""
+    icons = icons if isinstance(icons, dict) else {}
+    rows = []
+    for matched, key in ((1, "matched"), (0, "passed")):
+        by = icons.get(key) if isinstance(icons.get(key), dict) else {}
+        rows += sorted((matched, num(t), num(n)) for t, n in by.items())
+    return rows
 
 
 def runs_complete(rc, cells, expected, short):
@@ -979,12 +992,14 @@ class StageD(StageCD):
             ok = page_ok(got)
             bad += not ok
             p["title"] = got.get("title", "")
+            p["password_fields"] = num(got.get("password_fields", -1))
             self.sample("page", page=p["letter"], logged_in=int(p["target"] is not None), loaded=int(ok),
-                        body_chars=got.get("body_chars", 0))
+                        body_chars=got.get("body_chars", 0), off_target=num(got.get("off_target", -1)),
+                        password_fields=p["password_fields"])
         if not self.check("pages_load_live", pages_ok(rc, len(self.pages), bad, unresolved), pages=len(self.pages),
                           failing=bad, unresolved=unresolved, exit=-1 if rc is None else rc):
             raise mf.Abort()
-        self.write_config()  # now with the titles each run checks
+        self.write_config()  # now with the titles and password fields each later visit is checked against
 
     def phase_visits(self):
         har = f"{self.bulk}/har"
@@ -1010,22 +1025,21 @@ class StageD(StageCD):
     def recording_icons(self, icons):
         """Per page (stage_d.cjs, record): a recording_icons sample for each recording (build
         full, its number) and each shell visit (build shell, its number) with its icon
-        requests before the target's document and in all, the first RECORDING_ICONS_MAX in
-        all. A page that is not the stage's is left out; a value that is not a number is -1."""
-        letters, rows = {p["letter"] for p in self.pages}, 0
+        requests before the target's document and in all, and its entries at an icon URL of
+        another type. A page that is not the stage's is left out; a value that is not a
+        number is -1."""
+        letters = {p["letter"] for p in self.pages}
         for letter, by in (icons if isinstance(icons, dict) else {}).items():
             if letter not in letters or not isinstance(by, dict):
                 continue
             for build, key in (("full", "rec"), ("shell", "visit")):
                 for c in by.get(build) if isinstance(by.get(build), list) else []:
-                    if rows == RECORDING_ICONS_MAX:
-                        return
-                    rows += 1
                     c = c if isinstance(c, dict) else {}
                     n = c.get(key)
                     self.sample("recording_icons", page=letter, build=build,
                                 number=num(n[1:] if isinstance(n, str) and n.startswith("r") else n),
-                                before_target=num(c.get("before_target")), total=num(c.get("total")))
+                                before_target=num(c.get("before_target")), total=num(c.get("total")),
+                                other_type=num(c.get("other_type")))
 
     def record_failed_sample(self, rc):
         """The visit the recording failed in: its page's letter, the visits of that page
@@ -1088,11 +1102,11 @@ class StageD(StageCD):
 
     def tryout_groups(self, groups, letters, modes):
         """Per page and mode of the tryout (stage_d.cjs, tryoutGroups): a tryout_group sample
-        with its cells, verdicts, stops, tries per kind and icon counts (icon_counts), and a
-        tryout_failed sample for each
-        cause of its failed tries (numbers from stage_d.cjs's tables), the first
-        TRYOUT_FAILED_MAX in all. A group of an unknown page or mode is left out; a value
-        that is not a number is -1."""
+        with its cells, verdicts, stops, tries per kind and icon counts (icon_counts), an
+        icon_type sample for each resource type of its icon requests (icon_types), and a
+        tryout_failed sample for each cause of its failed tries (numbers from stage_d.cjs's
+        tables), the first TRYOUT_FAILED_MAX in all. A group of an unknown page or mode is
+        left out; a value that is not a number is -1."""
         rows = 0
         for g in groups if isinstance(groups, list) else []:
             if not isinstance(g, dict) or g.get("page") not in letters or g.get("mode") not in modes:
@@ -1102,6 +1116,7 @@ class StageD(StageCD):
                         left_out=num(g.get("left_out")), stops=num(g.get("stops")),
                         **{"verdict_" + v: num(verdicts.get(v, 0)) for v in VERDICTS},
                         **{"tries_" + k: num(kinds.get(k, 0)) for k in RUN_KINDS}, **icon_counts(g.get("icons")))
+            self.icon_type_samples("tryout", g["page"], g["mode"], "all", g.get("icons"))
             for f in g.get("failures") or []:
                 if rows == TRYOUT_FAILED_MAX:
                     return
@@ -1135,13 +1150,21 @@ class StageD(StageCD):
                 continue
             kept.append(c)
             kinds = c.get("kinds", {})
-            self.sample("cell", page=c["page"], mode=c["mode"],
-                        rec=c["rec"] if re.fullmatch(r"r[0-9]+", str(c["rec"])) else "live",
-                        rec_class=c["class"] or "live", runs=c["runs"], failed=c["failed"],
-                        **{"failed_" + k: kinds.get(k, 0) for k in RUN_KINDS if k != "passed"},
+            rec = c["rec"] if re.fullmatch(r"r[0-9]+", str(c["rec"])) else "live"
+            self.sample("cell", page=c["page"], mode=c["mode"], rec=rec, rec_class=c["class"] or "live", runs=c["runs"],
+                        failed=c["failed"], **{"failed_" + k: kinds.get(k, 0) for k in RUN_KINDS if k != "passed"},
+                        failed_off_target=num(c.get("off_target")),
                         **{f"{s}_{m}": c["stats"][s][m] for s in SIGNALS for m in ("first", "largest", "distinct")},
                         **icon_counts(c.get("icons")))
+            self.icon_type_samples("long", c["page"], c["mode"], rec, c.get("icons"))
         return {**t, "cells": kept}
+
+    def icon_type_samples(self, set_, page, mode, rec, icons):
+        """An icon_type sample per row of icon_types: the runs' set (tryout or long), page,
+        mode and recording (all for a tryout group), whether the requests were answered as
+        icons (1) or passed on (0), their type number and how many."""
+        for matched, type_, n in icon_types(icons):
+            self.sample("icon_type", set=set_, page=page, mode=mode, rec=rec, matched=matched, type=type_, requests=n)
 
     def summary(self):
         return summary_d(self.samples, self.checks, self.mode)
@@ -1331,13 +1354,14 @@ def summary_d(samples, checks, mode):
     out += ["Pages are named by the letter of their step: A is the login page, the others the session's pages, each "
             "reached after logging in. Modes are slice four's browser modes.", ""]
     out += _fresh(by)
-    out += ["## Pages and recordings", "", "| page | logged in | text characters, live | visits recorded | distinct orders "
-            "| chosen for the long runs | visits of class none / R / X / R+X |", "|---|---|---|---|---|---|---|"]
+    out += ["## Pages and recordings", "", "| page | logged in | off its target, live | text characters, live | "
+            "visits recorded | distinct orders | chosen for the long runs | visits of class none / R / X / R+X |",
+            "|---|---|---|---|---|---|---|---|"]
     recs = {s["page"]: s for s in by["recordings"]}
     for p in by["page"]:
         r = recs.get(p["page"], {})
-        out.append(f"| {p['page']} | {'yes' if p['logged_in'] else 'no'} | {p['body_chars']} | {r.get('visits', 0)} | "
-                   f"{r.get('orders', 0)} | {r.get('chosen', 0)} | "
+        out.append(f"| {p['page']} | {'yes' if p['logged_in'] else 'no'} | {'yes' if p.get('off_target') == 1 else 'no'} | "
+                   f"{p['body_chars']} | {r.get('visits', 0)} | {r.get('orders', 0)} | {r.get('chosen', 0)} | "
                    + " / ".join(str(r.get("class_" + c.replace("+", "_"), 0)) for c in CLASSES) + " |")
     tr = by["tryout"][-1] if by["tryout"] else None
     if tr:
@@ -1352,15 +1376,40 @@ def summary_d(samples, checks, mode):
                 "Each signal cell is: runs identical to the first run / size of the largest group of identical runs / "
                 "number of distinct outcomes; a failed run is an outcome of its own. The recording is the one a replay "
                 "mode answered from, with its class; live is a mode without replay.", "",
-                "| page | mode | recording | runs (failed) | screenshot | serialised page | request order | console | all four |",
-                "|---|---|---|---|---|---|---|---|---|"]
+                "| page | mode | recording | runs (failed) | off its target | screenshot | serialised page | request order "
+                "| console | all four |", "|---|---|---|---|---|---|---|---|---|---|"]
         for c in cells:
             sig = lambda s: f"{c[s + '_first']} / {c[s + '_largest']} / {c[s + '_distinct']}"  # noqa: E731
             rec = "live" if c["rec"] == "live" else f"{c['rec']} ({c['rec_class']})"
-            out.append(f"| {c['page']} | {c['mode']} | {rec} | {c['runs']} ({c['failed']}) | "
+            out.append(f"| {c['page']} | {c['mode']} | {rec} | {c['runs']} ({c['failed']}) | {c.get('failed_off_target', -1)} | "
                        + " | ".join(sig(s) for s in SIGNALS) + " |")
         out.append("")
+    out += _icon_table(by)
     return "\n".join(out + _checks(checks)) + "\n"
+
+
+def _icon_table(by):
+    """Stage D's icon requests per tryout group and long cell (tryout_group, cell and
+    icon_type samples); none when no run was counted."""
+    rows = [("tryout", g, "all") for g in by["tryout_group"]] + [("long", c, c["rec"]) for c in by["cell"]]
+    rows = [r for r in rows if r[1].get("icon_runs", 0) > 0]
+    if not rows:
+        return []
+    types = collections.defaultdict(list)
+    for s in by["icon_type"]:
+        types[(s["set"], s["page"], s["mode"], s["rec"], s["matched"])].append(f"{s['type']}: {s['requests']}")
+    out = ["## Icon requests", "",
+           "The browser's own icon requests stage D answered outside the recorded order, per tryout group (both sets) and "
+           "long cell: the runs counted, the icon requests answered in all, the runs with one, the most in one run, the "
+           "answers that could not be given, and by resource type number (the list in stage D's browser script, from 1) "
+           "the requests answered as icons and those at a recorded icon's method and address passed on to the replay.", "",
+           "| runs | page | mode | recording | runs counted | answered | runs with one | most in a run | answers failed | "
+           "answered by type | passed on by type |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for set_, s, rec in rows:
+        by_type = lambda m: ", ".join(types.get((set_, s["page"], s["mode"], rec, m), [])) or "none"  # noqa: E731
+        out.append(f"| {set_} | {s['page']} | {s['mode']} | {rec} | {s['icon_runs']} | {s['icon_answered']} | "
+                   f"{s['icon_with']} | {s['icon_max']} | {s['icon_fulfil_failed']} | {by_type(1)} | {by_type(0)} |")
+    return out + [""]
 
 
 class Stopped(BaseException):
