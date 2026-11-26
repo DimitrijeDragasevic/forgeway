@@ -110,7 +110,17 @@ if ! "$CENSUS" sample "$VM" > "$CENSUS_SAMPLES"; then
   fi
   echo "note: the census of the host's virtual machines failed at the start" >&2
 fi
-census() { c=$("$CENSUS" sample "$VM" 2>&1) || true; printf '%s\n' "$c" >> "$CENSUS_SAMPLES"; }
+# Appends one census sample to CENSUS_SAMPLES, whole. A helper that exits non-zero without printing its own "failed"
+# line (killed, or aborted before it printed) leaves a blank or partial line that the judge would skip, joining the
+# intervals either side of it; a failed line in the helper's format is appended then, so the judge counts a failed sample.
+census() {
+  local c rc=0
+  c=$("$CENSUS" sample "$VM" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ] && ! grep -q '^census [^ ]* [^ ]* [^ ]* failed' <<<"$c"; then
+    c+="${c:+$'\n'}census $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') failed sample aborted, exit $rc"
+  fi
+  printf '%s\n' "$c" >> "$CENSUS_SAMPLES"
+}
 
 if [ -n "$FAKE" ]; then
   in_vm() { HOME="$FAKE" bash -c "$1"; }

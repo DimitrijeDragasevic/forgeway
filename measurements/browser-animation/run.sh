@@ -162,10 +162,21 @@ if [ "$state" != Running ]; then echo "starting VM $VM"; STARTED_VM=1; : > "$STA
 # so a sampler ended during one appends nothing. The sampler looks every second whether run.sh ($$, in the subshell
 # too) still exists and ends itself when it does not, so a run.sh ended by KILL, which no trap sees, leaves no sampler
 # behind.
+# Appends one census sample to the file $1, whole. A helper that exits non-zero without printing its own "failed" line
+# (killed, or aborted before it printed) leaves a blank or partial line that the judge would skip, joining the intervals
+# either side of it; a failed line in the helper's format is appended then, so the judge counts a failed sample.
+census_sample() {
+  local c rc=0
+  c=$("$CENSUS" sample "$VM" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ] && ! grep -q '^census [^ ]* [^ ]* [^ ]* failed' <<<"$c"; then
+    c+="${c:+$'\n'}census $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') failed sample aborted, exit $rc"
+  fi
+  printf '%s\n' "$c" >> "$1"
+}
 ( while kill -0 $$ 2>/dev/null; do
     if l=$(limactl list --format '{{.Name}} {{.Status}}'); then echo "$(date '+%H:%M:%S') running: $(awk '$2 == "Running" {print $1}' <<<"$l" | paste -sd' ' -)"
     else echo "$(date '+%H:%M:%S') sample failed"; fi
-    c=$("$CENSUS" sample "$VM" 2>&1) || true; printf '%s\n' "$c" >> "$STAGE/.census"
+    census_sample "$STAGE/.census"
     i=0; while [ $i -lt "$SAMPLE_S" ] && kill -0 $$ 2>/dev/null; do sleep 1; i=$((i + 1)); done
   done ) > "$STAGE/.samples" 2>&1 &
 SAMPLER=$!
@@ -199,7 +210,7 @@ set -e
 kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; SAMPLER=
 END_TS=$(date '+%Y-%m-%d %H:%M:%S'); END_VMS=$(limactl list || echo "(limactl list failed)")
 end_listed=1; others_end=$(others_running) || { end_listed=; others_end=; }
-c=$("$CENSUS" sample "$VM" 2>&1) || true; printf '%s\n' "$c" >> "$STAGE/.census"
+census_sample "$STAGE/.census"
 {
   echo "run window: $START_TS .. $END_TS"
   echo "power at start:"; echo "$START_BATT"; echo "power at end:"; power

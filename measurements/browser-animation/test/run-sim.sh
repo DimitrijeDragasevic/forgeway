@@ -48,6 +48,7 @@ case "$1" in
           list-fails-after) touch $F/listfail ;;  # from here on: the end listing fails, no sample falls in the run
           vm-appears) echo "702 $(date +%s) $(perl -MTime::HiRes=time -e 'printf "%.3f", time') 0 102400" >> $F/vms ;;  # idle
           ps-fails-briefly) touch $F/psfail; sleep 3; rm -f $F/psfail ;;
+          ps-dies-briefly) touch $F/psdie; sleep 3; rm -f $F/psdie ;;
           replaced) mkdir -p "$STUB_HERE/.replaced" ;;
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
@@ -78,6 +79,11 @@ cat > "$W/bin/ps" <<'EOF'
 #!/usr/bin/env bash
 [ "$*" = "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ] || exec /bin/ps "$@"
 [ ! -e $STUB/psfail ] || { echo "ps: stand-in failure" >&2; exit 1; }
+if [ -e $STUB/psdie ]; then  # kill the census helper itself (its outermost process), before it prints anything
+  p=$PPID
+  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && /bin/ps -o command= -p "$pp" | grep -q vm-census.sh; do p=$pp; done
+  kill -KILL "$p"; exit 1
+fi
 X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
 now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 echo "    1 Mon Nov 23 09:00:00 2026      1:02.03   1024 /sbin/launchd"
@@ -325,6 +331,10 @@ expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = new-vm ] && 
 # a census sample that fails during the run
 name=census-failed-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=ps-fails-briefly BA_TEST_SAMPLE_S=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = census-failed ] && grep -q "failed sample at [0-9:]* (ps failed)" $H/.rejected/*/host-power.txt'
+# the census helper is killed during a sample before it prints: the exit status makes it a failed sample, not a blank line
+# that the judge would skip and bridge
+name=census-helper-killed-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=ps-dies-briefly BA_TEST_SAMPLE_S=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = census-failed ] && grep -q "failed sample at [0-9:]* (sample aborted, exit 137)" $H/.rejected/*/host-power.txt'
 # the first census sample fails: a full run refuses before the machine starts; a quick run goes on and records it
 name=census-fails-at-start; setup_repo $name; old_results; touch $F/psfail; run $name 5 ""
 expect '! vm_started && clean && [ ! -e $H/.rejected ] && grep -q "could not take the census of the virtual machines (ps failed)" $W/$name.out'
