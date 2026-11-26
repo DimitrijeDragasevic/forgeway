@@ -12,15 +12,18 @@
  * c, and replay answers it from client c's own lines, in order; reads of
  * other threads keep key -1.
  *
- * Startup observations (tracer.c, CTL_STARTUP=path): one line per PostgreSQL
- * startup message the program writes, in the order written:
- *   S <k> <thread> <tid> <m> <seed> <i> <c> <packet>
- * k counts startup messages from 0; thread is the writing thread's creation
- * index (0 the first thread, then in clone order); m is the Go runtime's id
- * of the M (runtime thread) the writing goroutine runs on; seed (hex), i and c
- * are that M's random generator state (internal/chacha8rand.State), which
- * runtime.rand() and so map iteration draw from; packet is the message (hex).
- * m is -1 and the state "-" when they could not be read.
+ * Startup observations (tracer.c, CTL_STARTUP=path): two samples per database
+ * connection, in the order taken:
+ *   P <k> <thread> <tid> <g> <m> <seed> <i> <c>            at the stat of .pgpass, before the dial
+ *   S <k> <thread> <tid> <g> <m> <seed> <i> <c> <packet>   at the write of the startup message
+ * k counts the lines of its letter from 0; thread is the stopped thread's
+ * creation index (0 the first thread, then in clone order); g is the address
+ * of the current goroutine (hex), which joins a connection's P line to its S
+ * line; m is the Go runtime's id of the M (runtime thread) the goroutine runs
+ * on; seed (hex), i and c are that M's random generator state
+ * (internal/chacha8rand.State), which runtime.rand() and so map iteration
+ * draw from; packet is the startup message (hex). m is -1 and the state
+ * "- - -" when they could not be read.
  *
  * Stats: a file of CTL_NSTATS little-endian uint64 counters, mapped shared
  * and updated live, so they survive however the process ends.
@@ -46,7 +49,8 @@ enum {
 	ST_SIGNALS,           /* signals passed through to the tracee */
 	ST_KEYED_READS,       /* reads made under a client key (preload, CTL_KEY=client) */
 	ST_STARTUP_SEEN,      /* startup messages observed (tracer, CTL_STARTUP) */
-	CTL_NSTATS = 16
+	ST_KEYS_SEEN,         /* bit k set once a read was made under client key k (preload, CTL_KEY=client) */
+	CTL_NSTATS = 17
 };
 
 #define CTL_MAXKEY 64 /* client keys 0..CTL_MAXKEY-1; -1 is every other thread */

@@ -15,8 +15,11 @@
 # 2 refused before the VM is touched (a stray test variable, a full run off
 # mains power or with uncommitted changes); 3 the host slept during the run;
 # 4 the bench passed the time limit; 5 the code in the VM is not the code
-# hashed on the host, before or after the bench; 6 the output names the local
-# user. With 3 to 6 the output is kept in results*.incoming/, not results*/.
+# hashed on the host, before or after the bench; 8 the output could not be
+# copied out of the VM; 7 the bench did not finish (an exit status other than
+# 0 or 1, or no summary.json); 6 the output names the local user. When more
+# than one applies, the first in that order is given. With 3 to 8 the output
+# is kept in results*.incoming/, not results*/.
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 HERE=$(dirname "$SELF")
@@ -72,7 +75,8 @@ if [ -z "$QUICK" ] && [[ $(head -1 <<<"$POWER_START") != *"'AC Power'"* ]]; then
 fi
 
 # Which code makes the run: the commit, the number of uncommitted changes under
-# this directory (a full run needs 0, so its results name a commit), and one
+# this directory (git status: changed and untracked files, not ignored ones; a
+# full run needs 0, so its results name a commit), and one
 # SHA-256 over every tracked file of this directory outside results/ and
 # README.md. Only those files are copied in: the README describes the method
 # and is not run.
@@ -153,9 +157,13 @@ END=$(date '+%Y-%m-%d %H:%M:%S')
 
 # The output lands in a staging directory and replaces $DEST only once every
 # check below has accepted it, so a rejected run never sits in results/.
+# Messages name these by their last component, not by a path under the
+# user's home.
 STAGE="$DEST.incoming"
+KEPT="output kept in ${STAGE##*/}/, not in ${DEST##*/}/"
 rm -rf "$STAGE" && mkdir -p "$STAGE"
-in_vm 'tar -C ~/rc/out -cf - .' | tar -xf - -C "$STAGE"
+copied=1
+in_vm 'tar -C ~/rc/out -cf - .' | tar -xf - -C "$STAGE" || copied=
 
 slept=
 sleeplog_ok=1
@@ -185,33 +193,53 @@ fi
     echo "host sleep entries between start and end: unknown (pmset -g log failed)"
   fi
   [ -z "$timed_out" ] || echo "the bench passed the time limit of ${LIMIT_S}s and was stopped"
+  [ -n "$copied" ] || echo "the output could not be copied out of the VM in full"
 } > "$STAGE/host.txt"
 
 # A sleep is checked before the time limit, since a long host sleep also
 # passes the limit. A sleep log that cannot be read cannot show there was none.
 if [ -n "$slept" ] || ! ((sleeplog_ok)); then
-  echo "the host slept during the run, or pmset -g log could not be read; output kept in $STAGE, not in $DEST" >&2
+  echo "the host slept during the run, or pmset -g log could not be read; $KEPT" >&2
   exit 3
 fi
 if [ -n "$timed_out" ]; then
-  echo "the bench did not finish within ${LIMIT_S}s and was stopped; output kept in $STAGE, not in $DEST" >&2
+  echo "the bench did not finish within ${LIMIT_S}s and was stopped; $KEPT" >&2
   exit 4
 fi
 if [ "$GUEST_AFTER" != "$SRC_HASH" ]; then
-  echo "the code in the VM changed during the bench ($GUEST_AFTER against $SRC_HASH); output kept in $STAGE, not in $DEST" >&2
+  echo "the code in the VM changed during the bench ($GUEST_AFTER against $SRC_HASH); $KEPT" >&2
   exit 5
 fi
+if [ -z "$copied" ]; then
+  echo "the output could not be copied out of the VM in full; $KEPT" >&2
+  exit 8
+fi
+# bench.py writes summary.json last, so a bench that stopped early (a crash,
+# exit 7) leaves none; it never replaces earlier results.
+if { [ "$status" != 0 ] && [ "$status" != 1 ]; } || [ ! -f "$STAGE/summary.json" ]; then
+  echo "the bench did not finish (exit ${status:-missing}, summary.json $([ -f "$STAGE/summary.json" ] && echo present || echo missing)); $KEPT" >&2
+  exit 7
+fi
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's). Archives are searched inside.
-named=$(grep -rliF "$(id -un)" "$STAGE" || true)
-for t in "$STAGE"/*.tar.gz; do
-  [ -e "$t" ] || continue
-  if tar -xzOf "$t" | grep -qiF "$(id -un)"; then named="$named $t"; fi
-done
+# VM's user after the host's). Every .tar.gz is searched inside, wherever it
+# is; an archive that cannot be read counts as naming the user. An archive
+# inside an archive is not opened (the bench writes none). grep -c reads its
+# whole input: grep -q would stop at the first match and fail tar with
+# SIGPIPE, which pipefail would turn into "not found".
+user=$(id -un)
+named=$(cd "$STAGE" && grep -rliF -- "$user" . || true)
+while IFS= read -r -d '' t; do
+  if ! tar -tzf "$t" >/dev/null 2>&1; then
+    named="$named ./${t#"$STAGE"/} (unreadable)"
+    continue
+  fi
+  n=$(tar -xzOf "$t" | grep -ciF -- "$user" || true)
+  [ "${n:-0}" = 0 ] || named="$named ./${t#"$STAGE"/}"
+done < <(find "$STAGE" -name '*.tar.gz' -print0)
 if [ -n "$named" ]; then
-  echo "the output names the local user; output kept in $STAGE, not in $DEST:" $named >&2
+  echo "the output names the local user; $KEPT:" $named >&2
   exit 6
 fi
 rm -rf "$DEST" && mv "$STAGE" "$DEST"
-echo "results in $DEST (bench exit ${status:-missing})"
-exit "${status:-1}"
+echo "results in ${DEST##*/}/ (bench exit $status)"
+exit "$status"

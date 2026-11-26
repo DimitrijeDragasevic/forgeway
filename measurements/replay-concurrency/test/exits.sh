@@ -12,9 +12,16 @@
 #   exit 4  the bench past the time limit, its processes gone (control: within the limit -> 0)
 #   exit 3  the limit passed and the host also slept
 #   exit 5  the code in the VM changed by the bench
-#   exit 6  the output names the local user, also inside an archive
-# Every rejection (3 to 6) leaves the output in staging, not in the results
+#   exit 8  the output cannot be copied out of the VM
+#   exit 7  the bench crashed: another exit status, or exit 1 without
+#           summary.json; earlier results stay (control: exit 1 with
+#           summary.json, a failed check, is accepted and returns 1)
+#   exit 6  the output names the local user: in a file, inside an archive,
+#           inside an archive in a subdirectory, and at the start of an archive
+#           of 8 MB, with the paths named relative to the staging directory
+# Every rejection (3 to 8) leaves the output in staging, not in the results
 # directory. The accepted full run's host.txt names the commit and the hash.
+# A bench that finishes writes summary.json last, as bench.py does ($done).
 # macOS only, like run.sh. About a minute.
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,6 +48,7 @@ printf "Now drawing from 'AC Power'\n" > "$tmp/ac"
 printf "Now drawing from 'Battery Power'\n" > "$tmp/battery"
 export PATH="$tmp/bin:$PATH" RC_AWAKE=1
 failed=0
+done="echo {} > ~/rc/out/summary.json"
 
 expect() { # name, wanted exit, got exit, extra condition (0 = holds)
   if [ "$3" = "$2" ] && [ "$4" = 0 ]; then echo "ok   $1 (exit $3)"; else echo "FAIL $1: exit $3, wanted $2, condition $4"; failed=1; fi
@@ -49,7 +57,7 @@ expect() { # name, wanted exit, got exit, extra condition (0 = holds)
 # LIMIT, PMSET_LOG and BATT may be set by the caller.
 run() {
   local arm=$1 bench=$2; shift 2
-  mkdir "$tmp/vm-$arm"
+  mkdir -p "$tmp/vm-$arm"
   [ -e "$tmp/pmset-$arm" ] || : > "$tmp/pmset-$arm"
   RC_TEST_VM="$tmp/vm-$arm" RC_TEST_BENCH="$bench" RC_TEST_PMSET_LOG="$tmp/pmset-$arm" \
     RC_TEST_PMSET_BATT="${BATT:-$tmp/ac}" RC_TEST_LIMIT_S="${LIMIT:-3600}" RC_TEST_POLL_S=1 \
@@ -77,17 +85,17 @@ expect "test variable without RC_TEST_VM refused before the VM" 2 "$s" $?
 
 # exit 2 for a full run on battery or with uncommitted changes; the control is
 # a full run of the committed slice on mains power, whose host.txt names them
-BATT="$tmp/battery" run battery "echo fake bench"
+BATT="$tmp/battery" run battery "echo fake bench; $done"
 s=$?
 grep -q "needs mains power" "$tmp/out-battery" && [ ! -e "$tmp/vm-battery/rc" ]
 expect "full run on battery refused before the VM" 2 "$s" $?
 echo "# changed" >> "$slice/vm/bench.py"
-run dirty "echo fake bench"
+run dirty "echo fake bench; $done"
 s=$?
 grep -q "needs a clean tree" "$tmp/out-dirty" && [ ! -e "$tmp/vm-dirty/rc" ]
 expect "full run with uncommitted changes refused before the VM" 2 "$s" $?
 git -C "$repo" checkout -q -- .
-run clean "echo fake bench"
+run clean "echo fake bench; $done"
 s=$?
 host="$tmp/vm-clean/results/host.txt"
 hash=$(sed -n 's/^source hash .*: //p' "$host")
@@ -99,11 +107,11 @@ grep -q "^source commit: $(git -C "$repo" rev-parse HEAD)$" "$host" &&
 expect "control: committed full run on mains power accepted, commit and hash recorded" 0 "$s" $?
 
 # exit 3, and the control without the sleep entry
-run sleep "$(sleep_entry "$tmp/pmset-sleep"); sleep 1; echo fake bench" --quick
+run sleep "$(sleep_entry "$tmp/pmset-sleep"); sleep 1; echo fake bench; $done" --quick
 s=$?
 staged_only "$tmp/vm-sleep" && grep -q "Entering Sleep state due to test" "$tmp/vm-sleep/results-quick.incoming/host.txt"
 expect "host sleep during the run rejected, output only in staging" 3 "$s" $?
-run none "sleep 1; echo fake bench" --quick
+run none "sleep 1; echo fake bench; $done" --quick
 s=$?
 grep -q "fake bench" "$tmp/vm-none/results-quick/console.log" && [ ! -e "$tmp/vm-none/results-quick.incoming" ]
 expect "control: no sleep, output accepted" 0 "$s" $?
@@ -113,7 +121,7 @@ LIMIT=2 run over "sleep 30" --quick
 s=$?
 staged_only "$tmp/vm-over" && grep -q "did not finish within 2s" "$tmp/out-over" && group_gone "$tmp/vm-over"
 expect "bench past the time limit stopped, its processes gone, output only in staging" 4 "$s" $?
-LIMIT=30 run within "sleep 3" --quick
+LIMIT=30 run within "sleep 3; $done" --quick
 s=$?
 grep -qx 0 "$tmp/vm-within/results-quick/exit-status"
 expect "control: bench within the limit accepted" 0 "$s" $?
@@ -123,20 +131,59 @@ staged_only "$tmp/vm-over-slept" && grep -q "the host slept" "$tmp/out-over-slep
 expect "limit passed during a host sleep reported as the sleep" 3 "$s" $?
 
 # exit 5: the bench changes the code it runs from (control: the arms above)
-run tamper "echo x >> ~/rc/code/vm/analysis.py" --quick
+run tamper "echo x >> ~/rc/code/vm/analysis.py; $done" --quick
 s=$?
 staged_only "$tmp/vm-tamper" && grep -q "changed during the bench" "$tmp/out-tamper"
 expect "code in the VM changed during the bench rejected" 5 "$s" $?
 
-# exit 6: the local user's name in a file, and in a file inside an archive
-run user "id -un > ~/rc/out/who.txt" --quick
+# exit 8: a file in the output that the copy out of the VM cannot read
+run uncopied "$done; echo x > ~/rc/out/locked; chmod 000 ~/rc/out/locked" --quick
 s=$?
-staged_only "$tmp/vm-user" && grep -q "who.txt" "$tmp/out-user"
+staged_only "$tmp/vm-uncopied" && grep -q "could not be copied" "$tmp/out-uncopied"
+expect "output that cannot be copied out of the VM rejected" 8 "$s" $?
+
+# exit 7: a crash, by its exit status or by a missing summary.json; the
+# results of an earlier run stay. The control: a failed check is a result.
+for arm in crash crash-no-summary; do
+  mkdir -p "$tmp/vm-$arm/results-quick" && : > "$tmp/vm-$arm/results-quick/earlier"
+done
+run crash "echo fake bench; (exit 3)" --quick
+s=$?
+[ -e "$tmp/vm-crash/results-quick/earlier" ] && [ -e "$tmp/vm-crash/results-quick.incoming/host.txt" ] &&
+  grep -q "did not finish (exit 3, summary.json missing)" "$tmp/out-crash"
+expect "crashed bench rejected, earlier results kept" 7 "$s" $?
+run crash-no-summary "echo fake bench; (exit 1)" --quick
+s=$?
+[ -e "$tmp/vm-crash-no-summary/results-quick/earlier" ] && grep -q "exit 1, summary.json missing" "$tmp/out-crash-no-summary"
+expect "exit 1 without summary.json rejected as a crash, earlier results kept" 7 "$s" $?
+run check-failed "echo fake bench; $done; (exit 1)" --quick
+s=$?
+grep -qx 1 "$tmp/vm-check-failed/results-quick/exit-status" && [ ! -e "$tmp/vm-check-failed/results-quick.incoming" ]
+expect "control: a failed check with summary.json accepted" 1 "$s" $?
+
+# exit 6: the local user's name in a file, inside an archive, inside an
+# archive in a subdirectory, and at the start of an archive too large for one
+# pipe buffer (a reader that stops at the first match ends tar with SIGPIPE).
+run user "$done; id -un > ~/rc/out/who.txt" --quick
+s=$?
+staged_only "$tmp/vm-user" && grep -q "user; output kept in results-quick.incoming/, not in results-quick/: ./who.txt$" "$tmp/out-user"
 expect "output naming the local user rejected" 6 "$s" $?
-run user-tar "mkdir ~/w && id -un > ~/w/who.txt && tar -C ~/w -czf ~/rc/out/recordings.tar.gz who.txt" --quick
+run user-tar "$done; mkdir ~/w && id -un > ~/w/who.txt && tar -C ~/w -czf ~/rc/out/recordings.tar.gz who.txt" --quick
 s=$?
-staged_only "$tmp/vm-user-tar" && grep -q "recordings.tar.gz" "$tmp/out-user-tar"
+staged_only "$tmp/vm-user-tar" && grep -q ": ./recordings.tar.gz$" "$tmp/out-user-tar"
 expect "output naming the local user inside an archive rejected" 6 "$s" $?
+run user-subtar "$done; mkdir ~/w ~/rc/out/sub && id -un > ~/w/who.txt && tar -C ~/w -czf ~/rc/out/sub/x.tar.gz who.txt" --quick
+s=$?
+staged_only "$tmp/vm-user-subtar" && grep -q ": ./sub/x.tar.gz$" "$tmp/out-user-subtar"
+expect "output naming the local user inside an archive in a subdirectory rejected" 6 "$s" $?
+run user-bigtar "$done; mkdir ~/w && id -un > ~/w/who.txt && head -c 8000000 /dev/urandom > ~/w/big && tar -C ~/w -czf ~/rc/out/recordings.tar.gz who.txt big" --quick
+s=$?
+staged_only "$tmp/vm-user-bigtar" && grep -q ": ./recordings.tar.gz$" "$tmp/out-user-bigtar"
+expect "output naming the local user at the start of an 8 MB archive rejected" 6 "$s" $?
+run user-badtar "$done; echo not gzip > ~/rc/out/recordings.tar.gz" --quick
+s=$?
+staged_only "$tmp/vm-user-badtar" && grep -q ": ./recordings.tar.gz (unreadable)$" "$tmp/out-user-badtar"
+expect "unreadable archive rejected as possibly naming the local user" 6 "$s" $?
 
 # No arm may have asked limactl for more than its list and version.
 if grep -vqE '^(list|--version)( |$)' "$tmp/limactl.log"; then

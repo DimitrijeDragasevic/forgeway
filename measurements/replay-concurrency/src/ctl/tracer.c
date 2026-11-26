@@ -13,15 +13,22 @@
  * three itself and skips the system call; openat is only checked for
  * /dev/(u)random. The log is global (every key -1, see ctl.h).
  *
- * With CTL_STARTUP set, the filter also stops every write(2). A write whose
- * buffer is a whole startup message (its length field equals the write's
- * length and its protocol is 3.0) is logged as an S line (ctl.h) and then let
- * through unchanged. CTL_GOFF="g.m,m.id,m.chacha8,State.seed,State.i,State.c"
- * (byte offsets, from goffsets) lets the tracer read, through register x28
- * (the Go runtime keeps the current goroutine there on arm64), which M the
- * writing goroutine runs on and that M's generator state. Without CTL_GOFF the
- * S line carries m -1 and state "-". Stopping writes changes the program's
- * timing; the bench measures the plain control (no CTL_STARTUP) as well.
+ * With CTL_STARTUP set, the filter also stops every write(2) and every
+ * newfstatat(2), and the tracer takes a sample at two points of each database
+ * connection lib/pq opens, logged as lines of ctl.h; the call then goes on
+ * unchanged:
+ *   P  the stat of a path ending in /.pgpass. lib/pq makes it once per
+ *      connection, after its first map iteration (the copy of the options)
+ *      and before the dial, the first point where the goroutine can block.
+ *   S  a write whose buffer is a whole startup message (its length field
+ *      equals the write's length and its protocol is 3.0), after the second
+ *      map iteration (the one that orders the parameters).
+ * A sample is the current goroutine (register x28: the Go runtime keeps it
+ * there on arm64) and, with CTL_GOFF="g.m,m.id,m.chacha8,State.seed,State.i,State.c"
+ * (byte offsets, from goffsets), the id of the M it runs on and that M's
+ * generator state. Without CTL_GOFF a sample carries m -1 and state "-".
+ * Stopping these calls changes the program's timing; the bench measures the
+ * plain control (no CTL_STARTUP) as well.
  */
 #define _GNU_SOURCE
 #include <elf.h>
@@ -67,7 +74,7 @@ static pid_t child;
  * seen, and whether it is held at that stop until its creation is known. */
 static int *thread_index, next_index;
 static unsigned char *started, *held;
-static long startup_k;
+static long startup_k, pgpass_k;
 
 static void die(const char *m) { perror(m); exit(111); }
 
@@ -196,7 +203,48 @@ static void handle_exec(pid_t pid) {
 	}
 }
 
-/* A stopped write(fd, buf, count): log it if buf is a whole startup message. */
+/* The sample of a stopped thread: its goroutine (x28), stored in *g, and,
+ * with CTL_GOFF, the id of the M it runs on (returned; -1 when unreadable) and
+ * that M's generator state, written to state as "<seed hex> <i> <c>" ("- - -"
+ * when unreadable). */
+static long long sample(pid_t pid, uint64_t *g, char *state, size_t n) {
+	struct user_regs_struct regs;
+	get_regs(pid, &regs);
+	*g = regs.regs[28];
+	snprintf(state, n, "- - -");
+	uint64_t m = 0;
+	int64_t id;
+	unsigned char seed[32];
+	uint32_t si, sc;
+	if (have_goff && *g && !peek(pid, *g + goff[0], &m, 8) && m && !peek(pid, m + goff[1], &id, 8) &&
+	    !peek(pid, m + goff[2] + goff[3], seed, 32) && !peek(pid, m + goff[2] + goff[4], &si, 4) &&
+	    !peek(pid, m + goff[2] + goff[5], &sc, 4)) {
+		put_hex(state, seed, 32);
+		snprintf(state + 64, n - 64, " %u %u", si, sc);
+		return id;
+	}
+	return -1;
+}
+
+/* A stopped newfstatat(dirfd, path, ...): log a P line if path ends in /.pgpass. */
+static void observe_stat(pid_t pid, uint64_t path) {
+	if (startup_fd < 0) return;
+	char p[512] = {0};
+	for (size_t i = 0; i < sizeof p - 1; i++) {
+		if (peek(pid, path + i, p + i, 1) || !p[i]) break;
+	}
+	size_t len = strlen(p);
+	if (len < 8 || strcmp(p + len - 8, "/.pgpass")) return;
+	uint64_t g;
+	char state[160], line[320];
+	long long mid = sample(pid, &g, state, sizeof state);
+	int t = pid < MAXTID ? thread_index[pid] - 1 : -1;
+	int k = snprintf(line, sizeof line, "P %ld %d %d %llx %lld %s\n", pgpass_k++, t, (int)pid,
+	                 (unsigned long long)g, mid, state);
+	if (write(startup_fd, line, (size_t)k) < 0) die("startup write");
+}
+
+/* A stopped write(fd, buf, count): log an S line if buf is a whole startup message. */
 static void observe_write(pid_t pid, uint64_t buf, uint64_t count) {
 	if (startup_fd < 0 || count < 8 || count > 65536) return;
 	unsigned char *b = malloc(count);
@@ -205,26 +253,13 @@ static void observe_write(pid_t pid, uint64_t buf, uint64_t count) {
 	uint32_t proto = (uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 8 | b[7];
 	if (len != count || proto != 196608) { free(b); return; }
 
-	long long mid = -1;
-	char state[160] = "- - -";
-	if (have_goff) {
-		struct user_regs_struct regs;
-		get_regs(pid, &regs);
-		uint64_t g = regs.regs[28], m = 0;
-		int64_t id;
-		unsigned char seed[32];
-		uint32_t si, sc;
-		if (g && !peek(pid, g + goff[0], &m, 8) && m && !peek(pid, m + goff[1], &id, 8) &&
-		    !peek(pid, m + goff[2] + goff[3], seed, 32) && !peek(pid, m + goff[2] + goff[4], &si, 4) &&
-		    !peek(pid, m + goff[2] + goff[5], &sc, 4)) {
-			mid = id;
-			put_hex(state, seed, 32);
-			snprintf(state + 64, sizeof state - 64, " %u %u", si, sc);
-		}
-	}
+	uint64_t g;
+	char state[160];
+	long long mid = sample(pid, &g, state, sizeof state);
 	int t = pid < MAXTID ? thread_index[pid] - 1 : -1;
 	char *line = malloc(count * 2 + 256);
-	int k = snprintf(line, 256, "S %ld %d %d %lld %s ", startup_k++, t, (int)pid, mid, state);
+	int k = snprintf(line, 256, "S %ld %d %d %llx %lld %s ", startup_k++, t, (int)pid, (unsigned long long)g, mid,
+	                 state);
 	put_hex(line + k, b, count);
 	line[k + 2 * count] = '\n';
 	if (write(startup_fd, line, (size_t)k + 2 * count + 1) < 0) die("startup write");
@@ -293,6 +328,9 @@ static void handle_syscall(pid_t pid) {
 	case __NR_write:
 		observe_write(pid, arg[1], arg[2]);
 		return;
+	case __NR_newfstatat:
+		observe_stat(pid, arg[1]);
+		return;
 	}
 }
 
@@ -305,17 +343,18 @@ static void install_filter(void) {
 		/* 3 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
 		/* 4 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clock_gettime, 0, 5), /* else -> 10 */
 		/* 5 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
-		/* 6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, CLOCK_REALTIME, 9, 0),
-		/* 7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, CLOCK_REALTIME_COARSE, 8, 0),
-		/* 8 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, CLOCK_TAI, 7, 0),
+		/* 6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, CLOCK_REALTIME, 10, 0),
+		/* 7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, CLOCK_REALTIME_COARSE, 9, 0),
+		/* 8 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, CLOCK_TAI, 8, 0),
 		/* 9 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-		/* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_gettimeofday, 5, 0),
-		/* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getrandom, 4, 0),
-		/* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat, 3, 0),
-		/* 13 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_write, 0, 1),
-		/* 14 */ BPF_STMT(BPF_RET | BPF_K, startup_fd >= 0 ? SECCOMP_RET_TRACE : SECCOMP_RET_ALLOW),
-		/* 15 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-		/* 16 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRACE),
+		/* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_gettimeofday, 6, 0),
+		/* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getrandom, 5, 0),
+		/* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat, 4, 0),
+		/* 13 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_write, 1, 0),
+		/* 14 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_newfstatat, 0, 1),
+		/* 15 */ BPF_STMT(BPF_RET | BPF_K, startup_fd >= 0 ? SECCOMP_RET_TRACE : SECCOMP_RET_ALLOW),
+		/* 16 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		/* 17 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRACE),
 	};
 	struct sock_fprog prog = {sizeof f / sizeof f[0], f};
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) die("no_new_privs");

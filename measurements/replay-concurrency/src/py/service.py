@@ -9,6 +9,11 @@ PostgreSQL and returns it. GET /orders/recent and GET /stats read it back.
 RC_WAREHOUSE=system draws the warehouse from os.urandom on every request
 (random.SystemRandom) instead of from the one generator all threads share;
 without it the service is the same as the record-replay slice's.
+
+RC_INFLIGHT_OUT=path counts the requests the service is handling at once,
+each from the start of its handler to the end of its reply, and writes the
+largest count to path when the service stops. It reads no clock and no random
+source.
 """
 
 import datetime
@@ -31,6 +36,23 @@ LISTEN = os.environ.get("LISTEN", "127.0.0.1:8081")
 DSN = os.environ.get("DATABASE_URL", "postgresql://bench@127.0.0.1:5432/bench?sslmode=disable")
 DOWNSTREAM = urllib.parse.urlsplit(os.environ.get("DOWNSTREAM_URL", "http://127.0.0.1:9000"))
 choose_warehouse = random.SystemRandom().choice if os.environ.get("RC_WAREHOUSE") == "system" else random.choice
+INFLIGHT_OUT = os.environ.get("RC_INFLIGHT_OUT")
+inflight_lock = threading.Lock()
+inflight = {"now": 0, "most": 0}
+
+
+def counted(handler):
+    """The handler, counted in inflight while it runs."""
+    def run(self):
+        with inflight_lock:
+            inflight["now"] += 1
+            inflight["most"] = max(inflight["most"], inflight["now"])
+        try:
+            return handler(self)
+        finally:
+            with inflight_lock:
+                inflight["now"] -= 1
+    return run
 
 # Sixteen connections opened at start and kept, like the Go build's pool:
 # with a smaller minimum psycopg2 closes every connection above it on return.
@@ -88,6 +110,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    @counted
     def do_POST(self):
         if self.path != "/orders":
             return self.reply(404, {"error": "not found"})
@@ -128,6 +151,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(500, {"error": f"db: {e}"})
         self.reply(200, {"seq": seq, **{k: order[k] for k in ORDER_COLS if k != "seq"}})
 
+    @counted
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
         try:
@@ -163,6 +187,9 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     srv.serve_forever()
+    if INFLIGHT_OUT:
+        with open(INFLIGHT_OUT, "w") as f:
+            f.write(f"{inflight['most']}\n")
     print("service stopped", file=sys.stderr)
 
 

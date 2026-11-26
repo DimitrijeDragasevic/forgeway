@@ -7,16 +7,19 @@ Job 1 (startup), Go build under the tracer: the service starts, opens its 16
 database connections and is stopped once it listens; no request is sent.
 Recorded STARTUP_RECS times and replayed STARTUP_REPLAYS times per recording,
 in three arms: plain (the record-replay slice's control), observed (the
-tracer also logs, per startup message, the M and its generator state) and
-locked (observed, with the service holding its connection loop on one thread).
+tracer also samples, per database connection, the goroutine, its M and the
+M's generator state before the dial and at the startup message) and locked
+(observed, with the service holding its connection loop on one thread).
 
 Job 2 (load), Python build under the preload: LOAD_N requests, recorded
 LOAD_RECS times and replayed LOAD_REPLAYS times per recording, in the arms of
 LOAD_ARMS.
 
 Writes into DIR: versions.txt, runs.jsonl (one line per run, written as the
-run ends), summary.json, failures.json and recordings.tar.gz (every
-recording). Exits 1 if a check of vm/analysis.py fails.
+run ends), recordings.tar.gz (every recording), failures.json and, last,
+summary.json. Exits 0 when every check of vm/analysis.py passed, 1 when one
+failed, and 7, with no summary.json, when the bench itself failed (an
+exception, a tool that failed) before it could evaluate the runs.
 """
 
 import argparse
@@ -31,6 +34,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import traceback
 
 import psycopg2
 
@@ -44,7 +48,7 @@ P_SERVICE, P_DOWN_PROXY, P_PRICING, P_PG_PROXY = 8081, 9100, 9000, 5433
 
 STAT_NAMES = ["wall_reads", "wall_replayed", "wall_real", "wall_exhausted", "random_calls", "random_replayed",
               "random_real", "random_exhausted", "other_clock_reads", "random_dev_opens", "at_random",
-              "vdso_removed", "traps", "signals", "keyed_reads", "startup_seen"]
+              "vdso_removed", "traps", "signals", "keyed_reads", "startup_seen", "keys_seen"]  # src/ctl/ctl.h
 STARTUP_ARMS = ["plain", "observed", "locked"]
 LOAD_ARMS = {
     "keyed-c1": {"key": "client", "clients": 1, "warehouse": "random"},
@@ -142,9 +146,16 @@ def db_rows():
 def read_stats(path):
     if not os.path.exists(path):
         return None
+    n = len(STAT_NAMES)
     with open(path, "rb") as f:
-        vals = struct.unpack("<16Q", f.read(128))
+        vals = struct.unpack(f"<{n}Q", f.read(8 * n))
     return dict(zip(STAT_NAMES, vals))
+
+
+def unread(rec_dir, stats):
+    """What a replay left unread of its recording's control log."""
+    with open(f"{rec_dir}/ctl.log") as f:
+        return analysis.unread(analysis.log_values(f.read()), stats or {})
 
 
 def requests_file(path, n, seed=20261124):
@@ -220,7 +231,10 @@ class Bench:
         sha_before = analysis.dir_sha(rec_dir) if mode == "replay" else None
         Pricing.ensure(False)
         b = self.boundary(mode, out, rec_dir)
-        env = {"PATH": os.environ["PATH"], "HOME": HOME, "LISTEN": f"127.0.0.1:{P_SERVICE}",
+        # An empty home, so lib/pq finds no .pgpass (analysis.check_startup_options);
+        # the environment is built from nothing, so it holds no PG* variable.
+        home = fresh(f"{WORK}/startup-home")
+        env = {"PATH": os.environ["PATH"], "HOME": home, "LISTEN": f"127.0.0.1:{P_SERVICE}",
                "DATABASE_URL": f"postgres://bench@127.0.0.1:{P_PG_PROXY}/bench?sslmode=disable",
                "DOWNSTREAM_URL": f"http://127.0.0.1:{P_DOWN_PROXY}", **self.ctl_env(mode, out, rec_dir)}
         if arm != "plain":
@@ -241,7 +255,10 @@ class Bench:
             with open(f"{out}/startup.log") as f:
                 obs = analysis.parse_startup_log(f.read())
         run = {"job": "startup", "build": "go", "arm": arm, "mode": mode, "rec": rec, "name": name,
-               "payloads": payloads, "obs": obs, "ctl": read_stats(f"{out}/ctl.stats"), "rec_sha_before": sha_before}
+               "payloads": payloads, "obs": obs, "ctl": read_stats(f"{out}/ctl.stats"), "rec_sha_before": sha_before,
+               "env_keys": sorted(env), "home_files": sorted(os.listdir(home))}
+        if mode == "replay":
+            run["unread"] = unread(rec_dir, run["ctl"])
         self.finish(run, out, rec_dir)
 
     def recorded(self, rec):
@@ -256,9 +273,14 @@ class Bench:
         out = fresh(f"{WORK}/{name}")
         rec_dir = f"{WORK}/{rec}"
         sha_before = analysis.dir_sha(rec_dir) if mode == "replay" else None
-        # Client c connects from port_base + c. The base moves on with every run,
-        # so no run reuses a port whose last connection may still be in TIME_WAIT.
-        port_base = 10000 + (self.port_n % 600) * 36
+        # Client c connects from port_base + c. The base moves on by 36 with every
+        # load run and is never reused, so no run binds a port an earlier run's
+        # connection may still hold in TIME_WAIT; the ports stay below Linux's
+        # ephemeral range (32768 up), which leaves room for 630 load runs (a
+        # full bench makes 4 arms x 52).
+        port_base = 10000 + self.port_n * 36
+        if port_base + 36 > 32768:
+            raise RuntimeError(f"load run {self.port_n}: no client ports left below 32768")
         self.port_n += 1
         db_query("TRUNCATE orders RESTART IDENTITY")
         Pricing.ensure(mode == "record")
@@ -271,6 +293,7 @@ class Bench:
                **self.ctl_env(mode, out, rec_dir)}
         if cfg["warehouse"] == "system":
             env["RC_WAREHOUSE"] = "system"
+        env["RC_INFLIGHT_OUT"] = f"{out}/service-inflight.txt"
         s = start(["python3", f"{BIN}/service.py"], env, f"{out}/service.log")
         try:
             wait_listen(P_SERVICE, s, timeout=60)
@@ -289,13 +312,19 @@ class Bench:
             json.dump(rows, f)
         with open(f"{out}/responses.jsonl") as f:
             resps = analysis.load_responses(f)
+        service_in_flight = None
+        if os.path.exists(env["RC_INFLIGHT_OUT"]):
+            with open(env["RC_INFLIGHT_OUT"]) as f:
+                service_in_flight = int(f.read())
         run = {"job": "load", "build": "py", "arm": arm, "mode": mode, "rec": rec, "name": name,
                "key": cfg["key"], "clients": cfg["clients"], "warehouse": cfg["warehouse"], "port_base": port_base,
                "load": load, "in_flight": analysis.max_in_flight([(v[3], v[4]) for v in resps.values()]),
+               "service_in_flight": service_in_flight, **analysis.answered(self.kinds, resps),
                "rows": len(rows), "expected_rows": sum(1 for k in self.kinds.values() if k == "create"),
                "ctl": read_stats(f"{out}/ctl.stats"), "real_downstream_listening": real_downstream_listening,
                "rec_sha_before": sha_before}
         if mode == "replay":
+            run["unread"] = unread(rec_dir, run["ctl"])
             rec_resps, rec_rows = self.recorded(rec)
             run["comparison"] = analysis.compare_replay(self.kinds, rec_resps, resps, rec_rows, rows)
         self.finish(run, out, rec_dir)
@@ -354,10 +383,11 @@ def main():
         Pricing.ensure(False)
     summary, failures = analysis.evaluate(b.runs)
     summary["parameters"] = b.p
-    with open(f"{a.out}/summary.json", "w") as f:
-        json.dump(summary, f, indent=1)
     with open(f"{a.out}/failures.json", "w") as f:
         json.dump(failures, f, indent=1)
+    # Written last: run.sh takes its presence as the sign the bench finished.
+    with open(f"{a.out}/summary.json", "w") as f:
+        json.dump(summary, f, indent=1)
     if failures:
         log(f"CHECKS FAILED ({len(failures)}):", *failures[:20])
         sys.exit(1)
@@ -365,4 +395,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()
+        log("BENCH FAILED: no summary.json")
+        sys.exit(7)

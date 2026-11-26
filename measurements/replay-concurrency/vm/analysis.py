@@ -20,7 +20,11 @@ import os
 PROTOCOL_3 = 196608  # PostgreSQL protocol 3.0, the startup message's code
 STARTUP_CONNECTIONS = 16  # the Go service opens 16 connections at start
 SOURCE_LABELS = ("thread", "draws", "mixed", "unattributed")
-REPLAY_LABELS = ("identical",) + SOURCE_LABELS
+DIFFERING_LABELS = SOURCE_LABELS + ("unobserved",)  # the labels of a differing replay
+REPLAY_LABELS = ("identical",) + DIFFERING_LABELS
+# The parameters lib/pq v1.10.9 sends for the service's DSN: its options map
+# holds these five and host, port and sslmode, which stay in the driver.
+WIRE_PARAMS = frozenset(("extra_float_digits", "user", "database", "client_encoding", "datestyle"))
 CREATE_FIELDS = ("seq", "order_id", "customer", "item", "qty", "warehouse", "quote_id", "unit_cents",
                  "total_cents", "created_at", "quoted_at")
 FEW_VALUES = 50  # a field with fewer distinct recorded values is reported as changed, never as moved
@@ -57,30 +61,63 @@ def check_recording_unchanged(run):
 def check_control_replay(run):
     """A control replay must answer every clock and random read from the
     recording: no real wall-clock value, no real random byte, no open of
-    /dev/(u)random, and in the Go build the AT_RANDOM bytes replayed."""
+    /dev/(u)random, no read past the end of the log (the control answers it
+    with zeros), and in the Go build the AT_RANDOM bytes replayed."""
     s = run.get("ctl")
     if s is None:
         return f"{run['name']}: no control stats (the control did not run)"
-    bad = [k for k in ("wall_real", "random_real", "random_dev_opens") if s.get(k, 0) != 0]
+    bad = [k for k in ("wall_real", "random_real", "random_dev_opens", "wall_exhausted", "random_exhausted")
+           if s.get(k, 0) != 0]
     if run.get("build") == "go" and s.get("at_random") != 1:
         bad.append("at_random")
-    return f"{run['name']}: control replay read real values: {', '.join(bad)}" if bad else None
+    return f"{run['name']}: control replay did not answer from its log: {', '.join(bad)}" if bad else None
+
+
+def log_values(text):
+    """How many values a control log holds: W lines and R bytes (format in src/ctl/ctl.h)."""
+    out = {"wall": 0, "random": 0}
+    for line in text.splitlines():
+        p = line.split()
+        if p and p[0] == "W":
+            out["wall"] += 1
+        elif p and p[0] == "R":
+            out["random"] += len(p[2]) // 2
+    return out
+
+
+def unread(values, stats):
+    """What a replay left unread of its log (values from log_values, stats its
+    control stats). Reported, not checked: a replay that reads fewer values than
+    its recording still answered every read it made from the log; the shortfall
+    is part of how it diverged."""
+    return {"wall": values["wall"] - stats.get("wall_replayed", 0),
+            "random": values["random"] - stats.get("random_replayed", 0)}
 
 
 # ---------------------------------------------------------------- job 1: startup
 
 def parse_startup_log(text):
-    """The tracer's S lines (format in src/ctl/ctl.h) as dicts; packet in hex, state [seed, i, c] or None."""
-    out = []
+    """The tracer's samples (format in src/ctl/ctl.h): one dict per S line, in
+    order, with its packet (hex) and, as 'pre', the sample of its connection's
+    P line. A connection's P line is the P line of the same goroutine since that
+    goroutine's previous S line; 'pre_count' says how many there were, and pre
+    is None unless there was exactly one. A state is [seed, i, c], or None when
+    unreadable."""
+    out, pending = [], collections.defaultdict(list)
     for line in text.splitlines():
         p = line.split()
-        if not p or p[0] != "S":
+        if not p or p[0] not in ("P", "S"):
             continue
-        if len(p) != 9:
+        if len(p) != (9 if p[0] == "P" else 10):
             raise ValueError(f"malformed startup line: {line[:120]}")
-        state = None if p[5] == "-" else [p[5], int(p[6]), int(p[7])]
-        out.append({"k": int(p[1]), "thread": int(p[2]), "tid": int(p[3]), "m": int(p[4]), "state": state,
-                    "packet": p[8]})
+        s = {"k": int(p[1]), "thread": int(p[2]), "tid": int(p[3]), "g": p[4], "m": int(p[5]),
+             "state": None if p[6] == "-" else [p[6], int(p[7]), int(p[8])]}
+        if p[0] == "P":
+            pending[s["g"]].append(s)
+            continue
+        pre = pending.pop(s["g"], [])
+        s.update(packet=p[9], pre=pre[0] if len(pre) == 1 else None, pre_count=len(pre))
+        out.append(s)
     return out
 
 
@@ -113,44 +150,98 @@ def check_startup_count(run):
 
 def check_observer_aligned(run):
     """In an observed arm the tracer's k-th startup write (run['obs']) must be the
-    proxy's k-th startup message (run['payloads']) and carry a readable M and
-    generator state; otherwise the observations cannot be matched to the
-    connections they explain."""
+    proxy's k-th startup message (run['payloads']), be joined to exactly one
+    .pgpass sample, and both samples must carry a readable M and generator
+    state; otherwise the samples cannot be matched to the connections they
+    explain."""
     obs, payloads = run.get("obs") or [], run.get("payloads") or []
     if len(obs) != len(payloads):
         return f"{run['name']}: tracer saw {len(obs)} startup writes, proxy {len(payloads)} startup messages"
     for k, (o, p) in enumerate(zip(obs, payloads)):
         if o["k"] != k or o["packet"][8:] != p:
             return f"{run['name']}: startup write {k} is not the proxy's message {k}"
-        if o["m"] < 0 or o["state"] is None:
-            return f"{run['name']}: startup write {k} has no readable M or generator state"
+        if o["pre_count"] != 1:
+            return f"{run['name']}: startup write {k} has {o['pre_count']} .pgpass samples, not one"
+        for point, s in (("startup write", o), (".pgpass sample", o["pre"])):
+            if s["m"] < 0 or s["state"] is None:
+                return f"{run['name']}: {point} {k} has no readable M or generator state"
     return None
 
 
 def check_held_fixed(run):
     """In the locked arm the service holds its connection loop on one thread, so
-    all 16 startup writes of a run must come from one M; otherwise the lock did
-    not hold and the arm measures nothing. Whether that M is the recording's is
-    a result (the contingency), not a check."""
-    ms = sorted({o["m"] for o in run.get("obs") or []})
-    return f"{run['name']}: locked arm, startup writes on {len(ms)} Ms {ms}, not one" if len(ms) != 1 else None
+    all 16 connections of a run must be sampled on one M, at both points;
+    otherwise the lock did not hold and the arm measures nothing. Whether that
+    M is the recording's is a result (the contingency), not a check."""
+    obs = run.get("obs") or []
+    ms = sorted({o["m"] for o in obs} | {o["pre"]["m"] for o in obs if o.get("pre")})
+    return f"{run['name']}: locked arm, connections sampled on {len(ms)} Ms {ms}, not one" if len(ms) != 1 else None
+
+
+def check_startup_options(run):
+    """lib/pq orders the startup parameters by iterating its map of the
+    connection's options twice (README). With 8 options or fewer the map is a
+    single group whose order the two iteration draws set alone; with more, the
+    hash seed comes in. The service's DSN gives 8. A PG* variable in the
+    service's environment (run['env_keys']) or a .pgpass file in its home
+    (run['home_files']) would add options, so neither may be there, and every
+    startup message (run['payloads']) must carry WIRE_PARAMS, each once."""
+    env, home = run.get("env_keys"), run.get("home_files")
+    if env is None or home is None:
+        return f"{run['name']}: the service's environment or home was not recorded"
+    pg = [k for k in env if k.startswith("PG")]
+    if pg:
+        return f"{run['name']}: PG variables in the service's environment: {pg}"
+    if ".pgpass" in home:
+        return f"{run['name']}: a .pgpass in the service's home"
+    for k, p in enumerate(run.get("payloads") or []):
+        names = param_order(p)
+        if len(names) != len(set(names)) or set(names) != WIRE_PARAMS:
+            return f"{run['name']}: startup message {k} carries {list(names)}, not {sorted(WIRE_PARAMS)}"
+    return None
+
+
+def _points(obs):
+    """A connection's two samples, P (before the dial) then S (at the startup write)."""
+    return (("P", obs.get("pre")), ("S", obs))
 
 
 def connection_source(rec_obs, rep_obs):
-    """Why one connection's startup message may differ: another M (thread), the same M
-    at another generator state (draws), or neither observable differs (none)."""
-    if rec_obs["m"] != rep_obs["m"]:
+    """Why one connection's startup message may differ between a recording and a
+    replay, from the samples at both points: thread when the M differs at either
+    point (a draw came from another M's generator), draws when the M is the same
+    at both and the generator state differs at either (the same M, at another
+    point of its stream), none when every sample matches or one is missing."""
+    pairs = [(a, b) for (_, a), (_, b) in zip(_points(rec_obs), _points(rep_obs))]
+    if any(a is None or b is None for a, b in pairs):
+        return "none"
+    if any(a["m"] != b["m"] for a, b in pairs):
         return "thread"
-    if rec_obs["state"] != rep_obs["state"]:
+    if any(a["state"] != b["state"] for a, b in pairs):
         return "draws"
     return "none"
+
+
+def _contingency_key(order_same, rec_obs, rep_obs):
+    """order, then m and state at P and at S, each same/differs (missing when a sample is)."""
+    out = ["order-same" if order_same else "order-differs"]
+    for (point, a), (_, b) in zip(_points(rec_obs), _points(rep_obs)):
+        for f in ("m", "state"):
+            out.append(f"{point}:{f}-" + ("missing" if a is None or b is None else
+                                          "same" if a[f] == b[f] else "differs"))
+    return " ".join(out)
 
 
 def attribute_replay(rec, rep):
     """Compares a replay's startup messages with its recording's, connection by
     connection. Returns the differing connections, the replay's labels (a list
     that holds exactly one of REPLAY_LABELS) and, when both runs were observed,
-    one contingency key per connection: order, m and state, each same/differs."""
+    one contingency key per connection (_contingency_key).
+
+    A differing replay is labelled from its differing connections' sources:
+    thread when all are thread, draws when all are draws, mixed when there are
+    both, unattributed when any is none (or could not be compared), and
+    unobserved when the runs were not sampled (the plain arm)."""
     a, b = rec["payloads"], rep["payloads"]
     differing = [k for k in range(max(len(a), len(b))) if k >= len(a) or k >= len(b) or a[k] != b[k]]
     out = {"differing": differing, "contingency": []}
@@ -158,29 +249,26 @@ def attribute_replay(rec, rep):
     if not differing:
         out["labels"] = ["identical"]
     elif ro is None or po is None:
-        out["labels"] = ["unattributed"]  # the plain arm observes nothing
+        out["labels"] = ["unobserved"]
     else:
-        sources = {connection_source(ro[k], po[k]) for k in differing if k < len(ro) and k < len(po)}
-        if "none" in sources or len(sources) == 0:
+        sources = [connection_source(ro[k], po[k]) if k < len(ro) and k < len(po) else "none" for k in differing]
+        if "none" in sources:
             out["labels"] = ["unattributed"]
-        elif len(sources) == 1:
-            out["labels"] = [sources.pop()]
+        elif len(set(sources)) == 1:
+            out["labels"] = [sources[0]]
         else:
             out["labels"] = ["mixed"]
     if ro is not None and po is not None:
         for k in range(min(len(a), len(b), len(ro), len(po))):
-            out["contingency"].append(" ".join((
-                "order-differs" if a[k] != b[k] else "order-same",
-                "m-differs" if ro[k]["m"] != po[k]["m"] else "m-same",
-                "state-differs" if ro[k]["state"] != po[k]["state"] else "state-same")))
+            out["contingency"].append(_contingency_key(a[k] == b[k], ro[k], po[k]))
     return out
 
 
 def tally_attribution(attributions):
     """Counts the replays per label. Every replay must have exactly one label, the
-    identical ones 'identical' and the differing ones a source label, so that the
-    source labels sum to the number of differing replays, counted apart from the
-    labels. Returns (tally, failures)."""
+    identical ones 'identical' and the differing ones one of DIFFERING_LABELS, so
+    that those labels sum to the number of differing replays, counted apart from
+    the labels. Returns (tally, failures)."""
     tally = collections.Counter()
     failures = []
     for name, at in attributions:
@@ -188,13 +276,13 @@ def tally_attribution(attributions):
         tally.update(labels)
         if len(labels) != 1:
             failures.append(f"{name}: {len(labels)} labels {labels}, not one")
-        elif at["differing"] and labels[0] not in SOURCE_LABELS:
+        elif at["differing"] and labels[0] not in DIFFERING_LABELS:
             failures.append(f"{name}: differs in {len(at['differing'])} connections but labelled {labels[0]}")
         elif not at["differing"] and labels[0] != "identical":
             failures.append(f"{name}: identical but labelled {labels[0]}")
     n_differing = sum(1 for _, at in attributions if at["differing"])
-    if sum(tally[l] for l in SOURCE_LABELS) != n_differing:
-        failures.append(f"source labels sum to {sum(tally[l] for l in SOURCE_LABELS)}, "
+    if sum(tally[l] for l in DIFFERING_LABELS) != n_differing:
+        failures.append(f"differing labels sum to {sum(tally[l] for l in DIFFERING_LABELS)}, "
                         f"differing replays are {n_differing}")
     return tally, failures
 
@@ -214,24 +302,52 @@ def max_in_flight(intervals):
 
 
 def check_in_flight(run):
-    """A run claims run['clients'] requests in flight; run['in_flight'] is what its
-    load measured (max_in_flight over the responses' send and answer times).
-    Fewer means the run did not have the concurrency it reports; more means the
-    load tool did not hold each client to one request at a time."""
-    if run.get("in_flight") != run["clients"]:
-        return f"{run['name']}: {run.get('in_flight')} requests in flight measured, {run['clients']} claimed"
+    """A run claims run['clients'] requests in flight, and both ends must have
+    had exactly that many at once: the load tool (run['in_flight'],
+    max_in_flight over the responses' send and answer times) and the service
+    (run['service_in_flight'], the most handlers it ran at once). Fewer means
+    the run did not have the concurrency it reports (at the client, or because
+    the service took the requests one by one); more means the load tool did not
+    hold each client to one request at a time."""
+    for side, k in (("load tool", "in_flight"), ("service", "service_in_flight")):
+        if run.get(k) != run["clients"]:
+            return f"{run['name']}: {run.get(k)} requests in flight at the {side}, {run['clients']} claimed"
     return None
 
 
 def check_keyed(run):
-    """A keyed arm must have made reads under a client key (run['ctl']['keyed_reads']
-    > 0), or the per-client log was not in use; a global arm must have made none."""
-    s = run.get("ctl") or {}
-    n = s.get("keyed_reads", 0)
-    if run["key"] == "client" and n <= 0:
-        return f"{run['name']}: keyed arm made no keyed reads"
-    if run["key"] == "global" and n != 0:
-        return f"{run['name']}: global arm made {n} keyed reads"
+    """A keyed arm must have made reads under every client's key: bit c of
+    run['ctl']['keys_seen'] for client c, 0 <= c < run['clients'] (client c's
+    port is the port base + c). A key with no reads means that client's
+    requests were not served from its own log."""
+    if run["key"] != "client":
+        return None
+    seen = (run.get("ctl") or {}).get("keys_seen", 0)
+    n = run["clients"]
+    missing = [c for c in range(n) if not seen >> c & 1]
+    if missing or seen >> n:
+        return f"{run['name']}: keys seen {seen:#x}, want clients 0..{n - 1} (missing {missing})"
+    return None
+
+
+def answered(kinds, resps):
+    """How a load run's requests were answered: responses written, transport
+    errors (status 599: no HTTP answer) and creates answered 200."""
+    return {"responses": len(resps), "transport_errors": sum(1 for v in resps.values() if v[0] == 599),
+            "created": sum(1 for i, v in resps.items() if kinds.get(i) == "create" and v[0] == 200)}
+
+
+def check_load_answered(run):
+    """A load replay must have answered every request over HTTP: one response
+    per request (run['responses'], run['load']['requests']), no transport error
+    (run['transport_errors']), and one database row per create answered 200
+    (run['rows'], run['created']). Other statuses are results of the replay."""
+    if run.get("responses") != run["load"].get("requests"):
+        return f"{run['name']}: {run.get('responses')} responses to {run['load'].get('requests')} requests"
+    if run.get("transport_errors") != 0:
+        return f"{run['name']}: {run.get('transport_errors')} transport errors"
+    if run.get("rows") != run.get("created"):
+        return f"{run['name']}: {run.get('rows')} rows after the replay, {run.get('created')} creates answered 200"
     return None
 
 
@@ -381,6 +497,7 @@ def evaluate(runs):
                 fail(check_offline(r))
         if r["job"] == "startup":
             fail(check_startup_count(r))
+            fail(check_startup_options(r))
             if r["arm"] != "plain":
                 fail(check_observer_aligned(r))
             if r["arm"] == "locked":
@@ -391,6 +508,7 @@ def evaluate(runs):
             if r["mode"] == "record":
                 fail(check_recording(r))
             else:
+                fail(check_load_answered(r))
                 fail(check_sanity_identical(r))
 
     arms = sorted({r["arm"] for r in runs if r["job"] == "startup"})
@@ -413,6 +531,7 @@ def evaluate(runs):
             contingency.update(at["contingency"])
             per_rec[r["rec"]][0] += 1
             per_rec[r["rec"]][1] += 1 if at["differing"] else 0
+        arm_reps = [r for r in runs if r["job"] == "startup" and r["arm"] == arm and r["mode"] == "replay"]
         tally, tfail = tally_attribution(attributions)
         failures.extend(tfail)
         summary["startup"][arm] = {
@@ -423,6 +542,8 @@ def evaluate(runs):
             "connections": dict(sorted(contingency.items())),
             "per_recording": {k: {"replays": v[0], "differing": v[1]} for k, v in sorted(per_rec.items())},
             "parameter_orders": len(orders),
+            "unread_wall": _range([(r.get("unread") or {}).get("wall", 0) for r in arm_reps]),
+            "unread_random": _range([(r.get("unread") or {}).get("random", 0) for r in arm_reps]),
         }
 
     arms = sorted({r["arm"] for r in runs if r["job"] == "load"})
@@ -444,8 +565,10 @@ def evaluate(runs):
             "db_identical": sum(1 for c in cs if c["db"]["identical"]),
             "db_identical_except_seq": sum(1 for c in cs if c["db"]["identical_except_seq"]),
             "in_flight": _range([r.get("in_flight") for r in runs if r["job"] == "load" and r["arm"] == arm]),
+            "service_in_flight": _range([r.get("service_in_flight") or 0 for r in runs
+                                         if r["job"] == "load" and r["arm"] == arm]),
             "keyed_reads": _range([(r.get("ctl") or {}).get("keyed_reads", 0) for r in reps]),
-            "wall_exhausted": _range([(r.get("ctl") or {}).get("wall_exhausted", 0) for r in reps]),
-            "random_exhausted": _range([(r.get("ctl") or {}).get("random_exhausted", 0) for r in reps]),
+            "unread_wall": _range([(r.get("unread") or {}).get("wall", 0) for r in reps]),
+            "unread_random": _range([(r.get("unread") or {}).get("random", 0) for r in reps]),
         }
     return summary, failures

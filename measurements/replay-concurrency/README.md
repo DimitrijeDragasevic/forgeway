@@ -1,7 +1,7 @@
 # Replay-concurrency: the Go startup differences and replay with 16 requests in flight
 
 Plan: [docs/plans/fork-replay-measurements.md](../../docs/plans/fork-replay-measurements.md),
-follow-up "Exact replay for Go and under concurrency". It builds on slice 3,
+slice 8. It builds on slice 3,
 [record-replay](../record-replay/README.md), whose subject and controls it
 reuses.
 
@@ -21,7 +21,7 @@ Two questions that slice 3 left open:
 
 ## Subject
 
-Slice 3's order service and pricing stand-in, copied into `src/` with two
+Slice 3's order service and pricing stand-in, copied into `src/` with these
 switches added and nothing else changed:
 
 - `src/go/cmd/service`: with `RC_LOCK_STARTUP=1` the service holds the loop
@@ -31,6 +31,9 @@ switches added and nothing else changed:
   `random.SystemRandom` (`os.urandom`, so `getrandom`) instead of
   `random.choice` (one Mersenne Twister shared by every thread, seeded once at
   start).
+- `src/py/service.py`: with `RC_INFLIGHT_OUT=path` the service counts the
+  requests it is handling at once (under a lock, reading no clock or random
+  source) and writes the largest count to `path` when it stops (Job 2).
 
 The request mix is slice 3's identity load (`requests_file` in `vm/bench.py`,
 seed 20261124): 70% create, 20% recent orders, 10% totals.
@@ -39,15 +42,46 @@ seed 20261124): 70% create, 20% recent orders, 10% totals.
 
 ### Job 1: where the Go startup differences come from
 
-Why the order can differ: lib/pq builds each startup message by iterating a
-Go map, and a Go map iteration starts at an offset drawn with `runtime.rand`,
-which draws from the ChaCha8 state of the M (runtime thread) the goroutine is
-running on. Each M is seeded from the process's seed, which the runtime takes
-from `AT_RANDOM`, in the order the Ms are created. So with `AT_RANDOM`
-replayed, a startup message can still come out in another order when it is
-built on another M than in the recording (**thread**), or on the same M with
-that M's generator at another position, because it made another number of
-draws before (**draws**).
+Why the order can differ: lib/pq v1.10.9 keeps a connection's options in a
+Go map and iterates it twice for each connection (`conn.go`):
+`Connector.open` copies the options into a new map, and `startup` writes the
+parameters in the order it iterates the copy. A Go map iteration starts at an
+offset drawn with `runtime.rand`, which draws from the ChaCha8 state of the M
+(runtime thread) the goroutine runs on. In a map of at most 8 entries (one
+group) the entries sit in insertion order and the offset alone sets the
+iteration order, so the order on the wire is the original order rotated by
+the two draws together. Each M is seeded from the process's seed, which the
+runtime takes from `AT_RANDOM`, in the order the Ms are created. So with
+`AT_RANDOM` replayed, a startup message can still come out in another order
+when either draw is made on another M than in the recording, or on the same M
+with its generator at another position, because it made another number of
+draws before.
+
+Between the two draws, `Connector.open` looks for `$HOME/.pgpass` (a
+`newfstatat` system call) and then dials the database, where the goroutine
+can block and resume on another M. So the tracer samples each connection at
+two points:
+
+- **P**, the stat of the `.pgpass` path: after the copy's draw, with no
+  blocking call or system call between them, and before the dial;
+- **S**, the write of the startup message: after the second draw, with
+  nothing that blocks between them.
+
+A sample is the goroutine (register x28, where the Go runtime keeps it on
+arm64), the id of its M and that M's generator state (seed, position,
+counter), read at field offsets taken from the binary's DWARF data
+(`src/go/cmd/goffsets`, written to `~/rc/bin/service-go.goff` at
+provisioning). A connection's P sample is the one its goroutine took since
+its previous S sample; the check below requires exactly one.
+
+The 8-entry bound matters: with a 9th option the map leaves its single group,
+and the order then also depends on the map's hash seed. The service's DSN
+gives lib/pq 8 options (host, port and `extra_float_digits` set by
+`NewConnector`; `dbname`, `sslmode` and `user` from the URL;
+`client_encoding` and `datestyle`). A `PG*` environment variable or a password
+from `.pgpass` would add one, so the bench starts the service with an
+environment built from nothing (no `PG*` variable) and an empty home
+directory, and checks both.
 
 Each run is startup only: the service starts under the tracer behind the
 boundary recorder (or its replay), opens its 16 connections, and is stopped as
@@ -56,7 +90,7 @@ soon as it listens. No request is sent. Three arms:
 | arm | what runs |
 |---|---|
 | plain | slice 3's control: the tracer replays the clock, random bytes and `AT_RANDOM` |
-| observed | plain, and the tracer also stops every `write` (`CTL_STARTUP`); for each one that carries a whole startup message it logs the M's id and its generator state (seed, position, counter), read from the goroutine through register x28 at field offsets taken from the binary's DWARF data (`src/go/cmd/goffsets`, written to `~/rc/bin/service-go.goff` at provisioning) |
+| observed | plain, and the tracer also stops every `write` and `newfstatat` (`CTL_STARTUP`) to take the P and S samples |
 | locked | observed, with `RC_LOCK_STARTUP=1` |
 
 A full run makes 4 recordings per arm and 25 replays of each, so 100 replays
@@ -65,27 +99,38 @@ per arm; a quick run 1 recording and 3 replays.
 The startup messages compared are the ones the database proxy received
 (`pg.jsonl`), in connection order. The service opens its connections one after
 another, so connection order is write order. A replay differs from its
-recording when any of its 16 messages differs. Each differing replay gets
-exactly one label:
+recording when any of its 16 messages differs. Each differing connection of
+an observed replay gets a source, from its samples against the recording's:
 
-- **thread**: every differing connection was written from another M;
-- **draws**: every differing connection was written from the same M, with
-  its generator in another state;
-- **mixed**: both of the above among its connections;
-- **unattributed**: at least one differing connection with the same M and
-  the same state, or a replay of the plain arm, which observes nothing.
+- **thread**: the M differs at P or at S (a draw came from another M's
+  generator);
+- **draws**: the M is the same at both points and the generator state
+  differs at P or at S (the same M, at another position of its stream);
+- **none**: all the samples are the same, or one is missing.
 
-Per arm the summary also counts every connection by three yes/no features
-(order, M, state each the same as recorded or not), so it shows how often the
-M or state differs while the order does not. The plain arm gives the rate
-without the observer: stopping every write changes the program's timing, and
-so possibly the rate. The locked arm tests whether holding the loop on one
-thread removes the differences.
+Each differing replay then gets exactly one label:
 
-The M and state are read at the write, not at the map iteration a few
-statements before it. A goroutine moved to another M between the two would be
-labelled by the wrong M; nothing between them blocks, but the scheduler may
-still preempt it there.
+- **thread** or **draws**: every differing connection has that source;
+- **mixed**: both among its connections;
+- **unattributed**: at least one differing connection has source none;
+- **unobserved**: a replay of the plain arm, which takes no samples.
+
+A state the same as recorded at a sample point means the draw before it was
+the same, since nothing between the draw and the sample draws. So
+*unattributed* means the samples contradict this account: the order differs
+although both draws were made on the same M from the same position. The
+account assumes the goroutine is not preempted between a draw and its sample
+(Go preempts a goroutine after it has run for 10 ms; these stretches are a
+few statements); a preemption there would put the draw on an M the sample
+does not show.
+
+Per arm the summary also counts every connection by five features (the
+order, and the M and the state at P and at S, each same, differs or, for a
+sample, missing), so it shows how
+often an M or state differs while the order does not. The plain arm gives the
+rate without the observer: stopping every write and stat changes the
+program's timing, and so possibly the rate. The locked arm tests whether
+holding the loop on one thread removes the differences.
 
 ### Job 2: a log per load client, 16 requests in flight
 
@@ -93,13 +138,20 @@ Python service only (the Go control is not identical even with one request in
 flight, slice 3). The load tool (`boundary load`) runs N clients; client c
 sends the requests whose index is c mod N, in order, over one keep-alive
 connection from local port `base + c`. The service serves each connection on
-a thread of its own (`ThreadingHTTPServer`). The preload (`src/ctl/preload.c`)
+a thread of its own (`ThreadingHTTPServer`) and reports the most requests it
+handled at once (`RC_INFLIGHT_OUT`, above). The preload (`src/ctl/preload.c`)
 with `CTL_KEY=client` learns, at a thread's first `recv` on a socket whose
 peer port is in `[base, base + N)`, which client the thread serves, and keys
 every later clock and random read of that thread with it; replay answers a
 keyed read from that client's own sequence. Reads of other threads stay in
-the global sequence. The port base moves on with every run, so no run reuses
-a port that may still be in `TIME_WAIT`.
+the global sequence. The port base moves on by 36 with every load run and
+never returns, so no run starts from a port an earlier run's connection may
+still hold in `TIME_WAIT`; the ports stay below Linux's ephemeral range, which
+leaves room for 630 load runs (a full run makes 208), and the bench fails past
+that. Within a run, a client whose connection is closed reconnects from the
+same port to the same service, so the same four-tuple: the bind succeeds
+(`SO_REUSEADDR`), and whether the connect does is the kernel's choice; a
+failed one is a load error, which fails the run's checks.
 
 | arm | log | clients | warehouse |
 |---|---|---|---|
@@ -127,32 +179,47 @@ inserts reach the database, which nothing here controls.
 ### Checks
 
 `vm/analysis.py` holds every check; the bench exits 1 and lists the failures
-in `failures.json` if any fails. Each one has an offline test in
-`vm/test_analysis.py` that shows it catching its bad case.
+in `failures.json` if any fails. Each check below has an offline test in
+`vm/test_analysis.py` that feeds it its bad case and shows the failure; the
+values it checks come from the tracer, the preload and the service in the VM,
+which no offline test runs (see the last section).
 
 - **The recording is the one made**: the recording directory's hash, taken
   when it is made, must be unchanged just before and just after every replay
   of it.
 - **The control held**: every replay reads no real clock value, no real
-  random byte, opens no `/dev/(u)random`, and in the Go build replays
-  `AT_RANDOM`.
-- **Startup**: every Job 1 run shows 16 startup messages. In the observed and
-  locked arms the tracer's k-th observed write is the proxy's k-th message and
-  carries a readable M and state. In the locked arm all 16 writes of a run
-  come from one M.
+  random byte, opens no `/dev/(u)random`, reads nothing past the end of its
+  log (the control would answer with zeros), and in the Go build replays
+  `AT_RANDOM`. What a replay leaves unread of its log is reported per arm
+  (`unread_wall`, `unread_random`), not checked: such a replay still answered
+  every read it made from the log, and reading less is part of how it
+  diverged.
+- **Startup**: every Job 1 run shows 16 startup messages, each carrying
+  exactly the 5 parameters lib/pq sends of those 8 options (`user`,
+  `database`, `extra_float_digits`, `client_encoding`, `datestyle`), each
+  once; the service ran
+  with no `PG*` variable and no `.pgpass` in its home. In the observed and
+  locked arms the tracer's k-th startup write is the proxy's k-th message,
+  has exactly one P sample, and both samples carry a readable M and state. In
+  the locked arm every sample of a run, at both points, is on one M.
 - **Attribution**: every replay has exactly one label, `identical` for a
-  replay that does not differ and one of the four source labels for one that
-  does, and the source labels add up to the differing replays.
-- **In flight**: the largest number of requests outstanding at once, from the
-  load tool's send and answer times (one that ends when another starts does
-  not overlap it), must equal the arm's clients: fewer means the run did not
-  have the concurrency it reports, more that a client sent two at a time.
-- **Keyed**: a per-client arm must have made reads under a client key, the
-  global arm none.
+  replay that does not differ and one of the five others for one that does,
+  and those add up to the differing replays.
+- **In flight**: the largest number of requests outstanding at once must
+  equal the arm's clients at both ends: at the load tool, from its send and
+  answer times (one that ends when another starts does not overlap it), and
+  at the service, from its own count. Fewer means the run did not have the
+  concurrency it reports (at the client, or because the service took the
+  requests one by one), more that a client sent two at a time.
+- **Keyed**: a per-client arm must have made reads under every client's key
+  (the preload records which keys it saw), and under no other. The global arm
+  keys nothing by construction (the preload keys only with `CTL_KEY=client`),
+  so it has no such check.
 - **Recordings and replays of Job 2**: a recording has no load error and ends
-  with one row per create; no replay has the real pricing service listening;
-  every keyed-c1 replay is identical (responses and database), as slice 3's
-  control was at one client.
+  with one row per create; every replay has one response per request, none a
+  transport error (599), and ends with one row per create answered 200; no
+  replay has the real pricing service listening; every keyed-c1 replay is
+  identical (responses and database), as slice 3's control was at one client.
 
 ## How to run
 
@@ -176,9 +243,16 @@ and is refused otherwise (exit 2, before the VM is touched). The output lands
 in `results.incoming/` and replaces `results/` only if `pmset -g log` shows no
 host sleep during the run (exit 3), the bench finished within 2 hours (25
 minutes for `--quick`; past that its process group is stopped, exit 4), the
-code in the VM still hashes as on the host (exit 5), and nothing in it, archives
-included, names the local user (exit 6). Otherwise the exit status is the
-bench's: 0, or 1 when a check failed.
+code in the VM still hashes as on the host (exit 5), the output was copied out
+of the VM in full (exit 8), the bench finished (exit 7: it exited with a status
+other than 0 or 1, as `bench.py` does with 7 on an uncaught error, or left no
+`summary.json`, which it writes last), and nothing in it names the local user
+(exit 6; every `.tar.gz` in it, at any depth, is searched inside, and one that
+cannot be read counts as naming the user; an archive inside an archive is not
+opened, and the bench writes none). When more than one fails, the first in
+that order is the exit status. Otherwise the exit status is the bench's: 0, or
+1 when a check failed. "Uncommitted change" is what `git status` lists under
+this directory: changed and untracked files, not ignored ones.
 
 Output, in `results/`:
 
@@ -186,8 +260,8 @@ Output, in `results/`:
 |---|---|
 | `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, power and Lima's machines at both ends, host sleeps |
 | `versions.txt` | kernel, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, and the DWARF offsets the tracer used |
-| `runs.jsonl` | one line per run: arm, mode, recording, hashes, control counters; Job 1 the 16 startup messages and the observations, Job 2 the load summary, requests in flight and the comparison with the recording |
-| `summary.json` | per arm: Job 1 the labels, the connection counts by feature, differing replays per recording and distinct parameter orders; Job 2 the comparison totals and ranges |
+| `runs.jsonl` | one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
+| `summary.json` | per arm: Job 1 the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
 | `failures.json` | the failed checks (empty when none) |
 | `recordings.tar.gz` | every recording |
 | `console.log`, `exit-status` | the bench's output and exit status |
@@ -213,6 +287,14 @@ that differs only in that condition, and that an accepted full run's
   per-client key is the load tool's source port, which only a harness
   controls. A real recorder would need another key, such as the connection or
   the request.
-- The hash check before the bench (exit 5 before anything runs) and the C
-  sources are exercised only in the VM; `test/exits.sh` covers the check
-  after the bench.
+- A preemption between a map draw and its sample (see Job 1). The labels
+  assume none; nothing here detects one.
+- The C and Go sources offline. They build only in the VM, so the tracer's P
+  and S samples, the preload's record of the keys it saw and the service's
+  in-flight count are exercised only by a run in the VM; the offline tests
+  feed the checks stand-in values for them.
+- The hash check before the bench (exit 5 before anything runs) is exercised
+  only in the VM; `test/exits.sh` covers the check after the bench.
+- A user name inside an archive inside an archive (exit 6 opens one level).
+- Whether a reconnect within a load run succeeds while its four-tuple is in
+  `TIME_WAIT`: the kernel decides, and a failure shows only as a load error.

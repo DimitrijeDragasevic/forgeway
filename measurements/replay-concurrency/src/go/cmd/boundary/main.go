@@ -448,8 +448,12 @@ func load(args []string) {
 	for c := 0; c < *clients; c++ {
 		d := &net.Dialer{
 			LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: *portBase + c},
-			// The port of an earlier connection of this client may still be
-			// in TIME_WAIT; the four-tuple differs only if the service's does.
+			// The client keeps one keep-alive connection, so it normally
+			// connects once. Should it reconnect, the new connection has the
+			// same four-tuple as the old one, which may be in TIME_WAIT:
+			// SO_REUSEADDR lets the bind succeed, and whether the connect does
+			// is the kernel's choice. One that fails is a 599 response, which
+			// fails the bench's checks (vm/analysis.py, check_load_answered).
 			Control: func(network, address string, rc syscall.RawConn) error {
 				var serr error
 				rc.Control(func(fd uintptr) { serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1) })

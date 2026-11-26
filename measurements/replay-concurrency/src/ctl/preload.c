@@ -143,7 +143,10 @@ __attribute__((constructor)) static void ctor(void) { pthread_once(&once, init);
 static int is_wall(clockid_t id) { return id == CLOCK_REALTIME || id == CLOCK_REALTIME_COARSE || id == CLOCK_TAI; }
 
 static int current_key(void) {
-	if (my_key >= 0) BUMP(ST_KEYED_READS, 1);
+	if (my_key >= 0) {
+		BUMP(ST_KEYED_READS, 1);
+		__atomic_or_fetch(&stats[ST_KEYS_SEEN], (uint64_t)1 << my_key, __ATOMIC_RELAXED);
+	}
 	return my_key;
 }
 
