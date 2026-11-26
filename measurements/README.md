@@ -96,7 +96,7 @@ Slice README: [real-app/README.md](real-app/README.md); [Results](real-app/READM
 
 - The dump is 11 migration files behind the source; they are applied inside the VM as a separate timed step, so the database is not what a fresh migration would give.
 - Stage A restores the dump; it is not a fork of the running application (stage B).
-- Run conditions ([results/real/full/host.txt](real-app/results/real/full/host.txt)): 2026-11-25, 19:34 to 20:17 host local time, commit 4dd3a35, on mains power at start and end, no sleep entry, no other measurement VM running.
+- Run conditions ([results/real/full/host.txt](real-app/results/real/full/host.txt)): 2026-11-25, 19:34 to 20:17 host local time, commit 4dd3a35, on mains power at start and end, no sleep entry, no other measurement VM running. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
 
 ## real-app stage C: record and replay
 
@@ -117,7 +117,7 @@ Slice README: [real-app/README.md, stage C](real-app/README.md#stage-c-record-an
 - The control is slice 3's preload library, not its tracer: a read it does not intercept stays real. The random control had no visible effect, so it is not shown to work.
 - The boundary's inbound hop is not used, so its cost is slice 3's figure.
 - The copy is made by restore, not by a fork.
-- Run conditions ([results/real/stage-c/full/host.txt](real-app/results/real/stage-c/full/host.txt)): 2026-11-26, 08:32 to 09:23 host local time, commit 8ff80af, on mains power at start and end, no sleep entry, no other measurement VM running; 444 of 444 checks pass.
+- Run conditions ([results/real/stage-c/full/host.txt](real-app/results/real/stage-c/full/host.txt)): 2026-11-26, 08:32 to 09:23 host local time, commit 8ff80af, on mains power at start and end, no sleep entry, no other measurement VM running; 444 of 444 checks pass. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
 
 ## real-app stage D: pages in the browser modes
 
@@ -137,4 +137,4 @@ Slice README: [real-app/README.md, stage D](real-app/README.md#stage-d-the-pages
 - A page's requests to other hosts fail with the route closed, in the live visits too.
 - The browser's own icon requests are answered outside the recorded order (finding; "Icon requests" in the summary).
 - Two pages only: the login page and one data page.
-- Run conditions ([results/real/stage-d/full/host.txt](real-app/results/real/stage-d/full/host.txt)): 2026-11-26, 09:33 to 11:53 host local time, commit 811ef2c, on mains power at start and end, no sleep entry, no other measurement VM running; 60 of 60 checks pass.
+- Run conditions ([results/real/stage-d/full/host.txt](real-app/results/real/stage-d/full/host.txt)): 2026-11-26, 09:33 to 11:53 host local time, commit 811ef2c, on mains power at start and end, no sleep entry, no other measurement VM running; 60 of 60 checks pass. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
