@@ -34,15 +34,21 @@ VM_PROCESS=com.apple.Virtualization.VirtualMachine
 usage() { echo "usage: vm-census.sh limit | sample VM | report VM FILE | reasons VM FILE" >&2; exit 2; }
 # VM: one name, or names joined by single commas; each a measurement machine, none twice.
 own_names() {
-  local v seen=,
-  [[ ${1:-} =~ ^[^,]+(,[^,]+)*$ ]] || { echo "vm-census.sh: VM must be mf-* names joined by single commas" >&2; exit 2; }
+  local v low seen=, bad="vm-census.sh: VM must be a measurement machine, mf-*"
+  if [[ ${1:-} != *,* ]]; then
+    [[ ${1:-} =~ ^mf-[A-Za-z0-9-]+$ ]] || { echo "$bad" >&2; exit 2; }
+    OWN=("$1"); return 0
+  fi
+  [[ $1 =~ ^[^,]+(,[^,]+)*$ ]] || { echo "vm-census.sh: VM must be mf-* names joined by single commas" >&2; exit 2; }
   IFS=, read -ra OWN <<<"$1"
   # read takes one line only, so a name list with a newline in it would be read short
-  [ "$(IFS=,; echo "${OWN[*]}")" = "$1" ] || { echo "vm-census.sh: VM must be a measurement machine, mf-*" >&2; exit 2; }
+  [ "$(IFS=,; echo "${OWN[*]}")" = "$1" ] || { echo "$bad" >&2; exit 2; }
   for v in "${OWN[@]}"; do
-    [[ $v =~ ^mf-[A-Za-z0-9-]+$ ]] || { echo "vm-census.sh: VM must be a measurement machine, mf-*" >&2; exit 2; }
-    [[ $seen != *",$v,"* ]] || { echo "vm-census.sh: VM names $v twice" >&2; exit 2; }
-    seen+="$v,"
+    [[ $v =~ ^mf-[A-Za-z0-9-]+$ ]] || { echo "$bad" >&2; exit 2; }
+    # compared without case: on the host's case-insensitive volume mf-x and mf-X are one machine directory
+    low=$(tr '[:upper:]' '[:lower:]' <<<"$v")
+    [[ $seen != *",$low,"* ]] || { echo "vm-census.sh: VM names $v twice" >&2; exit 2; }
+    seen+="$low,"
   done
 }
 
@@ -57,7 +63,7 @@ now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time' 2>/dev/null || date +
 # or a single "census EPOCH DATE TIME failed WHY" (exit 1). With more than one own machine, an own line ends
 # "own NAME", the machine whose disk that process holds.
 sample() {
-  local vm t stamp procs lima home dir status line pid lstart cpu rss start owners held n try again name
+  local vm t stamp procs lima home dir status line pid lstart cpu rss start owners held n try again name disks paths
   failed() { echo "census $t $stamp failed $*"; exit 1; }
   home=${LIMA_HOME:-$HOME/.lima}
   for try in $(seq "$VM_CENSUS_TRIES"); do
@@ -68,14 +74,35 @@ sample() {
     procs=$(LC_ALL=C ps -A -o pid= -o lstart= -o time= -o rss= -o comm=) || failed "ps failed"
     procs=$(awk -v p="$VM_PROCESS" '$NF == p || substr($NF, length($NF) - length(p)) == "/" p' <<<"$procs")
     # Own: a VM process listed above that holds an own machine's disk open, LIMA_HOME/VM/disk as Lima lays it out.
-    # lsof exits 1 when no process holds it (the machine stopped, or its process ended since the listing): an answer,
-    # not a failure. owners: "pid name" lines.
+    # lsof exits 1 when no process holds it, or one of them (the machine stopped, or its process ended since the
+    # listing): an answer, not a failure. owners: "pid name" lines.
     owners=
-    if [ -n "$procs" ]; then
+    if [ -n "$procs" ] && [ "${#OWN[@]}" -eq 1 ]; then
+      vm=${OWN[0]}
+      held=$(lsof -t "$home/$vm/disk" 2>/dev/null | awk 'NR == FNR { vm[$1] = 1; next } $1 in vm' <(awk '{print $1}' <<<"$procs") - | sort -u) || true
+      # Built in the shell, with no extra process, so a one-name sample takes as long as it did before lists: a caller's
+      # $(...) killed during a sample lives on until the sample ends.
+      while read -r pid; do [ -z "$pid" ] || owners+="$pid $vm"$'\n'; done <<<"$held"
+    elif [ -n "$procs" ]; then
+      # One lsof call for all the listed disks, as each call costs about 0.2 s of system CPU. -F pn prints a "pPID" line
+      # for each holder, then an "fFD" and an "nPATH" line for each listed file it holds, the path with its symlinks
+      # resolved, so each disk is looked up by its resolved path. disks: "name<TAB>resolved path" lines.
+      disks='' paths=()
       for vm in "${OWN[@]}"; do
-        held=$(lsof -t "$home/$vm/disk" 2>/dev/null | awk 'NR == FNR { vm[$1] = 1; next } $1 in vm' <(awk '{print $1}' <<<"$procs") - | sort -u) || true
-        [ -z "$held" ] || owners+=$(awk -v n="$vm" '{print $1, n}' <<<"$held")$'\n'
+        paths+=("$home/$vm/disk")
+        disks+="$vm"$'\t'"$(resolved "$home/$vm")/disk"$'\n'
       done
+      owners=$(lsof -F pn "${paths[@]}" 2>/dev/null | awk '
+        FNR == 1 { file++ }
+        file == 1 { vm[$1] = 1; next }
+        file == 2 { i = index($0, "\t"); name[substr($0, i + 1)] = substr($0, 1, i - 1); next }
+        /^p/ { pid = substr($0, 2); next }
+        /^n/ && pid in vm && substr($0, 2) in name { print pid, name[substr($0, 2)] }' \
+        <(awk '{print $1}' <<<"$procs") <(printf '%s' "$disks") - | sort -u)$'\n' || true
+      [ "$owners" != $'\n' ] || owners=
+      # One process holding the disks of two listed machines: which machine it is cannot be told.
+      n=$(awk '{ c[$1]++ } c[$1] == 2 { print $1 }' <<<"$owners")
+      [ -z "$n" ] || failed "one VM process holds the disks of $(awk -v p="$(head -n 1 <<<"$n")" '$1 == p { printf "%s%s", s, $2; s = " and " }' <<<"$owners")"
     fi
     # The machines' states, read after lsof, so that a machine that stops between the two reads is no longer Running
     # here.
@@ -87,7 +114,7 @@ sample() {
       status=$(cut -d'|' -f2 <<<"$line")
       # Compared resolved, so a LIMA_HOME or home reached through a symlink still matches the Dir Lima reports.
       [ -z "$line" ] || [ "$(resolved "$(cut -d'|' -f3- <<<"$line")")" = "$(resolved "$dir")" ] || failed "own VM not in LIMA_HOME"
-      n=$(awk -v n="$vm" '$2 == n' <<<"$owners" | grep -c . || true)
+      if [ "${#OWN[@]}" -eq 1 ]; then n=$(grep -c . <<<"$owners" || true); else n=$(awk -v n="$vm" '$2 == n' <<<"$owners" | grep -c . || true); fi
       [ "$n" -le 1 ] || failed "own VM held by $n VM processes"
       # Running but held by no listed VM process: a machine that started during this sample (its process was not yet
       # listed, or did not yet hold its disk, when Lima already said Running).
@@ -105,8 +132,9 @@ sample() {
     start=$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$lstart" '+%s %Y-%m-%d %H:%M:%S' 2>/dev/null) || failed "unreadable start time"
     cpu=$(awk -v c="$cpu" 'BEGIN { s = 0; d = 0; if (c ~ /-/) { split(c, x, "-"); d = x[1]; c = x[2] }
       k = split(c, a, ":"); for (i = 1; i <= k; i++) s = s * 60 + a[i]; printf "%.2f", s + d * 86400 }')
-    # a process holding two own machines' disks is taken for the first of them in VM
-    name=$(awk -v p="$pid" '$1 == p { print $2; exit }' <<<"$owners")
+    # The machine this process holds the disk of, from the "pid name" lines, without a process of its own.
+    name=$'\n'$owners
+    case $name in *$'\n'"$pid "*) name=${name#*$'\n'"$pid "}; name=${name%%$'\n'*} ;; *) name= ;; esac
     if [ -z "$name" ]; then o=other; elif [ "${#OWN[@]}" -gt 1 ]; then o="own $name"; else o=own; fi
     echo "vm $pid $start $cpu $rss $o"
   done <<<"$procs"
@@ -165,7 +193,7 @@ judge() { # mode vm file
       sub(/^, /, "", s); print "  at the start: " (s == "" ? "none" : s)
       s = ""
       for (i = 1; i <= nn; i++) s = s ", " label[newvm[i]] " started " startstr[newvm[i]] ", first seen " when[first[newvm[i]]]
-      sub(/^, /, "", s); print "  new since the start (not the own VM): " (s == "" ? "none" : s)
+      sub(/^, /, "", s); print "  new since the start (not " (index(me, ",") ? "an" : "the") " own VM): " (s == "" ? "none" : s)
       if (ni) printf "  other VMs together: highest %.3f core (%s..%s), mean %.3f core over %.0f s\n", peak, hm(substr(when[ia[peaki]], 12)), hm(substr(when[ib[peaki]], 12)), (span > 0 ? sum / span : 0), span
       print "  per interval: core = CPU seconds per second, RSS in MiB at the interval end"
       for (i = 1; i <= ni; i++) { p = ia[i]; q = ib[i]

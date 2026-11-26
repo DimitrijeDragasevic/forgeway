@@ -5,9 +5,10 @@
 # (a VM that appeared, the other VMs over the limit, a failed sample), the limit's boundary, how the own VM is told
 # apart, a host with no VM at all, a VM that ends between the listing and the lsof read, the joining of a short last
 # interval, and that the report names no process, path, other instance or user. Then several own machines (one
-# starting between or during samples, seen before it holds its disk, stopped before the end, far over the limit), and
-# the refusal of a malformed own list. With one own machine, every check also compares the samples, reasons and report
-# with those of the helper at 24646ee, read from git. CPU loads are set as shares of the limit that vm-census.sh
+# starting between or during samples, seen before it holds its disk, stopped before the end, far over the limit, one
+# process holding two of their disks, all read with one lsof call), and the refusal of a malformed own list. With one
+# own machine, every check also compares the samples, reasons and report with those of the helper at 24646ee, read from
+# git, and so does the refusal of a malformed single name. CPU loads are set as shares of the limit that vm-census.sh
 # prints, so a change of the limit needs no change here. Exits 1 if any fails.
 set -uo pipefail
 CENSUS="$(cd "$(dirname "$0")" && pwd)/vm-census.sh"
@@ -29,13 +30,17 @@ while read -r pid start cpu _ rss; do
 done < "$SIM/vms"
 EOF
 # lsof -t FILE: the pids that hold FILE open by the "pid file" lines of $SIM/open; like lsof, exit 1 when none does.
-# When $SIM/end-at-lsof names a pid, that VM ends just before the read (after the census listed it): it leaves
-# $SIM/vms and $SIM/open, and the own machine reads Stopped. When $SIM/start-at-lsof holds "pid start rate rss
-# [name]", that own machine (mf-x when no name is given) starts just before the first lsof read of the sample (after
-# the census listed the processes without it): it joins $SIM/vms, holds LIMA_HOME/name/disk, and reads Running.
+# lsof -F pn FILE...: for each pid holding any FILE, a "pPID" line, then an "fFD" and an "nPATH" line for each FILE it
+# holds, the path with its directory resolved, as lsof prints it; exit 1 when some FILE is held by none. Each call is
+# logged to $SIM/lsof-calls. When $SIM/end-at-lsof names a pid, that VM ends just before the read (after the census
+# listed it): it leaves $SIM/vms and $SIM/open, and the own machine reads Stopped. When $SIM/start-at-lsof holds "pid
+# start rate rss [name]", that own machine (mf-x when no name is given) starts just before the first lsof read of the
+# sample (after the census listed the processes without it): it joins $SIM/vms, holds LIMA_HOME/name/disk, and reads
+# Running.
 cat > "$W/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
-[ "$1" = -t ] && [ $# = 2 ] || { echo "lsof stand-in: unexpected $*" >&2; exit 2; }
+echo "$*" >> "$SIM/lsof-calls"
+{ [ "$1" = -t ] && [ $# = 2 ]; } || { [ "$1 $2" = "-F pn" ] && [ $# -ge 3 ]; } || { echo "lsof stand-in: unexpected $*" >&2; exit 2; }
 if [ -e "$SIM/end-at-lsof" ]; then
   p=$(cat "$SIM/end-at-lsof"); rm "$SIM/end-at-lsof"
   for f in vms open; do awk -v p="$p" '$1 != p' "$SIM/$f" > "$SIM/x"; mv "$SIM/x" "$SIM/$f"; done
@@ -46,9 +51,22 @@ if [ -e "$SIM/start-at-lsof" ]; then
   echo "$p $s 1000 $r $m" >> "$SIM/vms"; echo "$p $LIMA_HOME/$n/disk" >> "$SIM/open"
   sed -i '' "s/^$n|[A-Za-z]*|/$n|Running|/" "$SIM/lima"
 fi
-out=$(awk -v f="$2" '$2 == f {print $1}' "$SIM/open")
-[ -n "$out" ] || exit 1
-echo "$out"
+if [ "$1" = -t ]; then
+  out=$(awk -v f="$2" '$2 == f {print $1}' "$SIM/open")
+  [ -n "$out" ] || exit 1
+  echo "$out"; exit 0
+fi
+shift 2; rc=0
+for f in "$@"; do awk -v f="$f" '$2 == f { x = 1 } END { exit !x }' "$SIM/open" || rc=1; done
+for p in $(awk '{print $1}' "$SIM/open" | awk '!s[$0]++'); do
+  out=
+  for f in "$@"; do
+    r=$( (cd -P "$(dirname "$f")" 2>/dev/null && pwd -P) || dirname "$f")/$(basename "$f")
+    if awk -v p="$p" -v f="$f" '$1 == p && $2 == f { x = 1 } END { exit !x }' "$SIM/open"; then out+="f4"$'\n'"n$r"$'\n'; fi
+  done
+  [ -z "$out" ] || printf 'p%s\n%s' "$p" "$out"
+done
+exit $rc
 EOF
 # limactl list: the "name|status|dir" lines of $SIM/lima; fails when $SIM/limafail exists
 cat > "$W/bin/limactl" <<'EOF'
@@ -265,7 +283,7 @@ starty() { vm 600 "$(( $(cat "$SIM/clock") - 5 ))" "$1" 2097152; echo "600 $D/.l
 name=own-list-started-between; fresh2; sample; tick 30; starty 3; sample; tick 30; sample
 check "a second own machine started between samples" "" 0
 expect '[ "$(grep -c "^vm 600 .* own mf-y$" $W/samples)" = 2 ] && [ "$(grep -c "^vm 500 .* own mf-x$" $W/samples)" = 3 ]'
-expect 'grep -q "^  new since the start (not the own VM): none$" $W/report && grep -q "; mf-x 4.000 core 4096 MiB; mf-y 3.000 core 2048 MiB$" $W/report'
+expect 'grep -q "^  new since the start (not an own VM): none$" $W/report && grep -q "; mf-x 4.000 core 4096 MiB; mf-y 3.000 core 2048 MiB$" $W/report'
 expect 'grep -q "^  at the start: mf-x (own) started [^,]*, other VM 1 " $W/report'
 expect '! grep -Eq "(^|[^0-9])(500|600|701|702|703)([^0-9]|$)|/|privatebox|mf-x2|someone|ocker|olima" $W/report'
 # no own machine's CPU counts toward the limit: both far over it, the other VMs idle
@@ -297,16 +315,58 @@ check "a second own machine held by two VM processes" "census-failed" 1
 # a VM that is not one of the listed machines is still new and still counted
 name=own-list-other-new; fresh2; sample; tick 30; vm 704 1800000020 "$(share 2)" 102400; sample; tick 30; sample
 check "a VM not in the list started after the first sample, over the limit" "new-vm other-vm-cpu" 1
+# one process holding the disks of two listed machines: which machine it is cannot be told, the sample fails
+name=own-list-one-process-two-disks; fresh2; state Running mf-y; echo "500 $D/.lima/mf-y/disk" >> "$SIM/open"; sample; tick 30; sample
+check "one VM process holding the disks of two listed machines" "census-failed" 1
+expect '[ "$(grep -c "failed one VM process holds the disks of mf-x and mf-y$" $W/samples)" = 2 ]'
+# limactl places the second listed machine outside LIMA_HOME: the sample fails, as for the first
+name=own-list-not-in-lima-home; fresh2; starty 3; sed -i '' "s#^mf-y|Running|.*#mf-y|Running|$D/other/mf-y#" "$SIM/lima"; sample; tick 30; sample
+check "limactl lists the second own machine outside LIMA_HOME" "census-failed" 1
+expect '[ "$(grep -c "failed own VM not in LIMA_HOME$" $W/samples)" = 2 ]'
+# a symlinked LIMA_HOME: lsof -F prints each disk's path resolved, and each machine is still found by its disk
+name=own-list-lima-home-symlinked; fresh2; starty 3; mkdir -p "$W/real/.lima/mf-x" "$W/real/.lima/mf-y"; ln -sfn "$W/real" "$W/link"
+for m in mf-x mf-y; do sed -i '' "s#^$m|Running|.*#$m|Running|$(cd -P "$W/real/.lima/$m" && pwd -P)#" "$SIM/lima"; done
+sed -i '' -e "s#^500 .*#500 $W/link/.lima/mf-x/disk#" -e "s#^600 .*#600 $W/link/.lima/mf-y/disk#" "$SIM/open"
+LIMA_HOME=$W/link/.lima sample; tick 30; LIMA_HOME=$W/link/.lima sample
+check "LIMA_HOME reached through a symlink, two own machines" "" 0
+expect '[ "$(grep -c "^vm 500 .* own mf-x$" $W/samples)" = 2 ] && [ "$(grep -c "^vm 600 .* own mf-y$" $W/samples)" = 2 ]'
+# the listed disks are read with one lsof call per sample, as each call costs about 0.2 s of system CPU
+name=own-list-one-lsof-call; fresh2; starty 3; sample
+expect '[ "$(grep -c . $SIM/lsof-calls)" = 1 ] && grep -q "^-F pn $D/.lima/mf-x/disk $D/.lima/mf-y/disk$" $SIM/lsof-calls'
+echo "ok: $name: two own machines' disks read with one lsof call"
+# a process that is not a VM also holding a listed disk is not counted as its holder
+name=own-list-disk-also-held-by-non-vm; fresh2; starty 3; echo "900 $D/.lima/mf-y/disk" >> "$SIM/open"; sample; tick 30; sample
+check "a second own disk also held by a process that is not a VM" "" 0
 
-# usage: every name in the list a measurement machine, none twice, joined by single commas
+# usage: every name in the list a measurement machine, none twice (in any case: the host's volume ignores it), joined by
+# single commas
 name=own-list-malformed; fresh; sample; tick 30; sample; bad=0
-for l in "" "mf-x,,mf-y" "mf-x," ",mf-x" "mf-x,mf-x" "mf-x,mf-y,mf-x" "mf-x,privatebox" "mf-x mf-y" "mf-x;mf-y" $'mf-x\nmf-y' "mf-x,"$'\n'; do
+for l in "" "mf-x,,mf-y" "mf-x," ",mf-x" "mf-x,mf-x" "mf-x,mf-X" "mf-x,mf-y,MF-x" "mf-Ab,mf-y,mf-aB" "mf-x,mf-y,mf-x" "mf-x,privatebox" "mf-x mf-y" "mf-x;mf-y" $'mf-x\nmf-y' "mf-x,"$'\n'; do
   for c in "sample" "report" "reasons"; do
     if [ "$c" = sample ]; then bash "$CENSUS" sample "$l" > /dev/null 2>&1; else bash "$CENSUS" "$c" "$l" "$W/samples" > /dev/null 2>&1; fi
     rc=$?; [ "$rc" = 2 ] || { echo "FAILED: $name: $c \"$l\" exit $rc, wanted 2"; bad=1; }
   done
 done
-if [ "$bad" = 0 ]; then echo "ok: $name: empty, doubled, trailing and leading commas, repeats, non-mf names and other separators are refused"; else fails=$((fails + 1)); fi
+if [ "$bad" = 0 ]; then echo "ok: $name: empty, doubled, trailing and leading commas, repeats in any case, non-mf names and other separators are refused"; else fails=$((fails + 1)); fi
+expect '[ "$(bash "$CENSUS" sample mf-x,mf-X 2>&1)" = "vm-census.sh: VM names mf-X twice" ]'
+# an empty entry is named as such, not taken for a non-mf name
+for l in "mf-x,,mf-y" "mf-x," ",mf-x"; do
+  expect '[ "$(bash "$CENSUS" sample "$l" 2>&1)" = "vm-census.sh: VM must be mf-* names joined by single commas" ]'
+done
+# a refused single name (no comma): stdout, stderr and exit as at 24646ee, byte for byte
+name=single-refused-as-before; bad=0
+if [ -n "$OLD" ]; then
+  for l in "" "privatebox" "mf-" "mf-x mf-y" "mf-x;mf-y" $'mf-x\nmf-y' "mf-x/../mf-y"; do
+    for c in "sample" "report" "reasons"; do
+      for h in "$CENSUS" "$OLD"; do
+        if [ "$c" = sample ]; then bash "$h" sample "$l" > "$W/out" 2> "$W/err"; else bash "$h" "$c" "$l" "$W/samples" > "$W/out" 2> "$W/err"; fi
+        echo "-- exit $?" >> "$W/err"; { cat "$W/out"; echo "-- stderr"; cat "$W/err"; } > "$W/got.${h##*/}"
+      done
+      cmp -s "$W/got.${CENSUS##*/}" "$W/got.${OLD##*/}" || { echo "FAILED: $name: $c \"$l\" differs from 24646ee"; diff "$W/got.${OLD##*/}" "$W/got.${CENSUS##*/}" | sed 's/^/    /'; bad=1; }
+    done
+  done
+  if [ "$bad" = 0 ]; then echo "ok: $name: an empty, non-mf or malformed single name is refused as at 24646ee, byte for byte"; else fails=$((fails + 1)); fi
+fi
 
 if [ -n "$OLD" ]; then echo "ok: single-machine: samples, reasons and report as at 24646ee, byte for byte, in $same cases"; fi
 echo "failures: $fails"; exit $((fails > 0))
