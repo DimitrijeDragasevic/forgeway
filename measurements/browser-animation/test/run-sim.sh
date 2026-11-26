@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Usage (on the host, by hand, from a clean checkout; needs bash and git, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
-# slice in a temporary directory, with stand-ins for limactl, pmset and caffeinate: an accepted run replaces its
+# slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, and for the ps and lsof
+# that the census of the host's virtual machines reads: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
 # sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once
 # and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
 # by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
-# Running. Exits 1 if any scenario fails.
+# Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit or on a failed
+# census sample, refuses one whose first census sample fails, and only records in a quick run. Exits 1 if any scenario
+# fails.
 unset BA_TEST_SAMPLE_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
+LIMIT=$(bash "$SLICE/../lib/vm-census.sh" limit)
 # nothing started here outlives the test, whatever a scenario left running
 trap 'pkill -f "$W/" 2>/dev/null; rm -rf "$W"' EXIT
 mkdir -p "$W/bin"
@@ -19,6 +23,9 @@ F=$STUB; echo "limactl $*" | cut -c1-160 >> $F/calls
 case "$1" in
   --version) if [ -n "${STUB_REAL_VERSION:-}" ]; then echo "limactl version 2.0.0"; else echo "limactl stand-in for test/run-sim.sh"; fi ;;
   list)
+    if [[ "$*" == *"{{.Dir}}"* ]]; then  # the census: the machine's directory, which its VM process holds open
+      echo "mf-browser-animation|$(cat $F/state)|$F/lima/mf-browser-animation"; [ -e $F/others ] && echo "mf-other|Running|$F/lima/mf-other"; exit 0
+    fi
     if [ "$*" = list ]; then echo "NAME STATUS"; echo "mf-browser-animation $(cat $F/state)"; [ -e $F/others ] && echo "mf-other Running"; exit 0; fi
     case "$*" in
       *"{{.Name}} {{.Status}}"*) [ -e $F/listfail ] && { echo "list failed" >&2; exit 1; }; echo "mf-browser-animation $(cat $F/state)"; [ -e $F/others ] && echo "mf-other Running"; echo "mf-idle Stopped" ;;
@@ -38,6 +45,8 @@ case "$1" in
           others-briefly) touch $F/others; sleep 3; rm -f $F/others ;;
           list-fails-briefly) touch $F/listfail; sleep 3; rm -f $F/listfail ;;
           list-fails-after) touch $F/listfail ;;  # from here on: the end listing fails, no sample falls in the run
+          vm-appears) echo "702 $(date +%s) $(perl -MTime::HiRes=time -e 'printf "%.3f", time') 0 102400" >> $F/vms ;;  # idle
+          ps-fails-briefly) touch $F/psfail; sleep 3; rm -f $F/psfail ;;
           replaced) mkdir -p "$STUB_HERE/.replaced" ;;
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
@@ -61,6 +70,27 @@ case "$*" in
   "-g log") [ "${STUB_SLEPT:-0}" = 1 ] && [ -f $STUB/measure-time ] && echo "$(cat $STUB/measure-time) +0100 Sleep               	Entering Sleep state due to 'Idle Sleep'" ; true ;;
 esac
 EOF
+# ps, for the census: launchd, the machine's VM process (pid 500) while it is Running, and the VMs of $STUB/vms
+# ("pid start-epoch since-epoch cpu-rate rss-kib", using rate cores of CPU since since-epoch); fails when $STUB/psfail
+# exists. Any other call: the real ps.
+cat > "$W/bin/ps" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ] || exec /bin/ps "$@"
+[ ! -e $STUB/psfail ] || { echo "ps: stand-in failure" >&2; exit 1; }
+X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+echo "    1 Mon Nov 23 09:00:00 2026      1:02.03   1024 /sbin/launchd"
+{ [ "$(cat $STUB/state)" != Running ] || echo "500 1790000000 $now 2 4194304"; cat $STUB/vms 2>/dev/null; } |
+while read -r pid start since rate rss; do
+  printf '%5d %s %12s %6d %s\n' "$pid" "$(LC_ALL=C /bin/date -j -r "$start" '+%a %b %e %T %Y')" \
+    "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$rss" "$X"
+done
+EOF
+# lsof -F pn, for the census: the machine's VM process holds its disk while it is Running
+cat > "$W/bin/lsof" <<'EOF'
+#!/usr/bin/env bash
+[ "$(cat $STUB/state)" != Running ] || printf 'p500\nf3\nn%s\n' "$STUB/lima/mf-browser-animation/disk"
+EOF
 cat > "$W/bin/caffeinate" <<'EOF'
 #!/usr/bin/env bash
 echo "$3" > $STUB/runsh-pid
@@ -82,11 +112,14 @@ chmod +x "$W/mvfail/mv"
 
 fails=0
 # case <name> <expected exit> <setup function> <run.sh arg> [VAR=value ...]; then checks given as further commands
-setup_repo() { # a committed copy of the slice in $H
-  H=$W/$1; mkdir -p "$H"; cp -R "$SLICE/run.sh" "$SLICE/site" "$SLICE/harness" "$SLICE/test" "$SLICE/vm" "$H/"
+setup_repo() { # a committed copy of the slice in $H and of ../lib beside it, in the repository $R
+  R=$W/$1; H=$R/browser-animation; mkdir -p "$H"; cp -R "$SLICE/run.sh" "$SLICE/site" "$SLICE/harness" "$SLICE/test" "$SLICE/vm" "$H/"
+  cp -R "$SLICE/../lib" "$R/lib"
   F=$W/$1.stub; mkdir -p "$F"; echo Stopped > "$F/state"
-  (cd "$H" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm x)
+  (cd "$R" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm x)
 }
+# another virtual machine, started days ago, using a share of the census's CPU limit from now on
+other_vm() { echo "701 1789000000 $(perl -MTime::HiRes=time -e 'printf "%.3f", time') $(awk -v f="$1" -v l="$LIMIT" 'BEGIN { printf "%.6f", f * l }') 307200" >> "$F/vms"; }
 run() { # name expected-exit arg env...
   local name=$1 want=$2 arg=$3; shift 3
   (cd "$H" || exit; env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash ./run.sh $arg < /dev/null) > "$W/$name.out" 2>&1
@@ -217,7 +250,7 @@ done
 name=dirty-full-refused; setup_repo $name; echo "// x" >> $H/harness/lib.js; run $name 2 ""
 expect '! vm_started && grep -q "needs committed sources" $W/$name.out'
 name=dirty-quick-allowed; setup_repo $name; echo "// x" >> $H/harness/lib.js; run $name 0 --quick
-expect 'grep -q "M harness/lib.js" $H/.quick-results/source.txt'
+expect 'grep -q "M browser-animation/harness/lib.js" $H/.quick-results/source.txt'
 name=low-battery; setup_repo $name; run $name 4 --quick STUB_SOURCE="Battery Power" STUB_PCT=40%
 expect '! vm_started'
 name=full-on-battery; setup_repo $name; run $name 4 "" STUB_SOURCE="Battery Power" STUB_PCT=90%
@@ -264,6 +297,32 @@ name=measure-outside-vm; (env HOME=$W/no-home bash "$SLICE/vm/measure.sh" quick 
 if [ "$got" = 2 ] && grep -q "runs inside the VM" "$W/$name.out"; then echo "ok: $name exit 2"; else echo "FAILED: $name exit $got, wanted 2"; fails=$((fails+1)); fi
 expect '[ ! -e $W/no-home ]'
 # sources: a file git ignores is neither hashed nor sent, so it does not block a full run; a tracked file is sent
-name=ignored-file-not-sent; setup_repo $name; echo x > $H/harness/scratch.tmp; echo harness/scratch.tmp >> $H/.git/info/exclude; run $name 0 ""
+name=ignored-file-not-sent; setup_repo $name; echo x > $H/harness/scratch.tmp; echo browser-animation/harness/scratch.tmp >> $R/.git/info/exclude; run $name 0 ""
 expect '[ "$(cat $H/results/table.md)" = new ] && tar -tf $F/sync.tar | grep -qx "harness/lib.js" && tar -tf $F/sync.tar | grep -qx "test/offline.sh" && ! tar -tf $F/sync.tar | grep -q scratch.tmp'
+
+# the census of every virtual machine on the host. Loads are shares of its limit far enough from it (0.3, 3) that CPU
+# times in hundredths of a second, over the runs of about a second here, cannot move them across it.
+# Another machine running at the start, idle, and the slice's machine Running at the start: accepted; the report in
+# host-power.txt names the other only by number, and the samples, which hold process ids, are not kept
+name=census-other-vm-idle-accepted; setup_repo $name; old_results; echo Running > $F/state; other_vm 0.3; run $name 0 ""
+expect 'p=$H/results/host-power.txt; grep -q "census verdict: pass" $p && grep -q "^  at the start: mf-browser-animation (own) started .*, other VM 1 started" $p && grep -q "; mf-browser-animation [0-9.]* core 4096 MiB" $p'
+expect '! grep -rq "$W\|701\|500" $H/results/host-power.txt && [ ! -e $H/results/.census ] && grep -q "^vm census helper .*: SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
+# the same machine busy: over the limit
+name=census-other-vm-busy; setup_repo $name; old_results; other_vm 3; run $name 3 ""
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = other-vm-cpu ] && grep -q "others together [0-9.]* core (over the limit)" $H/.rejected/*/host-power.txt && [ ! -e $H/.rejected/*/.census ]'
+# a machine that appears during the run, idle
+name=census-new-vm; setup_repo $name; old_results; run $name 3 "" STUB_DURING=vm-appears
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = new-vm ] && grep -q "new since the start (not the own VM): other VM 1" $H/.rejected/*/host-power.txt'
+# a census sample that fails during the run
+name=census-failed-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=ps-fails-briefly BA_TEST_SAMPLE_S=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = census-failed ] && grep -q "failed sample at [0-9:]* (ps failed)" $H/.rejected/*/host-power.txt'
+# the first census sample fails: a full run refuses before the machine starts; a quick run goes on and records it
+name=census-fails-at-start; setup_repo $name; old_results; touch $F/psfail; run $name 5 ""
+expect '! vm_started && clean && [ ! -e $H/.rejected ] && grep -q "could not take the census of the virtual machines (ps failed)" $W/$name.out'
+# a quick run records the census and is not judged by it
+name=quick-census-recorded-not-judged; setup_repo $name; other_vm 3; run $name 0 --quick
+expect 'grep -q "census verdict: reject (other-vm-cpu)" $H/.quick-results/host-power.txt'
+# the census helper is part of what a full run needs committed
+name=dirty-census-helper-refused; setup_repo $name; echo "# x" >> $R/lib/vm-census.sh; run $name 2 ""
+expect '! vm_started && grep -q "needs committed sources" $W/$name.out && grep -q "lib/vm-census.sh" $W/$name.out'
 echo "failures: $fails"; exit $((fails > 0))

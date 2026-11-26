@@ -102,12 +102,13 @@ measurements/browser-animation/test/offline.sh  # the offline tests; no browser 
 
 - It refuses to start on battery at or below 50%, and a full run refuses to start on battery at all (exit 4).
 - A full run refuses to start while another `mf-*` machine is running or when the machines cannot be listed (exit 5). It samples the machines about every 30 seconds and is rejected if another one ran or a listing failed.
-- A full run refuses to start with uncommitted changes in `site/`, `harness/`, `test/`, `vm/` or `run.sh` (exit 2). In the VM, `vm/measure.sh` refuses `RUNS` for a full run, and refuses to run outside Linux (exit 2).
+- Every run also takes a census of every virtual machine on the host, Colima's and Docker Desktop's included, with `../lib/vm-census.sh` (method and CPU limit in `../lib/README.md`): before its machine starts, with each sample and at the end. Its anonymous report goes to `host-power.txt`. A full run whose first census sample fails refuses to start (exit 5), and a full run is rejected if a virtual machine appeared that was not there at the start, if the others together used more than the limit over a sample interval, or if a census sample failed. A quick run only records the census.
+- A full run refuses to start with uncommitted changes in `site/`, `harness/`, `test/`, `vm/`, `run.sh` or `../lib/vm-census.sh` (exit 2). The census helper is not in the sources hash; `source.txt` records its own SHA-256. In the VM, `vm/measure.sh` refuses `RUNS` for a full run, and refuses to run outside Linux (exit 2).
 - It holds `caffeinate -i` while it runs, and a run during which the host slept is rejected.
 - It creates the VM if it is missing and provisions it with `vm/provision.sh` (Node 22.11.0, Playwright 1.65.1, `chrome-headless-shell` only), which downloads once. It copies in the files git lists with `vm/sync.sh`, runs `vm/measure.sh`, copies the output out, and stops a VM it had to start.
 - An interrupted run exits 130, 143 or 129 and leaves the destination unchanged; a run that did not end leaves `.staging/`, and the next call refuses (exit 6) and says what to do.
 
-**Acceptance.** Output is collected in `.staging/`. A run is accepted only when every step and every check passed, the host did not sleep and, for a full run, no other machine ran. An accepted run replaces the destination through the `.accepting` journal and `.replaced/`. Any other run goes to `.rejected/<time>-<reason>/` (git-ignored), with the reason `checks-failed`, `step-failed` (a failed offline test among them), `copy-failed`, `host-slept`, `not-alone`, `sample-failed` or `replacement-in-progress`, and `run.sh` exits 3.
+**Acceptance.** Output is collected in `.staging/`. A run is accepted only when every step and every check passed, the host did not sleep and, for a full run, no other machine ran and the census passed. An accepted run replaces the destination through the `.accepting` journal and `.replaced/`. Any other run goes to `.rejected/<time>-<reason>/` (git-ignored), with the reason `checks-failed`, `step-failed` (a failed offline test among them), `copy-failed`, `host-slept`, `not-alone`, `sample-failed`, `new-vm`, `other-vm-cpu`, `census-failed` or `replacement-in-progress`, and `run.sh` exits 3.
 
 ## Tests
 
@@ -116,7 +117,7 @@ measurements/browser-animation/test/offline.sh  # the offline tests; no browser 
 - `test/checks.js`: each check catches its bad case in a made-up series (`test/made-up.js`), among them a cell whose outcomes come from one session, and two runs that share a process id but not a start time counting as two sessions; the session key read from a stand-in `/proc`; runs of two browser versions, or a successful run without one.
 - `test/run-one.js`: the driver against a stand-in browser and CDP session: the `frameTimeTicks` of each variant, one schedule for all variants with no frame during navigation, the commit of the navigation's own loader and main frame (each other lifecycle event at a timestamp of its own, so an anchor on load, an earlier loader's commit or a subframe's gives another value), the browser version read from the launched browser, the failures, and the browser closed in every case.
 - `test/analyze-compare.js`: `analyze.js` end to end on made-up files, including the build it requires and ties for the largest group, and each refusal and finding of `compare.js`, including a different build and the boots line.
-- `test/run-sim.sh`: `run.sh` against stand-ins for `limactl`, `pmset` and `caffeinate`: acceptance, rejections, refusals, interrupts, the sync file list, and the sources hash passed to `vm/measure.sh`.
+- `test/run-sim.sh`: `run.sh` against stand-ins for `limactl`, `pmset`, `caffeinate`, `ps` and `lsof`: acceptance, rejections (the census's among them), refusals, interrupts, the sync file list, and the sources hash passed to `vm/measure.sh`.
 
 ## What this does not cover
 

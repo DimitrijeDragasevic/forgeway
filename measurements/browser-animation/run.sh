@@ -5,9 +5,11 @@
 # There is no repeat mode: a later series is checked against results/ with harness/compare.js (README).
 # A run is accepted only when every step and every check passed and the host did not sleep during it; a full run
 # also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at its end,
-# and when every one of those listings succeeded. Only an accepted run replaces the destination; any other
+# and when every one of those listings succeeded; and when the census of every virtual machine on the host
+# (../lib/vm-census.sh, at the start, with each sample and at the end) found no new one and the others within its CPU
+# limit. Only an accepted run replaces the destination; any other
 # run is kept in .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
-# (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed) or 6 (state left by an interrupted
+# (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed or counted) or 6 (state left by an interrupted
 # run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT), 143 (TERM) or 129 (HUP) at
 # once, even during the measure step, which it ends; nothing run.sh starts outlives it, and its machine sampler and
 # measure step end themselves when run.sh is gone, also after KILL. A KILL leaves .staging and, if the run started it,
@@ -25,6 +27,7 @@ case "${1:-}" in
 esac
 STAGE="$HERE/.staging" OLD="$HERE/.replaced" JOURNAL="$HERE/.accepting"
 SOURCES="site harness test vm"   # vm/sync.sh sends the files git lists under these (vm/sync.sh --list)
+CENSUS="$HERE/../lib/vm-census.sh"   # every virtual machine on the host, read-only (../lib/README.md)
 refuse() { local code=$1; shift; echo "not starting: $*" >&2; exit "$code"; }
 
 # Test only: BA_TEST_SAMPLE_S shortens the machine-sampling interval so test/run-sim.sh can place a sample inside a
@@ -83,9 +86,10 @@ fi
 
 # --- sources: the commit, uncommitted changes, and one hash over the files vm/sync.sh sends and run.sh itself. The
 # hash also goes to vm/measure.sh, which records it in summary.json, so harness/compare.js can refuse two series of
-# different sources.
+# different sources. The census helper judges the host, not the series: it is not in the hash, but a full run needs it
+# committed too, and source.txt records its own hash.
 COMMIT=$(git -C "$HERE" rev-parse HEAD)
-DIRTY=$(cd "$HERE" && git status --porcelain -- $SOURCES run.sh)
+DIRTY=$(cd "$HERE" && git status --porcelain -- $SOURCES run.sh ../lib/vm-census.sh)
 SRC_LIST=$("$HERE/vm/sync.sh" --list; echo run.sh)
 SRC_HASH=$(cd "$HERE" && tr '\n' '\0' <<<"$SRC_LIST" | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 SRC_FILES=$(wc -l <<<"$SRC_LIST" | tr -d ' ')
@@ -108,11 +112,17 @@ others_running() { local l; l=$(limactl list --format '{{.Name}} {{.Status}}') |
 if others=$(others_running); then
   if [ "$MODE" = full ] && [ -n "$others" ]; then refuse 5 "other measurement machines running: $others"; fi
 elif [ "$MODE" = full ]; then refuse 5 "could not list the machines (limactl list failed)"; fi
+# The census's first sample, before the machine starts: a virtual machine a later sample finds and this one did not is
+# new. A full run that cannot take it would be rejected at its end; it refuses now instead.
+census0=$("$CENSUS" sample "$VM") || { [ "$MODE" != full ] || refuse 5 "could not take the census of the virtual machines (${census0##* failed })"; }
 
 # --- the run. From here on, an exit before the verdict keeps the output in .rejected/<time>-interrupted.
 power() { pmset -g batt | head -2 | sed 's/ (id=[0-9]*)//'; }
 START_TS=$(date '+%Y-%m-%d %H:%M:%S'); START_BATT=$(power); START_VMS=$(limactl list || echo "(limactl list failed)")
 mkdir -p "$STAGE"
+# The census samples hold process ids: .census stays in .staging only until the verdict; its report goes to
+# host-power.txt.
+echo "$census0" > "$STAGE/.census"
 SAMPLER="" STARTED_VM="" MEASURE=""
 cleanup() {
   [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true
@@ -131,13 +141,17 @@ caffeinate -i -w $$ &
   echo "commit: $COMMIT"
   echo "uncommitted changes in $SOURCES run.sh: ${DIRTY:-none}"
   echo "sources hash (SHA-256 of the SHA-256 list of the $SRC_FILES files git lists in $SOURCES, and run.sh): $SRC_HASH"
+  echo "vm census helper (../lib/vm-census.sh, not in the sources hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
 } > "$STAGE/source.txt"
 # Running machines, sampled every SAMPLE_S seconds from here to the end of the run; a listing that failed is a failed
-# sample, which rejects a full run. The sampler looks every second whether run.sh ($$, in the subshell too) still
-# exists and ends itself when it does not, so a run.sh ended by KILL, which no trap sees, leaves no sampler behind.
+# sample, which rejects a full run. Each sample also takes a census sample, appended to .census whole once complete,
+# so a sampler ended during one appends nothing. The sampler looks every second whether run.sh ($$, in the subshell
+# too) still exists and ends itself when it does not, so a run.sh ended by KILL, which no trap sees, leaves no sampler
+# behind.
 ( while kill -0 $$ 2>/dev/null; do
     if l=$(limactl list --format '{{.Name}} {{.Status}}'); then echo "$(date '+%H:%M:%S') running: $(awk '$2 == "Running" {print $1}' <<<"$l" | paste -sd' ' -)"
     else echo "$(date '+%H:%M:%S') sample failed"; fi
+    c=$("$CENSUS" sample "$VM" 2>&1) || true; printf '%s\n' "$c" >> "$STAGE/.census"
     i=0; while [ $i -lt "$SAMPLE_S" ] && kill -0 $$ 2>/dev/null; do sleep 1; i=$((i + 1)); done
   done ) > "$STAGE/.samples" 2>&1 &
 SAMPLER=$!
@@ -177,14 +191,16 @@ copied=$?
 set -e
 
 # Host record. The VM is paused while the host sleeps, which changes timing-dependent results.
-kill "$SAMPLER" 2>/dev/null || true; SAMPLER=
+kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; SAMPLER=
 END_TS=$(date '+%Y-%m-%d %H:%M:%S'); END_VMS=$(limactl list || echo "(limactl list failed)")
 end_listed=1; others_end=$(others_running) || { end_listed=; others_end=; }
+c=$("$CENSUS" sample "$VM" 2>&1) || true; printf '%s\n' "$c" >> "$STAGE/.census"
 {
   echo "run window: $START_TS .. $END_TS"
   echo "power at start:"; echo "$START_BATT"; echo "power at end:"; power
   echo "machines at start (limactl list):"; echo "$START_VMS"; echo "machines at end (limactl list):"; echo "$END_VMS"
   echo "machines running, sampled about every $SAMPLE_S s:"; cat "$STAGE/.samples"
+  "$CENSUS" report "$VM" "$STAGE/.census" || true
   echo "host Sleep entries in the window (pmset -g log):"
   pmset -g log | awk -v s="$START_TS" -v e="$END_TS" '$3 ~ /^[+-][0-9]+$/ && $4 == "Sleep" && ($1 " " $2) >= s && ($1 " " $2) <= e' | cut -c1-200
   echo "(end of list)"
@@ -207,8 +223,10 @@ if [ "$MODE" = full ]; then
   seen=$(awk -v me="$VM" '{for (i = 3; i <= NF; i++) if ($i ~ /^mf-/ && $i != me) print $i}' "$STAGE/.samples" | sort -u | paste -sd' ' -)
   [ -z "$seen$others_end" ] || reasons+=(not-alone)
   ! grep -q ' sample failed$' "$STAGE/.samples" && [ -n "$end_listed" ] || reasons+=(sample-failed)
+  # the census: new-vm, other-vm-cpu, census-failed
+  for r in $("$CENSUS" reasons "$VM" "$STAGE/.census" || echo census-failed); do reasons+=("$r"); done
 fi
-rm -f "$STAGE/.samples" "$STAGE/.started-vm"
+rm -f "$STAGE/.samples" "$STAGE/.census" "$STAGE/.started-vm"
 # An acceptance or replacement started by someone else during this run: this run is not accepted over it.
 [ ! -e "$JOURNAL" ] && [ ! -e "$OLD" ] || reasons+=(replacement-in-progress)
 if [ ${#reasons[@]} -gt 0 ]; then
