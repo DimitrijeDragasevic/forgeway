@@ -113,6 +113,8 @@ fi
 # Appends one census sample to CENSUS_SAMPLES, whole. A helper that exits non-zero without printing its own "failed"
 # line (killed, or aborted before it printed) leaves a blank or partial line that the judge would skip, joining the
 # intervals either side of it; a failed line in the helper's format is appended then, so the judge counts a failed sample.
+# Samples are taken in the foreground, never by a sampler in the background: with the EXIT trap above set, bash lets a
+# sample in progress finish before it exits on a signal, so no process of a sample outlives run.sh (test/exits.sh).
 census() {
   local c rc=0
   c=$("$CENSUS" sample "$VM" 2>&1) || rc=$?

@@ -304,8 +304,10 @@ stand-in `limactl` that only lists and stand-ins for the `ps` and `lsof` the
 census reads; `run.sh` refuses to start (exit 2) if any of the variables is
 set without `RC_TEST_VM`. It proves each exit status above against a control
 that differs only in that condition, that an accepted full run's
-`host.txt` names the commit and the hash, and that a VM which `limactl list`
-names before it dies of SIGPIPE is found, not created again.
+`host.txt` names the commit and the hash, that a VM which `limactl list`
+names before it dies of SIGPIPE is found, not created again, and that a run
+stopped by SIGTERM while a census sample is in progress leaves no process of
+that sample behind.
 
 ## What this does not cover
 

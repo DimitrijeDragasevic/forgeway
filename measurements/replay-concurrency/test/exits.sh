@@ -35,6 +35,8 @@
 #           failed (controls: the same machine idle -> 0, and a quick run with
 #           it busy -> 0, the census recorded); exit 6 when the output also
 #           names the user
+#   143     run.sh sent SIGTERM while a census sample is in progress: no
+#           process of the sample outlives run.sh, and its samples file is gone
 # Every rejection (3 to 9) leaves the output in staging, not in the results
 # directory, and no run leaves its census samples behind. The accepted full
 # run's host.txt names the commit and the hash.
@@ -72,6 +74,12 @@ if [ -e @TMP@/psdie ]; then  # kill the census helper itself (its outermost proc
   p=$PPID
   while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && [[ $(/bin/ps -o command= -p "$pp") == *vm-census.sh* ]]; do p=$pp; done
   kill -KILL "$p"; exit 1
+fi
+if [ -e @TMP@/psslow ]; then  # a sample in progress for about 3 s: note this process and the census helper above it
+  echo $$ >> @TMP@/slow-pids
+  p=$$
+  while p=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && [[ $(/bin/ps -o command= -p "$p") == *vm-census.sh* ]]; do echo "$p" >> @TMP@/slow-pids; done
+  exec /bin/sleep 3
 fi
 X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
 now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
@@ -381,6 +389,32 @@ PATH="$tmp/lima-fail-bin:$PATH" run lima-list-failed "echo fake bench; $done" --
 s=$?
 grep -q "refusing to run: limactl list failed" "$tmp/out-lima-list-failed" && [ ! -e "$tmp/vm-lima-list-failed/rc" ]
 expect "run whose limactl list fails refused before the VM, no machine created" 2 "$s" $?
+
+# A run stopped by a signal (SIGTERM to run.sh alone, as kill sends it) while
+# a census sample is in progress: no process of the sample may outlive run.sh,
+# and run.sh still removes its samples file. The bench sets the census's ps
+# stand-in to take about 3 s and to note its own pid and the census helper's,
+# so the slow sample is one taken after the bench started; the signal comes
+# once one is under way.
+: > "$tmp/slow-pids"
+mkdir -p "$tmp/vm-signalled"; : > "$tmp/pmset-signalled"
+RC_TEST_VM="$tmp/vm-signalled" RC_TEST_BENCH="touch $tmp/psslow; $done" RC_TEST_PMSET_LOG="$tmp/pmset-signalled" \
+  RC_TEST_PMSET_BATT="$tmp/ac" RC_TEST_LIMIT_S=3600 RC_TEST_POLL_S=1 \
+  "$slice/run.sh" --quick > "$tmp/out-signalled" 2>&1 &
+rp=$!
+for _ in $(seq 100); do [ ! -s "$tmp/slow-pids" ] || break; sleep 0.1; done
+sampling=1; [ -s "$tmp/slow-pids" ] && sampling=0
+kill -TERM "$rp"
+wait "$rp"
+s=$?
+left=$(while read -r p; do if kill -0 "$p" 2>/dev/null; then echo "$p"; fi; done < "$tmp/slow-pids")
+c=1
+if [ "$sampling" = 0 ] && [ -z "$left" ] && [ -z "$(find "$tmp/tmpdir" -name 'mf-replay-concurrency-census.*')" ]; then c=0; fi
+[ -z "$left" ] || echo "     left after run.sh ended: $(/bin/ps -o pid=,command= -p "$(echo "$left" | paste -sd, -)" | tr '\n' ';')"
+expect "run.sh stopped by SIGTERM during a census sample leaves no process of the sample" 143 "$s" "$c"
+rm -f "$tmp/psslow"
+# Whatever was left ends within its 3 s, before the checks below.
+for _ in $(seq 50); do [ -n "$(while read -r p; do kill -0 "$p" 2>/dev/null && echo "$p"; done < "$tmp/slow-pids")" ] || break; sleep 0.1; done
 
 # No run may leave its census samples behind.
 if [ -n "$(find "$tmp/tmpdir" -mindepth 1)" ]; then
