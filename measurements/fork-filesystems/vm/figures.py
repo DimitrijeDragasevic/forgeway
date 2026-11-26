@@ -142,6 +142,53 @@ def zfs_reading(pool_text, root_text):
     return {"alloc": alloc, "zfsused": used, "pool_other": alloc - used}
 
 
+# ---------------------------------------------------------------- Btrfs
+BTRFS_CHUNKS = ("Data", "Metadata", "System")
+
+
+def btrfs_df(text):
+    """`btrfs filesystem df -b`: {chunk type: (profile, total, used)}, bytes, for each line of the form
+    'Data, single: total=N, used=N'. Data, Metadata and System must each be there once; GlobalReserve, a reservation
+    held inside the metadata chunks, is kept and never counted."""
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*([A-Za-z+]+), (\w+): total=(\d+), used=(\d+)\s*$", line)
+        if not m:
+            continue
+        if m.group(1) in out:
+            raise Unreadable(f"btrfs filesystem df: two {m.group(1)} lines (more than one profile)")
+        out[m.group(1)] = (m.group(2), int(m.group(3)), int(m.group(4)))
+    for need in BTRFS_CHUNKS:
+        if need not in out:
+            raise Unreadable(f"btrfs filesystem df: no {need} line (output {text.strip()[:80]!r})")
+    return out
+
+
+def btrfs_reading(df_text):
+    """One reading of a Btrfs filesystem, as database-fork took it: data, the data chunks' used bytes; meta, the
+    metadata and system chunks' used bytes; alloc, their sum, the headline. Bytes."""
+    df = btrfs_df(df_text)
+    data, meta = df["Data"][2], df["Metadata"][2] + df["System"][2]
+    return {"alloc": data + meta, "data": data, "meta": meta}
+
+
+def btrfs_du_exclusive(text, paths):
+    """`btrfs filesystem du -s --raw P1 .. Pn`: the sum of the Exclusive column, one line per path after the header,
+    as database-fork summed it. Output with another number of lines, or a line without a number there, is refused."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines or lines[0].split()[:2] != ["Total", "Exclusive"]:
+        raise Unreadable("btrfs filesystem du: no 'Total Exclusive' header")
+    if len(lines) - 1 != len(paths):
+        raise Unreadable(f"btrfs filesystem du: {len(lines) - 1} lines for {len(paths)} paths")
+    total = 0
+    for ln in lines[1:]:
+        f = ln.split()
+        if len(f) < 4 or not f[1].isdigit():
+            raise Unreadable(f"btrfs filesystem du: unreadable line {ln.strip()!r}")
+        total += int(f[1])
+    return total
+
+
 # ---------------------------------------------------------------- disks
 def read_conf(text):
     """vm/disks.conf: [(role, Lima disk name, GiB)] in order."""
@@ -152,8 +199,8 @@ def read_conf(text):
             if len(f) != 3 or not f[2].isdigit():
                 raise Unreadable(f"disks.conf: unreadable line {line!r}")
             out.append((f[0], f[1], int(f[2])))
-    if sorted(r for r, _, _ in out) != ["wal", "xfs", "zfs"]:
-        raise Unreadable("disks.conf: the roles must be xfs, wal and zfs, once each")
+    if sorted(r for r, _, _ in out) != ["btrfs", "wal", "xfs", "zfs"]:
+        raise Unreadable("disks.conf: the roles must be xfs, wal, zfs and btrfs, once each")
     return out
 
 

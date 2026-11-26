@@ -1,12 +1,9 @@
-#!/usr/bin/env python3
-"""Fail a run (exit 1) when a result the README relies on does not hold, and write its summary. Standard library only.
-
-usage: check.py OUT_DIR --min-n N      checks OUT_DIR/raw.csv, prints one line per failure (or "all checks passed"),
-                                       and writes OUT_DIR/summary.md
+"""The checks that fail a run when a result the README relies on does not hold, and the run's summary. bench.py calls
+check() and summary() at its end; standard library only.
 
 Rules (database-fork's, for the units this slice runs, and two of its own):
-  failed       any row with metric `failed` (a fork that did not answer, a write test that printed no result, a run
-               that stopped)
+  failed       any row with metric `failed` (a fork that did not answer, a write test that printed no result, did not
+               finish in its time or did another number of transactions, a run that stopped)
   verified     every `complete`, `independent` and `consistent` flag is 1; `consistent` is this slice's: the source
                wrote no WAL while its data and its WAL were copied, which are two steps here (README.md "Method")
   count        every metric of the units has at least N values, and each configuration has N fork and N source units
@@ -17,7 +14,6 @@ Rules (database-fork's, for the units this slice runs, and two of its own):
   files        no file of the fork is left once it is dropped (fork_files_left)
 The noise floor of a quantity is its largest absolute control difference.
 """
-import argparse
 import csv
 import os
 import sys
@@ -26,7 +22,7 @@ from collections import defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import figures as F  # noqa: E402
 
-CONFIGS = ("xfs", "zfs8k", "zfs128k")
+CONFIGS = ("xfs", "zfs8k", "zfs128k", "btrfs_snap", "btrfs_reflink")
 UNIT_EXPERIMENTS = ("idle_ckpt", "control")
 # (experiment, method, metric) that must have N values even when no row of them was recorded at all
 EXPECTED = [("idle_ckpt", f"{c}_{who}", k) for c in CONFIGS
@@ -35,15 +31,17 @@ EXPECTED = [("idle_ckpt", f"{c}_{who}", k) for c in CONFIGS
 # The largest control difference each quantity may have before the run is rejected. Provisional until the first
 # real run (README.md "What this does not cover"): XFS one 4 KiB block four times over, as database-fork allowed
 # for Btrfs data; ZFS one 128 KiB record, since the pool's own metadata (space maps, the MOS) moves in larger steps;
-# the exclusive bytes and the WAL filesystem as XFS.
-CONTROL_BOUND = {"xfs": 16384, "zfs": 131072, "xfs_excl": 16384, "zfs_excl": 16384, "walfs": 16384}
+# the exclusive bytes and the WAL filesystem as XFS; Btrfs database-fork's own bounds for its data, metadata and
+# exclusive bytes, and their sum for the headline (data and metadata).
+CONTROL_BOUND = {"xfs": 16384, "zfs": 131072, "xfs_excl": 16384, "zfs_excl": 16384, "walfs": 16384,
+                 "btrfs": 16384 + 65536, "btrfs_data": 16384, "btrfs_meta": 65536, "btrfs_excl": 16384}
 # Disk figures that may be negative by more than the noise floor and are not gated: the WAL filesystem's (PostgreSQL
 # removes and recycles segments) and the pool's own metadata.
 UNGATED = ("walfs_", "pool_other_")
 
 
 def fs_of(method):
-    return "xfs" if method.startswith("xfs") else "zfs"
+    return next(k for k in ("xfs", "zfs", "btrfs") if method.startswith(k))
 
 
 def quantity(method, metric):
@@ -55,6 +53,8 @@ def quantity(method, metric):
         return "walfs"
     if metric.startswith(("alloc_", "df_", "zfsused_", "pool_other_")):
         return fs_of(method)
+    if metric.startswith(("data_", "meta_")):
+        return f"btrfs_{metric.split('_', 1)[0]}"
     if metric.startswith(("excl_", "clone_written_", "snap_used_")) or metric == "control_excl_bytes":
         return fs_of(method) + "_excl"
     return None
@@ -125,6 +125,10 @@ ROWS = [  # (label, method suffix, metric, unit)
     ("fork: WAL filesystem allocated after the writes", "fork", "walfs_alloc_after_writes_bytes", "MiB"),
     ("fork: write test", "fork", "write_tps", "tps"),
     ("source: write test", "source", "write_tps", "tps"),
+    ("fork: write test, transactions", "fork", "write_xacts", "count"),
+    ("source: write test, transactions", "source", "write_xacts", "count"),
+    ("fork: write test, elapsed", "fork", "write_elapsed_s", "s"),
+    ("source: write test, elapsed", "source", "write_elapsed_s", "s"),
     ("fork: WAL written by the write test", "fork", "wal_writes_bytes", "MiB"),
 ]
 
@@ -138,8 +142,12 @@ def cell(vals, unit):
     if not vals:
         return "-"
     med, lo, hi = F.median_range(vals)
-    s = (lambda x: f"{x / MIB:.1f}") if unit == "MiB" else (lambda x: f"{x:.1f}")
+    s = {"MiB": lambda x: f"{x / MIB:.1f}", "count": lambda x: f"{x:.0f}"}.get(unit, lambda x: f"{x:.1f}")
     return f"{s(med)} ({s(lo)}-{s(hi)}, n={len(vals)})"
+
+
+def setup_value(rows, metric):
+    return next((r["value"] for r in rows if r["experiment"] == "setup" and r["metric"] == metric), "-")
 
 
 def summary(rows, bad):
@@ -147,6 +155,8 @@ def summary(rows, bad):
     out = [f"# fork-filesystems: {subject}", "",
            "Median (min-max, n) per configuration. Allocated figures are the measured filesystem's allocated blocks "
            "from before the fork, WAL excluded (it is on its own filesystem). README.md \"Figures\" defines each.", "",
+           f"Every unit's write test is the same work: pgbench -t {setup_value(rows, 'write_xacts_per_client')} for "
+           f"each of 4 clients, {setup_value(rows, 'write_xacts_total')} transactions in all.", "",
            "| figure | " + " | ".join(CONFIGS) + " |", "|---|" + "---|" * len(CONFIGS)]
     for label, who, metric, unit in ROWS:
         out.append(f"| {label} ({unit}) | " + " | ".join(cell(values(rows, f"{c}_{who}", metric), unit) for c in CONFIGS) + " |")
@@ -156,8 +166,9 @@ def summary(rows, bad):
         extra.append(f"{(F.median_range(f_)[0] - F.median_range(s_)[0]) / MIB:.1f}" if f_ and s_ else "-")
     out.append("| fork's cost beyond the same writes on a source never forked: difference of the medians (MiB) | "
                + " | ".join(extra) + " |")
-    out += ["", "Compare with database-fork's Btrfs figure: method 4 (snap), idle_ckpt, alloc_data_after_writes_bytes "
-            "+ alloc_meta_after_writes_bytes, on its pgbench-1gb subject (README.md \"Comparing with Btrfs\").", "",
+    out += ["", "btrfs_snap and btrfs_reflink are database-fork's two Btrfs cluster methods, measured here with the same "
+            "write test as the others; database-fork's own Btrfs figures were taken with a timed write test and are not "
+            "directly comparable (README.md \"Comparing the filesystems\").", "",
             "Checks: " + ("all passed" if not bad else f"{len(bad)} failed (checks.txt)")]
     return "\n".join(out) + "\n"
 
@@ -178,19 +189,3 @@ def read(path):
     with open(path) as f:
         return list(csv.DictReader(f))
 
-
-def main(argv=None):
-    ap = argparse.ArgumentParser()
-    ap.add_argument("out")
-    ap.add_argument("--min-n", type=int, required=True)
-    a = ap.parse_args(argv)
-    rows = read(os.path.join(a.out, "raw.csv"))
-    bad = check(rows, a.min_n)
-    with open(os.path.join(a.out, "summary.md"), "w") as f:
-        f.write(summary(rows, bad))
-    print("\n".join(f"CHECK FAILED: {b}" for b in bad) if bad else "all checks passed")
-    return 1 if bad else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

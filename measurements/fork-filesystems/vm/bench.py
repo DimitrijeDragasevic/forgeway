@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Guest-side benchmark: database-fork's block-sharing fork of a PostgreSQL cluster, measured on XFS with reflink and
-on ZFS, for its disk cost after writes.
+"""Guest-side benchmark: database-fork's block-sharing fork of a PostgreSQL cluster, measured on XFS with reflink, on
+ZFS and on Btrfs, for its disk cost after the same writes.
 
 usage: bench.py OUTDIR [--quick]
   OUTDIR gets raw.csv, summary.md, checks.txt, versions.txt, settings.txt and, last, summary.json. Exit 0 only when the
@@ -8,8 +8,9 @@ usage: bench.py OUTDIR [--quick]
 
 Configurations (CONFIGS): xfs, a copy by cp -a --reflink=always on an XFS filesystem with reflink=1; zfs8k and
 zfs128k, a snapshot of the source's dataset and a clone of it, the datasets' recordsize 8 KiB (PostgreSQL's page) or
-128 KiB (ZFS's default). Each configuration has its fork unit ({cfg}_fork) and its baseline ({cfg}_source: the source
-never forked, the same writes).
+128 KiB (ZFS's default); btrfs_snap, a snapshot of the source's subvolume, and btrfs_reflink, a copy by
+cp -a --reflink=always, on Btrfs (database-fork's two cluster methods). Each configuration has its fork unit
+({cfg}_fork) and its baseline ({cfg}_source: the source never forked, the same writes).
 """
 import argparse
 import json
@@ -32,15 +33,32 @@ import filesystems as FS  # noqa: E402
 import fs  # noqa: E402
 from common import Fatal, Server, Target, log, mono_ns, ms, run, sudo  # noqa: E402
 
-# database-fork's FULL and QUICK, cut to the units this slice runs
-FULL = {"reps": 5, "write_s": 60, "harness_reps": 20, "min_n": 5}
-QUICK = {"reps": 2, "write_s": 10, "harness_reps": 5, "min_n": 2}
+# database-fork's FULL and QUICK, cut to the units this slice runs. The write test is a fixed amount of work, the same
+# for every unit: xacts transactions for each of CLIENTS clients (pgbench -t), about the size of database-fork's 60 s
+# (full) or 10 s (quick) write test. It is stopped, and the unit failed, at write_timeout_s.
+CLIENTS = 4
+FULL = {"reps": 5, "xacts": 30000, "write_timeout_s": 300, "harness_reps": 20, "min_n": 5}
+QUICK = {"reps": 2, "xacts": 9000, "write_timeout_s": 50, "harness_reps": 5, "min_n": 2}
 SUBJECTS = {False: ("pgbench-1gb", 68), True: ("pgbench-q1", 5)}     # database-fork's names and pgbench scales
-CONFIGS = {"xfs": ("xfs", None), "zfs8k": ("zfs", 8192), "zfs128k": ("zfs", 131072)}
+# name: (filesystem, fork method, ZFS recordsize)
+CONFIGS = {"xfs": ("xfs", "reflink", None), "zfs8k": ("zfs", "clone", 8192), "zfs128k": ("zfs", "clone", 131072),
+           "btrfs_snap": ("btrfs", "snapshot", None), "btrfs_reflink": ("btrfs", "reflink", None)}
 UNITS = [f"{c}_{who}" for c in CONFIGS for who in ("source", "fork")]
 WORK = os.path.expanduser("~/ff-work")     # on the root disk: the golden copy and the logs are in no reading
 SRC_WAL, FORK_WAL = f"{FS.WAL_MNT}/src", f"{FS.WAL_MNT}/fork"
 FORK_PORT = C.SRC_PORT + 1
+BTRFS_SUBVOL_INO = 256     # the inode number of every Btrfs subvolume's root directory
+
+
+def remove_dir(d, ino=lambda p: os.lstat(p).st_ino):
+    """Remove d if it is there: a Btrfs subvolume (its root directory is inode 256) is deleted as one, as only
+    btrfs subvolume delete can; any other directory is removed as a tree."""
+    if not os.path.lexists(d):
+        return
+    if not os.path.islink(d) and ino(d) == BTRFS_SUBVOL_INO:
+        sudo("btrfs", "subvolume", "delete", d)
+    else:
+        shutil.rmtree(d)
 
 
 def delta_rows(rec, method, exp, rep, name, a, b, note=""):
@@ -52,9 +70,11 @@ def delta_rows(rec, method, exp, rep, name, a, b, note=""):
 class Config:
     def __init__(self, name):
         self.name = name
-        self.kind, self.recordsize = CONFIGS[name]
+        self.kind, self.method, self.recordsize = CONFIGS[name]
         if self.kind == "xfs":
             self.mnt, self.fsobj = FS.XFS_MNT, fs.Xfs(FS.XFS_MNT)
+        elif self.kind == "btrfs":
+            self.mnt, self.fsobj = FS.BTRFS_MNT, fs.Btrfs(FS.BTRFS_MNT)
         else:
             self.mnt, self.fsobj = FS.ZFS_MNT, fs.Zfs(FS.POOL)
         self.src, self.fork = f"{self.mnt}/src", f"{self.mnt}/fork"
@@ -109,11 +129,14 @@ class Bench:
         return [self.src] + ([self.forkobj.target.server] if self.forkobj and self.forkobj.running else [])
 
     def kill_all(self):
-        """No server and no cluster left: every cluster, snapshot and clone, and every WAL directory, removed."""
+        """No server and no cluster left: every cluster, snapshot, clone and subvolume, and every WAL directory,
+        removed."""
         self.stop_fork()
         self.forkobj = None
         run(["pkill", "-u", str(os.getuid()), "-x", "pgbench"], check=False)
-        for d in (f"{FS.XFS_MNT}/src", f"{FS.XFS_MNT}/fork", f"{FS.ZFS_MNT}/src", f"{FS.ZFS_MNT}/fork", self.golden):
+        btrfs = (f"{FS.BTRFS_MNT}/fork", f"{FS.BTRFS_MNT}/src")
+        for d in (f"{FS.XFS_MNT}/src", f"{FS.XFS_MNT}/fork", f"{FS.ZFS_MNT}/src", f"{FS.ZFS_MNT}/fork", *btrfs,
+                  self.golden):
             self.stop_cluster(d)
         run(["pkill", "-u", str(os.getuid()), "-x", "postgres"], check=False)
         time.sleep(0.5)
@@ -122,6 +145,8 @@ class Bench:
             sudo("zfs", "destroy", "-R", f"{FS.POOL}/src")     # its snapshot and the clone made of it with it
         if f"{FS.POOL}/fork" in sudo("zfs", "list", "-H", "-o", "name", "-r", FS.POOL).stdout.split():
             sudo("zfs", "destroy", "-r", f"{FS.POOL}/fork")
+        for d in btrfs:
+            remove_dir(d)
         for d in (f"{FS.XFS_MNT}/src", f"{FS.XFS_MNT}/fork", SRC_WAL, FORK_WAL):
             if os.path.lexists(d):
                 shutil.rmtree(d)
@@ -162,12 +187,16 @@ class Bench:
 
     def fresh_source(self, cfg):
         """The starting state of every unit: a real copy (no shared blocks) of the golden cluster on the
-        configuration's filesystem, its WAL on the WAL filesystem, page cache dropped, server started."""
+        configuration's filesystem (on Btrfs in a subvolume, for both methods, as database-fork's source), its WAL on
+        the WAL filesystem, page cache dropped, server started."""
         self.kill_all()
         if cfg.kind == "xfs":
             os.mkdir(cfg.src, 0o700)
         else:
-            sudo("zfs", "create", "-o", f"recordsize={cfg.recordsize}", f"{FS.POOL}/src")
+            if cfg.kind == "btrfs":
+                sudo("btrfs", "subvolume", "create", cfg.src)
+            else:
+                sudo("zfs", "create", "-o", f"recordsize={cfg.recordsize}", f"{FS.POOL}/src")
             sudo("chown", f"{os.getuid()}:{os.getgid()}", cfg.src)
             sudo("chmod", "0700", cfg.src)
         for e in sorted(os.listdir(self.golden)):
@@ -197,7 +226,7 @@ class Bench:
             C.check_maintenance(servers, f"before reading {at}, try {i}")
             # The measured filesystem only. The WAL filesystem is not waited for: PostgreSQL's background writer keeps
             # open the removed segment it last wrote to until it writes into another one, which an idle server may
-            # never do (database-fork saw it), so a wait would stop the run; its walfs_* figures are not gated.
+            # never do (database-fork saw it), so a wait would stop the run (check.py UNGATED says what that waives).
             C.wait_released(cfg.mnt)
         try:
             return fs.stable_reading(cfg.fsobj, self.wal, before, log=log)
@@ -205,10 +234,10 @@ class Bench:
             raise C.Stop(f"{cfg.name} reading {at}: {e}")
 
     def exclusive(self, cfg, f):
-        """The fork's own blocks: XFS, its files' extents not shared (filefrag); ZFS, the clone's used, with its
-        written and the snapshot's used."""
+        """The fork's own blocks: XFS, its files' extents not shared (filefrag); Btrfs, its files' exclusive bytes
+        (btrfs filesystem du); ZFS, the clone's used, with its written and the snapshot's used."""
         try:
-            if cfg.kind == "xfs":
+            if cfg.kind in ("xfs", "btrfs"):
                 return {"excl": cfg.fsobj.exclusive(f.files)["exclusive"]}
             c = cfg.fsobj.props(f"{FS.POOL}/fork", ["used", "written"])
             s = cfg.fsobj.props(f"{FS.POOL}/src@fork", ["used"])
@@ -216,9 +245,12 @@ class Bench:
         except fs.Unsettled as e:
             raise C.Stop(f"{cfg.name} exclusive bytes: {e}")
 
-    def rec_excl(self, method, exp, rep, at, ex):
-        notes = {"excl": "filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
-                 if method.startswith("xfs") else "the clone's used: blocks only the clone references",
+    EXCL_NOTES = {"xfs": "filefrag -v: the fork's data files' extents without the shared flag, WAL excluded",
+                  "btrfs": "btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded",
+                  "zfs": "the clone's used: blocks only the clone references"}
+
+    def rec_excl(self, cfg, method, exp, rep, at, ex):
+        notes = {"excl": self.EXCL_NOTES[cfg.kind],
                  "clone_written": "the clone's written: bytes written to it since its origin snapshot",
                  "snap_used": "the origin snapshot's used: the source's blocks only the snapshot still references"}
         for k, v in ex.items():
@@ -227,14 +259,17 @@ class Bench:
     # ------------------------------------------------------------ the fork itself
     def fork(self, cfg):
         """The block-sharing fork of the source cluster, timed from just before its first action to the first answer
-        of a new connection to the fork: the data directory shared (XFS: cp -a --reflink=always; ZFS: snapshot and
-        clone), its WAL shared on the WAL filesystem (cp -a --reflink=always), postmaster.pid removed, its server
+        of a new connection to the fork: the data directory shared (xfs and btrfs_reflink: cp -a --reflink=always;
+        btrfs_snap: a snapshot of the source's subvolume, taken as the user, as database-fork took it; ZFS: snapshot
+        and clone), its WAL shared on the WAL filesystem (cp -a --reflink=always), postmaster.pid removed, its server
         started. Returns (Fork or None, elapsed ns or None, error text or None)."""
         logfile = f"{self.logs}/fork.log"
         t0 = mono_ns()
-        if cfg.kind == "xfs":
+        if cfg.method == "reflink":
             os.mkdir(cfg.fork, 0o700)
             r = run(["cp", "-a", "--reflink=always", f"{cfg.src}/.", f"{cfg.fork}/"], check=False)
+        elif cfg.method == "snapshot":
+            r = run(["btrfs", "subvolume", "snapshot", cfg.src, cfg.fork], check=False)
         else:
             r = run(["sudo", "-n", "zfs", "snapshot", f"{FS.POOL}/src@fork"], check=False)
             if r.returncode == 0:
@@ -264,18 +299,22 @@ class Bench:
     def drop(self, cfg):
         self.stop_fork()
         self.forkobj = None
-        if cfg.kind == "xfs":
+        if cfg.method == "reflink":
             shutil.rmtree(cfg.fork)
+        elif cfg.method == "snapshot":
+            sudo("btrfs", "subvolume", "delete", cfg.fork)
         else:
             sudo("zfs", "destroy", f"{FS.POOL}/fork")
             sudo("zfs", "destroy", f"{FS.POOL}/src@fork")
         shutil.rmtree(FORK_WAL)
 
     def left_after_drop(self, cfg, f):
-        """What of the fork is still there after its drop: its files, its WAL directory and, on ZFS, its clone and
-        snapshot."""
+        """What of the fork is still there after its drop: its files, its WAL directory and its data directory (XFS,
+        Btrfs) or its clone and snapshot (ZFS)."""
         left = sum(os.path.lexists(x) for x in f.files) + os.path.lexists(FORK_WAL)
-        if cfg.kind == "zfs":
+        if cfg.kind != "zfs":
+            left += os.path.lexists(cfg.fork)
+        else:
             names = sudo("zfs", "list", "-H", "-o", "name", "-t", "filesystem,snapshot", "-r", FS.POOL).stdout.split()
             left += sum(n in names for n in (f"{FS.POOL}/fork", f"{FS.POOL}/src@fork"))
         return left
@@ -298,15 +337,31 @@ class Bench:
         self.rec(method, exp, rep, "independent", int(ind == "ok"), "flag", self.rec.err_note(ind) if ind != "ok" else "")
 
     def write_test(self, t, method, exp, rep):
+        """The same work for every unit: pgbench -t, CLIENTS clients of xacts transactions each, stopped at
+        write_timeout_s. Records its transactions, its elapsed time and its tps; a unit whose write test did not
+        finish, failed or did another number of transactions is failed."""
+        n, limit = self.p["xacts"], self.p["write_timeout_s"]
+        args = ["-n", "-c", str(CLIENTS), "-j", str(CLIENTS), "-t", str(n)]
+        what = f"pgbench {' '.join(args)}"
         w0 = t.server.lsn()
-        tps, out = C.pgbench(t, ["-n", "-c", "4", "-j", "4", "-T", str(self.p["write_s"])], f"{self.logs}/pgbench.txt")
+        t0 = mono_ns()
+        try:
+            tps, out = C.pgbench(t, args, f"{self.logs}/pgbench.txt", timeout=limit)
+        except subprocess.TimeoutExpired:
+            self.rec(method, exp, rep, "failed", 1, "flag", f"write test: {what} did not finish within {limit} s")
+            return
+        elapsed = (mono_ns() - t0) / 1e9
         if tps is None:
             self.rec(method, exp, rep, "failed", 1, "flag", "write test: " + self.rec.err_note(out[-300:]))
             return
-        self.rec(method, exp, rep, "write_tps", tps, "tps", f"pgbench -n -c4 -j4 -T{self.p['write_s']}")
-        n = re.findall(r"number of transactions actually processed: (\d+)", out)
-        if n:
-            self.rec(method, exp, rep, "write_xacts", n[-1], "count", "transactions of the write test")
+        done = re.findall(r"number of transactions actually processed: (\d+)", out)
+        if not done or int(done[-1]) != CLIENTS * n:
+            self.rec(method, exp, rep, "failed", 1, "flag", f"write test: {what} processed "
+                     f"{done[-1] if done else 'an unknown number of'} transactions, not {CLIENTS * n}")
+            return
+        self.rec(method, exp, rep, "write_tps", tps, "tps", what)
+        self.rec(method, exp, rep, "write_elapsed_s", f"{elapsed:.1f}", "s", f"{what}, wall clock")
+        self.rec(method, exp, rep, "write_xacts", done[-1], "count", "transactions of the write test, all clients")
         self.rec(method, exp, rep, "wal_writes_bytes", t.server.lsn() - w0, "bytes", "LSN advance during the write test")
 
     # ------------------------------------------------------------ units
@@ -321,7 +376,8 @@ class Bench:
     def readings(self, cfg, method, exp, rep, at, R):
         u, freed = self.reading(cfg, at)
         R(method, exp, rep, f"settle_freed_{at}_bytes", freed, "bytes",
-          "freed by the first settle of the accepted try (XFS: preallocations dropped; ZFS: 0)")
+          "freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped "
+          "preallocations and deferred inode frees; ZFS, Btrfs: 0)")
         return u
 
     def baseline(self, cfg, rep):
@@ -365,7 +421,7 @@ class Bench:
         delta_rows(R, method, exp, rep, "at_fork", u0, uf)
         ex = self.exclusive(cfg, f)
         if rec:
-            self.rec_excl(method, exp, rep, "at_fork", ex)
+            self.rec_excl(cfg, method, exp, rep, "at_fork", ex)
         cfg.fsobj.settle()
         R(method, "control", rep, "control_excl_bytes", self.exclusive(cfg, f)["excl"] - ex["excl"], "bytes",
           "the fork's exclusive bytes read twice with a settle in between")
@@ -374,7 +430,7 @@ class Bench:
             self.write_test(f.target, method, exp, rep)
         u1 = self.readings(cfg, method, exp, rep, "u1", R)
         if rec:
-            self.rec_excl(method, exp, rep, "after_writes", self.exclusive(cfg, f))
+            self.rec_excl(cfg, method, exp, rep, "after_writes", self.exclusive(cfg, f))
         delta_rows(R, method, exp, rep, "after_writes", u0, u1, "growth from before the fork to after the write test")
         self.drop(cfg)
         u2 = self.readings(cfg, method, exp, rep, "u2", R)
@@ -382,11 +438,14 @@ class Bench:
         R(method, exp, rep, "left_after_drop_bytes", u2["alloc"] - u0["alloc"], "bytes",
           "allocated after the drop less before the fork: what the source's own writes (checkpoints) left")
         R(method, exp, rep, "fork_files_left", self.left_after_drop(cfg, f), "count",
-          "the fork's files, WAL directory, clone and snapshot still present after the drop")
+          "the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop")
 
     def run_all(self):
         self.kill_all()
         self.build_golden()
+        n = self.p["xacts"]
+        self.rec("-", "setup", "-", "write_xacts_per_client", n, "count", f"pgbench -t {n}, {CLIENTS} clients")
+        self.rec("-", "setup", "-", "write_xacts_total", CLIENTS * n, "count", "transactions of every write test")
         for c in CONFIGS:     # one unrecorded unit per configuration, so that no recorded unit is a filesystem's first
             log(f"{self.subject}: warm-up {c}")
             self.idle_unit(Config(c), 0, rec=False)
@@ -406,18 +465,28 @@ def versions(out):
     with open(f"{out}/versions.txt", "w") as f:
         for cmd in (["uname", "-srm"], ["sh", "-c", "lscpu | grep -E 'Model name|^CPU\\(s\\)'"], ["sh", "-c", "free -b | sed -n 2p"],
                     [C.pgbin("postgres"), "--version"], [C.pgbin("pgbench"), "--version"], ["mkfs.xfs", "-V"],
-                    ["zfs", "version"], ["cp", "--version"], ["python3", "--version"],
+                    ["zfs", "version"], ["mkfs.btrfs", "--version"], ["cp", "--version"], ["python3", "--version"],
                     ["findmnt", "-no", "SOURCE,FSTYPE,OPTIONS", FS.XFS_MNT], ["findmnt", "-no", "SOURCE,FSTYPE,OPTIONS", FS.WAL_MNT],
-                    ["findmnt", "-no", "SOURCE,FSTYPE,OPTIONS", FS.ZFS_MNT]):
+                    ["findmnt", "-no", "SOURCE,FSTYPE,OPTIONS", FS.ZFS_MNT],
+                    ["findmnt", "-no", "SOURCE,FSTYPE,OPTIONS", FS.BTRFS_MNT]):
             r = run(cmd, check=False)
             f.write(f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}")
 
 
-def settings(out):
-    """The filesystems' checks again (filesystems.verify), and the settings each configuration uses."""
+CONFIG_TEXT = {"xfs": "XFS, block size 4096, a copy by cp -a --reflink=always",
+               "zfs": "ZFS, recordsize {rs} on the source's dataset and on the clone",
+               "btrfs_snapshot": "Btrfs, a snapshot of the source's subvolume",
+               "btrfs_reflink": "Btrfs, a copy by cp -a --reflink=always of the source's subvolume"}
+
+
+def settings(out, p):
+    """The filesystems' checks again (filesystems.verify), the settings each configuration uses, and the write test."""
     lines = FS.verify(run=lambda a: FS.default_run(["sudo", "-n", *a]))
-    lines += [f"configuration {c}: " + ("XFS, block size 4096" if k == "xfs" else f"ZFS, recordsize {rs} on the "
-              "source's dataset and on the clone") for c, (k, rs) in CONFIGS.items()]
+    lines += [f"configuration {c}: " + CONFIG_TEXT.get(f"{k}_{m}", CONFIG_TEXT[k]).format(rs=rs)
+              for c, (k, m, rs) in CONFIGS.items()]
+    lines.append(f"write test: pgbench -n -c {CLIENTS} -j {CLIENTS} -t {p['xacts']} ({p['xacts']} transactions per "
+                 f"client, {CLIENTS * p['xacts']} in all), the same in every unit; stopped and the unit failed at "
+                 f"{p['write_timeout_s']} s")
     with open(f"{out}/settings.txt", "w") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -436,7 +505,7 @@ def main():
     status = 1
     try:
         try:
-            settings(a.out)
+            settings(a.out, p)
         except FS.Refuse as e:
             raise C.Stop(f"a check of the filesystems failed: {e}")
         b.run_all()

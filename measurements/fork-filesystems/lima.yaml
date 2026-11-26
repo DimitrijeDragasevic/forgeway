@@ -27,3 +27,6 @@ additionalDisks:
 - name: mf-fork-filesystems-zfs
   format: false
   mount: false
+- name: mf-fork-filesystems-btrfs
+  format: false
+  mount: false

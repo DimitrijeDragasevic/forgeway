@@ -130,13 +130,57 @@ class Zfs(unittest.TestCase):
                 F.zfs_reading(pool, root)
 
 
-CONF = "# role name GiB\nxfs mf-fork-filesystems-xfs 24\nwal mf-fork-filesystems-wal 16\nzfs mf-fork-filesystems-zfs 40\n"
-LSBLK = "vda 21474836480 disk\nvdb 25769803776 disk\nvdc 17179869184 disk\nvdd 42949672960 disk\nsr0 1048576 rom\n"
+def btrfs_df(data, meta, system=16384, profile="single"):
+    """btrfs filesystem df -b of a filesystem with these used bytes (btrfs-progs 6.6's layout)."""
+    return (f"Data, {profile}: total=1082130432, used={data}\n"
+            f"System, {profile}: total=8388608, used={system}\n"
+            f"Metadata, {profile}: total=268435456, used={meta}\n"
+            "GlobalReserve, single: total=5767168, used=0\n")
+
+
+def btrfs_du(*exclusive):
+    """btrfs filesystem du -s --raw of paths with these exclusive bytes."""
+    return "     Total   Exclusive  Set shared  Filename\n" + "".join(
+        f"{e + 8192:>10} {e:>11} {8192:>11}  /mnt/ff-btrfs/fork/p{i}\n" for i, e in enumerate(exclusive))
+
+
+class Btrfs(unittest.TestCase):
+    def test_df_reads_each_chunk_types_profile_total_and_used(self):
+        self.assertEqual(F.btrfs_df(btrfs_df(500000, 120000)),
+                         {"Data": ("single", 1082130432, 500000), "System": ("single", 8388608, 16384),
+                          "Metadata": ("single", 268435456, 120000), "GlobalReserve": ("single", 5767168, 0)})
+
+    def test_reading_is_data_used_and_metadata_plus_system_used(self):
+        """database-fork's figure: GlobalReserve is a reservation inside the metadata chunks, not counted again."""
+        self.assertEqual(F.btrfs_reading(btrfs_df(500000, 120000)),
+                         {"alloc": 500000 + 120000 + 16384, "data": 500000, "meta": 120000 + 16384})
+
+    def test_df_refuses_a_missing_chunk_type_or_one_with_two_profiles(self):
+        good = btrfs_df(1, 2)
+        for text in (good.replace("System", "Sys"), "", good + "Data, DUP: total=1, used=1\n"):
+            with self.subTest(text=text), self.assertRaises(F.Unreadable):
+                F.btrfs_df(text)
+
+    def test_du_sums_the_exclusive_column(self):
+        self.assertEqual(F.btrfs_du_exclusive(btrfs_du(4096, 0, 12288), ["a", "b", "c"]), 16384)
+
+    def test_du_refuses_another_number_of_lines_a_missing_header_or_a_line_without_a_number(self):
+        for text, paths in ((btrfs_du(4096), ["a", "b"]), (btrfs_du(4096).split("\n", 1)[1], ["a"]),
+                            (btrfs_du(4096).replace(" 4096 ", " - "), ["a"])):
+            with self.subTest(text=text), self.assertRaises(F.Unreadable):
+                F.btrfs_du_exclusive(text, paths)
+
+
+CONF = ("# role name GiB\nxfs mf-fork-filesystems-xfs 24\nwal mf-fork-filesystems-wal 16\nzfs mf-fork-filesystems-zfs 40\n"
+        "btrfs mf-fork-filesystems-btrfs 32\n")
+LSBLK = ("vda 21474836480 disk\nvdb 25769803776 disk\nvdc 17179869184 disk\nvdd 42949672960 disk\nvde 34359738368 disk\n"
+         "sr0 1048576 rom\n")
 
 
 class Disks(unittest.TestCase):
     def test_each_role_is_the_one_whole_disk_of_its_size(self):
-        self.assertEqual(F.find_disks(LSBLK, F.read_conf(CONF)), {"xfs": "/dev/vdb", "wal": "/dev/vdc", "zfs": "/dev/vdd"})
+        self.assertEqual(F.find_disks(LSBLK, F.read_conf(CONF)), {"xfs": "/dev/vdb", "wal": "/dev/vdc", "zfs": "/dev/vdd",
+                                                           "btrfs": "/dev/vde"})
 
     def test_a_missing_or_doubled_disk_is_refused(self):
         for lsblk in (LSBLK.replace("vdc 17179869184", "vdc 17179869185"), LSBLK + "vde 42949672960 disk\n"):
@@ -148,7 +192,8 @@ class Disks(unittest.TestCase):
             F.find_disks(LSBLK.replace("vdd 42949672960 disk", "vdd1 42949672960 part"), F.read_conf(CONF))
 
     def test_conf_needs_each_role_once(self):
-        for text in (CONF.replace("wal ", "xfs "), CONF + "zfs other 8\n", CONF.replace(" 24", " 24GiB")):
+        for text in (CONF.replace("wal ", "xfs "), CONF + "zfs other 8\n", CONF.replace(" 24", " 24GiB"),
+                     "".join(ln + "\n" for ln in CONF.splitlines() if not ln.startswith("btrfs"))):
             with self.subTest(text=text), self.assertRaises(F.Unreadable):
                 F.read_conf(text)
 

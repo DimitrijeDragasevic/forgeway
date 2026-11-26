@@ -89,6 +89,59 @@ class Xfs(unittest.TestCase):
                 fs.Xfs("/m").exclusive([f"{d}/a", f"{d}/b"], run=run)
 
 
+class FakeBtrfs:
+    """A Btrfs filesystem whose df and du answers the test sets; every command and sync is logged in order."""
+
+    def __init__(self, df=None, du=None):
+        self.df, self.du, self.calls = TF.btrfs_df(500000, 120000) if df is None else df, du, []
+
+    def sh(self, args):
+        self.calls.append(args)
+        if args[:3] == ["btrfs", "filesystem", "df"]:
+            return ok(self.df)
+        if args[:3] == ["btrfs", "filesystem", "du"]:
+            return ok(self.du)
+        if args[:3] in (["btrfs", "filesystem", "sync"], ["btrfs", "subvolume", "sync"]):
+            return ok()
+        raise AssertionError(args)
+
+    def make(self):
+        return fs.Btrfs("/mnt/ff-btrfs", sh=self.sh, sync=lambda: self.calls.append(["sync"]))
+
+
+class Btrfs(unittest.TestCase):
+    def test_reading_is_database_forks_data_and_metadata_figure(self):
+        self.assertEqual(FakeBtrfs().make().read(), {"alloc": 500000 + 120000 + 16384, "data": 500000,
+                                                     "meta": 120000 + 16384})
+
+    def test_settle_commits_waits_for_deleted_subvolumes_then_commits_again_and_frees_nothing(self):
+        f = FakeBtrfs()
+        self.assertEqual(f.make().settle(), 0)
+        fsync, wait = ["btrfs", "filesystem", "sync", "/mnt/ff-btrfs"], ["btrfs", "subvolume", "sync", "/mnt/ff-btrfs"]
+        self.assertEqual(f.calls, [["sync"], fsync, wait, ["sync"], fsync])
+
+    def test_an_unreadable_df_is_unsettled(self):
+        with self.assertRaisesRegex(fs.Unsettled, "/mnt/ff-btrfs: btrfs filesystem df: no Data line"):
+            FakeBtrfs(df="").make().read()
+
+    def test_exclusive_reads_du_of_the_paths_but_not_links(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(f"{d}/base")
+            open(f"{d}/PG_VERSION", "w").close()
+            os.symlink("/elsewhere", f"{d}/pg_wal")
+            f = FakeBtrfs(du=TF.btrfs_du(4096, 8192))
+            got = f.make().exclusive([f"{d}/PG_VERSION", f"{d}/base", f"{d}/pg_wal"])
+        self.assertEqual(got, {"exclusive": 12288})
+        self.assertEqual(f.calls, [["btrfs", "filesystem", "du", "-s", "--raw", f"{d}/PG_VERSION", f"{d}/base"]])
+
+    def test_exclusive_refuses_du_output_of_another_number_of_paths(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(fs.Unsettled, "line"):
+                FakeBtrfs(du=TF.btrfs_du(4096)).make().exclusive([d, d + "/."])
+            with self.assertRaisesRegex(fs.Unsettled, "no paths"):
+                FakeBtrfs().make().exclusive([])
+
+
 class FakePool:
     def __init__(self, freeing=(0,)):
         self.freeing, self.syncs, self.t = list(freeing), 0, 0.0

@@ -4,6 +4,8 @@ inside the VM as root (vm/provision.sh), at every run, so each run starts from n
   XFS   /mnt/ff-xfs  the XFS configuration's clusters: mkfs.xfs -m reflink=1,rmapbt=0 -b size=4096, mounted noatime
   XFS   /mnt/ff-wal  every cluster's WAL (pg_wal is a symlink to it), made and mounted the same way
   ZFS   /mnt/ff-zfs  pool mfff: ashift=12, compression=off, atime=off, no cache file; the ZFS configurations' clusters
+  Btrfs /mnt/ff-btrfs  mkfs.btrfs -m single -d single, mounted noatime,max_inline=0, no compression (database-fork's);
+                     the Btrfs configurations' clusters
 
 Any check that fails refuses the run: it prints "refusing the run: ..." and exits 1, and run.sh exits 10. No
 filesystem is ever left out. bench.py runs verify() again at its start and writes what it returns to settings.txt.
@@ -22,16 +24,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import figures as F  # noqa: E402
 
 POOL = "mfff"
-XFS_MNT, WAL_MNT, ZFS_MNT = "/mnt/ff-xfs", "/mnt/ff-wal", "/mnt/ff-zfs"
+XFS_MNT, WAL_MNT, ZFS_MNT, BTRFS_MNT = "/mnt/ff-xfs", "/mnt/ff-wal", "/mnt/ff-zfs", "/mnt/ff-btrfs"
 XFS_MOUNTS = {"xfs": XFS_MNT, "wal": WAL_MNT}
 BLOCK = 4096
 ARC_MAX = 1073741824
 ARC_PARAM = "/sys/module/zfs/parameters/zfs_arc_max"
 TOOLS = ("mkfs.xfs", "xfs_info", "xfs_spaceman", "filefrag", "findmnt", "lsblk", "wipefs", "mountpoint",
-         "modprobe", "zfs", "zpool")
+         "modprobe", "zfs", "zpool", "mkfs.btrfs", "btrfs")
 # The ZFS properties settings.txt records, beyond the three that are checked.
-ZFS_RECORDED = ("recordsize", "compression", "atime", "sync", "logbias", "primarycache", "copies", "dedup",
-                "checksum", "xattr")
+ZFS_RECORDED = ("recordsize", "compression", "atime", "sync", "logbias", "primarycache", "copies",
+                "redundant_metadata", "dedup", "checksum", "xattr")
+BTRFS_MOUNT_OPTS = "noatime,max_inline=0"
 ZFS_PARAMS = ("zfs_arc_max", "zfs_bclone_enabled", "zfs_txg_timeout")
 
 
@@ -69,14 +72,20 @@ def zfs_ready(run):
     return user, kmod
 
 
+def mount_options(run, mnt, fstype, label):
+    """The options of the filesystem mounted at mnt, which must be of fstype and mounted noatime."""
+    fstype_opts = must(run, ["findmnt", "-n", "-o", "FSTYPE,OPTIONS", mnt], f"findmnt {mnt}").split()
+    if len(fstype_opts) != 2 or fstype_opts[0] != fstype:
+        raise Refuse(f"{mnt} is not a mounted {label} filesystem ({' '.join(fstype_opts) or 'not mounted'})")
+    if "noatime" not in fstype_opts[1].split(","):
+        raise Refuse(f"{mnt} is mounted without noatime ({fstype_opts[1]})")
+    return fstype_opts[1]
+
+
 def xfs_checked(run, mnt):
     """The XFS filesystem at mnt is mounted noatime, has reflink=1, rmapbt=0 and 4 KiB blocks, and xfs_spaceman can
     read its free space and drop its preallocations. Returns its settings lines."""
-    fstype_opts = must(run, ["findmnt", "-n", "-o", "FSTYPE,OPTIONS", mnt], f"findmnt {mnt}").split()
-    if len(fstype_opts) != 2 or fstype_opts[0] != "xfs":
-        raise Refuse(f"{mnt} is not a mounted XFS filesystem ({' '.join(fstype_opts) or 'not mounted'})")
-    if "noatime" not in fstype_opts[1].split(","):
-        raise Refuse(f"{mnt} is mounted without noatime ({fstype_opts[1]})")
+    opts = mount_options(run, mnt, "xfs", "XFS")
     info = must(run, ["xfs_info", mnt], f"xfs_info {mnt}")
     try:
         bsize, blocks, reflink, rmapbt = F.xfs_geometry(info)
@@ -90,7 +99,28 @@ def xfs_checked(run, mnt):
     if bsize != BLOCK:
         raise Refuse(f"{mnt}: xfs_info shows bsize={bsize}, not {BLOCK}")
     must(run, ["xfs_spaceman", "-c", "prealloc -s", mnt], f"xfs_spaceman prealloc {mnt}")
-    return [f"{mnt}: xfs, mount options {fstype_opts[1]}, bsize={bsize} blocks={blocks} reflink={reflink} rmapbt={rmapbt}"]
+    return [f"{mnt}: xfs, mount options {opts}, bsize={bsize} blocks={blocks} reflink={reflink} rmapbt={rmapbt}"]
+
+
+def btrfs_checked(run, mnt=BTRFS_MNT):
+    """The Btrfs filesystem at mnt is mounted noatime and max_inline=0 without compression, and its data, metadata and
+    system chunks are all single, one copy each (database-fork's mkfs.btrfs -m single -d single). Returns its settings
+    lines."""
+    opts = mount_options(run, mnt, "btrfs", "Btrfs")
+    if "max_inline=0" not in opts.split(","):
+        raise Refuse(f"{mnt} is mounted without max_inline=0 ({opts})")
+    comp = [o for o in opts.split(",") if o.startswith("compress")]
+    if comp:
+        raise Refuse(f"{mnt} is mounted with {','.join(comp)}; the figures are of uncompressed data")
+    try:
+        df = F.btrfs_df(must(run, ["btrfs", "filesystem", "df", "-b", mnt], f"btrfs filesystem df {mnt}"))
+    except F.Unreadable as e:
+        raise Refuse(f"{mnt}: {e}")
+    profiles = {k: df[k][0] for k in F.BTRFS_CHUNKS}
+    off = [f"{k} is {p}" for k, p in profiles.items() if p != "single"]
+    if off:
+        raise Refuse(f"{mnt}: {', '.join(off)}, not single")
+    return [f"{mnt}: btrfs, mount options {opts}, " + " ".join(f"{k.lower()}={p}" for k, p in profiles.items())]
 
 
 def zfs_checked(run, read):
@@ -126,25 +156,25 @@ def verify(run=default_run, read=default_read):
     lines = []
     for mnt in XFS_MOUNTS.values():
         lines += xfs_checked(run, mnt)
-    return lines + zfs_checked(run, read)
+    return lines + btrfs_checked(run) + zfs_checked(run, read)
 
 
 def prepare(conf_text, owner, run=default_run, read=default_read, which=shutil.which):
-    """Check the tools and ZFS, find the three data disks, make the filesystems anew, check them. Returns the
+    """Check the tools and ZFS, find the four data disks, make the filesystems anew, check them. Returns the
     settings lines."""
     missing = [t for t in TOOLS if not which(t)]
     if missing:
-        raise Refuse(f"missing commands: {' '.join(missing)} (packages xfsprogs, e2fsprogs, zfsutils-linux)")
+        raise Refuse(f"missing commands: {' '.join(missing)} (packages xfsprogs, e2fsprogs, zfsutils-linux, btrfs-progs)")
     user, kmod = zfs_ready(run)
     try:
         conf = F.read_conf(conf_text)
         disks = F.find_disks(must(run, ["lsblk", "-b", "-dn", "-o", "NAME,SIZE,TYPE"], "lsblk"), conf)
     except F.Unreadable as e:
         raise Refuse(str(e))
-    # what an earlier run left: the pool (destroyed, its disk is made again below) and the XFS mounts
+    # what an earlier run left: the pool (destroyed, its disk is made again below) and the XFS and Btrfs mounts
     if POOL in must(run, ["zpool", "list", "-H", "-o", "name"], "zpool list").split():
         must(run, ["zpool", "destroy", "-f", POOL], f"zpool destroy {POOL}")
-    for mnt in XFS_MOUNTS.values():
+    for mnt in (*XFS_MOUNTS.values(), BTRFS_MNT):
         if run(["mountpoint", "-q", mnt]).returncode == 0:
             must(run, ["umount", mnt], f"umount {mnt}")
     for role, dev in disks.items():
@@ -157,13 +187,17 @@ def prepare(conf_text, owner, run=default_run, read=default_read, which=shutil.w
              f"mkfs.xfs on the {role} disk")
         must(run, ["mkdir", "-p", mnt], f"mkdir {mnt}")
         must(run, ["mount", "-o", "noatime", disks[role], mnt], f"mount {mnt}")
+    must(run, ["mkfs.btrfs", "-q", "-f", "-L", "mfbtrfs", "-m", "single", "-d", "single", disks["btrfs"]],
+         "mkfs.btrfs on the btrfs disk")
+    must(run, ["mkdir", "-p", BTRFS_MNT], f"mkdir {BTRFS_MNT}")
+    must(run, ["mount", "-o", BTRFS_MOUNT_OPTS, disks["btrfs"], BTRFS_MNT], f"mount {BTRFS_MNT}")
     must(run, ["zpool", "create", "-f", "-o", "ashift=12", "-o", "cachefile=none", "-O", "compression=off",
                "-O", "atime=off", "-O", f"mountpoint={ZFS_MNT}", POOL, disks["zfs"]], f"zpool create {POOL}")
     must(run, ["sh", "-c", f"echo {ARC_MAX} > {ARC_PARAM}"], "setting zfs_arc_max")
     lines = [f"zfs userland {user}, kernel module {kmod}",
              "data disks: " + ", ".join(f"{r} {d}" for r, d in disks.items())]
     lines += verify(run, read)
-    for mnt in (*XFS_MOUNTS.values(), ZFS_MNT):
+    for mnt in (*XFS_MOUNTS.values(), ZFS_MNT, BTRFS_MNT):
         must(run, ["chown", owner, mnt], f"chown {mnt}")
     return lines
 

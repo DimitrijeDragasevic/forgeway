@@ -22,8 +22,9 @@
 #           the listing that leaves at its match fails it)
 #   exit 2  limactl list -q failing
 #   exit 2  a full run whose first census sample fails
-#   exit 10 the provisioning or its checks of ZFS and XFS failed: no bench
+#   exit 10 the provisioning or its checks of ZFS, XFS and Btrfs failed: no bench
 #   exit 3  a host sleep inside the run (control: no sleep -> 0)
+#   exit 3  a host sleep log (pmset -g log) that cannot be read
 #   exit 4  the bench past the time limit, stopped by run.sh (control: within the limit -> 0)
 #   exit 3  the limit passed and the host also slept
 #   exit 5  the code in the VM changed by the bench, or copied into it other
@@ -51,7 +52,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 VM=mf-fork-filesystems
-GOOD="4 4294967296 21474836480 vz aarch64 true $VM-xfs,$VM-wal,$VM-zfs,"
+GOOD="4 4294967296 21474836480 vz aarch64 true $VM-xfs,$VM-wal,$VM-zfs,$VM-btrfs,"
 GIB=1073741824
 
 # The slice as it is on disk, committed in a repository of its own.
@@ -184,13 +185,13 @@ bench_of() { echo "$1; s=\$?; bench_args() { echo \"bench args:\$*\"; return \$s
 # The provisioning: by default it sees the copied code and records that it ran.
 PROVISION_OK="test -f ~/ff/code/vm/filesystems.py && touch ~/ff/provisioned"
 # run ARM BENCH [run.sh args]: run.sh against the arm's machine and fake VM
-# home $tmp/vm-ARM. LIMIT, PROV and BATT may be set by the caller.
+# home $tmp/vm-ARM. LIMIT, PROV, BATT and PMLOG (the sleep log's file) may be set by the caller.
 run() {
   local arm=$1 bench=$2; shift 2
   mkdir -p "$tmp/vm-$arm/lima"
   [ -e "$tmp/pmset-$arm" ] || : > "$tmp/pmset-$arm"
   FF_TEST_VM="$tmp/vm-$arm" FF_TEST_BENCH="$(bench_of "$bench")" FF_TEST_PROVISION="${PROV:-$PROVISION_OK}" \
-    FF_TEST_PMSET_LOG="$tmp/pmset-$arm" FF_TEST_PMSET_BATT="${BATT:-$tmp/ac}" FF_TEST_LIMIT_S="${LIMIT:-3600}" \
+    FF_TEST_PMSET_LOG="${PMLOG:-$tmp/pmset-$arm}" FF_TEST_PMSET_BATT="${BATT:-$tmp/ac}" FF_TEST_LIMIT_S="${LIMIT:-3600}" \
     FF_TEST_POLL_S=1 "$slice/run.sh" "$@" > "$tmp/out-$arm" 2>&1
 }
 # The arm's machine, made before the run with SHAPE (default: lima.yaml's), Stopped.
@@ -198,7 +199,10 @@ vm_exists() { mkdir -p "$tmp/vm-$1/lima"; echo "${2:-$GOOD}" > "$tmp/vm-$1/lima/
 # A data disk of the arm's: name, GiB, format, machine ("" for none).
 disk() { mkdir -p "$tmp/vm-$1/lima"; jq -nc --arg n "$2" --argjson s "$(($3 * GIB))" --arg f "$4" --arg i "$5" \
   '{name: $n, size: $s, format: $f, instance: $i}' >> "$tmp/vm-$1/lima/disks"; }
-all_disks() { disk "$1" "$VM-xfs" 24 raw "$2"; disk "$1" "$VM-wal" 16 raw "$2"; disk "$1" "$VM-zfs" 40 raw "$2"; }
+all_disks() {
+  disk "$1" "$VM-xfs" 24 raw "$2"; disk "$1" "$VM-wal" 16 raw "$2"; disk "$1" "$VM-zfs" 40 raw "$2"
+  disk "$1" "$VM-btrfs" 32 raw "$2"
+}
 # limactl calls of an arm that change or use a machine or a disk
 changed() { grep -E '^(create|start|shell|disk create)( |$)' "$tmp/vm-$1/lima/log" 2>/dev/null; }
 # A bench command that appends a pmset-style Sleep entry dated now to $1.
@@ -244,6 +248,7 @@ grep -q "^source commit: $(git -C "$repo" rev-parse HEAD)$" "$host" &&
   grep -qx "disk create $VM-xfs --size 24GiB --format raw --tty=false" "$log" &&
   grep -qx "disk create $VM-wal --size 16GiB --format raw --tty=false" "$log" &&
   grep -qx "disk create $VM-zfs --size 40GiB --format raw --tty=false" "$log" &&
+  grep -qx "disk create $VM-btrfs --size 32GiB --format raw --tty=false" "$log" &&
   grep -q "^create --name=$VM --tty=false .*/lima.yaml$" "$log" && grep -qx "stop $VM" "$log" &&
   [ -e "$tmp/vm-clean/ff/provisioned" ] && grep -qx "bench args:" "$tmp/vm-clean/results/console.log" &&
   grep -q "fake bench" "$tmp/vm-clean/results/console.log" && [ ! -e "$tmp/vm-clean/results.incoming" ] &&
@@ -256,7 +261,7 @@ sed -i '' "s/$VM-wal/$VM-log/" "$slice/vm/disks.conf"
 run conf-names "$done" --quick
 s=$?
 git -C "$repo" checkout -q -- .
-grep -q "refusing to run: lima.yaml names the disks $VM-xfs,$VM-wal,$VM-zfs, but vm/disks.conf $VM-xfs,$VM-log,$VM-zfs," \
+grep -q "refusing to run: lima.yaml names the disks $VM-xfs,$VM-wal,$VM-zfs,$VM-btrfs, but vm/disks.conf $VM-xfs,$VM-log,$VM-zfs,$VM-btrfs," \
   "$tmp/out-conf-names" && ! changed conf-names
 expect "lima.yaml and vm/disks.conf naming different disks refused before the VM" 2 "$s" $?
 
@@ -272,9 +277,10 @@ run listfail "$done" --quick
 s=$?
 grep -q "refusing to run: limactl list -q failed" "$tmp/out-listfail" && ! changed listfail
 expect "machine listing that fails refused, nothing made or started" 2 "$s" $?
-for arm in "shape-cpus|2 4294967296 21474836480 vz aarch64 true $VM-xfs,$VM-wal,$VM-zfs," \
-           "shape-plain|4 4294967296 21474836480 vz aarch64 false $VM-xfs,$VM-wal,$VM-zfs," \
-           "shape-disks|4 4294967296 21474836480 vz aarch64 true $VM-xfs,$VM-zfs,"; do
+for arm in "shape-cpus|2 4294967296 21474836480 vz aarch64 true $VM-xfs,$VM-wal,$VM-zfs,$VM-btrfs," \
+           "shape-plain|4 4294967296 21474836480 vz aarch64 false $VM-xfs,$VM-wal,$VM-zfs,$VM-btrfs," \
+           "shape-disks|4 4294967296 21474836480 vz aarch64 true $VM-xfs,$VM-wal,$VM-zfs," \
+           "shape-disks-wal|4 4294967296 21474836480 vz aarch64 true $VM-xfs,$VM-zfs,$VM-btrfs,"; do
   name=${arm%%|*}
   vm_exists "$name" "${arm#*|}"; all_disks "$name" "$VM"
   run "$name" "$done" --quick
@@ -284,7 +290,7 @@ for arm in "shape-cpus|2 4294967296 21474836480 vz aarch64 true $VM-xfs,$VM-wal,
   expect "machine of another shape refused, not changed or started ($name)" 2 "$s" $?
 done
 mkdir -p "$tmp/vm-shape-created/lima"
-echo "4 2147483648 21474836480 vz aarch64 true $VM-xfs,$VM-wal,$VM-zfs," > "$tmp/vm-shape-created/lima/create-shape"
+echo "4 2147483648 21474836480 vz aarch64 true $VM-xfs,$VM-wal,$VM-zfs,$VM-btrfs," > "$tmp/vm-shape-created/lima/create-shape"
 run shape-created "$done" --quick
 s=$?
 grep -q "refusing to run: $VM has cpus, memory and disk (bytes), VM type, arch, plain and disks '4 2147483648 " "$tmp/out-shape-created" &&
@@ -294,17 +300,26 @@ for arm in "disk-size|$VM-wal 8 raw $VM" "disk-format|$VM-wal 16 qcow2 $VM" "dis
   name=${arm%%|*}
   read -r dname gib fmt inst <<<"${arm#*|}"
   vm_exists "$name"; disk "$name" "$VM-xfs" 24 raw "$VM"; disk "$name" "$dname" "$gib" "$fmt" "$inst"; disk "$name" "$VM-zfs" 40 raw "$VM"
+  disk "$name" "$VM-btrfs" 32 raw "$VM"
   run "$name" "$done" --quick
   s=$?
   grep -q "refusing to run: the disk $dname has size, format and machine '$((gib * GIB)) $fmt $inst'" "$tmp/out-$name" &&
     ! changed "$name"
   expect "data disk of another size, format or machine refused, not changed ($name)" 2 "$s" $?
 done
+# the last disk of vm/disks.conf, Btrfs's, checked as the others
+vm_exists disk-btrfs; disk disk-btrfs "$VM-xfs" 24 raw "$VM"; disk disk-btrfs "$VM-wal" 16 raw "$VM"
+disk disk-btrfs "$VM-zfs" 40 raw "$VM"; disk disk-btrfs "$VM-btrfs" 16 raw "$VM"
+run disk-btrfs "$done" --quick
+s=$?
+grep -q "refusing to run: the disk $VM-btrfs has size, format and machine '$((16 * GIB)) raw $VM'" "$tmp/out-disk-btrfs" &&
+  ! changed disk-btrfs
+expect "Btrfs data disk of another size refused, not changed" 2 "$s" $?
 
-# exit 10: the provisioning, or its checks of ZFS and XFS, failed; no bench ran
+# exit 10: the provisioning, or its checks of ZFS, XFS and Btrfs, failed; no bench ran
 PROV="echo refusing the run: modprobe zfs failed >&2; exit 1" run provision "echo fake bench; $done" --quick
 s=$?
-grep -q "the provisioning or a check of ZFS or XFS in the VM failed (above); nothing was measured" "$tmp/out-provision" &&
+grep -q "the provisioning or a check of ZFS, XFS or Btrfs in the VM failed (above); nothing was measured" "$tmp/out-provision" &&
   grep -q "refusing the run: modprobe zfs failed" "$tmp/out-provision" && [ ! -e "$tmp/vm-provision/ff/out" ] &&
   [ ! -e "$tmp/vm-provision/results-quick" ] && [ ! -e "$tmp/vm-provision/results-quick.incoming" ] &&
   grep -qx "stop $VM" "$tmp/vm-provision/lima/log"
@@ -320,6 +335,13 @@ s=$?
 grep -qx "bench args:--quick" "$tmp/vm-none/results-quick/console.log" && [ ! -e "$tmp/vm-none/results-quick.incoming" ] &&
   [ ! -e "$tmp/vm-none/results" ]
 expect "control: no sleep, a quick run given --quick, output accepted in results-quick/" 0 "$s" $?
+# exit 3 for a sleep log that cannot be read: it cannot show there was no sleep
+PMLOG="$tmp/no-such-pmset-log" run pmlog-unreadable "echo fake bench; $done" --quick
+s=$?
+staged_only "$tmp/vm-pmlog-unreadable" && grep -q "pmset -g log could not be read" "$tmp/out-pmlog-unreadable" &&
+  grep -q "^host sleep entries between start and end: unknown (pmset -g log failed)$" \
+    "$tmp/vm-pmlog-unreadable/results-quick.incoming/host.txt"
+expect "unreadable host sleep log rejected, output only in staging" 3 "$s" $?
 
 # exit 4, its control inside a longer limit, and exit 3 when a sleep accompanies
 # the passed limit. The bench records the TERM run.sh sends its process group

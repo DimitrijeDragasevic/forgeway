@@ -17,7 +17,8 @@ import filesystems as FS  # noqa: E402
 import test_figures as TF  # noqa: E402
 
 ZFS_ROOT = {"mountpoint": "/mnt/ff-zfs", "mounted": "yes", "recordsize": "131072", "compression": "off", "atime": "off",
-            "sync": "standard", "logbias": "latency", "primarycache": "all", "copies": "1", "dedup": "off",
+            "sync": "standard", "logbias": "latency", "primarycache": "all", "copies": "1", "redundant_metadata": "all",
+            "dedup": "off",
             "checksum": "on", "xattr": "sa"}
 
 
@@ -34,6 +35,9 @@ class Host:
         self.mounted = set()
         self.disk_mounts = {}
         self.findmnt = {m: "xfs rw,noatime,attr2,inode64,logbufs=8,logbsize=32k,noquota" for m in FS.XFS_MOUNTS.values()}
+        self.findmnt[FS.BTRFS_MNT] = "btrfs rw,noatime,max_inline=0,discard=async,space_cache=v2,subvolid=5,subvol=/"
+        self.btrfs_df = TF.btrfs_df(0, 114688)
+        self.fails = set()     # (command,) or (command, last argument): answered with exit 1
         self.info = {m: TF.XFS_INFO for m in FS.XFS_MOUNTS.values()}
         self.prealloc_rc = 0
         self.pool = {"health": "ONLINE", "ashift": "12", "cachefile": "none"}
@@ -53,6 +57,8 @@ class Host:
         self.calls.append(args)
         ok = lambda out="": SimpleNamespace(returncode=0, stdout=out, stderr="")
         a = args
+        if (a[0],) in self.fails or (a[0], a[-1]) in self.fails:
+            return SimpleNamespace(returncode=1, stdout="", stderr=f"{a[0]}: failed in this test")
         if a[0] == "modprobe":
             return SimpleNamespace(returncode=self.modprobe_rc, stdout="", stderr="modprobe: FATAL: Module zfs not found")
         if a[:2] == ["zfs", "version"]:
@@ -73,6 +79,8 @@ class Host:
             return SimpleNamespace(returncode=self.prealloc_rc, stdout="", stderr="prealloc: Inappropriate ioctl")
         if a[:2] == ["zpool", "get"]:
             return ok("".join(f"{k}\t{v}\n" for k, v in self.pool.items()))
+        if a[:3] == ["btrfs", "filesystem", "df"]:
+            return ok(self.btrfs_df)
         if a[:2] == ["zfs", "get"]:
             return ok("".join(f"{k}\t{v}\n" for k, v in self.root.items()))
         return ok()
@@ -85,20 +93,25 @@ class Host:
 
 
 class Prepare(unittest.TestCase):
-    def test_makes_both_xfs_filesystems_and_the_pool_on_their_own_disks_and_checks_them(self):
+    def test_makes_both_xfs_filesystems_btrfs_and_the_pool_on_their_own_disks_and_checks_them(self):
         h = Host()
         lines = h.prepare()
-        self.assertEqual([c[-1] for c in h.ran("wipefs")], ["/dev/vdb", "/dev/vdc", "/dev/vdd"])
+        self.assertEqual([c[-1] for c in h.ran("wipefs")], ["/dev/vdb", "/dev/vdc", "/dev/vdd", "/dev/vde"])
         self.assertEqual(h.ran("mkfs.xfs"), [["mkfs.xfs", "-f", "-q", "-m", "reflink=1,rmapbt=0", "-b", "size=4096", d]
                                              for d in ("/dev/vdb", "/dev/vdc")])
+        # database-fork's Btrfs: one copy of data and of metadata, no inline data, noatime, no compression
+        self.assertEqual(h.ran("mkfs.btrfs"), [["mkfs.btrfs", "-q", "-f", "-L", "mfbtrfs", "-m", "single", "-d", "single",
+                                                "/dev/vde"]])
         self.assertEqual(h.ran("mount"), [["mount", "-o", "noatime", "/dev/vdb", "/mnt/ff-xfs"],
-                                          ["mount", "-o", "noatime", "/dev/vdc", "/mnt/ff-wal"]])
+                                          ["mount", "-o", "noatime", "/dev/vdc", "/mnt/ff-wal"],
+                                          ["mount", "-o", "noatime,max_inline=0", "/dev/vde", "/mnt/ff-btrfs"]])
         create = h.ran("zpool", "create")[0]
         for opt in ("ashift=12", "cachefile=none", "compression=off", "atime=off", "mountpoint=/mnt/ff-zfs"):
             self.assertIn(opt, create)
         self.assertEqual(create[-2:], ["mfff", "/dev/vdd"])
         self.assertEqual(h.ran("sh"), [["sh", "-c", f"echo {FS.ARC_MAX} > {FS.ARC_PARAM}"]])
-        self.assertEqual([c[-1] for c in h.ran("chown", "501:20")], ["/mnt/ff-xfs", "/mnt/ff-wal", "/mnt/ff-zfs"])
+        self.assertEqual([c[-1] for c in h.ran("chown", "501:20")], ["/mnt/ff-xfs", "/mnt/ff-wal", "/mnt/ff-zfs",
+                                                                      "/mnt/ff-btrfs"])
         # the checks come after everything is made, and the chown after the checks
         order = [c[0] for c in h.calls]
         self.assertLess(max(i for i, c in enumerate(order) if c == "zpool" and h.calls[i][1] == "create"),
@@ -106,16 +119,19 @@ class Prepare(unittest.TestCase):
         self.assertLess(max(i for i, c in enumerate(order) if c == "findmnt"), order.index("chown"))
         self.assertIn("zfs userland 2.2.2-0ubuntu9.5, kernel module 2.2.2-0ubuntu9.4", lines)
         self.assertTrue(any("reflink=1 rmapbt=0" in ln for ln in lines), lines)
+        self.assertIn("/mnt/ff-btrfs: btrfs, mount options rw,noatime,max_inline=0,discard=async,space_cache=v2,"
+                      "subvolid=5,subvol=/, data=single metadata=single system=single", lines)
+        self.assertTrue(any("redundant_metadata=all" in ln for ln in lines), lines)
 
     def test_removes_what_an_earlier_run_left_before_wiping(self):
         h = Host()
         h.pools = "mfff\n"
-        h.mounted = {"/mnt/ff-xfs", "/mnt/ff-wal"}
+        h.mounted = {"/mnt/ff-xfs", "/mnt/ff-wal", "/mnt/ff-btrfs"}
         h.prepare()
         first_wipe = next(i for i, c in enumerate(h.calls) if c[0] == "wipefs")
         destroy = h.calls.index(["zpool", "destroy", "-f", "mfff"])
         umounts = [i for i, c in enumerate(h.calls) if c[0] == "umount"]
-        self.assertEqual(len(umounts), 2)
+        self.assertEqual([h.calls[i][-1] for i in umounts], ["/mnt/ff-xfs", "/mnt/ff-wal", "/mnt/ff-btrfs"])
         self.assertLess(max([destroy, *umounts]), first_wipe)
 
     def test_leaves_alone_a_pool_of_another_name(self):
@@ -140,7 +156,9 @@ class Refusals(unittest.TestCase):
         return h
 
     def test_a_missing_command(self):
-        self.refused(lambda h: h.missing.add("xfs_spaceman"), "missing commands: xfs_spaceman", wiped=False)
+        for t in ("xfs_spaceman", "mkfs.btrfs", "btrfs"):
+            with self.subTest(t=t):
+                self.refused(lambda h: h.missing.add(t), f"missing commands: {t} ", wiped=False)
 
     def test_the_zfs_module_does_not_load(self):
         self.refused(lambda h: setattr(h, "modprobe_rc", 1), "modprobe zfs", wiped=False)
@@ -157,7 +175,7 @@ class Refusals(unittest.TestCase):
                      "0 disks of 40 GiB for zfs", wiped=False)
 
     def test_two_disks_of_one_size(self):
-        self.refused(lambda h: setattr(h, "lsblk", TF.LSBLK + "vde 17179869184 disk\n"), "2 disks of 16 GiB for wal",
+        self.refused(lambda h: setattr(h, "lsblk", TF.LSBLK + "vdf 17179869184 disk\n"), "2 disks of 16 GiB for wal",
                      wiped=False)
 
     def test_a_data_disk_mounted_elsewhere(self):
@@ -181,6 +199,38 @@ class Refusals(unittest.TestCase):
 
     def test_not_xfs_at_all(self):
         self.refused(lambda h: h.findmnt.update({"/mnt/ff-wal": "ext4 rw,noatime"}), "not a mounted XFS filesystem")
+
+    def test_btrfs_mounted_with_atime(self):
+        self.refused(lambda h: h.findmnt.update({FS.BTRFS_MNT: "btrfs rw,relatime,max_inline=0"}), "without noatime")
+
+    def test_btrfs_without_max_inline_0(self):
+        """Inline data sits in metadata, so the data and metadata figures would not be database-fork's."""
+        self.refused(lambda h: h.findmnt.update({FS.BTRFS_MNT: "btrfs rw,noatime,space_cache=v2"}),
+                     "mounted without max_inline=0")
+
+    def test_btrfs_with_compression(self):
+        for opt in ("compress=zstd:3", "compress-force=lzo"):
+            with self.subTest(opt=opt):
+                self.refused(lambda h: h.findmnt.update({FS.BTRFS_MNT: f"btrfs rw,noatime,max_inline=0,{opt}"}),
+                             f"mounted with {opt}")
+
+    def test_btrfs_chunks_not_single(self):
+        """A DUP profile keeps two copies, which would double a figure against database-fork's."""
+        for kind in ("Data", "Metadata", "System"):
+            with self.subTest(kind=kind):
+                self.refused(lambda h: setattr(h, "btrfs_df", TF.btrfs_df(0, 114688).replace(f"{kind}, single",
+                                                                                              f"{kind}, DUP")),
+                             f"{kind} is DUP, not single")
+
+    def test_btrfs_df_unreadable(self):
+        self.refused(lambda h: setattr(h, "btrfs_df", "ERROR: not a btrfs filesystem\n"), "no Data line")
+
+    def test_not_btrfs_at_all(self):
+        self.refused(lambda h: h.findmnt.update({FS.BTRFS_MNT: "ext4 rw,noatime"}), "not a mounted Btrfs filesystem")
+
+    def test_mkfs_btrfs_or_its_mount_fails(self):
+        self.refused(lambda h: h.fails.add(("mkfs.btrfs",)), "mkfs.btrfs on the btrfs disk failed")
+        self.refused(lambda h: h.fails.add(("mount", FS.BTRFS_MNT)), "mount /mnt/ff-btrfs failed")
 
     def test_xfs_spaceman_cannot_drop_preallocations(self):
         self.refused(lambda h: setattr(h, "prealloc_rc", 1), "xfs_spaceman prealloc")

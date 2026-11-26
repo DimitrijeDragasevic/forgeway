@@ -32,8 +32,9 @@ def must(sh, args):
 class Xfs:
     """An XFS filesystem. Its reading: alloc (the free-space btrees' count, the headline) and df (statfs, the
     cross-check). Settling writes back every dirty page (sync), then drops the speculative preallocations past
-    the end of files and the CoW fork reservations, which hold blocks no file's data uses (prealloc -s), and syncs
-    again; statfs then also pushes the deferred inode frees."""
+    the end of files and the CoW fork reservations, which hold blocks no file's data uses (prealloc -s, which also
+    flushes the background inode garbage collection and waits for it, so deferred inode frees are done), and syncs
+    again."""
     kind = "xfs"
 
     def __init__(self, mnt, sh=sh_default, statvfs=os.statvfs, sync=os.sync):
@@ -53,12 +54,12 @@ class Xfs:
             raise Unsettled(f"{self.mnt}: {e}")
 
     def settle(self):
-        """Returns the bytes the dropped preallocations freed."""
+        """Returns the bytes freed while prealloc -s ran: the dropped preallocations, and any deferred inode frees it
+        waited for."""
         self.sync()
         before = self.read()["alloc"]
         must(self.sh, ["xfs_spaceman", "-c", "prealloc -s", self.mnt])
         self.sync()
-        self.statvfs(self.mnt)
         return before - self.read()["alloc"]
 
     def exclusive(self, paths, run=None):
@@ -132,6 +133,46 @@ class Zfs:
             return F.int_values(must(self.sh, ["zfs", "get", "-Hp", "-o", "property,value", ",".join(names), name]), names)
         except F.Unreadable as e:
             raise Unsettled(f"{name}: {e}")
+
+
+class Btrfs:
+    """A Btrfs filesystem, read as database-fork read it. Its reading: alloc (the headline), the used bytes of the
+    data chunks (data) plus those of the metadata and system chunks (meta), from btrfs filesystem df. Settling
+    writes back every dirty page and commits the transaction (sync, btrfs filesystem sync), waits until deleted
+    subvolumes are cleaned up (btrfs subvolume sync), and does both again."""
+    kind = "btrfs"
+
+    def __init__(self, mnt, sh=sh_default, sync=os.sync):
+        self.mnt, self.sh, self.sync = mnt, sh, sync
+
+    def read(self):
+        try:
+            return F.btrfs_reading(must(self.sh, ["btrfs", "filesystem", "df", "-b", self.mnt]))
+        except F.Unreadable as e:
+            raise Unsettled(f"{self.mnt}: {e}")
+
+    def fs_sync(self):
+        self.sync()
+        must(self.sh, ["btrfs", "filesystem", "sync", self.mnt])
+
+    def settle(self):
+        """Returns 0: a Btrfs settle frees nothing a file holds."""
+        self.fs_sync()
+        must(self.sh, ["btrfs", "subvolume", "sync", self.mnt])
+        self.fs_sync()
+        return 0
+
+    def exclusive(self, paths):
+        """Bytes in paths no other file or subvolume shares (btrfs filesystem du, its Exclusive column). Symbolic
+        links are left out."""
+        paths = [p for p in paths if not os.path.islink(p)]
+        if not paths:
+            raise Unsettled("btrfs filesystem du: no paths to read")
+        try:
+            return {"exclusive": F.btrfs_du_exclusive(
+                must(self.sh, ["btrfs", "filesystem", "du", "-s", "--raw", *paths]), paths)}
+        except F.Unreadable as e:
+            raise Unsettled(str(e))
 
 
 def stable_reading(data, wal, before_try, tries=READ_TRIES, pause=READ_PAUSE_S, sleep=time.sleep, log=print):

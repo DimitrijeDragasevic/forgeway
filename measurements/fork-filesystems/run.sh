@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Fork-filesystems measurement. Runs everything inside the Lima VM
 # mf-fork-filesystems (created from lima.yaml on first use, reused after, with
-# its three data disks from vm/disks.conf) and brings the raw output back.
+# its four data disks from vm/disks.conf) and brings the raw output back.
 # Nothing is installed on the host and no host directory is mounted in the VM:
 # the tracked files go in and the results come out through limactl shell.
 #
-#   run.sh           full run: pgbench-1gb, 5 repetitions (time limit 3 hours) -> results/
+#   run.sh           full run: pgbench-1gb, 5 repetitions (time limit 5 hours) -> results/
 #   run.sh --quick   every unit on a small subject, 2 repetitions (limit 40 min) -> results-quick/
 #
 # Either form works from any directory. The VM is stopped when the script ends,
@@ -16,9 +16,9 @@
 # mains power, with uncommitted changes, or whose first census of the host's
 # virtual machines failed; lima.yaml and vm/disks.conf naming different disks;
 # a VM or a data disk whose shape is not the one asked for; limactl or jq
-# missing); 10 the provisioning in the VM or one of its checks of ZFS and XFS
-# failed, so nothing was measured; 3 the host slept during the run; 4 the bench
-# passed the time limit; 5 the code in the VM is not the code hashed on the
+# missing); 10 the provisioning in the VM or one of its checks of ZFS, XFS and
+# Btrfs failed, so nothing was measured; 3 the host slept during the run, or
+# pmset -g log could not be read; 4 the bench passed the time limit; 5 the code in the VM is not the code hashed on the
 # host, before or after the bench; 8 the output could not be copied out of the
 # VM; 7 the bench did not finish (an exit status other than 0 or 1, or no
 # summary.json); 6 the output names the local user; 9 (a full run only) the
@@ -53,7 +53,7 @@ fi
 VM=mf-fork-filesystems
 QUICK=
 DEST=results
-LIMIT_S=10800 # the bench is abandoned after this long
+LIMIT_S=18000 # the bench is abandoned after this long
 case "${1:-}" in
   "") ;;
   --quick) QUICK=--quick DEST=results-quick LIMIT_S=2400 ;;
@@ -227,11 +227,11 @@ if [ "$GUEST_BEFORE" != "$SRC_HASH" ]; then
   echo "the files in the VM do not match the source hash ($GUEST_BEFORE against $SRC_HASH); nothing was run" >&2
   exit 5
 fi
-# The packages, then the checks that ZFS and XFS are what the measurement
+# The packages, then the checks that ZFS, XFS and Btrfs are what the measurement
 # needs (vm/filesystems.py): a failure refuses the run, and no filesystem is
 # ever left out of it.
 if ! in_vm "$PROVISION"; then
-  echo "the provisioning or a check of ZFS or XFS in the VM failed (above); nothing was measured" >&2
+  echo "the provisioning or a check of ZFS, XFS or Btrfs in the VM failed (above); nothing was measured" >&2
   exit 10
 fi
 
