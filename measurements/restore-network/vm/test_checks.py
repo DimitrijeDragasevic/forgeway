@@ -353,6 +353,33 @@ class HeldConnection(Base):
         self.assertMissing("tcp case=dbext variant=stale group=single mode=pool run=1 copy=1: the forked database's "
                            "state was not read")
 
+    def test_a_retry_without_the_forks_count_after_the_call_is_not_judged(self):
+        # A call applied twice cannot be ruled out, so it is not remedy_ok.
+        self.rec(variant="retry")["fork_after"] = None
+        self.assertEqual(outcomes(self.recs, "tcp", variant="retry"), [None, "remedy_ok"])
+        self.assertMissing("the forked database's state was not read")
+
+    def test_a_retry_without_the_forks_count_before_the_call_is_not_judged(self):
+        self.rec(variant="retry")["fork_before"] = None
+        self.assertEqual(outcomes(self.recs, "tcp", variant="retry"), [None, "remedy_ok"])
+
+    def test_a_stale_failure_without_the_forks_count_after_the_call_is_not_judged(self):
+        # A call the database applied although the guest saw an error cannot be ruled out.
+        self.rec()["fork_after"] = None
+        self.assertEqual(outcomes(self.recs, "tcp", variant="stale"), [None, "reset"])
+
+    def test_cosnap_without_the_snapshots_database_value_is_not_judged(self):
+        fx.find(self.recs, kind="tcp_source", case="dbin")["snapshot_value"] = None
+        self.assertEqual(outcomes(self.recs, "tcp", variant="cosnap"), [None, None])
+        self.assertMissing("tcp case=dbin variant=cosnap group=single mode=pool run=1 copy=1: the database's value "
+                           "at the snapshot was not read")
+
+    def test_side_by_side_copies_without_the_snapshots_database_value_are_not_judged(self):
+        fx.find(self.recs, kind="tcp_independence")["snapshot_value"] = None
+        _, rows = analyse(self.recs)
+        self.assertIsNone(rows["independence"][0][1])
+        self.assertMissing("tcp_independence case=dbin: the database's value at the snapshot was not read")
+
     def test_a_side_by_side_copy_without_an_answer_to_its_call_is_a_missing_reading(self):
         fx.find(self.recs, kind="tcp_independence")["copies"][1]["call"] = {"ok": False, "reply": None}
         self.assertMissing("copy 2 did not answer its database call")

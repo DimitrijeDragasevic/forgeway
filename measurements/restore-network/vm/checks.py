@@ -226,11 +226,19 @@ def tcp_outcome(rep, r, src):
         rep.fail(w, msg)
     if bad:
         return None
+    # Every outcome is judged against the snapshot's value and, for dbext, the
+    # forked database's count before and after the call: without them a call
+    # applied unseen or twice cannot be ruled out, so it is not judged.
+    if not isinstance(snap, int):
+        rep.miss(w, "the database's value at the snapshot was not read")
+        return None
     kinds = [a.get("kind") for a in call.get("attempts") or [] if a.get("kind")]
     if case == "dbext":
-        fb, fa = r.get("fork_before") or {}, r.get("fork_after") or {}
+        fb, fa = r.get("fork_before"), r.get("fork_after")
+        if not fb or not fa:
+            return None
         if not ok:
-            if fa and fb and fa.get("value") != fb.get("value"):
+            if fa.get("value") != fb.get("value"):
                 return "applied_unseen"
             return "failed_" + (kinds[-1] if kinds else "other") if variant == "retry" else (kinds[-1] if kinds
                                                                                                else "other")
@@ -265,6 +273,9 @@ def check_independence(rep, r):
         values.append(call["reply"]["value"])
     if len(values) != 2:
         rep.fail(w, f"{len(values)} copies, not 2")
+        return None
+    if not isinstance(snap, int):
+        rep.miss(w, "the database's value at the snapshot was not read")
         return None
     if values != [snap + 1, snap + 1]:
         rep.fail(w, f"the copies' databases answered {values}, not {snap + 1} each: they share a database")
