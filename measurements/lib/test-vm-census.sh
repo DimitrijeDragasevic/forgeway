@@ -4,8 +4,11 @@
 # Each case takes samples of a made-up host and checks the reasons and the report: the pass case, each reject reason
 # (a VM that appeared, the other VMs over the limit, a failed sample), the limit's boundary, how the own VM is told
 # apart, a host with no VM at all, a VM that ends between the listing and the lsof read, the joining of a short last
-# interval, and that the report names no process, path, other instance or user. CPU loads are set as
-# shares of the limit that vm-census.sh prints, so a change of the limit needs no change here. Exits 1 if any fails.
+# interval, and that the report names no process, path, other instance or user. Then several own machines (one
+# starting between or during samples, seen before it holds its disk, stopped before the end, far over the limit), and
+# the refusal of a malformed own list. With one own machine, every check also compares the samples, reasons and report
+# with those of the helper at 24646ee, read from git. CPU loads are set as shares of the limit that vm-census.sh
+# prints, so a change of the limit needs no change here. Exits 1 if any fails.
 set -uo pipefail
 CENSUS="$(cd "$(dirname "$0")" && pwd)/vm-census.sh"
 W=$(mktemp -d "${TMPDIR:-/tmp}/vm-census-test.XXXXXX")
@@ -27,9 +30,9 @@ done < "$SIM/vms"
 EOF
 # lsof -t FILE: the pids that hold FILE open by the "pid file" lines of $SIM/open; like lsof, exit 1 when none does.
 # When $SIM/end-at-lsof names a pid, that VM ends just before the read (after the census listed it): it leaves
-# $SIM/vms and $SIM/open, and the own machine reads Stopped. When $SIM/start-at-lsof holds "pid start rate rss", the
-# own VM starts just before the read (after the census listed the processes without it): it joins $SIM/vms, holds
-# LIMA_HOME/mf-x/disk, and the own machine reads Running.
+# $SIM/vms and $SIM/open, and the own machine reads Stopped. When $SIM/start-at-lsof holds "pid start rate rss
+# [name]", that own machine (mf-x when no name is given) starts just before the first lsof read of the sample (after
+# the census listed the processes without it): it joins $SIM/vms, holds LIMA_HOME/name/disk, and reads Running.
 cat > "$W/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = -t ] && [ $# = 2 ] || { echo "lsof stand-in: unexpected $*" >&2; exit 2; }
@@ -39,9 +42,9 @@ if [ -e "$SIM/end-at-lsof" ]; then
   sed -i '' "s/^mf-x|[A-Za-z]*|/mf-x|Stopped|/" "$SIM/lima"
 fi
 if [ -e "$SIM/start-at-lsof" ]; then
-  read -r p s r m < "$SIM/start-at-lsof"; rm "$SIM/start-at-lsof"
-  echo "$p $s 1000 $r $m" >> "$SIM/vms"; echo "$p $LIMA_HOME/mf-x/disk" >> "$SIM/open"
-  sed -i '' "s/^mf-x|[A-Za-z]*|/mf-x|Running|/" "$SIM/lima"
+  read -r p s r m n < "$SIM/start-at-lsof"; rm "$SIM/start-at-lsof"; n=${n:-mf-x}
+  echo "$p $s 1000 $r $m" >> "$SIM/vms"; echo "$p $LIMA_HOME/$n/disk" >> "$SIM/open"
+  sed -i '' "s/^$n|[A-Za-z]*|/$n|Running|/" "$SIM/lima"
 fi
 out=$(awk -v f="$2" '$2 == f {print $1}' "$SIM/open")
 [ -n "$out" ] || exit 1
@@ -63,13 +66,21 @@ chmod +x "$W/bin/"*
 D=/Users/someone-private
 export PATH="$W/bin:$PATH" SIM LIMA_HOME=$D/.lima
 export VMX=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
-fails=0
+fails=0 same=0
+# The helper before own machine lists (24646ee): with one own machine, the current one must give its output byte for
+# byte. A change meant to alter that output moves this reference to the commit that made it.
+OLD=$W/vm-census-24646ee.sh
+if ! git -C "$(dirname "$CENSUS")" show 24646ee:measurements/lib/vm-census.sh > "$OLD" 2>/dev/null; then
+  echo "FAILED: vm-census.sh at 24646ee cannot be read from git, so the single-machine output is not compared"
+  OLD=; fails=$((fails + 1))
+fi
 
 # The made-up host: the own VM mf-x (pid 500, 4 cores busy) under ~/.lima/mf-x, and three other VMs started days
 # before, at 0.7 of the limit together: 701 is another Lima instance whose name extends the own one (mf-x2), so that a
 # match on the directory without its "/" would take it; 702 and 703 hold files elsewhere.
 fresh() {
-  rm -rf "$SIM"; mkdir -p "$SIM"; echo 1800000000 > "$SIM/clock"; : > "$W/samples"
+  OWNS=mf-x
+  rm -rf "$SIM"; mkdir -p "$SIM"; echo 1800000000 > "$SIM/clock"; : > "$W/samples"; : > "$W/samples.old"
   printf '%s\n' "mf-x|Running|$D/.lima/mf-x" "mf-x2|Running|$D/.lima/mf-x2" "privatebox|Running|$D/.colima/_lima/privatebox" > "$SIM/lima"
   : > "$SIM/vms"; vm 500 1799990000 4 4194304; vm 701 1799200000 "$(share 0.2)" 307200; vm 702 1799000000 "$(share 0.3)" 1843200
   vm 703 1799100000 "$(share 0.2)" 204800
@@ -81,17 +92,39 @@ vm() { echo "$1 $2 1000 $3 $4" >> "$SIM/vms"; }                             # pi
 gone() { awk -v p="$1" '$1 != p' "$SIM/vms" > "$SIM/v"; mv "$SIM/v" "$SIM/vms"; }
 rate() { awk -v p="$1" -v r="$2" '$1 == p {$4 = r} {print}' "$SIM/vms" > "$SIM/v"; mv "$SIM/v" "$SIM/vms"; }
 unheld() { awk -v p="$1" '$1 != p' "$SIM/open" > "$SIM/o"; mv "$SIM/o" "$SIM/open"; }
-state() { sed -i '' "s/^mf-x|[A-Za-z]*|/mf-x|$1|/" "$SIM/lima"; }
+state() { sed -i '' "s/^${2:-mf-x}|[A-Za-z]*|/${2:-mf-x}|$1|/" "$SIM/lima"; }  # state [machine, mf-x by default]
 # the clock moves N seconds, and each VM spends its rate times N of CPU time
 tick() {
   echo $(( $(cat "$SIM/clock") + $1 )) > "$SIM/clock"
   awk -v n="$1" '{ $3 = sprintf("%.2f", $3 + $4 * n) } {print}' "$SIM/vms" > "$SIM/v"; mv "$SIM/v" "$SIM/vms"
 }
-sample() { bash "$CENSUS" sample mf-x >> "$W/samples"; }
+# One sample of the made-up host, with the own machines $OWNS. With a single own machine, the helper as it was before
+# it took a list of them (at 24646ee) samples the same host state too, into samples.old, and check() compares the two.
+sample() {
+  if [ -n "$OLD" ] && [ "$OWNS" = mf-x ]; then
+    rm -rf "$SIM.0"; cp -Rp "$SIM" "$SIM.0"
+    bash "$OLD" sample mf-x >> "$W/samples.old"
+    rm -rf "$SIM"; mv "$SIM.0" "$SIM"
+  fi
+  bash "$CENSUS" sample "$OWNS" >> "$W/samples"
+}
+# a single own machine: the samples, the reasons, the report and its exit as at 24646ee, byte for byte
+same_as_before() { # reasons, report exit
+  local got rc
+  [ -n "$OLD" ] && [ "$OWNS" = mf-x ] || return 0
+  got=$(bash "$OLD" reasons mf-x "$W/samples"); bash "$OLD" report mf-x "$W/samples" > "$W/report.old"; rc=$?
+  if cmp -s "$W/samples.old" "$W/samples" && [ "$got" = "$1" ] && [ "$rc" = "$2" ] && cmp -s "$W/report.old" "$W/report"; then
+    same=$((same + 1))
+  else
+    echo "FAILED: $name: a single own machine gives other output than at 24646ee"
+    diff "$W/samples.old" "$W/samples" | sed 's/^/    /'; diff "$W/report.old" "$W/report" | sed 's/^/    /'; fails=$((fails + 1))
+  fi
+}
 check() { # description, wanted reasons, wanted report exit
-  local got rc; got=$(bash "$CENSUS" reasons mf-x "$W/samples"); bash "$CENSUS" report mf-x "$W/samples" > "$W/report"; rc=$?
+  local got rc; got=$(bash "$CENSUS" reasons "$OWNS" "$W/samples"); bash "$CENSUS" report "$OWNS" "$W/samples" > "$W/report"; rc=$?
   if [ "$got" = "$2" ] && [ "$rc" = "$3" ]; then echo "ok: $name: $1"
   else echo "FAILED: $name: $1: reasons \"$got\" exit $rc, wanted \"$2\" exit $3"; sed 's/^/    /' "$W/report"; fails=$((fails + 1)); fi
+  same_as_before "$got" "$rc"
 }
 expect() { if eval "$1"; then :; else echo "  FAILED: $name: $1"; sed 's/^/    /' "$W/report" "$W/samples"; fails=$((fails + 1)); fi; }
 
@@ -224,4 +257,56 @@ check "10 s at 3 times the limit" "other-vm-cpu" 1
 name=not-mf; fresh; bash "$CENSUS" sample privatebox > /dev/null 2>&1; rc=$?
 if [ "$rc" = 2 ]; then echo "ok: $name: a VM not named mf-* is refused"; else echo "FAILED: $name: exit $rc, wanted 2"; fails=$((fails + 1)); fi
 
+# Several own machines (a slice that starts load machines beside its own): mf-x as above, and mf-y, stopped at the
+# start, whose process 600 holds LIMA_HOME/mf-y/disk once it runs.
+fresh2() { fresh; OWNS=mf-x,mf-y; echo "mf-y|Stopped|$D/.lima/mf-y" >> "$SIM/lima"; }
+starty() { vm 600 "$(( $(cat "$SIM/clock") - 5 ))" "$1" 2097152; echo "600 $D/.lima/mf-y/disk" >> "$SIM/open"; state Running mf-y; }
+# the second own machine starts between two samples: not new, its own line names it, its CPU is reported, not judged
+name=own-list-started-between; fresh2; sample; tick 30; starty 3; sample; tick 30; sample
+check "a second own machine started between samples" "" 0
+expect '[ "$(grep -c "^vm 600 .* own mf-y$" $W/samples)" = 2 ] && [ "$(grep -c "^vm 500 .* own mf-x$" $W/samples)" = 3 ]'
+expect 'grep -q "^  new since the start (not the own VM): none$" $W/report && grep -q "; mf-x 4.000 core 4096 MiB; mf-y 3.000 core 2048 MiB$" $W/report'
+expect 'grep -q "^  at the start: mf-x (own) started [^,]*, other VM 1 " $W/report'
+expect '! grep -Eq "(^|[^0-9])(500|600|701|702|703)([^0-9]|$)|/|privatebox|mf-x2|someone|ocker|olima" $W/report'
+# no own machine's CPU counts toward the limit: both far over it, the other VMs idle
+name=own-list-load-not-counted; fresh2; rate 500 14; rate 701 0; rate 702 0; rate 703 0; sample; tick 30; starty 14
+sample; tick 30; sample
+check "two own machines on every core, the other VMs idle" "" 0
+expect '[ "$(grep -c "others together 0.000 core;" $W/report)" = 2 ]'
+# the second own machine starts during a sample: listed by no ps, Running and holding its disk by the lsof read; the
+# sample is taken again, finds it listed and holding its disk, and stands
+name=own-list-started-during-sample; fresh2; sample; tick 30
+echo "600 1800000025 3 2097152 mf-y" > "$SIM/start-at-lsof"; sample; tick 30; sample
+check "a second own machine started between the listing and the lsof read" "" 0
+expect '[ "$(grep -c "^census .* ok$" $W/samples)" = 3 ] && [ "$(grep -c "^vm 600 .* own mf-y$" $W/samples)" = 2 ]'
+# listed while it starts, before it holds its disk: other in that sample, own in a later one, so not new
+name=own-list-seen-before-its-disk; fresh2; sample; tick 30; vm 600 1800000025 3 2097152; state Starting mf-y; sample
+echo "600 $D/.lima/mf-y/disk" >> "$SIM/open"; state Running mf-y; tick 30; sample
+check "a second own machine called other in one sample, own in a later one" "" 0
+expect 'grep -q "^vm 600 .* other$" $W/samples'
+# stopped before the last sample: own in a sample before, so not reported as an ended other VM
+name=own-list-stopped; fresh2; sample; tick 30; starty 3; sample; tick 30; gone 600; unheld 600; state Stopped mf-y; sample
+check "a second own machine stopped before the last sample" "" 0
+expect '! grep -q "ended between" $W/report'
+# Running and held by no VM process in every read: the sample fails, as for the first own machine
+name=own-list-not-held; fresh2; sample; tick 30; state Running mf-y; sample
+check "a second own machine Running, held by no VM process" "census-failed" 1
+expect 'grep -q "failed own VM Running but held by no VM process" $W/samples'
+name=own-list-held-twice; fresh2; starty 3; echo "702 $D/.lima/mf-y/disk" >> "$SIM/open"; sample; tick 30; sample
+check "a second own machine held by two VM processes" "census-failed" 1
+# a VM that is not one of the listed machines is still new and still counted
+name=own-list-other-new; fresh2; sample; tick 30; vm 704 1800000020 "$(share 2)" 102400; sample; tick 30; sample
+check "a VM not in the list started after the first sample, over the limit" "new-vm other-vm-cpu" 1
+
+# usage: every name in the list a measurement machine, none twice, joined by single commas
+name=own-list-malformed; fresh; sample; tick 30; sample; bad=0
+for l in "" "mf-x,,mf-y" "mf-x," ",mf-x" "mf-x,mf-x" "mf-x,mf-y,mf-x" "mf-x,privatebox" "mf-x mf-y" "mf-x;mf-y" $'mf-x\nmf-y' "mf-x,"$'\n'; do
+  for c in "sample" "report" "reasons"; do
+    if [ "$c" = sample ]; then bash "$CENSUS" sample "$l" > /dev/null 2>&1; else bash "$CENSUS" "$c" "$l" "$W/samples" > /dev/null 2>&1; fi
+    rc=$?; [ "$rc" = 2 ] || { echo "FAILED: $name: $c \"$l\" exit $rc, wanted 2"; bad=1; }
+  done
+done
+if [ "$bad" = 0 ]; then echo "ok: $name: empty, doubled, trailing and leading commas, repeats, non-mf names and other separators are refused"; else fails=$((fails + 1)); fi
+
+if [ -n "$OLD" ]; then echo "ok: single-machine: samples, reasons and report as at 24646ee, byte for byte, in $same cases"; fi
 echo "failures: $fails"; exit $((fails > 0))
