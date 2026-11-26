@@ -25,6 +25,9 @@ REPLAY_LABELS = ("identical",) + DIFFERING_LABELS
 # The parameters lib/pq v1.10.9 sends for the service's DSN: its options map
 # holds these five and host, port and sslmode, which stay in the driver.
 WIRE_PARAMS = frozenset(("extra_float_digits", "user", "database", "client_encoding", "datestyle"))
+# The Go runtime settings of every startup run: no garbage collection, and a
+# trace line for any cycle that starts all the same (check_startup_gc).
+STARTUP_GO_ENV = {"GOGC": "off", "GODEBUG": "gctrace=1"}
 CREATE_FIELDS = ("seq", "order_id", "customer", "item", "qty", "warehouse", "quote_id", "unit_cents",
                  "total_cents", "created_at", "quoted_at")
 FEW_VALUES = 50  # a field with fewer distinct recorded values is reported as changed, never as moved
@@ -198,6 +201,25 @@ def check_startup_options(run):
         names = param_order(p)
         if len(names) != len(set(names)) or set(names) != WIRE_PARAMS:
             return f"{run['name']}: startup message {k} carries {list(names)}, not {sorted(WIRE_PARAMS)}"
+    return None
+
+
+def gc_cycles(text):
+    """The garbage-collection cycles a Go program's output reports under
+    GODEBUG=gctrace=1: one line 'gc N @...' per cycle."""
+    return sum(1 for line in text.splitlines() if line.startswith("gc ") and line[3:].split(" @")[0].isdigit())
+
+
+def check_startup_gc(run):
+    """An allocation can park the goroutine between a map draw and its sample
+    (starting a GC cycle, or a mark assist during one), and it may resume on
+    another M, which no sample would show. So every startup run has the Go
+    runtime settings STARTUP_GO_ENV (run['go_env']) and its output reports no
+    GC cycle (run['gc_cycles'], from gc_cycles)."""
+    if run.get("go_env") != STARTUP_GO_ENV:
+        return f"{run['name']}: Go runtime settings {run.get('go_env')}, not {STARTUP_GO_ENV}"
+    if run.get("gc_cycles") != 0:
+        return f"{run['name']}: {run.get('gc_cycles')} GC cycles during startup, not 0"
     return None
 
 
@@ -498,6 +520,7 @@ def evaluate(runs):
         if r["job"] == "startup":
             fail(check_startup_count(r))
             fail(check_startup_options(r))
+            fail(check_startup_gc(r))
             if r["arm"] != "plain":
                 fail(check_observer_aligned(r))
             if r["arm"] == "locked":

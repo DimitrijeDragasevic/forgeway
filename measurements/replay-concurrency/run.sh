@@ -221,11 +221,12 @@ if { [ "$status" != 0 ] && [ "$status" != 1 ]; } || [ ! -f "$STAGE/summary.json"
   exit 7
 fi
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's). Every .tar.gz is searched inside, wherever it
-# is; an archive that cannot be read counts as naming the user. An archive
-# inside an archive is not opened (the bench writes none). grep -c reads its
-# whole input: grep -q would stop at the first match and fail tar with
-# SIGPIPE, which pipefail would turn into "not found".
+# VM's user after the host's). Every .tar.gz, wherever it is, is searched
+# whole once decompressed: member headers (owner names, member names) as well
+# as contents. An archive that cannot be read counts as naming the user; an
+# archive inside an archive is not opened (the bench writes none). grep -c
+# reads its whole input: grep -q would stop at the first match and fail the
+# decompressor with SIGPIPE, which pipefail would turn into "not found".
 user=$(id -un)
 named=$(cd "$STAGE" && grep -rliF -- "$user" . || true)
 while IFS= read -r -d '' t; do
@@ -233,7 +234,7 @@ while IFS= read -r -d '' t; do
     named="$named ./${t#"$STAGE"/} (unreadable)"
     continue
   fi
-  n=$(tar -xzOf "$t" | grep -ciF -- "$user" || true)
+  n=$(gzip -dc "$t" | grep -caiF -- "$user" || true)
   [ "${n:-0}" = 0 ] || named="$named ./${t#"$STAGE"/}"
 done < <(find "$STAGE" -name '*.tar.gz' -print0)
 if [ -n "$named" ]; then

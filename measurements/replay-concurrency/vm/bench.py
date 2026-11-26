@@ -233,10 +233,13 @@ class Bench:
         b = self.boundary(mode, out, rec_dir)
         # An empty home, so lib/pq finds no .pgpass (analysis.check_startup_options);
         # the environment is built from nothing, so it holds no PG* variable.
+        # No garbage collection, and a trace line if a cycle runs all the same
+        # (analysis.check_startup_gc).
         home = fresh(f"{WORK}/startup-home")
         env = {"PATH": os.environ["PATH"], "HOME": home, "LISTEN": f"127.0.0.1:{P_SERVICE}",
                "DATABASE_URL": f"postgres://bench@127.0.0.1:{P_PG_PROXY}/bench?sslmode=disable",
-               "DOWNSTREAM_URL": f"http://127.0.0.1:{P_DOWN_PROXY}", **self.ctl_env(mode, out, rec_dir)}
+               "DOWNSTREAM_URL": f"http://127.0.0.1:{P_DOWN_PROXY}", **analysis.STARTUP_GO_ENV,
+               **self.ctl_env(mode, out, rec_dir)}
         if arm != "plain":
             env.update(CTL_STARTUP=f"{out}/startup.log", CTL_GOFF=self.goff)
         if arm == "locked":
@@ -254,9 +257,12 @@ class Bench:
         if arm != "plain":
             with open(f"{out}/startup.log") as f:
                 obs = analysis.parse_startup_log(f.read())
+        with open(f"{out}/service.log", errors="replace") as f:
+            gc = analysis.gc_cycles(f.read())
         run = {"job": "startup", "build": "go", "arm": arm, "mode": mode, "rec": rec, "name": name,
                "payloads": payloads, "obs": obs, "ctl": read_stats(f"{out}/ctl.stats"), "rec_sha_before": sha_before,
-               "env_keys": sorted(env), "home_files": sorted(os.listdir(home))}
+               "env_keys": sorted(env), "home_files": sorted(os.listdir(home)),
+               "go_env": {k: v for k, v in env.items() if k.startswith("GO")}, "gc_cycles": gc}
         if mode == "replay":
             run["unread"] = unread(rec_dir, run["ctl"])
         self.finish(run, out, rec_dir)
@@ -346,7 +352,14 @@ class Bench:
         with tarfile.open(f"{self.out}/recordings.tar.gz", "w:gz") as t:
             for r in self.runs:
                 if r["mode"] == "record":
-                    t.add(f"{WORK}/{r['rec']}", arcname=r["rec"])
+                    t.add(f"{WORK}/{r['rec']}", arcname=r["rec"], filter=anonymous)
+
+
+def anonymous(info):
+    """A tar member with no owner: the VM's user is named after the host's."""
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
 
 
 # ---------------------------------------------------------------- versions

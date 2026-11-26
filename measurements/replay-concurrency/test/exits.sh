@@ -17,8 +17,10 @@
 #           summary.json; earlier results stay (control: exit 1 with
 #           summary.json, a failed check, is accepted and returns 1)
 #   exit 6  the output names the local user: in a file, inside an archive,
-#           inside an archive in a subdirectory, and at the start of an archive
-#           of 8 MB, with the paths named relative to the staging directory
+#           inside an archive in a subdirectory, at the start of an archive of
+#           8 MB, and only as the owner in an archive's member headers
+#           (control: bench.py's owner filter -> 0), with the paths named
+#           relative to the staging directory
 # Every rejection (3 to 8) leaves the output in staging, not in the results
 # directory. The accepted full run's host.txt names the commit and the hash.
 # A bench that finishes writes summary.json last, as bench.py does ($done).
@@ -184,6 +186,29 @@ run user-badtar "$done; echo not gzip > ~/rc/out/recordings.tar.gz" --quick
 s=$?
 staged_only "$tmp/vm-user-badtar" && grep -q ": ./recordings.tar.gz (unreadable)$" "$tmp/out-user-badtar"
 expect "unreadable archive rejected as possibly naming the local user" 6 "$s" $?
+
+# The recordings archive as bench.py writes it (tarfile.add), where the user's
+# name is only in the member headers' owner fields: without bench.py's filter
+# it is rejected; with it (control) accepted. bench.py is imported behind a
+# stand-in psycopg2, which the host lacks.
+mkdir "$tmp/py" && : > "$tmp/py/psycopg2.py"
+cat > "$tmp/archive.py" <<EOF
+import sys, tarfile
+sys.path[:0] = ["$tmp/py", "$slice/vm"]
+import bench
+src, out, owner = sys.argv[1], sys.argv[2], sys.argv[3]
+with tarfile.open(out, "w:gz") as t:
+    t.add(src, arcname="rec0", filter=None if owner == "owner" else bench.anonymous)
+EOF
+rec="mkdir -p ~/w/rec0 && echo calls > ~/w/rec0/calls.jsonl && python3 -I $tmp/archive.py ~/w/rec0 ~/rc/out/recordings.tar.gz"
+run user-owner "$done; $rec owner" --quick
+s=$?
+staged_only "$tmp/vm-user-owner" && grep -q ": ./recordings.tar.gz$" "$tmp/out-user-owner"
+expect "archive naming the local user only as member owner rejected" 6 "$s" $?
+run anonymous "$done; $rec anonymous" --quick
+s=$?
+[ -e "$tmp/vm-anonymous/results-quick/recordings.tar.gz" ] && [ ! -e "$tmp/vm-anonymous/results-quick.incoming" ]
+expect "control: the same archive with bench.py's owner filter accepted" 0 "$s" $?
 
 # No arm may have asked limactl for more than its list and version.
 if grep -vqE '^(list|--version)( |$)' "$tmp/limactl.log"; then

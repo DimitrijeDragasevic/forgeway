@@ -44,7 +44,8 @@ def startup_run(name, mode="replay", arm="observed", rec="rec0", payloads=None, 
            "payloads": payloads, "obs": [obs(k, p) for k, p in enumerate(payloads)] if observed else None,
            "ctl": {"wall_real": 0, "random_real": 0, "random_dev_opens": 0, "wall_exhausted": 0,
                    "random_exhausted": 0, "at_random": 1},
-           "env_keys": ["CTL_LOG", "HOME", "PATH"], "home_files": [],
+           "env_keys": ["CTL_LOG", "GODEBUG", "GOGC", "HOME", "PATH"], "home_files": [],
+           "go_env": dict(A.STARTUP_GO_ENV), "gc_cycles": 0,
            "rec_sha": "h", "rec_sha_before": "h" if mode == "replay" else None, "rec_sha_after": "h"}
     run.update(kw)
     return run
@@ -125,6 +126,20 @@ class Startup(unittest.TestCase):
     def test_startup_count(self):
         self.assertIsNone(A.check_startup_count(startup_run("r")))
         self.assertIn("15 startup", A.check_startup_count(startup_run("r", payloads=[startup_payload(ORDER_1)] * 15)))
+
+    def test_gc_cycles_counts_gctrace_lines_only(self):
+        text = ("service listening\ngc 1 @0.012s 2%: 0.01+0.2+0.01 ms clock, 4->4->1 MB\n"
+                "gc 2 @0.030s 3%: 0.02+0.3+0.01 ms clock\ngc failed to parse\n")
+        self.assertEqual(A.gc_cycles(text), 2)
+        self.assertEqual(A.gc_cycles("service listening\n"), 0)
+
+    def test_startup_with_gc_on_or_a_gc_cycle_fails(self):
+        self.assertIsNone(A.check_startup_gc(startup_run("r")))
+        for go_env in ({}, {"GOGC": "100", "GODEBUG": "gctrace=1"}, {"GOGC": "off"},
+                       {**A.STARTUP_GO_ENV, "GOMEMLIMIT": "1MiB"}):
+            self.assertIn("Go runtime settings", A.check_startup_gc(startup_run("r", go_env=go_env)), go_env)
+        self.assertIn("1 GC cycles", A.check_startup_gc(startup_run("r", gc_cycles=1)))
+        self.assertIn("None GC cycles", A.check_startup_gc(startup_run("r", gc_cycles=None)))
 
     def test_startup_options_beyond_the_dsns_fail(self):
         self.assertIsNone(A.check_startup_options(startup_run("r")))
@@ -389,6 +404,7 @@ class Evaluate(unittest.TestCase):
             (2, "rec_sha_after", "other", "rec_sha_after"),
             (2, "env_keys", ["PGHOST"], "PG variables"),
             (0, "home_files", [".pgpass"], ".pgpass"),
+            (1, "gc_cycles", 1, "1 GC cycles"),
             (1, "ctl", {**startup_run("x")["ctl"], "wall_exhausted": 2}, "wall_exhausted"),
             (4, "in_flight", 9, "9 requests in flight"),
             (3, "in_flight", 9, "9 requests in flight"),

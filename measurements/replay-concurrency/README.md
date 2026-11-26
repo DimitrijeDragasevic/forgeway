@@ -63,9 +63,17 @@ can block and resume on another M. So the tracer samples each connection at
 two points:
 
 - **P**, the stat of the `.pgpass` path: after the copy's draw, with no
-  blocking call or system call between them, and before the dial;
-- **S**, the write of the startup message: after the second draw, with
-  nothing that blocks between them.
+  system call between them, and before the dial;
+- **S**, the write of the startup message: after the second draw, with no
+  system call between them.
+
+Between a draw and its sample the goroutine can still park in one way: an
+allocation that starts a garbage-collection cycle (which waits for its mark
+workers) or that is made to assist one. It could then resume on another M,
+which no sample would show. So every startup run sets `GOGC=off` (with the
+default memory limit, no cycle starts) and `GODEBUG=gctrace=1`, and the
+check requires both settings and no GC cycle in the service's output. This is
+the one runtime condition that differs from slice 3's startup.
 
 A sample is the goroutine (register x28, where the Go runtime keeps it on
 arm64), the id of its M and that M's generator state (seed, position,
@@ -105,7 +113,11 @@ an observed replay gets a source, from its samples against the recording's:
 - **thread**: the M differs at P or at S (a draw came from another M's
   generator);
 - **draws**: the M is the same at both points and the generator state
-  differs at P or at S (the same M, at another position of its stream);
+  differs at P or at S (the same M, at another position of its stream). This
+  does not rule out scheduling: an M that starts a thread draws twice from
+  its own generator to seed the new M (`mrandinit`, `runtime/rand.go`), so an
+  M that started a different number of threads before the draw also shows as
+  draws;
 - **none**: all the samples are the same, or one is missing.
 
 Each differing replay then gets exactly one label:
@@ -119,10 +131,13 @@ A state the same as recorded at a sample point means the draw before it was
 the same, since nothing between the draw and the sample draws. So
 *unattributed* means the samples contradict this account: the order differs
 although both draws were made on the same M from the same position. The
-account assumes the goroutine is not preempted between a draw and its sample
-(Go preempts a goroutine after it has run for 10 ms; these stretches are a
-few statements); a preemption there would put the draw on an M the sample
-does not show.
+account assumes the goroutine is not preempted between a draw and its sample;
+a preemption there would put the draw on an M the sample does not show. Go
+preempts a goroutine that has run for 10 ms since it was last scheduled. The
+goroutine parks when the dial waits and at every read of a handshake, which
+restarts that clock, but the time a ptrace stop holds its thread counts as running, so the
+clock can be near its end when a draw is made, however short the stretch to
+the sample. Nothing here measures how close it gets.
 
 Per arm the summary also counts every connection by five features (the
 order, and the M and the state at P and at S, each same, differs or, for a
@@ -247,8 +262,10 @@ code in the VM still hashes as on the host (exit 5), the output was copied out
 of the VM in full (exit 8), the bench finished (exit 7: it exited with a status
 other than 0 or 1, as `bench.py` does with 7 on an uncaught error, or left no
 `summary.json`, which it writes last), and nothing in it names the local user
-(exit 6; every `.tar.gz` in it, at any depth, is searched inside, and one that
-cannot be read counts as naming the user; an archive inside an archive is not
+(exit 6; every `.tar.gz` in it, at any depth, is searched whole once
+decompressed, member headers (owner and member names) included, and one that
+cannot be read counts as naming the user; `bench.py` writes its archive with
+no owner name. An archive inside an archive is not
 opened, and the bench writes none). When more than one fails, the first in
 that order is the exit status. Otherwise the exit status is the bench's: 0, or
 1 when a check failed. "Uncommitted change" is what `git status` lists under
@@ -260,7 +277,7 @@ Output, in `results/`:
 |---|---|
 | `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, power and Lima's machines at both ends, host sleeps |
 | `versions.txt` | kernel, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, and the DWARF offsets the tracer used |
-| `runs.jsonl` | one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
+| `runs.jsonl` | one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
 | `summary.json` | per arm: Job 1 the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
 | `failures.json` | the failed checks (empty when none) |
 | `recordings.tar.gz` | every recording |
@@ -288,7 +305,8 @@ that differs only in that condition, and that an accepted full run's
   controls. A real recorder would need another key, such as the connection or
   the request.
 - A preemption between a map draw and its sample (see Job 1). The labels
-  assume none; nothing here detects one.
+  assume none, and nothing here detects one or bounds how often it happens;
+  one would show as a wrong thread or draws source, or as unattributed.
 - The C and Go sources offline. They build only in the VM, so the tracer's P
   and S samples, the preload's record of the keys it saw and the service's
   in-flight count are exercised only by a run in the VM; the offline tests
