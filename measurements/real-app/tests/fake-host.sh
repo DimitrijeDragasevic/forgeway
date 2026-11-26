@@ -1,7 +1,8 @@
 #!/bin/bash
 # Stand-ins for the host tools run.sh calls, for tests/fullrun.sh: limactl (with a fake
-# VM whose files live in a folder), pmset, caffeinate, sleep, and pgrep, lsof, ps and
-# date for stage B's census of the host's virtual machines. tests/fullrun.sh links
+# VM whose files live in a folder), pmset, caffeinate, sleep, and ps, lsof and perl's
+# clock for stage B's census of the host's virtual machines (../lib/vm-census.sh, which
+# also reads limactl list). tests/fullrun.sh links
 # this file under each tool's name; it acts by the name it was called as. A VM command
 # it does not know fails with "not handled", which tests/fullrun.sh looks for.
 #
@@ -37,8 +38,8 @@
 #                   stopped: samples show the VM stopped
 #   FAKE_CENSUS     quiet (default): the two other virtual machine processes use no CPU;
 #                   busy: they use far more than the limit; new: a third appears once the
-#                   stage starts; unfound: no process holds the VM's disk; failed: pgrep fails;
-#                   ended: one other VM ends once the stage starts
+#                   stage starts; unfound: no process holds the running VM's disk; failed:
+#                   ps fails; ended: one other VM ends once the stage starts
 #   FAKE_CLEANUP    scrub_fail: a scrub after the stage fails; stop_hang: stopping the VM
 #                   hangs for 60 s and leaves it running; unit_stop_fail: stopping the
 #                   stage unit fails while it still runs (a stage unit that has ended
@@ -55,13 +56,13 @@ me=$(basename "$0")
 st=$FAKE/state
 VMD=${FAKE_VM_DIR:-$FAKE/vm}
 mkdir -p "$st" "$VMD"
-# date: the census's clock (lib.sh vm_census asks for "+%H:%M:%S %s") moves 30 s per
-# census from the first one, as the sampler's sleep 30 would, so a fake run of a second
-# still spans intervals the census can judge; every other format is the real date's.
-if [[ $me == date ]]; then
-  [[ $* == '+%H:%M:%S %s' ]] || exec /bin/date "$@"
+# perl: the census's clock (vm-census.sh reads the time with perl's Time::HiRes) moves
+# 30 s per reading from the first, as the sampler's sleep 30 would, so a fake run of a
+# second still spans intervals the census can judge; any other perl is the real one.
+if [[ $me == perl ]]; then
+  [[ $* == *Time::HiRes* ]] || exec /usr/bin/perl "$@"
   t=$(cat "$st/census-clock" 2>/dev/null || /bin/date +%s); echo $((t + 30)) > "$st/census-clock"
-  exec /bin/date -r "$t" '+%H:%M:%S %s'
+  echo "$t.000"; exit 0
 fi
 echo "$me $*" >> "$FAKE/calls.log"
 
@@ -107,36 +108,35 @@ case $me in
       *) echo "fake-host: pmset $* is not handled" >&2; exit 97 ;;
     esac
     exit 0 ;;
-  pgrep)
-    # The host's virtual machine processes (lib.sh vm_census): this run's VM's (101) and
-    # two others'; with FAKE_CENSUS=new a third other appears once the stage has started.
-    [[ $* == "-f com.apple.Virtualization.VirtualMachine" ]] || { echo "fake-host: pgrep $* is not handled" >&2; exit 97; }
-    [[ ${FAKE_CENSUS:-} != failed ]] || exit 3
-    printf '101\n102\n103\n'
-    [[ ${FAKE_CENSUS:-} != new || ! -e $st/stage-time ]] || echo 104
-    exit 0 ;;
   lsof)
-    # lsof -t DISK: only this run's VM's process holds its disk open; with
-    # FAKE_CENSUS=unfound none does, and lsof exits 1 as the real one does then.
-    [[ $1 == -t ]] || { echo "fake-host: lsof $* is not handled" >&2; exit 97; }
-    [[ ${FAKE_CENSUS:-} != unfound && $2 == */"$(cat "$st/vm-name" 2>/dev/null)"/disk ]] || exit 1
+    # lsof -t DISK: the running VM's process (101) holds its disk open; with
+    # FAKE_CENSUS=unfound none does. lsof exits 1 when none does, as the real one does.
+    [[ $1 == -t && $# == 2 ]] || { echo "fake-host: lsof $* is not handled" >&2; exit 97; }
+    [[ ${FAKE_CENSUS:-} != unfound && $(status) == Running && $2 == */"$(cat "$st/vm-name" 2>/dev/null)"/disk ]] || exit 1
     echo 101; exit 0 ;;
   ps)
-    # ps -o pid=,lstart=,time=,rss= -p LIST: each call (one per census, 30 s apart on the
-    # census's clock) adds 1 s of CPU time to this run's VM, and with FAKE_CENSUS=busy 6 s
-    # to each other one: the two together use 0.4 of a core, eight times the limit. With
-    # FAKE_CENSUS=ended other VM 2 has ended once the stage has started, between pgrep and
-    # ps: ps leaves it out and exits 1, as the real one does.
-    [[ $1 == -o && $3 == -p ]] || { echo "fake-host: ps $* is not handled" >&2; exit 97; }
+    # The census's ps -A: launchd, the run's VM's process (101) while the VM runs, and two
+    # others (102, 103). Each call (one per sample, 30 s apart on the census's clock) adds
+    # 1 s of CPU time to the run's VM, and with FAKE_CENSUS=busy 6 s to each other one:
+    # the two together use 0.4 of a core, over the 0.25 limit. Once the stage has started,
+    # FAKE_CENSUS=new adds a third other (104) and FAKE_CENSUS=ended drops 103.
+    [[ $* == "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ]] || { echo "fake-host: ps $* is not handled" >&2; exit 97; }
+    [[ ${FAKE_CENSUS:-} != failed ]] || exit 1
     n=$(($(cat "$st/ps-calls" 2>/dev/null || echo 0) + 1)); echo "$n" > "$st/ps-calls"
-    rc=0
-    for p in ${4//,/ }; do
-      if [[ $p == 103 && ${FAKE_CENSUS:-} == ended && -e $st/stage-time ]]; then rc=1; continue; fi
+    vmx=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+    echo "    1 Fri Nov 13 09:00:00 2026      1:02.03   1024 /sbin/launchd"
+    pids='102 103'
+    [[ $(status) != Running ]] || pids="101 $pids"
+    if [[ -e $st/stage-time ]]; then
+      [[ ${FAKE_CENSUS:-} != new ]] || pids="$pids 104"
+      [[ ${FAKE_CENSUS:-} != ended ]] || pids=${pids/ 103/}
+    fi
+    for p in $pids; do
       cpu=0
       if [[ $p == 101 ]]; then cpu=$n; elif [[ ${FAKE_CENSUS:-} == busy ]]; then cpu=$((n * 6)); fi
-      printf '%5d Fri Nov 13 15:51:%02d 2026 %d:%02d.00 %d\n' "$p" "$((p % 60))" "$((cpu / 60))" "$((cpu % 60))" 204800
+      printf '%5d Fri Nov 13 15:51:%02d 2026 %d:%02d.00 %6d %s\n' "$p" "$((p % 60))" "$((cpu / 60))" "$((cpu % 60))" 204800 "$vmx"
     done
-    exit "$rc" ;;
+    exit 0 ;;
   limactl) ;;
   *) echo "fake-host: $me is not handled" >&2; exit 97 ;;
 esac
@@ -144,7 +144,11 @@ esac
 case $1 in
   --version) echo "limactl version 2.3.0"; exit 0 ;;
   list)
-    if [[ $3 == *'{{.Name}}'* ]]; then
+    if [[ $3 == '{{.Name}}|{{.Status}}|{{.Dir}}' ]]; then
+      # The census's list: the run's VM, in LIMA_HOME, once it exists.
+      vm=$(cat "$st/vm-name" 2>/dev/null || echo mf-real-app)
+      [[ -z $(status) ]] || echo "$vm|$(status)|${LIMA_HOME:-$HOME/.lima}/$vm"
+    elif [[ $3 == *'{{.Name}}'* ]]; then
       [[ ${FAKE_SAMPLE:-} != failed ]] || exit 1
       vm=${FAKE_VM_NAME:-$(cat "$st/vm-name" 2>/dev/null || echo mf-real-app)}
       if [[ ${FAKE_SAMPLE:-} == stopped ]]; then echo "$vm=Stopped"; else echo "$vm=$(status)"; fi
@@ -251,7 +255,8 @@ case $cmd in
         # TERM. The cleanup runs it under a time limit, so run.sh is its grandparent.
         if [[ -e $st/second-signal ]]; then
           rm -f "$st/second-signal"
-          p=$PPID; [[ $(ps -o comm= -p "$p") != *perl* ]] || p=$(ps -o ppid= -p "$p" | tr -d ' ')
+          # The real ps: ps on PATH is the census's stand-in.
+          p=$PPID; [[ $(/bin/ps -o comm= -p "$p") != *perl* ]] || p=$(/bin/ps -o ppid= -p "$p" | tr -d ' ')
           kill -TERM "$p"
         fi
         # A cleanup's scrub that hangs, until its time limit ends it.

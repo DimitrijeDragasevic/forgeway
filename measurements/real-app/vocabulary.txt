@@ -39,6 +39,7 @@ at
 attempts
 autovacuum
 available
+averaged
 backends
 bash
 battery
@@ -82,7 +83,6 @@ cd
 cell
 cells
 census
-censuses
 changed
 changes
 characters
@@ -126,6 +126,7 @@ cookie
 copied
 copies
 copy
+core
 cost
 costs
 could
@@ -146,7 +147,6 @@ database
 databases
 datadir
 date
-days
 db
 debian
 declarations
@@ -272,9 +272,12 @@ having
 header
 headers
 held
+helper
+highest
 hits
 hold
 holds
+home
 hook
 hop
 host
@@ -299,7 +302,6 @@ inspect
 install
 installs
 interval
-intervals
 into
 io
 is
@@ -325,14 +327,17 @@ late
 layer
 layers
 leads
+least
 leave
 leaves
 leaving
 left
 letter
 level
+lib
 library
 likewise
+lima
 limactl
 limit
 line
@@ -373,7 +378,9 @@ mattered
 max
 maximum
 mb
+mean
 measured
+measurements
 median
 medians
 memavailable
@@ -499,6 +506,7 @@ profile
 proportional
 proxies
 proxy
+ps
 pss
 public
 published
@@ -530,6 +538,7 @@ reflink
 reflinked
 reflinks
 refused
+reject
 remote
 removed
 rep
@@ -582,6 +591,7 @@ seconds
 sed
 see
 seeded
+seen
 segment
 segments
 self
@@ -652,6 +662,7 @@ storage
 strategy
 subject
 subvolume
+succeeded
 such
 sum
 summed
@@ -689,6 +700,7 @@ times
 timing
 to
 toc
+together
 tools
 top
 total
@@ -717,6 +729,7 @@ unit
 units
 unknown
 unmatched
+unreadable
 unrecorded
 unresolved
 untracked
@@ -739,6 +752,7 @@ version
 versions
 view
 virtual
+virtualization
 visible
 visit
 visitor

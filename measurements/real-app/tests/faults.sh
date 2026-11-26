@@ -84,126 +84,47 @@ r=$(good env SAMPLES="$WORK/samples-other" bash -c ". '$SLICE/lib.sh'; reject_re
 result "$(has other_machine_running "$r")" "another machine Running: rejected (other_machine_running)"
 
 # ------------------------------------------------------------------ stage B's census of the host's VMs
-# vm_census against stand-ins for pgrep, lsof and ps, under run.sh's set -euo pipefail:
-# CEN_PIDS (pgrep's answer; CEN_PGREP_RC its exit), CEN_OWN (the process lsof finds
-# holding the VM's disk; none: lsof exits 1), CEN_PS (ps's output file; CEN_PS_RC its exit).
-cb=$WORK/census-bin; mkdir "$cb"
-cat > "$cb/pgrep" <<'EOF'
-#!/bin/bash
-[[ $* == "-f com.apple.Virtualization.VirtualMachine" ]] || exit 9
-[[ -z ${CEN_PGREP_RC:-} ]] || exit "$CEN_PGREP_RC"
-[[ -n $CEN_PIDS ]] || exit 1
-tr ' ' '\n' <<<"$CEN_PIDS"
-EOF
-cat > "$cb/lsof" <<'EOF'
-#!/bin/bash
-[[ $1 == -t && $2 == "$LIMA_HOME/mf-real-app-b/disk" && -n ${CEN_OWN:-} ]] || exit 1
-echo "$CEN_OWN"
-EOF
-cat > "$cb/ps" <<'EOF'
-#!/bin/bash
-echo "$*" > "$CEN_PS.args"
-cat "$CEN_PS"; exit "${CEN_PS_RC:-0}"
-EOF
-chmod +x "$cb"/*
-census() {  # VAR=VALUE...: one vm_census of mf-real-app-b, then "after" if the shell went on
-  env PATH="$cb:$PATH" LIMA_HOME="$WORK/lima" CEN_PS="$WORK/census-ps" "$@" \
-    bash -c "set -euo pipefail; . '$SLICE/lib.sh'; vm_census mf-real-app-b; echo after" 2>&1
-}
-# Three processes: another VM up for days (597 min of CPU time), this run's VM, one with
-# a day of CPU time; starts as ps -o lstart prints them, in the C locale.
-cat > "$WORK/census-ps" <<'EOF'
- 4321 Fri Nov 13 15:51:02 2026 597:11.02 180224
-  987 Thu Nov 26 09:05:30 2026 0:00.50 8126464
-55555 Wed Nov 18 23:00:59 2026 1-02:03:04 1665024
-EOF
-st1=$(date -j -f '%a %b %d %T %Y' 'Fri Nov 13 15:51:02 2026' +%s)
-st2=$(date -j -f '%a %b %d %T %Y' 'Thu Nov 26 09:05:30 2026' +%s)
-st3=$(date -j -f '%a %b %d %T %Y' 'Wed Nov 18 23:00:59 2026' +%s)
-nl=$'\n'
-r=$(census CEN_PIDS='4321 987 55555' CEN_OWN=987)
-result "$([[ $r =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}\ [0-9]+\ ok\ (.*)${nl}after$ \
-  && ${BASH_REMATCH[1]} == "other:$st1:35831.02:180224 own:$st2:0.50:8126464 other:$st3:93784.00:1665024" \
-  && $(cat "$WORK/census-ps.args") == "-o pid=,lstart=,time=,rss= -p 4321,987,55555" ]] && echo 1 || echo 0)" \
-  "vm_census: the VM whose process holds its disk is own, the rest other; starts and CPU times (M:S.ss, D-H:M:S) are read"
-pids_out=$(tr ' :' '\n\n' <<<"$r" | grep -cxE '4321|987|55555')   # a field that is a process ID
-words_out=$(tr -cs 'a-z' '\n' <<<"$r" | grep -cvxE 'ok|own|other|after|^')   # a word but the census's
-chars_out=$(tr -d '0-9a-z:. \n' <<<"$r")   # a path's slash, a capital letter, any other sign
-result "$([[ $pids_out == 0 && $words_out == 0 && -z $chars_out ]] && echo 1 || echo 0)" \
-  "vm_census: no process ID, path or process name is written"
-r=$(census CEN_PIDS='4321 987' CEN_OWN=987 CEN_PGREP_RC=3)
-result "$([[ $r =~ ^[0-9:]{8}\ [0-9]+\ failed${nl}after$ ]] && echo 1 || echo 0)" \
-  "vm_census: pgrep failing (exit 2 or more) is a failed census, and the run goes on"
-r=$(census CEN_PIDS='' CEN_OWN=987)
-result "$([[ $r =~ ^[0-9:]{8}\ [0-9]+\ ok${nl}after$ ]] && echo 1 || echo 0)" \
-  "vm_census: no virtual machine process at all (pgrep exits 1) is an empty census, and the run goes on"
-r=$(census CEN_PIDS='4321 987 55555' CEN_OWN='')
-result "$([[ $r == *" ok other:"*" other:"*" other:"*$'\n'after && $r != *own:* ]] && echo 1 || echo 0)" \
-  "vm_census: no process holding the VM's disk (lsof exits 1) gives no own VM, and the run goes on"
-grep -v '^55555' "$WORK/census-ps" > "$WORK/census-ps2"
-r=$(census CEN_PIDS='4321 987 55555' CEN_OWN=987 CEN_PS="$WORK/census-ps2" CEN_PS_RC=1)
-result "$([[ $r == *" ok other:$st1:"*" own:$st2:"*$'\n'after && $r != *"$st3"* ]] && echo 1 || echo 0)" \
-  "vm_census: a process that ended between pgrep and ps (ps exits 1) is left out, and the run goes on"
-
-# judge_census, census_table and reject_reasons over written census files. Censuses
-# are "HH:MM:SS EPOCH ok KIND:START:CPU:RSS..."; the other VMs started at 100 and 200.
-cen() {  # FILE then lines "EPOCH OWN_CPU CPU1 CPU2 [CPU3]": a census per line
-  local f=$1 e o a b c; shift
+# The census is the measurements lib's (../lib/vm-census.sh): its own tests prove how it
+# samples, joins intervals and judges, including the limit's boundary. Here, how stage
+# B's reject_reasons takes its reasons. Samples are written in the helper's format, with
+# loads set as shares of the limit the helper prints, so a change of the limit needs no
+# change here.
+r=$(bash "$SLICE/../lib/test-vm-census.sh" 2>&1); rc=$?
+result "$([[ $rc == 0 ]] && echo 1 || echo 0)" "census: the census helper's own tests pass (../lib/test-vm-census.sh)"
+LIMIT=$(bash "$VM_CENSUS" limit)
+cen() {  # FILE then samples "EPOCH CPU_OTHER1 CPU_OTHER2 [CPU_OTHER3]", or "EPOCH failed"
+  local f=$1 e a b c; shift
   : > "$f"
   for l in "$@"; do
-    read -r e o a b c <<<"$l"
-    if [[ $o == failed ]]; then echo "10:00:00 $e failed" >> "$f"; continue; fi
-    printf '10:00:00 %s ok%s other:100:%s:204800 other:200:%s:409600%s\n' "$e" \
-      "$([[ $o == - ]] || echo " own:900:$o:8126464")" "$a" "$b" "${c:+ other:300:$c:1024}" >> "$f"
+    read -r e a b c <<<"$l"
+    if [[ $a == failed ]]; then echo "census $e 2026-11-26 10:00:00 failed ps failed" >> "$f"; continue; fi
+    { echo "census $e 2026-11-26 10:00:00 ok"
+      echo "vm 900 1800000000 2027-01-15 09:00:00 $((e - 1800000000)).00 8126464 own"
+      echo "vm 100 1799000000 2027-01-03 18:13:20 $a 204800 other"
+      echo "vm 200 1799000000 2027-01-03 18:13:20 $b 409600 other"
+      [[ -z $c ]] || echo "vm 300 1799500000 2027-01-09 09:06:40 $c 1024 other"; } >> "$f"
   done
 }
+cpu() { awk -v s="$1" -v l="$LIMIT" -v t="$2" 'BEGIN { printf "%.2f", 50 + s * l * t }'; }  # 50 s plus SHARE of the limit over T s
 cr() { good env SAMPLES="$WORK/samples-good" CENSUS="$1" "${@:2}" bash -c ". '$SLICE/lib.sh'; reject_reasons"; }
-# Two quiet VMs, 0.3 s of CPU each per 30 s: 0.02 of a core together.
-cen "$WORK/c-quiet" "86400 10 50.0 7.0" "86430 40 50.3 7.3" "86460 70 50.6 7.6"
-j=$(judge_census "$WORK/c-quiet")
-result "$([[ $j == "censuses=3 failed=0 own_missing=0 other_vms=2 new_other_vms=0 intervals=2 other_vm_load_max=0.020" \
-  && -z $(cr "$WORK/c-quiet") ]] && echo 1 || echo 0)" \
-  "census: two other VMs at 0.02 of a core over two intervals are counted and accepted"
-# 7.5 s in 30 s is the limit, 0.25 of a core; 7.53 s is over it.
-cen "$WORK/c-limit" "86400 10 50.0 7.0" "86430 40 57.5 7.0"
-cen "$WORK/c-over" "86400 10 50.0 7.0" "86430 40 56.0 8.53"
-result "$([[ -z $(cr "$WORK/c-limit") && $(judge_census "$WORK/c-over") == *" other_vm_load_max=0.251" ]] \
-  && [[ $(cr "$WORK/c-over") == other_vm_load ]] && echo 1 || echo 0)" \
-  "census: the others' load at 0.25 of a core is accepted; summed over the VMs, 0.251 is rejected (other_vm_load)"
-result "$([[ -z $(cr "$WORK/c-over" MODE=quick) && -z $(cr '') ]] && echo 1 || echo 0)" \
+cen "$WORK/c-quiet" "1800000000 50.00 7.00" "1800000030 $(cpu 0.3 30) 7.00" "1800000060 $(cpu 0.6 30) 7.00"
+cen "$WORK/c-busy" "1800000000 50.00 7.00" "1800000030 $(cpu 0.6 30) 7.00" "1800000060 $(cpu 1.2 30) $(cpu 0.6 30)"
+cen "$WORK/c-new" "1800000000 50.00 7.00" "1800000030 50.00 7.00 5.00"
+cen "$WORK/c-failed" "1800000000 50.00 7.00" "1800000015 failed" "1800000030 50.00 7.00"
+result "$([[ -z $(cr "$WORK/c-quiet") && $(cr "$WORK/c-busy") == other_vm_cpu && $(cr "$WORK/c-new") == new_vm \
+  && $(cr "$WORK/c-failed") == census_failed ]] && echo 1 || echo 0)" \
+  "census: a full stage B run takes the helper's reasons, written other_vm_cpu, new_vm and census_failed; a quiet host is accepted"
+result "$([[ $(cr "$WORK/absent") == census_failed && $(cr /dev/null) == census_failed ]] && echo 1 || echo 0)" \
+  "census: a census file the helper cannot judge (missing, or with no sample) rejects a full run (census_failed)"
+result "$([[ -z $(cr "$WORK/c-busy" MODE=quick) && -z $(cr '') ]] && echo 1 || echo 0)" \
   "census: a quick run, and a run with no census (stages A, C and D), are not judged by it"
-# A VM that appears during the run: rejected, though it used no CPU while seen. The CPU
-# time it had when it appeared is not counted in the interval it appeared in.
-cen "$WORK/c-new" "86400 10 50.0 7.0" "86430 40 50.0 7.0 5.0" "86460 70 50.0 7.0 5.0"
-result "$([[ $(judge_census "$WORK/c-new") == *" other_vms=3 new_other_vms=1 "* && $(cr "$WORK/c-new") == new_other_vm ]] \
-  && echo 1 || echo 0)" "census: another VM that appears during the run is rejected (new_other_vm)"
-# One that ends: its CPU time is not counted in the interval it ended in, and it is no reason.
-cen "$WORK/c-ended" "86400 10 50.0 7.0 9.0" "86430 40 50.0 7.0"
-result "$([[ $(judge_census "$WORK/c-ended") == "censuses=2 failed=0 own_missing=0 other_vms=3 new_other_vms=0 intervals=1 other_vm_load_max=0.000" \
-  && -z $(cr "$WORK/c-ended") ]] && echo 1 || echo 0)" "census: another VM that ends during the run is no reason to reject it"
-cen "$WORK/c-own" "86400 10 50.0 7.0" "86430 - 50.0 7.0"
-cen "$WORK/c-failed" "86400 10 50.0 7.0" "86415 failed" "86430 40 50.0 7.0"
-result "$([[ $(cr "$WORK/c-own") == own_vm_not_found && $(cr "$WORK/c-failed") == vm_census_failed \
-  && $(judge_census "$WORK/c-failed") == "censuses=3 failed=1 own_missing=0 other_vms=2 new_other_vms=0 intervals=1 "* ]] \
-  && echo 1 || echo 0)" "census: a census without this run's VM (own_vm_not_found) or a failed one (vm_census_failed) is rejected"
-# Intervals: a 5 s tail joins the last interval (0.3 s over 35 s, not over 5 s, which
-# would be 0.06); a run shorter than an interval is one; a single census, or censuses
-# in one second, give none.
-cen "$WORK/c-tail" "86400 10 50.0 7.0" "86430 40 50.0 7.0" "86435 45 50.3 7.0"
-cen "$WORK/c-short" "86400 10 50.0 7.0" "86405 15 50.1 7.0"
-cen "$WORK/c-one" "86400 10 50.0 7.0"
-cen "$WORK/c-same" "86400 10 50.0 7.0" "86400 10 50.0 7.0"
-result "$([[ $(judge_census "$WORK/c-tail") == *" intervals=1 other_vm_load_max=0.009" \
-  && $(judge_census "$WORK/c-short") == *" intervals=1 other_vm_load_max=0.020" \
-  && $(cr "$WORK/c-one") == no_census_interval && $(cr "$WORK/c-same") == no_census_interval ]] && echo 1 || echo 0)" \
-  "census: a short tail joins the last interval, a short run is one interval, and a run with none is rejected (no_census_interval)"
-t=$(census_table "$WORK/c-failed")
-result "$([[ $t == "  10:00:00 own VM: cpu=0.0 s, rss=7936 MiB; other VM 1: cpu=0.0 s, rss=200 MiB; other VM 2: cpu=0.0 s, rss=400 MiB
-  10:00:00 census failed
-  10:00:00 own VM: cpu=30.0 s, rss=7936 MiB; other VM 1: cpu=0.0 s, rss=200 MiB; other VM 2: cpu=0.0 s, rss=400 MiB
-  other VM 1: started 1.0 days before the first census
-  other VM 2: started 1.0 days before the first census" ]] && echo 1 || echo 0)" \
-  "census_table: VMs by label only, CPU since the first census, size in MiB, and the others' age"
+census_repo=$WORK/census-repo; mkdir -p "$census_repo/s" "$census_repo/lib"; git -C "$census_repo" init -q
+echo a > "$census_repo/s/f"; echo b > "$census_repo/lib/vm-census.sh"; git -C "$census_repo" add -A
+git -C "$census_repo" -c user.name=t -c user.email=t@t commit -qm fixture
+h0=$(SLICE=$census_repo/s helper_dirty); echo c >> "$census_repo/lib/vm-census.sh"
+h1=$(SLICE=$census_repo/s helper_dirty); s1=$(SLICE=$census_repo/s slice_dirty)
+result "$([[ $h0 == 0 && $h1 == 1 && $s1 == 0 ]] && echo 1 || echo 0)" \
+  "census: a change to ../lib/vm-census.sh counts for stage B's clean-tree check, not as a slice file"
 
 # ------------------------------------------------------------------ leak check
 names=$WORK/names; mkdir "$names"

@@ -31,6 +31,8 @@ git -C "$SRC" ls-files -z --cached --others --exclude-standard -- . | tar -C "$S
 mkdir -p "$REPO/record-replay/src/go" "$REPO/record-replay/vm" "$REPO/browser-determinism/harness"
 echo stub > "$REPO/record-replay/src/go/main.go"; echo stub > "$REPO/record-replay/vm/bench.py"
 echo stub > "$REPO/browser-determinism/harness/run.js"
+# Stage B runs the measurements lib's census helper from beside the slice.
+mkdir -p "$REPO/lib"; cp "$SRC/../lib/vm-census.sh" "$REPO/lib/vm-census.sh"
 git -C "$REPO" init -q
 git -C "$REPO" add -A
 # The commit is written by fast-import from the index, so that no git identity is needed.
@@ -45,7 +47,7 @@ SLICE=$S
 [[ $(slice_dirty) == 0 ]] || { echo "FAIL setup: the slice copy is not clean"; exit 1; }
 
 mkdir "$WORK/bin"
-for t in limactl caffeinate pmset sleep pgrep lsof ps date; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
+for t in limactl caffeinate pmset sleep lsof ps perl; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
 
 # Profiles outside the slice: one that is accepted (a source archive and a dump, so the
 # list of folders the leak check skips is empty), and one for each profile refusal.
@@ -103,8 +105,8 @@ fullrun created FAKE_VM=absent FAKE_SETUP=needed FAKE_INSTALL=needed
 ok=$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/full"* && $VM_END == Stopped \
   && -s $S/results/sample/full/checks.txt && $(cat "$PRIVATE/acceptance.txt") == accepted ]] && echo 1 || echo 0)
 result "$ok" "created: a VM that does not exist is created, set up and installed; the run is accepted and copied to results/sample/full"
-result "$([[ $(grep -cE '^(pgrep|lsof|ps) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/vm-census.txt ]] \
-  && ! grep -q 'virtual machine census' "$S/results/sample/full/host.txt" && echo 1 || echo 0)" \
+result "$([[ $(grep -cE '^(lsof|ps) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/vm-census.txt ]] \
+  && ! grep -q 'census' "$S/results/sample/full/host.txt" && echo 1 || echo 0)" \
   "created: stage A takes no census of the host's virtual machines, and its host.txt holds none"
 windows=$(cat "$S/results/sample/full/route-windows.txt" 2>/dev/null)
 result "$([[ $windows == *"setup: window destinations 2"* && $windows == *"install: window destinations 2"* ]] && echo 1 || echo 0)" \
@@ -218,17 +220,18 @@ result "$([[ $(grep -c 'stage_b\.py scrub' "$FAKE/calls.log") -ge 2 && $(grep -c
   && $(grep -c 'systemd-run .*--unit=mf-stage-b-stage-b-created .*stage_b\.py stage-b ' "$FAKE/calls.log") == 1 \
   && $(cat "$FAKE/state/stage-fault" 2>/dev/null) == "" && -e $FAKE/state/stage-fault ]] && echo 1 || echo 0)" \
   "stage-b-created: the stage runs as unit mf-stage-b-*, with no fault, and every scrub is stage B's"
-census=$(grep -A99 '^virtual machine census (' "$S/results/sample/stage-b/full/host.txt" 2>/dev/null)
-result "$([[ $(grep -c '^[0-9:]* [0-9]* ok own:[0-9]*:[0-9.]*:[0-9]* other:[0-9]*:0\.00:204800 other:[0-9]*:0\.00:204800$' \
-    "$PRIVATE/vm-census.txt") -ge 2 \
-  && $(grep -c . "$PRIVATE/vm-census.txt") == $(grep -c . "$PRIVATE/machine-samples.txt") \
-  && $(grep -c '^virtual machine census: censuses=[0-9]* failed=0 own_missing=0 other_vms=2 new_other_vms=0 intervals=[1-9][0-9]* other_vm_load_max=0\.000$' \
-    "$S/results/sample/stage-b/full/host.txt") == 1 \
-  && $census == *"own VM: cpu="*"other VM 1: cpu=0.0 s, rss=200 MiB; other VM 2: cpu=0.0 s, rss=200 MiB"* \
-  && $census == *"other VM 2: started "*" days before the first census"* \
-  && ! $(cat "$PRIVATE/vm-census.txt" "$S/results/sample/stage-b/full/host.txt") =~ (^|[^0-9.])10[1-4]([^0-9.]|$) ]] \
-  && echo 1 || echo 0)" \
-  "stage-b-created: a census with every machine sample, its own VM found by its disk and the others by number; no process ID is written"
+host=$S/results/sample/stage-b/full/host.txt
+oks=$(grep -c '^census [0-9.]* [0-9-]* [0-9:]* ok$' "$PRIVATE/vm-census.txt" 2>/dev/null)
+first=$(awk '/^census / { n++ } n == 1' "$PRIVATE/vm-census.txt" 2>/dev/null)
+result "$([[ $oks == $(($(grep -c . "$PRIVATE/machine-samples.txt") + 1)) && $(grep -c '^census ' "$PRIVATE/vm-census.txt") == "$oks" \
+  && $first != *" own"* && $(grep -c '^vm 101 .* own$' "$PRIVATE/vm-census.txt") -ge 2 ]] && echo 1 || echo 0)" \
+  "stage-b-created: a census sample before the VM starts, one with every machine sample and one at the end, its own VM found by its disk"
+result "$(grep -qx "census helper ../lib/vm-census.sh (not in the slice's sha256): SHA-256 $(shasum -a 256 "$REPO/lib/vm-census.sh" | cut -c1-64)" "$host" \
+  && grep -qx 'slice files and ../lib/vm-census.sh changed, added or untracked: 0 at start, 0 at end' "$host" \
+  && grep -q '^  at the start: other VM 1 started 2026-11-13 15:51:42, other VM 2 started 2026-11-13 15:51:43$' "$host" \
+  && grep -qx '  new since the start (not the own VM): none' "$host" && grep -q '; mf-real-app-b 0\.033 core 200 MiB$' "$host" \
+  && grep -qx '  census verdict: pass' "$host" && ! sed -E 's/[0-9a-f]{16,}//g' "$host" | grep -qE '(^|[^0-9A-Za-z.:-])10[1-4]([^0-9A-Za-z.:]|$)' && echo 1 || echo 0)" \
+  "stage-b-created: host.txt records the census helper's SHA-256, the helper in the clean-tree count, and its report, which names no process"
 rm -rf "$S/results/sample/stage-b"
 BVM=$WORK/fake/stage-b-created/vm
 KEY1=$(cat "$FAKE/state/setup-neon" 2>/dev/null)
@@ -303,23 +306,23 @@ fullrun stage-b-route-open MF_FAULT=route_open MF_S1_REPO="$S1R" -- --stage b
 rejected stage-b-route-open fault_injected
 result "$([[ -e $FAKE/state/stage-fault && -z $(cat "$FAKE/state/stage-fault") ]] && echo 1 || echo 0)" \
   "stage-b-route-open: the harness's own fault is not given to the stage"
-# The census of the host's virtual machines rejects a full stage B run: other VMs that
-# use more CPU than the limit, one that appears during the run, a VM whose own process
-# is not found, and a census that cannot list the processes. A quick run is not judged.
-for c in busy:other_vm_load new:new_other_vm unfound:own_vm_not_found failed:vm_census_failed; do
+# The census of the host's virtual machines (../lib/vm-census.sh) rejects a full stage B
+# run by its reasons: other VMs that use more CPU than the limit, one that appears during
+# the run, and failed samples (the running VM's disk held by no VM process, or ps
+# failing). A quick run is not judged.
+for c in busy:other_vm_cpu new:new_vm unfound:census_failed failed:census_failed; do
   fullrun "stage-b-census-${c%%:*}" FAKE_CENSUS="${c%%:*}" MF_S1_REPO="$S1R" -- --stage b
   rejected "stage-b-census-${c%%:*}" "${c#*:}"
 done
-result "$(grep -c '^virtual machine census: censuses=[0-9]* failed=0 own_missing=0 other_vms=3 new_other_vms=1 ' \
-  "$S/.runs/stage-b-census-new/out/host.txt" 2>/dev/null)" "stage-b-census-new: the census counts the new VM"
+result "$(grep -c '^  new since the start (not the own VM): other VM 3 started ' \
+  "$S/.runs/stage-b-census-new/out/host.txt" 2>/dev/null)" "stage-b-census-new: the census report names the new VM by number"
 fullrun stage-b-census-ended FAKE_CENSUS=ended MF_S1_REPO="$S1R" -- --stage b
 result "$([[ $RC == 0 && $TERM_OUT == *"accepted;"* \
-  && $(grep -c 'censuses=[0-9]* failed=0 own_missing=0 other_vms=2 new_other_vms=0 intervals=[1-9]' \
-    "$S/results/sample/stage-b/full/host.txt") == 1 ]] && echo 1 || echo 0)" \
-  "stage-b-census-ended: another VM that ends during the run (ps exits 1) neither stops nor rejects it"
+  && $(grep -c '^  other VM 2 ended between ' "$S/results/sample/stage-b/full/host.txt") == 1 ]] && echo 1 || echo 0)" \
+  "stage-b-census-ended: another VM that ends during the run is reported, and neither stops nor rejects it"
 rm -rf "$S/results/sample/stage-b"
 fullrun stage-b-census-quick FAKE_CENSUS=busy FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --quick
-result "$([[ $RC == 0 && $(grep -c 'other_vm_load_max=0\.400$' "$S/results/sample/stage-b/quick/host.txt") == 1 ]] \
+result "$([[ $RC == 0 && $(grep -c '^  census verdict: reject (other-vm-cpu)$' "$S/results/sample/stage-b/quick/host.txt") == 1 ]] \
   && echo 1 || echo 0)" "stage-b-census-quick: a quick run records the others' load but is not rejected for it"
 rm -rf "$S/results/sample/stage-b"
 
@@ -410,6 +413,10 @@ git -C "$REPO" checkout -q -- browser-determinism/harness/run.js
 touch "$REPO/record-replay/src/untracked"
 fullrun dirty-tools -- --stage c; refused dirty-tools "refusing a full run: the slice has uncommitted changes"
 rm -f "$REPO/record-replay/src/untracked"
+# Stage B runs the census helper: an edit to it refuses stage B's full run.
+echo '# changed' >> "$REPO/lib/vm-census.sh"
+fullrun dirty-census-helper -- --stage b; refused dirty-census-helper "refusing a full run: the slice or ../lib/vm-census.sh has uncommitted changes"
+git -C "$REPO" checkout -q -- lib/vm-census.sh
 mkdir -p "$S/.runs/private-exists"
 fullrun private-exists; refused private-exists "the run's private folder exists already"
 fullrun yq-fail FAKE_LIMA=yq_fail; refused yq-fail "reading lima.yaml failed"

@@ -121,10 +121,20 @@ RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 CLEANUP_LIMIT=${MF_CLEANUP_LIMIT:-300}
 [[ $CLEANUP_LIMIT =~ ^[1-9][0-9]*$ ]] || die "MF_CLEANUP_LIMIT must be a number of seconds"
 
-# Stages C and D count the other slices' tools they copy with the slice's files.
-dirty() { if [[ $STAGE == c || $STAGE == d ]]; then echo $(($(slice_dirty) + $(tools_dirty))); else slice_dirty; fi; }
+# Stages C and D count the other slices' tools they copy with the slice's files, and
+# stage B the census helper it runs.
+dirty() {
+  case $STAGE in
+    c | d) echo $(($(slice_dirty) + $(tools_dirty))) ;;
+    b) echo $(($(slice_dirty) + $(helper_dirty))) ;;
+    *) slice_dirty ;;
+  esac
+}
 DIRTY_START=$(dirty)
-[[ $MODE == quick || $DIRTY_START == 0 ]] || die "refusing a full run: the slice has uncommitted changes"
+if [[ $MODE != quick && $DIRTY_START != 0 ]]; then
+  [[ $STAGE != b ]] || die "refusing a full run: the slice or ../lib/vm-census.sh has uncommitted changes"
+  die "refusing a full run: the slice has uncommitted changes"
+fi
 
 if [[ -n $NOTES ]]; then PRIV=$NOTES/$RUN_NAME; else PRIV=$SLICE/.runs/$RUN_NAME; fi
 [[ ! -e $PRIV ]] || die "the run's private folder exists already"
@@ -178,6 +188,13 @@ PROFILE_SHA=$(tree_hash "$PROFILE")
 
 # ------------------------------------------------------------------ the VM
 status=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
+# Stage B's census of every virtual machine on the host (../lib/vm-census.sh): a sample
+# here, before the run starts its VM, one with each machine sample and one at the end. A
+# failed sample is in the file, where it rejects a full run, and the run goes on.
+CENSUS=''
+[[ $STAGE != b ]] || CENSUS=$PRIV/vm-census.txt
+census_sample() { [[ -z $CENSUS ]] || bash "$VM_CENSUS" sample "$VM" >> "$CENSUS" 2>/dev/null || true; }
+census_sample
 if [[ -z $status ]]; then
   if ! limactl disk list --format '{{.Name}}' 2>/dev/null | grep -qx "$DATA_DISK"; then
     limactl disk create "$DATA_DISK" --size 60GiB --format raw >>"$PRIV/limactl.log" 2>&1
@@ -331,11 +348,9 @@ if [[ $status != Running ]]; then
   STARTED_HERE=1
   limactl start --tty=false --timeout 5m "$VM" >>"$PRIV/limactl.log" 2>&1 || die "the VM did not start"
 fi
-# Which machines run, every 30 s from here to the end of the run; for stage B also a
-# census of every virtual machine process on the host (lib.sh vm_census).
-CENSUS=''
-[[ $STAGE != b ]] || CENSUS=$PRIV/vm-census.txt
-(while :; do machine_sample; [[ -z $CENSUS ]] || vm_census "$VM" >> "$CENSUS"; sleep 30; done) > "$PRIV/machine-samples.txt" &
+# Which machines run, every 30 s from here to the end of the run, and for stage B the
+# census with each sample.
+(while :; do machine_sample; census_sample; sleep 30; done) > "$PRIV/machine-samples.txt" &
 SAMPLER=$!
 
 TOUCHED=1
@@ -512,7 +527,7 @@ kill "$SAMPLER" 2>/dev/null || true
 wait "$SAMPLER" 2>/dev/null || true
 SAMPLER=''
 machine_sample >> "$PRIV/machine-samples.txt"
-[[ -z $CENSUS ]] || vm_census "$VM" >> "$CENSUS"
+census_sample
 SAMPLES=$PRIV/machine-samples.txt
 DIRTY_END=$(dirty)
 
@@ -529,7 +544,11 @@ POWER_END=$(power_state)
   echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)); limactl $(limactl --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
   echo "run: $MODE, $T_START to $T_END (host local time)"
   echo "commit: $COMMIT"
-  echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+  if [[ $STAGE == b ]]; then
+    echo "slice files and ../lib/vm-census.sh changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+  else
+    echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+  fi
   echo "sha256 over the slice's tracked files except results and the README: $SLICE_SHA"
   echo "sha256 over the profile's files: $PROFILE_SHA"
   if [[ $STAGE == c || $STAGE == d ]]; then
@@ -550,9 +569,8 @@ POWER_END=$(power_state)
       for (i = 4; i <= NF; i++) { split($i, kv, "="); if (index(slice, " " kv[1] " ")) line = line " " $i; else if (kv[2] == "Running") others++ }
       print line " other machines running=" others }' "$SAMPLES"
   if [[ -n $CENSUS ]]; then
-    echo "virtual machine census: $(judge_census "$CENSUS")"
-    echo "virtual machine census (host local time; this run's VM, then the others by number):"
-    census_table "$CENSUS"
+    echo "census helper ../lib/vm-census.sh (not in the slice's sha256): SHA-256 $(shasum -a 256 "$VM_CENSUS" | cut -c1-64)"
+    bash "$VM_CENSUS" report "$VM" "$CENSUS" 2>/dev/null || true
   fi
 } > "$OUT/host.txt"
 

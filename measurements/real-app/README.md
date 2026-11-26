@@ -70,7 +70,7 @@ reach the terminal: lines from the VM pass through the vocabulary filter
 
 `run.sh` keeps the Mac awake with `caffeinate -i` and refuses to start on battery or,
 for a full run, with uncommitted changes in this directory (untracked files
-included). It starts the VM if it is stopped, stops it again at the end, and samples
+included; for stage B also in the census helper `../lib/vm-census.sh`). It starts the VM if it is stopped, stops it again at the end, and samples
 `limactl list` and the power source every 30 s. On an interrupt (INT or TERM) it
 stops the stage's unit in the VM, then removes every copy of the subject's data from
 the VM, then stops the VM, and exits 130 (3 when the cleanup did not complete,
@@ -790,13 +790,14 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
   this README, one over the profile's files, power at both ends, sleep entries, and
   the machine samples (this slice's machines by name, others as a count); for stages
   C and D also the stage and hashes over slice 3's tools and slice 4's harness as
-  copied into the VM; for stage B also its census of the host's virtual machines;
+  copied into the VM; for stage B also the census helper's SHA-256 and its report on
+  the host's virtual machines;
 - `net-*.txt` and `route-windows.txt`;
 - `leak-check.txt`.
 
 The hashes in them cover: the dump file's bytes (`samples.jsonl`), this directory's
-tracked files except `results/` and this README, the profile's files, and for stages
-C and D the other slices' tools (`host.txt`). Nothing else is hashed into the results.
+tracked files except `results/` and this README, the profile's files, for stages
+C and D the other slices' tools, and for stage B the census helper (`host.txt`). Nothing else is hashed into the results.
 
 Every word in them must be in `vocabulary.txt`. `vocab-check.sh files` checks that
 for every run. It reports counts only, and each offending place as file, line and
@@ -1047,19 +1048,13 @@ private list was filled.
     counted as uncommitted;
   - a failed machine sample (`machine_sample_failed`), the VM not Running, and
     another machine Running;
-  - stage B's census against stand-ins for `pgrep`, `lsof` and `ps`, under `run.sh`'s
-    `set -euo pipefail`: the process that holds the VM's disk is the run's own, the
-    rest are others; start times and both forms of CPU time (`M:S.ss`, `D-H:M:S`) are
-    read; no process ID, path or name is written; `pgrep` failing is a failed census,
-    and no process at all (`pgrep` exits 1), no process holding the disk (`lsof` exits
-    1) and a process gone before `ps` (`ps` exits 1) each let the run go on. Over
-    written census files: two quiet VMs are accepted, a load of exactly 0.25 of a core
-    is accepted and 0.251 summed over two VMs is rejected, a VM that appears is rejected
-    and its CPU time is not counted in the interval it appeared in, a VM that ends is
-    no reason, a census without the run's VM or a failed one is rejected, a short tail
-    joins the last interval, a short run is one interval, one census or censuses in one
-    second are rejected, a quick run and a run with no census are not judged, and the
-    table shows labels only;
+  - stage B's census: the helper's own tests (`../lib/test-vm-census.sh`, which prove
+    its sampling, intervals and limit) pass; over census files in the helper's format,
+    with loads set as shares of its limit, a full run takes its reasons as
+    `other_vm_cpu`, `new_vm` and `census_failed`, a quiet host is accepted, a census
+    file the helper cannot judge (missing, or with no sample) is `census_failed`, a
+    quick run and a run with no census are not judged; and a change to the helper
+    counts for stage B's clean-tree check, not as a slice file;
   - a name planted in results, inside other letters, and a private name on the allow
     list (the leak check fails);
   - with an empty allow list: generic computing words in other spellings and as
@@ -1470,33 +1465,25 @@ runs, with these differences:
 ### The census of the host's virtual machines
 
 `limactl list` shows Lima's machines only. Every virtual machine on the host, whatever
-started it (Lima, Colima, Docker Desktop), runs as one process named
-`com.apple.Virtualization.VirtualMachine`, so stage B also takes a census of those
-(`vm_census` in `lib.sh`), with each machine sample and once more at the end:
+started it (Lima, Colima, Docker Desktop), runs as a Virtualization.framework process,
+so stage B also takes a census of those with the measurements lib's helper,
+`../lib/vm-census.sh` (described, with its limit and the idle load it was set against,
+in [../lib/README.md](../lib/README.md#vm-censussh-the-virtualizationframework-machines-on-the-mac)):
 
-- `pgrep -f` lists them, and `ps` gives each one's start time, cumulative CPU time and
-  resident size. The run's own VM is the process that holds `mf-real-app-b`'s disk
-  open (`lsof -t ~/.lima/mf-real-app-b/disk`); every other is written only as "other
-  VM 1", "other VM 2" and so on, in the order first seen, with no process ID, path,
-  instance or user name. A process that ends between `pgrep` and `ps` is left out.
-- The census file (`vm-census.txt`) stays in the private folder. `host.txt` gets the
-  counts (`virtual machine census:` with `censuses`, `failed`, `own_missing`,
-  `other_vms`, `new_other_vms`, `intervals` and `other_vm_load_max`, from
-  `judge_census`), one line per census with each VM's CPU time since the first census
-  and its resident size, and for each other VM how many days before the first census
-  it started.
-- A full run is rejected when a census failed (`vm_census_failed`), one did not find the
-  run's VM (`own_vm_not_found`), another VM appeared after the first census
-  (`new_other_vm`), the run has no interval to judge (`no_census_interval`), or the
-  other VMs together used more than 0.25 of a core (`CENSUS_MAX_LOAD`) averaged over an
-  interval (`other_vm_load`). That is about 1.8% of the host's 14 cores: a five-minute
-  census of the host with two Colima VMs and Docker Desktop's VM idle measured 0.086 to
-  0.098 of a core for them together; the limit is set well above that and meant to catch
-  one of them doing real work. The intervals run from one census to the first at least
-  10 s later (`CENSUS_MIN_INTERVAL`); a shorter tail joins the last interval, and a run
-  shorter than that is one interval. An interval counts only the VMs present at both its
-  ends, so a VM that ends during the run is no reason. A quick run records the census
-  and is not judged by it.
+- `run.sh` takes a sample (`vm-census.sh sample mf-real-app-b`) before it starts the
+  VM, with each machine sample and once more at the end, into `vm-census.txt` in the
+  private folder.
+- `host.txt` gets the helper's SHA-256 and its report (`vm-census.sh report`), which
+  names the run's own VM and writes every other only as "other VM 1", "other VM 2"
+  and so on, with no process ID, path or name.
+- A full run is rejected by the helper's reasons, written `new_vm` (another VM
+  appeared after the first sample), `other_vm_cpu` (the other VMs together used more
+  than the limit, 0.25 of a core, averaged over an interval) and `census_failed` (a
+  sample failed, or the helper could not judge the file). A VM that ends during the
+  run is reported and is no reason. A quick run records the report and is not judged
+  by it.
+- A full stage B run refuses uncommitted changes to the helper, as to this
+  directory's files, so it is judged by the helper of its commit.
 
 Stages A, C and D take no census; their check covers only `mf-*` machines.
 
@@ -1944,12 +1931,14 @@ recorded, stage B's scrub (and not stage A's), the refusals when slice 1's code 
 be read, has another hash or setup fails, an unknown fault, the three faults rejected,
 `--servers` reaching the stage and `host.txt` and refused for a full run, for stage A
 and with an unknown name, and an interrupt that stops stage B's unit, runs its scrub
-and then stops the VM. Its stand-ins for `pgrep`, `lsof`, `ps` and the census's clock
-(`date`, 30 s per census) prove the census: one with every machine sample, the run's
-VM found by its disk and the others by number, no process ID written; a full run
-rejected for others that are busy, a VM that appears, the run's VM not found and a
-census that fails; a VM that ends not stopping or rejecting it; a quick run recording
-the load without being rejected; and stage A taking no census.
+and then stops the VM. Its stand-ins for `lsof`, `ps`, `limactl list` and the census's
+clock (perl's, 30 s per sample) prove the census: a sample before the VM starts, one
+with every machine sample and one at the end, the run's VM found by its disk;
+`host.txt` with the helper's SHA-256, the helper in the clean-tree count and its report,
+naming no process; a full run rejected for others that are busy, a VM that appears,
+the run's VM held by no process and `ps` failing; a VM that ends reported without
+stopping or rejecting the run; a quick run recording the load without being rejected;
+a change to the helper refusing a full stage B run; and stage A taking no census.
 
 ## Not covered
 
@@ -1974,7 +1963,7 @@ the load without being rejected; and stage A taking no census.
   missing) is run by no test: the offline full-run test gives the folder. The full
   runs of stages C and D read the harness from its folder.
 - Quick runs are not made alone; their timings are provisional.
-- The census's reading of the real `pgrep`, `lsof` and `ps` on macOS is proved only by
+- The census's reading of the real `lsof`, `ps` and `limactl` on macOS is proved only by
   running it on the host; the tests use stand-ins with the same output and exits. It
   sees virtual machines run by Virtualization.framework only, not ones run by another
   hypervisor (QEMU's own, for example), and it measures their CPU time, not their disk
