@@ -128,13 +128,22 @@ echo /usr/sbin/cfprefsd
 STANDINS = {
     "limactl": LIMACTL,
     "ps": PS,
-    # Two samples, as top -l 2 prints them; the first (since boot) differs from the second.
+    # Samples as top prints them: the first (since boot) differs from the rest. -l 2 prints two; -l 0
+    # (the series watcher) prints two, then one every 0.02 s until it is killed.
     "top": r'''#!/bin/bash
-[[ "$*" == "-l 2 -n 0 -s 1" ]] || { echo "stand-in top: unknown arguments $*" >&2; exit 1; }
+case "$*" in
+  "-l 2 -n 0 -s 1") forever='' ;;
+  "-l 0 -s 1 -n 0") forever=1 ;;
+  *) echo "stand-in top: unknown arguments $*" >&2; exit 1 ;;
+esac
 [[ -z ${SIM_TOP_FAILS:-} ]] || exit 1
+stop=''
+trap 'stop=1' TERM
+sample() { printf 'Processes: 500 total\nLoad Avg: 1.00, 1.00, 1.00\nCPU usage: %s%% user, 0.0%% sys, %s%% idle\n' "$@"; }
+sample 50.0 50.0
 /bin/sleep 0.02
-printf 'Processes: 500 total\nLoad Avg: 1.00, 1.00, 1.00\nCPU usage: 50.0%% user, 0.0%% sys, 50.0%% idle\n'
-printf 'Processes: 500 total\nLoad Avg: 1.00, 1.00, 1.00\nCPU usage: 10.0%% user, 5.0%% sys, 85.0%% idle\n'
+sample 15.0 85.0
+while [[ -n $forever && -z $stop ]]; do /bin/sleep 0.02; [[ -n $stop ]] || sample 15.0 85.0; done
 ''',
     "pmset": r'''#!/bin/bash
 case "$*" in
@@ -149,14 +158,12 @@ esac
 echo "$1" >"$MF_SIM/caffeinate_interpreter"
 exec "$@"
 ''',
-    # The sampler's sleep (30 s) takes 0.1 s, or ends the sampler when a scenario says so; the host
-    # watcher's pause (1 s) takes 0.02 s; every other sleep (the settles and rests) takes none and is
-    # logged with its length.
+    # The sampler's sleep (30 s) takes 0.1 s, or ends the sampler when a scenario says so; every other
+    # sleep (the settles, rests and recounts) takes none and is logged with its length.
     "sleep": r'''#!/bin/bash
 case $1 in
   30) if [[ -n ${SIM_KILL_SAMPLER:-} ]]; then touch "$MF_SIM/killed_sampler"; kill "$PPID"; exit 0; fi
       exec /bin/sleep 0.1 ;;
-  1) exec /bin/sleep 0.02 ;;
   *) echo "$1" >>"$MF_SIM/sleeps"; echo "sleep $1" >>"$MF_SIM/calls" ;;
 esac
 ''',
@@ -282,6 +289,43 @@ SEED = 1700000000
 
 
 FULL_SIZES = "REPS=5 COPIES=10 LOAD_VMS=3"
+
+
+def is_rotation(a, b):
+    """Whether order b is order a shifted round by some steps (by none included)."""
+    return len(a) == len(b) and any(b == a[k:] + a[:k] for k in range(len(a)))
+
+
+def shuffled(seeds, words):
+    """run.sh's shuffle of words under each seed, run under /bin/bash."""
+    fn = (SLICE / "run.sh").read_text().split("\nshuffle() {\n", 1)[1].split("\n}\n", 1)[0]
+    script = f"shuffle() {{\n{fn}\n}}\nfor s in {' '.join(map(str, seeds))}; do shuffle \"$s\" \"$@\" | tr '\\n' ' '; " \
+             f"echo; done"
+    out = subprocess.run([BASH, "-c", script, "shuffle", *words], capture_output=True, text=True, check=True)
+    return [line.split() for line in out.stdout.splitlines()]
+
+
+class Shuffle(unittest.TestCase):
+    """run.sh's shuffle, alone: the repeats' seeds are consecutive, so their
+    orders must not follow from each other."""
+
+    def test_consecutive_seeds_give_unrelated_orders(self):
+        # Seeded with the seed itself, awk's first draw moves by one of two
+        # fixed steps from one seed to the next, so the first word's place in a
+        # long list moves by about the same share each time: about half the
+        # moves fall in one 10%-wide band. Unrelated orders put about 10% there.
+        n, seeds = 2000, range(SEED + 1, SEED + 41)
+        places = [o.index("w0") / n for o in shuffled(seeds, [f"w{i}" for i in range(n)])]
+        moves = [(b - a) % 1 for a, b in zip(places, places[1:])]
+        band = max(sum(lo <= m < lo + 0.1 for m in moves) for lo in (i / 20 for i in range(20)))
+        self.assertLess(band / len(moves), 0.35, moves)
+
+    def test_consecutive_repeats_orders_are_not_rotations_of_each_other(self):
+        for seeds in (range(SEED + 1, SEED + 41), range(SEED + 1001, SEED + 1041)):
+            orders = shuffled(seeds, INVM_STEPS)
+            for a, b in zip(orders, orders[1:]):
+                self.assertEqual(sorted(b), sorted(INVM_STEPS))
+                self.assertFalse(is_rotation(a, b), (a, b))
 
 
 @unittest.skipUnless(IN_GIT, "needs a git checkout: run.sh copies and hashes the tracked files")
@@ -413,7 +457,8 @@ class Full(Sim):
         self.assertIn(f"start {VM} cpu=0 mem=80", self.lines("loads"))
         self.assertIn(f"start {L3} cpu=4 mem=0", self.lines("loads"))
         # Each repeat runs its arm's steps in an order drawn from its own seed, recorded; the series ran in
-        # that order, and the orders differ between repeats.
+        # that order, and no repeat's order is a rotation of the one before (the same order included), so
+        # a step's predecessor changes between repeats.
         res = self.repo / "results"
         orders = self.records("order")
         self.assertEqual([(o["arm"], o["rep"], o["seed"]) for o in orders],
@@ -423,7 +468,9 @@ class Full(Sim):
             self.assertEqual(sorted(o["steps"]), sorted(INVM_STEPS if o["arm"] == "invm" else BESIDE_STEPS), o)
         self.assertEqual([line.split(":")[0] for line in loaded],
                          [f"{o['arm']} {s} {o['rep']}" for o in orders for s in o["steps"]])
-        self.assertGreater(len({tuple(o["steps"]) for o in orders if o["arm"] == "invm"}), 1)
+        for a, b in zip(orders, orders[1:]):
+            if a["arm"] == b["arm"]:
+                self.assertFalse(is_rotation(a["steps"], b["steps"]), (a, b))
         # The rest follows each cpu-* series and only those, before the next series.
         events = [c.split()[1] if c.startswith("sleep ") else c.split("--step ")[1].split()[0]
                   for c in self.calls() if c.startswith("sleep 15") or "measure.sh series" in c]
@@ -433,8 +480,8 @@ class Full(Sim):
             elif prev == "15":
                 self.assertNotEqual(nxt, "15", events)
         self.assertEqual(events.count("15"), 35)
-        # The host's figures over each series: the cores, the load averages and the busy share (100 - top's
-        # second idle figure), one record per series.
+        # The host's figures over each series: the cores, the load averages and the busy share (100 - the
+        # idle figure of each of the watcher top's samples but its first), one record per series.
         host = self.records("host_cpu")
         self.assertEqual([(h["arm"], h["step"], h["rep"]) for h in host],
                          [(o["arm"], s, o["rep"]) for o in orders for s in o["steps"]])
@@ -445,8 +492,8 @@ class Full(Sim):
         # In the beside arm the restore VM is read beside the load VMs; each load VM calibrates at both ends.
         readers = {(r["arm"], r["vm"]) for r in self.records("load_read")}
         self.assertEqual(readers, {("invm", VM), ("beside", VM), ("beside", L1), ("beside", L2), ("beside", L3)})
-        self.assertEqual([(c["vm"], c["at"]) for c in self.records("calibration")],
-                         [(v, at) for at in ("start", "end") for v in (L1, L2, L3)])
+        self.assertEqual([(c["vm"], c["at"], c["sample"]) for c in self.records("calibration")],
+                         [(v, at, k) for at in ("start", "end") for k in (1, 2, 3) for v in (L1, L2, L3)])
         # The load VMs ran only in the beside arm: started after the last in-VM series, stopped before finish.
         calls = self.calls()
         last_invm = max(i for i, c in enumerate(calls) if "measure.sh series" in c and "--arm invm" in c)
@@ -457,7 +504,8 @@ class Full(Sim):
         # The plan and the host's cores, read at run time.
         plan = json.loads((res / "load.jsonl").read_text().splitlines()[0])
         self.assertEqual((plan["kind"], plan["reps"], plan["copies"], plan["load_vms"]), ("plan", 5, 10, 3))
-        self.assertEqual((plan["order_seed"], plan["cool_s"], plan["boot_settle_s"]), (SEED, 15, 20))
+        self.assertEqual((plan["order_seed"], plan["cool_s"], plan["boot_settle_s"], plan["calibrate_samples"]),
+                         (SEED, 15, 20, 3))
         self.assertEqual(plan["steps"], {"invm": INVM_STEPS, "beside": BESIDE_STEPS})
         self.assertEqual(plan["host"], {"ncpu": 14, "perflevel0_logicalcpu": 10, "perflevel1_logicalcpu": 4})
         self.assertIn("host cores at start: hw.ncpu=14 hw.perflevel0.logicalcpu=10 (performance)",

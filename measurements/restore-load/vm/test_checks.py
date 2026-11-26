@@ -122,24 +122,49 @@ class Order(Base):
 
 
 class Calibration(Base):
-    def cal(self, vm, at):
-        return fx.find(self.recs, kind="calibration", vm=vm, at=at)["out"]
+    """Each load VM calibrates 3 times (the plan's calibrate_samples) at each
+    end of the beside arm."""
 
-    def test_a_load_vm_without_its_start_calibration_fails(self):
-        r = fx.find(self.recs, kind="calibration", vm=L2, at="start")
-        self.assertFails(f"no work rate of one worker alone in {L2} at the start",
-                         [x for x in self.recs if x is not r])
+    def cal(self, vm, at, sample=1):
+        return fx.find(self.recs, kind="calibration", vm=vm, at=at, sample=sample)["out"]
 
-    def test_a_load_vm_without_its_end_calibration_fails(self):
-        self.cal(L1, "end")["rate"] = None
-        self.assertFails(f"no work rate of one worker alone in {L1} at the end")
+    def set_rate(self, vm, at, rate):
+        for k in (1, 2, 3):
+            self.cal(vm, at, k)["rate"] = rate
+
+    def test_a_load_vm_without_its_start_calibrations_fails(self):
+        recs = [x for x in self.recs if not (x.get("kind") == "calibration" and x.get("vm") == L2
+                                             and x.get("at") == "start")]
+        self.assertFails(f"0 of 3 work rates of one worker alone read in {L2} at the start", recs)
+
+    def test_a_load_vm_short_of_one_calibration_sample_fails(self):
+        r = fx.find(self.recs, kind="calibration", vm=L1, at="end", sample=2)
+        self.assertFails(f"2 of 3 work rates of one worker alone read in {L1} at the end of the beside arm "
+                         f"(2 recorded)", [x for x in self.recs if x is not r])
+
+    def test_a_calibration_sample_without_a_rate_fails(self):
+        self.cal(L1, "end", 3)["rate"] = None
+        self.assertFails(f"2 of 3 work rates of one worker alone read in {L1} at the end of the beside arm "
+                         f"(3 recorded)")
+
+    def test_a_plan_without_its_calibration_count_fails(self):
+        del fx.find(self.recs, kind="plan")["calibrate_samples"]
+        self.assertFails("calibrate_samples is None, not a count")
+
+    def test_one_outlying_sample_moves_neither_the_rate_nor_the_drift(self):
+        # A third of the end's samples is at half the rate (the host busy for
+        # that one): the medians still agree, where the means would be 17% apart.
+        self.cal(L1, "end", 2)["rate"] = fx.RATE * 0.5
+        self.assertNotFailed()
+        _, rows = self.analyse()
+        self.assertEqual((rows["calibration_drift"][L1], rows["calibration_rate"][L1]), (0.0, fx.RATE))
 
     def test_a_calibration_that_drifted_beyond_the_bound_fails(self):
-        self.cal(L1, "end")["rate"] = fx.RATE * 0.88
+        self.set_rate(L1, "end", fx.RATE * 0.88)
         self.assertFails(f"{L1}'s work rate alone moved 12.0% from the start of the beside arm to its end")
 
     def test_a_calibration_within_the_bound_passes_and_its_drift_is_reported(self):
-        self.cal(L1, "end")["rate"] = fx.RATE * 0.92
+        self.set_rate(L1, "end", fx.RATE * 0.92)
         self.assertNotFailed()
         _, rows = self.analyse()
         self.assertAlmostEqual(rows["calibration_drift"][L1], 0.08)
@@ -149,8 +174,8 @@ class Calibration(Base):
         # L2's worker does twice the work alone (the mean of 1.95 and 2.05
         # times), so its 4 workers' work is 2 cores' worth on its scale:
         # 4 (L1) + 2 (L2).
-        self.cal(L2, "start")["rate"] = fx.RATE * 1.95
-        self.cal(L2, "end")["rate"] = fx.RATE * 2.05
+        self.set_rate(L2, "start", fx.RATE * 1.95)
+        self.set_rate(L2, "end", fx.RATE * 2.05)
         self.assertAlmostEqual(self.figs("beside", "cpu-8")[0]["work_cores"], 6.0)
 
     def test_an_in_vm_only_run_needs_no_calibration(self):
@@ -520,10 +545,37 @@ class Copies(Base):
 
 class VcpuWait(Base):
     """The vCPU thread's wait is read at the first answer (probe -pidfile),
-    and only a reading taken then is used."""
+    and only a reading taken then is used. Each series has 10 copies, so one
+    missing reading is within a step's allowed share."""
 
-    def copy(self):
-        return fx.find(self.recs, kind="restore", arm="beside", step="cpu-4", copy=2)
+    def setUp(self):
+        self.recs = fx.run(copies=10)
+
+    def copy(self, k=2):
+        return fx.find(self.recs, kind="restore", arm="beside", step="cpu-4", copy=k)
+
+    def drop_vcpu_thread(self, k):
+        t = self.copy(k)["probe"]["threads_at_first_answer"]
+        t["threads"] = [x for x in t["threads"] if x["thread"] != "fc_vcpu 0"]
+
+    def test_a_step_missing_its_vcpu_wait_in_one_copy_in_ten_passes_and_in_two_fails(self):
+        self.drop_vcpu_thread(2)
+        self.assertMissing("'fc_vcpu 0' thread was not read")
+        self.drop_vcpu_thread(5)
+        self.assertFails("step arm=beside step=cpu-4: the vCPU wait is missing for 2 of its 10 answered copies, "
+                         "more than 10%")
+
+    def test_the_warm_up_copy_without_its_vcpu_wait_does_not_fail_the_run(self):
+        t = fx.find(self.recs, kind="restore", arm="warmup")["probe"]["threads_at_first_answer"]
+        t["threads"] = [x for x in t["threads"] if x["thread"] != "fc_vcpu 0"]
+        self.assertNotFailed()
+
+    def test_a_copy_that_did_not_answer_does_not_count_against_the_steps_vcpu_waits(self):
+        # 9 answered copies, 1 of them without its wait: 11%, over the share.
+        self.drop_vcpu_thread(2)
+        r = self.copy(3)
+        self.recs.append(fx.unanswered(r, body=dict(fx.STATE)))
+        self.assertFails("the vCPU wait is missing for 1 of its 9 answered copies")
 
     def reading(self):
         return self.copy()["probe"]["threads_at_first_answer"]
@@ -572,7 +624,7 @@ class VcpuWait(Base):
         t["read_end_mono_ns"] = t["read_start_mono_ns"] + fx.MS
         self.assertEqual(self.d()["vcpu_wait_ms"], 0.5)
         t["read_start_mono_ns"] += 1
-        self.assertMissing("thread was read 10.0 ms after its first answer")
+        self.assertMissing("thread was read 2.0 ms after its first answer, more than 2.0 ms")
         self.assertIsNone(self.d()["vcpu_wait_ms"])
 
 

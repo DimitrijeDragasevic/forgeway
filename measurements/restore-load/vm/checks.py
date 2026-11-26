@@ -8,8 +8,9 @@ analyse(records) sorts what it finds into these kinds:
   with work that is not its load, another machine running beside the
   measurement, a cold page cache before a series, a calibration that drifted,
   host cores that changed, a timed window that does not hold what it claims,
-  a copy that answers with the wrong state, a missing record). summarize.py
-  exits 1 when there is one, and run.sh then rejects the run.
+  a copy that answers with the wrong state, a step whose copies' vCPU wait is
+  missing too often, a missing record). summarize.py exits 1 when there is
+  one, and run.sh then rejects the run.
 - failed copies: a restore that did not answer. Counted and listed with what
   it answered when asked once more at its series' end; the run stands.
 - slow copies: a restore whose first answer took SLOW_MS or more, or that did
@@ -38,14 +39,15 @@ the series; a figure off target there is counted (off target).
 The guest's figures cannot show contention for the host's cores: a vCPU
 thread that macOS holds off is neither busy nor waiting in the guest's
 accounting (vz reports no steal). The host's own busy share and load average
-over each series (host_cpu records) are the beside arm's contention measure,
-and the work rate against each load VM's calibration shows the host share
-the load got.
+over each series (host_cpu records) are the beside arm's contention measure.
+The work rate against each load VM's calibration gives the host cores the
+load's work came to: a measured outcome that falls with contention, clock
+speed and efficiency-core placement alike, not the host share the load got.
 
 Every duration is a difference of CLOCK_MONOTONIC readings in ns: mftool's
 for the copies, load.py's (the reading VM's clock) for the load."""
 import statistics
-from collections import Counter
+from collections import Counter, defaultdict
 
 # The steps of a copy's network setup, in order: vm/lib.sh net_steps writes
 # them (test_lib.py holds the two together).
@@ -68,9 +70,10 @@ MEM_TOL_FRAC = 0.05
 # load is not the only load.
 IDLE_MAX_VCPUS = 0.25
 # A load VM's work rate alone, calibrated at the start and at the end of the
-# beside arm, may move by at most this share of the start rate. A larger drift
-# means the host's clock or core placement changed under the arm, and the work
-# rate no longer converts to host cores.
+# beside arm (the median of the plan's calibrate_samples at each end), may
+# move by at most this share of the start rate. A larger drift means the
+# host's clock or core placement changed under the arm, and the work rate no
+# longer converts to host cores.
 CAL_DRIFT_MAX_FRAC = 0.10
 # Before each series measure.sh reads the snapshot files and the rootfs once
 # through; each must then be at least this share resident in the page cache,
@@ -79,8 +82,13 @@ CAL_DRIFT_MAX_FRAC = 0.10
 RESIDENT_MIN_FRAC = 0.99
 # The vCPU thread's wait is read right after the first answer. A reading that
 # began more than this long after the answer holds wait from after it, so it
-# is counted as missing rather than used.
-VCPU_READ_LAG_MAX_MS = 10.0
+# is counted as missing rather than used. The probe reads within a fraction
+# of a millisecond, so 2 ms leaves it room without letting much later wait in.
+VCPU_READ_LAG_MAX_MS = 2.0
+# A step whose answered copies miss their vCPU wait more often than this share
+# (over all its repeats) fails: its wait figures would stand on the copies
+# that happened to be read in time, not on the step.
+VCPU_MISSING_MAX_FRAC = 0.10
 # The vCPU wait shares summarize.py reports per step, in ms.
 WAIT_LINES_MS = (1, 10, 100)
 # /proc/stat's fields that count a CPU as busy. steal is time the hypervisor
@@ -197,8 +205,9 @@ def other_vcpus(a, b):
 
 def work_cores(a, b, rate):
     """The work the workers did between a and b over one worker's calibrated
-    rate alone: the host's cores the load actually got, which the guest's own
-    accounting cannot see. None without a rate or a count."""
+    rate alone: the host cores the load's work came to, a measured outcome
+    that falls with contention, clock speed and core kind alike (the guest's
+    own accounting sees none of them). None without a rate or a count."""
     wa, wb = a.get("workers") or [], b.get("workers") or []
     if not rate or len(wa) != len(wb) or any(not isinstance(w.get("count"), int) for w in wa + wb):
         return None
@@ -602,22 +611,34 @@ def cache_figures(rep, key, r):
 
 
 def calibrations(rep, plan, records):
-    """Each load VM's work rate alone: calibrated at the start and the end of
-    the beside arm; the drift between the two may be at most
-    CAL_DRIFT_MAX_FRAC. Returns ({vm: mean rate}, {vm: drift})."""
+    """Each load VM's work rate alone: the plan's calibrate_samples of it at
+    the start and at the end of the beside arm, each end judged by its median,
+    so one disturbed sample moves nothing; the drift between the two medians
+    may be at most CAL_DRIFT_MAX_FRAC. Returns ({vm: mean of the two
+    medians}, {vm: drift})."""
+    n = plan.get("calibrate_samples")
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        rep.fail("plan", f"calibrate_samples is {n!r}, not a count")
+        return {}, {}
     found = {}
     for r in records:
         if r.get("kind") == "calibration":
             rate = (r.get("out") or {}).get("rate")
-            found[(r.get("vm"), r.get("at"))] = rate if _num(rate) and rate > 0 else None
+            found.setdefault((r.get("vm"), r.get("at")), []).append(rate)
     rates, drifts = {}, {}
     for vm in plan["load_vm_names"]:
-        a, b = found.get((vm, "start")), found.get((vm, "end"))
-        for at, v in (("start", a), ("end", b)):
-            if v is None:
-                rep.fail("calibration", f"no work rate of one worker alone in {vm} at the {at} of the beside arm")
-        if a is None or b is None:
+        med = {}
+        for at in ("start", "end"):
+            got = found.get((vm, at), [])
+            ok = [v for v in got if _num(v) and v > 0]
+            if len(got) != n or len(ok) != n:
+                rep.fail("calibration", f"{len(ok)} of {n} work rates of one worker alone read in {vm} at the "
+                                        f"{at} of the beside arm ({len(got)} recorded)")
+            else:
+                med[at] = statistics.median(ok)
+        if len(med) < 2:
             continue
+        a, b = med["start"], med["end"]
         drifts[vm] = abs(b - a) / a
         rates[vm] = (a + b) / 2
         if drifts[vm] > CAL_DRIFT_MAX_FRAC:
@@ -740,6 +761,7 @@ def analyse(records):
     asks = {r.get("of"): r for r in records if r.get("kind") == "second_ask"}
     series, host_cpu, cache = by_key("series"), by_key("host_cpu"), by_key("cache")
     copies = Counter()
+    waits = defaultdict(list)  # (arm, step): per answered copy, whether its vCPU wait is missing
     steps = {}
     for key in keys:
         w = "step arm={} step={} rep={}".format(*key)
@@ -766,7 +788,14 @@ def analyse(records):
                 rep.fail(where(r), "a copy of a step the plan does not make")
         d = check_restore(rep, r, asks)
         rows["restore"].append((r, d, (steps.get(key) or (None,))[0]))
+        if d is not None and r.get("arm") != "warmup":
+            waits[key[:2]].append(d["vcpu_wait_ms"] is None)
     for key in keys:
         if copies[key] != plan["copies"]:
             rep.fail("step arm={} step={} rep={}".format(*key), f"{copies[key]} copies, {plan['copies']} expected")
+    for (arm, step), missed in waits.items():
+        if sum(missed) > VCPU_MISSING_MAX_FRAC * len(missed):
+            rep.fail(f"step arm={arm} step={step}", f"the vCPU wait is missing for {sum(missed)} of its "
+                                                    f"{len(missed)} answered copies, more than "
+                                                    f"{VCPU_MISSING_MAX_FRAC * 100:g}%")
     return rep, rows

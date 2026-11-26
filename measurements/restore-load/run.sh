@@ -20,14 +20,15 @@
 #               for that repeat: the load runs in the restore VM itself; the
 #               load VMs are stopped.
 #   beside arm: the load VMs are started and left alone BOOT_SETTLE_S, each
-#               measures a worker's work rate alone (calibrate), then for each
-#               repeat, each step of BESIDE_STEPS (shuffled): the load runs in
-#               the load VMs, 4 busy vCPUs in each VM the step needs; then each
-#               load VM calibrates again and they are stopped.
+#               measures a worker's work rate alone (calibrate,
+#               CALIBRATE_SAMPLES times), then for each repeat, each step of
+#               BESIDE_STEPS (shuffled): the load runs in the load VMs, 4 busy
+#               vCPUs in each VM the step needs; then each load VM calibrates
+#               again and they are stopped.
 # Each step (step_run): the machine list, the load started, every VM of the
 # arm read, read again after LOAD_SETTLE_S of the load running alone, one
-# series of COPIES copies (measure.sh series) while the host's CPU busy share
-# is sampled about every second, the VMs read a third time, the machine list
+# series of COPIES copies (measure.sh series) while one top samples the host's
+# CPU busy share every second, the VMs read a third time, the machine list
 # again, the load stopped; after a cpu-* step, COOL_S of rest. The readings
 # go to load.jsonl; checks.py turns them into achieved figures and judges
 # them.
@@ -49,11 +50,12 @@
 # untrustworthy: another machine Running in a sample or at the end, a sample
 # whose machine list could not be read, a sampler that died or left a gap of
 # more than SAMPLE_GAP_MAX seconds, a host sleep (or a sleep log that cannot
-# be read), a failed measure.sh, or a failed check in summarize.py (a load
-# that missed its step, a VM that was not idle, a machine in a step's list, a
-# copy with the wrong state, a cold page cache, a calibration that drifted, a
-# missing record). It is also rejected when an output file is missing or the
-# output names the local user or the battery. A rejected run leaves the
+# be read), a failed measure.sh (one whose page-cache residency is unreadable
+# among them), or a failed check in summarize.py (a load that missed its step,
+# a VM that was not idle, a machine in a step's list, a copy with the wrong
+# state, a cold page cache, a calibration that drifted, a step missing too
+# many vCPU waits, a missing record). It is also rejected when an output file
+# is missing or the output names the local user or the battery. A rejected run leaves the
 # output directory as it was, prints where its output stays, and exits 1. A
 # quick run notes the machine findings instead of refusing or rejecting on
 # them.
@@ -77,7 +79,10 @@ SAMPLE_EVERY=30 SAMPLE_GAP_MAX=75
 LOAD_SETTLE_S=10
 # lima-load.yaml's cpus: one load VM's step is this many busy vCPUs.
 LOAD_VM_CPUS=4
-CALIBRATE_S=5
+# One calibration is CALIBRATE_S of one worker alone; each load VM takes
+# CALIBRATE_SAMPLES of them at each end of the beside arm, and checks.py
+# compares the two ends' medians, so one disturbed sample does not fail the run.
+CALIBRATE_S=5 CALIBRATE_SAMPLES=3
 # Seconds of rest after this run's machines boot, before anything is read or
 # calibrated in them, so a fresh boot's own work is not in the first step.
 BOOT_SETTLE_S=20
@@ -338,9 +343,10 @@ lrec --argjson quick "$([[ -n $QUICK ]] && echo true || echo false)" --argjson r
   --argjson lvms "$LOAD_VMS" --argjson lcpus "$LOAD_VM_CPUS" --argjson settle "$LOAD_SETTLE_S" \
   --arg invm "$INVM_STEPS" --arg beside "$BESIDE_STEPS" --arg vm "$VM" --arg lnames "$LOAD_VM_NAMES" \
   --argjson host "$cores_start" --argjson seed "$ORDER_SEED" --argjson cool "$COOL_S" --argjson boot "$BOOT_SETTLE_S" \
+  --argjson cals "$CALIBRATE_SAMPLES" \
   '{kind: "plan", quick: $quick, reps: $reps, copies: $copies, load_vms: $lvms, load_vm_cpus: $lcpus,
-    load_settle_s: $settle, cool_s: $cool, boot_settle_s: $boot, order_seed: $seed, restore_vm: $vm,
-    load_vm_names: ($lnames | split(" ")), steps: {invm: ($invm | split(" ")), beside: ($beside | split(" "))},
+    load_settle_s: $settle, cool_s: $cool, boot_settle_s: $boot, order_seed: $seed, calibrate_samples: $cals,
+    restore_vm: $vm, load_vm_names: ($lnames | split(" ")), steps: {invm: ($invm | split(" ")), beside: ($beside | split(" "))},
     host: $host}'
 
 # machines_rec ARM STEP REP AT: Lima's machine list into load.jsonl (null when it failed).
@@ -361,19 +367,29 @@ read_all() {
   done
 }
 # shuffle SEED WORD...: the words, one per line, in an order drawn from SEED.
+# awk's srand gives correlated first draws for consecutive seeds, and the
+# repeats' seeds are consecutive, so awk is seeded with a hash of SEED: each
+# repeat's order is independent of the one before.
 shuffle() {
-  local seed=$1
+  local h
+  h=$(printf '%s' "$1" | shasum -a 256 | cut -c1-7)
+  [[ $h =~ ^[0-9a-f]{7}$ ]] || return 1
   shift
-  printf '%s\n' "$@" | awk -v s="$seed" 'BEGIN {srand(s)} {printf "%.12f %s\n", rand(), $0}' | sort -n | cut -d' ' -f2-
+  printf '%s\n' "$@" | awk -v s="$((16#$h))" 'BEGIN {srand(s)} {printf "%.12f %s\n", rand(), $0}' | sort -n |
+    cut -d' ' -f2-
 }
-# host_busy: the host's CPU busy share in %, over one second: top's second
-# sample (its first covers the time since boot). Fails when top gives none.
+# top_busy: top's output on stdin as the host's CPU busy share in %, one figure
+# per "CPU usage" sample, leaving out the first (it covers the time since boot).
+top_busy() {
+  awk '/^CPU usage/ && n++ {i = $(NF - 1); sub("%", "", i); if (i ~ /^[0-9.]+$/) printf "%.1f\n", 100 - i}'
+}
+# host_busy: the host's CPU busy share in %, over one second. Fails when top gives none.
 host_busy() {
-  top -l 2 -n 0 -s 1 2>/dev/null |
-    awk '/^CPU usage/ {i = $(NF - 1)} END {sub("%", "", i); if (i !~ /^[0-9.]+$/) exit 1; printf "%.1f\n", 100 - i}'
+  local b
+  b=$(top -l 2 -n 0 -s 1 2>/dev/null | top_busy)
+  [[ -n $b ]] || return 1
+  echo "$b"
 }
-# host_watch FILE: host_busy, one figure per line into FILE, until FILE.stop exists.
-host_watch() { while [[ ! -e $1.stop ]]; do host_busy >>"$1" || sleep 1; done; }
 # loadavg_json TEXT: sysctl vm.loadavg's "{ 1.00 2.00 3.00 }" as [1.00,2.00,3.00], or null.
 loadavg_json() {
   awk '{gsub(/[{}]/, "")} NF == 3 && $1 $2 $3 ~ /^[0-9.]+$/ {printf "[%s,%s,%s]\n", $1, $2, $3; ok = 1}
@@ -381,7 +397,7 @@ loadavg_json() {
 }
 # step_run ARM STEP REP: one step of one repeat, as the header says.
 step_run() {
-  local arm=$1 step=$2 rep=$3 kind n targets='' readers cpu=0 mem=0 v out i la0 la1 hw=$STAGE/host-busy
+  local arm=$1 step=$2 rep=$3 kind n targets='' readers cpu=0 mem=0 v out i la0 la1 busy hw=$STAGE/host-busy
   kind=${step%%-*} n=${step#*-}
   if [[ $arm == invm ]]; then
     readers=$VM
@@ -412,23 +428,25 @@ step_run() {
   # The host's own figures over the series: the guest cannot see host
   # contention (a vCPU thread descheduled on the host is not waiting in the
   # guest's run queue), so these are the beside arm's contention measure.
-  rm -f "$hw" "$hw.stop"
+  # One top samples the busy share each second for the whole series (about
+  # 0.05 of a core; a top started per sample costs about five times that).
+  rm -f "$hw"
   la0=$(sysctl -n vm.loadavg 2>/dev/null) || la0=''
-  host_watch "$hw" &
+  top -l 0 -s 1 -n 0 >"$hw" 2>/dev/null &
   watcher=$!
   vm sudo bash "$GUEST_SRC/vm/measure.sh" series --out "$GUEST_OUT" --arm "$arm" --step "$step" --rep "$rep" \
     --copies "$COPIES" 2>&1 | tee -a "$STAGE/measure.log" ||
     fail "measure.sh series failed at $arm $step rep $rep (log: $STAGE/measure.log)"
-  touch "$hw.stop"
-  wait "$watcher" || true
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
   watcher=''
   la1=$(sysctl -n vm.loadavg 2>/dev/null) || la1=''
+  busy=$(top_busy 2>/dev/null <"$hw" | jq -sc . 2>/dev/null) || busy=null
   lrec --arg arm "$arm" --arg step "$step" --argjson rep "$rep" --argjson cores "$(host_cores)" \
-    --argjson la0 "$(loadavg_json "$la0")" --argjson la1 "$(loadavg_json "$la1")" \
-    --argjson busy "$(jq -Rsc '[split("\n")[] | select(test("^[0-9.]+$")) | tonumber]' "$hw" 2>/dev/null || echo null)" \
+    --argjson la0 "$(loadavg_json "$la0")" --argjson la1 "$(loadavg_json "$la1")" --argjson busy "$busy" \
     '{kind: "host_cpu", arm: $arm, step: $step, rep: $rep, cores: $cores, loadavg_before: $la0,
       loadavg_after: $la1, busy_pct: $busy}'
-  rm -f "$hw" "$hw.stop"
+  rm -f "$hw"
   # shellcheck disable=SC2086
   read_all "$arm" "$step" "$rep" end $readers
   machines_rec "$arm" "$step" "$rep" after
@@ -470,13 +488,17 @@ start_load_vms() {
   done
 }
 # calibrate_all AT: each load VM in turn measures one worker's work rate alone
-# (the others idle), at the start of the beside arm and again at its end;
-# checks.py fails a drift between the two beyond its bound.
+# (the others idle), in CALIBRATE_SAMPLES rounds, at the start of the beside
+# arm and again at its end; checks.py fails a drift between the two ends'
+# medians beyond its bound.
 calibrate_all() {
-  local v out
-  for v in $LOAD_VM_NAMES; do
-    out=$(load_py "$v" calibrate --seconds "$CALIBRATE_S") || fail "load.py calibrate failed in $v"
-    lrec --arg vm "$v" --arg at "$1" --argjson o "$out" '{kind: "calibration", vm: $vm, at: $at, out: $o}'
+  local v k out
+  for ((k = 1; k <= CALIBRATE_SAMPLES; k++)); do
+    for v in $LOAD_VM_NAMES; do
+      out=$(load_py "$v" calibrate --seconds "$CALIBRATE_S") || fail "load.py calibrate failed in $v"
+      lrec --arg vm "$v" --arg at "$1" --argjson k "$k" --argjson o "$out" \
+        '{kind: "calibration", vm: $vm, at: $at, sample: $k, out: $o}'
+    done
   done
 }
 # run_arm ARM STEP...: every repeat of the arm's steps, each repeat in its own
@@ -487,7 +509,7 @@ run_arm() {
   [[ $arm == beside ]] && off=1000
   for ((rep = 1; rep <= REPS; rep++)); do
     seed=$((ORDER_SEED + off + rep))
-    order=$(shuffle "$seed" "$@")
+    order=$(shuffle "$seed" "$@") || fail "the step order could not be drawn (shasum failed)"
     lrec --arg arm "$arm" --argjson rep "$rep" --argjson seed "$seed" --arg order "$order" \
       '{kind: "order", arm: $arm, rep: $rep, seed: $seed, steps: ($order | split("\n"))}'
     for step in $order; do

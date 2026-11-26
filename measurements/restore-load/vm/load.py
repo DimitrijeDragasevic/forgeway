@@ -9,6 +9,7 @@ uses only Python's standard library, so a load VM needs nothing installed.
     load.py calibrate --seconds S                 one worker's work rate alone
     load.py versions                              python, CPUs and memory
     load.py resident FILE...                      how much of each file is in the page cache
+    load.py residency-check --dir D               whether resident can tell (exits 1 when not)
 
 A load is N CPU workers and, with --mem-pct, one memory hog:
 
@@ -41,6 +42,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 WRITE_EVERY_S = 0.25
@@ -386,6 +388,48 @@ def resident(paths, count=pages_resident):
     return out
 
 
+# residency_check's file: this many pages, and after its pages are dropped
+# at most this share of them may still read as resident.
+RESIDENCY_CHECK_PAGES = 256
+RESIDENCY_DROP_MAX_FRAC = 0.10
+
+
+def drop_pages(path):
+    """Asks the kernel to drop the file's clean pages from the page cache."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    finally:
+        os.close(fd)
+
+
+def residency_check(d, count=pages_resident, drop=drop_pages, npages=RESIDENCY_CHECK_PAGES):
+    """Whether mincore tells cached pages from dropped ones here. Since Linux
+    5.2 it reports every page resident to a caller that neither owns a file
+    nor may open it for writing (5.0 and 5.1 counted only mapped pages); then
+    resident() would read every file as cached. Writes a file of npages in d (the snapshot's filesystem), syncs
+    it and reads it back, so all its pages must read resident; drops them
+    (posix_fadvise DONTNEED), so at most RESIDENCY_DROP_MAX_FRAC of them may.
+    measure.sh runs it as the same user as resident(), in the snapshot's
+    directory, so it tests the standing resident() reads with."""
+    fd, path = tempfile.mkstemp(dir=d, prefix=".residency-check.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(os.urandom(npages * os.sysconf("SC_PAGE_SIZE")))
+            f.flush()
+            os.fsync(f.fileno())
+        with open(path, "rb") as f:
+            while f.read(1 << 20):
+                pass
+        pages, after_read = count(path)
+        drop(path)
+        _, after_drop = count(path)
+    finally:
+        os.unlink(path)
+    ok = pages > 0 and after_read == pages and after_drop <= RESIDENCY_DROP_MAX_FRAC * pages
+    return {"pages": pages, "resident_after_read": after_read, "resident_after_drop": after_drop, "ok": ok}
+
+
 def versions(proc="/proc"):
     mem = parse_meminfo(_read(f"{proc}/meminfo"))
     return {"python": sys.version.split()[0], "nproc": os.cpu_count(), "kernel": os.uname().release,
@@ -406,6 +450,7 @@ def main(argv):
     sub.add_parser("calibrate").add_argument("--seconds", type=float, required=True)
     sub.add_parser("versions")
     sub.add_parser("resident").add_argument("paths", nargs="+")
+    sub.add_parser("residency-check").add_argument("--dir", required=True)
     w = sub.add_parser("worker")
     w.add_argument("--dir", required=True)
     w.add_argument("--index", type=int, required=True)
@@ -427,9 +472,13 @@ def main(argv):
         out = calibrate(a.seconds)
     elif a.cmd == "resident":
         out = resident(a.paths)
+    elif a.cmd == "residency-check":
+        out = residency_check(a.dir)
     else:
         out = versions()
     print(json.dumps(out))
+    if a.cmd == "residency-check" and not out["ok"]:
+        sys.exit("residency unreadable: mincore does not tell cached pages from dropped ones here")
 
 
 if __name__ == "__main__":

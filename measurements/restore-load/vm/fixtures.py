@@ -173,7 +173,7 @@ def plan_record(reps=1, copies=2, load_vms=2, quick=False, ncpu=14, perf=10, eff
             "load_settle_s": 10, "restore_vm": RESTORE_VM, "load_vm_names": names,
             "steps": {"invm": ["none", "cpu-1", "cpu-4", "mem-40"],
                       "beside": ["none"] + [f"cpu-{4 * i}" for i in range(1, load_vms + 1)]},
-            "order_seed": 7, "cool_s": 15, "boot_settle_s": 20,
+            "order_seed": 7, "cool_s": 15, "boot_settle_s": 20, "calibrate_samples": 3,
             "host": {"ncpu": ncpu, "perflevel0_logicalcpu": perf, "perflevel1_logicalcpu": eff}}
 
 
@@ -182,11 +182,14 @@ def run(reps=1, copies=2, load_vms=2, quick=False):
     plan = plan_record(reps, copies, load_vms, quick)
     recs = [{"kind": "config", "quick": quick, "copies": copies, "counter_target": 3, "guest_mem_mib": 256,
              "guest_vcpus": 1, "settle_s": 2, "restore_vm_cpus": 4},
+            {"kind": "residency_check", "pages": 256, "resident_after_read": 256, "resident_after_drop": 0,
+             "ok": True},
             {"kind": "snapshot", "create_ms": 300.0, "source_state": dict(STATE), "memory_file_bytes": 256 << 20},
             restore("warmup", "none", 0), plan]
-    recs += [{"kind": "calibration", "vm": vm, "at": at,
+    recs += [{"kind": "calibration", "vm": vm, "at": at, "sample": k,
               "out": {"seconds": 5.0, "chunks": int(RATE * 5), "rate": RATE, "cpu_s": 5.0}}
-             for at in ("start", "end") for vm in plan["load_vm_names"]]
+             for at in ("start", "end") for k in range(1, plan["calibrate_samples"] + 1)
+             for vm in plan["load_vm_names"]]
     recs += [{"kind": "order", "arm": arm, "rep": n, "seed": 7 + n, "steps": list(reversed(plan["steps"][arm]))}
              for arm in checks.ARMS for n in range(1, reps + 1)]
     for arm, step, rep in checks.planned(plan):

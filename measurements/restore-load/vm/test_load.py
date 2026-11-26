@@ -1,5 +1,7 @@
 """load.py's readers and its start and stop, on a made-up /proc tree with
 injected spawn, kill, sleep and clock: no process is started or signalled."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -294,6 +296,56 @@ class Resident(unittest.TestCase):
             got = load.resident([os.path.join(d, "missing"), empty])
         self.assertIn("error", got[0])
         self.assertEqual(got[1], {"path": empty, "pages": 0, "resident_pages": 0, "resident_frac": None})
+
+
+class ResidencyCheck(unittest.TestCase):
+    """The decision only: count and drop are stand-ins. Whether the VM's
+    mincore and posix_fadvise behave is tested by the check itself, in the VM."""
+
+    def check(self, after_read, after_drop, pages=load.RESIDENCY_CHECK_PAGES):
+        dropped = []
+
+        def count(path):
+            self.assertTrue(os.path.exists(path))
+            return pages, after_drop if dropped else after_read
+
+        with tempfile.TemporaryDirectory() as d:
+            out = load.residency_check(d, count=count, drop=dropped.append, npages=4)
+            self.assertEqual(os.listdir(d), [], "the check leaves its file behind")
+        self.assertEqual(len(dropped), 1)
+        return out
+
+    def test_pages_resident_after_the_read_and_gone_after_the_drop_pass(self):
+        n = load.RESIDENCY_CHECK_PAGES
+        self.assertEqual(self.check(n, n // 10),
+                         {"pages": n, "resident_after_read": n, "resident_after_drop": n // 10, "ok": True})
+
+    def test_pages_still_resident_after_the_drop_fail(self):
+        # Linux's mincore for a caller it does not trust: every page resident.
+        n = load.RESIDENCY_CHECK_PAGES
+        self.assertFalse(self.check(n, n)["ok"])
+        self.assertFalse(self.check(n, n // 10 + 1)["ok"])
+
+    def test_pages_not_resident_right_after_the_read_fail(self):
+        n = load.RESIDENCY_CHECK_PAGES
+        self.assertFalse(self.check(n - 1, 0)["ok"])
+        self.assertFalse(self.check(0, 0, pages=0)["ok"])
+
+    def test_the_command_prints_the_result_and_exits_with_the_reason_when_it_fails(self):
+        out = io.StringIO()
+        real = load.residency_check
+        try:
+            load.residency_check = lambda d: {"pages": 4, "resident_after_read": 4, "resident_after_drop": 4,
+                                              "ok": False}
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
+                load.main(["residency-check", "--dir", "/state"])
+            self.assertIn("residency unreadable", str(e.exception.code))
+            self.assertFalse(json.loads(out.getvalue())["ok"])
+            load.residency_check = lambda d: {"ok": True}
+            with contextlib.redirect_stdout(io.StringIO()):
+                load.main(["residency-check", "--dir", "/state"])
+        finally:
+            load.residency_check = real
 
 
 class Spin(unittest.TestCase):
