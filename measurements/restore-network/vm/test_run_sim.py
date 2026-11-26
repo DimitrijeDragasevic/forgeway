@@ -176,7 +176,7 @@ d = Path(sys.argv[1])
 rc = int(os.environ.get("SIM_SUMMARIZE_RC", "0"))
 (d / "summary.md").write_text("# summary\n")
 (d / "summary.json").write_text(json.dumps({"counts": {"failed_checks": rc, "failed_copies": 2,
-                                                       "missing_readings": 3}}) + "\n")
+                                                       "missing_readings": 3, "lost_pins": 4}}) + "\n")
 sys.exit(rc)
 ''',
 }
@@ -248,7 +248,7 @@ class RunSim(unittest.TestCase):
         # The counts are the last line, after the VM was stopped.
         self.assertTrue(self.out.endswith("[run] stopping VM mf-restore-network\n[run] results in results/ (summary.md)\n"
                                           "[run] summarize.py counted 0 failed checks, 2 failed copies (no answer), "
-                                          "3 missing readings\n"), self.out)
+                                          "3 missing readings, 4 lost pins\n"), self.out)
         self.assertEqual((self.sim / "vmstate").read_text(), "Stopped")
         # Only tracked files went in, and other machines are only counted.
         guest = self.sim / "guest"
@@ -342,13 +342,13 @@ class RunSim(unittest.TestCase):
         rc = self.run_sh(measure_rc=1)
         self.assert_rejected(rc, "measure.sh exited 1 (an error stopped the measurement)")
         self.assertTrue(self.out.endswith("[run] summarize.py counted 0 failed checks, 2 failed copies (no answer), "
-                                          "3 missing readings\n"), self.out)
+                                          "3 missing readings, 4 lost pins\n"), self.out)
 
     def test_a_failed_check_in_summarize_rejects_the_run(self):
         rc = self.run_sh(summarize_rc=1)
         self.assert_rejected(rc, "summarize.py exited 1 (a failed check, listed in summary.md, or an error)")
         self.assertTrue(self.out.endswith("[run] summarize.py counted 1 failed checks, 2 failed copies (no answer), "
-                                          "3 missing readings\n"), self.out)
+                                          "3 missing readings, 4 lost pins\n"), self.out)
 
     def test_a_quick_run_with_a_failed_check_is_rejected_too(self):
         # A quick run notes machine findings, but a failed check means its readings are wrong.

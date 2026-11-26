@@ -12,7 +12,8 @@ import (
 
 // fakeDB speaks mfdb's protocol. behave(n) says what connection n (1-based)
 // does when it receives INC: "ok" answers, "reset" closes with a reset (the
-// answer a kernel with no matching connection gives), "silent" never answers.
+// answer a kernel with no matching connection gives), "close" closes cleanly
+// (FIN), "silent" never answers.
 type fakeDB struct {
 	ln       net.Listener
 	mu       sync.Mutex
@@ -60,6 +61,8 @@ func (db *fakeDB) serve(c *net.TCPConn, n int, how string) {
 			case "reset":
 				c.SetLinger(0)
 				return
+			case "close":
+				return
 			case "silent":
 				time.Sleep(time.Hour)
 			}
@@ -88,7 +91,7 @@ func TestWithoutRetryAResetConnectionFailsAndIsNotReplaced(t *testing.T) {
 	if res.OK || res.Reply != nil {
 		t.Fatalf("a reset connection was reported as answering: %+v", res)
 	}
-	if len(res.Attempts) != 1 || res.Attempts[0].Kind != "reset" && res.Attempts[0].Kind != "eof" {
+	if len(res.Attempts) != 1 || res.Attempts[0].Kind != "reset" {
 		t.Errorf("attempts %+v: want one that failed with a reset", res.Attempts)
 	}
 	if res.ConnBefore == nil || res.ConnBefore.ConnID != "c1" || res.ConnAfter != nil || res.Reconnects != 0 {
@@ -135,6 +138,17 @@ func TestAHealthyConnectionAnswersWithoutReconnecting(t *testing.T) {
 		if !res.OK || res.Reconnects != 0 || res.Reply.ConnID != "c1" || res.ConnAfter.ConnID != "c1" {
 			t.Errorf("retry=%v: %+v", retry, res)
 		}
+	}
+}
+
+// A peer that closes cleanly is reported as eof, not as a reset: the stale
+// case's outcome must say which of the two the restored guest met.
+func TestACleanCloseIsEOFNotAReset(t *testing.T) {
+	db := startFakeDB(t, func(int) string { return "close" })
+	c := connected(t, db.ln.Addr().String())
+	res := c.call(false)
+	if res.OK || len(res.Attempts) != 1 || res.Attempts[0].Kind != "eof" {
+		t.Errorf("attempts %+v: want one that failed with eof", res.Attempts)
 	}
 }
 

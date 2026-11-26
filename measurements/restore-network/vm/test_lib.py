@@ -48,6 +48,20 @@ class Lib(unittest.TestCase):
     def test_a_pool_claim_names_the_entry_and_where_it_moves(self):
         self.assertEqual(bash("RUN=/r; pool_claim 4").strip(), "/r/pool/free-4:/r/pool/used-4")
 
+    def test_the_pin_holds_only_as_the_permanent_entry_for_the_guests_mac(self):
+        # ip stands in as a shell function printing what ip neigh show prints.
+        cases = {"172.16.0.2 lladdr 06:00:ac:10:00:02 PERMANENT": "true",
+                 "172.16.0.2 lladdr 06:00:ac:10:00:02 REACHABLE": "false",  # learned, not the pin
+                 "172.16.0.2 lladdr 06:00:ac:10:00:09 PERMANENT": "false",
+                 "": "false"}
+        for out, want in cases.items():
+            got = bash(f"ip() {{ [[ $* == '-n mf3 neigh show to 172.16.0.2 dev tap0' ]] && echo '{out}'; }}; "
+                       "pin_held 3").strip()
+            self.assertEqual(got, want, out)
+
+    def test_an_unreadable_pin_is_null(self):
+        self.assertEqual(bash("ip() { return 1; }; pin_held 3").strip(), "null")
+
 
 if __name__ == "__main__":
     unittest.main()

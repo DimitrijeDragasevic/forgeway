@@ -47,6 +47,20 @@ pool_add() {
 }
 pool_claim() { echo "$RUN/pool/free-$1:$RUN/pool/used-$1"; }
 
+# pin_held K: true when namespace mfK still holds the permanent neighbour
+# entry neigh_pin set for the guest, false when it does not, null when it
+# could not be read. Read right after a copy's first answer, as compute-fork
+# does, so a copy whose time came without the pin is counted.
+pin_held() {
+  local n
+  n=$(ip -n "mf$1" neigh show to 172.16.0.2 dev tap0 2>/dev/null) || { echo null; return; }
+  if [[ $n == *"lladdr 06:00:ac:10:00:02"*PERMANENT* ]]; then echo true; else echo false; fi
+}
+
+# fc_net_down K: removes copy K's veth (with its peer) and its namespace.
+# ip netns del only unmounts the namespace; the kernel destroys it later, in
+# a worker that takes the same lock as the next copy's setup, so measure.sh
+# waits SETTLE_S after every teardown, in both modes.
 fc_net_down() {
   ip link del "mfh$1" 2>/dev/null || true
   ip netns del "mf$1" 2>/dev/null || true

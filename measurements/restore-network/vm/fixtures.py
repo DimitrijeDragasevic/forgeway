@@ -1,6 +1,7 @@
 """Builders for the records measure.sh writes, shaped as a complete, valid run
 that passes every check. Tests change one field to make the bad case."""
 import copy
+import itertools
 
 import checks
 
@@ -28,6 +29,9 @@ def steps(clock):
     return out
 
 
+SEQ = itertools.count(1)
+
+
 def restore(mode, group="single", run=1, series=0, copy_=1, kind="restore", snapshot="plain", clock=None):
     clock = clock or Clock()
     entry = None
@@ -40,12 +44,24 @@ def restore(mode, group="single", run=1, series=0, copy_=1, kind="restore", snap
         times["steps"] = steps(clock)
     else:
         times["claim"] = {"start_ns": clock(0.01), "end_ns": clock(0.02), "from": "free", "to": "used"}
+    probe_start = clock(0.05)  # the ready file appeared: the first request goes out
     times |= {"fc_start_ns": clock(0.5), "socket_ns": clock(6), "loaded_ns": clock(9), "end_ns": clock(0.1)}
     first = clock(2)
-    probe = {"ok": True, "t0_mono_ns": t0, "first_response_mono_ns": first,
+    probe = {"ok": True, "t0_mono_ns": t0, "probe_start_mono_ns": probe_start, "first_response_mono_ns": first,
              "first_response_from_cmd_start_ms": (first - t0) / MS, "body": dict(STATE, listener_protocol=6)}
-    return {"kind": kind, "group": group, "mode": mode, "run": run, "series": series, "copy": copy_,
-            "snapshot": snapshot, "probe": probe, "times": times, "pool_entry": entry, "want": dict(STATE)}
+    return {"seq": next(SEQ), "kind": kind, "group": group, "mode": mode, "run": run, "series": series,
+            "copy": copy_, "snapshot": snapshot, "probe": probe, "times": times, "pool_entry": entry,
+            "pin_held": True, "want": dict(STATE)}
+
+
+def unanswered(r, asked_again=True, body=None):
+    """Turns restore record r into a copy that did not answer, and returns the
+    second_ask record measure.sh's ask_again writes for it (None: not asked)."""
+    r["probe"] = {"ok": False, "error": "no answer within 30s", "t0_mono_ns": r["probe"]["t0_mono_ns"]}
+    if not asked_again:
+        return None
+    return {"kind": "second_ask", "of": r["seq"], "timeout_s": 10, "answered": body is not None,
+            "curl_rc": 0 if body is not None else 28, "body": body}
 
 
 def attempt(conn, kind=None, phase="done"):
@@ -88,7 +104,7 @@ def mptcp(variant, rep=1):
         return {"kind": "mptcp", "variant": "off", "rep": rep, "godebug_env": "multipathtcp=0",
                 "listener_protocol": 6, "ss_mptcp_listeners": 0, "mptcp_enabled": "1",
                 "state_before": dict(STATE), "want_counter": 3, "dump": {"rc": 0, "ms": 80.0, "errors": []},
-                "restore": {"probe": {"ok": True, "body": dict(STATE)}, "errors": []}}
+                "restore": {"probe": {"ok": True, "body": dict(STATE)}, "errors": [], "ss_mptcp_listeners": 0}}
     return {"kind": "mptcp", "variant": "default", "rep": rep, "godebug_env": "", "listener_protocol": 262,
             "ss_mptcp_listeners": 1, "mptcp_enabled": "1", "state_before": dict(STATE), "want_counter": 3,
             "dump": {"rc": 1, "ms": 20.0, "errors": ["Error (fixture): a made-up dump error line"]},
@@ -98,7 +114,7 @@ def mptcp(variant, rep=1):
 def run(runs=2, series=1, copies=2, reps=2):
     """A complete run with the given sizes."""
     recs = [{"kind": "config", "quick": False, "runs": runs, "series": series, "copies": copies, "reps": reps,
-             "counter_target": 3, "guest_mem_mib": 256}]
+             "counter_target": 3, "guest_mem_mib": 256, "settle_s": 2}]
     for m in checks.SNAPSHOT_MODES:
         recs.append({"kind": "snapshot", "mode": m, "create_ms": 300.0, "source_state": dict(STATE),
                      "memory_file_bytes": 256 << 20})

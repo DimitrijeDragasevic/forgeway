@@ -5,7 +5,8 @@ OUT/summary.md.
 
 Every timing is given as median [min-max] (n). The checks are checks.py's;
 this exits 1 when one failed (run.sh then rejects the run) and 0 otherwise.
-Failed copies and missing readings are counted and listed but do not fail."""
+Failed copies, lost pins and missing readings are counted and listed but do
+not fail."""
 import json
 import statistics
 import sys
@@ -52,13 +53,25 @@ def summarize(records):
     rep, rows = checks.analyse(records)
     out = {"network": {}, "cold_steps_ms": {}, "pool_entry_setup_ms": None, "tcp": {}, "independence": None,
            "mptcp": {}, "teardown_ms": stats(rows.get("teardown", [])), "snapshots": {}}
-    by = defaultdict(list)
+    # A copy that did not answer has no window, so its mode's timings come
+    # from the copies that did; the row says how many did not, and how many of
+    # those answered when asked again at their series' end.
+    asks = {r.get("of"): r for r in records if r.get("kind") == "second_ask"}
+    by, failed = defaultdict(list), defaultdict(lambda: {"failed_copies": 0, "answered_when_asked_again": 0})
     for r, d in rows.get("restore", []):
-        if d is not None and r.get("group") in ("single", "series"):
-            by[(r["group"], r["mode"])].append((r, d))
-    for (group, mode), items in sorted(by.items()):
+        if r.get("group") not in ("single", "series"):
+            continue
+        key = (r["group"], r.get("mode"))
+        if not (r.get("probe") or {}).get("ok"):
+            failed[key]["failed_copies"] += 1
+            failed[key]["answered_when_asked_again"] += bool((asks.get(r.get("seq")) or {}).get("answered"))
+        elif d is not None:
+            by[key].append((r, d))
+    for group, mode in sorted(set(by) | set(failed)):
+        items = by.get((group, mode), [])
         entry = {k: stats(d.get(k) for _, d in items) for k, _ in WINDOW_PARTS}
-        if group == "series":
+        entry |= failed[(group, mode)]
+        if group == "series" and items:
             last = max(r.get("copy", 0) for r, _ in items)
             entry["first_copy_total_ms"] = stats(d["total_ms"] for r, d in items if r.get("copy") == 1)
             entry["last_copy_total_ms"] = stats(d["total_ms"] for r, d in items if r.get("copy") == last)
@@ -100,8 +113,9 @@ def summarize(records):
         out["snapshots"][r.get("mode")] = {"create_ms": r.get("create_ms"),
                                            "memory_file_bytes": r.get("memory_file_bytes")}
     out["counts"] = {"failed_checks": len(rep.failed), "missing_readings": len(rep.missing),
-                     "failed_copies": len(rep.failed_copies)}
+                     "failed_copies": len(rep.failed_copies), "lost_pins": len(rep.lost_pins)}
     out["failed_checks"], out["missing_readings"], out["failed_copies"] = rep.failed, rep.missing, rep.failed_copies
+    out["lost_pins"] = rep.lost_pins
     return out
 
 
@@ -114,6 +128,9 @@ def markdown(s):
         lines.append(f"| {label} | " + " | ".join(fmt(e.get(k)) for e in s["network"].values()) + " |")
     for k in ("first_copy_total_ms", "last_copy_total_ms"):
         lines.append(f"| {k.replace('_', ' ')} | " + " | ".join(fmt(e.get(k)) for e in s["network"].values()) + " |")
+    lines.append("| failed copies (no answer; answered when asked again) | " +
+                 " | ".join(f"{e['failed_copies']} ({e['answered_when_asked_again']})" for e in s["network"].values())
+                 + " |")
     lines += ["", f"Pool entry setup, done before the window: {fmt(s['pool_entry_setup_ms'])}. "
                   f"Teardown, outside every window: {fmt(s['teardown_ms'])}.", "",
               "### Cold setup steps", "", "| step | ms |", "|---|---|"]
@@ -136,9 +153,10 @@ def markdown(s):
             lines.append(f"- {v} dump error: `{e}`")
     c = s["counts"]
     lines += ["", "## Checks", "", f"Failed checks: {c['failed_checks']}. Missing readings: "
-                                   f"{c['missing_readings']}. Failed copies: {c['failed_copies']}.", ""]
+                                   f"{c['missing_readings']}. Failed copies: {c['failed_copies']}. "
+                                   f"Lost pins: {c['lost_pins']}.", ""]
     for title, key in (("Failed checks", "failed_checks"), ("Missing readings", "missing_readings"),
-                       ("Failed copies", "failed_copies")):
+                       ("Failed copies", "failed_copies"), ("Lost pins", "lost_pins")):
         if s[key]:
             lines += [f"### {title}", ""] + [f"- {x}" for x in s[key]] + [""]
     return "\n".join(lines) + "\n"
@@ -158,7 +176,7 @@ def main(argv):
     (out / "summary.md").write_text(markdown(s))
     c = s["counts"]
     print(f"failed checks {c['failed_checks']}, missing readings {c['missing_readings']}, "
-          f"failed copies {c['failed_copies']}")
+          f"failed copies {c['failed_copies']}, lost pins {c['lost_pins']}")
     for x in s["failed_checks"]:
         print(f"FAILED: {x}", file=sys.stderr)
     return 1 if c["failed_checks"] else 0

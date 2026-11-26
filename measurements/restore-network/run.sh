@@ -262,10 +262,10 @@ if grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
   echo "[run] the output contains the battery's id" >&2
   rc=1
 fi
-# What summarize.py counted: failed checks, copies that did not answer, and
-# readings that are missing. It is the last line printed, after the VM is
-# stopped.
-counts=$(jq -r '.counts | "\(.failed_checks) failed checks, \(.failed_copies) failed copies (no answer), \(.missing_readings) missing readings"' \
+# What summarize.py counted: failed checks, copies that did not answer,
+# readings that are missing, and copies whose pinned neighbour entry was gone.
+# It is the last line printed, after the VM is stopped.
+counts=$(jq -r '.counts | "\(.failed_checks) failed checks, \(.failed_copies) failed copies (no answer), \(.missing_readings) missing readings, \(.lost_pins) lost pins"' \
   "$STAGE/summary.json" 2>/dev/null || true)
 counts="[run] summarize.py counted ${counts:-nothing (no summary.json)}"
 stop_vm

@@ -21,6 +21,11 @@ FC_MEM_MIB=256
 # is advanced before its snapshot.
 COUNTER_TARGET=3
 
+# Seconds waited after every teardown, in both network modes, before the next
+# pool entry or restore: ip netns del returns before the kernel has destroyed
+# the namespace, and that destruction must not run into the next window.
+SETTLE_S=2
+
 # The stand-in database's port: on the namespace's tap address for dbext, on
 # the guest's loopback for dbin.
 DB_PORT=15432

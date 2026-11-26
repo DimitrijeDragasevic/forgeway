@@ -105,6 +105,7 @@ type probeResult struct {
 	// restore command's own readings (netup steps, claim, load) with T0MonoNS.
 	T0MonoNS          int64   `json:"t0_mono_ns"`
 	T0WallNS          int64   `json:"t0_wall_ns"`
+	ProbeStartMonoNS  int64   `json:"probe_start_mono_ns"`
 	FirstMonoNS       int64   `json:"first_response_mono_ns,omitempty"`
 	EndMonoNS         int64   `json:"end_mono_ns"`
 	EndWallNS         int64   `json:"end_wall_ns"`
@@ -210,6 +211,8 @@ func probe(args []string) {
 	timeout := fs.Duration("timeout", 60*time.Second, "give up after this long")
 	interval := fs.Duration("interval", 2*time.Millisecond, "time between new requests")
 	after := fs.Bool("after", false, "run the command to completion first, then probe")
+	startFile := fs.String("start-file", "", "send no request until the command has created this file; "+
+		"the clock still starts with the command")
 	logPath := fs.String("log", "", "file for the command's stdout and stderr")
 	wait := fs.Duration("wait", 60*time.Second, "after the first response, wait this long for the command to exit")
 	fs.Parse(args)
@@ -230,14 +233,21 @@ func probe(args []string) {
 	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	res := runProbe(cmd, newProber(*url, *interval), *after, *timeout, *wait)
+	res := runProbe(cmd, newProber(*url, *interval), *after, *startFile, *timeout, *wait)
 	json.NewEncoder(os.Stdout).Encode(res)
 	if !res.OK {
 		os.Exit(2)
 	}
 }
 
-func runProbe(cmd *exec.Cmd, p *prober, after bool, timeout, wait time.Duration) probeResult {
+// With startFile set, probing starts once the command has created that file
+// (mftool restore -ready creates it when the copy's network is set up or
+// claimed). A request sent while the namespace is still being made would start
+// the host's address resolution for the copy on a link whose far end is not
+// up yet; the kernel drops that request and tries again only after its
+// retransmission timer (about 1 s), which would put a delay into a cold
+// restore that is not setup cost and that a pool restore never sees.
+func runProbe(cmd *exec.Cmd, p *prober, after bool, startFile string, timeout, wait time.Duration) probeResult {
 	var res probeResult
 	c0 := readClocks()
 	t0 := time.Now()
@@ -283,10 +293,38 @@ func runProbe(cmd *exec.Cmd, p *prober, after bool, timeout, wait time.Duration)
 		}
 	}
 
+	if startFile != "" {
+		limit := time.Now().Add(timeout)
+		for {
+			if _, err := os.Stat(startFile); err == nil {
+				break
+			}
+			if exited != nil {
+				select {
+				case d := <-exited:
+					setExit(d)
+					exited = nil
+					if _, err := os.Stat(startFile); err == nil {
+						continue
+					}
+					res.Error = "the command exited before it created " + startFile
+					return finish()
+				default:
+				}
+			}
+			if time.Now().After(limit) {
+				res.Error = fmt.Sprintf("%s did not appear within %s", startFile, timeout)
+				return finish()
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	hits := make(chan hit, 1)
 	pstart := time.Now()
+	res.ProbeStartMonoNS = monoNS()
 	res.ProbeStartMS = ms(pstart.Sub(t0))
 	go p.run(ctx, pstart, hits)
 	deadline := time.After(timeout)
@@ -506,7 +544,9 @@ func claim(spec string) (*span, error) {
 //	              F to T to take it
 //
 // Exactly one of the two is required, so every restore's sample says which
-// network path its time includes.
+// network path its time includes. With -ready FILE it creates FILE once the
+// network is set up or claimed, so that mftool probe -start-file sends its
+// first request only then, the same in both modes.
 func restore(args []string) {
 	fs := flag.NewFlagSet("restore", flag.ExitOnError)
 	ns := fs.String("ns", "", "network namespace")
@@ -518,6 +558,7 @@ func restore(args []string) {
 	timesPath := fs.String("times", "", "write the clock readings here as JSON")
 	stepsPath := fs.String("steps", "", "cold: network setup steps to run first")
 	claimSpec := fs.String("claim", "", "pool: FROM:TO marker rename that takes a namespace")
+	ready := fs.String("ready", "", "create this file once the network is set up or claimed (probe -start-file)")
 	fs.Parse(args)
 	t := &netTimes{StartNS: monoNS()}
 	die := func(err error) {
@@ -541,6 +582,11 @@ func restore(args []string) {
 		var err error
 		t.Claim, err = claim(*claimSpec)
 		if err != nil {
+			die(err)
+		}
+	}
+	if *ready != "" {
+		if err := os.WriteFile(*ready, nil, 0o644); err != nil {
 			die(err)
 		}
 	}

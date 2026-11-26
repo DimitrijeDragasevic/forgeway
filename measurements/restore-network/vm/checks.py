@@ -7,8 +7,11 @@ analyse(records) sorts what it finds into four kinds:
   the wrong state, a guest report that contradicts itself or the database's
   own count, a missing record, a variant run without its setting). summarize.py
   exits 1 when there is one, and run.sh then rejects the run.
-- failed copies: a restore that did not answer. Counted and listed, as in
-  compute-fork; the run stands.
+- failed copies: a restore that did not answer. Counted, listed with what it
+  answered when asked once more at its series' end, and counted in the
+  timing tables beside its mode, as in compute-fork; the run stands.
+- lost pins: a copy whose pinned neighbour entry for the guest was gone at
+  its first answer. Counted and listed, as in compute-fork; the run stands.
 - missing readings: a reading that should be there and is not (no answer to the
   database call, a CRIU failure without an error line). Counted and listed.
 - outcomes: what the measurement found (how a stale connection failed, whether
@@ -28,12 +31,17 @@ SNAPSHOT_MODES = ("plain", "dbext", "dbin")
 TCP_VARIANTS = (("dbext", "stale"), ("dbext", "retry"), ("dbin", "cosnap"))
 MPTCP_VARIANTS = ("default", "off")
 PROTO_TCP, PROTO_MPTCP = 6, 262
-SLOW_MS = 1000
+# Everything from "snapshot loaded" to the first answer happens after the
+# copy's network is complete, in both modes, so the two modes' medians of that
+# part must agree. A gap of half the kernel's 1 s neighbour retransmission
+# timer or more means something other than setup cost entered one mode's
+# windows (such as an address resolution started too early and retried).
+ANSWER_GAP_MS = 500
 
 
 class Report:
     def __init__(self):
-        self.failed, self.failed_copies, self.missing = [], [], []
+        self.failed, self.failed_copies, self.missing, self.lost_pins = [], [], [], []
 
     def fail(self, where, msg):
         self.failed.append(f"{where}: {msg}")
@@ -95,7 +103,8 @@ def window(r):
         problems.append(f"unknown network mode {mode!r}")
     chain += [("Firecracker start", t.get("fc_start_ns")), ("API socket", t.get("socket_ns")),
               ("snapshot loaded", t.get("loaded_ns")), ("first answer", p.get("first_response_mono_ns"))]
-    for name, v in chain:
+    probe_start = p.get("probe_start_mono_ns")
+    for name, v in chain + [("probe start", probe_start)]:
         if not isinstance(v, int):
             problems.append(f"no reading for {name}")
     if problems:
@@ -104,6 +113,12 @@ def window(r):
         # The pool entry must be finished strictly before the window opens.
         if v2 < v1 or (n1 == "pool entry set up" and v2 == v1):
             problems.append(f"{n2} ({v2}) comes before {n1} ({v1}): negative duration")
+    # The first request must wait for the network, in both modes (mftool
+    # probe -start-file): one sent earlier starts the host's address
+    # resolution on a half-made link and can add a retransmission timer.
+    if probe_start < net[1]:
+        problems.append(f"the probe's first request ({probe_start}) went out before the copy's network was "
+                        f"ready ({net[1]})")
     if problems:
         return problems, None
     t0, first = p["t0_mono_ns"], p["first_response_mono_ns"]
@@ -116,19 +131,39 @@ def window(r):
     return [], d
 
 
-def check_restore(rep, r):
+def wrong_state(body, want):
+    return not isinstance(body, dict) or body.get("counter") != want.get("counter") \
+        or body.get("instance") != want.get("instance")
+
+
+def check_restore(rep, r, asks=None):
     """A restore's answer and window. Returns its durations, or None when it
-    did not answer or its window is not valid."""
-    p = r.get("probe") or {}
+    did not answer or its window is not valid. asks: the second_ask records
+    by the seq of the copy they asked again."""
+    p, w, want = r.get("probe") or {}, where(r), r.get("want") or {}
     if not p.get("ok"):
         err = p.get("error") or "no answer"
         terr = (r.get("times") or {}).get("error")
-        rep.failed_copies.append(f"{where(r)}: {err}" + (f" (restore: {terr})" if terr else ""))
+        ask = (asks or {}).get(r.get("seq"))
+        if ask is None:
+            rep.fail(w, "a copy that did not answer was not asked again")
+            again = "not asked again"
+        elif not ask.get("answered"):
+            again = "no answer when asked again (hung)"
+        elif wrong_state(ask.get("body"), want):
+            rep.fail(w, f"asked again, it answered with state {ask.get('body')!r}, not the snapshot's {want!r}")
+            again = "wrong state when asked again"
+        else:
+            again = "answered when asked again (slow)"
+        rep.failed_copies.append(f"{w}: {err}" + (f" (restore: {terr})" if terr else "") + f"; {again}")
         return None
-    body, want = p.get("body") or {}, r.get("want") or {}
-    if not isinstance(body, dict) or body.get("counter") != want.get("counter") \
-            or body.get("instance") != want.get("instance"):
-        rep.fail(where(r), f"answered with state {body!r}, not the snapshot's {want!r}")
+    body = p.get("body") or {}
+    if wrong_state(body, want):
+        rep.fail(w, f"answered with state {body!r}, not the snapshot's {want!r}")
+    if r.get("pin_held") is False:
+        rep.lost_pins.append(f"{w}: the guest's pinned neighbour entry was gone at the first answer")
+    elif r.get("pin_held") is not True:
+        rep.miss(w, "the guest's pinned neighbour entry was not read")
     problems, d = window(r)
     for msg in problems:
         rep.fail(where(r), msg)
@@ -191,13 +226,15 @@ def tcp_outcome(rep, r, src):
                 return "applied_unseen"
             return "failed_" + (kinds[-1] if kinds else "other") if variant == "retry" else (kinds[-1] if kinds
                                                                                                else "other")
-        if variant == "stale":
-            return "answered"
+        # An answer with no reconnect claims the held connection (the
+        # source's), so it failed above as from the wrong database or another
+        # connection: a call that answered here retried and reconnected.
         if fa.get("value", 0) > snap + 1:
             return "double_applied"
-        if rc >= 1 and reply.get("value") == snap + 1:
-            return "remedy_ok"
-        return "answered_without_retry"
+        if reply.get("value") != snap + 1:
+            rep.fail(w, f"the forked database answered {reply.get('value')}, not the snapshot's {snap} + 1")
+            return None
+        return "remedy_ok"
     # dbin: the database and both ends of the connection were in the snapshot.
     if not ok:
         return "failed_" + (kinds[-1] if kinds else "other")
@@ -265,7 +302,33 @@ def mptcp_outcome(rep, r):
     if counter != r.get("want_counter"):
         rep.fail(w, f"the restored service answered counter {counter}, not {r.get('want_counter')}")
         return None, note
+    # The service's own protocol reading comes back from memory as it was at
+    # the dump; only the kernel's listing after the restore shows what the
+    # restored listener is.
+    after = res.get("ss_mptcp_listeners")
+    if not isinstance(after, int):
+        rep.miss(w, "ss -M could not list MPTCP sockets after the restore")
+        return "restored_protocol_unread", note
+    if proto == PROTO_MPTCP and after == 0:
+        return "restored_as_tcp", note
+    if proto == PROTO_TCP and after > 0:
+        return "restored_as_mptcp", note
     return "works", note
+
+
+def check_mode_gap(rep, rows):
+    """Cold and pool must agree on the time from snapshot loaded to the first
+    answer (see ANSWER_GAP_MS), per group."""
+    for group in ("single", "series"):
+        med = {}
+        for mode in NET_MODES:
+            v = sorted(d["to_answer_ms"] for r, d in rows if d and r.get("group") == group and r.get("mode") == mode)
+            if v:
+                med[mode] = v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2
+        if len(med) == 2 and abs(med["cold"] - med["pool"]) >= ANSWER_GAP_MS:
+            rep.fail(f"network {group}", f"snapshot loaded to first answer: median {med['cold']:.1f} ms cold against "
+                                         f"{med['pool']:.1f} ms pool; that part follows the network setup in both "
+                                         f"modes, so something other than setup cost is in one mode's windows")
 
 
 def expected(cfg):
@@ -329,13 +392,14 @@ def analyse(records):
                                      f"{src.get('snapshot_value')}")
         if not src.get("conn"):
             rep.fail(where(src), "the source held no database connection at the snapshot")
+    asks = {r.get("of"): r for r in records if r.get("kind") == "second_ask"}
     rows = {"restore": [], "tcp": [], "independence": [], "mptcp": [], "teardown": [], "snapshot": []}
     for r in records:
         k = r.get("kind")
         if k == "restore":
-            rows["restore"].append((r, check_restore(rep, r)))
+            rows["restore"].append((r, check_restore(rep, r, asks)))
         elif k == "tcp":
-            d = check_restore(rep, r)
+            d = check_restore(rep, r, asks)
             src = sources.get(r.get("case"))
             out = None
             if d is not None and src is not None:
@@ -343,7 +407,7 @@ def analyse(records):
             rows["tcp"].append((r, d, out))
         elif k == "tcp_independence":
             for c in r.get("copies") or []:
-                check_restore(rep, c | {"kind": "tcp_independence", "case": "dbin"})
+                check_restore(rep, c | {"kind": "tcp_independence", "case": "dbin"}, asks)
             rows["independence"].append((r, check_independence(rep, r)))
         elif k == "mptcp":
             rows["mptcp"].append((r, *mptcp_outcome(rep, r)))
@@ -351,4 +415,5 @@ def analyse(records):
             rows["teardown"].append(r.get("ms"))
         elif k == "snapshot":
             rows["snapshot"].append(r)
+    check_mode_gap(rep, rows["restore"])
     return rep, rows

@@ -36,12 +36,16 @@ class Base(unittest.TestCase):
 
     def assertClean(self):
         rep, _ = analyse(self.recs)
-        self.assertEqual((rep.failed, rep.missing, rep.failed_copies), ([], [], []))
+        self.assertEqual((rep.failed, rep.missing, rep.failed_copies, rep.lost_pins), ([], [], [], []))
 
 
 class ValidRun(Base):
     def test_a_complete_valid_run_passes_every_check(self):
         self.assertClean()
+
+    def test_a_run_without_its_config_record_fails(self):
+        self.recs = [r for r in self.recs if r.get("kind") != "config"]
+        self.assertFails("no config record")
 
 
 class Window(Base):
@@ -98,11 +102,92 @@ class Window(Base):
         self.cold()["probe"]["body"]["counter"] = 0  # a fresh boot, not the snapshot
         self.assertFails("not the snapshot's")
 
-    def test_a_copy_that_never_answered_is_a_failed_copy_not_a_failed_check(self):
-        self.cold()["probe"] = {"ok": False, "error": "timed out"}
+    def test_a_copy_answering_as_another_instance_fails(self):
+        self.cold()["probe"]["body"]["instance"] = "other"  # the right count from another source
+        self.assertFails("not the snapshot's")
+
+    def test_an_unknown_network_mode_fails(self):
+        self.cold()["mode"] = "warm"
+        self.assertFails("unknown network mode 'warm'")
+
+    def test_a_pool_entry_whose_setup_reported_an_error_fails(self):
+        self.pool()["pool_entry"]["error"] = "step dnat failed"
+        self.assertFails("its pool entry was not fully set up")
+
+    def test_a_cold_probe_that_sent_before_the_setup_finished_fails(self):
+        r = self.cold()
+        r["probe"]["probe_start_mono_ns"] = r["times"]["steps"][-1]["end_ns"] - 1
+        self.assertFails("went out before the copy's network was ready")
+
+    def test_a_pool_probe_that_sent_before_the_claim_finished_fails(self):
+        r = self.pool()
+        r["probe"]["probe_start_mono_ns"] = r["times"]["claim"]["end_ns"] - 1
+        self.assertFails("went out before the copy's network was ready")
+
+    def test_a_restore_without_its_probe_start_fails(self):
+        del self.pool()["probe"]["probe_start_mono_ns"]
+        self.assertFails("no reading for probe start")
+
+    def test_a_lost_pin_is_counted_not_failed(self):
+        self.cold()["pin_held"] = False
         rep, _ = analyse(self.recs)
+        self.assertEqual((rep.failed, rep.missing, len(rep.lost_pins)), ([], [], 1))
+
+    def test_an_unread_pin_is_a_missing_reading(self):
+        self.cold()["pin_held"] = None
+        self.assertMissing("pinned neighbour entry was not read")
+
+
+class ModeGap(Base):
+    """Snapshot loaded to first answer follows the network in both modes."""
+
+    def delay_cold_answers(self, ms):
+        for r in self.recs:
+            if r.get("kind") == "restore" and r.get("group") == "single" and r.get("mode") == "cold":
+                r["probe"]["first_response_mono_ns"] += int(ms * fx.MS)
+
+    def test_cold_answers_a_retransmission_later_than_pool_fails(self):
+        self.delay_cold_answers(1000)  # the ARP retry the early probe caused
+        self.assertFails("network single: snapshot loaded to first answer: median 1002.1 ms cold against 2.1 ms pool")
+
+    def test_a_gap_under_half_the_retransmission_timer_passes(self):
+        self.delay_cold_answers(400)
+        self.assertClean()
+
+
+class FailedCopies(Base):
+    def unanswered(self, **kw):
+        r = fx.find(self.recs, kind="restore", group="series", mode="cold", copy=2)
+        ask = fx.unanswered(r, **kw)
+        if ask:
+            self.recs.insert(self.recs.index(r) + 1, ask)
+        return analyse(self.recs)[0]
+
+    def test_a_slow_copy_is_a_failed_copy_that_answered_when_asked_again(self):
+        rep = self.unanswered(body=dict(fx.STATE))
         self.assertEqual(rep.failed, [])
         self.assertEqual(len(rep.failed_copies), 1)
+        self.assertIn("answered when asked again (slow)", rep.failed_copies[0])
+
+    def test_a_hung_copy_is_a_failed_copy_that_did_not_answer_again(self):
+        rep = self.unanswered()
+        self.assertEqual(rep.failed, [])
+        self.assertIn("no answer when asked again (hung)", rep.failed_copies[0])
+
+    def test_a_failed_copy_that_was_not_asked_again_fails(self):
+        self.unanswered(asked_again=False)
+        self.assertFails("a copy that did not answer was not asked again")
+
+    def test_a_failed_copy_answering_another_state_when_asked_again_fails(self):
+        self.unanswered(body={"counter": 0, "instance": "fresh"})
+        self.assertFails("asked again, it answered with state")
+
+    def test_a_failed_tcp_restore_is_matched_to_its_second_ask(self):
+        r = fx.find(self.recs, kind="tcp", case="dbin")
+        self.recs.append(fx.unanswered(r))
+        rep, _ = analyse(self.recs)
+        self.assertEqual(rep.failed, [])
+        self.assertIn("hung", rep.failed_copies[0])
 
     def test_the_window_holds_the_network_setup_it_reports(self):
         _, rows = analyse(self.recs)
@@ -135,6 +220,18 @@ class Counts(Base):
     def test_a_run_without_its_end_record_fails(self):
         self.drop(kind="end")
         self.assertFails("no end record")
+
+    def test_a_missing_snapshot_record_fails(self):
+        self.drop(kind="snapshot", mode="dbin")
+        self.assertFails("snapshot dbin: 0 records, 1 expected")
+
+    def test_a_missing_tcp_source_record_fails(self):
+        self.drop(kind="tcp_source", case="dbin")
+        self.assertFails("tcp_source dbin: 0 records, 1 expected")
+
+    def test_a_missing_independence_record_fails(self):
+        self.drop(kind="tcp_independence")
+        self.assertFails("tcp_independence: 0 records, 1 expected")
 
 
 class HeldConnection(Base):
@@ -178,9 +275,48 @@ class HeldConnection(Base):
         self.rec()["fork_before"]["value"] = 0
         self.assertFails("not at the snapshot point")
 
+    def test_a_fork_that_had_accepted_a_connection_before_the_call_fails(self):
+        self.rec()["fork_before"]["accepted"] = 1
+        self.assertFails("not at the snapshot point")
+
+    def test_a_fork_read_from_another_database_instance_fails(self):
+        self.rec()["fork_before"]["instance"] = "fork-other"
+        self.assertFails("not at the snapshot point")
+
+    def test_an_answer_the_fork_did_not_accept_a_connection_for_fails(self):
+        self.rec(variant="retry")["fork_after"]["accepted"] = 0
+        self.assertFails("that the forked database's count does not back")
+
+    def test_an_answer_whose_value_the_fork_does_not_hold_fails(self):
+        self.rec(variant="retry")["fork_after"]["value"] = fx.SNAP
+        self.assertFails("that the forked database's count does not back")
+
+    def test_a_retry_answer_that_is_not_the_snapshot_plus_one_fails(self):
+        r = self.rec(variant="retry")
+        r["call"]["reply"]["value"] = r["fork_after"]["value"] = fx.SNAP
+        self.assertFails("the forked database answered 3, not the snapshot's 3 + 1")
+
+    def test_an_answer_without_reconnect_over_another_connection_fails(self):
+        call = self.rec("dbin", "cosnap")["call"]
+        call["reply"]["conn_id"] = "c2"  # the answer is not the held connection's
+        self.assertFails("an answer with no reconnect came over a connection other than the one held")
+
     def test_a_source_database_not_at_the_snapshot_value_fails(self):
         fx.find(self.recs, kind="tcp_source", case="dbext")["source_db_stats"]["value"] = 0
         self.assertFails("is not at the snapshot's value")
+
+    def test_a_source_database_reading_from_another_instance_fails(self):
+        fx.find(self.recs, kind="tcp_source", case="dbext")["source_db_stats"]["instance"] = "other"
+        self.assertFails("is not at the snapshot's value")
+
+    def test_a_source_holding_no_connection_at_the_snapshot_fails(self):
+        fx.find(self.recs, kind="tcp_source", case="dbin")["conn"] = None
+        self.assertFails("tcp_source case=dbin: the source held no database connection at the snapshot")
+
+    def test_a_failed_cosnapshot_call_is_an_outcome_named_by_its_error(self):
+        r = self.rec("dbin", "cosnap")
+        r["call"] |= {"ok": False, "reply": None, "attempts": [fx.attempt(fx.IN_CONN, "reset")]}
+        self.assertEqual(outcomes(self.recs, "tcp", variant="cosnap"), ["failed_reset", "ok"])
 
     def test_no_answer_to_the_call_is_a_missing_reading(self):
         self.rec()["call"] = None
@@ -215,6 +351,15 @@ class HeldConnection(Base):
         ind = fx.find(self.recs, kind="tcp_independence")
         ind["copies"][1]["call"]["reply"]["value"] = fx.SNAP + 2
         self.assertFails("they share a database")
+
+    def test_an_independence_record_without_two_copies_fails(self):
+        fx.find(self.recs, kind="tcp_independence")["copies"].pop()
+        self.assertFails("1 copies, not 2")
+
+    def test_the_windows_of_the_two_side_by_side_copies_are_checked(self):
+        t = fx.find(self.recs, kind="tcp_independence")["copies"][1]["times"]
+        t["loaded_ns"] = t["socket_ns"] - 1
+        self.assertFails("tcp_independence case=dbin group=independence mode=pool run=1 copy=2: snapshot loaded")
 
 
 class Mptcp(Base):
@@ -261,10 +406,44 @@ class Mptcp(Base):
         self.rec("off")["restore"] = {"probe": {"ok": False}, "errors": ["Error (fixture)"]}
         self.assertEqual(outcomes(self.recs, "mptcp", variant="off", rep=1), [("restore_failed", None)])
 
+    def test_a_restore_failure_without_an_error_line_is_a_missing_reading(self):
+        self.rec("off")["restore"] = {"probe": {"ok": False}, "errors": [], "ss_mptcp_listeners": None}
+        self.assertMissing("criu restore failed without an error line")
+
     def test_an_unread_listener_protocol_is_a_missing_reading(self):
         r = self.rec("off")
         r["listener_protocol"] = -1
         self.assertMissing("the listener's protocol was not read")
+
+    def test_ss_unable_to_list_mptcp_sockets_is_a_missing_reading(self):
+        self.rec("off")["ss_mptcp_listeners"] = None
+        self.assertMissing("ss -M could not list MPTCP sockets")
+
+    def test_a_tcp_listener_restored_as_tcp_works(self):
+        self.assertEqual(outcomes(self.recs, "mptcp", variant="off", rep=1), [("works", None)])
+
+    def restored_mptcp(self, ss_after):
+        """The default variant with an MPTCP listener that CRIU dumped and restored."""
+        r = self.rec("default")
+        r["dump"] = {"rc": 0, "ms": 80.0, "errors": []}
+        r["restore"] = {"probe": {"ok": True, "body": dict(fx.STATE)}, "errors": [], "ss_mptcp_listeners": ss_after}
+        return outcomes(self.recs, "mptcp", variant="default", rep=1)[0][0]
+
+    def test_an_mptcp_listener_restored_as_mptcp_works(self):
+        self.assertEqual(self.restored_mptcp(1), "works")
+
+    def test_an_mptcp_listener_restored_as_plain_tcp_is_its_own_outcome(self):
+        # The service still reports MPTCP (read at its start, restored from
+        # memory); only the kernel's listing shows the listener changed.
+        self.assertEqual(self.restored_mptcp(0), "restored_as_tcp")
+
+    def test_a_tcp_listener_restored_as_mptcp_is_its_own_outcome(self):
+        self.rec("off")["restore"]["ss_mptcp_listeners"] = 1
+        self.assertEqual(outcomes(self.recs, "mptcp", variant="off", rep=1)[0][0], "restored_as_mptcp")
+
+    def test_an_unread_protocol_after_the_restore_is_a_missing_reading_not_works(self):
+        self.assertEqual(self.restored_mptcp(None), "restored_protocol_unread")
+        self.assertMissing("ss -M could not list MPTCP sockets after the restore")
 
 
 if __name__ == "__main__":
