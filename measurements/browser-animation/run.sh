@@ -81,7 +81,9 @@ if [ -e "$STAGE" ]; then
   refuse 6 "an earlier run did not end (ended by KILL, or the host stopped): $STAGE holds its output from before its verdict; $started; $now. Move .staging aside (mkdir -p .rejected && mv .staging .rejected/\$(date +%Y%m%d-%H%M%S)-interrupted) or delete it, then run again"
 fi
 
-# --- sources: the commit, uncommitted changes, and one hash over the files vm/sync.sh sends and run.sh itself
+# --- sources: the commit, uncommitted changes, and one hash over the files vm/sync.sh sends and run.sh itself. The
+# hash also goes to vm/measure.sh, which records it in summary.json, so harness/compare.js can refuse two series of
+# different sources.
 COMMIT=$(git -C "$HERE" rev-parse HEAD)
 DIRTY=$(cd "$HERE" && git status --porcelain -- $SOURCES run.sh)
 SRC_LIST=$("$HERE/vm/sync.sh" --list; echo run.sh)
@@ -163,7 +165,7 @@ set -m
   limactl shell "$VM" -- bash -c "rm -rf \"\$HOME/ba/res/$MODE\"" &&
   "$HERE/vm/sync.sh" &&
   limactl shell "$VM" -- bash -c 'bash "$HOME/ba/vm/provision.sh"' &&
-  limactl shell "$VM" -- bash -c "bash \"\$HOME/ba/vm/exec.sh\" bash vm/measure.sh $MODE"
+  limactl shell "$VM" -- bash -c "bash \"\$HOME/ba/vm/exec.sh\" bash vm/measure.sh $MODE $SRC_HASH"
 } 2>&1 | tee "$STAGE/measure.log" ) < /dev/null &   # pipefail: the status is the step's, unless tee failed
 MEASURE=$!
 set +m

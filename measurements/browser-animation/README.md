@@ -8,7 +8,7 @@
 
 Two pages, served from the VM by `site/server.js` on `127.0.0.1:8765`:
 
-- `keyframes`: four boxes, each with its own `@keyframes` animation of a different kind: `transform` (2 s, linear, infinite), `opacity` (1.5 s, ease-in-out, alternate, infinite), `left` (3 s, linear, once) and `background-color` (2.5 s, `steps(10)`, infinite). The page has no script.
+- `keyframes`: four boxes, each with its own `@keyframes` animation of a different kind: `transform` (2 s, linear, infinite), `opacity` (1.5 s, ease-in-out, alternate, infinite), `left` (3 s, linear, infinite) and `background-color` (2.5 s, `steps(10)`, infinite). The page has no script.
 - `still`: the same layout with nothing animated. It is the control for the screenshot method: a variant whose `still` runs differ is not measuring animation.
 
 Each page is run in three variants. They differ only in the `frameTimeTicks` that `beginFrame` is given (`VARIANTS` in `harness/lib.js`):
@@ -17,7 +17,7 @@ Each page is run in three variants. They differ only in the `frameTimeTicks` tha
 |---|---|
 | `unstepped` | no `frameTimeTicks`: Chromium takes the frame time from its own clock. This is the control. |
 | `commit` | commit + k × 16 ms, where commit is the timestamp of the navigation's `Page.lifecycleEvent` named `commit` |
-| `base` | base + 1024 + k × 16 ms, where base is the `virtualTimeTicksBase` that `Emulation.setVirtualTimePolicy` returns. This is the virtual time at which the frame is issued, and the anchor that `measurements/browser-determinism/` uses. |
+| `base` | base + 1024 + k × 16 ms, where base is the `virtualTimeTicksBase` that `Emulation.setVirtualTimePolicy` returns. This is the virtual time at which the frame is issued. The anchor is the one `measurements/browser-determinism/` uses, but the schedule is this slice's (below: no frame during the navigation), so this is not that slice's condition. |
 
 A cell is one page in one variant. A full run makes 100 runs per cell and a quick run 5, one run at a time.
 
@@ -49,7 +49,7 @@ For each cell, the runs are grouped by the exact SHA-256 of the screenshot, of t
 - the size of the largest group;
 - the number of distinct outcomes.
 
-It also reports, for each page and stepped variant, whether the largest group of each signal has the same digest as the largest group of the `unstepped` control (`againstControl` in `summary.json`), and for each cell the offset commit − base in ms with the number of runs that had it.
+It also reports, for each page and stepped variant, the largest group of each signal against the largest group of the `unstepped` control (`againstControl` in `summary.json`): `same` or `differs` when each side has one largest group; `tie` when a side has two or more groups of the largest size (among them a side whose every run is distinct), so that it has no largest group; `n/a` when a side has no successful run. It reports, for each cell, the offset commit − base in ms with the number of runs that had it.
 
 ## Checks
 
@@ -67,11 +67,11 @@ It also reports, for each page and stepped variant, whether the largest group of
 
 An accepted run puts these files in `results/` (or `.quick-results/`):
 
-- `table.md`: one row per cell with its failed runs, its sessions, the three measures for each signal and the commit offsets; then each stepped variant against the control.
-- `summary.json`: per cell, the measures and every group with its digests, run count, member runs and session count; the comparison with the control; every session key.
+- `table.md`: the build; one row per cell with its failed runs, its sessions, the three measures for each signal and the commit offsets; then each stepped variant against the control.
+- `summary.json`: per cell, the measures and every group with its digests, run count, member runs and session count; the comparison with the control; every session key; the build (`build`: the sources hash `run.sh` records in `source.txt`, and the Node, Playwright and browser versions).
 - `runs.jsonl`: one line per run.
 - `checks.txt` and `tests.txt` (the offline Node tests, run in the VM before the series).
-- `versions.txt`: the OS, Node, Playwright and browser versions, the constants and the variant definitions.
+- `versions.txt`: the OS, Node, Playwright and browser versions, the sources hash, the constants and the variant definitions.
 - `examples/<page>-<variant>/`: the screenshot and serialised page of the first run of each of the three largest groups, named with group size and run.
 - `measure.log`, `host-info.txt`, `host-power.txt` and `source.txt`.
 
@@ -79,7 +79,7 @@ The raw files of every run stay in the VM until the next run.
 
 ## Comparing two series
 
-`harness/compare.js --a DIR --b DIR --out comparison.md` compares two series by their `summary.json`: for each cell and signal, whether the largest group has the same digest in both, and whether the two sets of digests are the same. A difference is a finding, and the script exits 0. It refuses, exits 1 and writes nothing when the two series share a browser session (they are then not separate series), when one names no session, or when they do not cover the same cells with the same run counts.
+`harness/compare.js --a DIR --b DIR --out comparison.md` compares two series by their `summary.json`: for each cell and signal, the largest groups (`same`, `differs`, `tie` or `n/a`, as against the control above) and whether the two sets of digests are the same. A difference is a finding, and the script exits 0. `comparison.md` also says whether the two series ran in different boots of the VM (the boot ids of their session keys): only then is it a comparison across boots. The script refuses, exits 1 and writes nothing when the two series were not made from the same build (sources hash, Node, Playwright or browser version, each named with both values) or one does not record its build, when they share a browser session (they are then not separate series), when one names no session, or when they do not cover the same cells with the same run counts.
 
 This is how a later series is checked against `results/`. `run.sh` has no repeat mode: a later full run replaces `results/`, and the accepted one stays in git. For example:
 
@@ -113,15 +113,18 @@ measurements/browser-animation/test/offline.sh  # the offline tests; no browser 
 `test/offline.sh` runs the following and exits 1 if any fails. `--node` runs the Node tests only, as `vm/measure.sh` does.
 
 - `test/checks.js`: each check catches its bad case in a made-up series (`test/made-up.js`), among them a cell whose outcomes come from one session, and two runs that share a process id but not a start time counting as two sessions; the session key read from a stand-in `/proc`.
-- `test/run-one.js`: the driver against a stand-in browser and CDP session: the `frameTimeTicks` of each variant, one schedule for all variants with no frame during navigation, the commit of the navigation's own loader, the failures, and the browser closed in every case.
-- `test/analyze-compare.js`: `analyze.js` end to end on made-up files, and each refusal and finding of `compare.js`.
-- `test/run-sim.sh`: `run.sh` against stand-ins for `limactl`, `pmset` and `caffeinate`: acceptance, rejections, refusals, interrupts and the sync file list.
+- `test/run-one.js`: the driver against a stand-in browser and CDP session: the `frameTimeTicks` of each variant, one schedule for all variants with no frame during navigation, the commit of the navigation's own loader and main frame (each other lifecycle event at a timestamp of its own, so an anchor on load, an earlier loader's commit or a subframe's gives another value), the failures, and the browser closed in every case.
+- `test/analyze-compare.js`: `analyze.js` end to end on made-up files, including the build it requires and ties for the largest group, and each refusal and finding of `compare.js`, including a different build and the boots line.
+- `test/run-sim.sh`: `run.sh` against stand-ins for `limactl`, `pmset` and `caffeinate`: acceptance, rejections, refusals, interrupts, the sync file list, and the sources hash passed to `vm/measure.sh`.
 
 ## What this does not cover
 
 - No run has been made. Whether `chrome-headless-shell` emits a `Page.lifecycleEvent` named `commit` for the navigation under paused virtual time is not verified; if it does not, every `commit` run fails and the run is rejected, naming the events seen.
 - One machine, a Lima `vz` guest with software rendering, and one `chrome-headless-shell` build on arm64 Linux. Other builds, GPUs and machines are not tested.
 - Two pages: CSS `@keyframes` on four properties, one capture frame, 656 ms of virtual time after the 1024 ms granted for load. CSS transitions, the Web Animations API, `requestAnimationFrame`, video, canvas, images and fonts are not tested.
-- All sessions of a series run in one boot of one VM. Equality across VM boots is tested only by comparing two series with `compare.js`.
+- Whether the `commit` lifecycle timestamp is on the same virtual clock as `virtualTimeTicksBase` and the `frameTimeTicks` sent is not verified. The commit − base offset in `summary.json` shows what a run saw; nothing checks it.
+- `base` takes the anchor of `measurements/browser-determinism/` but not its frame schedule, so its results say nothing about that slice's condition.
+- That slice's request-order and console signals are not compared here; neither page has a script or a subresource.
+- All sessions of a series run in one boot of one VM. Equality across boots is shown only by `compare.js` on two series whose `comparison.md` says they ran in different boots.
 - There is no repeat mode in `run.sh`; a later series is checked against `results/` with `compare.js`, by hand.
 - The diagnostics (timeline, `performance.now()`, animation times) are recorded, not checked or compared. A cause of any difference is stated only where a saved result shows it.

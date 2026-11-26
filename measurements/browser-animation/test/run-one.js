@@ -13,11 +13,20 @@ process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 let passed = 0;
 const pass = msg => { passed++; console.log('ok:', msg); };
 
-// the stand-in's virtual-time base, and the commit's offset from it (ms); the commit's timestamp (seconds, as CDP gives
-// it) is 6.5, exact in binary, so the tests can compare milliseconds exactly
+// the stand-in's virtual-time base, and the commit's offset from it (ms)
 const BASE = 6000, COMMIT_AT = 500;
+// The lifecycle events the stand-in emits after Page.navigate, in this order, each at a timestamp of its own (seconds,
+// as CDP gives them; all exact in binary, so the tests compare milliseconds exactly). Only the second commit is the
+// navigation's own (main frame F1, loader L1); an anchor taken from any other event gives a different commitMs.
+const LIFECYCLE = [
+  { frameId: 'F1', loaderId: 'L-earlier', name: 'commit', timestamp: 6.25 }, // an earlier loader of the main frame
+  { frameId: 'F2', loaderId: 'L1', name: 'commit', timestamp: 6.375 }, // a subframe
+  { frameId: 'F1', loaderId: 'L1', name: 'commit', timestamp: (BASE + COMMIT_AT) / 1000, own: true },
+  { frameId: 'F1', loaderId: 'L1', name: 'DOMContentLoaded', timestamp: 6.75 },
+  { frameId: 'F1', loaderId: 'L1', name: 'load', timestamp: 7 },
+];
 // A stand-in for launchServer, connect and the /proc session, with options:
-//   commit: 'own' (a commit for the navigation's loader, and one for another loader), 'other' (only another loader's)
+//   commit: 'own' (every event of LIFECYCLE), 'other' (all but the navigation's own commit)
 //   title: the title the page reports; ready: its readyState
 function standIn({ commit = 'own', title = null, ready = 'complete', pid = 77 } = {}) {
   const log = [], closed = { browser: false, server: false };
@@ -32,10 +41,7 @@ function standIn({ commit = 'own', title = null, ready = 'complete', pid = 77 } 
     }
     if (method === 'Page.navigate') {
       setImmediate(() => {
-        const ev = (name, loaderId) => cdp.emit('Page.lifecycleEvent', { frameId: 'F1', loaderId, name, timestamp: (BASE + COMMIT_AT) / 1000 });
-        ev('commit', 'L-earlier');
-        if (commit === 'own') ev('commit', 'L1');
-        ev('DOMContentLoaded', 'L1'); ev('load', 'L1');
+        for (const { own, ...e } of LIFECYCLE) if (commit === 'own' || !own) cdp.emit('Page.lifecycleEvent', e);
       });
       return { frameId: 'F1', loaderId: 'L1' };
     }
@@ -104,10 +110,13 @@ const schedule = log => log.map(c => { const p = { ...c.params }; delete p.frame
   assert.deepStrictEqual(runs.commit.log.find(c => c.method === 'newContext').params, L.CONTEXT);
   pass('virtual time starts paused at the fixed epoch, in the fixed browser context');
 
-  // the commit is the navigation's own
+  // the commit is the navigation's own: every other event has a timestamp of its own, so an anchor taken from load,
+  // from DOMContentLoaded, from the earlier loader's commit or from the subframe's gives another commitMs
+  assert.strictEqual(new Set(LIFECYCLE.map(e => e.timestamp)).size, LIFECYCLE.length);
   assert.strictEqual(runs.commit.rec.commitMs, BASE + COMMIT_AT);
-  assert.deepStrictEqual(runs.commit.rec.lifecycle.map(e => e.name), ['commit', 'DOMContentLoaded', 'load']);
-  pass("the commit and lifecycle are taken from the navigation's own loader, not an earlier one");
+  for (const e of LIFECYCLE.filter(x => !x.own)) assert.notStrictEqual(runs.commit.rec.commitMs, e.timestamp * 1000, `anchored to ${e.frameId} ${e.loaderId} ${e.name}`);
+  assert.deepStrictEqual(runs.commit.rec.lifecycle, [{ name: 'commit', ms: 6500 }, { name: 'DOMContentLoaded', ms: 6750 }, { name: 'load', ms: 7000 }]);
+  pass("the commit and lifecycle are taken from the navigation's own loader and main frame, not from load, an earlier loader or a subframe");
   { const { rec, log, closed } = await run('keyframes', 'commit', { commit: 'other' });
     assert.match(rec.error, /no Page.lifecycleEvent "commit" for the navigation's loader; seen: DOMContentLoaded, load/);
     assert.strictEqual(frames(log).length, 0);

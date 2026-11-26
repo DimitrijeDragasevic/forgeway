@@ -152,4 +152,21 @@ function summarize(records, { runs, tag }) {
   return { tag, runsPerCell: runs, sessions: [...new Set(records.map(r => r.session && r.session.key).filter(Boolean))].sort(), cells: out };
 }
 
-module.exports = { SIGNALS, cellId, failLimit, signalStats, expectedTicks, anchorProblem, checkSeries, summarize };
+// The largest group of a signal's successful runs: { digest }, { tie: n } when n groups share the largest size (among
+// them the case where every successful run is distinct), or null when no run succeeded. A tie names no largest group.
+function largest(stats, sig) {
+  const gs = stats.groups.filter(g => !g.failed);
+  if (!gs.length) return null;
+  const n = gs.filter(g => g.runs === gs[0].runs).length;
+  return n > 1 ? { tie: n } : { digest: sig === 'all' ? `${gs[0].shot}+${gs[0].dom}` : gs[0].sha256 };
+}
+// Two largest groups compared: 'same' or 'differs' when each side has one; 'tie' when either side has a tie for the
+// largest group; 'n/a' when either side has no successful run.
+function compareLargest(x, y, sig) {
+  const a = largest(x, sig), b = largest(y, sig);
+  if (!a || !b) return 'n/a';
+  if (a.tie || b.tie) return 'tie';
+  return a.digest === b.digest ? 'same' : 'differs';
+}
+
+module.exports = { SIGNALS, cellId, failLimit, signalStats, expectedTicks, anchorProblem, checkSeries, summarize, largest, compareLargest };

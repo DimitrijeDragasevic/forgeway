@@ -1,8 +1,11 @@
 // Usage: node harness/analyze.js --in RUNDIR --out RESULTSDIR --runs N --tag quick|full
+//          --sources HASH --node V --playwright V --browser V
 // Groups the runs of each cell (page, variant) by the exact SHA-256 of the screenshot, of the serialised page and of
 // both (nothing masked; a failed run is an outcome of its own), and writes to RESULTSDIR:
 //   summary.json  per cell: the measures and every group's digests, runs and sessions (checks.js summarize); per page
-//                 and signal, whether each stepped variant's largest group has the control's digest; every session key
+//                 and signal, each stepped variant's largest group against the control's (same, differs, tie or n/a:
+//                 checks.js compareLargest); every session key; the build (the sources hash run.sh records, and the
+//                 Node, Playwright and browser versions), which compare.js requires to be the same in both series
 //   table.md      the measures as a table
 //   checks.txt    every check (checks.js checkSeries)
 //   runs.jsonl    the records of the series
@@ -15,36 +18,41 @@ const arg = k => { const i = process.argv.indexOf('--' + k); if (i < 0) throw ne
 const IN = path.resolve(arg('in')), OUT = path.resolve(arg('out')), RUNS = +arg('runs'), TAG = arg('tag');
 if (!Number.isInteger(RUNS) || RUNS < 1) throw new Error('--runs N: a whole number of at least 1');
 if (!['quick', 'full'].includes(TAG)) throw new Error('--tag quick|full');
+const BUILD = { sources: arg('sources'), node: arg('node'), playwright: arg('playwright'), browser: arg('browser') };
+for (const [k, v] of Object.entries(BUILD)) if (!v || v.startsWith('--')) throw new Error(`--${k} needs a value`);
+if (!/^[0-9a-f]{64}$/.test(BUILD.sources)) throw new Error('--sources HASH: the sources hash run.sh records, 64 hex digits');
 const EXAMPLE_GROUPS = 3;
 const pad = n => String(n).padStart(3, '0');
 
 const text = fs.readFileSync(path.join(IN, 'runs.jsonl'), 'utf8').trim();
 const records = text ? text.split('\n').map(l => JSON.parse(l)) : [];
 const checks = K.checkSeries(records, { runs: RUNS, tag: TAG });
-const summary = K.summarize(records, { runs: RUNS, tag: TAG });
+const summary = { ...K.summarize(records, { runs: RUNS, tag: TAG }), build: BUILD };
 
-// the stepped variants against the control: the same digest in the largest group, per page and signal
+// the stepped variants against the control: whether the largest groups have the same digest, per page and signal
 const cell = (p, v) => summary.cells.find(c => c.page === p && c.variant === v);
-const top = (c, s) => { const g = c && c.stats[s].groups.find(x => !x.failed); return g ? (s === 'all' ? `${g.shot}+${g.dom}` : g.sha256) : null; };
 summary.againstControl = L.PAGE_KEYS.flatMap(p => L.VARIANT_KEYS.filter(v => v !== 'unstepped').map(v => ({
   page: p, variant: v,
-  ...Object.fromEntries([...K.SIGNALS, 'all'].map(s => { const a = top(cell(p, v), s), b = top(cell(p, 'unstepped'), s); return [s, a && b ? a === b : null]; })),
+  ...Object.fromEntries([...K.SIGNALS, 'all'].map(s => {
+    const x = cell(p, v), y = cell(p, 'unstepped');
+    return [s, x && y ? K.compareLargest(x.stats[s], y.stats[s], s) : 'n/a'];
+  })),
 })));
 
 const m3 = st => `${st.first} / ${st.largest} / ${st.distinct}`;
-const yn = x => (x === null ? 'n/a' : x ? 'same' : 'differs');
 const table = [
   `Series: ${TAG}, ${RUNS} runs per cell, ${summary.sessions.length} browser sessions. Each signal: runs identical to run 0 / size of the largest group / number of distinct outcomes (a failed run is an outcome of its own).`,
+  `Build: sources ${BUILD.sources}, Node ${BUILD.node}, Playwright ${BUILD.playwright}, browser ${BUILD.browser}.`,
   '',
   '| page | variant | failed | sessions | screenshot | serialised page | both | commit − base (ms) |',
   '|---|---|---|---|---|---|---|---|',
   ...summary.cells.map(c => `| ${c.page} | ${c.variant} | ${c.failed} | ${c.sessions} | ${m3(c.stats.shot)} | ${m3(c.stats.dom)} | ${m3(c.stats.all)} | ${c.commitOffsetMs.map(o => `${o.value} (${o.runs})`).join(', ')} |`),
   '',
-  'The largest group of each stepped variant against the largest group of the unstepped control:',
+  'The largest group of each stepped variant against the largest group of the unstepped control (tie: a side has two or more groups of the largest size, and so no largest group; n/a: a side has no successful run):',
   '',
   '| page | variant | screenshot | serialised page | both |',
   '|---|---|---|---|---|',
-  ...summary.againstControl.map(a => `| ${a.page} | ${a.variant} | ${yn(a.shot)} | ${yn(a.dom)} | ${yn(a.all)} |`),
+  ...summary.againstControl.map(a => `| ${a.page} | ${a.variant} | ${a.shot} | ${a.dom} | ${a.all} |`),
 ].join('\n') + '\n';
 
 fs.mkdirSync(OUT, { recursive: true });

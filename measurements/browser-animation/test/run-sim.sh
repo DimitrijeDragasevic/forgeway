@@ -31,7 +31,7 @@ case "$1" in
     case "$*" in
       *"-cf -"*) tar -C $F/out -cf - . ;;
       *measure.sh*)
-        date '+%Y-%m-%d %H:%M:%S' > $F/measure-time
+        date '+%Y-%m-%d %H:%M:%S' > $F/measure-time; echo "$*" > $F/measure-cmd
         echo "measure step output"  # reaches the run's terminal through run.sh's tee
         case "${STUB_DURING:-}" in
           others) touch $F/others ;;
@@ -103,6 +103,8 @@ clean() { [ ! -e "$H/.staging" ] && [ ! -e "$H/.replaced" ] && [ ! -e "$H/.accep
 
 name=quick-accepted; setup_repo $name; run $name 0 --quick
 expect '[ "$(cat $H/.quick-results/table.md)" = new ] && clean && [ "$(cat $F/state)" = Stopped ] && grep -q "^commit: " $H/.quick-results/source.txt'
+# the measure step is given the sources hash that source.txt records, for summary.json
+expect 'h=$(sed -n "s/^sources hash .*: \([0-9a-f]\{64\}\)$/\1/p" $H/.quick-results/source.txt) && [ -n "$h" ] && grep -q "vm/measure.sh quick $h\$" $F/measure-cmd'
 expect '! grep -q "id=" $H/.quick-results/host-power.txt && grep -q "AC Power" $H/.quick-results/host-power.txt && grep -q "^[0-9:]* running: " $H/.quick-results/host-power.txt'
 name=full-accepted-replaces; setup_repo $name; old_results; run $name 0 ""
 expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh: none" $H/results/source.txt'
@@ -251,11 +253,14 @@ if [ "$got" = 6 ]; then echo "ok: $name exit 6"; else echo "FAILED: $name exit $
 expect '[ "$(cat $H/results/table.md)" = old ] && clean && [ ! -e $H/.accepting.tmp ] && [ "$(rejected)" = journal-failed ] && grep -q "RUN NOT ACCEPTED (journal-failed)" $W/$name.out && ! grep -q "run again to finish" $W/$name.out'
 name=all-four-present; setup_repo $name; old_results; mkdir $H/.staging $H/.replaced; echo results > $H/.accepting; run $name 6 ""
 expect '[ -e $H/.staging ] && [ -e $H/.replaced ] && [ -e $H/.accepting ] && [ "$(cat $H/results/table.md)" = old ] && grep -q "all exist; sort them out by hand" $W/$name.out && ! vm_started'
-# a full run has a fixed number: measure.sh refuses RUNS before it touches anything; outside the VM (here, the host)
-# any run stops at the guard that keeps the rest of the script inside the VM, with nothing created
+# a full run has a fixed number: measure.sh refuses RUNS before it touches anything, and so a missing sources hash;
+# outside the VM (here, the host) any run stops at the guard that keeps the rest of the script inside the VM, with
+# nothing created
 name=measure-full-refuses-RUNS; (env HOME=$W/no-home RUNS=3 bash "$SLICE/vm/measure.sh" full) > "$W/$name.out" 2>&1; got=$?
 if [ "$got" = 2 ] && grep -q "a full run takes no RUNS" "$W/$name.out"; then echo "ok: $name exit 2"; else echo "FAILED: $name exit $got, wanted 2"; fails=$((fails+1)); fi
-name=measure-outside-vm; (env HOME=$W/no-home bash "$SLICE/vm/measure.sh" quick) > "$W/$name.out" 2>&1; got=$?
+name=measure-needs-sources-hash; (env HOME=$W/no-home bash "$SLICE/vm/measure.sh" quick) > "$W/$name.out" 2>&1; got=$?
+if [ "$got" = 2 ] && grep -q "must be the sources hash" "$W/$name.out"; then echo "ok: $name exit 2"; else echo "FAILED: $name exit $got, wanted 2"; fails=$((fails+1)); fi
+name=measure-outside-vm; (env HOME=$W/no-home bash "$SLICE/vm/measure.sh" quick "$(printf '%064d' 0)") > "$W/$name.out" 2>&1; got=$?
 if [ "$got" = 2 ] && grep -q "runs inside the VM" "$W/$name.out"; then echo "ok: $name exit 2"; else echo "FAILED: $name exit $got, wanted 2"; fails=$((fails+1)); fi
 expect '[ ! -e $W/no-home ]'
 # sources: a file git ignores is neither hashed nor sent, so it does not block a full run; a tracked file is sent
