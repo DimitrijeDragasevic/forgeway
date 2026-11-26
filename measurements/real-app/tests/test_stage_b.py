@@ -1,0 +1,3098 @@
+"""Offline tests of guest/stage_b.py, stage B's copies of the running application.
+
+  python3 -I tests/test_stage_b.py
+
+What is proved without a VM: each acceptance rule of stage B's checks, how a copy's
+database is asked of slice 1's code (its own Bench.fork, read from the pinned commit
+run.sh records, with a stand-in for the database driver), the forwarder that joins a
+copy's namespace to the source's server, the faults that leave a copy or a copy's
+microVM running or a copy's route open, how a copy's server is dumped and restored by
+CRIU or snapshotted and restored by Firecracker and what is recorded of its
+connections and drives, and that every string stage B writes is in the vocabulary.
+"""
+import ast
+import collections
+import contextlib
+import errno
+import inspect
+import io
+import itertools
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SLICE = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(SLICE, "guest"))
+sys.path.insert(0, HERE)
+import mf  # noqa: E402
+import nouring  # noqa: E402
+import stage_b as B  # noqa: E402
+import test_stage  # noqa: E402
+from test_stage import calls, check_records, code_lines, code_objects, text_of, vocab_files  # noqa: E402
+
+LOGIN = ["public.visits"]
+
+
+def run_sh_value(name):
+    with open(os.path.join(SLICE, "run.sh")) as f:
+        m = re.search(rf"^{name}=([0-9a-f]+)$", f.read(), re.M)
+    return m.group(1)
+
+
+# ---------------------------------------------------------------- the guard's links
+
+# The links the guard may accept besides loopback: Docker's default and user bridges.
+INTERNAL_LINKS = {"docker0", "br-*"}
+
+
+def guard_faults(text):
+    """What in the rule set net.sh close writes could open a route out of the VM: a forward
+    chain missing or not dropping by default, a forward accept that does not name both
+    links from the internal list, and an input or output accept naming any other link. A
+    negated name, eth0 or a wildcard catching every link is never on the list."""
+    def chain(name):
+        m = re.search(rf"chain {name} {{\n(.*?)\n  }}", text, re.S)
+        return m.group(1).splitlines() if m else None
+
+    def names(line, key):
+        return re.findall(rf'\b{key}\s+(!=\s*)?"([^"]*)"', line)
+
+    def listed(found):
+        return all(not neg and name in INTERNAL_LINKS for neg, name in found)
+
+    faults = []
+    fwd = chain("forward")
+    if fwd is None:
+        return ["forward chain missing"]
+    if not any(re.search(r"hook forward priority \S+; policy drop;", ln) for ln in fwd):
+        faults.append("forward policy not drop")
+    for ln in fwd:
+        if re.search(r"\baccept\b", ln):
+            i, o = names(ln, "iifname"), names(ln, "oifname")
+            if len(i) != 1 or len(o) != 1 or not listed(i + o) or re.search(r'\b(iif|oif)\s', ln):
+                faults.append("forward accept outside the internal links")
+    for cname, key, lo in (("output", "oifname", 'oif "lo" accept'), ("input", "iifname", 'iif "lo" accept')):
+        for ln in chain(cname) or []:
+            if re.search(r"\baccept\b", ln) and ln.strip() != lo:
+                found = names(ln, key) + names(ln, "iifname" if key == "oifname" else "oifname")
+                if found and not listed(found) or re.search(r'\b(iif|oif)\s+(!=\s*)?"(?!lo")', ln):
+                    faults.append(f"{cname} accept naming a link outside the list")
+    return faults
+
+
+class GuardLinks(unittest.TestCase):
+    """The rule set's forward chain drops by default and accepts only between Docker's
+    bridges; input and output accept no link but loopback and those bridges."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rules = subprocess.run(["bash", os.path.join(SLICE, "guest", "net.sh"), "rules"],
+                                   capture_output=True, text=True, check=True).stdout
+
+    def test_the_rule_set_close_writes_has_no_route_through_a_link(self):
+        self.assertEqual(guard_faults(self.rules), [])
+        self.assertIn('iifname "br-*" oifname "br-*" accept', self.rules)
+        self.assertIn('oifname "docker0" accept', self.rules)
+
+    def test_every_way_of_opening_a_link_is_caught(self):
+        fwd_end = '    counter name forward_out'
+        cases = {
+            "forward chain missing": re.sub(r"  chain forward \{.*?\n  \}\n", "", self.rules, flags=re.S),
+            "forward policy accept": self.rules.replace("hook forward priority 0; policy drop;",
+                                                        "hook forward priority 0; policy accept;"),
+            "forward accepts every link": self.rules.replace('iifname "br-*" oifname "br-*"', 'iifname "*" oifname "*"'),
+            "forward accepts out through eth0": self.rules.replace(fwd_end, '    iifname "br-*" oifname "eth0" accept\n' + fwd_end),
+            "forward accepts all but eth0": self.rules.replace(fwd_end, '    iifname "br-*" oifname != "eth0" accept\n' + fwd_end),
+            "forward accepts by state": self.rules.replace(fwd_end, '    ct state established accept\n' + fwd_end),
+            "forward accepts one end named": self.rules.replace(fwd_end, '    iifname "br-*" accept\n' + fwd_end),
+            "output accepts every link": self.rules.replace('oifname "docker0" accept', 'oifname "*" accept'),
+            "output accepts eth0": self.rules.replace('oifname "docker0" accept', 'oif "eth0" accept'),
+            "input accepts a wildcard": self.rules.replace('iifname "docker0" accept', 'iifname "e*" accept'),
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertNotEqual(text, self.rules)
+                self.assertNotEqual(guard_faults(text), [])
+
+
+# ---------------------------------------------------------------- the rules
+
+class MethodOutcome(unittest.TestCase):
+    def test_a_copy_made_passes(self):
+        self.assertTrue(B.outcome_ok("dump", True, None))
+
+    def test_a_refusal_that_is_a_result_for_the_method_passes(self):
+        self.assertTrue(B.outcome_ok("wal_log", False, "55006"))
+        self.assertTrue(B.outcome_ok("file_clone", False, "42704"))
+
+    def test_a_refusal_that_is_not_a_result_for_the_method_fails(self):
+        self.assertFalse(B.outcome_ok("dump", False, "55006"))
+        self.assertFalse(B.outcome_ok("wal_log", False, "42704"))
+        self.assertFalse(B.outcome_ok("snap", False, "55006"))
+
+    def test_a_failure_without_a_database_error_fails(self):
+        self.assertFalse(B.outcome_ok("file_copy", False, None))
+
+
+class PublicText(unittest.TestCase):
+    """What the summary says of a method that did not make a copy holds no name."""
+
+    def test_reasons(self):
+        self.assertEqual(B.public_reason("55006"), "the source database is in use by other sessions")
+        self.assertEqual(B.public_reason(None), "the method failed without a database error")
+        self.assertEqual(B.public_reason("08006"), "SQLSTATE 08006")
+        self.assertEqual(B.public_reason("unknown"), "an unknown SQLSTATE")
+
+    def test_a_template_statement_loses_its_names_and_owner(self):
+        self.assertEqual(B.public_statement('CREATE DATABASE "copy2" TEMPLATE "app" STRATEGY FILE_COPY OWNER app'),
+                         "CREATE DATABASE <copy> TEMPLATE <source> STRATEGY FILE_COPY")
+
+    def test_the_setting_statement_is_kept(self):
+        self.assertEqual(B.public_statement("SET file_copy_method = clone"), "SET file_copy_method = clone")
+
+    def test_a_statement_with_any_other_word_is_withheld(self):
+        self.assertEqual(B.public_statement('CREATE DATABASE "copy2" TEMPLATE secretname STRATEGY WAL_LOG'),
+                         "statement withheld")
+        self.assertEqual(B.public_statement("SELECT * FROM listings"), "statement withheld")
+
+    def test_no_statement(self):
+        self.assertEqual(B.public_statement(None), "none")
+
+    def test_a_failure_without_a_database_error_names_the_methods_command(self):
+        self.assertEqual(B.public_command("snap", None, "SET file_copy_method = clone"), B.COMMANDS["snap"])
+        self.assertEqual(B.public_command("file_clone", "42704", "SET file_copy_method = clone"),
+                         "SET file_copy_method = clone")
+
+
+class Page(unittest.TestCase):
+    def test_status_and_items(self):
+        self.assertTrue(B.page_ok(200, 4, 200, 4))
+        self.assertTrue(B.page_ok(200, 3, 200, None))
+        self.assertFalse(B.page_ok(302, 4, 200, 4))
+        self.assertFalse(B.page_ok(200, 3, 200, 4))
+
+
+GOOD_NET = ("links 1\nroutes 0\nguard as written\n"
+            + "".join(f"probe {p} as {u}: blocked\n" for u in ("root", "app")
+                      for p in ("public-v4-tcp", "public-v4-udp", "private-v4-tcp", "public-v6-tcp", "name-lookup")))
+GOOD_RESTORED = GOOD_NET + "control loopback: answered\n"
+
+
+def guard_listing(tap=False, policy="drop", extra=(), forward=(), last=None, packets=0, handles=0):
+    """nft -j list table inet mfbguard, for the rule set netns-b.sh create loads (with tap,
+    the microVM's link too), or that rule set changed as the arguments say."""
+    def meta(key, value):
+        return {"match": {"op": "==", "left": {"meta": {"key": key}}, "right": value}}
+
+    def ip(field):
+        return {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": field}}, "right": "172.16.0.2"}}
+    t = {"family": "inet", "table": "mfbguard"}
+    h = itertools.count(1 + handles)
+    rules = {"output": [[meta("oif", "lo"), {"accept": None}]]
+             + ([[meta("oifname", "tap0"), ip("daddr"), {"accept": None}]] if tap else []) + list(extra)
+             + [last or [{"counter": "out_dropped"}, {"drop": None}]],
+             "input": [[meta("iif", "lo"), {"accept": None}]]
+             + ([[meta("iifname", "tap0"), ip("saddr"), {"accept": None}]] if tap else []),
+             "forward": list(forward)}
+    # In the order nft lists it in mf-real-app-b: the chains, the counter, then the rules.
+    out = [{"metainfo": {"version": "1.0.9"}},
+           {"table": {"family": "inet", "name": "mfbguard", "handle": next(h)}}]
+    out += [{"chain": {**t, "name": c, "handle": next(h), "type": "filter", "hook": c, "prio": 0, "policy": policy}}
+            for c in rules]
+    out += [{"counter": {**t, "name": "out_dropped", "handle": next(h), "packets": packets, "bytes": 60 * packets}}]
+    out += [{"rule": {**t, "chain": c, "handle": next(h), "expr": e}} for c in rules for e in rules[c]]
+    return json.dumps({"nftables": out})
+
+
+class NetnsGuard(unittest.TestCase):
+    """netns-b.sh check, with ip, nft and timeout replaced: the copy's rule set must list as
+    create's does, loaded into a namespace of its own, and have the guard's shape. Every
+    probe the stand-ins are asked to run is blocked."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        fakes = {
+            "ip": '#!/bin/bash\n'
+                  'case "$1 $2" in\n'
+                  '  "netns exec") ns=$3; shift 3\n'
+                  '    case $1 in ip) NS=$ns exec "$0" "${@:2}" ;; nft) NS=$ns exec "$FAKE/nft" "${@:2}" ;; esac\n'
+                  '    exit 1 ;;\n'
+                  '  "netns add") echo "add $3" >> "$FAKE/netns.log"; [[ ! -e $FAKE/no-add ]] ;;\n'
+                  '  "netns delete") echo "delete $3" >> "$FAKE/netns.log" ;;\n'
+                  '  "-o link") seq "$LINKS" ;;\n'
+                  '  "-4 route") [[ -z $TAP ]] || echo "172.16.0.0/30 dev tap0 proto kernel scope link src 172.16.0.1" ;;\n'
+                  '  "-6 route") ;;\n'
+                  '  *) exit 1 ;;\n'
+                  'esac\n',
+            "nft": '#!/bin/bash\n'
+                   'if [[ $1 == -f ]]; then cat > "$FAKE/$NS.loaded"; [[ ! -e $FAKE/no-load ]]; exit; fi\n'
+                   '[[ "$*" == "-j list table inet mfbguard" && -f $FAKE/$NS.json ]] || exit 1\n'
+                   'cat "$FAKE/$NS.json"\n',
+            "timeout": '#!/bin/bash\nshift; exec "$@"\n',
+        }
+        for name, text in fakes.items():
+            with open(os.path.join(self.d, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(self.d, name), 0o755)
+
+    def check(self, got, ref=None, tap=False):
+        """got: the copy's listing (None: no rule set); ref: what loading create's rule set
+        lists as (None: the namespace for it cannot be made)."""
+        for ns, listing in (("mfb1", got), ("mfbref-mfb1", ref)):
+            if listing is not None:
+                with open(os.path.join(self.d, f"{ns}.json"), "w") as f:
+                    f.write(listing)
+        if ref is None:
+            open(os.path.join(self.d, "no-add"), "w").close()
+        env = {**os.environ, "PATH": self.d + os.pathsep + os.environ["PATH"], "FAKE": self.d,
+               "LINKS": "2" if tap else "1", "TAP": "tap" if tap else ""}
+        r = subprocess.run(["bash", os.path.join(SLICE, "guest", "netns-b.sh"), "check", "mfb1"] + (["tap"] if tap else []),
+                           capture_output=True, text=True, env=env)
+        guard = re.findall(r"^guard (.*)$", r.stdout, re.M)
+        self.assertNotIn(": reached", r.stdout)
+        return r.returncode, guard
+
+    def test_a_rule_set_as_create_writes_it_passes(self):
+        good = guard_listing()
+        self.assertEqual(self.check(good, good), (0, ["as written"]))
+        with open(os.path.join(self.d, "mfbref-mfb1.loaded")) as f:
+            loaded = f.read()
+        self.assertIn("policy drop", loaded)
+        self.assertNotIn("tap0", loaded)
+        with open(os.path.join(self.d, "netns.log")) as f:
+            self.assertEqual(f.read().split("\n")[-3:], ["add mfbref-mfb1", "delete mfbref-mfb1", ""])
+
+    def test_its_counts_and_handles_do_not_count_as_a_change(self):
+        self.assertEqual(self.check(guard_listing(packets=7, handles=40), guard_listing()), (0, ["as written"]))
+
+    def test_a_microvms_namespace_compares_with_the_rule_set_for_its_link(self):
+        self.assertEqual(self.check(guard_listing(tap=True), guard_listing(tap=True), tap=True), (0, ["as written"]))
+        with open(os.path.join(self.d, "mfbref-mfb1.loaded")) as f:
+            self.assertRegex(f.read(), r'oifname "?tap0"? ip daddr 172\.16\.0\.2 accept')
+        self.assertEqual(self.check(guard_listing(), guard_listing(tap=True), tap=True), (1, ["changed"]))
+
+    def test_a_rule_set_unlike_creates_is_changed_and_fails(self):
+        allow_all = [{"accept": None}]
+        for label, got in (("policy accept", guard_listing(policy="accept")),
+                           ("an added accept", guard_listing(extra=[allow_all])),
+                           ("a rule in forward", guard_listing(forward=[allow_all])),
+                           ("the counted drop gone", guard_listing(last=allow_all)),
+                           ("the microVM's link let through", guard_listing(tap=True))):
+            with self.subTest(label):
+                self.assertEqual(self.check(got, guard_listing()), (1, ["changed"]))
+
+    def test_without_the_guards_shape_even_a_match_with_create_fails(self):
+        # Were create's own rule set to lose what makes it a guard, the copy's would still
+        # match it; the shape is checked apart.
+        jump = [{"jump": {"target": "elsewhere"}}]
+        for label, both in (("policy accept", guard_listing(policy="accept")),
+                            ("a rule in forward", guard_listing(forward=[[{"accept": None}]])),
+                            ("no counted drop", guard_listing(last=[{"counter": "out_dropped"}, {"accept": None}])),
+                            ("another verdict", guard_listing(extra=[jump]))):
+            with self.subTest(label):
+                self.assertEqual(self.check(both, both), (1, ["changed"]))
+
+    def test_no_rule_set_is_absent_and_no_reference_is_changed(self):
+        self.assertEqual(self.check(None, guard_listing()), (1, ["absent"]))
+        os.unlink(os.path.join(self.d, "mfbref-mfb1.json"))
+        self.assertEqual(self.check(guard_listing(), None), (1, ["changed"]))
+
+    def test_a_reference_that_did_not_load_is_not_compared_with(self):
+        open(os.path.join(self.d, "no-load"), "w").close()
+        good = guard_listing()
+        self.assertEqual(self.check(good, good), (1, ["changed"]))
+
+
+class CopyRoute(unittest.TestCase):
+    def test_loopback_only_no_route_guard_and_every_probe_blocked_passes(self):
+        ok, facts = B.copy_route_facts(GOOD_NET, 0)
+        self.assertTrue(ok)
+        self.assertEqual(facts, {"links": 1, "routes": 0, "guard": 1, "probes_blocked": 10, "probes_reached": 0})
+
+    def test_each_failing_fact_fails(self):
+        for label, out, rc in (
+                ("a second link", GOOD_NET.replace("links 1", "links 2"), 0),
+                ("a route", GOOD_NET.replace("routes 0", "routes 1"), 0),
+                ("no guard", GOOD_NET.replace("guard as written", "guard absent"), 0),
+                ("a changed guard", GOOD_NET.replace("guard as written", "guard changed"), 0),
+                ("a probe reached", GOOD_NET.replace("name-lookup as app: blocked", "name-lookup as app: reached"), 0),
+                ("no probes", "links 1\nroutes 0\nguard as written\n", 0),
+                ("no links line", GOOD_NET.replace("links 1\n", ""), 0),
+                ("the check failed", GOOD_NET, 1)):
+            with self.subTest(label):
+                self.assertFalse(B.copy_route_facts(out, rc)[0])
+
+    def test_a_microvms_namespace_has_exactly_one_more_link(self):
+        two = GOOD_NET.replace("links 1", "links 2")
+        self.assertTrue(B.copy_route_facts(two, 0, taps=1)[0])
+        self.assertFalse(B.copy_route_facts(GOOD_NET, 0, taps=1)[0])
+        self.assertFalse(B.copy_route_facts(GOOD_NET.replace("links 1", "links 3"), 0, taps=1)[0])
+
+    def test_a_restored_copy_passes_with_its_route_closed_and_the_control_answered(self):
+        ok, facts = B.restored_route_facts(GOOD_RESTORED, 0)
+        self.assertTrue(ok)
+        self.assertEqual(facts, {"links": 1, "routes": 0, "guard": 1, "probes_blocked": 10, "probes_reached": 0,
+                                 "control": 1})
+
+    def test_a_restored_copy_fails_with_a_probe_reached_or_the_control_unanswered(self):
+        for label, out, rc in (
+                ("a probe reached", GOOD_RESTORED.replace("public-v4-tcp as root: blocked",
+                                                          "public-v4-tcp as root: reached"), 0),
+                ("no guard", GOOD_RESTORED.replace("guard as written", "guard absent"), 0),
+                ("the control failed", GOOD_RESTORED.replace("answered", "failed"), 0),
+                ("no control", GOOD_NET, 0),
+                ("the check failed", GOOD_RESTORED, 1)):
+            with self.subTest(label):
+                self.assertFalse(B.restored_route_facts(out, rc)[0])
+
+
+class OwnDatabase(unittest.TestCase):
+    SRC = {"public.a": (1, 2), "public.visits": (3, 4)}
+
+    def test_the_sources_data_and_an_own_connection_passes(self):
+        ok, facts = B.own_database(dict(self.SRC), self.SRC, LOGIN, 1)
+        self.assertTrue(ok)
+        self.assertEqual(facts, {"tables": 2, "tables_differing": 0, "own_connections": 1})
+
+    def test_a_login_table_may_differ(self):
+        self.assertTrue(B.own_database({**self.SRC, "public.visits": (9, 9)}, self.SRC, LOGIN, 2)[0])
+
+    def test_another_table_differing_or_missing_fails(self):
+        self.assertFalse(B.own_database({**self.SRC, "public.a": (1, 3)}, self.SRC, LOGIN, 1)[0])
+        self.assertFalse(B.own_database({"public.visits": (3, 4)}, self.SRC, LOGIN, 1)[0])
+
+    def test_no_connection_of_its_own_fails(self):
+        self.assertFalse(B.own_database(dict(self.SRC), self.SRC, LOGIN, 0)[0])
+
+    def test_an_empty_source_fails(self):
+        self.assertFalse(B.own_database({}, {}, LOGIN, 1)[0])
+
+
+class Isolation(unittest.TestCase):
+    BEFORE = {"public.a": (1,), "public.visits": (1,)}
+    AFTER = {"public.a": (1,), "public.visits": (2,)}
+
+    def iso(self, c1_after=None, src_after=None, c2_after=None):
+        b = self.BEFORE
+        return B.isolation(b, c1_after or self.AFTER, b, src_after or b, b, c2_after or b, LOGIN)
+
+    def test_a_login_written_only_in_the_first_copy_passes(self):
+        ok, facts = self.iso()
+        self.assertTrue(ok)
+        self.assertEqual(facts, {"tables_written": 1, "tables_outside_login": 0, "tables_changed_in_source": 0,
+                                 "tables_changed_in_other_copy": 0})
+
+    def test_nothing_written_fails(self):
+        self.assertFalse(self.iso(c1_after=self.BEFORE)[0])
+
+    def test_a_table_outside_the_login_written_fails(self):
+        self.assertFalse(self.iso(c1_after={"public.a": (2,), "public.visits": (2,)})[0])
+
+    def test_the_write_seen_in_the_source_or_the_other_copy_fails(self):
+        self.assertFalse(self.iso(src_after=self.AFTER)[0])
+        self.assertFalse(self.iso(c2_after=self.AFTER)[0])
+
+
+class Cleanup(unittest.TestCase):
+    ROOT_NS, APP, SRC_SID = 100, 1001, 50
+    SOURCE = [("postgres", 113, 100, 7, "postgres -D bsrc"), ("node", 1001, 100, 50, "node server"),
+              ("python3", 0, 100, 9, "python3 -I /opt/mf/stage_b.py stage-b")]
+
+    def left(self, namespaces=(), entries=("golden", "live", "bsrc"), databases=0, procs=(), images=(), source_ns=(),
+             containers=("mfneon-pageserver-1", "mfneon_c_nsrc1"), timelines=0):
+        return B.leftovers(list(namespaces), list(entries), databases, self.SOURCE + list(procs),
+                           self.ROOT_NS, self.APP, self.SRC_SID, list(images), set(source_ns), list(containers),
+                           timelines)
+
+    def test_the_microvm_sources_are_not_leftovers_but_a_copy_beside_them_is(self):
+        fc_source = [("firecracker", 0, 300, 70, "firecracker --api-sock /run/mfb-fc/mfbs1.sock"),
+                     ("python3", 0, 300, 71, "python3 -I /opt/mf/nsfwd.py - 127.0.0.1:3000 172.16.0.2:3080"),
+                     ("python3", 0, 100, 72, "python3 -I /opt/mf/nsfwd.py mfbs1 172.16.0.1:5432 5432")]
+        state = self.left(namespaces=["mfbs1"], entries=("golden", "live", "bsrc", "fcsrc1"), procs=fc_source,
+                          source_ns=[300])
+        self.assertTrue(B.cleaned(state), state)
+        state = self.left(procs=fc_source + [("firecracker", 0, 301, 73, "firecracker --api-sock /run/mfb-fc/copy1.sock")],
+                          source_ns=[300])
+        self.assertEqual((state["microvms"], state["forwarders"]), (1, 0))
+
+    def test_the_source_alone_is_clean(self):
+        state = self.left()
+        self.assertTrue(B.cleaned(state))
+        self.assertEqual(sorted(state), ["app_processes_not_source", "databases", "forwarders", "images",
+                                         "microvms", "namespaces", "neon_computes", "neon_timelines",
+                                         "outside_root_namespace", "trees"])
+
+    def test_each_kind_of_leftover_is_counted_and_fails(self):
+        for label, kw, key in (
+                ("a namespace", {"namespaces": ["mfb3", "other"]}, "namespaces"),
+                ("a tree", {"entries": ["golden", "copy2"]}, "trees"),
+                ("a CRIU image", {"images": ["copy1", "other"]}, "images"),
+                ("a database", {"databases": 1}, "databases"),
+                ("a database server in a namespace", {"procs": [("postgres", 113, 200, 8, "postgres")]},
+                 "outside_root_namespace"),
+                ("an application process of a copy", {"procs": [("node", 1001, 100, 60, "node")]},
+                 "app_processes_not_source"),
+                ("a microVM", {"procs": [("firecracker", 0, 100, 61, "firecracker")]}, "microvms"),
+                ("a forwarder", {"procs": [("python3", 0, 100, 62, "python3 -I /opt/mf/nsfwd.py mfb1 5432 5432")]},
+                 "forwarders"),
+                ("a copy's Neon compute", {"containers": ["mfneon_c_nsrc2", "mfneon_c_copy3", "mfneon-safekeeper1-1"]},
+                 "neon_computes"),
+                ("a copy's Neon timeline", {"timelines": 1}, "neon_timelines")):
+            with self.subTest(label):
+                state = self.left(**kw)
+                self.assertEqual(state[key], 1)
+                self.assertFalse(B.cleaned(state))
+
+
+FAKE_DOCKER = """\
+import json, os, sys
+st = os.environ["FAKE_DOCKER"]
+state = json.load(open(st))
+args = sys.argv[1:]
+with open(st + ".log", "a") as log:
+    log.write(" ".join(args) + "\\n")
+if args[0] == "ps":
+    if state.get("ps_fail"):
+        sys.exit(1)
+    print("\\n".join(c for c, up in state["containers"].items() if up or "-aq" in args))
+elif args[:2] == ["rm", "-f"]:
+    if not state.get("rm_keep"):
+        for c in args[2:]:
+            state["containers"].pop(c, None)
+    json.dump(state, open(st, "w"))
+    sys.exit(1 if state.get("rm_fail") else 0)
+"""
+
+
+# systemctl for Docker's unit: is-active reads FAKE_UNIT's state; start records itself,
+# then leaves FAKE_START's state, or does not return ("hang").
+SYSTEMD_FAKE = """state=$(<"$FAKE_UNIT")
+case $1 in
+  is-active) [[ $2 == -q ]] || echo "$state"; [[ $state == active ]] ;;
+  start) echo start >> "$FAKE_UNIT.log"
+         if [[ $FAKE_START == hang ]]; then while :; do sleep 1; done; fi
+         echo "$FAKE_START" > "$FAKE_UNIT"; [[ $FAKE_START == active ]] ;;
+  *) exit 1 ;;
+esac"""
+
+# timeout SECONDS CMD...: exits 124 when CMD has not ended in time, as coreutils' does.
+BOUND_FAKE = """
+import subprocess, sys
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=float(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+"""
+
+
+class Sweep(unittest.TestCase):
+    """sweep-b.sh's containers: it removes every one, running or stopped, and fails when
+    one could not be removed or may be left; stage_b.py scrub fails with it, and on any
+    container still there."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="mf-sweep-test.")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.bin = os.path.join(self.dir, "bin")
+        os.makedirs(self.bin)
+        for tool in ("awk", "seq", "sleep", "wc", "cat"):
+            os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
+        # The machine: no namespaces, nothing to kill, and nothing removed outside the test.
+        for name, body in (("ip", "exit 0"), ("pkill", "exit 1"), ("rm", "exit 0"), ("systemctl", SYSTEMD_FAKE)):
+            self.tool(name, f"#!/bin/bash\n{body}\n")
+        self.tool("timeout", f"#!{sys.executable}\n{BOUND_FAKE}")
+        self.state = os.path.join(self.dir, "docker.json")
+        self.unit = os.path.join(self.dir, "docker.unit")
+
+    def tool(self, name, text):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o755)
+
+    def sweep(self, containers=None, unit="active", start="active", wait=None, **faults):
+        """unit: Docker's state as the sweep finds it; start: the state systemctl start
+        leaves (or "hang": it does not return)."""
+        if containers is not None:
+            self.tool("docker", f"#!{sys.executable}\n{FAKE_DOCKER}")
+            with open(self.state, "w") as f:
+                json.dump({"containers": containers, **faults}, f)
+        with open(self.unit, "w") as f:
+            f.write(unit)
+        env = {"PATH": self.bin, "FAKE_DOCKER": self.state, "FAKE_UNIT": self.unit, "FAKE_START": start}
+        if wait is not None:
+            env["MF_DOCKER_WAIT"] = str(wait)
+        # Bounded, so a sweep that waits on a start that never returns fails here.
+        r = subprocess.run(["/bin/bash", os.path.join(SLICE, "guest", "sweep-b.sh")], env=env,
+                           capture_output=True, text=True, timeout=60)
+        left = None
+        if containers is not None:
+            with open(self.state) as f:
+                left = json.load(f)["containers"]
+        return r.returncode, left, r.stderr
+
+    def docker_calls(self):
+        with open(self.state + ".log") as f:
+            return f.read().splitlines()
+
+    def test_every_container_running_or_stopped_is_removed(self):
+        rc, left, _ = self.sweep({"mfneon-pageserver-1": True, "mfprobe-listen": False})
+        self.assertEqual((rc, left), (0, {}))
+
+    def test_a_removal_that_fails_fails_the_sweep_even_when_nothing_is_left(self):
+        # The outcome is unknown: docker rm -f said it failed, whatever the list says now.
+        rc, left, err = self.sweep({"mfneon-safekeeper1-1": True}, rm_fail=True)
+        self.assertEqual((rc, left), (1, {}))
+        self.assertIn("removing the containers failed", err)
+
+    def test_a_container_still_there_after_its_removal_fails_the_sweep(self):
+        rc, left, err = self.sweep({"mfneon-pageserver-1": True, "mfneon_c_copy1": False}, rm_keep=True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(left), 2)
+        self.assertIn("containers left 2", err)
+
+    def test_a_list_that_cannot_be_read_or_docker_not_running_fails_the_sweep(self):
+        rc, _, err = self.sweep({"mfneon-pageserver-1": True}, ps_fail=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot be read", err)
+        os.unlink(self.state + ".log")
+        rc, _, err = self.sweep({"mfneon-pageserver-1": True}, unit="failed", start="failed")
+        self.assertEqual(rc, 3)
+        self.assertIn("Docker did not start within 120 s (failed)", err)
+        self.assertFalse(os.path.exists(self.state + ".log"))   # nothing was asked of Docker
+
+    def test_docker_still_starting_is_waited_for(self):
+        # Just after the VM starts, Docker can still be activating; a Docker that failed
+        # is started again. Either way the sweep goes on once it runs.
+        for unit in ("activating", "failed", "inactive"):
+            with self.subTest(unit):
+                rc, left, _ = self.sweep({"mfneon-pageserver-1": True}, unit=unit)
+                self.assertEqual((rc, left), (0, {}))
+                self.assertEqual(self.started(), 1)
+        self.sweep({"mfneon-pageserver-1": True})
+        self.assertEqual(self.started(), 0)   # a running Docker is left as it is
+
+    def test_docker_that_does_not_start_in_time_stops_the_sweep(self):
+        t0 = time.monotonic()
+        rc, _, err = self.sweep({"mfneon-pageserver-1": True}, unit="activating", start="hang", wait=1)
+        self.assertLess(time.monotonic() - t0, 4)
+        self.assertEqual(rc, 3)
+        self.assertIn("Docker did not start within 1 s (activating)", err)
+        self.assertFalse(os.path.exists(self.state + ".log"))
+
+    def started(self):
+        """How many times the sweep started Docker since the last call."""
+        log = self.unit + ".log"
+        if not os.path.exists(log):
+            return 0
+        with open(log) as f:
+            n = len(f.read().split())
+        os.unlink(log)
+        return n
+
+    def test_without_docker_the_sweep_passes(self):
+        self.assertEqual(self.sweep()[0], 0)
+
+    def scrub(self, swept=True, containers=0, argv=None, sweep_exit=None):
+        exit_code = sweep_exit if sweep_exit is not None else 0 if swept else 1
+        result = types.SimpleNamespace(returncode=exit_code, stdout="", stderr="")
+        self.kept = []
+        with mock.patch.object(B, "run", lambda cmd, **k: result), \
+                mock.patch.object(B, "remove_tree", lambda path: None), \
+                mock.patch.object(B.shutil, "rmtree", lambda *a, **k: None), \
+                mock.patch.object(B.os.path, "isdir", lambda path: False), \
+                mock.patch.object(B.mf, "scrub", lambda keep=None: self.kept.append(keep) or 0), \
+                mock.patch.object(B.mf.Server, "pids", staticmethod(lambda: [])), \
+                mock.patch.object(B, "netns_list", lambda: []), \
+                mock.patch.object(B, "processes", lambda: []), \
+                mock.patch.object(B.appdata, "running",
+                                  lambda: collections.Counter(containers=containers)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return B.main(["stage_b.py", "scrub", *argv]) if argv is not None else B.scrub()
+
+    def test_the_scrub_fails_on_a_container_left_or_a_failed_sweep(self):
+        self.assertEqual(self.scrub(), 0)
+        self.assertEqual(self.scrub(containers=1), 1)
+        self.assertEqual(self.scrub(swept=False), 1)
+
+    def test_docker_that_did_not_start_fails_the_scrub_and_says_so(self):
+        # The sweep's own message goes to the private log; the terminal gets this line.
+        said = []
+        with mock.patch.object(B.mf, "say", said.append):
+            self.assertEqual(self.scrub(sweep_exit=3), 1)
+            self.assertEqual(said, ["scrub: Docker did not start"])
+            self.assertEqual(self.scrub(swept=False), 1)
+        self.assertEqual(said, ["scrub: Docker did not start"])
+
+    def test_the_scrub_keeps_only_the_run_it_is_given(self):
+        # mf.py's scrub removes every run's folder but this one (tests/test_stage.py RunFolders).
+        for argv, want in (([], None), (["r-1"], "r-1")):
+            self.assertEqual(self.scrub(argv=argv), 0)
+            self.assertEqual(self.kept, [want])
+        for argv in (["Bad"], ["../x"], ["a", "b"]):
+            self.assertEqual(self.scrub(argv=argv), 2)
+            self.assertEqual(self.kept, [])
+
+
+class NeonRules(unittest.TestCase):
+    def test_a_process_in_a_docker_container_is_known_by_its_cgroup(self):
+        cid = "ab" * 32
+        for text, want in ((f"0::/system.slice/docker-{cid}.scope\n", True),
+                           (f"12:memory:/docker/{cid}\n0::/\n", True),
+                           ("0::/system.slice/ssh.service\n", False),
+                           ("0::/user.slice/user-0.slice/session-1.scope\n", False),
+                           (f"0::/system.slice/docker-{cid[:20]}.scope\n", False)):
+            with self.subTest(text):
+                self.assertEqual(B.in_docker(text), want)
+
+    def test_only_a_copys_database_is_answered_as_the_application(self):
+        seen = []
+
+        def first_answer(t, deadline_ns, alive=None, sql="SELECT aid FROM pgbench_accounts WHERE aid = 1"):
+            seen.append((t.server.host, t.server.port, t.server.user, t.server.password, t.db, t.name, sql))
+            return 1
+        C = types.SimpleNamespace(first_answer=first_answer, Server=lambda port, host, user, password:
+                                  types.SimpleNamespace(port=port, host=host, user=user, password=password),
+                                  Target=lambda server, db, name: types.SimpleNamespace(server=server, db=db, name=name))
+        B.app_first_answer(C, "pw")
+        wrapper = C.first_answer
+        B.app_first_answer(C, "other")   # once only: the second call keeps the first wrapper
+        self.assertIs(C.first_answer, wrapper)
+        admin = types.SimpleNamespace(host="127.0.0.1", port=55433, user="cloud_admin", password="cloud_admin")
+        C.first_answer(types.SimpleNamespace(server=admin, db="postgres", name=""), 0)
+        C.first_answer(types.SimpleNamespace(server=admin, db=mf.DB, name="nsrc1"), 0, sql="SELECT 1")
+        C.first_answer(types.SimpleNamespace(server=admin, db=mf.DB, name="copy12"), 0)
+        self.assertEqual(seen, [
+            ("127.0.0.1", 55433, "cloud_admin", "cloud_admin", "postgres", "", "SELECT aid FROM pgbench_accounts WHERE aid = 1"),
+            ("127.0.0.1", 55433, "cloud_admin", "cloud_admin", mf.DB, "nsrc1", "SELECT 1"),
+            ("127.0.0.1", 55433, mf.ROLE, "pw", mf.DB, "copy12", "SELECT 1")])
+
+    def test_a_neon_copy_comes_from_the_neon_source_of_its_kind_of_server(self):
+        st = B.StageB.__new__(B.StageB)
+        st.sources = {k: k for k in ("process", "fc", "fc_both", "neon-process", "neon-fc")}
+        for (server, method), want in ((("cold", B.NEON), "neon-process"), (("criu", B.NEON), "neon-process"),
+                                       (("fc", B.NEON), "neon-fc"), (("fc", "dump"), "fc"), (("cold", "dump"), "process"),
+                                       (("criu", "snap"), "process"), (("fc_both", B.IN_VM), "fc_both")):
+            self.assertEqual(st.source_of(server, method), want, (server, method))
+
+    def test_a_failed_setups_command_is_reported_only_in_its_public_shape(self):
+        for text, want in (("docker pull ghcr.io/neondatabase/neon@sha256\n", "docker pull ghcr.io/neondatabase/neon@sha256"),
+                           ("apt-get install docker.io docker-compose-v2", "apt-get install docker.io docker-compose-v2"),
+                           ("", "bash /opt/mf/setup-neon.sh"), (None, "bash /opt/mf/setup-neon.sh"),
+                           ("a\nb", "bash /opt/mf/setup-neon.sh"), ("rm $(x)", "bash /opt/mf/setup-neon.sh"),
+                           ("x" * 101, "bash /opt/mf/setup-neon.sh")):
+            self.assertEqual(B.neon_setup_command(text), want, text)
+
+    def test_every_step_of_the_neon_setup_is_reported_by_its_own_command(self):
+        # A label of another shape would be reported as the script, hiding which step failed.
+        labels = neon_setup_labels()
+        self.assertGreaterEqual(len(labels), 10)
+        self.assertEqual(len(set(labels)), len(labels))
+        for label in labels:
+            self.assertEqual(B.neon_setup_command(label + "\n"), label)
+
+    def stage(self, pairs=B.PAIRS):
+        st = B.StageB.__new__(B.StageB)
+        st.pairs, st.samples, st.checks = tuple(pairs), [], []
+        st.n = {"reps": 2, "copies": 2}
+        return st
+
+    def test_a_server_that_did_not_start_drops_its_neon_pairs_only_when_asked(self):
+        st = self.stage()
+        st.drop_server(["fc"], "r", "c", neon=False)
+        self.assertEqual({p for p in B.PAIRS if p[0] == "fc"} - set(st.pairs), {("fc", m) for m in B.METHODS})
+        self.assertIn(("fc", B.NEON), st.pairs)
+        st.drop_server(["fc"], "r", "c")
+        self.assertNotIn(("fc", B.NEON), st.pairs)
+        self.assertEqual(len(st.samples), len(B.METHODS) + 1)
+
+    def test_without_its_setup_every_neon_pair_is_unavailable_with_the_failed_steps_command(self):
+        root = tempfile.mkdtemp(prefix="mf-stage-b-neon.")
+        self.addCleanup(shutil.rmtree, root)
+        failed = os.path.join(root, "failed")
+        for text, command in (("docker compose build compute1\n", "docker compose build compute1"),
+                              (None, "bash /opt/mf/setup-neon.sh"), ("a 'quoted' word", "bash /opt/mf/setup-neon.sh")):
+            with self.subTest(text):
+                if text is None:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(failed)
+                else:
+                    with open(failed, "w") as f:
+                        f.write(text)
+                st = self.stage()
+                with mock.patch.object(B, "NEON_MARK", os.path.join(root, "absent")), \
+                        mock.patch.object(B, "NEON_FAILED", failed), \
+                        mock.patch.object(B, "load_neon", side_effect=AssertionError("loaded")):
+                    st.phase_neon()
+                self.assertEqual(st.pairs, tuple(p for p in B.PAIRS if p[1] != B.NEON))
+                self.assertEqual([(s["server"], s["method"], s["reason"], s["command"]) for s in st.samples],
+                                 [(sv, B.NEON, B.NEON_SETUP, command) for sv in B.NEON_SERVERS])
+
+    def test_the_source_servers_forks_leave_the_neon_pairs_to_their_phase(self):
+        st = self.stage()
+        root = tempfile.mkdtemp(prefix="mf-stage-b-forks.")
+        self.addCleanup(shutil.rmtree, root)
+        st.prof, st.private, st.sec, st.live = types.SimpleNamespace(pg_root=root), root, {"db_password": "pw"}, []
+        done = []
+        st.fork_method = lambda server, method, rep: done.append((server, method))
+        st.stop_sources = lambda: None
+        closed = []
+        bench = types.SimpleNamespace(src=None, driver=types.SimpleNamespace(close=lambda: closed.append(1)))
+        C = types.SimpleNamespace(Target=lambda *a: None)
+        with mock.patch.object(B, "make_bench", lambda *a: (C, bench)), \
+                mock.patch.object(B, "COPY_SOCK", os.path.join(root, "s")), \
+                mock.patch.object(B, "CRIU_IMG", os.path.join(root, "i")):
+            st.phase_forks()
+        self.assertEqual(sorted(done), sorted([p for p in B.PAIRS if p[1] != B.NEON] * 2))
+        self.assertEqual(closed, [1])
+
+    def neon_stage(self, fail=None, kvm=True, source_fails=()):
+        """phase_neon with slice 1's stack, the golden load and the sources stubbed."""
+        st = self.stage()
+        root = tempfile.mkdtemp(prefix="mf-stage-b-neonphase.")
+        self.addCleanup(shutil.rmtree, root)
+        mark = os.path.join(root, "mark")
+        open(mark, "w").close()
+        st.private, st.sec, st.live, st.sources = root, {"db_password": "pw"}, [], {}
+        st.server = None
+        st.calls = []
+
+        class Env:
+            live = []
+
+            def up(env):
+                st.calls.append("up")
+                if fail == "up":
+                    raise RuntimeError("no stack")
+                return "main"
+
+            def down(env):
+                st.calls.append("down")
+
+            def drop(env, f):
+                st.calls.append(("drop", f))
+
+        def golden(N, main):
+            st.calls.append("load")
+            if fail == "load":
+                raise RuntimeError("no load")
+        st.neon_golden = golden
+
+        def start(C, N, src):
+            st.calls.append(("source", src.server, src.ns))
+            return src.server not in source_fails
+        st.start_neon_source = start
+        st.stop_source = lambda src: st.calls.append(("stop", src.server))
+        st.fork_method = lambda server, method, rep: st.calls.append(("fork", server, method, rep, st.neon is not None))
+        exists = os.path.exists
+        for target, name, value in ((B, "NEON_MARK", mark), (B, "load_neon", lambda pw: (None, None)),
+                                    (B, "neon_env", lambda N, out: Env()),
+                                    (B.os.path, "exists", lambda p: kvm if p == "/dev/kvm" else exists(p)),
+                                    (B, "say", lambda msg: None), (mf, "say", lambda msg: None)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return st
+
+    def neon_forks(self, st):
+        return [x[1:3] for x in st.calls if x[0] == "fork"]
+
+    def test_the_neon_phase_loads_once_starts_each_source_then_forks_only_its_pairs(self):
+        st = self.neon_stage()
+        st.phase_neon()
+        self.assertEqual(st.calls[:4], ["up", "load", ("source", "process", "mfbs3"), ("source", "fc", "mfbs4")])
+        self.assertEqual(sorted(self.neon_forks(st)), sorted([(sv, B.NEON) for sv in B.NEON_SERVERS] * 2))
+        self.assertTrue(all(x[4] for x in st.calls if x[0] == "fork"))
+        self.assertEqual(st.calls[-3:], [("stop", "process"), ("stop", "fc"), "down"])
+        self.assertIsNone(st.neon)
+        self.assertEqual([(x["ok"], x["server"]) for x in st.checks], [(True, "process"), (True, "fc")])
+
+    def test_a_neon_step_that_fails_reports_the_pairs_and_takes_the_stack_down(self):
+        for step in ("up", "load"):
+            with self.subTest(step):
+                st = self.neon_stage(fail=step)
+                st.phase_neon()
+                self.assertEqual(self.neon_forks(st), [])
+                self.assertEqual(st.calls[-1], "down")
+                self.assertEqual({(s["method"], s["reason"], s["command"]) for s in st.samples},
+                                 {(B.NEON, *B.NEON_STEPS[step])})
+                self.assertEqual(len(st.samples), len(B.NEON_SERVERS))
+
+    def test_a_neon_source_that_does_not_answer_drops_its_pairs_and_not_the_others(self):
+        st = self.neon_stage(source_fails=("process",))
+        st.phase_neon()
+        self.assertEqual(sorted(self.neon_forks(st)), [("fc", B.NEON)] * 2)
+        self.assertEqual([(x["ok"], x["server"]) for x in st.checks], [(False, "process"), (True, "fc")])
+        self.assertEqual(sorted((s["server"], s["reason"]) for s in st.samples),
+                         [(sv, B.NEON_STEPS["source"][0]) for sv in ("cold", "criu")])
+        self.assertEqual(list(st.sources), [])
+        self.assertIn(("stop", "process"), st.calls)
+
+    def test_without_kvm_the_neon_microvm_pair_is_unavailable(self):
+        st = self.neon_stage(kvm=False)
+        st.phase_neon()
+        self.assertNotIn(("source", "fc", "mfbs4"), st.calls)
+        self.assertEqual([(s["server"], s["reason"]) for s in st.samples], [("fc", B.NO_KVM[0])])
+        self.assertEqual(sorted(self.neon_forks(st)), sorted([("cold", B.NEON), ("criu", B.NEON)] * 2))
+
+    def test_the_golden_timeline_is_frozen_and_checkpointed_before_it_is_settled(self):
+        st = B.StageB.__new__(B.StageB)
+        st.private = tempfile.mkdtemp(prefix="mf-stage-b-golden.")
+        self.addCleanup(shutil.rmtree, st.private)
+        st.sec, st.samples, order = {"db_password": "pw"}, [], []
+        st.sample = lambda kind, **facts: st.samples.append(kind)
+        main = types.SimpleNamespace(q=lambda db, sql: order.append(("main", db, sql)),
+                                     checkpoint=lambda: order.append(("main", "CHECKPOINT")))
+        st.neon = types.SimpleNamespace(golden="tl-golden", settle=lambda pairs: order.append(("settle", pairs)),
+                                        compose=lambda *a: order.append(("compose",) + a))
+        dump = types.SimpleNamespace(stdout=io.BytesIO(), wait=lambda: 0)
+        with mock.patch.object(B.NeonPg, "rows", lambda pg, sql, db=None: []), \
+                mock.patch.object(B.subprocess, "Popen", lambda *a, **k: dump), \
+                mock.patch.object(B.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stderr="", returncode=0)):
+            st.neon_golden(types.SimpleNamespace(MAIN_PORT=55433), main)
+        self.assertEqual(order, [("main", mf.DB, "VACUUM (FREEZE, ANALYZE)"), ("main", "CHECKPOINT"),
+                                 ("settle", [(main, "tl-golden")]), ("compose", "stop", "compute1")])
+        self.assertEqual(st.samples, ["neon_golden"])
+
+
+class NeonSourceStop(unittest.TestCase):
+    """What stopping a Neon source and removing a Neon copy undo."""
+
+    def stage(self):
+        st = B.StageB.__new__(B.StageB)
+        st.calls, st.samples, st.live, st.fault = [], [], [], ""
+        root = tempfile.mkdtemp(prefix="mf-stage-b-nstop.")
+        self.addCleanup(shutil.rmtree, root)
+        st.prof = types.SimpleNamespace(app_root=root, pg_root=root)
+        st.server = types.SimpleNamespace(stop=lambda: st.calls.append("stop the stage's server"))
+        st.neon = types.SimpleNamespace(drop=lambda f: st.calls.append(("neon drop", f)))
+        st.bench = None
+        for target, name, value in ((B, "netns_pids", lambda ns: []), (B, "remove_tree", lambda p: st.calls.append(("rm", p))),
+                                    (B, "run", lambda *a, **k: types.SimpleNamespace(stdout="dropped 0\n", stderr="",
+                                                                                      returncode=0)),
+                                    (B, "netns", lambda *a, check=True: types.SimpleNamespace(stdout="dropped 0\n")),
+                                    (B, "say", lambda msg: None)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return st
+
+    def test_a_neon_source_stops_its_own_server_removes_its_folder_and_drops_its_branch(self):
+        st = self.stage()
+        src = B.Source("process", None, neon=True)
+        src.srv = types.SimpleNamespace(stop=lambda: st.calls.append("stop its server"))
+        src.live = "/data/app/x/nlive"
+        closed = []
+        src.nfork = types.SimpleNamespace(driver=types.SimpleNamespace(close=lambda: closed.append(1)))
+        st.stop_source(src)
+        self.assertEqual(st.calls, ["stop its server", ("rm", "/data/app/x/nlive"), ("neon drop", src.nfork)])
+        self.assertEqual(closed, [1])
+
+    def test_the_stages_own_source_is_left_to_the_stage(self):
+        st = self.stage()
+        src = B.Source("process")
+        src.srv, src.live = st.server, "/data/app/x/live"
+        st.stop_source(src)
+        self.assertEqual(st.calls, [])
+
+    def test_a_neon_copy_is_dropped_from_neon_and_never_from_the_bench(self):
+        st = self.stage()
+        fork = object()
+        for method, want in ((B.NEON, [("neon drop", fork)]), ):
+            c = B.Copy("cold", method, 1, 1)
+            c.fork = fork
+            st.live.append(c)
+            st.remove_copy(c)
+            self.assertEqual([x for x in st.calls if x[0] == "neon drop"], want)
+            self.assertEqual(st.live, [])
+
+    def test_a_second_source_server_stops_only_its_own_processes(self):
+        stopped = []
+        with mock.patch.object(mf.Server, "stop", lambda self: stopped.append("every process of the user")):
+            for live, want in ((None, ["every process of the user"]), ("/data/app/x/nlive", [])):
+                stopped.clear()
+                srv = B.SourceServer.__new__(B.SourceServer)
+                srv.init, srv.live = None, live
+                proc, logf = srv.proc, srv.logf = mock.Mock(), mock.Mock()
+                proc.poll.return_value = None
+                srv.stop()
+                self.assertEqual(stopped, want, live)
+                if live:
+                    self.assertEqual([c[0] for c in proc.method_calls], ["poll", "kill", "wait"])
+                    self.assertEqual([c[0] for c in logf.method_calls], ["close"])
+                    self.assertIsNone(srv.proc)
+
+
+class Small(unittest.TestCase):
+    def test_exclusive_bytes_are_summed_over_paths(self):
+        out = ("     Total   Exclusive  Set shared  Filename\n"
+               "  10000000      4096     9995904  /data/app/x/copy1\n"
+               "   2000000      8192           -  /data/pg/x/copy1\n")
+        self.assertEqual(B.parse_fi_du(out), 12288)
+        self.assertEqual(B.parse_fi_du(out, 0), 12000000)
+
+    def test_each_repetition_starts_with_the_next_pair(self):
+        firsts = [B.rotated(B.PAIRS, rep)[0] for rep in range(1, len(B.PAIRS) + 2)]
+        self.assertEqual(firsts, list(B.PAIRS) + [B.PAIRS[0]])
+        for rep in range(1, 8):
+            self.assertEqual(sorted(B.rotated(B.PAIRS, rep)), sorted(B.PAIRS))
+
+    def test_every_process_and_fc_server_meets_every_database_method_and_fc_both_holds_its_own(self):
+        self.assertEqual(len(set(B.PAIRS)), len(B.PAIRS))
+        self.assertEqual(set(B.PAIRS), {(sv, m) for sv in ("cold", "criu", "fc") for m in B.METHODS}
+                         | {("fc_both", B.IN_VM)} | {(sv, B.NEON) for sv in ("cold", "criu", "fc")})
+        self.assertEqual(len(B.PAIRS), 22)
+        self.assertEqual(B.PAIRS[-3:], tuple((sv, B.NEON) for sv in B.NEON_SERVERS))
+        self.assertEqual({sv for sv, _ in B.PAIRS}, set(B.SERVERS))
+
+    def test_a_servers_environment_names_its_database(self):
+        prof = types.SimpleNamespace(app_root="/data/app/x", run_home="/data/run/x/home", run_tmp="/data/run/x/tmp",
+                                     p={"start": {"env": {"DATABASE_URL": "{DATABASE_URL}"}}})
+        self.assertTrue(B.server_env(prof, {"db_password": "pw"}, db="copy2")["DATABASE_URL"].endswith("/copy2"))
+        self.assertTrue(B.server_env(prof, {})["DATABASE_URL"].endswith(f"/{mf.DB}"))
+        # Its home is the run-time one, outside the install.
+        self.assertEqual(B.server_env(prof, {})["HOME"], "/data/run/x/home")
+
+
+def run_filter(prog, arch, nr):
+    """The action a classic BPF seccomp program returns for a call nr on arch."""
+    acc, pc = 0, 0
+    while True:
+        code, jt, jf, k = prog[pc]
+        if code == nouring.LD_W_ABS:
+            acc = {nouring.OFF_NR: nr, nouring.OFF_ARCH: arch}[k]
+            pc += 1
+        elif code == nouring.JEQ_K:
+            pc += 1 + (jt if acc == k else jf)
+        elif code == nouring.RET_K:
+            return k
+        else:
+            raise AssertionError(f"instruction {code:#x} not interpreted")
+
+
+class NoUring(unittest.TestCase):
+    """Every server of stage B runs under nouring.py, whose filter refuses io_uring_setup
+    alone, so that CRIU can dump the server."""
+    PROF = types.SimpleNamespace(app_root="/data/app/x", run_home="/data/run/x/home", run_tmp="/data/run/x/tmp",
+                                 p={"start": {"command": "node server.js", "env": {"PGHOST": "{PGHOST}"}}})
+    ENOSYS = nouring.RET_ERRNO | errno.ENOSYS
+
+    def test_io_uring_setup_alone_is_refused_with_enosys(self):
+        prog = nouring.program()
+        for arch in (nouring.AUDIT_ARCH_AARCH64, nouring.AUDIT_ARCH_X86_64):
+            self.assertEqual(run_filter(prog, arch, nouring.NR_IO_URING_SETUP), self.ENOSYS)
+            for nr in (0, 63, 64, 220, 221, 424, 426, 427):  # read, write, clone, execve, io_uring_enter, ...
+                self.assertEqual(run_filter(prog, arch, nr), nouring.RET_ALLOW)
+        self.assertEqual(run_filter(prog, 0x40000028, nouring.NR_IO_URING_SETUP), nouring.RET_ALLOW)
+        self.assertEqual(len(prog), 7)
+        self.assertTrue(all(0 <= jt < 256 and 0 <= jf < 256 for _, jt, jf, _ in prog))
+
+    def wrapped(self, argv, here=B.HERE):
+        """argv runs nouring.py, then SERVER_INIT, then the start command as the app's user."""
+        i = argv.index(f"{here}/nouring.py")
+        n = len(B.SERVER_INIT)
+        self.assertEqual(argv[i - 2:i], [sys.executable, "-I"])
+        self.assertEqual(argv[i + 1:i + 1 + n], B.SERVER_INIT)
+        self.assertEqual(argv[i + 1 + n:i + 3 + n], ["setpriv", f"--reuid={B.APP_USER}"])
+        self.assertEqual(argv[-1], "node server.js")
+
+    def test_a_servers_first_process_runs_the_app_and_ends_with_it(self):
+        # The shell stays as the app's parent (a shell that executed the command in its
+        # place would leave no root process for CRIU), passes the arguments unchanged and
+        # ends with the app's exit status.
+        prog = B.SERVER_INIT
+        p = subprocess.Popen([*prog, "sh", "-c", 'echo "$PPID"; exit 7'], stdout=subprocess.PIPE, text=True)
+        out, _ = p.communicate()
+        self.assertEqual((p.returncode, out), (7, f"{p.pid}\n"))
+        r = subprocess.run([*prog, "echo", "a b"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, "a b\n"))
+
+    def test_the_source_and_a_cold_copy_start_the_same_way(self):
+        with mock.patch.object(B.subprocess, "Popen") as popen, mock.patch("builtins.open", mock.mock_open()):
+            src = B.SourceServer.__new__(B.SourceServer)
+            src.prof, src.sec, src.logpath = self.PROF, {}, "/dev/null"
+            src.start()
+            B.CopyServer(self.PROF, {}, "/data/app/x/copy1", "copy1", "/dev/null").start()
+        source_argv, copy_argv = (c.args[0] for c in popen.call_args_list)
+        # No --kill-child: its parent-death signal would be dumped with the first process and
+        # kill the restored copy as soon as CRIU exits.
+        self.assertEqual(source_argv[:5], ["unshare", "--pid", "--fork", "--", "setsid"])
+        self.assertEqual(source_argv[5:], copy_argv)
+        self.wrapped(copy_argv)
+
+    def test_the_sources_stop_kills_its_namespaces_first_process_then_the_rest(self):
+        events = []
+        src = B.SourceServer.__new__(B.SourceServer)
+        src.init = 4242
+        with mock.patch.object(B.os, "kill", side_effect=lambda pid, sig: events.append(("kill", pid, sig))), \
+                mock.patch.object(B.mf.Server, "stop", lambda self: events.append(("rest",))):
+            src.stop()
+            self.assertEqual(events, [("kill", 4242, B.signal.SIGKILL), ("rest",)])
+            events.clear()
+            src.init = None
+            src.stop()
+            self.assertEqual(events, [("rest",)])
+        with mock.patch.object(B.os, "kill", side_effect=ProcessLookupError), \
+                mock.patch.object(B.mf.Server, "stop", lambda self: events.append(("rest",))):
+            src.init = 4242
+            src.stop()
+        self.assertEqual(events, [("rest",), ("rest",)])
+
+    @staticmethod
+    def fake_proc(procs, setting="0"):
+        """A /proc with procs as {pid: (seccomp mode, [fd link, ...], uids, parent)} (uids
+        and parent optional: "0 0 0 0" and 1) and the setting."""
+        root = tempfile.mkdtemp(prefix="mf-proc.")
+        for pid, (mode, links, *rest) in procs.items():
+            uids, ppid = (rest + ["0 0 0 0", 1][len(rest):])[:2]
+            os.makedirs(f"{root}/{pid}/fd")
+            with open(f"{root}/{pid}/status", "w") as f:
+                f.write(f"Name:\tnode\nUid:\t{uids.replace(' ', chr(9))}\nNoNewPrivs:\t1\n"
+                        f"Seccomp:\t{mode}\nSeccomp_filters:\t1\n")
+            with open(f"{root}/{pid}/stat", "w") as f:
+                f.write(f"{pid} (a b) S {ppid} {pid} {pid} 0\n")
+            for fd, link in enumerate(links):
+                os.symlink(link, f"{root}/{pid}/fd/{fd}")
+        if setting is not None:
+            os.makedirs(f"{root}/sys/kernel")
+            with open(f"{root}/sys/kernel/io_uring_disabled", "w") as f:
+                f.write(setting + "\n")
+        return root
+
+    def test_a_report_counts_filtered_processes_and_held_io_urings(self):
+        ring, sock = nouring.IO_URING_LINK, "socket:[123]"
+        root = self.fake_proc({10: ("2", [sock, "anon_inode:[eventpoll]"]), 11: ("2", []), 12: ("0", [sock, ring]),
+                               13: ("2", [ring, ring]), 14: ("1", [])})
+        facts = nouring.report([10, 11, 12, 13, 14, 99], 1000, proc=root)
+        self.assertEqual({k: facts[k] for k in ("processes", "filtered", "io_uring", "disabled")},
+                         {"processes": 5, "filtered": 3, "io_uring": 3, "disabled": "0"})
+        self.assertEqual(nouring.report([], 1000, proc=self.fake_proc({}, setting=None))["disabled"], "absent")
+        self.assertEqual(nouring.kernel_setting(self.fake_proc({}, setting="2")), "2")
+
+    def test_a_report_counts_processes_by_user_with_all_four_ids(self):
+        root = self.fake_proc({1: ("2", [], "0 0 0 0"), 2: ("2", [], "1000 1000 1000 1000"),
+                               3: ("2", [], "1000 1000 1000 1000"), 4: ("2", [], "1000 0 1000 1000"),
+                               5: ("2", [], "0 1000 0 0"), 6: ("2", [], "1001 1001 1001 1001")})
+        facts = nouring.report([1, 2, 3, 4, 5, 6], 1000, proc=root)
+        self.assertEqual((facts["root"], facts["user"], facts["other"]), (1, 2, 3))
+
+    def test_a_tree_is_a_process_and_its_descendants(self):
+        root = self.fake_proc({1: ("0", []), 5: ("2", [], "0 0 0 0", 1), 6: ("2", [], "0 0 0 0", 5),
+                               7: ("2", [], "0 0 0 0", 6), 8: ("2", [], "0 0 0 0", 5), 9: ("2", [], "0 0 0 0", 1)})
+        self.assertEqual(nouring.tree(5, proc=root), [5, 6, 7, 8])
+        self.assertEqual(nouring.tree(9, proc=root), [9])
+        self.assertEqual(nouring.tree(1, proc=root), [1, 5, 6, 7, 8, 9])
+
+    def test_the_report_command_reports_the_tree_of_its_pid_as_its_user(self):
+        root = self.fake_proc({1: ("0", []), 5: ("2", [], "0 0 0 0", 1), 6: ("2", [], "0 0 0 0", 5),
+                               9: ("0", [], "0 0 0 0", 1)})
+        calls = []
+        with mock.patch.object(nouring, "tree", side_effect=lambda pid: calls.append(pid) or [5, 6]), \
+                mock.patch.object(nouring, "report", side_effect=lambda pids, uid: calls.append((pids, uid)) or
+                                  {k: 0 for k in nouring.REPORT_KEYS}), \
+                mock.patch.object(nouring.pwd, "getpwnam", return_value=types.SimpleNamespace(pw_uid=1000)), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(nouring.main(["nouring.py", "--report", "mfapp", "5"]), 0)
+        self.assertEqual(calls, [5, ([5, 6], 1000)])
+        self.assertTrue(out.getvalue().startswith(nouring.REPORT_PREFIX + " "))
+        self.assertEqual(nouring.tree(5, proc=root), [5, 6])
+        for argv in (["nouring.py", "--report", "mfapp"], ["nouring.py", "--report", "mfapp", "x"]):
+            with self.subTest(argv), mock.patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(nouring.main(argv), 2)
+
+    def test_a_source_passes_only_with_every_process_filtered_and_no_io_uring(self):
+        good = {"processes": 3, "filtered": 3, "io_uring": 0, "disabled": "0"}
+        self.assertEqual(B.io_uring_off({**good, "root": 1, "user": 2, "other": 0}), (True, good))
+        for bad in ({"filtered": 2}, {"io_uring": 1}, {"processes": 0, "filtered": 0}):
+            with self.subTest(bad):
+                self.assertFalse(B.io_uring_off({**good, **bad})[0])
+        ok, facts = B.io_uring_off(None)
+        self.assertFalse(ok)
+        self.assertEqual(facts["processes"], 0)
+
+    def test_a_source_passes_only_with_its_first_process_alone_as_root(self):
+        good = {"root": 1, "user": 2, "other": 0}
+        self.assertEqual(B.app_user({"processes": 3, **good}), (True, good))
+        for bad in ({"root": 0}, {"root": 2}, {"user": 0}, {"other": 1}):
+            with self.subTest(bad):
+                self.assertFalse(B.app_user({**good, **bad})[0])
+        self.assertEqual(B.app_user(None), (False, {"root": -1, "user": -1, "other": -1}))
+
+    def test_the_app_user_is_the_one_stage_a_runs_the_app_as(self):
+        self.assertIn(f"--reuid={B.APP_USER}", mf.as_app_user("x"))
+
+    def test_a_microvms_report_is_read_from_its_console(self):
+        facts = {"processes": 4, "filtered": 4, "io_uring": 0, "disabled": "absent", "root": 1, "user": 3, "other": 0}
+        line = nouring.report_line(facts)
+        self.assertEqual(B.parse_io_uring_report(f"boot\n[ 1.2] x\n{line}\nmore\n"), facts)
+        older = line.replace("io_uring=0", "io_uring=2")
+        self.assertEqual(B.parse_io_uring_report(f"{older}\n{line}\n")["io_uring"], 0)
+        for text in ("", "boot\n", f"{nouring.REPORT_PREFIX} processes=x\n", f"x {line}\n",
+                     f"{line}\n{nouring.REPORT_PREFIX} processes=x\n",  # the latest report is unreadable
+                     line.replace(" other=0", "") + "\n"):
+            with self.subTest(text):
+                self.assertIsNone(B.parse_io_uring_report(text))
+        # A line that only contains the prefix is not a report.
+        self.assertEqual(B.parse_io_uring_report(f"{line}\nx {older}\n")["io_uring"], 0)
+        log = os.path.join(tempfile.mkdtemp(prefix="mf-console."), "fc.log")
+        with open(log, "w") as f:
+            f.write(f"boot\n{line}\n")
+        vm = types.SimpleNamespace(console=log, alive=lambda: True)
+        self.assertEqual(B.StageB.console_report(vm, wait_s=0)["processes"], 4)
+        with open(log, "w") as f:
+            f.write("boot\n")
+        self.assertIsNone(B.StageB.console_report(vm, wait_s=0))
+
+    def test_a_microvms_init_reports_on_its_server_once_the_application_listens(self):
+        # fc-init.sh writes the report on the server's tree after the application's port
+        # answers, and keeps the reporter alive, so that its end does not end the init's wait.
+        with open(os.path.join(B.HERE, "fc-init.sh")) as f:
+            init = f.read()
+        body = init[init.index("argv=()"):]
+        self.assertIn('env -i "${env[@]}" "${argv[@]}" &\nserver=$!\n', body)
+        reporter = body[body.index("(\n"):body.index(") &\nwait -n")]
+        self.assertLess(reporter.index("/dev/tcp/127.0.0.1/3000"),
+                        reporter.index('nouring.py" --report mfapp "$server"'))
+        self.assertTrue(reporter.rstrip().endswith("exec sleep infinity"))
+
+    def test_a_microvm_starts_it_from_its_configuration_drive(self):
+        for server, db_host in (("fc", B.FC_HOST), ("fc_both", "127.0.0.1")):
+            with self.subTest(server):
+                files = B.fc_cfg_files(self.PROF, {}, server, "/data/app/x")
+                argv = files["argv"].split("\0")
+                self.assertEqual(argv[-1], "")
+                self.wrapped(argv[:-1], here=B.FC_CFG)
+                env = dict(kv.split("=", 1) for kv in files["env"].split("\0") if kv)
+                self.assertEqual(env["PGHOST"], db_host)
+                # fc-init.sh makes the run-time home and temporary folder the environment
+                # names.
+                self.assertEqual((files["home"], files["tmp"]), (env["HOME"], env["TMPDIR"]))
+                self.assertEqual((env["HOME"], env["TMPDIR"]), ("/data/run/x/home", "/data/run/x/tmp"))
+
+
+class MicroVMRules(unittest.TestCase):
+    def test_reflinked_drives_on_btrfs_pass(self):
+        ok, facts = B.reflinked("btrfs", 10_000_000, 4096)
+        self.assertTrue(ok)
+        self.assertEqual(facts, {"btrfs": 1, "drive_bytes": 10_000_000, "drive_exclusive_bytes": 4096})
+
+    def test_a_full_copy_another_filesystem_or_no_data_fails(self):
+        for label, args in (("a full copy", ("btrfs", 10_000_000, 10_000_000)),
+                            ("a tenth exclusive", ("btrfs", 10_000_000, 1_000_000)),
+                            ("not btrfs", ("ext4", 10_000_000, 0)),
+                            ("no data", ("btrfs", 0, 0))):
+            with self.subTest(label):
+                self.assertFalse(B.reflinked(*args)[0])
+
+    def test_a_copy_holds_its_own_drives_open(self):
+        d = "/data/app/x/copy1"
+        links = [f"{d}/rootfs.ext4", f"{d}/cfg.ext4", f"{d}/app.ext4", "/dev/kvm", "socket:[1]", f"{d}/vm.mem"]
+        ok, facts = B.own_drives(links, d, B.FC_DRIVES["fc"])
+        self.assertTrue(ok)
+        self.assertEqual(facts, {"drives_open": 3, "drives_outside_copy": 0})
+        self.assertTrue(B.own_drives([f"{d}/{n} (deleted)" for n in B.FC_DRIVES["fc"]], d, B.FC_DRIVES["fc"])[0])
+
+    def test_a_drive_of_the_source_or_one_missing_fails(self):
+        d, src = "/data/app/x/copy1", "/data/app/x/fcsrc1"
+        for label, links in (("the source's drive", [f"{d}/rootfs.ext4", f"{d}/cfg.ext4", f"{src}/app.ext4"]),
+                             ("a drive missing", [f"{d}/rootfs.ext4", f"{d}/cfg.ext4"]),
+                             ("an extra drive", [f"{d}/{n}" for n in B.FC_DRIVES["fc_both"]]),
+                             ("the source's drive beside its own", [f"{d}/{n}" for n in B.FC_DRIVES["fc"]]
+                              + [f"{src}/rootfs.ext4"])):
+            with self.subTest(label):
+                self.assertFalse(B.own_drives(links, d, B.FC_DRIVES["fc"])[0])
+        self.assertEqual(B.own_drives([f"{d}/rootfs.ext4", f"{src}/app.ext4"], d, ["rootfs.ext4"])[1],
+                         {"drives_open": 2, "drives_outside_copy": 1})
+
+    def test_a_microvms_database_connections_are_those_to_its_links_end(self):
+        ss = ("0 0 172.16.0.1:5432 172.16.0.2:41000\n"
+              "0 0 172.16.0.2:41000 172.16.0.1:5432\n"
+              "0 0 127.0.0.1:3000 127.0.0.1:50000\n"
+              "0 0 172.16.0.1:3080 172.16.0.2:41001\n"
+              "short line\n")
+        self.assertEqual(B.fc_db_pairs(ss), {("172.16.0.1:5432", "172.16.0.2:41000")})
+
+    def test_backends_are_matched_by_the_client_port_of_the_local_end(self):
+        rows = [["10", "41000"], ["11", "41002"], ["12", "-1"]]
+        self.assertEqual(B.backends_of(rows, {("127.0.0.1:41002", "127.0.0.1:5432"), ("127.0.0.1:41000", "x")}), [10, 11])
+        self.assertEqual(B.backends_of(rows, set()), [])
+
+    def test_a_failed_step_names_its_tool_and_command(self):
+        self.assertEqual(B.server_failure("criu", "dump"), ("CRIU's dump failed", B.SERVER_COMMANDS[("criu", "dump")]))
+        for server in B.FC_SERVERS:
+            self.assertEqual(B.server_failure(server, "snapshot"),
+                             ("Firecracker's snapshot failed", B.SERVER_COMMANDS[("fc", "snapshot")]))
+
+    def test_a_source_microVM_opens_its_drives_relative_to_its_folder_the_config_read_only(self):
+        for server in B.FC_SERVERS:
+            with self.subTest(server):
+                cfg = B.fc_config(server)
+                drives = cfg["drives"]
+                self.assertEqual([d["path_on_host"] for d in drives], list(B.FC_DRIVES[server]))
+                self.assertTrue(all("/" not in d["path_on_host"] for d in drives))
+                self.assertEqual([d["drive_id"] for d in drives if d["is_root_device"]], ["rootfs"])
+                self.assertEqual([d["drive_id"] for d in drives if d["is_read_only"]], ["cfg"])
+                self.assertEqual(cfg["machine-config"]["mem_size_mib"], B.FC_MEM_MIB[server])
+                self.assertEqual(cfg["network-interfaces"][0]["host_dev_name"], "tap0")
+        # The order of the drives is the order fc-init.sh reads them in: vdc the
+        # application, vdd the database.
+        self.assertEqual(B.FC_DRIVES["fc_both"][2:], ("app.ext4", "pg.ext4"))
+
+
+# ---------------------------------------------------------------- the driver and slice 1's code
+
+class FakeError(Exception):
+    def __init__(self, msg, sqlstate=None):
+        super().__init__(msg)
+        self.sqlstate = sqlstate
+        self.diag = types.SimpleNamespace(message_primary=msg, message_detail=None)
+
+
+class FakeCursor:
+    def __init__(self, row):
+        self.row = row
+        self.description = None if row is None else [("x",)]
+
+    def fetchone(self):
+        return self.row
+
+
+class FakeConn:
+    """A connection that records what it is sent and raises for statements given in
+    `fails` (prefix: SQLSTATE)."""
+
+    def __init__(self, log, fails, kwargs):
+        self.log, self.fails, self.kwargs = log, fails, kwargs
+        self.info = types.SimpleNamespace(server_version=160004)
+
+    def execute(self, sql, params=None):
+        self.log.append((self.kwargs.get("host"), self.kwargs.get("user"), self.kwargs.get("dbname"), sql))
+        for prefix, state in self.fails.items():
+            if sql.startswith(prefix):
+                raise FakeError("refused", state)
+        return FakeCursor((16384,) if "pg_database" in sql else (1,))
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class DriverRules(unittest.TestCase):
+    def setUp(self):
+        self.log = []
+        self.fails = {}
+
+    def driver(self, major):
+        return B.Driver(FakeConn(self.log, self.fails, {}), major)
+
+    def sent(self):
+        return [x[3] for x in self.log]
+
+    def test_before_18_the_copy_setting_is_not_sent_and_the_clone_setting_is(self):
+        d = self.driver(16)
+        self.assertIsNone(d.execute("SET file_copy_method = copy"))
+        d.execute("SET file_copy_method = clone")
+        self.assertEqual(self.sent(), ["SET file_copy_method = clone"])
+
+    def test_from_18_both_settings_are_sent(self):
+        self.driver(18).execute("SET file_copy_method = copy")
+        self.assertEqual(self.sent(), ["SET file_copy_method = copy"])
+
+    def test_a_copys_database_is_owned_by_the_applications_role(self):
+        d = self.driver(16)
+        d.execute('CREATE DATABASE "copy3" TEMPLATE "app" STRATEGY WAL_LOG')
+        d.execute('CREATE DATABASE "other"')
+        self.assertEqual(self.sent(), [f'CREATE DATABASE "copy3" TEMPLATE "app" STRATEGY WAL_LOG OWNER {mf.ROLE}',
+                                       'CREATE DATABASE "other"'])
+
+    def test_a_refusal_keeps_its_statement_and_sqlstate_and_a_success_clears_them(self):
+        d = self.driver(16)
+        self.fails["CREATE"] = "55006"
+        with self.assertRaises(FakeError):
+            d.execute('CREATE DATABASE "copy1"')
+        self.assertEqual((d.sqlstate, d.last), ("55006", f'CREATE DATABASE "copy1" OWNER {mf.ROLE}'))
+        d.execute("SELECT 1")
+        self.assertEqual((d.sqlstate, d.last), (None, "SELECT 1"))
+
+    def test_an_error_without_sqlstate_is_unknown(self):
+        self.fails["SELECT"] = None
+        d = self.driver(16)
+        with self.assertRaises(FakeError):
+            d.execute("SELECT 1")
+        self.assertEqual(d.sqlstate, "unknown")
+
+
+def slice1_code(dest):
+    """Slice 1's guest code from the commit run.sh pins, with the hash run.sh checks."""
+    commit = run_sh_value("S1_COMMIT")
+    top = subprocess.run(["git", "-C", SLICE, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    tar = os.path.join(dest, "s1.tar")
+    subprocess.run(["git", "-C", top, "archive", "-o", tar, commit, "measurements/database-fork/guest"], check=True)
+    with tarfile.open(tar) as t:
+        t.extractall(dest)
+    d = os.path.join(dest, "measurements", "database-fork", "guest")
+    h = subprocess.run(["bash", "-c", f'SLICE="{SLICE}"; . "{SLICE}/lib.sh"; tree_hash "$1"', "-", d],
+                       capture_output=True, text=True, check=True).stdout.strip()
+    if h != run_sh_value("S1_SHA"):
+        raise AssertionError("slice 1's code does not have the hash run.sh records")
+    return d
+
+
+@unittest.skipIf(sys.version_info < (3, 12), "slice 1's code needs Python 3.12 or later, as the VM has")
+class SliceOneFork(unittest.TestCase):
+    """stage B's make_bench around slice 1's own Bench.fork, with a stand-in for the
+    database driver: what each database method sends, and what a copy's first answer is."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="mf-stage-b-s1.")
+        cls.s1 = slice1_code(cls.tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+        for name in ("bench", "common", "check"):
+            sys.modules.pop(name, None)
+        if B.S1 in sys.path:
+            sys.path.remove(B.S1)
+
+    def setUp(self):
+        self.log, self.fails = [], {}
+        fake = types.ModuleType("psycopg")
+        fake.Error = FakeError
+        fake.connect = lambda **kw: FakeConn(self.log, self.fails, kw)
+        for name in ("bench", "common", "check"):
+            sys.modules.pop(name, None)
+        p = mock.patch.dict(sys.modules, {"psycopg": fake})
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(B, "S1", self.s1)
+        p.start()
+        self.addCleanup(p.stop)
+        self.C, self.b = B.make_bench(os.path.join(self.tmp, "pg"), self.tmp, "pw")
+        self.src = self.C.Target(self.b.src, mf.DB, "source")
+
+    def test_slice_ones_methods_are_the_ones_stage_b_reports(self):
+        self.assertEqual(B.load_slice1()[1].DB_METHODS, B.DB_METHODS)
+
+    def test_a_template_copy_refused_while_the_source_is_in_use(self):
+        self.fails["CREATE DATABASE"] = "55006"
+        fork, elapsed, err = self.b.fork("file_copy", self.src, "copy1", deadline_s=5)
+        self.assertEqual((fork, elapsed), (None, None))
+        self.assertTrue(err)
+        drv = self.b.driver
+        sent = [x[3] for x in self.log]
+        self.assertEqual(sent, [f'CREATE DATABASE "copy1" TEMPLATE "{mf.DB}" STRATEGY FILE_COPY OWNER {mf.ROLE}'])
+        self.assertTrue(B.outcome_ok("file_copy", False, drv.sqlstate))
+        self.assertEqual(B.public_command("file_copy", drv.sqlstate, drv.last),
+                         "CREATE DATABASE <copy> TEMPLATE <source> STRATEGY FILE_COPY")
+
+    def test_the_clone_setting_refused_by_a_server_before_18_leaves_slice_ones_code(self):
+        # Slice 1 sends the setting outside its own error handling: make_copy takes the
+        # refusal from the driver.
+        self.fails["SET file_copy_method"] = "42704"
+        with self.assertRaises(FakeError):
+            self.b.fork("file_clone", self.src, "copy1", deadline_s=5)
+        self.assertEqual(self.b.driver.sqlstate, "42704")
+        self.assertTrue(B.outcome_ok("file_clone", False, self.b.driver.sqlstate))
+        self.assertEqual(B.public_command("file_clone", "42704", self.b.driver.last), "SET file_copy_method = clone")
+
+    def test_a_copy_answers_to_the_applications_role_over_tcp_in_the_callers_namespace(self):
+        fork, elapsed, err = self.b.fork("wal_log", self.src, "copy2", deadline_s=5)
+        self.assertIsNone(err)
+        self.assertIsNotNone(elapsed)
+        first = [x for x in self.log if x[2] == "copy2"]
+        self.assertEqual(first, [("127.0.0.1", mf.ROLE, "copy2", "SELECT 1")])
+        self.assertEqual(fork.files, [os.path.join(self.tmp, "pg", "bsrc", "base", "16384")])
+
+
+class NeonMark(unittest.TestCase):
+    """The stage reads Neon as set up only from the marker of run.sh's key (MF_NEON_KEY),
+    which is the one setup-neon.sh writes; tests/fullrun.sh proves the key changes."""
+
+    def test_a_key_of_sixteen_hex_digits_names_the_setup_marker(self):
+        self.assertEqual(B.neon_mark("0123456789abcdef"), "/var/lib/mf/setup-b-neon-0123456789abcdef")
+
+    def test_net_sh_check_looks_for_the_marker_setup_neon_sh_writes(self):
+        texts = {}
+        for name in ("net.sh", "setup-neon.sh"):
+            with open(os.path.join(SLICE, "guest", name)) as f:
+                texts[name] = f.read()
+        marks = re.search(r"^MARKS=(\S+)", texts["net.sh"], re.M).group(1)
+        self.assertIn('for m in "$MARKS"/setup-b-neon-*; do', texts["net.sh"])
+        self.assertIn("\nMARK=/var/lib/mf/setup-b-neon-$KEY\n", texts["setup-neon.sh"])
+        self.assertEqual(f"{marks}/setup-b-neon-0123456789abcdef", B.neon_mark("0123456789abcdef"))
+
+    def test_no_key_or_a_malformed_one_never_reads_as_set_up(self):
+        for key in (None, "", "v1", "0123456789abcde", "0123456789abcdef0", "0123456789ABCDEF", "../../etc/passwd0"):
+            with self.subTest(key=key):
+                mark = B.neon_mark(key)
+                self.assertFalse(mark.startswith("/var/lib/mf/"), mark)
+                self.assertFalse(os.path.exists(mark))
+
+    def test_the_stage_reads_the_marker_of_the_key_in_its_environment(self):
+        for key, want in (("0123456789abcdef", "/var/lib/mf/setup-b-neon-0123456789abcdef"),
+                          (None, "/nonexistent/setup-b-neon")):
+            with self.subTest(key=key):
+                env = {k: v for k, v in os.environ.items() if k != "MF_NEON_KEY"}
+                if key:
+                    env["MF_NEON_KEY"] = key
+                r = subprocess.run([sys.executable, "-B", "-c", "import stage_b; print(stage_b.NEON_MARK)"],
+                                   cwd=os.path.join(SLICE, "guest"), env=env, capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, want), r.stderr[-500:])
+
+
+class NeonSetupMark(unittest.TestCase):
+    """setup-neon.sh's own handling of its key and markers: its lines before the first
+    step's constants and its last line (the marker it leaves), run with /var/lib/mf in a
+    scratch folder; the steps between need the VM."""
+
+    def run_setup(self, key, *present):
+        with open(os.path.join(SLICE, "guest", "setup-neon.sh")) as f:
+            lines = f.read().splitlines()
+        head = lines[:next(i for i, x in enumerate(lines) if x.startswith("STORAGE="))]
+        script = "\n".join(head + ["echo steps-ran", lines[-1]]) + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = os.path.join(tmp, "lib")
+            os.makedirs(lib)
+            for name in present:
+                open(os.path.join(lib, name), "w").close()
+            r = subprocess.run(["bash", "-c", script.replace("/var/lib/mf", lib), "setup-neon.sh"] + ([key] if key else []),
+                               capture_output=True, text=True)
+            return r.returncode, "steps-ran" in r.stdout, sorted(os.listdir(lib))
+
+    def test_a_key_that_is_not_sixteen_hex_digits_is_refused_before_anything_changes(self):
+        for key in (None, "v1", "0123456789abcde", "0123456789ABCDEF", "0123456789abcdef0"):
+            with self.subTest(key=key):
+                self.assertEqual(self.run_setup(key, "setup-b-neon-v1"), (2, False, ["setup-b-neon-v1"]))
+
+    def test_its_keys_marker_skips_the_setup(self):
+        self.assertEqual(self.run_setup("0123456789abcdef", "setup-b-neon-0123456789abcdef"),
+                         (0, False, ["setup-b-neon-0123456789abcdef"]))
+
+    def test_another_keys_marker_and_a_failure_are_removed_and_the_setup_leaves_its_keys_marker(self):
+        self.assertEqual(self.run_setup("0123456789abcdef", "setup-b-neon-v1", "setup-b-neon-fedcba9876543210",
+                                        "setup-neon-failed", "setup-b-v3"),
+                         (0, True, ["setup-b-neon-0123456789abcdef", "setup-b-v3"]))
+
+
+class RootfsBuild(unittest.TestCase):
+    """setup-b.sh makes the microVMs' root filesystem from this VM's root: only while
+    nothing of a subject application is on disk or running, and without any folder data
+    can lie in."""
+
+    def script(self):
+        with open(os.path.join(SLICE, "guest", "setup-b.sh")) as f:
+            return f.read()
+
+    def test_the_root_filesystem_is_not_made_while_appdata_finds_anything(self):
+        lines = self.script().splitlines()
+        start = lines.index("mountpoint -q /data")
+        end = lines.index("rm -rf /data/fc")
+        for rc, built in ((1, False), (0, True)):
+            with self.subTest(appdata_exit=rc), tempfile.TemporaryDirectory() as tmp:
+                fake = os.path.join(tmp, "appdata.py")
+                with open(fake, "w") as f:
+                    f.write(f"import sys\nprint('appdata databases 1')\nprint(*sys.argv[1:])\nsys.exit({rc})\n")
+                body = "\n".join(lines[start + 1:end]).replace("/opt/mf/appdata.py", fake)
+                r = subprocess.run(["bash", "-c", "set -euo pipefail\nRUN=r-1\n" + body + "\necho built\n"],
+                                   capture_output=True, text=True)
+                self.assertEqual(("built" in r.stdout, r.returncode == 0), (built, built))
+                # the run's own folder is allowed its earlier windows' records (appdata.py run RUN)
+                self.assertIn("run r-1\n", r.stderr)
+
+    def test_the_setup_takes_the_run_it_belongs_to(self):
+        lines = self.script().splitlines()
+        head = "\n".join(lines[:lines.index("MARK=/var/lib/mf/setup-b-v4")]) + '\necho "run=$RUN"\n'
+        for args, want in (([], None), (["r-1"], "run=r-1\n")):
+            with self.subTest(args=args):
+                r = subprocess.run(["bash", "-c", head, "setup-b.sh", *args], capture_output=True, text=True)
+                self.assertEqual(r.stdout or None, want)
+                self.assertEqual(r.returncode == 0, want is not None)
+
+    def test_every_folder_data_can_lie_in_is_left_out_of_the_copy(self):
+        m = re.search(r"^rsync .*?/ /data/fc/root/$", self.script(), re.S | re.M)
+        excluded = set(re.findall(r"--exclude=(\S+)", m.group(0)))
+        for path in ("/data", "/tmp", "/var/tmp", "/run", "/dev", "/home", "/root", "/var/log", "/srv",
+                     "/var/spool", "/var/crash", "/var/lib/postgresql", "/var/lib/systemd/coredump",
+                     "/var/lib/docker", "/var/lib/containerd", "/var/lib/mf", "/opt/mf-neon", "/mnt", "/media"):
+            with self.subTest(path=path):
+                self.assertIn(path, excluded)
+
+
+def neon_config_step():
+    """The python setup-neon.sh runs on the copied config.json (its heredoc)."""
+    with open(os.path.join(SLICE, "guest", "setup-neon.sh")) as f:
+        m = re.search(r'^step "python3 autovacuum off config\.json" python3 - "\$DIR/compute_wrapper/var/db/postgres/'
+                      r'configs/config\.json" <<\'EOF\'\n(.*?)^EOF$', f.read(), re.S | re.M)
+    return m.group(1)
+
+
+class NeonConfig(unittest.TestCase):
+    """setup-neon.sh's step that turns autovacuum off in every Neon compute (README.md,
+    Database conditions), on slice 1's config.json from the pinned commit."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="mf-neon-config.")
+        cls.conf = os.path.join(slice1_code(cls.tmp), "neon", "compute_wrapper", "var", "db", "postgres", "configs",
+                                "config.json")
+        with open(cls.conf) as f:
+            cls.pinned = f.read()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def apply(self, text):
+        path = os.path.join(self.tmp, "config.json")
+        with open(path, "w") as f:
+            f.write(text)
+        script = os.path.join(self.tmp, "step.py")
+        with open(script, "w") as f:
+            f.write(neon_config_step())
+        rc = subprocess.run([sys.executable, "-I", script, path], capture_output=True).returncode
+        with open(path) as f:
+            return rc, f.read()
+
+    def settings(self, text):
+        import json
+        return [(s["name"], s["value"]) for s in json.loads(text)["spec"]["cluster"]["settings"]]
+
+    def test_the_entry_is_added_after_fsync_once_and_nothing_else_changes(self):
+        names = [n for n, _ in self.settings(self.pinned)]
+        if "autovacuum" in names:
+            self.skipTest("the pinned slice 1 has the entry; the step leaves it as it is")
+        rc, out = self.apply(self.pinned)
+        self.assertEqual(rc, 0)
+        want = self.settings(self.pinned)
+        want.insert(names.index("fsync") + 1, ("autovacuum", "off"))
+        self.assertEqual(self.settings(out), want)
+        # database-fork's own entry, in its layout: only those five lines are added
+        added = [line for line in out.splitlines() if line not in self.pinned.splitlines()]
+        self.assertEqual(added, ['                    "name": "autovacuum",'])
+        self.assertEqual(len(out.splitlines()), len(self.pinned.splitlines()) + 5)
+        self.assertEqual(self.apply(out), (0, out))
+
+    def test_a_config_that_sets_autovacuum_on_fails_the_step(self):
+        rc, out = self.apply(self.apply(self.pinned)[1].replace(
+            '"name": "autovacuum",\n                    "value": "off"', '"name": "autovacuum",\n                    "value": "on"'))
+        self.assertEqual(rc, 1)
+        rc, _ = self.apply(self.pinned.replace('"name": "fsync",', '"name": "fsync_off",'))
+        self.assertNotEqual(rc, 0)
+
+
+# ---------------------------------------------------------------- the forwarder
+
+class Forwarder(unittest.TestCase):
+    @staticmethod
+    def free_port():
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def echo_through(self, listen_arg, connect_arg, listen_addr, upstream):
+        def echo():
+            c, _ = upstream.accept()
+            while True:
+                data = c.recv(65536)
+                if not data:
+                    break
+                c.sendall(data)
+            c.close()
+        threading.Thread(target=echo, daemon=True).start()
+        p = subprocess.Popen([sys.executable, "-I", os.path.join(SLICE, "guest", "nsfwd.py"), "-", listen_arg,
+                              connect_arg], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertEqual(p.stdout.readline().strip(), "ready")
+        with socket.create_connection(listen_addr, timeout=10) as c:
+            c.sendall(b"x" * 200000)
+            c.shutdown(socket.SHUT_WR)
+            got = b""
+            while True:
+                data = c.recv(65536)
+                if not data:
+                    break
+                got += data
+        self.assertEqual(got, b"x" * 200000)
+
+    def test_bytes_and_the_end_of_a_stream_go_both_ways(self):
+        upstream = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(upstream.close)
+        listen = self.free_port()
+        self.echo_through(str(listen), str(upstream.getsockname()[1]), ("127.0.0.1", listen), upstream)
+
+    def test_an_address_with_its_host_listens_and_connects_there(self):
+        # 127.0.0.2 is loopback too, on Linux; macOS has 127.0.0.1 only, where the host
+        # form is still parsed and used.
+        host = "127.0.0.2" if sys.platform.startswith("linux") else "127.0.0.1"
+        upstream = socket.create_server((host, 0))
+        self.addCleanup(upstream.close)
+        listen = self.free_port()
+        self.echo_through(f"127.0.0.1:{listen}", f"{host}:{upstream.getsockname()[1]}", ("127.0.0.1", listen), upstream)
+
+    def test_bad_arguments_are_refused(self):
+        for args in (["-", "x", "1"], ["-", "1", "2", "nodb"], ["-", "1", "2", "a=b=c"], ["-", "1", "2", "=b"],
+                     ["-", "host:1", "2"], ["-", "1", "10.0.0:2"], ["-", "1", "10.0.0.256:2"], ["-", "1", "10.0.0.1:"]):
+            with self.subTest(args):
+                r = subprocess.run([sys.executable, "-I", os.path.join(SLICE, "guest", "nsfwd.py"), *args],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 2)
+
+    @staticmethod
+    def startup(version=196608, **params):
+        body = b"".join(k.encode() + b"\0" + v.encode() + b"\0" for k, v in params.items()) + b"\0"
+        return struct.pack("!II", 8 + len(body), version) + body
+
+    def test_a_startup_message_naming_the_source_database_names_the_copys(self):
+        nsfwd = B.nsfwd
+        msg = self.startup(user="app", database="app", application_name="x")
+        self.assertEqual(nsfwd.rename_startup(msg, b"app", b"copy1"),
+                         self.startup(user="app", database="copy1", application_name="x"))
+
+    def test_any_other_message_or_database_is_left_alone(self):
+        nsfwd = B.nsfwd
+        for label, msg in (("another database", self.startup(user="app", database="other")),
+                           ("the user named like the database", self.startup(user="app")),
+                           ("a cancel request", struct.pack("!IIII", 16, 80877102, 1, 2)),
+                           ("another protocol version", self.startup(version=196609, database="app")),
+                           ("cut short", self.startup(database="app")[:-1])):
+            with self.subTest(label):
+                self.assertEqual(nsfwd.rename_startup(msg, b"app", b"copy1"), msg)
+
+    def test_with_a_rename_an_encryption_request_is_declined_and_the_startup_renamed(self):
+        upstream = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(upstream.close)
+        got = []
+
+        def first():
+            c, _ = upstream.accept()
+            c.settimeout(10)
+            data = b""
+            while len(data) < 4 or len(data) < struct.unpack("!I", data[:4])[0]:
+                data += c.recv(65536)
+            got.append(data)
+            c.sendall(b"R")
+            c.close()
+        t = threading.Thread(target=first, daemon=True)
+        t.start()
+        listen = self.free_port()
+        p = subprocess.Popen([sys.executable, "-I", os.path.join(SLICE, "guest", "nsfwd.py"), "-", str(listen),
+                              str(upstream.getsockname()[1]), "app=copy3"], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertEqual(p.stdout.readline().strip(), "ready")
+        with socket.create_connection(("127.0.0.1", listen), timeout=10) as c:
+            c.sendall(struct.pack("!II", 8, 80877103))
+            self.assertEqual(c.recv(1), b"N")
+            c.sendall(self.startup(user="app", database="app"))
+            self.assertEqual(c.recv(1), b"R")
+        t.join(10)
+        self.assertEqual(got, [self.startup(user="app", database="copy3")])
+
+
+# ---------------------------------------------------------------- CRIU
+
+class CriuCommands(unittest.TestCase):
+    def test_the_dump_leaves_the_source_running_with_its_connections(self):
+        cmd = B.criu_dump_cmd(4321, "/dev/shm/mfb-criu/copy1")
+        self.assertEqual(cmd[:2], ["criu", "dump"])
+        for flag in ("--leave-running", "--tcp-established"):
+            self.assertIn(flag, cmd)
+        for opt, value in (("-t", "4321"), ("-D", "/dev/shm/mfb-criu/copy1"), ("--network-lock", B.CRIU_LOCK)):
+            self.assertEqual(cmd[cmd.index(opt) + 1], value)
+
+    def test_the_dumps_environment_keeps_the_callers_and_turns_the_pagemap_cache_off(self):
+        env = B.criu_dump_env({"PATH": "/usr/sbin:/usr/bin", "CRIU_PMC_OFF": ""})
+        self.assertEqual(env, {"PATH": "/usr/sbin:/usr/bin", "CRIU_PMC_OFF": "1"})
+        self.assertEqual(B.criu_dump_env()["PATH"], os.environ["PATH"])
+
+    def test_the_restore_runs_in_the_copys_namespace_on_the_copys_files_with_the_copys_log(self):
+        tmp = tempfile.mkdtemp(prefix="mf-stage-b-criu.")
+        self.addCleanup(shutil.rmtree, tmp)
+        bin_dir, log = os.path.join(tmp, "bin"), os.path.join(tmp, "calls")
+        os.mkdir(bin_dir)
+        for name, extra in (("mount", ""), ("criu", 'echo written >&5\n')):
+            with open(os.path.join(bin_dir, name), "w") as f:
+                f.write(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n{extra}')
+            os.chmod(os.path.join(bin_dir, name), 0o755)
+        cmd = B.criu_restore_cmd("mfb2", "/data/app/x/copy2", "/data/app/x/live", "/dev/shm/mfb-criu/copy2",
+                                 "/data/private/x/server-001.log", 5)
+        self.assertEqual(cmd[:4], ["ip", "netns", "exec", "mfb2"])
+        out = os.path.join(tmp, "copy.log")
+        with open(out, "w") as f:
+            os.dup2(f.fileno(), 5)
+            try:
+                r = subprocess.run(cmd[4:], env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, pass_fds=(5,))
+            finally:
+                os.close(5)
+        self.assertEqual(r.returncode, 0)
+        with open(log) as f:
+            calls_ = f.read().splitlines()
+        self.assertEqual(calls_[0], "mount --bind /data/app/x/copy2 /data/app/x/live")
+        crit = calls_[1].split()
+        self.assertEqual(crit[:2], ["criu", "restore"])
+        for flag in ("--restore-detached", "--tcp-established"):
+            self.assertIn(flag, crit)
+        for opt, value in (("-D", "/dev/shm/mfb-criu/copy2"), ("--network-lock", B.CRIU_LOCK),
+                           ("--inherit-fd", "fd[5]:data/private/x/server-001.log")):
+            self.assertEqual(crit[crit.index(opt) + 1], value)
+        with open(out) as f:
+            self.assertEqual(f.read(), "written\n")
+
+    def test_no_restore_when_the_files_cannot_be_put_in_place(self):
+        tmp = tempfile.mkdtemp(prefix="mf-stage-b-criu.")
+        self.addCleanup(shutil.rmtree, tmp)
+        log = os.path.join(tmp, "calls")
+        for name, rc in (("mount", 32), ("criu", 0)):
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(f'#!/bin/sh\necho "{name}" >> "{log}"\nexit {rc}\n')
+            os.chmod(os.path.join(tmp, name), 0o755)
+        cmd = B.criu_restore_cmd("mfb1", "/a", "/b", "/c", "/d", 1)
+        r = subprocess.run(cmd[4:], env={"PATH": f"{tmp}:/usr/bin:/bin"})
+        self.assertEqual(r.returncode, 32)
+        with open(log) as f:
+            self.assertEqual(f.read(), "mount\n")
+
+
+class CriuConnections(unittest.TestCase):
+    SS = ("0      0      127.0.0.1:41000   127.0.0.1:5432  users:((\"node\",pid=200,fd=21))\n"
+          "0      0      127.0.0.1:41002   127.0.0.1:5432  users:((\"python3\",pid=300,fd=5))\n"
+          "0      0      127.0.0.1:5432    127.0.0.1:41000 users:((\"postgres\",pid=400,fd=9))\n"
+          "0      0      [::1]:41004       [::1]:5432      users:((\"node\",pid=201,fd=22))\n"
+          "0      0      127.0.0.1:3000    127.0.0.1:50000\n"
+          "garbage line\n")
+
+    def test_connections_to_the_database_port_of_the_given_processes(self):
+        self.assertEqual(B.ss_pairs(self.SS, 5432, [200, 201]),
+                         {("127.0.0.1:41000", "127.0.0.1:5432"), ("[::1]:41004", "[::1]:5432")})
+
+    def test_without_processes_every_connection_to_the_port(self):
+        self.assertEqual(len(B.ss_pairs(self.SS, 5432)), 3)
+        self.assertEqual(B.ss_pairs(self.SS, 6000), set())
+
+    def test_what_the_connections_do_across_the_fork(self):
+        a, b, c = ("l:1", "p:5432"), ("l:2", "p:5432"), ("l:3", "p:5432")
+        facts = B.fork_facts({a, b}, {a, c}, {b, c}, [10, 11], [11, 12])
+        self.assertEqual(facts, {"restored_connections": 2, "restored_still_open": 1, "new_connections": 1,
+                                 "source_connections_kept": 1, "source_backends_before": 2,
+                                 "source_backends_kept": 1})
+
+    def test_the_first_process_of_a_namespace_is_found_by_its_inner_number(self):
+        self.assertEqual(B.ns_init([(10, "Name:\tbash\nNSpid:\t10\n"), (12, "NSpid:\t12\t2\n"),
+                                    (11, "NSpid:\t11\t1\n")]), 11)
+        self.assertIsNone(B.ns_init([(1, "NSpid:\t1\n"), (12, "NSpid:\t12\t2\n"), (13, "Name:\tx\n")]))
+
+    def test_a_restored_servers_first_process_is_found_though_it_runs_as_root(self):
+        # The restored tree's first process is SERVER_INIT's shell, as root; the application
+        # under it runs as its user. A process gone before its status is read is skipped.
+        root = tempfile.mkdtemp(prefix="mf-proc.")
+        for pid, uids, nspid in ((13, "0\t0\t0\t0", "13"), (11, "0\t0\t0\t0", "11\t1"),
+                                 (12, "1000\t1000\t1000\t1000", "12\t2")):
+            os.makedirs(f"{root}/{pid}")
+            with open(f"{root}/{pid}/status", "w") as f:
+                f.write(f"Name:\tx\nUid:\t{uids}\nNSpid:\t{nspid}\n")
+        self.assertEqual(B.restored_init([13, 99, 12, 11], proc=root), 11)
+        self.assertIsNone(B.restored_init([13, 12, 99], proc=root))
+
+
+class FakeSourceVM:
+    """A source microVM's API: records the calls, writes the snapshot's files, and fails
+    the step named by fail."""
+
+    def __init__(self, calls, fail=None):
+        self.calls, self.fail = calls, fail
+
+    def api(self, method, path, body):
+        self.calls.append(("source-api", path, body.get("state") or body.get("snapshot_type")))
+        if path == self.fail:
+            raise RuntimeError("Firecracker refused a call")
+        if path == "/snapshot/create":
+            for key, size in (("snapshot_path", 1000), ("mem_file_path", 2000)):
+                with open(body[key], "wb") as f:
+                    f.write(b"\0" * size)
+
+
+class MakeCopyServers(unittest.TestCase):
+    """make_copy's server step, with the machine stubbed: what a CRIU copy dumps and a
+    microVM copy snapshots, how each copy's database is reached, and how a failed step is
+    reported."""
+
+    DU = ("     Total   Exclusive  Set shared  Filename\n"
+          "  30000000       4096    29995904  /x\n")
+
+    def stage(self, dump_rc=0, restore=True, fc_fail=None, du=DU, restored_net=GOOD_RESTORED):
+        st = B.StageB.__new__(B.StageB)
+        st.fault, st.fault_route_done = "", False
+        st.live, st.checks, st.samples = [], [], []
+        st.private = tempfile.mkdtemp(prefix="mf-stage-b-make.")
+        self.addCleanup(shutil.rmtree, st.private)
+        app_root = os.path.join(st.private, "app")
+        os.makedirs(app_root)
+        st.prof = types.SimpleNamespace(app_root=app_root, pg_root="/data/pg/x", p={})
+        st.sec, st.login_tables = {}, []
+        st.server = types.SimpleNamespace(init=777, logpath="/data/private/x/server-001.log")
+        st.calls = []
+        st.dump_envs = []
+        fp = {"t": (1, 1, 1)}
+        proc = B.Source("process")
+        proc.cookies, proc.fp, proc.srv, proc.live = {"s": "1"}, fp, st.server, f"{app_root}/live"
+        st.sources = {"process": proc}
+        for k, server in enumerate(B.FC_SERVERS, start=1):
+            src = st.sources[server] = B.Source(server, f"mfbs{k}")
+            src.dir, src.cookies, src.fp = f"/data/app/x/fcsrc{k}", {"s": "2"}, fp
+            src.vm = FakeSourceVM(st.calls, fc_fail if fc_fail and fc_fail.startswith("/") else None)
+        nproc = st.sources["neon-process"] = B.Source("process", "mfbs3", neon=True)
+        nproc.cookies, nproc.fp, nproc.live = {"s": "3"}, fp, f"{app_root}/nlive"
+        nproc.srv = types.SimpleNamespace(init=555, logpath="/data/private/x/server-002.log")
+        nproc.nfork = types.SimpleNamespace(timeline="tl-nsrc1")
+        nfc = st.sources["neon-fc"] = B.Source("fc", "mfbs4", neon=True)
+        nfc.dir, nfc.cookies, nfc.fp = "/data/app/x/fcsrc4", {"s": "4"}, fp
+        nfc.vm = FakeSourceVM(st.calls)
+        nfc.nfork = types.SimpleNamespace(timeline="tl-nsrc2")
+
+        class FakeNeon:
+            next_port = 55501
+
+            def fork(env, parent, name, deadline_s):
+                st.calls.append(("neon-fork", parent.timeline, name))
+                port = env.next_port
+                env.next_port += 1
+                server = types.SimpleNamespace(port=port)
+                return (types.SimpleNamespace(container=f"mfneon_c_{name}", timeline=f"tl-{name}",
+                                              target=types.SimpleNamespace(server=server)), 7e6, None)
+
+            def components(env, tl):
+                st.calls.append(("components", tl))
+                return {"local": 100, "remote": 200, "safekeeper": 300}
+        st.neon = FakeNeon()
+        st.fc_both = False
+        fork = types.SimpleNamespace(files=["/f"], datadir="/d")
+        st.bench = types.SimpleNamespace(driver=types.SimpleNamespace(last=None, sqlstate=None), next_port=0,
+                                         fork=lambda *a, **k: (st.calls.append(("fork",) + a[:1]), (fork, 5e6, None))[1])
+        st.src_target = None
+
+        def start_forwarder(ns, listen, connect, rename=None, inside=False):
+            st.calls.append(("forwarder", ns, listen, connect, rename, inside))
+            return types.SimpleNamespace(pid=1)
+        st.start_forwarder = start_forwarder
+        st.warm_source = lambda src: True
+        st.src_pairs = lambda src: {("l:1", "p:5432")}
+        st.src_backends = lambda src: [10]
+        st.app_backends = lambda pg, db=mf.DB: [["20", "41000"]]
+        st.keep_criu_logs = lambda img, tag: 1000
+
+        def criu_restore(c, img, logpath):
+            st.calls.append(("restore", c.ns, img))
+            return (B.RestoredServer(888) if restore else None), (0 if restore else 1)
+        st.criu_restore = criu_restore
+
+        def wait_page(c, deadline, src):
+            st.calls.append(("page", c.ns, src.server))
+            return {"answered": True, "t": B.time.monotonic(), "first": B.time.monotonic(), "not_ok": 1, "kept": 1}
+        st.wait_page = wait_page
+        st.copy_connections = lambda c: 1
+        st.backends = lambda db: []
+
+        class FakeMicroVM:
+            def __init__(vm, ns, cwd, sock, console):
+                vm.ns, vm.cwd, vm.pid = ns, cwd, 999
+
+            def start(vm, *args):
+                st.calls.append(("microvm", vm.ns, vm.cwd) + args)
+
+            def api(vm, method, path, body):
+                st.calls.append(("copy-api", path, body["snapshot_path"], body["mem_backend"]["backend_path"]))
+                if fc_fail == "restore":
+                    raise RuntimeError("Firecracker refused a call")
+
+            def alive(vm):
+                return True
+
+        def run(cmd, **kw):
+            st.calls.append(("run",) + tuple(cmd[:2]) + ((cmd[cmd.index("-t") + 1],) if "-t" in cmd else ()))
+            if cmd[:2] == ["criu", "dump"]:
+                st.dump_envs.append(kw.get("env"))
+            out = du if cmd[:2] == ["btrfs", "filesystem"] else "4096\n" if "{{.SizeRw}}" in cmd else ""
+            return types.SimpleNamespace(returncode=dump_rc if cmd[:2] == ["criu", "dump"] else 0, stdout=out, stderr="")
+        good = types.SimpleNamespace(stdout=GOOD_NET, stderr="", returncode=0)
+        good_tap = types.SimpleNamespace(stdout=GOOD_NET.replace("links 1", "links 2"), stderr="", returncode=0)
+
+        def netns(*args, check=True):
+            st.calls.append(("netns",) + args)
+            if args[0] == "restored":
+                return types.SimpleNamespace(stdout=restored_net, stderr="", returncode=int(restored_net != GOOD_RESTORED))
+            return good_tap if "tap" in args else good
+        self.open_files = None
+        self.maintenance = dict.fromkeys(B.MAINTENANCE_COUNTS, 0)
+        for target, name, value in (
+                (B, "netns", netns), (B, "run", run), (B, "in_netns", lambda ns: st.calls.append(("in", ns))
+                                                       or contextlib.nullcontext()),
+                (B, "meminfo_available", lambda: 0), (B, "fs_used", lambda: 0), (B, "netns_pids", lambda ns: []),
+                (B, "pss_bytes", lambda pids: 0), (B, "exclusive_bytes", lambda paths: 0),
+                (B, "fingerprint", lambda pg: {"t": (1, 1, 1)}), (B, "say", lambda msg: None), (mf, "say", lambda msg: None),
+                (B, "note", lambda msg: None), (B, "MicroVM", FakeMicroVM), (B, "fs_type", lambda path: "btrfs"),
+                # the copy's drives, unless a test gives other open files
+                (B, "open_files", lambda pid: self.open_files if self.open_files is not None else
+                 [f"{app_root}/copy1/{d}" for d in B.FC_DRIVES["fc_both" if st.fc_both else "fc"]]),
+                (B, "maintenance_state", lambda pg: st.calls.append(("maintenance", pg)) or dict(self.maintenance)),
+                (mf, "settle", lambda: None), (mf, "btrfs_snapshot", lambda a, b: st.calls.append(("snapshot", b, a))),
+                (B, "CRIU_IMG", st.private)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return st
+
+    def checks(self, st, cid):
+        return [c for c in st.checks if c["check"] == cid]
+
+    def copy_sample(self, st):
+        return [s for s in st.samples if s["kind"] == "copy"][0]
+
+    def forwarders(self, st):
+        return [x[1:] for x in st.calls if x[0] == "forwarder"]
+
+    # -- Database conditions
+
+    def test_maintenance_in_a_live_cluster_stops_the_run_before_the_measured_window(self):
+        for field in B.MAINTENANCE_COUNTS:
+            with self.subTest(field=field):
+                st = self.stage()
+                self.maintenance[field] = 1
+                window = []
+                with mock.patch.object(B, "meminfo_available", lambda: window.append(1) or 0), \
+                        self.assertRaises(mf.Abort):
+                    st.make_copy("criu", "snap", 1, 1)
+                (chk,) = self.checks(st, "no_maintenance")
+                self.assertEqual((chk["ok"], chk["clusters"], chk[field]), (False, 1, 1))
+                self.assertEqual(window, [])
+                self.assertNotIn("fork", [x[0] for x in st.calls])
+
+    def test_the_maintenance_check_reads_the_source_and_each_earlier_copy_with_a_server_of_its_own(self):
+        st = self.stage()
+        src = st.sources["process"]
+        src.pg = "source-pg"
+        earlier = []
+        for method, k in (("snap", 1), ("dump", 2), (B.NEON, 3)):
+            c = B.Copy("criu", method, 1, k)
+            c.fork = types.SimpleNamespace(target=types.SimpleNamespace(server=types.SimpleNamespace(port=55500 + k)))
+            earlier.append(c)
+        st.live = list(earlier)
+        current = B.Copy("criu", "snap", 1, 4)
+        st.live.append(current)
+        clusters = st.live_clusters(src, current)
+        # the source; the cluster copy and the Neon copy; not the database inside the source's cluster
+        self.assertEqual(len(clusters), 3)
+        self.assertEqual(clusters[0], "source-pg")
+        self.assertEqual((clusters[1].sock, clusters[2].port), (f"{B.COPY_SOCK}/{earlier[0].name}", 55503))
+        st.live = [current]
+        self.assertEqual(st.live_clusters(src, current), ["source-pg"])
+
+    def test_a_cluster_reports_its_maintenance_as_counts_and_no_cluster_is_no_pass(self):
+        class OnePg:
+            def __init__(pg, row):
+                pg.row, pg.dbs = row, []
+
+            def rows(pg, sql, db=None):
+                pg.dbs.append(db)
+                return [pg.row]
+        quiet, busy = OnePg(["off", "0", "0", "0"]), OnePg(["on", "2", "1", "3"])
+        self.assertEqual(B.maintenance_state(busy), {"autovacuum_on": 1, "autovacuum_workers": 2,
+                                                     "vacuums_running": 1, "analyzes_running": 3})
+        self.assertEqual(busy.dbs, ["postgres"])
+        self.assertEqual(B.maintenance_facts([B.maintenance_state(quiet)] * 2),
+                         (True, {"clusters": 2, **dict.fromkeys(B.MAINTENANCE_COUNTS, 0)}))
+        self.assertFalse(B.maintenance_facts([B.maintenance_state(quiet), B.maintenance_state(busy)])[0])
+        self.assertEqual(B.maintenance_facts([]), (False, {"clusters": 0, **dict.fromkeys(B.MAINTENANCE_COUNTS, 0)}))
+
+    def test_the_maintenance_check_passes_when_every_cluster_is_quiet(self):
+        st = self.stage()
+        c, status = st.make_copy("criu", "snap", 1, 1)
+        self.assertEqual(status, "answered")
+        (chk,) = self.checks(st, "no_maintenance")
+        self.assertEqual((chk["ok"], chk["clusters"]), (True, 1))
+        self.assertEqual(sum(1 for x in st.calls if x[0] == "maintenance"), 1)
+
+    # -- CRIU and cold
+
+    def test_a_criu_copy_dumps_the_source_tree_and_restores_it_in_its_namespace(self):
+        st = self.stage()
+        c, status = st.make_copy("criu", "dump", 1, 1)
+        self.assertEqual(status, "answered")
+        self.assertIn(("run", "criu", "dump", "777"), st.calls)
+        self.assertIn(("restore", "mfb1", os.path.join(st.private, "copy1")), st.calls)
+        # the dump comes before the copy's files and database
+        names = [x[0] if x[0] != "run" else x[1] for x in st.calls]
+        self.assertLess(names.index("criu"), names.index("snapshot"))
+        self.assertLess(names.index("snapshot"), names.index("fork"))
+        self.assertEqual([x["ok"] for x in self.checks(st, "server_made")], [True])
+        copy = self.copy_sample(st)
+        self.assertEqual((copy["server"], copy["image_bytes"], copy["restored_connections"], copy["source_backends_kept"]),
+                         ("criu", 1000, 1, 1))
+        self.assertIn("capture_ms", copy)
+        self.assertNotIn("paused_ms", copy)
+
+    def test_the_dump_runs_with_the_pagemap_cache_off(self):
+        # CRIU 4.2 aborts (BUG in pagemap-cache.c) on about one dump in four with the cache on
+        st = self.stage()
+        st.make_copy("criu", "dump", 1, 1)
+        self.assertEqual(len(st.dump_envs), 1)
+        self.assertEqual((st.dump_envs[0] or {}).get("CRIU_PMC_OFF"), "1")
+
+    def test_a_restored_copys_route_is_checked_once_it_answers_with_the_servers_port_as_control(self):
+        st = self.stage()
+        st.make_copy("criu", "dump", 1, 1)
+        restored = st.calls.index(("netns", "restored", "mfb1", str(mf.APP_PORT)))
+        self.assertLess(st.calls.index(("page", "mfb1", "process")), restored)
+        self.assertEqual([(x["ok"], x["control"]) for x in self.checks(st, "restored_route_closed")], [(True, 1)])
+
+    def test_a_restored_copy_with_a_way_out_or_no_control_stops_the_stage(self):
+        for label, out in (("a probe reached", GOOD_RESTORED.replace("name-lookup as app: blocked",
+                                                                      "name-lookup as app: reached")),
+                           ("the control failed", GOOD_RESTORED.replace("answered", "failed"))):
+            with self.subTest(label):
+                st = self.stage(restored_net=out)
+                with self.assertRaises(mf.Abort):
+                    st.make_copy("criu", "snap", 1, 1)
+                self.assertEqual([x["ok"] for x in self.checks(st, "restored_route_closed")], [False])
+                self.assertFalse([s for s in st.samples if s["kind"] == "copy"])
+
+    def test_every_kind_of_server_forks_a_database_method_by_the_same_path(self):
+        for method in B.METHODS + (B.NEON,):
+            want = "mfb1" if method in B.CLUSTER_METHODS else B.ROOT_NS
+            for server in ("cold", "criu", "fc"):
+                with self.subTest(server=server, method=method):
+                    st = self.stage()
+                    with mock.patch.object(B, "CopyServer") as cs:
+                        cs.return_value.alive.return_value = True
+                        c, status = st.make_copy(server, method, 1, 1)
+                    self.assertEqual(status, "answered")
+                    fork = [i for i, x in enumerate(st.calls) if x[0] in ("fork", "neon-fork")]
+                    self.assertEqual(len(fork), 1)
+                    self.assertEqual(st.calls[fork[0] - 1], ("in", want))
+                    self.assertIn("db_ms", self.copy_sample(st))
+
+    def test_a_cold_copy_has_no_restored_route_check(self):
+        st = self.stage()
+        with mock.patch.object(B, "CopyServer") as cs:
+            cs.return_value.alive.return_value = True
+            st.make_copy("cold", "dump", 1, 1)
+        self.assertFalse([x for x in st.calls if x[:2] == ("netns", "restored")])
+        self.assertEqual(self.checks(st, "restored_route_closed"), [])
+
+    def test_a_restored_server_is_led_to_the_copys_database_by_the_forwarder(self):
+        st = self.stage()
+        st.make_copy("criu", "wal_log", 1, 2)
+        self.assertEqual(self.forwarders(st), [("mfb2", "5432", "5432", f"{mf.DB}=copy2", False)])
+
+    def test_a_cold_copy_has_no_dump_and_no_rename(self):
+        st = self.stage()
+        with mock.patch.object(B, "CopyServer") as cs:
+            cs.return_value.alive.return_value = True
+            c, status = st.make_copy("cold", "dump", 1, 1)
+        self.assertEqual(status, "answered")
+        self.assertEqual(self.forwarders(st), [("mfb1", "5432", "5432", None, False)])
+        self.assertFalse([x for x in st.calls if x[:2] == ("run", "criu")])
+        self.assertEqual(self.checks(st, "server_made"), [])
+        self.assertNotIn("capture_ms", self.copy_sample(st))
+
+    def test_a_process_copy_of_a_second_server_has_no_forwarder(self):
+        st = self.stage()
+        st.make_copy("criu", "snap", 1, 1)
+        self.assertEqual(self.forwarders(st), [])
+
+    def test_a_failed_dump_is_reported_and_forks_no_database(self):
+        st = self.stage(dump_rc=1)
+        c, status = st.make_copy("criu", "snap", 1, 1)
+        self.assertEqual(status, "failed")
+        self.assertFalse([x for x in st.calls if x[0] in ("fork", "restore")])
+        self.assertEqual([(x["ok"], x["step"], x["exit"]) for x in self.checks(st, "server_made")], [(False, "dump", 1)])
+        un = [s for s in st.samples if s["kind"] == "unavailable"]
+        self.assertEqual([(s["server"], s["method"], s["reason"], s["command"]) for s in un],
+                         [("criu", "snap", "CRIU's dump failed", B.SERVER_COMMANDS[("criu", "dump")])])
+
+    def test_a_failed_restore_is_reported_and_waits_for_no_page(self):
+        st = self.stage(restore=False)
+        c, status = st.make_copy("criu", "snap", 1, 1)
+        self.assertEqual(status, "failed")
+        self.assertEqual([(x["ok"], x["step"]) for x in self.checks(st, "server_made")], [(False, "restore")])
+        self.assertEqual(self.checks(st, "copy_answered"), [])
+        self.assertFalse([x for x in st.calls if x[0] == "page"])
+
+    # -- microVMs
+
+    def test_an_fc_copy_is_a_snapshot_of_the_paused_source_and_reflinks_of_its_drives_then_resumed(self):
+        st = self.stage()
+        clock = itertools.count(1000.0, 1.0)  # each reading one second later
+        with mock.patch.object(B.time, "monotonic", lambda: next(clock)):
+            c, status = st.make_copy("fc", "wal_log", 1, 1)
+        self.assertEqual(status, "answered")
+        cdir = f"{st.prof.app_root}/copy1"
+        self.assertIn(("run", "cp", "--reflink=always"), st.calls)
+        src_api = [x[1:] for x in st.calls if x[0] == "source-api"]
+        self.assertEqual(src_api, [("/vm", "Paused"), ("/snapshot/create", "Full"), ("/vm", "Resumed")])
+        order = [x[0] if x[0] != "run" else x[1] for x in st.calls]
+        create, resume = [i for i, x in enumerate(st.calls) if x[0] == "source-api"][1:]
+        self.assertLess(create, order.index("cp"))
+        self.assertLess(order.index("cp"), resume)
+        # the database is forked after the source runs again, and the copy restored after it
+        self.assertLess(resume, order.index("fork"))
+        self.assertLess(order.index("fork"), order.index("microvm"))
+        self.assertIn(("microvm", "mfb1", cdir), st.calls)
+        self.assertIn(("copy-api", "/snapshot/load", f"{cdir}/vm.state", f"{cdir}/vm.mem"), st.calls)
+        self.assertIn(("netns", "create", "mfb1", "tap"), st.calls)
+        self.assertIn(("page", "mfb1", "fc"), st.calls)
+        for cid in ("copy_route_closed", "server_made", "copy_answered", "microvm_own_drives", "drives_reflinked",
+                    "copy_own_database"):
+            self.assertEqual([x["ok"] for x in self.checks(st, cid)], [True], cid)
+        copy = self.copy_sample(st)
+        self.assertEqual((copy["server"], copy["image_bytes"]), ("fc", 3000))
+        for key in ("capture_ms", "paused_ms", "files_ms", "db_ms", "restore_ms", "server_ms", "restored_connections"):
+            self.assertIn(key, copy)
+        # the source is paused until its resume, after the snapshot and the drives' copy
+        self.assertGreater(copy["paused_ms"], copy["capture_ms"] + copy["files_ms"])
+
+    def test_an_fc_copys_microvm_reaches_its_database_at_its_links_end(self):
+        for method, db_fwd in (("dump", ("mfb1", "172.16.0.1:5432", "5432", f"{mf.DB}=copy1", False)),
+                               ("snap", ("mfb1", "172.16.0.1:5432", "127.0.0.1:5432", None, True))):
+            with self.subTest(method):
+                st = self.stage()
+                st.make_copy("fc", method, 1, 1)
+                self.assertEqual(self.forwarders(st),
+                                 [db_fwd, ("mfb1", "127.0.0.1:3000", "172.16.0.2:3080", None, True)])
+                # a second server is started in the copy's namespace; a database in the
+                # source's server is made from the root namespace
+                fork = [i for i, x in enumerate(st.calls) if x[0] == "fork"][0]
+                self.assertEqual(st.calls[fork - 1] == ("in", "mfb1"), method == "snap")
+
+    def test_an_fc_both_copy_forks_no_database_and_has_only_its_page_relayed(self):
+        st = self.stage()
+        st.fc_both = True
+        c, status = st.make_copy("fc_both", B.IN_VM, 1, 1)
+        self.assertEqual(status, "answered")
+        self.assertFalse([x for x in st.calls if x[0] == "fork"])
+        self.assertEqual(self.forwarders(st), [("mfb1", "127.0.0.1:3000", "172.16.0.2:3080", None, True)])
+        self.assertEqual((c.pg.sock, c.pg.ns), (B.FC_GUEST, "mfb1"))
+        self.assertNotIn("db_ms", self.copy_sample(st))
+        self.assertEqual([x["ok"] for x in self.checks(st, "method_outcome")], [True])
+
+    def test_drives_fallen_back_to_a_full_copy_fail_drives_reflinked(self):
+        st = self.stage(du="     Total   Exclusive  Set shared  Filename\n  30000000   30000000           0  /x\n")
+        st.make_copy("fc", "dump", 1, 1)
+        self.assertEqual([(x["ok"], x["drive_exclusive_bytes"]) for x in self.checks(st, "drives_reflinked")],
+                         [(False, 30000000)])
+
+    def test_a_copy_holding_the_sources_drive_fails_microvm_own_drives(self):
+        st = self.stage()
+        self.open_files = [f"{st.prof.app_root}/copy1/rootfs.ext4", f"{st.prof.app_root}/copy1/cfg.ext4",
+                           "/data/app/x/fcsrc1/app.ext4"]
+        st.make_copy("fc", "dump", 1, 1)
+        self.assertEqual([(x["ok"], x["drives_outside_copy"]) for x in self.checks(st, "microvm_own_drives")],
+                         [(False, 1)])
+
+    def test_a_failed_snapshot_resumes_the_source_and_forks_nothing(self):
+        for step in ("/snapshot/create", "/vm"):
+            with self.subTest(step):
+                st = self.stage(fc_fail=step)
+                c, status = st.make_copy("fc", "dump", 1, 1)
+                self.assertEqual(status, "failed")
+                self.assertFalse([x for x in st.calls if x[0] in ("fork", "microvm", "page")])
+                if step == "/snapshot/create":
+                    self.assertEqual([x[1:] for x in st.calls if x[0] == "source-api"][-1], ("/vm", "Resumed"))
+                self.assertEqual([(x["ok"], x["step"]) for x in self.checks(st, "server_made")], [(False, "snapshot")])
+                un = [s for s in st.samples if s["kind"] == "unavailable"]
+                self.assertEqual([(s["reason"], s["command"]) for s in un],
+                                 [("Firecracker's snapshot failed", B.SERVER_COMMANDS[("fc", "snapshot")])])
+
+    # -- Neon
+
+    def test_a_neon_copy_by_criu_dumps_the_neon_source_in_its_namespace_and_forks_its_branch(self):
+        st = self.stage()
+        st.bench = None   # the source server's bench is closed by then
+        c, status = st.make_copy("criu", B.NEON, 1, 1)
+        self.assertEqual(status, "answered")
+        dump = st.calls.index(("run", "criu", "dump", "555"))
+        self.assertEqual(st.calls[dump - 1], ("in", "mfbs3"))
+        app_root = st.prof.app_root
+        self.assertIn(("snapshot", f"{app_root}/copy1", f"{app_root}/nlive"), st.calls)
+        fork = st.calls.index(("neon-fork", "tl-nsrc1", "copy1"))
+        self.assertEqual(st.calls[fork - 1], ("in", B.ROOT_NS))
+        self.assertEqual(self.forwarders(st), [("mfb1", "5432", "55501", None, False)])
+        self.assertIn(("page", "mfb1", "process"), st.calls)
+        self.assertEqual((type(c.pg), c.pg.port, c.pg.db), (B.NeonPg, 55501, mf.DB))
+        copy = self.copy_sample(st)
+        self.assertEqual((copy["method"], copy["db_ms"], copy["neon_branch_bytes"], copy["container_writable_bytes"],
+                          copy["exclusive_bytes"]), (B.NEON, 7.0, 600, 4096, 4696))
+        self.assertIn(("components", "tl-copy1"), st.calls)
+        self.assertEqual([x["ok"] for x in self.checks(st, "method_outcome")], [True])
+
+    def test_a_neon_copy_by_fc_snapshots_the_neon_microvm_source_and_reaches_its_compute(self):
+        st = self.stage()
+        st.bench = None
+        c, status = st.make_copy("fc", B.NEON, 1, 2)
+        self.assertEqual(status, "answered")
+        self.assertIn(("neon-fork", "tl-nsrc2", "copy2"), st.calls)
+        self.assertEqual(self.forwarders(st), [("mfb2", "172.16.0.1:5432", "55501", None, False),
+                                               ("mfb2", "127.0.0.1:3000", "172.16.0.2:3080", None, True)])
+        self.assertIn(("page", "mfb2", "fc"), st.calls)
+        self.assertEqual((type(c.pg), c.pg.port), (B.NeonPg, 55501))
+        self.assertEqual(len([x for x in st.calls if x[0] == "source-api"]), 3)
+        self.assertEqual(self.copy_sample(st)["neon_branch_bytes"], 600)
+
+    def test_a_neon_fork_that_fails_is_reported_with_neons_command(self):
+        st = self.stage()
+        st.bench = None
+        st.neon.fork = lambda parent, name, deadline_s: (None, None, "HTTP 500")
+        with mock.patch.object(B, "CopyServer") as cs:
+            c, status = st.make_copy("cold", B.NEON, 1, 1)
+        cs.assert_not_called()
+        self.assertEqual(status, "failed")
+        self.assertEqual([x["ok"] for x in self.checks(st, "method_outcome")], [False])
+        un = [s for s in st.samples if s["kind"] == "unavailable"]
+        self.assertEqual([(s["sqlstate"], s["reason"], s["command"]) for s in un],
+                         [("none", B.public_reason(None), B.COMMANDS[B.NEON])])
+
+    def test_a_criu_restore_uses_its_sources_folder_and_log(self):
+        st = self.stage()
+        for method, live, log in (("snap", "live", "/data/private/x/server-001.log"),
+                                  (B.NEON, "nlive", "/data/private/x/server-002.log")):
+            with self.subTest(method):
+                c = B.Copy("criu", method, 1, 1)
+                seen = []
+                with mock.patch.object(B, "criu_restore_cmd", lambda *a: seen.append(a) or ["true"]), \
+                        mock.patch.object(B.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=1,
+                                                                                                    stderr="")):
+                    B.StageB.criu_restore(st, c, "/img", os.devnull)
+                self.assertEqual((seen[0][2], seen[0][4]), (f"{st.prof.app_root}/{live}", log))
+
+    def test_a_source_that_no_longer_keeps_the_session_fails_the_pair_before_its_window(self):
+        for server, method in (("cold", "dump"), ("criu", "snap"), ("fc", "snap"), ("cold", B.NEON)):
+            with self.subTest(server=server, method=method):
+                st = self.stage()
+                st.warm_source = lambda src: False
+                c, status = st.make_copy(server, method, 1, 1)
+                self.assertEqual(status, "failed")
+                self.assertEqual([x["ok"] for x in self.checks(st, "source_session_kept")], [False])
+                self.assertFalse([x for x in st.calls if x[0] in ("fork", "neon-fork", "source-api", "page")])
+
+    def test_a_copy_that_did_not_keep_the_session_has_no_page_time(self):
+        for server, method in (("cold", "dump"), ("criu", "snap"), ("fc", "snap"), ("fc_both", B.IN_VM)):
+            for kept in (1, 0):
+                with self.subTest(server=server, method=method, kept=kept):
+                    st = self.stage()
+                    t_page = []
+
+                    def wait_page(c, deadline, src, kept=kept):
+                        t_page.append(B.time.monotonic())
+                        res = {"answered": True, "first": t_page[0], "not_ok": 0, "kept": kept}
+                        return {**res, "t": t_page[0]} if kept else res
+                    st.wait_page = wait_page
+                    with mock.patch.object(B, "CopyServer") as cs:
+                        cs.return_value.alive.return_value = True
+                        c, status = st.make_copy(server, method, 1, 1)
+                    self.assertEqual(status, "answered")
+                    row = self.copy_sample(st)
+                    self.assertEqual((row["session_kept"], "page_ms" in row, "server_ms" in row),
+                                     (kept, bool(kept), bool(kept)))
+
+    def test_a_failed_restore_of_a_microvm_is_reported_and_waits_for_no_page(self):
+        st = self.stage(fc_fail="restore")
+        c, status = st.make_copy("fc_both", B.IN_VM, 1, 1)
+        self.assertEqual(status, "failed")
+        self.assertEqual([(x["ok"], x["step"]) for x in self.checks(st, "server_made")], [(False, "restore")])
+        self.assertFalse([x for x in st.calls if x[0] == "page"])
+        self.assertIsNotNone(c.server)   # left for remove_copy to stop
+
+
+# Stand-ins for net.sh's Docker probes, each a Python script on PATH. FAKE_* in the
+# environment and the files in $FAKE_ST set what they answer.
+DOCKER_FAKE = """
+import os, sys
+st, a = os.environ["FAKE_ST"], sys.argv[1:]
+with open(os.path.join(st, "docker.log"), "a") as f:
+    f.write(" ".join(a) + "\\n")
+if a[:2] == ["image", "inspect"]:
+    sys.exit(os.environ.get("FAKE_IMAGE") == "0")
+if a[0] != "run":
+    sys.exit(0)
+net = a[a.index("--network") + 1]
+if os.environ.get("FAKE_BROKEN") == net:
+    sys.exit(125)   # no container runs on that network
+if "-d" in a:
+    port = a[a.index("-p") + 1].split(":")[1]
+    open(os.path.join(st, "listening-" + port), "w").close()
+    sys.exit(0)
+script = a[a.index("-c") + 1]
+if "mfpong" in script:
+    sys.exit(0)     # the control: a container reaching another
+sys.exit(0 if os.environ.get("FAKE_EGRESS") == net else 1)
+"""
+
+TIMEOUT_FAKE = """
+import os, subprocess, sys
+st, cmd = os.environ["FAKE_ST"], sys.argv[2:]
+if cmd[0] == "bash" and "127.0.0.1" in cmd[2]:
+    # a published-port control: answered when a container listens on that port
+    port = cmd[2].split("127.0.0.1 ")[1].split(" ")[0].split(";")[0]
+    sys.exit(0 if os.path.exists(os.path.join(st, "listening-" + port)) else 1)
+if cmd[0] == "ip":
+    sys.exit(0 if "mfpong" in " ".join(cmd) else 1)   # the namespace: its control answers
+sys.exit(subprocess.call(cmd))
+"""
+
+SYSTEMCTL_FAKE = """
+import os, sys
+sys.exit(os.environ.get("FAKE_ACTIVE") == "0")
+"""
+
+IP_FAKE = "import sys\nsys.exit(0)\n"
+
+NSFWD_FAKE = "import time\nprint('ready', flush=True)\ntime.sleep(3)\n"
+
+
+class DockerProbes(unittest.TestCase):
+    """net.sh check's Docker probes, run with Docker, systemctl, ip and timeout replaced:
+    required once the Neon setup is done, and a probe on a network where no container ran
+    is not taken for blocked."""
+
+    def run_probes(self, marked=True, docker=True, **fake):
+        with open(os.path.join(SLICE, "guest", "net.sh")) as f:
+            whole = f.read()
+        func = re.search(r"^docker_probes\(\) \{\n.*?^\}\n", whole, re.M | re.S).group(0)
+        probe = re.search(r"^    probe\(\) \{.*?^    \}\n", whole, re.M | re.S).group(0)
+        # macOS's bash 3.2 has no named descriptors ({fwd}); the VM's has. Fd 9 stands in.
+        func = func.replace("{fwd}", "9").replace('"$fwd"', "9")
+        tmp = tempfile.mkdtemp(prefix="mf-docker-probes.")
+        self.addCleanup(shutil.rmtree, tmp)
+        bin_dir, marks, here, st = (os.path.join(tmp, d) for d in ("bin", "marks", "here", "st"))
+        for d in (bin_dir, marks, here, st):
+            os.makedirs(d)
+        fakes = {"timeout": TIMEOUT_FAKE, "systemctl": SYSTEMCTL_FAKE, "ip": IP_FAKE}
+        if docker:
+            fakes["docker"] = DOCKER_FAKE
+        for name, text in fakes.items():
+            path = os.path.join(bin_dir, name)
+            with open(path, "w") as f:
+                f.write(f"#!{sys.executable}\n{text}")
+            os.chmod(path, 0o755)
+        with open(os.path.join(here, "nsfwd.py"), "w") as f:
+            f.write(NSFWD_FAKE)
+        if marked:
+            open(os.path.join(marks, "setup-b-neon-k1"), "w").close()
+        script = (f"ok=1\nMARKS={marks}\nHERE={here}\nPROBE_IMAGE=built-compute\n{probe}{func}"
+                  "docker_probes\necho \"ok=$ok\"\n")
+        env = {"PATH": f"{bin_dir}:{os.path.dirname(sys.executable)}:/usr/bin:/bin", "FAKE_ST": st,
+               **{f"FAKE_{k.upper()}": v for k, v in fake.items()}}
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=120)
+        lines = r.stdout.splitlines()
+        return lines[:-1], lines[-1] == "ok=1"
+
+    def test_with_docker_the_image_and_no_egress_every_probe_is_blocked_and_every_control_answers(self):
+        lines, ok = self.run_probes()
+        self.assertTrue(ok, lines)
+        self.assertEqual(sorted(x for x in lines if x.startswith("control")),
+                         ["control bridge-published-port: answered", "control container-to-container: answered",
+                          "control namespace-forward: answered", "control published-port: answered"])
+        self.assertEqual(sum(1 for x in lines if x.endswith(": blocked")), 6)
+
+    def test_once_the_neon_setup_is_done_the_probes_cannot_be_skipped(self):
+        for fake in ({"docker": False}, {"active": "0"}, {"image": "0"}):
+            with self.subTest(fake=fake):
+                lines, ok = self.run_probes(**fake)
+                self.assertEqual((lines, ok), (["docker probes: not run, though the Neon setup is done"], False))
+
+    def test_without_the_neon_setup_no_docker_is_not_a_failure(self):
+        for fake in ({"docker": False}, {"image": "0"}):
+            with self.subTest(fake=fake):
+                lines, ok = self.run_probes(marked=False, **fake)
+                self.assertEqual((lines, ok), (["docker probes: none, no Neon setup"], True))
+
+    def test_a_network_where_no_container_runs_fails_its_control(self):
+        for net, control in (("bridge", "bridge-published-port"), ("mfprobe", "published-port")):
+            with self.subTest(net=net):
+                lines, ok = self.run_probes(broken=net)
+                self.assertFalse(ok)
+                self.assertIn(f"control {control}: no answer", lines)
+                # its probes read blocked, which alone would have passed
+                self.assertIn(f"probe container-{net}-tcp as root: blocked", lines)
+
+    def test_a_container_that_reaches_out_fails_the_check(self):
+        for net in ("bridge", "mfprobe"):
+            with self.subTest(net=net):
+                lines, ok = self.run_probes(egress=net)
+                self.assertFalse(ok)
+                self.assertIn(f"probe container-{net}-tcp as root: reached", lines)
+
+
+# ---------------------------------------------------------------- the sessions
+
+class Clock:
+    """time.monotonic and time.sleep on a clock of the test's own."""
+
+    def __init__(self):
+        self.t = 1000.0
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def run_session_guard_misses(tree):
+    """Calls of run_session in tree that sign in outside StageB.sign_in: each as the
+    name of the function it is in. A call with login=False does not sign in."""
+    out = []
+    for f in ast.walk(tree):
+        if isinstance(f, ast.FunctionDef) and f.name != "sign_in":
+            for c in calls(f, "run_session"):
+                if not any(k.arg == "login" and isinstance(k.value, ast.Constant) and k.value.value is False
+                           for k in c.keywords):
+                    out.append(f.name)
+    return out
+
+
+def source_sign_ins(tree):
+    """The functions in tree that sign in through a client of their own: a source's
+    sign-in, whose cookies are kept."""
+    return [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
+            and any(c.args for c in calls(f, "sign_in"))]
+
+
+def source_sign_ins_not_kept(tree):
+    """Those of them that do not pass the client to keep_session."""
+    return [f.name for f in source_sign_ins(tree) if not list(calls(f, "keep_session"))]
+
+
+class Sessions(unittest.TestCase):
+    """Stage B's sign-ins: all of them under one budget over the run, the kept cookies
+    refreshed, and no sign-in in a copy's timed window."""
+
+    def setUp(self):
+        self.clock = Clock()
+        for target, name, value in ((B.time, "monotonic", self.clock.monotonic), (B.time, "sleep", self.clock.sleep),
+                                    (B, "say", lambda msg: None), (mf, "say", lambda msg: None),
+                                    (B, "note", lambda msg: None)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def stage(self):
+        st = B.StageB.__new__(B.StageB)
+        st.checks, st.samples, st.sign_ins, st.sources = [], [], [], {}
+        st.prof = types.SimpleNamespace(p={"session": {"login": {"http": {"path": "/in", "json": {"u": "x"}}},
+                                                       "steps": [{"path": "/a"}, {"path": "/w", "workspace": True}]}})
+        st.creds = {}
+        st.ws_index, st.ws_step = 2, {"path": "/w", "workspace": True}
+        return st
+
+    def fake_client(self, answers, sent):
+        """session_http.Client answering each request with the next of answers (a status,
+        or OSError), the last one again once they run out; sent gets the cookies of each."""
+        clock = self.clock
+
+        class FakeClient:
+            def __init__(cl, base_url, timeout=None):
+                cl.cookies, cl.origin = {}, base_url
+
+            def request(cl, method, path, body=None, headers=None):
+                clock.t += 0.1
+                sent.append(dict(cl.cookies))
+                a = answers.pop(0) if len(answers) > 1 else answers[0]
+                if a is OSError:
+                    raise OSError("refused")
+                if a == 200:
+                    cl.cookies["s"] = cl.cookies.get("s", "") + "+"   # a session renewed on each page
+                return a, [], b"", 1.0
+        return mock.patch.object(B.session_http, "Client", FakeClient)
+
+    # -- the budget
+
+    def test_the_windows_count_is_the_most_times_in_any_span(self):
+        self.assertEqual([B.most_in_window(t, 60.0) for t in ([], [5.0], [0.0, 30.0, 59.9], [0.0, 30.0, 60.0],
+                                                               [100.0, 0.0, 50.0, 90.0])], [0, 1, 3, 2, 3])
+
+    def test_sign_ins_wait_for_the_budget_so_the_run_stays_under_the_limit(self):
+        st, begun = self.stage(), []
+
+        def run_session(*a, **k):
+            begun.append(self.clock.t)
+            self.clock.t += 10.0   # a slow login: the budget counts from its end
+            return []
+        with mock.patch.object(B.session_http, "run_session", run_session):
+            for _ in range(7):
+                st.sign_in()
+        self.assertEqual(len(begun), 7)
+        self.assertEqual(len(st.sign_ins), 7)
+        self.assertLess(B.most_in_window(begun, B.SIGN_IN_LIMIT[1]), B.SIGN_IN_LIMIT[0])
+        # each sign-in begins a budget's span after the end of the one two before it
+        self.assertTrue(all(begun[i] - (begun[i - 2] + 10.0) >= B.SIGN_IN_BUDGET[1] for i in range(2, 7)))
+
+    def test_a_failed_sign_in_counts_too(self):
+        st = self.stage()
+        with mock.patch.object(B.session_http, "run_session", mock.Mock(side_effect=OSError("refused"))):
+            with self.assertRaises(OSError):
+                st.sign_in()
+        self.assertEqual(st.sign_ins, [self.clock.t])
+
+    def test_the_runs_sign_ins_are_checked_against_the_limit_and_reported(self):
+        for times, ok in (([0.0, 65.0, 130.0], True), ([0.0, 30.0, 59.0], False)):
+            with self.subTest(times=times), mock.patch.object(mf.StageA, "write_outputs", lambda self: None):
+                st = self.stage()
+                st.CHECK_IDS = B.CHECK_IDS_B
+                st.sign_ins = list(times)
+                st.write_outputs()
+                self.assertEqual([(c["ok"], c["sign_ins"]) for c in st.checks if c["check"] == "sign_ins_under_limit"],
+                                 [(ok, 3)])
+                self.assertEqual([x["count"] for x in st.samples if x["kind"] == "sign_ins"], [3])
+
+    def test_stage_b_signs_in_only_through_its_budget(self):
+        self.assertEqual(run_session_guard_misses(ast.parse(SRC)), [])
+        # the guard scans the real calls, and catches one that signs in on its own
+        self.assertGreaterEqual(sum(1 for _ in calls(ast.parse(SRC), "run_session")), 2)
+        bad = "def f():\n    session_http.run_session(p, u, c, client=x)\n"
+        self.assertEqual(run_session_guard_misses(ast.parse(bad)), ["f"])
+
+    def test_without_login_the_session_runs_its_steps_on_the_clients_cookies(self):
+        paths = []
+
+        class Recorder:
+            origin = "http://x"
+            cookies = {"s": "1"}
+
+            def request(self, method, path, body=None, headers=None):
+                paths.append(path)
+                return 200, [], b"", 1.0
+        prof = self.stage().prof.p
+        for login, want in ((True, ["/in", "/a", "/w"]), (False, ["/a", "/w"])):
+            with self.subTest(login=login):
+                paths.clear()
+                recs = B.session_http.run_session(prof, "http://x", {}, client=Recorder(), login=login)
+                self.assertEqual((paths, len(recs)), (want, len(want)))
+
+    # -- the kept cookies
+
+    def test_the_source_keeps_the_session_only_when_its_page_comes(self):
+        for answer, kept, cookies in ((200, True, {"s": "1+"}), (401, False, {"s": "1"}), (OSError, False, {"s": "1"})):
+            with self.subTest(answer=answer):
+                st, sent = self.stage(), []
+                src = B.Source("process")
+                src.cookies = {"s": "1"}
+                with self.fake_client([answer], sent):
+                    self.assertEqual(st.warm_source(src), kept)
+                self.assertEqual((sent, src.cookies), ([{"s": "1"}], cookies))
+
+    def test_after_a_sign_in_a_source_on_the_same_database_that_lost_its_session_takes_the_new_one(self):
+        for still_kept, want in ((True, {"s": "old"}), (False, {"s": "new"})):
+            with self.subTest(still_kept=still_kept):
+                st, warmed = self.stage(), []
+                shared, other = object(), object()
+                for name, pg, cookies in (("process", shared, {"s": "old"}), ("fc", shared, None),
+                                          ("fc_both", other, {"s": "own"})):
+                    src = st.sources[name] = B.Source(name)
+                    src.pg, src.cookies = pg, cookies
+                st.warm_source = lambda src: warmed.append(src.server) or still_kept
+                st.keep_session(st.sources["fc"], types.SimpleNamespace(cookies={"s": "new"}))
+                self.assertEqual(warmed, ["process"])
+                self.assertEqual([st.sources[n].cookies for n in ("process", "fc", "fc_both")],
+                                 [want, {"s": "new"}, {"s": "own"}])
+
+    def test_every_source_that_signs_in_keeps_its_session(self):
+        self.assertEqual(source_sign_ins_not_kept(ast.parse(SRC)), [])
+        self.assertEqual(len(source_sign_ins(ast.parse(SRC))), 3)
+        bad = "def f(self):\n    recs = self.sign_in(client)\n    src.cookies = dict(client.cookies)\n"
+        self.assertEqual(source_sign_ins_not_kept(ast.parse(bad)), ["f"])
+
+    # -- no sign-in in a timed window
+
+    def copy(self, alive=True):
+        c = B.Copy("cold", "dump", 1, 1)
+        c.server = types.SimpleNamespace(alive=lambda: alive)
+        return c
+
+    def test_the_page_time_is_the_first_page_on_the_kept_cookies_with_no_sign_in(self):
+        st, sent = self.stage(), []
+        st.sign_in = mock.Mock(side_effect=AssertionError("a sign-in in the window"))
+        src = B.Source("process")
+        src.cookies = {"s": "1"}
+        with self.fake_client([503, 401, 200], sent):
+            res = st.wait_page(self.copy(), self.clock.t + 120, src)
+        self.assertEqual((res["kept"], res["not_ok"], res["t"]), (1, 2, self.clock.t))
+        self.assertEqual(sent, [{"s": "1"}] * 3)
+        st.sign_in.assert_not_called()
+
+    def test_a_copy_that_lost_the_session_is_signed_in_only_after_its_window_and_has_no_page_time(self):
+        for page, answered in ((200, True), (500, False)):
+            with self.subTest(page=page):
+                st, sent, at = self.stage(), [], []
+                recs = [{}, {}, {"status": page, "items": None, "expect_status": 200, "expect_items": None}]
+                st.sign_in = lambda: at.append(self.clock.t) or recs
+                src = B.Source("process")
+                src.cookies = {"s": "1"}
+                deadline = self.clock.t + 5
+                with self.fake_client([401], sent):
+                    res = st.wait_page(self.copy(), deadline, src)
+                self.assertEqual((res["answered"], res["kept"], "t" in res), (answered, 0, False))
+                self.assertEqual(len(at), 1)
+                self.assertGreaterEqual(at[0], deadline)
+
+    def test_a_copy_that_never_answers_is_not_signed_in(self):
+        st = self.stage()
+        st.sign_in = mock.Mock(side_effect=AssertionError("a sign-in"))
+        src = B.Source("process")
+        src.cookies = {"s": "1"}
+        with self.fake_client([OSError], []):
+            res = st.wait_page(self.copy(), self.clock.t + 5, src)
+        self.assertEqual(res, {"answered": False, "not_ok": 0})
+
+
+# ---------------------------------------------------------------- the faults
+
+class Faults(unittest.TestCase):
+    """A copy or a copy's microVM left running fails copies_cleaned; a copy's route left
+    open fails copy_route_closed before anything is forked."""
+
+    def stage(self, fault):
+        st = B.StageB.__new__(B.StageB)
+        st.fault, st.fault_left_done, st.fault_route_done, st.fault_vm_done = fault, False, False, False
+        st.live, st.checks, st.samples = [], [], []
+        st.n = {"copies": 2}
+        st.prof = types.SimpleNamespace(p={})
+        st.creds = {}
+        st.private = tempfile.mkdtemp(prefix="mf-stage-b-fault.")
+        self.addCleanup(shutil.rmtree, st.private)
+        st.removed, st.written = [], []
+
+        def make_copy(server, method, rep, k):
+            c = B.Copy(server, method, rep, k)
+            st.live.append(c)
+            return c, "answered"
+
+        def remove_copy(c):
+            st.removed.append(c.name)
+            st.live.remove(c)
+        st.make_copy, st.remove_copy = make_copy, remove_copy
+        st.sources = {"process": B.Source("process")}
+        st.sources["process"].cookies = {"s": "1"}
+        st.write_test = lambda src, c1, c2: st.written.append((src.server, c1.name, c2.name))
+        st.cleanup_state = lambda: {"namespaces": sum(1 for c in st.live)}
+        for target, name in ((B, "say"), (mf, "say")):
+            p = mock.patch.object(target, name, lambda msg: None)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(B.session_http, "run_session", lambda *a, **k: [])
+        p.start()
+        self.addCleanup(p.stop)
+        return st
+
+    def results(self, st, cid):
+        return [c["ok"] for c in st.checks if c["check"] == cid]
+
+    def test_without_the_fault_every_copy_is_removed(self):
+        st = self.stage("")
+        st.fork_method("criu", "snap", 1)
+        self.assertEqual((st.removed, st.written, st.live), (["copy2", "copy1"], [("process", "copy1", "copy2")], []))
+        self.assertEqual(self.results(st, "copies_cleaned"), [True])
+        self.assertEqual(self.results(st, "source_still_serves"), [True])
+
+    def test_the_source_still_serves_on_its_kept_cookies_without_signing_in(self):
+        st = self.stage("")
+        seen = []
+
+        def run_session(*a, client=None, login=True, **k):
+            seen.append((login, dict(client.cookies)))
+            client.cookies["s"] = "renewed"
+            return []
+        with mock.patch.object(B.session_http, "run_session", run_session):
+            st.fork_method("cold", "snap", 1)
+        self.assertEqual(seen, [(False, {"s": "1"})])
+        self.assertEqual(st.sources["process"].cookies, {"s": "renewed"})
+
+    def test_a_copy_left_running_fails_copies_cleaned_and_stops_the_stage(self):
+        st = self.stage("copy_left")
+        st.fork_method("criu", "dump", 1)   # the fault waits for a method with a server of its own
+        self.assertEqual(st.live, [])
+        with self.assertRaises(mf.Abort):
+            st.fork_method("cold", "snap", 1)
+        self.assertEqual([c.name for c in st.live], ["copy2"])
+        self.assertTrue(st.live[0].left)
+        self.assertEqual(self.results(st, "copies_cleaned"), [True, False])
+
+    def test_a_copys_route_left_open_fails_before_anything_is_forked(self):
+        st = self.stage("copy_route_open")
+        sent = []
+
+        def netns(*args, check=True):
+            sent.append(args[0])
+            opened = "fault-open" in sent
+            out = GOOD_NET.replace("routes 0", "routes 1").replace("guard as written", "guard absent") if opened else GOOD_NET
+            return types.SimpleNamespace(stdout=out, stderr="", returncode=int(opened))
+        with mock.patch.object(B, "netns", netns), mock.patch.object(B.StageB, "start_forwarder") as fwd:
+            with self.assertRaises(mf.Abort):
+                B.StageB.make_copy(st, "cold", "dump", 1, 1)
+            fwd.assert_not_called()
+        self.assertEqual(sent, ["create", "fault-open", "check"])
+        self.assertEqual(self.results(st, "copy_route_closed"), [False])
+
+    def microvm_stage(self, fault):
+        """fork_method over fc_both copies whose microVMs are fake processes, removed by the
+        real remove_copy; cleanup_state counts the microVMs still running."""
+        st = self.stage(fault)
+        st.sources["fc_both"] = B.Source("fc_both", "mfbs1")
+        st.sources["fc_both"].cookies = {"s": "2"}
+        st.prof = types.SimpleNamespace(p={}, app_root=st.private, pg_root=st.private)
+        st.remove_copy = types.MethodType(B.StageB.remove_copy, st)
+        st.procs, st.killed = {}, []
+
+        class FakeProc:
+            def __init__(p, pid):
+                p.pid, p.running = pid, True
+
+            def poll(p):
+                return None if p.running else -9
+
+            def kill(p):
+                p.running = False
+
+            def wait(p):
+                return -9
+
+        def make_copy(server, method, rep, k):
+            c = B.Copy(server, method, rep, k)
+            c.server = B.MicroVM(c.ns, st.private, os.path.join(st.private, f"{c.name}.sock"), os.devnull)
+            c.server.proc = st.procs[c.ns] = FakeProc(900 + k)
+            st.live.append(c)
+            return c, "answered"
+        st.make_copy = make_copy
+        st.cleanup_state = lambda: {"microvms": sum(1 for p in st.procs.values() if p.running)}
+        for target, name, value in (
+                (B, "netns_pids", lambda ns: [p.pid for n, p in st.procs.items() if n == ns and p.running] + [50]),
+                (B, "netns", lambda *a, check=True: types.SimpleNamespace(stdout="dropped 0\n", stderr="", returncode=0)),
+                (B, "run", lambda *a, **k: types.SimpleNamespace(stdout="", stderr="", returncode=0)),
+                (B, "remove_tree", lambda path: None), (B.time, "sleep", lambda s: None),
+                (B, "in_netns", lambda ns: contextlib.nullcontext()),
+                (B.os, "kill", lambda pid, sig: st.killed.append(pid))):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return st
+
+    def test_without_the_fault_every_microvm_is_stopped(self):
+        st = self.microvm_stage("")
+        st.fork_method("fc_both", B.IN_VM, 1)
+        self.assertEqual([p.running for p in st.procs.values()], [False, False])
+        self.assertEqual(self.results(st, "copies_cleaned"), [True])
+
+    def test_a_microvm_left_running_fails_copies_cleaned_and_stops_the_stage(self):
+        st = self.microvm_stage("microvm_left")
+        with self.assertRaises(mf.Abort):
+            st.fork_method("fc_both", B.IN_VM, 1)
+        left = [ns for ns, p in st.procs.items() if p.running]
+        self.assertEqual(left, ["mfb2"])                      # the first copy removed
+        self.assertNotIn(902, st.killed)                      # nor killed with its namespace's processes
+        self.assertIn(50, st.killed)
+        self.assertEqual(st.live, [])
+        self.assertEqual(self.results(st, "copies_cleaned"), [False])
+        # once only: a later pair's microVMs are stopped
+        st.procs.clear()
+        st.fork_method("fc_both", B.IN_VM, 2)
+        self.assertEqual([p.running for p in st.procs.values()], [False, False])
+
+
+# ---------------------------------------------------------------- the words stage B writes
+
+with open(B.__file__) as _f:
+    SRC = _f.read()
+
+
+def neon_setup_labels():
+    """The commands setup-neon.sh records for a failed step (its `step "LABEL"` lines)."""
+    with open(os.path.join(SLICE, "guest", "setup-neon.sh")) as f:
+        return re.findall(r'^\s*step "([^"]+)"', f.read(), re.M)
+
+
+def net_check_lines():
+    """The lines net.sh check prints for its probes and controls, the Docker ones included
+    (which run only once Neon's compute image exists): each label with each outcome, the
+    container labels expanded over the networks their loop names."""
+    with open(os.path.join(SLICE, "guest", "net.sh")) as f:
+        whole = f.read()
+    # What check prints: its own branch and the Docker probes it calls.
+    src = (re.search(r"^docker_probes\(\) \{\n.*?^\}\n", whole, re.M | re.S).group(0)
+           + re.search(r"^  check\)\n.*?^    ;;\n", whole, re.M | re.S).group(0))
+    net = re.search(r"\blocal net=(\w+)", src).group(1)
+    nets = re.search(r'\bfor n in ([^;]+); do', src).group(1).replace('"$net"', net).split()
+    out = []
+    # published LABEL PORT is a control by that label; its own body's "$1" is not a label.
+    for kind, label in re.findall(r'(?:^|[;{]|then|else)\s*(?:PROBE_T=\d+ )?(probe|control|published) "?([A-Za-z0-9$-]+)"?',
+                                  src, re.M):
+        if label == "$1":
+            continue
+        for lab in ([label.replace("$n", n) for n in nets] if "$n" in label else [label]):
+            if kind == "probe":
+                out += [f"probe {lab} as {u}: {r}" for u in ("root", "app") for r in ("blocked", "reached")]
+            else:
+                out += [f"control {lab}: {r}" for r in ("answered", "no answer")]
+    # The lines it echoes itself, their variables left out.
+    out += [re.sub(r"\$\{[^}]*\}|\$\w+", "", s) for s in re.findall(r'\becho "([^"]*)"', src)]
+    return out
+
+
+def stage_b_literals():
+    """Every string in summary_b, the text of say()'s arguments, the kinds, ids, keyword
+    names and text values of the check() and sample() calls, the reasons and commands a
+    method that made no copy is reported with, the keys of the facts the rules return,
+    and the method and mode names samples carry, and every string of the lines stage B
+    adds to versions.txt."""
+    tree = ast.parse(SRC)
+    out = [n.value for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name in ("summary_b", "write_versions")
+           for n in ast.walk(f) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    out += [s for c in calls(tree, "say") for a in c.args for s in text_of(a)]
+    for c in calls(tree, "check", "sample", "drop_server", "drop_pairs"):
+        out += [s for a in c.args for s in text_of(a)]
+        out += [k.arg for k in c.keywords if k.arg] + [s for k in c.keywords for s in text_of(k.value)]
+    out += list(B.REASONS.values()) + list(B.COMMANDS.values()) + list(B.METHODS) + list(B.MODES_B)
+    out += list(B.SERVERS) + [B.IN_VM] + list(B.SERVER_COMMANDS.values())
+    out += [B.server_failure(sv, step)[0] for sv, step in B.SERVER_COMMANDS]
+    out += [B.FC_SOURCE_COMMAND, *B.NO_KVM, B.NEON_SETUP, B.neon_setup_command(None)]
+    out += [s for step in B.NEON_STEPS.values() for s in step]
+    out += [B.neon_setup_command(label) for label in neon_setup_labels()]
+    out += net_check_lines()
+    out += [k for facts in fact_sets() for k in facts]
+    out += [k for _, _, keys in splatted_sources(SRC) if isinstance(keys, list) for k in keys]
+    out += [B.public_reason(None), B.public_reason("unknown"), B.public_statement(None), B.public_statement("x y")]
+    out += list(B.CHECK_IDS_B)
+    return out
+
+
+def fact_sets():
+    """The facts each rule returns, with any arguments."""
+    return (B.copy_route_facts(GOOD_NET, 0)[1], B.restored_route_facts(GOOD_NET, 0)[1], B.own_database({}, {}, [], 0)[1],
+            B.isolation({}, {}, {}, {}, {}, {}, [])[1], B.leftovers([], [], 0, [], 0, 0, 0),
+            B.fork_facts(set(), set(), set(), [], []), B.reflinked("btrfs", 0, 0)[1], B.own_drives([], "/", [])[1],
+            B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1],
+            B.source_key(types.SimpleNamespace(neon=True)))
+
+
+# A facts name given to check() or sample() that is no rule's own result, and the rules
+# fact_sets() calls for it: a method's (cleanup_state returns leftovers') and the loop
+# variable over the source's rules.
+FACT_SOURCES = {"cleanup_state": ("leftovers",), "rule": ("app_user", "io_uring_off")}
+
+
+def splatted_sources(src):
+    """(function, name, source) for each **name given to a check() or sample() call in
+    src: the name of the call whose result the function assigns to it, the list of keys
+    of a dict literal or, for the function's own **keywords, the keyword names its callers
+    pass, "parameter" for another of its parameters, or None when nothing in the function
+    makes it."""
+    out = []
+    tree = ast.parse(src)
+    for f in ast.walk(tree):
+        if not isinstance(f, ast.FunctionDef):
+            continue
+        made = {}
+        for a in ast.walk(f):
+            if isinstance(a, ast.Assign):
+                v = a.value.value if isinstance(a.value, ast.Subscript) else a.value
+                for t in a.targets:
+                    for n in [t] if isinstance(t, ast.Name) else getattr(t, "elts", []):
+                        if not isinstance(n, ast.Name):
+                            continue
+                        if isinstance(v, ast.Call):
+                            g = v.func
+                            made[n.id] = g.attr if isinstance(g, ast.Attribute) else getattr(g, "id", None)
+                        elif isinstance(v, ast.Dict):
+                            made[n.id] = [k.value for k in v.keys if isinstance(k, ast.Constant)]
+        params = {x.arg for x in f.args.args + f.args.kwonlyargs}
+        if f.args.kwarg:
+            made[f.args.kwarg.arg] = [k.arg for c in calls(tree, f.name) for k in c.keywords if k.arg]
+        for c in calls(f, "check", "sample"):
+            for k in c.keywords:
+                if k.arg is None and isinstance(k.value, ast.Name):
+                    n = k.value.id
+                    out.append((f.name, n, made.get(n, "parameter" if n in params else None)))
+    return out
+
+
+def uncovered_splats(src):
+    """The facts given to check() or sample() in src whose keys no vocabulary test reads:
+    from a call that is not a rule fact_sets() calls (directly or by FACT_SOURCES), or
+    from nothing the function makes."""
+    covered = {c.func.attr for c in ast.walk(ast.parse(inspect.getsource(fact_sets)))
+               if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)}
+    return [(f, n, s) for f, n, s in splatted_sources(src)
+            if not isinstance(s, list) and s != "parameter" and not set(FACT_SOURCES.get(s, (s,))) <= covered]
+
+
+def summary_samples():
+    copy = {"page_ms": 900.0, "db_ms": 40.0, "files_ms": 3.2, "server_ms": 800.0, "session_kept": 1, "pss_mib": 120.5,
+            "memavailable_drop_mib": 150.0, "exclusive_bytes": 4e6, "fs_used_bytes": 5e6, "connections": 2}
+    fork = {"capture_ms": 300.0, "restore_ms": 200.0, "image_bytes": 9e7,
+            **B.fork_facts({1, 2}, {1}, {2, 3}, [10, 11], [11])}
+    extra = {"cold": {}, "criu": fork, "fc": {**fork, "paused_ms": 350.0}, "fc_both": {**fork, "paused_ms": 400.0}}
+
+    def copy_of(sv, m, k):
+        row = {"kind": "copy", "server": sv, "method": m, "rep": 1, "copy": k, **copy, **extra[sv]}
+        if m == B.IN_VM:
+            del row["db_ms"]
+        if m == B.NEON:
+            row.update(neon_branch_bytes=3e6, container_writable_bytes=1e5)
+        if (sv, m, k) == ("cold", "dump", 2):
+            # a copy that did not keep the session: it has no page's time
+            row["session_kept"] = 0
+            del row["page_ms"], row["server_ms"]
+        return row
+    return ([{"kind": "source", "server": sv, "tables": 9, "connections_held": 3} for sv in ("process", "fc", "fc_both")]
+            + [{"kind": "source", "server": sv, "method": B.NEON, "tables": 9, "connections_held": 2}
+               for sv in ("process", "fc")]
+            + [{"kind": "boot", "server": sv, "ready_ms": 5000.0} for sv in B.FC_SERVERS]
+            + [{"kind": "boot", "server": "fc", "method": B.NEON, "ready_ms": 5100.0},
+               {"kind": "neon_golden", "load_ms": 4000.0, "restore_errors": 1}]
+            + [{"kind": "unavailable", "server": sv, "method": B.NEON, "rep": 0, "copy": 0, "sqlstate": "none",
+                "reason": reason, "command": command}
+               for sv, (reason, command) in (("cold", (B.NEON_SETUP, B.neon_setup_command(None))),
+                                             ("criu", B.NEON_STEPS["source"]), ("fc", B.NEON_STEPS["up"]))]
+            + [copy_of(sv, m, k) for sv, m in B.PAIRS for k in (1, 2)]
+            + [{"kind": "unavailable", "server": "fc", "method": m, "rep": 0, "copy": 0, "sqlstate": "none",
+                "reason": B.NO_KVM[0], "command": B.NO_KVM[1]} for m in B.METHODS]
+            + [{"kind": "unavailable", "server": sv, "method": m, "rep": 1, "copy": 1, "sqlstate": "none",
+                "reason": B.server_failure(sv, step)[0], "command": B.server_failure(sv, step)[1]}
+               for sv, m, step in (("fc", "dump", "snapshot"), ("fc_both", B.IN_VM, "restore"))]
+            + [{"kind": "unavailable", "server": "cold", "method": "wal_log", "rep": 1, "copy": 1, "sqlstate": "55006",
+                "reason": B.public_reason("55006"), "command": B.public_command("wal_log", "55006", None)},
+               {"kind": "unavailable", "server": "cold", "method": "file_clone", "rep": 1, "copy": 1, "sqlstate": "none",
+                "reason": B.public_reason(None), "command": B.public_command("file_clone", None, None)}]
+            + [{"kind": "unavailable", "server": "criu", "method": "snap", "rep": 1, "copy": 1, "sqlstate": "none",
+                "reason": B.server_failure("criu", step)[0], "command": B.server_failure("criu", step)[1]}
+               for step in ("dump", "restore")]
+            + [{"kind": "isolation", "server": sv, "method": m, "rep": 1, "isolated": 1, "tables_written": 1}
+               for sv, m in B.PAIRS]
+            + [{"kind": "sign_ins", "count": 27, "most_in_window": 2, "window_s": 60.0, "limit": 3, "budget": 2,
+                "budget_window_s": 65.0}]
+            + [{"kind": "copy_end", "server": "cold", "method": "dump", "rep": 1, "copy": 1, "dropped_packets": 0},
+               {"kind": "copy_end", "server": "criu", "method": "snap", "rep": 1, "copy": 1, "dropped_packets": -1}])
+
+
+def stage_b_checks():
+    recs = check_records()
+    keys = {k: 1 for r in recs for k in r if k not in ("check", "ok")}
+    tree = ast.parse(SRC)
+    keys.update({k.arg: 1 for c in calls(tree, "check") for k in c.keywords if k.arg})
+    for facts in fact_sets():
+        keys.update(facts)
+    keys.update(method="file_clone", server="criu", step="restore")
+    return [{"check": cid, "ok": i % 2 == 0, **keys} for i, cid in enumerate(B.CHECK_IDS_B)]
+
+
+class DatabaseConditions(test_stage.Machine):
+    """Stage B's clusters are made as database-fork makes its own (README.md, Database
+    conditions); stage A's are proved unchanged in test_stage.py."""
+
+    def test_stage_b_runs_every_cluster_with_autovacuum_off_and_freezes_the_golden_copy(self):
+        prof = test_stage.make_profile(self.root, session={"steps": [{"workspace": True}]})
+        st = B.StageB(prof, "quick", "r1")
+        conf, settle = test_stage.made_cluster(self.root, st.pg)
+        self.assertEqual(conf, test_stage.REPLAY_CONF + "autovacuum = off\n")
+        self.assertEqual(settle, ["VACUUM (FREEZE, ANALYZE)", "CHECKPOINT"])
+
+
+class Vocabulary(unittest.TestCase):
+    VARIANTS = (("every kind of sample", summary_samples, stage_b_checks, "full"),
+                ("no samples and no checks", list, list, "quick"))
+
+    def test_every_sentence_of_the_summary_is_in_the_vocabulary(self):
+        root = tempfile.mkdtemp(prefix="mf-stage-b-summary.")
+        self.addCleanup(shutil.rmtree, root)
+        for i, (_, samples, checks, mode) in enumerate(self.VARIANTS):
+            with open(os.path.join(root, f"summary-{i}.md"), "w") as f:
+                f.write(B.summary_b(samples(), checks(), mode))
+        rc, out = vocab_files(root)
+        self.assertEqual(rc, 0, out)
+
+    def test_the_variants_run_every_line_of_the_summary_writer(self):
+        code = B.summary_b.__code__
+        codes = set(code_objects(code))
+        hit = set()
+
+        def tracer(frame, event, arg):
+            if frame.f_code not in codes:
+                return None
+            if event == "line":
+                hit.add(frame.f_lineno)
+            return tracer
+        old = sys.gettrace()
+        sys.settrace(tracer)
+        try:
+            for _, samples, checks, mode in self.VARIANTS:
+                B.summary_b(samples(), checks(), mode)
+        finally:
+            sys.settrace(old)
+        self.assertEqual(sorted(code_lines(code) - hit), [], "lines of summary_b no variant runs")
+
+    def test_every_fixed_string_stage_b_writes_is_in_the_vocabulary(self):
+        lits = stage_b_literals()
+        self.assertGreater(len(lits), 100)
+        root = tempfile.mkdtemp(prefix="mf-stage-b-literals.")
+        self.addCleanup(shutil.rmtree, root)
+        path = os.path.join(root, "strings.txt")
+        with open(path, "w") as f:
+            f.write("\n".join(lits) + "\n")
+        rc, out = vocab_files(path)
+        self.assertEqual(rc, 0, out)
+
+    def test_every_facts_given_to_a_check_or_sample_is_read_by_the_vocabulary_test(self):
+        # A rule whose facts no test read put words outside the vocabulary into
+        # checks.txt (no_maintenance's counts), and only a run on the VM found them.
+        self.assertGreaterEqual(len(splatted_sources(SRC)), 20)
+        self.assertEqual(uncovered_splats(SRC), [])
+        keys = {k for _, _, s in splatted_sources(SRC) if isinstance(s, list) for k in s}
+        self.assertIn("files_ms", keys)   # record_copy's callers' keywords
+        self.assertEqual(keys - set(stage_b_literals()), set())
+        bad = ("def f(self, where, **more):\n    ok, facts = new_rule()\n    extra = {'x': 1}\n"
+               "    self.check('c', ok, **where, **facts, **extra, **more, **unknown)\n"
+               "def g(self):\n    self.f({}, y_ms=1)\n")
+        self.assertEqual(uncovered_splats(bad), [("f", "facts", "new_rule"), ("f", "unknown", None)])
+        self.assertIn(("f", "extra", ["x"]), splatted_sources(bad))
+        self.assertIn(("f", "more", ["y_ms"]), splatted_sources(bad))
+
+    def test_the_network_check_lines_include_the_docker_probes(self):
+        # They run only where Neon's compute image exists, so no run without Neon puts
+        # them through the vocabulary check; a parse that missed them would hide that.
+        lines = set(net_check_lines())
+        for want in ("probe container-bridge-tcp as root: blocked",
+                     "probe container-mfprobe-lookup as root: blocked",
+                     "probe namespace-tcp as root: blocked",
+                     "control published-port: answered",
+                     "control bridge-published-port: answered",
+                     "docker probes: not run, though the Neon setup is done",
+                     "control namespace-forward: no answer",
+                     "control container-network: no answer",
+                     "probe public-v4-https as app: blocked",
+                     "rule set: as written by close"):
+            self.assertIn(want, lines)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

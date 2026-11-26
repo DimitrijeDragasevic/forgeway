@@ -4,7 +4,7 @@
 # the rules that accept or reject a run. Sourced, with SLICE set to this directory.
 
 # The machines this program's slices use; any other Lima machine is only counted.
-SLICE_VMS="mf-real-app mf-real-app-cd mf-database-fork mf-compute-fork mf-record-replay mf-browser-determinism"
+SLICE_VMS="mf-real-app mf-real-app-b mf-real-app-cd mf-database-fork mf-compute-fork mf-record-replay mf-browser-determinism"
 
 # Slice files, tracked and untracked but not ignored, NUL-separated, relative to SLICE.
 slice_files() { git -C "$SLICE" ls-files -z --cached --others --exclude-standard -- . | LC_ALL=C sort -zu; }
@@ -30,6 +30,13 @@ slice_hash() {
 tree_hash() {
   (cd "$1" && find . -type f ! -name .DS_Store ! -path '*/__pycache__/*' -print0 | LC_ALL=C sort -z \
     | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-64)
+}
+
+# neon_key S1_GUEST_DIR: the key of stage B's Neon setup (its marker in the VM), 16 hex
+# digits of the sha256 over what that setup copies into /opt/mf-neon and changes there:
+# guest/setup-neon.sh and slice 1's Neon stack. A change to either makes the setup run again.
+neon_key() {
+  { cat "$SLICE/guest/setup-neon.sh"; tree_hash "$1/neon"; } | shasum -a 256 | cut -c1-16
 }
 
 # The four names lists a stage writes (vm/names), in the order of its manifest.

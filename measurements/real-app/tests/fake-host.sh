@@ -12,11 +12,18 @@
 #   FAKE_SLICE      the slice copy (for the "slice changed during the run" scenario)
 #   FAKE_VM         stopped (default), running or absent: the VM before the run
 #   FAKE_LIMA       yq_fail, edit_fail or start_fail
-#   FAKE_SETUP      done (default), needed or fail
+#   FAKE_SETUP      done (default), needed, b_needed: only stage B's setup is needed,
+#                   fail, or fail_b: stage B's setup fails
 #   FAKE_INSTALL    reuse (default): install-needed answers current; needed: it answers
-#                   needed; crash: it fails as a crash would; fail: the install fails
-#   FAKE_NET        close_fail: closing the route fails; open: the route check fails
+#                   needed; crash: it fails as a crash would; fail: the install fails;
+#                   manifest_fail: recording the install's manifest fails
+#   FAKE_NET        close_fail: closing the route fails; open: the route check fails;
+#                   open_refused: net.sh open refuses (subject data found); left_open: the
+#                   route is open until the first close (a run cut off in a window)
 #   FAKE_BUSY       yes: an earlier stage unit is active
+#   FAKE_LEFT       run_folder: an earlier run's folder is in /var/lib/mf/run (its own
+#                   cleanup failed); as appdata.py does, net.sh open refuses while any run's
+#                   folder but its own is there, and as mf.py does, the scrub removes them
 #   FAKE_STAGE      ok (default), failed, planted, word, no_names, no_exit, foreign_exit, stray,
 #                   new_name: the catalog list gains a name the sample's leak-names.txt lacks,
 #                   interrupt: the stage keeps running and run.sh gets a TERM while it waits,
@@ -32,8 +39,12 @@
 #                   stage unit fails while it still runs (a stage unit that has ended
 #                   is gone: its stop exits 5); fault_close_fail: closing the route the fault left
 #                   open fails; fetch_fail: the VM cannot say whether a folder exists
+#                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails;
+#                   window_scrub_fail: the first scrub of the run fails
 #   FAKE_SCRUB      fail: every scrub fails
-#                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails
+#
+# Left in FAKE/state for the test: profile-at-install and profile-at-stage, the profile
+# folder's entries when the install unit and the stage unit start.
 set -uo pipefail
 me=$(basename "$0")
 st=$FAKE/state
@@ -48,7 +59,14 @@ if [[ ! -e $st/init ]]; then
     stopped) echo Stopped > "$st/vm-status" ;;
     running) echo Running > "$st/vm-status" ;;
   esac
-  if [[ ${FAKE_SETUP:-done} == "done" ]]; then mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"; fi
+  # The Neon setup's marker is keyed by run.sh (neon_key), so a run sets Neon up once.
+  case ${FAKE_SETUP:-done} in
+    done) mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2" "$VMD/var/lib/mf/setup-b-v4" ;;
+    b_needed) mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2" ;;
+  esac
+  if [[ ${FAKE_LEFT:-} == run_folder ]]; then
+    mkdir -p "$VMD/var/lib/mf/run/an-earlier-run"; echo "phase restore" > "$VMD/var/lib/mf/run/an-earlier-run/stdout"
+  fi
 fi
 
 # A VM path in the fake VM's folder; also maps the paths inside a shell string.
@@ -85,10 +103,11 @@ case $1 in
   list)
     if [[ $3 == *'{{.Name}}'* ]]; then
       [[ ${FAKE_SAMPLE:-} != failed ]] || exit 1
-      vm_name=${FAKE_VM_NAME:-mf-real-app}
-      if [[ ${FAKE_SAMPLE:-} == stopped ]]; then echo "$vm_name=Stopped"; else echo "$vm_name=$(status)"; fi
+      vm=${FAKE_VM_NAME:-$(cat "$st/vm-name" 2>/dev/null || echo mf-real-app)}
+      if [[ ${FAKE_SAMPLE:-} == stopped ]]; then echo "$vm=Stopped"; else echo "$vm=$(status)"; fi
       [[ ${FAKE_SAMPLE:-} != other ]] || echo "mf-database-fork=Running"
     else
+      echo "$4" > "$st/vm-name"   # list --format '{{.Status}}' VM: the run's VM
       status
     fi
     exit 0 ;;
@@ -108,22 +127,23 @@ shift 4; [[ ${1:-} == -- ]] && shift
 [[ $1 == sudo ]] && shift
 cmd=$1; shift
 
-# The stage unit: writes what mf.py stage-a (or stage_cd.py stage-c or stage-d) leaves
-# behind; stages C and D also leave a recording, the server's, a browser command's and
-# the database's output and the page list in the run's bulk folder, which only the VM's
-# scrub removes. The planted catalog name is put together
+# The stage unit: writes what mf.py stage-a (or stage_b.py stage-b, or stage_cd.py
+# stage-c or stage-d) leaves behind; stages C and D also leave a recording, the server's,
+# a browser command's and the database's output and the page list in the run's bulk
+# folder, which only the VM's scrub removes. The planted catalog name is put together
 # here, so that no slice file holds it and the tree scan stays clean.
 stage() {
   local line=$1 vr=$2 name run mode rc=0 out priv n planted=qzx letter
-  local re='stage-([acd]) /data/profile/([a-z0-9-]+) (full|quick) ([0-9a-z-]+)'
+  local re='stage-([abcd]) /data/profile/([a-z0-9-]+) (full|quick) ([0-9a-z-]+)'
   planted+=gadget; planted+=_ledger
   [[ $line =~ $re ]] || { echo "fake-host: stage line not understood" >&2; exit 96; }
   letter=$(tr '[:lower:]' '[:upper:]' <<<"${BASH_REMATCH[1]}")
   name=${BASH_REMATCH[2]} mode=${BASH_REMATCH[3]} run=${BASH_REMATCH[4]}
   out=$VMD/data/out/$name/$run priv=$VMD/data/private/$name/$run vr=$(map "$vr")
+  ls "$VMD/data/profile/$name" > "$st/profile-at-stage"
   mkdir -p "$out" "$priv/names" "$vr"
   echo "$letter" > "$st/stage-letter"
-  if [[ $letter != A ]]; then
+  if [[ $letter == C || $letter == D ]]; then
     mkdir -p "$priv.bulk/har/A"; echo '{}' > "$priv.bulk/har/A/r1.har"; echo 'listening' > "$priv.bulk/server-001.log"
     echo 'done' > "$priv.bulk/node-discover.log"; echo '[]' > "$priv.bulk/pages.json"; echo 'ready' > "$priv.bulk/postgres.log"
   fi
@@ -195,7 +215,15 @@ case $cmd in
         if [[ -e $st/hang-scrub ]]; then rm -f "$st/hang-scrub"; exec /bin/sleep 60; fi
         [[ ${FAKE_CLEANUP:-} != scrub_fail || ! -e $st/stage-time ]] || exit 1
         [[ ${FAKE_SCRUB:-} != fail ]] || exit 1
+        if [[ ${FAKE_CLEANUP:-} == window_scrub_fail && ! -e $st/scrub-failed ]]; then
+          touch "$st/scrub-failed"; exit 1
+        fi
+        # As mf.py's: every run's folder goes but that of the run it is given.
+        for d in "$VMD"/var/lib/mf/run/*; do [[ ! -e $d || ${d##*/} == "${4:-}" ]] || rm -rf "$d"; done
+        echo "$(date +%H:%M:%S) scrub installs: checked 0, removed with no manifest 0, removed as changed 0, kept 0"
         exit 0 ;;
+      uninstall) rm -rf "$VMD/data/app/$(basename "$4")"; exit 0 ;;
+      manifest) [[ ${FAKE_INSTALL:-} != manifest_fail ]] || exit 1; exit 0 ;;
       install-needed)   # 10 needed, 11 current, as mf.py answers
         case ${FAKE_INSTALL:-reuse} in
           reuse) exit 11 ;;
@@ -214,13 +242,37 @@ case $cmd in
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-cd-${BASH_REMATCH[1]}"
         echo "${BASH_REMATCH[1]}" >> "$st/setup-cd"
       fi
+      if [[ $2 == *setup-b.sh* ]]; then
+        [[ $2 == *"setup-b.sh ${MF_RUN_NAME:-} "* ]] || { echo "fake-host: stage B's setup got no run" >&2; exit 95; }
+        [[ ${FAKE_SETUP:-} != fail_b ]] || exit 1
+        mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-b-v4"
+      fi
+      if [[ $2 == *setup-neon.sh* ]]; then
+        # As setup-neon.sh does: the key it is given names the marker, and another key's
+        # marker is removed before anything else.
+        [[ $2 =~ setup-neon\.sh\ ([0-9a-f]{16})\  ]] || { echo "fake-host: the Neon setup got no key" >&2; exit 95; }
+        echo "${BASH_REMATCH[1]}" > "$st/setup-neon"
+        mkdir -p "$VMD/var/lib/mf"; rm -f "$VMD"/var/lib/mf/setup-b-neon-*
+        [[ ${FAKE_SETUP:-} != fail_neon ]] || exit 1
+        touch "$VMD/var/lib/mf/setup-b-neon-${BASH_REMATCH[1]}"
+      fi
       [[ ${FAKE_CLEANUP:-} != fault_close_fail || $2 != *"net.sh close"* ]] || exit 1
       exit 0
     fi
     case $2 in
-      state) echo closed ;;
-      open) : ;;
-      close) [[ ${FAKE_NET:-} != close_fail ]] || exit 1; [[ -z ${3:-} ]] || echo "window destinations 2" ;;
+      state) if [[ ${FAKE_NET:-} == left_open && ! -e $st/closed ]]; then echo open; else echo closed; fi ;;
+      open)
+        [[ ${FAKE_NET:-} != open_refused ]] || { echo "appdata databases 1" >&2; exit 1; }
+        for d in "$VMD"/var/lib/mf/run/*; do
+          [[ ! -e $d || (${3:-} == run && ${d##*/} == "${4:-}") ]] || { echo "appdata run-folders 1" >&2; exit 1; }
+        done ;;
+      close)
+        [[ ${FAKE_NET:-} != close_fail ]] || exit 1
+        touch "$st/closed"
+        if [[ -n ${3:-} ]]; then   # the window's record, as record_window writes it
+          mkdir -p "$(map "$3")"; : > "$(map "$3")/destinations.txt"; : > "$(map "$3")/lookups.txt"
+          echo "window destinations 2"
+        fi ;;
       check) echo "route closed: probes blocked 16"; [[ ${FAKE_NET:-} != open ]] ;;
       *) echo "fake-host: net.sh $2 is not handled" >&2; exit 97 ;;
     esac ;;
@@ -247,9 +299,20 @@ case $cmd in
         [[ ${FAKE_INSTALL:-} != fail ]] || exit 1
         a=("$@"); n=${#a[@]}   # ... mf.py install /data/profile/NAME RUN_NAME COMMIT fresh|reuse
         mkdir -p "$(dirname "$(map "$outfile")")" "$VMD/data/app/$(basename "${a[n-4]}")"
+        ls "$(map "${a[n-4]}")" > "$st/profile-at-install"
         echo "${a[n-2]} ${a[n-1]}" > "$st/install-args"   # the commit and fresh|reuse
         echo "10:00:00 install done" > "$(map "$outfile")" ;;
-      mf-stage-*) stage "${*: -1}" "$(dirname "$outfile")" ;;
+      mf-stage-*)
+        # Stage B's fault and server methods, as the unit's environment gives them; and
+        # slice 1's code, which stage B needs in the VM.
+        for a in "$@"; do
+          [[ $a != MF_FAULT=* ]] || echo "${a#MF_FAULT=}" > "$st/stage-fault"
+          [[ $a != MF_SERVERS=* ]] || echo "${a#MF_SERVERS=}" > "$st/stage-servers"
+          [[ $a != MF_NEON_KEY=* ]] || echo "${a#MF_NEON_KEY=}" > "$st/stage-neon-key"
+        done
+        [[ $unit != mf-stage-b-* || -s $VMD/opt/mf/s1/bench.py ]] \
+          || { echo "fake-host: stage B without slice 1's code is not understood" >&2; exit 96; }
+        stage "${*: -1}" "$(dirname "$outfile")" ;;
       *) echo "fake-host: unit $unit is not handled" >&2; exit 97 ;;
     esac ;;
   *) echo "fake-host: VM command $cmd is not handled" >&2; exit 97 ;;

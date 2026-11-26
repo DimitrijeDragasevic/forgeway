@@ -1,0 +1,2283 @@
+#!/usr/bin/env python3
+"""Stage B of the real-app measurement: copies of the whole running application, its
+server and its database, made while the source runs and holds database connections.
+Runs as root inside mf-real-app-b.
+
+  stage_b.py stage-b PROFILE_DIR MODE RUN_NAME   measure stage B (MODE quick or full);
+                                                 refuses to start unless the route is closed
+  stage_b.py scrub                               remove what stage B started, then what
+                                                 mf.py scrub removes
+
+The source is stage A's prepared database (a writable snapshot of its golden copy) and
+the application built from it, signed in once before any copy is made. Each copy runs
+in a network namespace of its own that has loopback only, so that it answers on the
+same address and port as the source and has no route out. Its database is made by one
+of slice 1's methods (measurements/database-fork, copied in by run.sh from a pinned
+commit): a database in the source's server (dump, wal_log, file_copy, file_clone),
+reached from the namespace through nsfwd.py, or a second server on a copy of the
+source's data directory (snap, cpreflink), started in the namespace. Its server is
+either a cold start of the application from a snapshot of the source's files, or the
+source's running server itself: CRIU dumps it while it keeps running and restores it in
+the copy's namespace, with the snapshot of the files in the place of the source's.
+
+Two more sources run the same application in Firecracker microVMs, each in a namespace
+of its own whose one other link leads to the microVM: one (fc) reaches the source's
+database server through a forwarder, the other (fc_both) holds its own database server
+on a copy of the golden data. A copy of either is a Full snapshot of the paused microVM
+with reflinks of its drives, restored in the copy's namespace; fc's copies take their
+database by each of slice 1's methods, fc_both's copies hold theirs in the snapshot.
+
+Last, the database by Neon (slice 1's Neon stack, set up for PostgreSQL 16 by
+setup-neon.sh): the source's database is loaded into Neon's main compute once; a
+process source (in a namespace of its own) and an fc source each run on a branch of it
+with a compute of their own; a copy's database is a branch of its source's timeline at
+the source's flush LSN with a compute of its own, reached through a forwarder, and its
+server is made by cold, criu or fc as above.
+
+Only fixed messages and numbers go to standard output; error text goes to the private
+notes.
+"""
+from __future__ import annotations
+
+import collections
+import contextlib
+import http.client
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import appdata  # noqa: E402
+import mf  # noqa: E402
+import nouring  # noqa: E402
+import nsfwd  # noqa: E402
+import session_http  # noqa: E402
+from mf import Abort, fingerprint, fmt, note, run, say, stats, table_in  # noqa: E402
+
+S1 = "/opt/mf/s1"            # slice 1's guest code, as run.sh copies it from the pinned commit
+PGB16 = "/opt/mf/pgb16"      # slice 1's PostgreSQL programs, as stage B runs them (guest/pgb16)
+COPY_SOCK = "/run/mfb-pg"    # one socket directory per copy of the source's server
+CRIU_IMG = "/dev/shm/mfb-criu"   # one CRIU image folder per copy, in memory
+CRIU_LOCK = "iptables"       # how CRIU holds the dumped connections still while it works
+DEADLINE_S = 120             # from the fork command to the signed-in page
+# An application may limit sign-ins, for example to 3 in 60 s. Stage B signs in at most
+# SIGN_IN_BUDGET[0] times in any SIGN_IN_BUDGET[1] seconds, counted over the whole run, so
+# that it stays under SIGN_IN_LIMIT, which the run's check reads.
+SIGN_IN_LIMIT = (3, 60.0)
+SIGN_IN_BUDGET = (2, 65.0)
+APP_USER = "mfapp"           # the application's user, as mf.as_app_user runs it
+MODES_B = {"quick": {"builds": 1, "restores": 2, "reps": 1, "copies": 2},
+           "full": {"builds": 1, "restores": 2, "reps": 5, "copies": 3}}
+PHASES_B = ("start", "build", "dump", "restore", "golden", "source", "microvms", "forks", "neon", "end")
+CHECK_IDS_B = (
+    "route_closed_start", "build_measured_in_run", "build_exit", "dump_present", "restore_exit", "restore_objects",
+    "schema_as_restored", "prepare_exit", "schema_after_prepare", "prepare_applied_all", "hook_keys_known",
+    "end_states_identical", "visitor_seeded", "session_steps",
+    "source_route_closed", "microvm_source_ready", "neon_source_ready", "source_app_user", "source_io_uring_off",
+    "source_holds_connections", "no_maintenance", "copy_route_closed", "method_outcome", "server_made", "copy_answered",
+    "restored_route_closed", "microvm_own_drives", "drives_reflinked", "copy_own_database",
+    "write_isolated", "source_still_serves", "copies_cleaned", "source_session_kept", "sign_ins_under_limit",
+    "outbound_as_expected", "forwarded_none", "route_closed_end", "run_completed",
+)
+# Slice 1's methods, in its order; checked against its bench.py when it is loaded.
+DB_METHODS = ("dump", "wal_log", "file_copy", "file_clone")
+CLUSTER_METHODS = ("snap", "cpreflink")
+METHODS = DB_METHODS + CLUSTER_METHODS
+IN_VM = "in_vm"              # fc_both's database: in the microVM's snapshot with its server
+NEON = "neon"                # a branch of the source's Neon timeline with a compute of its own
+NEON_SERVERS = ("cold", "criu", "fc")
+# How a copy's server is made: a cold start, CRIU's dump of the source and restore, or a
+# snapshot of a microVM source and restore: fc, whose database is forked by each of slice
+# 1's methods, and fc_both, whose database is inside the microVM.
+SERVERS = ("cold", "criu", "fc", "fc_both")
+FC_SERVERS = ("fc", "fc_both")
+PAIRS = (tuple((server, method) for server in ("cold", "criu", "fc") for method in METHODS) + (("fc_both", IN_VM),)
+         + tuple((server, NEON) for server in NEON_SERVERS))
+# Firecracker and its guest kernel as setup-b.sh installs them (slice 2's pinned versions).
+FC_BIN = "/opt/mf-fc/firecracker"
+FC_KERNEL = "/opt/mf-fc/vmlinux"
+FC_KERNEL_VERSION = "6.1.155"
+FC_ROOTFS = "/data/fc/rootfs.ext4"
+FC_CFG = "/mnt/mf-cfg"       # the configuration drive, as a microVM mounts it (setup-b.sh)
+FC_RUN = "/run/mfb-fc"       # the microVMs' API sockets
+FC_HOST = "172.16.0.1"       # the namespace's end of a microVM's link (netns-b.sh)
+FC_GUEST = "172.16.0.2"      # the microVM's end
+FC_RELAY_PORT = 3080         # where the microVM's relay to its application listens
+FC_MEM_MIB = {"fc": 768, "fc_both": 1024}
+FC_VCPUS = 2
+FC_BOOT_ARGS = "console=ttyS0 reboot=k panic=1 init=/sbin/mf-fc-boot"
+FC_DRIVES = {"fc": ("rootfs.ext4", "cfg.ext4", "app.ext4"), "fc_both": ("rootfs.ext4", "cfg.ext4", "app.ext4", "pg.ext4")}
+FC_READY_S = 300             # from a microVM source's start to its ready page
+# Slice 1's Neon stack as setup-neon.sh sets it up for PostgreSQL 16, with its storage on
+# the data disk; the images are the ones setup-neon.sh pulls.
+NEON_DIR = "/opt/mf-neon"
+NEON_ROOT = "/data/neon"
+
+
+def neon_mark(key):
+    """setup-neon.sh's marker for the key run.sh gives (MF_NEON_KEY, lib.sh's neon_key);
+    without a key of 16 hex digits, a path that never exists: Neon is then not set up."""
+    return f"/var/lib/mf/setup-b-neon-{key}" if re.fullmatch(r"[0-9a-f]{16}", key or "") else "/nonexistent/setup-b-neon"
+
+
+NEON_MARK = neon_mark(os.environ.get("MF_NEON_KEY"))
+NEON_FAILED = "/var/lib/mf/setup-neon-failed"   # the public command of the setup step that failed
+NEON_IMAGES = (("storage", "ghcr.io/neondatabase/neon@sha256:"
+                "7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f"),
+               ("PostgreSQL 16 compute", "ghcr.io/neondatabase/compute-node-v16@sha256:"
+                "b3e151661bd2ee11eb2843c8926001966cb23969227e9673c5f42fc3fbe14249"))
+NEON_USER = "cloud_admin"    # the computes' administrator and password, as slice 1's stack sets them
+NEON_SOURCES = {"cold": "neon-process", "criu": "neon-process", "fc": "neon-fc"}
+NEON_NS = {"neon-process": "mfbs3", "neon-fc": "mfbs4"}
+NEON_SETUP = "the Neon setup failed"
+# Each step of the Neon phase that can fail before a copy is made: its reason and command.
+NEON_STEPS = {"up": ("the Neon stack did not start", "docker compose -p mfneon up -d"),
+              "load": ("the source's database was not loaded into Neon",
+                       "pg_dump -Fc <source> | pg_restore -d <neon>"),
+              "source": ("the Neon source did not answer signed in",
+                         "POST /v1/tenant/<tenant>/timeline/, docker run built-compute")}
+# PostgreSQL's refusals that are a result, not a failure, by SQLSTATE: a template copy
+# while the source database has sessions (55006), and the clone setting, which a server
+# before version 18 does not know (42704).
+EXPECTED_REFUSALS = {"wal_log": ("55006",), "file_copy": ("55006",), "file_clone": ("42704", "55006")}
+REASONS = {"55006": "the source database is in use by other sessions",
+           "42704": "the server has no such setting"}
+# What each method runs, for a failure that is not a database error.
+COMMANDS = {"dump": "pg_dump -Fc <source> | pg_restore -d <copy> --no-owner --no-privileges",
+            "wal_log": "CREATE DATABASE <copy> TEMPLATE <source> STRATEGY WAL_LOG",
+            "file_copy": "CREATE DATABASE <copy> TEMPLATE <source> STRATEGY FILE_COPY",
+            "file_clone": "CREATE DATABASE <copy> TEMPLATE <source> STRATEGY FILE_COPY",
+            "snap": "btrfs subvolume snapshot <source> <copy>",
+            "cpreflink": "cp -a --reflink=always <source> <copy>",
+            NEON: "POST /v1/tenant/<tenant>/timeline/ at the source's flush LSN, docker run built-compute"}
+# What each server method runs, by step, for a step that failed.
+SERVER_COMMANDS = {("criu", "dump"): "criu dump --leave-running --tcp-established",
+                   ("criu", "restore"): "criu restore --restore-detached --tcp-established",
+                   ("fc", "snapshot"): "PATCH /vm Paused, PUT /snapshot/create Full, cp --reflink=always <drives>",
+                   ("fc", "restore"): "firecracker --api-sock <socket>, PUT /snapshot/load"}
+SERVER_TOOLS = {"criu": "CRIU", "fc": "Firecracker"}
+FC_SOURCE_COMMAND = "firecracker --api-sock <socket> --config-file <config>"
+NO_KVM = ("the machine has no /dev/kvm", "test -c /dev/kvm")
+FAULTS_B = ("copy_left", "copy_route_open", "microvm_left")
+_TOKEN = r"(?:[A-Z_]+|<copy>|<source>|=|file_copy_method|clone|copy)"
+PUBLIC_STATEMENT = re.compile(rf"{_TOKEN}(?: {_TOKEN})*")
+
+
+# ---------------------------------------------------------------- the rules, as pure functions
+
+def outcome_ok(method, ran, sqlstate):
+    """A method passes when it made a copy, or when PostgreSQL refused it with a refusal
+    that is a result for this method."""
+    return bool(ran) or sqlstate in EXPECTED_REFUSALS.get(method, ())
+
+
+def public_reason(sqlstate):
+    if sqlstate is None:
+        return "the method failed without a database error"
+    if sqlstate in REASONS:
+        return REASONS[sqlstate]
+    return f"SQLSTATE {sqlstate}" if re.fullmatch(r"[0-9A-Z]{5}", sqlstate) else "an unknown SQLSTATE"
+
+
+def public_statement(stmt):
+    """The statement that showed a refusal, with the copy's and the source's names
+    replaced and the owner left out; any other word withholds it."""
+    if not stmt:
+        return "none"
+    s = re.sub(r"\s+OWNER\s+\S+", "", stmt.strip())
+    s = re.sub(r'^CREATE DATABASE "[^"]*"', "CREATE DATABASE <copy>", s)
+    s = re.sub(r'TEMPLATE "[^"]*"', "TEMPLATE <source>", s)
+    s = " ".join(s.split())
+    return s if PUBLIC_STATEMENT.fullmatch(s) else "statement withheld"
+
+
+def public_command(method, sqlstate, stmt):
+    return public_statement(stmt) if sqlstate else COMMANDS[method]
+
+
+def page_ok(status, items, expect_status, expect_items):
+    return status == expect_status and (expect_items is None or items == expect_items)
+
+
+def most_in_window(times, window):
+    """The most of times (seconds) that fall in any span of window seconds."""
+    times = sorted(times)
+    return max((sum(1 for u in times[i:] if u - t < window) for i, t in enumerate(times)), default=0)
+
+
+def copy_route_facts(out, rc, taps=0):
+    """netns-b.sh check's output: the namespace has loopback as its only link (and, with
+    taps, a microVM's link), no route but that link's own, its rule set as written, and
+    every probe blocked."""
+    def num(key):
+        m = re.search(rf"^{key} (\d+)$", out, re.M)
+        return int(m.group(1)) if m else -1
+    facts = {"links": num("links"), "routes": num("routes"),
+             "guard": int(bool(re.search(r"^guard as written$", out, re.M))),
+             "probes_blocked": out.count(": blocked"), "probes_reached": out.count(": reached")}
+    ok = (rc == 0 and facts["links"] == 1 + taps and facts["routes"] == 0 and facts["guard"] == 1
+          and facts["probes_reached"] == 0 and facts["probes_blocked"] >= 2)
+    return ok, facts
+
+
+def restored_route_facts(out, rc):
+    """netns-b.sh restored's output: copy_route_facts' facts, still met after CRIU's restore
+    ran iptables in the copy's namespace, and the control on loopback answered."""
+    ok, facts = copy_route_facts(out, rc)
+    facts["control"] = int(bool(re.search(r"^control loopback: answered$", out, re.M)))
+    return ok and facts["control"] == 1, facts
+
+
+def own_database(copy_fp, source_fp, login_tables, own_connections):
+    """The copy holds the source's data as it was at the fork (the tables written by
+    logging in left out) and its server is connected to the copy's own database."""
+    keys = set(copy_fp) | set(source_fp)
+    differ = [t for t in keys if not table_in(t, login_tables) and copy_fp.get(t) != source_fp.get(t)]
+    ok = bool(source_fp) and not differ and own_connections >= 1
+    return ok, {"tables": len(keys), "tables_differing": len(differ), "own_connections": own_connections}
+
+
+def isolation(c1_before, c1_after, src_before, src_after, c2_before, c2_after, login_tables):
+    """A login through the first copy changed at least one table there, only tables the
+    profile lists as written by logging in, and none of those in the source or in the
+    second copy."""
+    changed = sorted(t for t in set(c1_before) | set(c1_after) if c1_before.get(t) != c1_after.get(t))
+    outside = [t for t in changed if not table_in(t, login_tables)]
+    in_source = [t for t in changed if src_before.get(t) != src_after.get(t)]
+    in_other = [t for t in changed if c2_before.get(t) != c2_after.get(t)]
+    ok = bool(changed) and not outside and not in_source and not in_other
+    return ok, {"tables_written": len(changed), "tables_outside_login": len(outside),
+                "tables_changed_in_source": len(in_source), "tables_changed_in_other_copy": len(in_other)}
+
+
+def leftovers(namespaces, entries, databases, procs, root_ns, app_uid, source_sid, images=(), source_ns=(),
+              containers=(), timelines=0):
+    """What of the copies is left, as counts: the copies' namespaces among namespaces,
+    their trees among the entries of the application's and the database's folders, their
+    CRIU images among images, the copies' databases, and among procs, each (command name,
+    uid, network namespace inode, session id, command line): database or application
+    processes outside the root namespace, application processes outside the source
+    server's session, microVMs and forwarders; the copies' Neon computes among the
+    container names, and their Neon timelines. The other sources' processes (in a
+    namespace of source_ns, or a forwarder to one of their namespaces) are not counted."""
+    procs = [p for p in procs if p[2] not in source_ns and "nsfwd.py mfbs" not in p[4]]
+    return {"namespaces": sum(1 for n in namespaces if re.fullmatch(r"mfb\d+", n)),
+            "trees": sum(1 for e in entries if re.fullmatch(r"copy\d+", e)),
+            "images": sum(1 for e in images if re.fullmatch(r"copy\d+", e)),
+            "databases": databases,
+            "outside_root_namespace": sum(1 for comm, uid, ns, _, _ in procs
+                                          if (comm == "postgres" or uid == app_uid) and ns != root_ns),
+            "app_processes_not_source": sum(1 for _, uid, _, sid, _ in procs if uid == app_uid and sid != source_sid),
+            "microvms": sum(1 for comm, *_ in procs if comm == "firecracker"),
+            "forwarders": sum(1 for *_, cmd in procs if "nsfwd.py" in cmd),
+            "neon_computes": sum(1 for n in containers if re.fullmatch(r"mfneon_c_copy\d+", n)),
+            "neon_timelines": timelines}
+
+
+def in_docker(cgroup):
+    """A process in a Docker container, by the text of its /proc/PID/cgroup: Neon's
+    processes, which leftovers leaves to the containers' own count."""
+    return bool(re.search(r"docker-[0-9a-f]{64}\.scope|/docker/[0-9a-f]{64}", cgroup))
+
+
+def cleaned(state):
+    """Nothing of a copy is left: every count is zero."""
+    return all(v == 0 for v in state.values())
+
+
+def parse_fi_du(text, column=1):
+    """The bytes btrfs filesystem du -s --raw prints, summed over its paths: exclusive
+    (column 1) or total (column 0)."""
+    total = 0
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0].isdigit() and parts[1].isdigit():
+            total += int(parts[column])
+    return total
+
+
+def reflinked(fs, total, exclusive):
+    """A microVM copy's drives are reflinks of the source's: they lie on btrfs, hold
+    data, and less than a tenth of it is theirs alone (a full copy holds all of it)."""
+    ok = fs == "btrfs" and exclusive * 10 < total
+    return ok, {"btrfs": int(fs == "btrfs"), "drive_bytes": total, "drive_exclusive_bytes": exclusive}
+
+
+def own_drives(links, copy_dir, expected):
+    """Of the files a microVM holds open (their paths), its drives (.ext4) are the
+    expected ones, each in the copy's own folder."""
+    drives = sorted({p[:-len(" (deleted)")] if p.endswith(" (deleted)") else p for p in links})
+    drives = [p for p in drives if p.endswith(".ext4")]
+    inside = [p for p in drives if os.path.dirname(p) == copy_dir]
+    ok = sorted(os.path.basename(p) for p in inside) == sorted(expected) and len(inside) == len(drives)
+    return ok, {"drives_open": len(drives), "drives_outside_copy": len(drives) - len(inside)}
+
+
+def fc_db_pairs(text):
+    """(local, peer) of each connection in `ss -Htn state established` output inside a
+    microVM's namespace that a microVM opened to the database's address there."""
+    out = set()
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0].isdigit() and parts[2] == f"{FC_HOST}:{mf.PGPORT}":
+            out.add((parts[2], parts[3]))
+    return out
+
+
+def backends_of(rows, pairs):
+    """Of rows (backend pid, client port) of a database server, the backends whose client
+    is the local end of one of the (local, peer) pairs."""
+    ports = {local.rpartition(":")[2] for local, _ in pairs}
+    return sorted(int(pid) for pid, port in rows if str(port) in ports)
+
+
+def server_failure(server, step):
+    """The reason and the command a failed step of a server method is reported with."""
+    kind = "fc" if server in FC_SERVERS else server
+    return f"{SERVER_TOOLS[kind]}'s {step} failed", SERVER_COMMANDS[(kind, step)]
+
+
+def fc_config(server):
+    """A microVM source's Firecracker configuration: drives by paths relative to its
+    folder (Firecracker's working directory), so that a copy restored in its own folder
+    opens its own; the link tap0 of its namespace."""
+    drives = [{"drive_id": name.split(".")[0], "path_on_host": name, "is_root_device": name == "rootfs.ext4",
+               "is_read_only": name == "cfg.ext4"} for name in FC_DRIVES[server]]
+    return {"boot-source": {"kernel_image_path": FC_KERNEL, "boot_args": FC_BOOT_ARGS},
+            "drives": drives,
+            "machine-config": {"vcpu_count": FC_VCPUS, "mem_size_mib": FC_MEM_MIB[server]},
+            "network-interfaces": [{"iface_id": "eth0", "guest_mac": "06:00:ac:10:00:02", "host_dev_name": "tap0"}]}
+
+
+def rotated(methods, rep):
+    """The methods in the order of repetition rep (from 1): each starts one later."""
+    k = (rep - 1) % len(methods)
+    return tuple(methods[k:]) + tuple(methods[:k])
+
+
+def source_key(src):
+    """The method a Neon source's checks and samples carry, beside its server."""
+    return {"method": NEON} if src.neon else {}
+
+
+def copy_pg(c):
+    """How a copy's database is reached: in the source's server under the copy's name,
+    in a server of the copy's own by its socket, in Neon at the copy's compute, or in the
+    copy's microVM."""
+    if c.method in DB_METHODS:
+        return PgAt(mf.SOCK, c.name)
+    if c.method in CLUSTER_METHODS:
+        return PgAt(f"{COPY_SOCK}/{c.name}", mf.DB)
+    if c.method == NEON:
+        return NeonPg(c.fork.target.server.port, mf.DB)
+    return PgAt(FC_GUEST, mf.DB, ns=c.ns)
+
+
+MAINTENANCE_COUNTS = ("autovacuum_on", "autovacuum_workers", "vacuums_running", "analyzes_running")
+
+
+def maintenance_state(pg):
+    """What could write to a live cluster's files in a copy's measured window, as counts:
+    whether autovacuum is on, its workers, and the VACUUM and ANALYZE commands running
+    (the views cover every database of the cluster)."""
+    r = pg.rows("SELECT current_setting('autovacuum'), "
+                "(SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'), "
+                "(SELECT count(*) FROM pg_stat_progress_vacuum), (SELECT count(*) FROM pg_stat_progress_analyze)",
+                db="postgres")[0]
+    return dict(zip(MAINTENANCE_COUNTS, (int(r[0] == "on"), int(r[1]), int(r[2]), int(r[3]))))
+
+
+def maintenance_facts(states):
+    """states: one maintenance_state per live cluster. Returns (ok, counts): ok when there
+    is a cluster and none has autovacuum on (it would start workers at any time) or
+    maintenance running (README.md, Database conditions)."""
+    facts = {"clusters": len(states), **{k: sum(s[k] for s in states) for k in MAINTENANCE_COUNTS}}
+    return len(states) >= 1 and not any(facts[k] for k in MAINTENANCE_COUNTS), facts
+
+
+def criu_dump_cmd(pid, img):
+    """CRIU's dump of the tree whose first process is pid, which keeps running, with its
+    established connections."""
+    return ["criu", "dump", "-t", str(pid), "-D", img, "-o", "dump.log", "-v4", "--leave-running",
+            "--tcp-established", "--network-lock", CRIU_LOCK]
+
+
+def criu_dump_env(base=None):
+    """The dump's environment: base (this process's by default) with CRIU's pagemap cache
+    off. CRIU 4.2 lists a process's MADV_GUARD_INSTALL guard areas after its last real
+    area, out of address order; with the cache on, its window over that last area (the
+    stack) walks on into them and stops at BUG_ON(start < low) (pagemap-cache.c:143)
+    whenever the stack starts in the first quarter of its 2 MiB window, which address
+    space randomization makes about one dump in four. Off, each area is read alone."""
+    return dict(os.environ if base is None else base, CRIU_PMC_OFF="1")
+
+
+def criu_restore_cmd(ns, copy_dir, live_dir, img, log_path, fd):
+    """CRIU's restore of a dump in network namespace ns, in a mount namespace of its own in
+    which the copy's files are where the source's are, with the copy's own log (open as
+    fd) in the place of the source's; returns once the tree runs."""
+    script = ('mount --bind "$1" "$2" && exec criu restore -D "$3" -o restore.log -v4 --restore-detached '
+              '--tcp-established --network-lock "$4" --inherit-fd "fd[$5]:$6"')
+    return ["ip", "netns", "exec", ns, "sh", "-c", script, "sh", copy_dir, live_dir, img, CRIU_LOCK, str(fd),
+            log_path.lstrip("/")]
+
+
+def ss_pairs(text, port, pids=None):
+    """(local, peer) of each connection in `ss -Htnp state established` output whose peer
+    port is port, of a process in pids when pids is given."""
+    out = set()
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or not parts[0].isdigit() or parts[3].rpartition(":")[2] != str(port):
+            continue
+        if pids is not None and not {int(x) for x in re.findall(r"pid=(\d+)", line)} & set(pids):
+            continue
+        out.add((parts[2], parts[3]))
+    return out
+
+
+def fork_facts(source_before, source_after, copy_after, backends_before, backends_after):
+    """What the connections do across a fork of the running server (CRIU or a microVM
+    snapshot): the source's connections to its database at the capture (each restored in
+    the copy with the same addresses), how many of them are still open in the copy once it
+    answered and how many it opened anew, and how many connections and database backends
+    the source still has from before the capture."""
+    return {"restored_connections": len(source_before),
+            "restored_still_open": len(source_before & copy_after),
+            "new_connections": len(copy_after - source_before),
+            "source_connections_kept": len(source_before & source_after),
+            "source_backends_before": len(backends_before),
+            "source_backends_kept": len(set(backends_before) & set(backends_after))}
+
+
+def ns_init(statuses):
+    """Of (pid, /proc/pid/status text), the pid that is the first process of its own
+    process ID namespace; None when there is none."""
+    for pid, text in statuses:
+        m = re.search(r"^NSpid:\s+(.*)$", text, re.M)
+        if m and len(m.group(1).split()) > 1 and m.group(1).split()[-1] == "1":
+            return pid
+    return None
+
+
+def restored_init(pids, proc="/proc"):
+    """Of the processes pids (a copy's network namespace), the first process of a process ID
+    namespace of its own: the restored server's SERVER_INIT shell, which runs as root, so
+    no process is left out by its user."""
+    statuses = []
+    for pid in pids:
+        with contextlib.suppress(OSError), open(f"{proc}/{pid}/status") as f:
+            statuses.append((pid, f.read()))
+    return ns_init(statuses)
+
+
+# ---------------------------------------------------------------- the machine
+
+@contextlib.contextmanager
+def in_netns(name):
+    """The calling thread in network namespace name (or the one a path names, such as
+    ROOT_NS); the processes it starts are there too."""
+    own = os.open("/proc/thread-self/ns/net", os.O_RDONLY)
+    target = os.open(name if name.startswith("/") else f"/run/netns/{name}", os.O_RDONLY)
+    try:
+        nsfwd.setns(target)
+        try:
+            yield
+        finally:
+            nsfwd.setns(own)
+    finally:
+        os.close(own)
+        os.close(target)
+
+
+ROOT_NS = "/proc/1/ns/net"
+
+
+def netns(*args, check=True):
+    return run(["bash", f"{HERE}/netns-b.sh", *args], capture=True, check=check)
+
+
+def netns_list():
+    r = run(["ip", "netns", "list"], capture=True, check=False)
+    return [line.split()[0] for line in r.stdout.splitlines() if line.strip()]
+
+
+def netns_pids(name):
+    r = run(["ip", "netns", "pids", name], capture=True, check=False)
+    return [int(x) for x in r.stdout.split() if x.isdigit()]
+
+
+def meminfo_available():
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    raise RuntimeError("no MemAvailable")
+
+
+def fs_used(path="/data"):
+    st = os.statvfs(path)
+    return (st.f_blocks - st.f_bfree) * st.f_frsize
+
+
+def pss_bytes(pids):
+    total = 0
+    for pid in set(pids):
+        try:
+            with open(f"/proc/{pid}/smaps_rollup") as f:
+                for line in f:
+                    if line.startswith("Pss:"):
+                        total += int(line.split()[1]) * 1024
+        except OSError:
+            pass
+    return total
+
+
+def exclusive_bytes(paths):
+    paths = [p for p in paths if os.path.exists(p)]
+    if not paths:
+        return 0
+    return parse_fi_du(run(["btrfs", "filesystem", "du", "-s", "--raw", *paths], capture=True).stdout)
+
+
+def is_subvolume(path):
+    """A btrfs subvolume's top directory has inode 256."""
+    return os.path.isdir(path) and not os.path.islink(path) and os.lstat(path).st_ino == 256
+
+
+def remove_tree(path):
+    if is_subvolume(path):
+        mf.btrfs_delete(path)
+    elif os.path.isdir(path):
+        shutil.rmtree(path)
+
+
+def processes():
+    """(pid, command name, uid) of every process."""
+    out = []
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/comm") as f:
+                    comm = f.read().strip()
+                out.append((int(d), comm, os.stat(f"/proc/{d}").st_uid))
+            except OSError:
+                pass
+    return out
+
+
+def cmdline(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return f.read().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def open_files(pid):
+    """The paths of the files process pid holds open."""
+    out = []
+    with contextlib.suppress(OSError):
+        for fd in os.listdir(f"/proc/{pid}/fd"):
+            with contextlib.suppress(OSError):
+                out.append(os.readlink(f"/proc/{pid}/fd/{fd}"))
+    return out
+
+
+def fs_type(path):
+    return run(["stat", "-f", "-c", "%T", path], capture=True).stdout.strip()
+
+
+def make_ext4(src_dir, img, spare_mib):
+    """An ext4 image of the tree src_dir, with room for its files (each rounded up to a
+    block) and spare_mib more, and inodes for every entry."""
+    size = entries = 0
+    for root, dirs, files in os.walk(src_dir):
+        for name in dirs + files:
+            entries += 1
+            with contextlib.suppress(OSError):
+                st = os.lstat(os.path.join(root, name))
+                size += max(st.st_blocks * 512, (st.st_size + 4095) // 4096 * 4096)
+    mib = size * 5 // 4 // 2**20 + spare_mib
+    run(["mkfs.ext4", "-q", "-F", "-N", str(entries * 5 // 4 + 4096), "-d", src_dir, img, f"{mib}M"], capture=True)
+
+
+class UnixHTTP(http.client.HTTPConnection):
+    """HTTP over a Unix socket: Firecracker's API."""
+
+    def __init__(self, path, timeout=60):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(self.unix_path)
+        self.sock = s
+
+
+class MicroVM:
+    """One Firecracker process in network namespace ns, working in folder cwd, with its
+    API on sock; its console and its own log go to console."""
+
+    def __init__(self, ns, cwd, sock, console):
+        self.ns, self.cwd, self.sock, self.console = ns, cwd, sock, console
+        self.proc = None
+
+    def start(self, *args):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.sock)
+        with open(self.console, "a") as log:
+            # ip netns exec runs Firecracker in place of itself: the process is Firecracker.
+            self.proc = subprocess.Popen(["ip", "netns", "exec", self.ns, FC_BIN, "--api-sock", self.sock, *args],
+                                         cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                         start_new_session=True)
+        for _ in range(1000):
+            if os.path.exists(self.sock) or self.proc.poll() is not None:
+                break
+            time.sleep(0.002)
+        if not os.path.exists(self.sock):
+            raise RuntimeError("Firecracker did not open its API socket")
+
+    def api(self, method, path, body):
+        conn = UnixHTTP(self.sock)
+        try:
+            conn.request(method, path, json.dumps(body), {"Content-Type": "application/json", "Accept": "application/json"})
+            r = conn.getresponse()
+            data = r.read()
+        finally:
+            conn.close()
+        if r.status != 204:
+            note(f"Firecracker {method} {path}: {r.status} {data[-1000:]!r}")
+            raise RuntimeError("Firecracker refused a call")
+
+    @property
+    def pid(self):
+        return self.proc.pid if self.proc else None
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                self.proc.kill()
+            self.proc.wait()
+        self.proc = None
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.sock)
+
+
+class Source:
+    """What the copies are made from: the process source (cold and criu), whose database
+    server fc's source shares, or a microVM source (fc, fc_both) in namespace ns."""
+
+    def __init__(self, server, ns=None, neon=False):
+        self.server, self.ns, self.neon = server, ns, neon
+        self.vm = self.pg = self.fp = self.cookies = self.dir = None
+        self.srv = self.live = self.nfork = None   # a process source's server and folder; a Neon source's branch
+        self.db_port = mf.PGPORT                    # where, from the root namespace, its database answers
+        self.fwds = []
+
+
+class NeonPg:
+    """psql over TCP as Neon's administrator to a compute's port: enough for mf.fingerprint
+    and for counting connections."""
+
+    def __init__(self, port, db):
+        self.port, self.db = port, db
+
+    def rows(self, sql, db=None):
+        r = run([f"{mf.PGBIN}/psql", "-h", "127.0.0.1", "-p", str(self.port), "-U", NEON_USER, "-d", db or self.db,
+                 "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], capture=True, input=sql, check=False,
+                env=dict(os.environ, PGPASSWORD=NEON_USER))
+        if r.returncode != 0:
+            note("psql failed: " + (r.stderr or "")[-1000:])
+            raise RuntimeError("psql failed")
+        return [line.split("\t") for line in r.stdout.splitlines() if line]
+
+
+class PgAt:
+    """psql as postgres through a socket directory, as mf.Pg runs it, or over TCP to a
+    microVM's server from its namespace ns: enough for mf.fingerprint and for counting
+    connections."""
+
+    def __init__(self, sock, db, ns=None):
+        self.sock, self.db, self.ns = sock, db, ns
+
+    def rows(self, sql, db=None):
+        pre = ["ip", "netns", "exec", self.ns] if self.ns else []
+        r = run([*pre, "runuser", "-u", "postgres", "--", f"{mf.PGBIN}/psql", "-h", self.sock, "-p", str(mf.PGPORT),
+                 "-d", db or self.db, "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], capture=True, input=sql, check=False)
+        if r.returncode != 0:
+            note("psql failed: " + (r.stderr or "")[-1000:])
+            raise RuntimeError("psql failed")
+        return [line.split("\t") for line in r.stdout.splitlines() if line]
+
+
+class Driver:
+    """Slice 1's driver connection, as stage B gives it to bench.py: a copy's database is
+    owned by the application's role; on a server before 18, which copies files only one
+    way, the setting for that way is not sent (the clone setting is, so that the server
+    answers for it); the last statement and its SQLSTATE are kept for the report."""
+
+    def __init__(self, conn, major):
+        self.conn, self.major = conn, major
+        self.last = self.sqlstate = None
+
+    def execute(self, sql, params=None):
+        if self.major < 18 and " ".join(sql.split()) == "SET file_copy_method = copy":
+            return None
+        if re.match(r'CREATE DATABASE "copy\d+"', sql):
+            sql = f"{sql} OWNER {mf.ROLE}"
+        self.last, self.sqlstate = sql, None
+        try:
+            return self.conn.execute(sql, params)
+        except Exception as e:
+            self.sqlstate = getattr(e, "sqlstate", None) or "unknown"
+            raise
+
+    def close(self):
+        self.conn.close()
+
+
+def load_slice1():
+    if S1 not in sys.path:
+        sys.path.insert(0, S1)
+    import bench as B  # noqa: E402
+    import common as C  # noqa: E402
+    if tuple(B.DB_METHODS) != DB_METHODS or tuple(B.CLUSTER_METHODS) != CLUSTER_METHODS:
+        raise RuntimeError("slice 1's methods are not the ones stage B reports")
+    return C, B
+
+
+def make_bench(pg_root, logs, password):
+    """Slice 1's Bench, made without its constructor (which sets up its own subject), for
+    the source's server: its forks go beside the source's data directory, each copy's
+    server listens on the source's port inside the copy's namespace, and the first answer
+    is a fresh connection as the application's role over TCP, in the namespace the
+    calling thread is in."""
+    import psycopg
+    C, B = load_slice1()
+    C.DB, C.PGBIN = mf.DB, PGB16
+    b = B.Bench.__new__(B.Bench)
+    b.src = C.Server(mf.PGPORT, host=mf.SOCK, user="postgres")
+    b.src_dir, b.forks_dir, b.logs = f"{pg_root}/bsrc", pg_root, logs
+    b.forks, b.next_port = [], mf.PGPORT
+    conn = psycopg.connect(host=mf.SOCK, port=mf.PGPORT, dbname="postgres", user="postgres", autocommit=True)
+    b.driver = Driver(conn, conn.info.server_version // 10000)
+    app_first_answer(C, password)
+    return C, b
+
+
+def app_first_answer(C, password):
+    """Slice 1's first answer, for a copy's database (a target named copyN): a fresh
+    connection as the application's role over TCP, in the namespace the calling thread is
+    in. Any other target (Neon's own computes) is answered as slice 1 answers it."""
+    original = C.first_answer
+    if getattr(original, "mf_app", False):
+        return
+
+    def first_answer(t, deadline_ns, alive=None, sql=None):
+        if not re.fullmatch(r"copy\d+", t.name or ""):
+            return original(t, deadline_ns, alive=alive, **({} if sql is None else {"sql": sql}))
+        tcp = C.Target(C.Server(t.server.port, host="127.0.0.1", user=mf.ROLE, password=password), t.db, t.name)
+        return original(tcp, deadline_ns, alive=alive, sql="SELECT 1")
+    first_answer.mf_app = True
+    C.first_answer = first_answer
+
+
+def load_neon(password):
+    """Slice 1's common.py and neon.py, pointed at the stack setup-neon.sh set up: PostgreSQL
+    16, its storage on this VM's data disk, the application's database name."""
+    C, _ = load_slice1()
+    C.DB, C.PGBIN, C.MNT = mf.DB, PGB16, "/data"
+    import neon as N  # noqa: E402
+    N.PG_VERSION, N.ROOT, N.COMPOSE_DIR, N.DB = "16", NEON_ROOT, NEON_DIR, mf.DB
+    app_first_answer(C, password)
+    return C, N
+
+
+def neon_env(N, out):
+    """Slice 1's NeonEnv, whose compose runs in NEON_DIR and skips the build (setup-neon.sh
+    built the compute image while the route was open), and whose up leaves the working
+    folder as it was."""
+    class Env(N.NeonEnv):
+        def compose(self, *args, check=True):
+            if args[:1] == ("build",):
+                return subprocess.CompletedProcess(list(args), 0, "", "")
+            r = subprocess.run(["docker", "compose", "-p", N.PROJECT, *args], cwd=NEON_DIR, capture_output=True,
+                               text=True, timeout=3600, env=dict(os.environ, PG_VERSION=N.PG_VERSION))
+            if check and r.returncode:
+                note(f"docker compose {args[:1]} failed: {(r.stderr or '')[-1000:]}")
+                raise RuntimeError("docker compose failed")
+            return r
+
+        def up(self, b=None):
+            cwd = os.getcwd()
+            try:
+                return super().up(b)
+            finally:
+                os.chdir(cwd)
+    return Env(out, {})
+
+
+def neon_setup_command(text):
+    """The command setup-neon.sh wrote for the step that failed, when it is one of its
+    public commands' shape; else the script."""
+    text = (text or "").strip()
+    return text if re.fullmatch(r"[A-Za-z0-9 ./@:_-]{1,100}", text) else "bash /opt/mf/setup-neon.sh"
+
+
+def server_env(prof, sec, db=mf.DB, db_host="127.0.0.1"):
+    """The application's environment as stage A gives it."""
+    return mf.app_env(prof, "start", sec, db=db, db_host=db_host)
+
+
+# Every server's first process: a shell that stays root, starts the application as its
+# user and waits for it. CRIU takes a dumped namespace's /proc through that process, and a
+# process without privilege cannot mount the one that belongs to its namespace.
+SERVER_INIT = ["sh", "-c", '"$@" & wait "$!"', "sh"]
+
+
+def server_command(prof, here=HERE):
+    """Every stage B server's command, so that every source and every cold copy runs as the
+    same tree: nouring.py (here, its folder), because CRIU cannot dump a process that holds
+    an io_uring; SERVER_INIT, as root; and under it the application's start command as its
+    user."""
+    return [sys.executable, "-I", f"{here}/nouring.py", *SERVER_INIT, *mf.as_app_user(mf.app_command(prof, "start"))]
+
+
+def io_uring_off(facts):
+    """A source's server runs as every source's does: at least one process, every one under
+    nouring.py's filter, and no io_uring held. facts is nouring.report's, or None when no
+    report came."""
+    if facts is None:
+        return False, {"processes": 0, "filtered": 0, "io_uring": -1, "disabled": "not reported"}
+    ok = facts["processes"] >= 1 and facts["filtered"] == facts["processes"] and facts["io_uring"] == 0
+    return ok, {k: facts[k] for k in ("processes", "filtered", "io_uring", "disabled")}
+
+
+def app_user(facts):
+    """A source's server runs as SERVER_INIT makes it: its first process alone as root, and
+    at least one other, every one as the application's user. facts is nouring.report's, or
+    None when no report came."""
+    if facts is None:
+        return False, {"root": -1, "user": -1, "other": -1}
+    ok = facts["root"] == 1 and facts["user"] >= 1 and facts["other"] == 0
+    return ok, {k: facts[k] for k in ("root", "user", "other")}
+
+
+def app_uid():
+    return pwd.getpwnam(APP_USER).pw_uid
+
+
+def parse_io_uring_report(text):
+    """The last report fc-init.sh wrote to a microVM's console, as nouring.report's facts,
+    or None."""
+    for line in reversed(text.splitlines()):
+        parts = line.strip().split()
+        if parts[:1] == [nouring.REPORT_PREFIX]:
+            try:
+                kv = dict(p.split("=", 1) for p in parts[1:])
+                return {k: kv[k] if k == "disabled" else int(kv[k]) for k in nouring.REPORT_KEYS}
+            except (KeyError, ValueError):
+                return None
+    return None
+
+
+def fc_cfg_files(prof, sec, server, app_root):
+    """The text files of a microVM source's configuration drive, as fc-init.sh reads them:
+    the server's environment and command NUL-separated (its database at the namespace's
+    end of the link for fc, inside the microVM for fc_both), the folders (the application's,
+    its user's run-time home and temporary folder) and the role."""
+    env = server_env(prof, sec, db_host=FC_HOST if server == "fc" else "127.0.0.1")
+    return {"env": "".join(f"{k}={v}\0" for k, v in env.items()),
+            "argv": "".join(f"{a}\0" for a in server_command(prof, here=FC_CFG)),
+            "app_dir": app_root, "home": env["HOME"], "tmp": env["TMPDIR"], "role": server, "pgbin": mf.PGBIN}
+
+
+class SourceServer(mf.Server):
+    """The source's server as stage A starts it, but in a process ID namespace of its own
+    whose first process (SERVER_INIT) leads its own session, so that CRIU can dump its whole
+    tree while it runs and restore it beside it in a new namespace. unshare gets no
+    --kill-child: the parent-death signal it sets would pass to the first process, CRIU
+    would restore it with the copy, and the copy's first process would be killed as soon as
+    CRIU exits. stop() ends the namespace instead. A second source (Neon's) runs from a
+    folder of its own, live."""
+    live = None
+
+    def start(self):
+        self.logf = open(self.logpath, "w")
+        cmd = ["unshare", "--pid", "--fork", "--", "setsid", *server_command(self.prof)]
+        self.t0 = time.monotonic()
+        self.proc = subprocess.Popen(cmd, cwd=self.live or f"{self.prof.app_root}/live", env=server_env(self.prof, self.sec),
+                                     stdin=subprocess.DEVNULL, stdout=self.logf, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+        self.init = None
+
+    def init_pid(self):
+        """The namespace's first process, by its number outside the namespace, once it
+        leads its own session."""
+        for _ in range(500):
+            try:
+                with open(f"/proc/{self.proc.pid}/task/{self.proc.pid}/children") as f:
+                    kids = [int(x) for x in f.read().split()]
+                if kids and os.getsid(kids[0]) == kids[0]:
+                    self.init = kids[0]
+                    return self.init
+            except OSError:
+                pass
+            time.sleep(0.01)
+        raise RuntimeError("the source's namespace has no first process that leads its session")
+
+    def pids(self):
+        """The processes of the source's tree."""
+        return [pid for pid, _, _ in processes() if self.init and _sid(pid) == self.init]
+
+    def stop(self):
+        # The first process of a process ID namespace takes the whole namespace with it.
+        if getattr(self, "init", None):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(self.init, signal.SIGKILL)
+        if self.live is None:
+            super().stop()
+            return
+        # A second source: its own processes only (mf.Server.stop ends every process of
+        # the application's user, the first source's too).
+        if self.proc is not None and self.proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                self.proc.kill()
+        if self.proc is not None:
+            self.proc.wait()
+        if getattr(self, "logf", None):
+            self.logf.close()
+        self.proc = self.logf = None
+
+
+def _sid(pid):
+    try:
+        return os.getsid(pid)
+    except OSError:
+        return -1
+
+
+class RestoredServer:
+    """A copy's server restored by CRIU, known by the first process of its namespace."""
+
+    def __init__(self, init):
+        self.init = init
+
+    def alive(self):
+        try:
+            with open(f"/proc/{self.init}/stat") as f:
+                return f.read().rpartition(")")[2].split()[0] != "Z"
+        except OSError:
+            return False
+
+    def stop(self):
+        # The first process of a process ID namespace takes the whole namespace with it.
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(self.init, signal.SIGKILL)
+
+
+class CopyServer:
+    """The application from a copy of the source's files, with its database named db; its
+    stop ends its own process group only."""
+
+    def __init__(self, prof, sec, cwd, db, logpath):
+        self.prof, self.sec, self.cwd, self.db, self.logpath = prof, sec, cwd, db, logpath
+        self.proc = self.logf = None
+
+    def start(self):
+        env = server_env(self.prof, self.sec, db=self.db)
+        self.logf = open(self.logpath, "w")
+        self.proc = subprocess.Popen(server_command(self.prof), cwd=self.cwd, env=env,
+                                     stdout=self.logf, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+                self.proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait()
+            except ProcessLookupError:
+                pass
+        if self.logf:
+            self.logf.close()
+        self.proc = self.logf = None
+
+
+class Copy:
+    def __init__(self, server, method, rep, k):
+        self.server_method, self.method, self.rep, self.k = server, method, rep, k
+        self.name, self.ns = f"copy{k}", f"mfb{k}"
+        self.fork = self.server = self.pg = self.fp = None
+        self.fwds = []
+        self.left = False
+
+
+# ---------------------------------------------------------------- stage B
+
+class StageB(mf.StageA):
+    PHASES = PHASES_B
+    CHECK_IDS = CHECK_IDS_B
+    CONDITIONS = mf.COPY_COST
+    neon = None   # slice 1's Neon stack, while the Neon phase runs
+
+    def __init__(self, prof, mode, run_name, fault="", servers=None):
+        super().__init__(prof, mode, run_name)
+        self.n = MODES_B[mode]
+        self.fault = fault
+        self.fault_route_done = self.fault_left_done = self.fault_vm_done = False
+        self.pairs = tuple(p for p in PAIRS if servers is None or p[0] in servers)
+        self.live = []
+        self.sources = {}
+        self.bench = None
+        self.sign_ins = []   # when each sign-in of the run ended (time.monotonic())
+        self.source_fp = None
+        steps = prof.p["session"]["steps"]
+        self.ws_index = next((k for k, s in enumerate(steps, start=1) if s.get("workspace")), None)
+        if self.ws_index is None:
+            raise ValueError("stage B needs a session step marked workspace")
+        self.ws_step = steps[self.ws_index - 1]
+
+    def phase_list(self):
+        return (("build", self.phase_build), ("dump", self.phase_dump), ("restore", self.phase_restore),
+                ("golden", self.phase_golden), ("source", self.phase_source), ("microvms", self.phase_microvms),
+                ("forks", self.phase_forks), ("neon", self.phase_neon))
+
+    def run(self):
+        try:
+            return super().run()
+        finally:
+            self.stop_sources()
+
+    def summary(self):
+        return summary_b(self.samples, self.checks, self.mode)
+
+    def write_outputs(self):
+        most = most_in_window(self.sign_ins, SIGN_IN_LIMIT[1])
+        self.check("sign_ins_under_limit", most < SIGN_IN_LIMIT[0], sign_ins=len(self.sign_ins), most_in_window=most)
+        self.sample("sign_ins", count=len(self.sign_ins), most_in_window=most, window_s=SIGN_IN_LIMIT[1],
+                    limit=SIGN_IN_LIMIT[0], budget=SIGN_IN_BUDGET[0], budget_window_s=SIGN_IN_BUDGET[1])
+        super().write_outputs()
+
+    def sign_in(self, client=None):
+        """The profile's session, login first, once the run's sign-ins allow one more
+        (SIGN_IN_BUDGET). Every sign-in of stage B, at a source or through a copy, comes
+        here; each counts from when it ended, failed or not, which is never before the
+        application saw it."""
+        most, window = SIGN_IN_BUDGET
+        while True:
+            now = time.monotonic()
+            recent = sorted(t for t in self.sign_ins if now - t < window)
+            if len(recent) < most:
+                break
+            time.sleep(window - (now - recent[-most]) + 0.05)
+        try:
+            return session_http.run_session(self.prof.p, mf.BASE_URL, self.creds, client=client)
+        finally:
+            self.sign_ins.append(time.monotonic())
+
+    def keep_session(self, src, client):
+        """After src signed in through client: src keeps the client's cookies, and each
+        other source on src's database whose kept cookies no longer bring the signed-in
+        page takes them too, in case the sign-in ended its session."""
+        src.cookies = dict(client.cookies)
+        for other in self.sources.values():
+            if other is not src and other.pg is src.pg and other.cookies is not None:
+                if not self.warm_source(other):
+                    other.cookies = dict(src.cookies)
+
+    def new_server(self):
+        self.servers += 1
+        self.server = SourceServer(self.prof, self.sec, self.private, self.servers)
+        return self.server
+
+    def write_versions(self):
+        super().write_versions()
+        r = run(["criu", "--version"], capture=True, check=False)
+        m = re.search(r"Version: (\d+(\.\d+)*)", r.stdout or "")
+        lines = [f"criu: {m.group(1) if m else 'not recorded'}"]
+        r = run([FC_BIN, "--version"], capture=True, check=False) if os.path.exists(FC_BIN) else None
+        m = re.search(r"Firecracker v(\d+(\.\d+)*)", r.stdout or "") if r else None
+        lines.append(f"firecracker: {m.group(1) if m else 'not recorded'}")
+        lines.append(f"microVM kernel: {FC_KERNEL_VERSION}, sha256 "
+                     f"{mf.sha256_file(FC_KERNEL) if os.path.exists(FC_KERNEL) else 'not recorded'}")
+        lines.append("application io_uring: off for every server, by a seccomp filter (guest/nouring.py: "
+                     "io_uring_setup returns ENOSYS), not by an environment variable")
+        lines.append(f"kernel.io_uring_disabled: {nouring.kernel_setting()}")
+        set_up = os.path.exists(NEON_MARK)
+        lines += [f"neon {label} image: {image if set_up else 'not set up'}" for label, image in NEON_IMAGES]
+        lines.append("neon PostgreSQL: 16")
+        with open(f"{self.out}/versions.txt", "a") as f:
+            f.write("\n".join(lines) + "\n")
+
+    # -- the sources
+
+    def phase_source(self):
+        """The prepared database as a running server with the application signed in."""
+        pg_root, app_root = self.prof.pg_root, self.prof.app_root
+        bsrc = f"{pg_root}/bsrc"
+        mf.btrfs_snapshot(f"{pg_root}/golden", bsrc)
+        # Slice 1's driver, pg_dump and the copies' checks connect as root through the
+        # socket: root may connect as postgres to this copy of the cluster only.
+        with open(f"{bsrc}/pg_hba.conf") as f:
+            hba = f.read()
+        with open(f"{bsrc}/pg_hba.conf", "w") as f:
+            f.write("local all postgres peer map=mfb\n" + hba)
+        with open(f"{bsrc}/pg_ident.conf", "a") as f:
+            f.write("mfb root postgres\nmfb postgres postgres\n")
+        self.pg.start(bsrc)
+        mf.btrfs_snapshot(f"{app_root}/golden", f"{app_root}/live")
+        mf.settle()
+        srv = self.new_server()
+        srv.start()
+        srv.init_pid()
+        srv.wait_ready(self.prof.p["ready_path"])
+        client = session_http.Client(mf.BASE_URL)
+        recs = self.sign_in(client)
+        if not self.session_ok({"source": 1}, recs):
+            raise Abort()
+        report = nouring.report(srv.pids(), app_uid())
+        ok, facts = app_user(report)
+        if not self.check("source_app_user", ok, server="process", **facts):
+            raise Abort()
+        ok, facts = io_uring_off(report)
+        if not self.check("source_io_uring_off", ok, server="process", **facts):
+            raise Abort()
+        src = self.sources["process"] = Source("process")
+        src.srv, src.live = srv, f"{app_root}/live"
+        src.pg = self.pg
+        self.keep_session(src, client)
+        src.fp = self.source_fp = fingerprint(self.pg)
+        self.sample("source", server="process", tables=len(src.fp), connections_held=len(self.src_backends(src)))
+
+    def phase_microvms(self):
+        """The microVM sources the pairs need, each booted in a namespace of its own and
+        signed in; without /dev/kvm, their pairs are reported as unavailable."""
+        servers = [s for s in FC_SERVERS if any(sv == s for sv, _ in self.pairs)]
+        if not servers:
+            return
+        if not os.path.exists("/dev/kvm"):
+            self.drop_server(servers, *NO_KVM)
+            return
+        # The Neon phase boots its own fc source.
+        servers = [s for s in servers if any(sv == s and m != NEON for sv, m in self.pairs)]
+        os.makedirs(FC_RUN, mode=0o700, exist_ok=True)
+        for k, server in enumerate(servers, start=1):
+            src = self.sources[server] = Source(server, f"mfbs{k}")
+            src.dir = f"{self.prof.app_root}/fcsrc{k}"
+            try:
+                ok = self.start_microvm_source(src)
+            except Abort:
+                raise
+            except Exception:  # noqa: BLE001
+                note(traceback.format_exc())
+                ok = False
+            if not self.check("microvm_source_ready", ok, server=server):
+                self.stop_source(src)
+                del self.sources[server]
+                self.drop_server([server], "the microVM source did not answer signed in", FC_SOURCE_COMMAND,
+                                 neon=False)
+        # The fc source signed in on the process source's database: the fingerprint the
+        # copies are compared with is taken after it.
+        self.source_fp = self.sources["process"].fp = fingerprint(self.pg)
+        if "fc" in self.sources:
+            self.sources["fc"].fp = self.source_fp
+
+    def drop_server(self, servers, reason, command, neon=True):
+        """The pairs of servers (with neon, their Neon pairs too) reported as unavailable."""
+        self.drop_pairs([p for p in self.pairs if p[0] in servers and (neon or p[1] != NEON)], reason, command)
+
+    def drop_pairs(self, pairs, reason, command):
+        for sv, m in pairs:
+            self.sample("unavailable", server=sv, method=m, rep=0, copy=0, sqlstate="none", reason=reason,
+                        command=command)
+        self.pairs = tuple(p for p in self.pairs if p not in pairs)
+
+    def start_microvm_source(self, src):
+        """Builds the microVM's drives, boots it, waits for its ready page and signs in.
+        Returns whether the session passed. A Neon source's database answers at
+        src.db_port and is reached through src.pg."""
+        server, app_root, pg_root = src.server, self.prof.app_root, self.prof.pg_root
+        key = source_key(src)
+        netns("create", src.ns, "tap")
+        r = netns("check", src.ns, "tap", check=False)
+        with open(f"{self.private}/net-{src.ns}-source.txt", "w") as f:
+            f.write(r.stdout + (r.stderr or ""))
+        ok, facts = copy_route_facts(r.stdout, r.returncode, taps=1)
+        if not self.check("source_route_closed", ok, server=server, **key, **facts):
+            raise Abort()
+        remove_tree(src.dir)
+        os.makedirs(src.dir, mode=0o700)
+        run(["cp", "--reflink=always", FC_ROOTFS, f"{src.dir}/rootfs.ext4"])
+        stage = f"{app_root}/fcstage"
+        remove_tree(stage)
+        os.makedirs(stage, mode=0o700)
+        try:
+            mf.btrfs_snapshot(f"{app_root}/golden", f"{stage}/live")
+            make_ext4(f"{stage}/live", f"{src.dir}/app.ext4", 256)
+            remove_tree(f"{stage}/live")
+            if server == "fc_both":
+                self.make_pg_drive(f"{src.dir}/pg.ext4")
+            cfg = f"{stage}/cfg"
+            os.makedirs(cfg)
+            shutil.copy(f"{HERE}/fc-init.sh", f"{cfg}/init.sh")
+            shutil.copy(f"{HERE}/nsfwd.py", f"{cfg}/nsfwd.py")
+            shutil.copy(f"{HERE}/nouring.py", f"{cfg}/nouring.py")
+            for name, text in fc_cfg_files(self.prof, self.sec, server, app_root).items():
+                with open(f"{cfg}/{name}", "w") as f:
+                    f.write(text)
+            make_ext4(cfg, f"{src.dir}/cfg.ext4", 16)
+        finally:
+            remove_tree(f"{stage}/live")
+            shutil.rmtree(stage, ignore_errors=True)
+        with open(f"{src.dir}/vm.json", "w") as f:
+            json.dump(fc_config(server), f)
+        if server == "fc":
+            src.fwds.append(self.start_forwarder(src.ns, f"{FC_HOST}:{mf.PGPORT}", str(src.db_port)))
+        src.fwds.append(self.start_forwarder(src.ns, f"127.0.0.1:{mf.APP_PORT}", f"{FC_GUEST}:{FC_RELAY_PORT}",
+                                             inside=True))
+        src.vm = MicroVM(src.ns, src.dir, f"{FC_RUN}/{src.ns}.sock", f"{self.private}/fc-{src.ns}.log")
+        t0 = time.monotonic()
+        src.vm.start("--config-file", "vm.json")
+        with in_netns(src.ns):
+            t_ready = self.wait_ready_at(src.vm, t0 + FC_READY_S)
+            self.sample("boot", server=server, **key, ready_ms=round((t_ready - t0) * 1000, 1))
+            client = session_http.Client(mf.BASE_URL)
+            recs = self.sign_in(client)
+        if not self.session_ok({"source": server, **key}, recs):
+            return False
+        report = self.console_report(src.vm)
+        ok, facts = app_user(report)
+        if not self.check("source_app_user", ok, server=server, **key, **facts):
+            return False
+        ok, facts = io_uring_off(report)
+        if not self.check("source_io_uring_off", ok, server=server, **key, **facts):
+            return False
+        src.pg = src.pg or (self.pg if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
+        self.keep_session(src, client)
+        src.fp = fingerprint(src.pg)
+        self.sample("source", server=server, **key, tables=len(src.fp), connections_held=len(self.src_backends(src)))
+        return True
+
+    @staticmethod
+    def console_report(vm, wait_s=30):
+        """fc-init.sh's io_uring report from vm's console, waiting up to wait_s for it."""
+        deadline = time.monotonic() + wait_s
+        while True:
+            with contextlib.suppress(OSError), open(vm.console, errors="replace") as f:
+                facts = parse_io_uring_report(f.read())
+                if facts is not None:
+                    return facts
+            if time.monotonic() >= deadline or not vm.alive():
+                return None
+            time.sleep(0.5)
+
+    def make_pg_drive(self, img):
+        """fc_both's database drive: a snapshot of the golden data directory that listens
+        on the microVM's link too, where postgres from the namespace's end may connect."""
+        stage = f"{self.prof.pg_root}/fcstage"
+        remove_tree(stage)
+        os.makedirs(stage, mode=0o700)
+        try:
+            data = f"{stage}/pgdata"
+            mf.btrfs_snapshot(f"{self.prof.pg_root}/golden", data)
+            with open(f"{data}/postgresql.conf", "a") as f:
+                f.write(f"listen_addresses = '127.0.0.1,{FC_GUEST}'\n")
+            with open(f"{data}/pg_hba.conf") as f:
+                hba = f.read()
+            with open(f"{data}/pg_hba.conf", "w") as f:
+                f.write(f"host all postgres {FC_HOST}/32 trust\n" + hba)
+            make_ext4(stage, img, 512)
+        finally:
+            remove_tree(f"{stage}/pgdata")
+            shutil.rmtree(stage, ignore_errors=True)
+
+    def wait_ready_at(self, vm, deadline):
+        """The ready page through the namespace the calling thread is in, while vm runs."""
+        client = session_http.Client(mf.BASE_URL, timeout=30)
+        while time.monotonic() < deadline:
+            if not vm.alive():
+                raise RuntimeError("the microVM ended before it was ready")
+            try:
+                status, _, _, _ = client.request("GET", self.prof.p["ready_path"])
+                if status == 200:
+                    return time.monotonic()
+            except (OSError, http.client.HTTPException):
+                pass
+            time.sleep(0.02)
+        raise RuntimeError("the microVM was not ready in time")
+
+    def stop_source(self, src):
+        if src.srv is not None and src.srv is not self.server:
+            src.srv.stop()
+        if src.vm:
+            src.vm.stop()
+        for p in src.fwds:
+            p.kill()
+            p.wait()
+        src.fwds = []
+        if src.ns:
+            for pid in netns_pids(src.ns):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            run(["ip", "netns", "delete", src.ns], check=False, capture=True)
+        if src.dir:
+            remove_tree(src.dir)
+        if src.live and src.srv is not self.server:
+            remove_tree(src.live)
+        if src.nfork is not None and self.neon is not None:
+            # The source's branch and compute; the copies' are removed before it.
+            with contextlib.suppress(Exception):
+                src.nfork.driver.close()
+            self.neon.drop(src.nfork)
+
+    def stop_sources(self):
+        for name in [n for n in self.sources if n != "process"]:
+            try:
+                self.stop_source(self.sources.pop(name))
+            except Exception:  # noqa: BLE001
+                note(traceback.format_exc())
+
+    def source_of(self, server, method=None):
+        if method == NEON:
+            return self.sources[NEON_SOURCES[server]]
+        return self.sources[server if server in FC_SERVERS else "process"]
+
+    @staticmethod
+    def at(src):
+        return in_netns(src.ns) if src.ns else contextlib.nullcontext()
+
+    def src_pairs(self, src):
+        """The source's connections to its database, as (local, peer): the process
+        source's from its tree, fc's from its namespace's end, fc_both's as (backend pid,
+        client port) in its own server."""
+        if src.server == "process":
+            where = ["ip", "netns", "exec", src.ns] if src.ns else []
+            r = run([*where, "ss", "-Htnp", "state", "established"], capture=True, check=False)
+            return ss_pairs(r.stdout, mf.PGPORT, src.srv.pids())
+        if src.server == "fc":
+            return fc_db_pairs(run(["ip", "netns", "exec", src.ns, "ss", "-Htn", "state", "established"],
+                                   capture=True, check=False).stdout)
+        return {(r[0], r[1]) for r in self.app_backends(src.pg)}
+
+    def live_clusters(self, src, current):
+        """The clusters live when copy current is forked: the source's database server, and
+        each earlier copy's that has one of its own (a copy made in the source's server is a
+        database of the source's cluster)."""
+        return ([src.pg] + [copy_pg(c) for c in self.live if c is not current and c.method not in DB_METHODS])
+
+    def src_backends(self, src):
+        """The database backends that serve the source's connections (a Neon source's
+        compute serves no other application)."""
+        if src.server == "fc_both" or src.neon:
+            return sorted(int(r[0]) for r in self.app_backends(src.pg))
+        if src.server == "process":
+            pairs = self.src_pairs(src)
+        else:
+            # fc's connections reach the server through its forwarder, from the root namespace.
+            r = run(["ss", "-Htnp", "state", "established"], capture=True, check=False)
+            pairs = ss_pairs(r.stdout, mf.PGPORT, [src.fwds[0].pid])
+        return backends_of(self.app_backends(self.pg), pairs)
+
+    @staticmethod
+    def app_backends(pg, db=mf.DB):
+        """(pid, client port) of the application's backends on database db of pg's server."""
+        return pg.rows(f"SELECT pid, coalesce(client_port, -1) FROM pg_stat_activity WHERE usename = '{mf.ROLE}' "
+                       f"AND datname = '{db}' AND backend_type = 'client backend'", db="postgres")
+
+    def warm_source(self, src):
+        """A request for the signed-in page at the source with its kept cookies, so that its
+        pool holds connections at the fork. Returns whether the page came, that is, whether
+        the source still keeps the session; the cookies it sets are kept."""
+        client = session_http.Client(mf.BASE_URL, timeout=30)
+        client.cookies = dict(src.cookies)
+        try:
+            with self.at(src):
+                status, _, body, _ = client.request("GET", self.ws_path(),
+                                                    headers={"Accept": self.ws_step.get("accept", "*/*")})
+        except (OSError, http.client.HTTPException):
+            note(traceback.format_exc())
+            return False
+        if not self.ws_ok(status, body):
+            return False
+        src.cookies = dict(client.cookies)
+        return True
+
+    def ws_path(self):
+        return session_http.substitute(self.ws_step["path"], {"BASE_URL": mf.BASE_URL, **self.creds})
+
+    def ws_ok(self, status, body):
+        spec = self.ws_step.get("items")
+        return page_ok(status, session_http.count_items(spec, body), self.ws_step.get("expect_status", 200),
+                       spec.get("expect") if spec else None)
+
+    # -- the copies
+
+    def phase_forks(self):
+        logs = f"{self.private}/bench"
+        os.makedirs(logs, exist_ok=True)
+        C, self.bench = make_bench(self.prof.pg_root, logs, self.sec["db_password"])
+        self.src_target = C.Target(self.bench.src, mf.DB, "source")
+        os.makedirs(COPY_SOCK, exist_ok=True)
+        os.makedirs(CRIU_IMG, mode=0o700, exist_ok=True)
+        try:
+            self.fork_pairs([p for p in self.pairs if p[1] != NEON])
+        finally:
+            self.remove_copies()
+            self.bench.driver.close()
+            self.stop_sources()
+
+    def fork_pairs(self, pairs):
+        for rep in range(1, self.n["reps"] + 1):
+            for server, method in rotated(pairs, rep) if pairs else ():
+                self.fork_method(server, method, rep)
+
+    def remove_copies(self):
+        for c in reversed(list(self.live)):
+            if not c.left:
+                try:
+                    self.remove_copy(c)
+                except Exception:  # noqa: BLE001
+                    note(traceback.format_exc())
+
+    # -- Neon
+
+    def phase_neon(self):
+        """The Neon pairs: slice 1's stack up, the source's database loaded into its main
+        compute, a Neon source for each kind of server the pairs need, then the copies. A
+        step that fails before the copies reports the pairs it leaves as unavailable."""
+        pairs = [p for p in self.pairs if p[1] == NEON]
+        if not pairs:
+            return
+        if not os.path.exists(NEON_MARK):
+            try:
+                with open(NEON_FAILED) as f:
+                    text = f.read()
+            except OSError:
+                text = ""
+            self.drop_pairs(pairs, NEON_SETUP, neon_setup_command(text))
+            return
+        C, N = load_neon(self.sec["db_password"])
+        self.neon = neon_env(N, self.private)
+        try:
+            step = "up"
+            try:
+                main = self.neon.up()
+                step = "load"
+                self.neon_golden(N, main)
+            except Abort:
+                raise
+            except Exception:  # noqa: BLE001
+                note(traceback.format_exc())
+                self.drop_pairs(pairs, *NEON_STEPS[step])
+                return
+            for name in ("neon-process", "neon-fc"):
+                want = [p for p in self.pairs if p[1] == NEON and NEON_SOURCES[p[0]] == name]
+                if not want:
+                    continue
+                if name == "neon-fc" and not os.path.exists("/dev/kvm"):
+                    self.drop_pairs(want, *NO_KVM)
+                    continue
+                src = self.sources[name] = Source("process" if name == "neon-process" else "fc", NEON_NS[name],
+                                                  neon=True)
+                try:
+                    ok = self.start_neon_source(C, N, src)
+                except Abort:
+                    raise
+                except Exception:  # noqa: BLE001
+                    note(traceback.format_exc())
+                    ok = False
+                if not self.check("neon_source_ready", ok, server=src.server, method=NEON):
+                    self.stop_source(self.sources.pop(name))
+                    self.drop_pairs(want, *NEON_STEPS["source"])
+            self.fork_pairs([p for p in self.pairs if p[1] == NEON])
+        finally:
+            self.remove_copies()
+            self.stop_sources()
+            try:
+                self.neon.down()
+            except Exception:  # noqa: BLE001
+                note(traceback.format_exc())
+            self.neon = None
+
+    def neon_golden(self, N, main):
+        """The source's database in Neon's main compute, owned by the application's role
+        as in the source, its golden timeline settled, the main compute stopped."""
+        admin = NeonPg(N.MAIN_PORT, "postgres")
+        password = self.sec["db_password"].replace("'", "''")
+        admin.rows(f'CREATE ROLE "{mf.ROLE}" LOGIN PASSWORD \'{password}\'')
+        admin.rows(f'CREATE DATABASE "{mf.DB}" OWNER "{mf.ROLE}"')
+        t0 = time.monotonic()
+        with open(f"{self.private}/neon-pg_dump.txt", "w") as err:
+            dump = subprocess.Popen(["runuser", "-u", "postgres", "--", f"{mf.PGBIN}/pg_dump", "-h", mf.SOCK, "-p",
+                                     str(mf.PGPORT), "-Fc", mf.DB], stdout=subprocess.PIPE, stderr=err)
+            restore = subprocess.run([f"{mf.PGBIN}/pg_restore", "-h", "127.0.0.1", "-p", str(N.MAIN_PORT), "-U",
+                                      NEON_USER, "-d", mf.DB], stdin=dump.stdout, capture_output=True, text=True,
+                                     env=dict(os.environ, PGPASSWORD=NEON_USER))
+            dump.stdout.close()
+            dump_rc = dump.wait()
+        with open(f"{self.private}/neon-pg_restore.txt", "w") as f:
+            f.write(restore.stderr or "")
+        if dump_rc != 0:
+            raise RuntimeError("pg_dump of the source's database failed")
+        # settled as the golden copy of the other methods (README.md, Database conditions)
+        main.q(mf.DB, "VACUUM (FREEZE, ANALYZE)")
+        main.checkpoint()
+        self.neon.settle([(main, self.neon.golden)])
+        self.neon.compose("stop", "compute1")
+        self.sample("neon_golden", load_ms=round((time.monotonic() - t0) * 1000, 1),
+                    restore_errors=sum(1 for line in (restore.stderr or "").splitlines() if "error:" in line))
+
+    def start_neon_source(self, C, N, src):
+        """A branch of the golden timeline with a compute of its own, and the source's
+        server on it: in a namespace of its own (process) or as a microVM (fc), signed in.
+        Returns whether it answered signed in."""
+        env = self.neon
+        port = env.next_port
+        env.next_port += 1
+        src.db_port = port
+        src.nfork = N.NFork(env.branch(env.golden), "nsrc1" if src.server == "process" else "nsrc2", port)
+        r = env.start_compute(src.nfork)
+        if r.returncode:
+            note(f"docker run of a Neon source compute failed: {(r.stderr or '')[-1000:]}")
+            return False
+        if C.first_answer(src.nfork.target, C.mono_ns() + FC_READY_S * 10**9, alive=lambda: env.alive(src.nfork),
+                          sql="SELECT 1") is None:
+            return False
+        env.connect(src.nfork)
+        src.pg = NeonPg(port, mf.DB)
+        if src.server == "fc":
+            src.dir = f"{self.prof.app_root}/fcsrc4"
+            return self.start_microvm_source(src)
+        return self.start_neon_process_source(src)
+
+    def start_neon_process_source(self, src):
+        """The source's server, started as phase_source starts it, in network namespace
+        src.ns, from a folder of its own, its database Neon's through a forwarder."""
+        key = source_key(src)
+        netns("create", src.ns)
+        r = netns("check", src.ns, check=False)
+        with open(f"{self.private}/net-{src.ns}-source.txt", "w") as f:
+            f.write(r.stdout + (r.stderr or ""))
+        ok, facts = copy_route_facts(r.stdout, r.returncode)
+        if not self.check("source_route_closed", ok, server="process", **key, **facts):
+            raise Abort()
+        src.live = f"{self.prof.app_root}/nlive"
+        remove_tree(src.live)
+        mf.btrfs_snapshot(f"{self.prof.app_root}/golden", src.live)
+        src.fwds.append(self.start_forwarder(src.ns, str(mf.PGPORT), str(src.db_port)))
+        self.servers += 1
+        srv = src.srv = SourceServer(self.prof, self.sec, self.private, self.servers)
+        srv.live = src.live
+        with in_netns(src.ns):
+            srv.start()
+            srv.init_pid()
+            srv.wait_ready(self.prof.p["ready_path"])
+            client = session_http.Client(mf.BASE_URL)
+            recs = self.sign_in(client)
+        if not self.session_ok({"source": "process", **key}, recs):
+            return False
+        report = nouring.report(srv.pids(), app_uid())
+        for cid, rule in (("source_app_user", app_user), ("source_io_uring_off", io_uring_off)):
+            ok, facts = rule(report)
+            if not self.check(cid, ok, server="process", **key, **facts):
+                return False
+        self.keep_session(src, client)
+        src.fp = fingerprint(src.pg)
+        self.sample("source", server="process", **key, tables=len(src.fp),
+                    connections_held=len(self.src_backends(src)))
+        return True
+
+    def fork_method(self, server, method, rep):
+        """Up to `copies` copies by one server method and one database method, the write
+        test over the first two, then the source once more; every copy is removed before
+        the next pair."""
+        src = self.source_of(server, method)
+        answered = []
+        try:
+            for k in range(1, self.n["copies"] + 1):
+                c, status = self.make_copy(server, method, rep, k)
+                if status != "answered":
+                    break
+                answered.append(c)
+            if len(answered) >= 2:
+                self.write_test(src, answered[0], answered[1])
+            # The session's steps on the kept cookies: no sign-in, which could end them.
+            client = session_http.Client(mf.BASE_URL, timeout=30)
+            client.cookies = dict(src.cookies)
+            with self.at(src):
+                recs = session_http.run_session(self.prof.p, mf.BASE_URL, self.creds, client=client, login=False)
+            src.cookies = dict(client.cookies)
+            bad = sum(1 for r in recs if not page_ok(r["status"], r["items"], r["expect_status"], r["expect_items"]))
+            self.check("source_still_serves", bad == 0, server=server, method=method, rep=rep, steps=len(recs),
+                       failing=bad)
+        finally:
+            for c in reversed(list(self.live)):
+                if (self.fault == "copy_left" and not self.fault_left_done and method in CLUSTER_METHODS
+                        and c is self.live[-1]):
+                    # The fault: the last copy is not removed, here or at the end.
+                    c.left = self.fault_left_done = True
+                    say("fault: a copy is left running")
+                if not c.left:
+                    self.remove_copy(c)
+        state = self.cleanup_state()
+        if not self.check("copies_cleaned", cleaned(state), server=server, method=method, rep=rep, **state):
+            raise Abort()
+
+    def make_copy(self, server, method, rep, k):
+        """One copy, timed from the fork command to the signed-in page. Returns the copy
+        and "answered", "refused" (a refusal that is a result) or "failed"."""
+        c = Copy(server, method, rep, k)
+        self.live.append(c)
+        src = self.source_of(server, method)
+        fc = server in FC_SERVERS
+        tap = ["tap"] if fc else []
+        where = {"server": server, "method": method, "rep": rep, "copy": k}
+        tag = f"{server}-{method}-{rep}-{k}"
+        netns("create", c.ns, *tap)
+        if self.fault == "copy_route_open" and not self.fault_route_done:
+            self.fault_route_done = True
+            say("fault: a copy's route is left open")
+            netns("fault-open", c.ns)
+        r = netns("check", c.ns, *tap, check=False)
+        with open(f"{self.private}/net-{c.ns}-{tag}.txt", "w") as f:
+            f.write(r.stdout + (r.stderr or ""))
+        ok, facts = copy_route_facts(r.stdout, r.returncode, taps=len(tap))
+        if not self.check("copy_route_closed", ok, **where, **facts):
+            raise Abort()
+        self.copy_forwarders(c)
+        ok, facts = maintenance_facts([maintenance_state(pg) for pg in self.live_clusters(src, c)])
+        if not self.check("no_maintenance", ok, **where, **facts):
+            raise Abort()
+        mf.settle()
+        mem0, used0 = meminfo_available(), fs_used()
+        # A copy is timed with the session from before the fork: a source that no longer
+        # keeps it fails the pair here, and no sign-in is ever timed.
+        if not self.check("source_session_kept", self.warm_source(src), **where):
+            return c, "failed"
+        before = (self.src_pairs(src), self.src_backends(src))
+        self.check("source_holds_connections", len(before[1]) >= 1, **where, held=len(before[1]))
+        if method != NEON:
+            drv = self.bench.driver
+            drv.last = drv.sqlstate = None
+            self.bench.next_port = mf.PGPORT
+        if fc:
+            return self.make_fc_copy(c, src, where, tag, before, (mem0, used0))
+        return self.make_process_copy(c, src, where, tag, before, (mem0, used0))
+
+    def copy_forwarders(self, c):
+        """What leads a copy's server to its database. A database in the source's server is
+        reached through a forwarder from the copy's namespace; a restored server asks for
+        the source's database by name, which the forwarder renames to the copy's. A Neon
+        copy's compute is reached through a forwarder to its port. A microVM
+        reaches its namespace's end of the link, which leads there, or to the copy's own
+        server in the namespace; its page is relayed to the source's address there."""
+        rename = f"{mf.DB}={c.name}"
+        if c.method == NEON:
+            # The port the copy's compute will be published on.
+            port = str(self.neon.next_port)
+            if c.server_method in ("cold", "criu"):
+                c.fwds.append(self.start_forwarder(c.ns, str(mf.PGPORT), port))
+                return
+            c.fwds.append(self.start_forwarder(c.ns, f"{FC_HOST}:{mf.PGPORT}", port))
+            c.fwds.append(self.start_forwarder(c.ns, f"127.0.0.1:{mf.APP_PORT}", f"{FC_GUEST}:{FC_RELAY_PORT}",
+                                               inside=True))
+            return
+        if c.server_method in ("cold", "criu"):
+            if c.method in DB_METHODS:
+                c.fwds.append(self.start_forwarder(c.ns, str(mf.PGPORT), str(mf.PGPORT),
+                                                   rename if c.server_method == "criu" else None))
+            return
+        if c.method in DB_METHODS:
+            c.fwds.append(self.start_forwarder(c.ns, f"{FC_HOST}:{mf.PGPORT}", str(mf.PGPORT), rename))
+        elif c.method in CLUSTER_METHODS:
+            c.fwds.append(self.start_forwarder(c.ns, f"{FC_HOST}:{mf.PGPORT}", f"127.0.0.1:{mf.PGPORT}", inside=True))
+        c.fwds.append(self.start_forwarder(c.ns, f"127.0.0.1:{mf.APP_PORT}", f"{FC_GUEST}:{FC_RELAY_PORT}", inside=True))
+
+    def fork_database(self, c):
+        """The copy's database by slice 1's method, by the same path for every kind of
+        server: a database in the source's server and a Neon branch are made and first
+        answered from the root namespace, where that server is and where the computes'
+        ports are published; a second server is started and first answered in the copy's
+        namespace. Returns (ran, milliseconds or None, error text)."""
+        with in_netns(c.ns if c.method in CLUSTER_METHODS else ROOT_NS):
+            return self.fork_database_here(c)
+
+    def fork_database_here(self, c):
+        if c.method == NEON:
+            try:
+                c.fork, elapsed_ns, err = self.neon.fork(self.source_of(c.server_method, NEON).nfork, c.name,
+                                                         deadline_s=DEADLINE_S)
+            except Exception:  # noqa: BLE001
+                c.fork, elapsed_ns, err = None, None, traceback.format_exc()
+            ran = c.fork is not None and err is None
+            return ran, (round(elapsed_ns / 1e6, 1) if ran else None), err
+        drv = self.bench.driver
+        try:
+            c.fork, elapsed_ns, err = self.bench.fork(c.method, self.src_target, c.name, deadline_s=DEADLINE_S)
+        except Exception:  # noqa: BLE001
+            # A statement slice 1 sends outside its own error handling (the setting).
+            if drv.sqlstate is None:
+                raise
+            c.fork, elapsed_ns, err = None, None, traceback.format_exc()
+        ran = c.fork is not None and err is None
+        return ran, (round(elapsed_ns / 1e6, 1) if ran else None), err
+
+    def method_outcome(self, c, where, tag, ran, err):
+        """The method_outcome check; a method that did not run is reported. Returns the
+        status make_copy returns, or None when the method ran."""
+        sqlstate, last = (None, None) if c.method == NEON else (self.bench.driver.sqlstate, self.bench.driver.last)
+        self.check("method_outcome", outcome_ok(c.method, ran, sqlstate), **where, ran=int(ran))
+        if ran:
+            return None
+        note(f"{tag}: {sqlstate} {last}\n{err}")
+        self.sample("unavailable", **where, sqlstate=sqlstate or "none", reason=public_reason(sqlstate),
+                    command=public_command(c.method, sqlstate, last))
+        return "refused" if outcome_ok(c.method, False, sqlstate) else "failed"
+
+    def make_process_copy(self, c, src, where, tag, before, base):
+        app_root = self.prof.app_root
+        img = f"{CRIU_IMG}/{c.name}"
+        if c.server_method == "criu":
+            os.makedirs(img)
+        res = {"answered": False}
+        made = (None, 0)
+        t0 = t_capture = time.monotonic()
+        if c.server_method == "criu":
+            # In the source's network namespace: CRIU dumps a tree in its own.
+            with self.at(src):
+                dump_rc = run(criu_dump_cmd(src.srv.init, img), capture=True, check=False,
+                              env=criu_dump_env()).returncode
+            t_capture = time.monotonic()
+            if dump_rc != 0:
+                self.keep_criu_logs(img, tag)
+                return self.server_failed(c, where, "dump", dump_rc)
+        with in_netns(c.ns):
+            mf.btrfs_snapshot(src.live, f"{app_root}/{c.name}")
+            t_files = time.monotonic()
+            ran, db_ms, err = self.fork_database(c)
+            if ran:
+                t_db = time.monotonic()
+                if c.server_method == "cold":
+                    c.server = CopyServer(self.prof, self.sec, f"{app_root}/{c.name}",
+                                          c.name if c.method in DB_METHODS else mf.DB,
+                                          f"{self.private}/server-{tag}.log")
+                    c.server.start()
+                else:
+                    made = self.criu_restore(c, img, f"{self.private}/server-{tag}.log")
+                    c.server = made[0]
+                t_server = time.monotonic()
+                if c.server:
+                    res = self.wait_page(c, t0 + DEADLINE_S, src)
+        status = self.method_outcome(c, where, tag, ran, err)
+        if status:
+            return c, status
+        if c.server is None:
+            self.keep_criu_logs(img, tag)
+            return self.server_failed(c, where, "restore", made[1])
+        if c.server_method == "criu":
+            self.check("server_made", True, **where, step="restore", exit=0)
+        if not self.check("copy_answered", res["answered"], **where, not_ok_responses=res.get("not_ok", 0)):
+            return c, "failed"
+        extra = {}
+        if c.server_method == "criu":
+            r = netns("restored", c.ns, str(mf.APP_PORT), check=False)
+            with open(f"{self.private}/net-{c.ns}-{tag}-restored.txt", "w") as f:
+                f.write(r.stdout + (r.stderr or ""))
+            ok, facts = restored_route_facts(r.stdout, r.returncode)
+            if not self.check("restored_route_closed", ok, **where, **facts):
+                raise Abort()
+            extra = {"capture_ms": round((t_capture - t0) * 1000, 1), "restore_ms": round((t_server - t_db) * 1000, 1),
+                     "image_bytes": self.keep_criu_logs(img, tag)}
+            shutil.rmtree(img, ignore_errors=True)
+            in_copy = ss_pairs(run(["ip", "netns", "exec", c.ns, "ss", "-Htn", "state", "established"],
+                                   capture=True, check=False).stdout, mf.PGPORT)
+            extra.update(fork_facts(before[0], self.src_pairs(src), in_copy, before[1], self.src_backends(src)))
+        c.pg = copy_pg(c)
+        return self.record_copy(c, src, where, res, base, t0, t_db, files_ms=round((t_files - t_capture) * 1000, 1),
+                                db_ms=db_ms, **extra)
+
+    def make_fc_copy(self, c, src, where, tag, before, base):
+        """A Full snapshot of the paused source microVM and reflinks of its drives in the
+        copy's folder, the source resumed; then the copy's database (fc) and the snapshot
+        restored by a Firecracker of the copy's own in the copy's namespace."""
+        cdir = f"{self.prof.app_root}/{c.name}"
+        os.makedirs(cdir, mode=0o700)
+        vm = src.vm
+        t0 = time.monotonic()
+        t_capture = t_files = t_resumed = None
+        try:
+            vm.api("PATCH", "/vm", {"state": "Paused"})
+            try:
+                vm.api("PUT", "/snapshot/create", {"snapshot_type": "Full", "snapshot_path": f"{cdir}/vm.state",
+                                                   "mem_file_path": f"{cdir}/vm.mem"})
+                t_capture = time.monotonic()
+                run(["cp", "--reflink=always", *[f"{src.dir}/{d}" for d in FC_DRIVES[src.server]], cdir],
+                    capture=True)
+                t_files = time.monotonic()
+            finally:
+                vm.api("PATCH", "/vm", {"state": "Resumed"})
+                t_resumed = time.monotonic()
+        except Exception:  # noqa: BLE001
+            note(traceback.format_exc())
+            return self.server_failed(c, where, "snapshot", 1)
+        db_ms, t_db = None, time.monotonic()
+        if c.method != IN_VM:
+            ran, db_ms, err = self.fork_database(c)
+            t_db = time.monotonic()
+        else:
+            ran, err = True, None
+        status = self.method_outcome(c, where, tag, ran, err)
+        if status:
+            return c, status
+        c.server = MicroVM(c.ns, cdir, f"{FC_RUN}/{c.name}.sock", f"{self.private}/fc-{tag}.log")
+        try:
+            c.server.start()
+            c.server.api("PUT", "/snapshot/load", {"snapshot_path": f"{cdir}/vm.state", "resume_vm": True,
+                                                   "mem_backend": {"backend_type": "File",
+                                                                   "backend_path": f"{cdir}/vm.mem"}})
+        except Exception:  # noqa: BLE001
+            note(traceback.format_exc())
+            return self.server_failed(c, where, "restore", 1)
+        t_server = time.monotonic()
+        self.check("server_made", True, **where, step="restore", exit=0)
+        with in_netns(c.ns):
+            res = self.wait_page(c, t0 + DEADLINE_S, src)
+        if not self.check("copy_answered", res["answered"], **where, not_ok_responses=res.get("not_ok", 0)):
+            return c, "failed"
+        ok, facts = own_drives(open_files(c.server.pid), cdir, FC_DRIVES[src.server])
+        self.check("microvm_own_drives", ok, **where, **facts)
+        drives = [f"{cdir}/{d}" for d in FC_DRIVES[src.server]]
+        du = run(["btrfs", "filesystem", "du", "-s", "--raw", *drives], capture=True, check=False).stdout
+        ok, facts = reflinked(fs_type(cdir), parse_fi_du(du, 0), parse_fi_du(du, 1))
+        self.check("drives_reflinked", ok, **where, **facts)
+        c.pg = copy_pg(c)
+        if src.server == "fc":
+            in_copy = fc_db_pairs(run(["ip", "netns", "exec", c.ns, "ss", "-Htn", "state", "established"],
+                                      capture=True, check=False).stdout)
+        else:
+            in_copy = {(r[0], r[1]) for r in self.app_backends(c.pg)}
+        extra = {"capture_ms": round((t_capture - t0) * 1000, 1), "paused_ms": round((t_resumed - t0) * 1000, 1),
+                 "restore_ms": round((t_server - t_db) * 1000, 1),
+                 "image_bytes": sum(os.path.getsize(f"{cdir}/{n}") for n in ("vm.state", "vm.mem")),
+                 **fork_facts(before[0], self.src_pairs(src), in_copy, before[1], self.src_backends(src))}
+        if db_ms is not None:
+            extra["db_ms"] = db_ms
+        return self.record_copy(c, src, where, res, base, t0, t_db, files_ms=round((t_files - t_capture) * 1000, 1),
+                                **extra)
+
+    def record_copy(self, c, src, where, res, base, t0, t_db, **timings):
+        """The copy's own database check and its sample: the page's time (only when the
+        copy kept the session from before the fork, so never with a sign-in in it), its
+        cost in memory and disk, and its connections."""
+        mem0, used0 = base
+        page = {}
+        if res["kept"]:
+            page = {"page_ms": round((res["t"] - t0) * 1000, 1), "server_ms": round((res["t"] - t_db) * 1000, 1)}
+        conns = self.copy_connections(c)
+        pids = (netns_pids(c.ns) + [p.pid for p in c.fwds]
+                + (self.backends(c.name) if c.method in DB_METHODS else []))
+        neon = {}
+        if c.method == NEON:
+            pid = run(["docker", "inspect", "-f", "{{.State.Pid}}", c.fork.container], capture=True, check=False).stdout
+            pids += nouring.tree(int(pid)) if pid.strip().isdigit() and int(pid) > 0 else []
+        pss = pss_bytes(pids)
+        mem_drop = mem0 - meminfo_available()
+        run(["sync"])
+        used = fs_used() - used0
+        if c.method == NEON:
+            rw = run(["docker", "inspect", "--size", "-f", "{{.SizeRw}}", c.fork.container], capture=True,
+                     check=False).stdout.strip()
+            neon = {"neon_branch_bytes": sum(self.neon.components(c.fork.timeline).values()),
+                    "container_writable_bytes": int(rw) if rw.isdigit() else 0}
+            files = []
+        else:
+            files = (c.fork.files if c.method in DB_METHODS else [c.fork.datadir]) if c.fork else []
+        excl = exclusive_bytes([f"{self.prof.app_root}/{c.name}"] + files) + sum(neon.values())
+        c.fp = fingerprint(c.pg)
+        ok, facts = own_database(c.fp, src.fp, self.login_tables, conns)
+        self.check("copy_own_database", ok, **where, **facts)
+        self.sample("copy", **where, **page, first_response_ms=round((res["first"] - t0) * 1000, 1),
+                    not_ok_responses=res["not_ok"], session_kept=res["kept"], connections=conns,
+                    pss_mib=round(pss / 2**20, 1), memavailable_drop_mib=round(mem_drop / 2**20, 1),
+                    exclusive_bytes=excl, fs_used_bytes=used, **neon, **timings)
+        say(f"copy {c.k} by {c.server_method} and {c.method}: "
+            + (f"page {page['page_ms']:.0f} ms" if page else "the session from before the fork was not kept"))
+        return c, "answered"
+
+    def server_failed(self, c, where, step, rc):
+        """A server method's step failed: the pair reported."""
+        self.check("server_made", False, **where, step=step, exit=rc)
+        reason, command = server_failure(c.server_method, step)
+        self.sample("unavailable", **where, sqlstate="none", reason=reason, command=command)
+        return c, "failed"
+
+    def keep_criu_logs(self, img, tag):
+        """Copies CRIU's logs of a copy to the private notes; returns the images' bytes."""
+        total = 0
+        for name in sorted(os.listdir(img)) if os.path.isdir(img) else []:
+            path = os.path.join(img, name)
+            if name.endswith(".log"):
+                shutil.copy(path, f"{self.private}/criu-{tag}-{name}")
+            else:
+                total += os.path.getsize(path)
+        return total
+
+    def criu_restore(self, c, img, logpath):
+        """Restores the source's dump in the copy's namespace. Returns the restored server
+        (None when CRIU failed or left no first process of a namespace there) and CRIU's
+        exit code."""
+        src = self.source_of(c.server_method, c.method)
+        with open(logpath, "w") as logf:
+            r = subprocess.run(criu_restore_cmd(c.ns, f"{self.prof.app_root}/{c.name}", src.live, img,
+                                                src.srv.logpath, logf.fileno()),
+                               pass_fds=(logf.fileno(),), capture_output=True, text=True)
+        if r.returncode != 0:
+            note(f"criu restore failed ({r.returncode}): {(r.stderr or '')[-2000:]}")
+            return None, r.returncode
+        init = restored_init(netns_pids(c.ns))
+        return (RestoredServer(init) if init else None), 0
+
+    def wait_page(self, c, deadline, src):
+        """Polls the copy for the signed-in page with the source's cookies from before the
+        fork, and never signs in while it is timed: the page's time ("t") is the first
+        page on those cookies. A copy that answers but not with that page by the deadline
+        has not kept the session; it is then signed in afresh, after the window and within
+        the run's sign-ins, to tell whether it serves the page at all, and it has no
+        page's time."""
+        path, accept = self.ws_path(), self.ws_step.get("accept", "*/*")
+        client = session_http.Client(mf.BASE_URL, timeout=30)
+        first, not_ok = None, 0
+        while time.monotonic() < deadline and c.server.alive():
+            client.cookies = dict(src.cookies)
+            try:
+                status, _, body, _ = client.request("GET", path, headers={"Accept": accept})
+            except (OSError, http.client.HTTPException):
+                time.sleep(0.005)
+                continue
+            t = time.monotonic()
+            first = first or t
+            if self.ws_ok(status, body):
+                return {"answered": True, "t": t, "first": first, "not_ok": not_ok, "kept": 1}
+            not_ok += 1
+            time.sleep(0.005)
+        if first is None or not c.server.alive():
+            return {"answered": False, "not_ok": not_ok}
+        try:
+            ws = self.sign_in()[self.ws_index]
+        except (OSError, http.client.HTTPException):
+            note(traceback.format_exc())
+            return {"answered": False, "not_ok": not_ok}
+        return {"answered": page_ok(ws["status"], ws["items"], ws["expect_status"], ws["expect_items"]),
+                "first": first, "not_ok": not_ok, "kept": 0}
+
+    def start_forwarder(self, ns, listen, connect, rename=None, inside=False):
+        """nsfwd.py: listening in namespace ns and connecting from the root namespace, or,
+        inside, started in ns and doing both there."""
+        log = open(f"{self.private}/nsfwd-{ns}.log", "a")
+        args = ["-", listen, connect] if inside else [ns, listen, connect]
+        cmd = [sys.executable, "-I", f"{HERE}/nsfwd.py", *args] + ([rename] if rename else [])
+        if inside:
+            cmd = ["ip", "netns", "exec", ns, *cmd]
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True)
+        log.close()
+        if p.stdout.readline().strip() != "ready":
+            p.kill()
+            p.wait()
+            raise RuntimeError("the forwarder did not start")
+        return p
+
+    def copy_connections(self, c):
+        """The application's connections to the copy's own database."""
+        if c.method in DB_METHODS:
+            return len(self.app_backends(self.pg, c.name))
+        return len(self.app_backends(c.pg))
+
+    def backends(self, db):
+        return [int(r[0]) for r in self.pg.rows(f"SELECT pid FROM pg_stat_activity WHERE datname = '{db}'", db="postgres")]
+
+    def write_test(self, src, c1, c2):
+        src_before = fingerprint(src.pg)
+        with in_netns(c1.ns):
+            self.sign_in()   # logging in is the write
+        time.sleep(0.3)
+        ok, facts = isolation(c1.fp, fingerprint(c1.pg), src_before, fingerprint(src.pg), c2.fp,
+                              fingerprint(c2.pg), self.login_tables)
+        where = {"server": c1.server_method, "method": c1.method, "rep": c1.rep}
+        self.check("write_isolated", ok, **where, **facts)
+        self.sample("isolation", **where, isolated=int(ok), **facts)
+
+    def remove_copy(self, c):
+        keep = None
+        if c.server:
+            if self.fault == "microvm_left" and not self.fault_vm_done and isinstance(c.server, MicroVM):
+                # The fault: the first microVM copy's Firecracker is left running.
+                self.fault_vm_done = True
+                keep = c.server.pid
+                say("fault: a copy's microVM is left running")
+            else:
+                c.server.stop()
+        for p in c.fwds:
+            p.kill()
+            p.wait()
+        c.fwds = []
+        if c.fork is not None:
+            try:
+                if c.method == NEON:
+                    self.neon.drop(c.fork)
+                else:
+                    self.bench.drop(c.fork)
+            except Exception:  # noqa: BLE001
+                note(traceback.format_exc())
+            c.fork = None
+        if c.method in DB_METHODS:
+            self.pg.sql(f'DROP DATABASE IF EXISTS "{c.name}" WITH (FORCE)', db="postgres", check=False)
+        for _ in range(100):
+            pids = [p for p in netns_pids(c.ns) if p != keep]
+            if not pids:
+                break
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            time.sleep(0.1)
+        r = netns("counter", c.ns, check=False)
+        m = re.fullmatch(r"dropped (\d+)\s*", r.stdout or "")
+        self.sample("copy_end", server=c.server_method, method=c.method, rep=c.rep, copy=c.k,
+                    dropped_packets=int(m.group(1)) if m else -1)
+        remove_tree(f"{self.prof.app_root}/{c.name}")
+        remove_tree(f"{self.prof.pg_root}/{c.name}")
+        shutil.rmtree(f"{CRIU_IMG}/{c.name}", ignore_errors=True)
+        run(["ip", "netns", "delete", c.ns], check=False, capture=True)
+        shutil.rmtree(f"{COPY_SOCK}/{c.name}", ignore_errors=True)
+        self.live.remove(c)
+
+    def cleanup_state(self):
+        """What of the copies is left, as counts (leftovers)."""
+        entries = [e for root in (self.prof.app_root, self.prof.pg_root) for e in os.listdir(root)]
+        dbs = int(self.pg.rows("SELECT count(*) FROM pg_database WHERE datname ~ '^copy[0-9]+$'", db="postgres")[0][0])
+        procs = []
+        for pid, comm, uid in processes():
+            try:
+                with open(f"/proc/{pid}/cgroup") as f:
+                    if in_docker(f.read()):
+                        continue
+                procs.append((comm, uid, os.stat(f"/proc/{pid}/ns/net").st_ino, os.getsid(pid), cmdline(pid)))
+            except OSError:
+                continue
+        src_sid = self.server.init if self.server and self.server.proc and self.server.init else -1
+        images = os.listdir(CRIU_IMG) if os.path.isdir(CRIU_IMG) else []
+        source_ns = set()
+        for s in self.sources.values():
+            if s.ns:
+                with contextlib.suppress(OSError):
+                    source_ns.add(os.stat(f"/run/netns/{s.ns}").st_ino)
+        containers, timelines = (), 0
+        if self.neon is not None:
+            containers = run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture=True, check=False).stdout.split()
+            held = {s.nfork.timeline for s in self.sources.values() if s.nfork}
+            timelines = sum(1 for tl in self.neon.live if tl not in held)
+        return leftovers(netns_list(), entries, dbs, procs, os.stat(ROOT_NS).st_ino,
+                         app_uid(), src_sid, images, source_ns, containers, timelines)
+
+
+# ---------------------------------------------------------------- summary
+
+def summary_b(samples, checks, mode):
+    by = collections.defaultdict(list)
+    for s in samples:
+        by[s["kind"]].append(s)
+    out = [f"# Stage B ({mode} run)", "",
+           "Copies of the whole running application, its server and its database, made while the source runs, "
+           "is signed in and holds database connections. Medians with minimum to maximum and the number of copies. "
+           "Each copy's time runs from the fork command to the signed-in page from the copy's own database, with "
+           "the session from before the fork. The server is a cold start from a snapshot of the source's files "
+           "(cold), the source's running server dumped by CRIU and restored in the copy's namespace (criu), or a "
+           "Full snapshot of a source microVM, restored by Firecracker in the copy's namespace: fc, whose database "
+           "is forked by the same methods as the others', and fc_both, whose database is in the microVM "
+           "(in_vm). Last, the database by Neon (neon): the source's database loaded once into Neon, sources of "
+           "their own on branches of it, and each copy a branch of its source at the source's flush LSN with a "
+           "compute of its own.", ""]
+    failed = [c for c in checks if not c["ok"]]
+    out += [f"Checks: {len(checks) - len(failed)} of {len(checks)} pass.", ""]
+    def on(s):
+        return " on Neon" if s.get("method") == NEON else ""
+    for s in by["source"]:
+        out.append(f"- The {s['server']} source{on(s)} held {s['connections_held']} database connections after its "
+                   "session.")
+    for s in by["boot"]:
+        out.append(f"- The {s['server']} source microVM{on(s)} answered its ready page {s['ready_ms']:.0f} ms after its "
+                   "start.")
+    for s in by["neon_golden"]:
+        out.append(f"- The source's database was loaded into Neon in {s['load_ms']:.0f} ms, with {s['restore_errors']} "
+                   "pg_restore error lines.")
+    if by["source"] or by["boot"] or by["neon_golden"]:
+        out.append("")
+
+    def pairs(rows):
+        """(server, method, rows of that pair) in the order of PAIRS, for pairs with rows."""
+        return [(sv, m, r) for sv, m in PAIRS for r in [[s for s in rows if s["server"] == sv and s["method"] == m]] if r]
+    cp = by["copy"]
+    out += ["## Copies by method", "",
+            "| server | database | copies | to the signed-in page (ms) | of which the database (ms) | "
+            "of which the files (ms) | of which the server (ms) | session from before the fork kept |",
+            "|---|---|---|---|---|---|---|---|"]
+    for sv, m, rows in pairs(cp):
+        out.append(f"| {sv} | {m} | {len(rows)} | {fmt(stats([s['page_ms'] for s in rows if 'page_ms' in s]))} | "
+                   f"{fmt(stats([s['db_ms'] for s in rows if 'db_ms' in s]))} | "
+                   f"{fmt(stats([s['files_ms'] for s in rows]), digits=1)} | "
+                   f"{fmt(stats([s['server_ms'] for s in rows if 'server_ms' in s]))} | "
+                   f"{sum(s['session_kept'] for s in rows)} of {len(rows)} |")
+    if any(not s["session_kept"] for s in cp):
+        out += ["", "A copy that did not keep the session from before the fork has no page time: it was signed in "
+                "afresh only after its window, to tell whether it serves the page."]
+    out += ["", "## Cost of each further copy", "",
+            "Memory: the proportional memory of the copy's processes, its server's backends in the source's server "
+            "included, and the drop in available memory. Disk: the bytes only the copy's files and data hold, and "
+            "the growth of the data disk's use."
+            + (" A Neon copy's exclusive disk adds its branch's own files in Neon's storage (pageserver layers, the "
+               "folder standing in for remote storage, the safekeepers) and its compute container's writable layer."
+               if any(s["method"] == NEON for s in cp) else ""), "",
+            "| server | database | memory (MiB, PSS) | available memory used (MiB) | exclusive disk (MB) | "
+            "data disk used (MB) | database connections of the copy |", "|---|---|---|---|---|---|---|"]
+    for sv, m, rows in pairs(cp):
+        out.append(f"| {sv} | {m} | {fmt(stats([s['pss_mib'] for s in rows]), digits=1)} | "
+                   f"{fmt(stats([s['memavailable_drop_mib'] for s in rows]), digits=1)} | "
+                   f"{fmt(stats([s['exclusive_bytes'] for s in rows]), 1e-6, 1)} | "
+                   f"{fmt(stats([s['fs_used_bytes'] for s in rows]), 1e-6, 1)} | "
+                   f"{fmt(stats([s['connections'] for s in rows]))} |")
+    cr = [s for s in cp if "capture_ms" in s]
+    if cr:
+        out += ["", "## Forks of the running server", "",
+                "CRIU dumps the source's server while it keeps running; Firecracker pauses the source microVM, writes "
+                "a Full snapshot of it, reflinks its drives and resumes it (the source's pause is shown apart). The "
+                "restore puts the source's connections to its database into the copy's namespace, where the same "
+                "address leads to the copy's database, which has no such connection (fc_both's database is restored "
+                "with them). Connections: those of the source at the capture, those of them still open in the copy "
+                "once it answered, those the copy opened anew, and those the source still has after the capture.", "",
+                "| server | database | capture (ms) | source paused (ms) | restore (ms) | images (MB) | restored | "
+                "still open in the copy | opened anew | kept by the source | database backends kept by the source |",
+                "|---|---|---|---|---|---|---|---|---|---|---|"]
+        for sv, m, rows in pairs(cr):
+            out.append(f"| {sv} | {m} | {fmt(stats([s['capture_ms'] for s in rows]))} | "
+                       f"{fmt(stats([s['paused_ms'] for s in rows if 'paused_ms' in s]))} | "
+                       f"{fmt(stats([s['restore_ms'] for s in rows]))} | "
+                       f"{fmt(stats([s['image_bytes'] for s in rows]), 1e-6, 1)} | "
+                       f"{fmt(stats([s['restored_connections'] for s in rows]))} | "
+                       f"{fmt(stats([s['restored_still_open'] for s in rows]))} | "
+                       f"{fmt(stats([s['new_connections'] for s in rows]))} | "
+                       f"{sum(s['source_connections_kept'] for s in rows)} of {sum(s['restored_connections'] for s in rows)} | "
+                       f"{sum(s['source_backends_kept'] for s in rows)} of {sum(s['source_backends_before'] for s in rows)} |")
+    un = by["unavailable"]
+    if un:
+        groups = collections.Counter((s["server"], s["method"], s["sqlstate"], s["reason"], s["command"]) for s in un)
+        out += ["", "## Methods that did not make a copy", "",
+                "| server | database | SQLSTATE | reason | command | times |", "|---|---|---|---|---|---|"]
+        for (sv, m, code, reason, command), n in sorted(groups.items(), key=lambda kv: PAIRS.index(kv[0][:2])):
+            out.append(f"| {sv} | {m} | {code} | {reason} | `{command}` | {n} |")
+    iso = by["isolation"]
+    out += ["", "## A write through one copy", "",
+            "A login through the first copy, then the tables it changed are compared in the source and in the "
+            "second copy.", "",
+            "| server | database | write tests | isolated | tables written in the copy (median) |", "|---|---|---|---|---|"]
+    for sv, m, rows in pairs(iso):
+        st = stats([s["tables_written"] for s in rows])
+        out.append(f"| {sv} | {m} | {len(rows)} | {sum(s['isolated'] for s in rows)} | {st['median']} |")
+    ends = by["copy_end"]
+    if ends:
+        out += ["", f"Packets dropped in the copies' namespaces, all copies: {sum(max(s['dropped_packets'], 0) for s in ends)}; "
+                f"copies whose count could not be read: {sum(1 for s in ends if s['dropped_packets'] < 0)}.", ""]
+    else:
+        out.append("")
+    for s in by["sign_ins"]:
+        out += [f"The run signed in {s['count']} times, at most {s['most_in_window']} in any {s['window_s']:.0f} s "
+                f"(at most {s['budget']} in any {s['budget_window_s']:.0f} s by design, under a limit of "
+                f"{s['limit']} in {s['window_s']:.0f} s); no copy's time includes a sign-in.", ""]
+    out += ["## Checks", ""] + [f"- {'PASS' if c['ok'] else 'FAIL'} {c['check']} "
+                                + " ".join(f"{k}={v}" for k, v in c.items() if k not in ("check", "ok")) for c in checks]
+    return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------- scrub and main
+
+def scrub(keep_run=None):
+    """Stops what stage B started (sweep-b.sh), removes the copies' trees and the
+    source's data directory and the microVMs' folders, then runs mf.py's scrub (which
+    keeps keep_run's folder, the run that is going on, and no other run's). Fails when
+    sweep-b.sh failed, or a stage B namespace, a database or application process, a
+    forwarder, a microVM or a container, running or stopped, is still there (a container
+    list that cannot be read counts as one)."""
+    swept = run(["bash", f"{HERE}/sweep-b.sh"], check=False).returncode
+    if swept == 3:
+        mf.say("scrub: Docker did not start")
+    swept = swept == 0
+    for root in ("/data/app", "/data/pg"):
+        for name in os.listdir(root) if os.path.isdir(root) else []:
+            d = os.path.join(root, name)
+            for e in os.listdir(d) if os.path.isdir(d) else []:
+                if re.fullmatch(r"copy\d+|bsrc|nlive|fcsrc\d+|fcstage", e):
+                    remove_tree(os.path.join(d, e))
+    shutil.rmtree(COPY_SOCK, ignore_errors=True)
+    shutil.rmtree(CRIU_IMG, ignore_errors=True)
+    shutil.rmtree(FC_RUN, ignore_errors=True)
+    shutil.rmtree(NEON_ROOT, ignore_errors=True)
+    mf.scrub(keep_run)
+    left = sum(1 for n in netns_list() if re.fullmatch(r"mfbs?\d+", n))
+    left += sum(1 for pid, comm, uid in processes()
+                if comm in ("postgres", "firecracker") or "nsfwd.py" in cmdline(pid))
+    left += len(mf.Server.pids())
+    left += appdata.running()["containers"]
+    if left or not swept:
+        print("scrub: something of stage B is still there", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv):
+    mf.no_cores()
+    if argv[1:2] == ["scrub"] and (len(argv) == 2 or (len(argv) == 3 and mf.RUN_NAME.fullmatch(argv[2]))):
+        return scrub(argv[2] if len(argv) == 3 else None)
+    if len(argv) == 5 and argv[1] == "stage-b" and argv[3] in MODES_B:
+        fault = os.environ.get("MF_FAULT", "")
+        if fault and fault not in FAULTS_B:
+            print("stage-b: unknown fault", file=sys.stderr)
+            return 2
+        listed = os.environ.get("MF_SERVERS", "")
+        servers = tuple(listed.split(",")) if listed else None
+        if servers is not None and (not set(servers) <= set(SERVERS) or argv[3] != "quick"):
+            print("stage-b: MF_SERVERS lists server methods, for a quick run only", file=sys.stderr)
+            return 2
+        prof = mf.Profile(argv[2])
+        out, private = prof.run_dirs(argv[4])
+        os.makedirs(out, exist_ok=True)
+        os.makedirs(private, exist_ok=True)
+        mf.LOG = open(f"{private}/run.log", "a")
+        os.makedirs(prof.pg_root, exist_ok=True)
+        run(["chown", "postgres:postgres", prof.pg_root, private])
+        os.chmod(private, 0o770)
+        os.chmod(os.path.dirname(private), 0o711)
+        os.chmod("/data/private", 0o711)
+        return StageB(prof, argv[3], argv[4], fault, servers).run()
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -10,12 +10,42 @@
 #                          the profile's tables, a wrong count of tables that differ in
 #                          their clock columns, a prepare hook that writes a random value,
 #                          the route left open
+#   tests/faults.sh --vm-b [CASE...]
+#                          also quick runs of stage B in mf-real-app-b, one per case:
+#                          copy-left (a copy left running), copy-route-open (a copy's route
+#                          left open), microvm-left (a microVM copy left running); with no
+#                          case named, all three and then the cases of --vm-reach. Each
+#                          case takes 5 to 10 minutes, so a time-limited step runs one.
+#   tests/faults.sh --vm-reach
+#                          only the route probes given a way out, in mf-real-app-b
+#                          (guest/fault-reach.sh): from a container on each of Docker's
+#                          bridges and from a copy's namespace they read "reached" and the
+#                          check fails; with the way out gone and the route closed again,
+#                          net.sh check passes
 #
 # Prints one "PASS|FAIL <fault>: <expectation>" line per test; exits 1 if any failed.
 set -uo pipefail
 SLICE=$(cd "$(dirname "$0")/.." && pwd -P)
 # shellcheck source=../lib.sh
 . "$SLICE/lib.sh"
+VM_B_CASES=(copy-left copy-route-open microvm-left)
+# The cases --vm-b runs; any other argument is refused before a test runs.
+vm_b_cases=() vm_b_reach=0
+if [[ ${1:-} == --vm-b ]]; then
+  vm_b_cases=("${@:2}")
+  if ((${#vm_b_cases[@]} == 0)); then vm_b_cases=("${VM_B_CASES[@]}") vm_b_reach=1; fi
+  for c in "${vm_b_cases[@]}"; do
+    if [[ " ${VM_B_CASES[*]} " != *" $c "* ]]; then
+      echo "faults: --vm-b takes cases from: ${VM_B_CASES[*]}" >&2
+      exit 2
+    fi
+  done
+elif (($# > 1)); then
+  echo "faults: only --vm-b takes cases" >&2
+  exit 2
+fi
+# case: --vm-b runs it (bash 3.2 counts an empty array as unset under set -u)
+vm_b() { ((${#vm_b_cases[@]})) && [[ " ${vm_b_cases[*]} " == *" $1 "* ]]; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mf-faults.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 failures=0
@@ -561,7 +591,7 @@ got=$(printf 'restore time\nzebrafish time\n' | "$SLICE/vocab-check.sh" filter)
 result "$([[ $got == $'restore time\n[line withheld]' ]] && echo 1 || echo 0)" "word outside the vocabulary on the terminal: the line is withheld"
 
 # ------------------------------------------------------------------ in the VM
-if [[ ${1:-} == --vm ]]; then
+if [[ ${1:-} == --vm || ${1:-} == --vm-b || ${1:-} == --vm-reach ]]; then
   stamp=$(date '+%Y%m%d-%H%M%S')
   variants=$SLICE/.runs/faults-$stamp
   variant() {  # name jq-filter
@@ -571,16 +601,70 @@ if [[ ${1:-} == --vm ]]; then
     jq --arg src "$SLICE/sample/app" ".source = \$src | $2" "$SLICE/sample/profile/profile.json" > "$d/profile.json"
     echo "$d"
   }
-  vm_fault() {  # label check profile-dir [env...]
+  vm_stage=a
+  vm_fault() {  # label check profile-dir [env...]; sets VM_RC, run.sh's exit code
     local label=$1 check=$2 prof=$3; shift 3
     local id=fault-$label-$stamp
-    env MF_RUN_NAME="$id" "$@" "$SLICE/run.sh" --quick --profile "$prof" > "$variants/$label.log" 2>&1
-    local rc=$?
+    env MF_RUN_NAME="$id" "$@" "$SLICE/run.sh" --stage "$vm_stage" --quick --profile "$prof" > "$variants/$label.log" 2>&1
+    VM_RC=$?
     local checks=$SLICE/.runs/$id/out/checks.txt
-    result "$([[ $rc != 0 ]] && grep -q "^FAIL $check " "$checks" 2>/dev/null && echo 1 || echo 0)" \
+    result "$([[ $VM_RC != 0 ]] && grep -q "^FAIL $check " "$checks" 2>/dev/null && echo 1 || echo 0)" \
       "$label: the run is rejected and $check fails"
   }
   mkdir -p "$variants"
+fi
+if [[ ${1:-} == --vm-b ]]; then
+  # Stage B's faults, in mf-real-app-b. A copy left running is stopped and removed by the
+  # scrub at the end of the run (run.sh exits 3 when the scrub leaves something).
+  vm_stage=b
+  if vm_b copy-left; then
+    vm_fault copy-left copies_cleaned "$SLICE/sample/profile" MF_FAULT=copy_left
+    result "$([[ $VM_RC == 1 ]] && echo 1 || echo 0)" "copy-left: the scrub removes what the copy left (run.sh exits 1, not 3)"
+  fi
+  vm_b copy-route-open && vm_fault copy-route-open copy_route_closed "$SLICE/sample/profile" MF_FAULT=copy_route_open
+fi
+if vm_b microvm-left; then
+  # A microVM copy left running, with fc_both's one pair only. Where the VM has no
+  # /dev/kvm no microVM copy is made, and the run says so instead.
+  id=fault-microvm-left-$stamp
+  env MF_RUN_NAME="$id" MF_FAULT=microvm_left "$SLICE/run.sh" --stage b --quick --servers fc_both \
+    --profile "$SLICE/sample/profile" > "$variants/microvm-left.log" 2>&1
+  VM_RC=$?
+  if grep -q '"reason": "the machine has no /dev/kvm"' "$SLICE/.runs/$id/out/samples.jsonl" 2>/dev/null; then
+    echo "SKIP microvm-left: mf-real-app-b has no /dev/kvm"
+  else
+    result "$([[ $VM_RC == 1 ]] && grep -q '^FAIL copies_cleaned .*microvms=1' "$SLICE/.runs/$id/out/checks.txt" \
+      2>/dev/null && echo 1 || echo 0)" \
+      "microvm-left: copies_cleaned counts the microVM, and the scrub removes it (run.sh exits 1, not 3)"
+  fi
+fi
+if ((vm_b_reach)) || [[ ${1:-} == --vm-reach ]]; then
+  # The probes are only as good as their reading of a way out: guest/fault-reach.sh gives
+  # them one, to a stand-in for the outside inside the VM, and reports each case.
+  reach_vm=mf-real-app-b reach_started=0
+  if ! limactl list --format '{{.Status}}' "$reach_vm" 2>/dev/null | grep -qx Running; then
+    reach_started=1
+    limactl start --tty=false --timeout 5m "$reach_vm" > "$variants/reach-start.log" 2>&1
+  fi
+  reach_vm() { limactl shell --workdir / "$reach_vm" -- "$@"; }
+  reach_vm sudo mkdir -p /opt/mf \
+    && COPYFILE_DISABLE=1 tar -C "$SLICE/guest" --exclude __pycache__ -cf - . \
+       | reach_vm sudo tar --no-same-owner --warning=no-unknown-keyword -C /opt/mf -xf - \
+    && reach_vm sudo bash /opt/mf/fault-reach.sh > "$variants/reach.log" 2>&1
+  reach=$(grep -E '^case [a-z ]+: ' "$variants/reach.log" 2>/dev/null)
+  if grep -qx 'case container: not run' <<<"$reach"; then
+    echo "SKIP reach-container: mf-real-app-b has no Docker running with the compute image"
+  else
+    result "$(has 'case container: caught' "$reach")" \
+      "reach-container: a container's way out reads as reached and net.sh check fails"
+  fi
+  result "$(has 'case namespace: caught' "$reach")" \
+    "reach-namespace: a copy's way out reads as reached and netns-b.sh check fails"
+  result "$(has 'case closed again: passed' "$reach")" \
+    "reach-closed: with the way out gone and the route closed again, net.sh check passes"
+  ((reach_started == 0)) || limactl stop "$reach_vm" >> "$variants/reach-start.log" 2>&1
+fi
+if [[ ${1:-} == --vm ]]; then
   vm_fault wrong-count session_steps "$(variant wrong-count '.session.steps[0].items.expect += 1')"
   d=$(variant failing-hook '.prepare = "fail-prepare.sh"')
   printf '#!/usr/bin/env bash\necho "result applied=0"\nexit 3\n' > "$d/fail-prepare.sh"

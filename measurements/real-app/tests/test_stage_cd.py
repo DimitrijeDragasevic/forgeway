@@ -2671,7 +2671,9 @@ NET_STUBS = {
 class NetOpen(unittest.TestCase):
     """net.sh open's refusals, run on a copy of the script whose absolute paths are moved
     into a scratch folder, with the machine's commands stubbed: pgrep finds no process,
-    systemctl lists no running stage, and nft notes each call (the route opening)."""
+    systemctl lists no running stage, and nft notes each call (the route opening). The
+    copy's appdata.py (the database, application, stage and dump refusals) is the
+    slice's, rooted at the scratch folder."""
 
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="mf-net-test.")
@@ -2679,13 +2681,18 @@ class NetOpen(unittest.TestCase):
         r = self.root
         with open(os.path.join(SLICE, "guest", "net.sh")) as f:
             text = f.read()
+        appdata = os.path.join(r, "appdata.py")
+        with open(appdata, "w") as f:
+            f.write(f"import sys\nsys.path.insert(0, {os.path.join(SLICE, 'guest')!r})\nimport appdata\n"
+                    f"appdata.ROOT = {r!r}\nsys.exit(appdata.main(sys.argv))\n")
         moved = text.replace("/data/", f"{r}/data/").replace("/var/lib/mf/", f"{r}/var/lib/mf/") \
-            .replace("/etc/nftables.conf", f"{r}/etc/nftables.conf")
+            .replace("/etc/nftables.conf", f"{r}/etc/nftables.conf").replace("/opt/mf/appdata.py", appdata)
         # every path the refusals read is moved, and none is left pointing at the machine
-        for p in ("/data/private", "/data/dumps", "/var/lib/mf/secrets/creds.json", "/var/lib/mf/secrets/stage-d.json"):
+        for p in ("/data/private", "/appdata.py", "/var/lib/mf/secrets/creds.json", "/var/lib/mf/secrets/stage-d.json"):
             self.assertTrue(r + p in moved, p)
         for p in ("/data/", "/var/lib/mf/", "/etc/nftables.conf"):
             self.assertEqual(moved.count(p), moved.count(r + p), p)
+        self.assertNotIn("/opt/mf/appdata.py", moved)
         self.script = os.path.join(r, "net.sh")
         with open(self.script, "w") as f:
             f.write(moved)

@@ -114,16 +114,19 @@ class Client:
         return resp.status, got, data, (t1 - t0) * 1000.0
 
 
-def run_session(profile: dict, base_url: str, creds: dict[str, str], between=None) -> list[dict]:
-    """Runs the session once. Returns one record per step, login first:
+def run_session(profile: dict, base_url: str, creds: dict[str, str], between=None, client=None,
+                login=True) -> list[dict]:
+    """Runs the session once. Returns one record per step, login first (without login,
+    the steps alone, on the cookies of the `client` given):
     {step, status, ms, t_end, expect_status, expect_items, items, bytes, sha256,
      headers, body}, where t_end is the time.monotonic() at which the response was
     complete. `between(letter, phase)` is called before each step ("before") and after
     it ("after"), and what it returns after the step is stored as `between`; it is for
-    an untimed pass and is never given in a timed one."""
+    an untimed pass and is never given in a timed one. A `client` given is used, and
+    keeps the session's cookies for the caller; by default a new one."""
     session = profile["session"]
     values = {"BASE_URL": base_url, **creds}
-    client = Client(base_url)
+    client = client or Client(base_url)
     raw = []
 
     def one(letter, method, path, body, headers, spec, capture, expect_status):
@@ -142,16 +145,17 @@ def run_session(profile: dict, base_url: str, creds: dict[str, str], between=Non
                 rec["capture_failed"] = True
         raw.append(rec)
 
-    s = substitute_tree(session["login"]["http"], values)
-    body = s.get("json")
-    headers = {"Origin": client.origin, **s.get("headers", {})}
-    if body is not None:
-        body = json.dumps(body).encode()
-        headers.setdefault("Content-Type", "application/json")
-    elif "form" in s:
-        body = urllib.parse.urlencode(s["form"]).encode()
-        headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
-    one(LETTERS[0], s.get("method", "POST"), s["path"], body, headers, None, None, s.get("expect_status", 200))
+    if login:
+        s = substitute_tree(session["login"]["http"], values)
+        body = s.get("json")
+        headers = {"Origin": client.origin, **s.get("headers", {})}
+        if body is not None:
+            body = json.dumps(body).encode()
+            headers.setdefault("Content-Type", "application/json")
+        elif "form" in s:
+            body = urllib.parse.urlencode(s["form"]).encode()
+            headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        one(LETTERS[0], s.get("method", "POST"), s["path"], body, headers, None, None, s.get("expect_status", 200))
 
     for i, step in enumerate(session["steps"], start=1):
         try:

@@ -1,28 +1,37 @@
 #!/usr/bin/env bash
 # The real-app measurement. Stage A: restore an application's database, start the
 # application with no route out of the VM, and time a scripted logged-in session.
-# Stage C: record that session at the boundary and replay it against a fresh copy and
-# against the recording alone. Stage D: the session's pages under each browser mode.
+# Stage B: copies of that running application, its server and its database, each timed
+# to the signed-in page. Stage C: record that session at the boundary and replay it
+# against a fresh copy and against the recording alone. Stage D: the session's pages
+# under each browser mode.
 #
-#   ./run.sh [--stage a|c|d] [--quick] [--profile DIR]
+#   ./run.sh [--stage a|b|c|d] [--quick] [--servers LIST] [--profile DIR]
 #
-# --stage picks the stage (default a); stage A runs in the VM mf-real-app, stages C and
-# D in mf-real-app-cd. --profile names a profile directory (default: sample/profile,
-# the sample application in this directory). --quick makes two of every loop a full run
-# repeats. See README.md.
+# --stage picks the stage (default a); stage A runs in the VM mf-real-app, stage B in
+# mf-real-app-b, stages C and D in mf-real-app-cd. --profile names a profile directory
+# (default: sample/profile, the sample application in this directory). --quick makes two
+# of every loop a full run repeats; without it, stage B repeats every timing 5 times and
+# runs 20 pairs of its sameness check. --servers, for a quick run of stage B only, limits
+# it to the server methods listed (comma-separated from cold, criu, fc, fc_both), so that
+# a quick run can be split in two steps; a full run always makes every pair. See
+# README.md.
 #
 # Each run has an id and a private folder: <notes_dir>/<run id> for a profile that
 # names one (required outside this directory; for stages C and D, outside the
 # repository), .runs/<run id> (git-ignored) for the sample. Everything the run produces
 # stays there; recordings, screenshots and page dumps of stages C and D stay in the VM
 # and are removed by its scrub. An accepted full run is copied to
-# results/<profile name>/full (stage A) or results/<profile name>/stage-<c|d>/full; an
+# results/<profile name>/full (stage A) or results/<profile name>/stage-<b|c|d>/full; an
 # accepted quick run of the sample to the same place under quick, which git ignores.
 # Only fixed messages and numbers reach the terminal.
 #
-# Environment: MF_RUN_NAME names the run (default: date, time and process id); MF_FAULT=route_open,
-# for tests/faults.sh only, leaves the route open (sample only; the run is never accepted);
-# MF_CLEANUP_LIMIT, the seconds after which a command of the cleanup is ended (default 300).
+# Environment: MF_RUN_NAME names the run (default: date, time and process id); MF_FAULT,
+# for tests/faults.sh only (sample only; the run is never accepted): route_open leaves the
+# route open; in stage B, copy_left leaves a copy running, copy_route_open gives a copy
+# a route and microvm_left leaves a copy's microVM running; MF_CLEANUP_LIMIT, the seconds after which a command of the cleanup is
+# ended (default 300); MF_S1_REPO, for tests/fullrun.sh only, the repository stage B
+# reads slice 1's code from (default: this one).
 set -euo pipefail
 
 SLICE=$(cd "$(dirname "$0")" && pwd -P)
@@ -32,31 +41,47 @@ REPO=$(git -C "$SLICE" rev-parse --show-toplevel)
 MODE=full
 STAGE=a
 PROFILE=$SLICE/sample/profile
+SERVERS=''
+USAGE="usage: $0 [--stage a|b|c|d] [--quick] [--servers LIST] [--profile DIR]"
 
 while (($#)); do
   case $1 in
     --quick) MODE=quick ;;
     --profile) PROFILE=${2:?--profile needs a directory}; shift ;;
-    --stage) STAGE=${2:?--stage needs a, c or d}; shift ;;
-    *) echo "usage: $0 [--stage a|c|d] [--quick] [--profile DIR]" >&2; exit 2 ;;
+    --stage) STAGE=${2:?--stage needs a, b, c or d}; shift ;;
+    --servers) SERVERS=${2:?--servers needs a list}; shift ;;
+    *) echo "$USAGE" >&2; exit 2 ;;
   esac
   shift
 done
 case $STAGE in
   a) VM=mf-real-app DATA_DISK=mf-real-app-data ;;
+  b) VM=mf-real-app-b DATA_DISK=mf-real-app-b-data ;;
   c|d) VM=mf-real-app-cd DATA_DISK=mf-real-app-cd-data ;;
-  *) echo "usage: $0 [--stage a|c|d] [--quick] [--profile DIR]" >&2; exit 2 ;;
+  *) echo "$USAGE" >&2; exit 2 ;;
 esac
 STAGE_UC=$(tr '[:lower:]' '[:upper:]' <<<"$STAGE")
 PROFILE=$(cd "$PROFILE" && pwd -P)
+# Stage B's database methods are slice 1's code (measurements/database-fork/guest), read
+# from this commit; a copy whose files do not have this hash is refused.
+S1_COMMIT=ab724ebcb928eade56d0dc796dfd79fd0a22a417
+S1_SHA=82cdc85348c2bafca1d97e9dd74a8f5bff91df00cc0bfdc9c678caca31dfffc5
 
 say() { echo "[run] $*"; }
 die() { echo "[run] $*" >&2; exit 1; }
+
+# A full run's results cover every pair, so only a quick run of stage B is split.
+if [[ -n $SERVERS ]]; then
+  [[ $STAGE == b && $MODE == quick ]] || die "--servers is for a quick run of stage B only"
+  [[ $SERVERS =~ ^(cold|criu|fc|fc_both)(,(cold|criu|fc|fc_both))*$ ]] \
+    || die "--servers lists cold, criu, fc or fc_both, separated by commas"
+fi
 
 # Keep the Mac from idle-sleeping while the run lasts; a sleep pauses the VM.
 if [[ -z ${MF_CAFFEINATED:-} ]]; then
   again=(--stage "$STAGE" --profile "$PROFILE")
   [[ $MODE != quick ]] || again+=(--quick)
+  [[ -z $SERVERS ]] || again+=(--servers "$SERVERS")
   MF_CAFFEINATED=1 exec caffeinate -i "$0" "${again[@]}"
 fi
 
@@ -76,7 +101,7 @@ SOURCE=$(cd "$(dirname "$SOURCE")" && pwd -P)/$(basename "$SOURCE")
 [[ -z $DUMP || -f $DUMP ]] || die "the profile's dump does not exist"
 [[ -n $DUMP || -n $(pj '.dump_sql // empty') ]] || die "the profile names neither dump nor dump_sql"
 [[ -n $NOTES || $PROFILE == "$SLICE"/* ]] || die "a profile outside this directory must name notes_dir"
-if [[ $STAGE != a && -n $NOTES ]]; then
+if [[ ($STAGE == c || $STAGE == d) && -n $NOTES ]]; then
   # The folder's physical path, from its nearest existing parent: nothing is made
   # before the refusal.
   have=$NOTES rest=''
@@ -87,7 +112,8 @@ fi
 
 FAULT=${MF_FAULT:-}
 if [[ -n $FAULT ]]; then
-  [[ $FAULT == route_open ]] || die "unknown fault"
+  [[ $FAULT == route_open || ($STAGE == b && $FAULT =~ ^(copy_left|copy_route_open|microvm_left)$) ]] \
+    || die "unknown fault"
   [[ $NAME == sample ]] || die "faults run with the sample only"
 fi
 RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
@@ -96,7 +122,7 @@ CLEANUP_LIMIT=${MF_CLEANUP_LIMIT:-300}
 [[ $CLEANUP_LIMIT =~ ^[1-9][0-9]*$ ]] || die "MF_CLEANUP_LIMIT must be a number of seconds"
 
 # Stages C and D count the other slices' tools they copy with the slice's files.
-dirty() { if [[ $STAGE == a ]]; then slice_dirty; else echo $(($(slice_dirty) + $(tools_dirty))); fi; }
+dirty() { if [[ $STAGE == c || $STAGE == d ]]; then echo $(($(slice_dirty) + $(tools_dirty))); else slice_dirty; fi; }
 DIRTY_START=$(dirty)
 [[ $MODE == quick || $DIRTY_START == 0 ]] || die "refusing a full run: the slice has uncommitted changes"
 
@@ -106,6 +132,17 @@ mkdir -p "$PRIV"; chmod 700 "$PRIV"
 OUT=$PRIV/out
 mkdir "$OUT"
 say "profile $NAME, $MODE run $RUN_NAME"
+SCRUB=(python3 -I /opt/mf/mf.py scrub)
+if [[ $STAGE == b ]]; then
+  SCRUB=(python3 -I /opt/mf/stage_b.py scrub)
+  S1=$PRIV/s1
+  mkdir "$S1"
+  git -C "${MF_S1_REPO:-$REPO}" archive "$S1_COMMIT" measurements/database-fork/guest 2>>"$PRIV/git.log" \
+    | tar -C "$S1" -xf - 2>>"$PRIV/git.log" || die "slice 1's code could not be read from its commit"
+  S1=$S1/measurements/database-fork/guest
+  [[ $(tree_hash "$S1") == "$S1_SHA" ]] || die "refusing to run: slice 1's code does not have the recorded hash"
+  NEON_KEY=$(neon_key "$S1")
+fi
 
 # limited SECONDS COMMAND...: runs COMMAND in a process group of its own, with no input,
 # and kills that group after SECONDS. The cleanup ignores INT and TERM, and so do its
@@ -146,7 +183,7 @@ if [[ -z $status ]]; then
     limactl disk create "$DATA_DISK" --size 60GiB --format raw >>"$PRIV/limactl.log" 2>&1
   fi
   say "creating the VM"
-  # lima.yaml names stage A's data disk; stages C and D attach their own.
+  # lima.yaml names stage A's data disk; stages B, C and D attach their own.
   limactl create --name "$VM" --tty=false --set ".additionalDisks[0].name = \"$DATA_DISK\"" "$SLICE/lima.yaml" \
     >>"$PRIV/limactl.log" 2>&1
   status=Stopped
@@ -191,12 +228,26 @@ close_route() {
   OPEN=0
 }
 
+# open_route [install NAME]: net.sh open refuses while anything of a subject application
+# but its unchanged installs is on disk or running, or any run's folder but this run's
+# with its earlier windows' records (guest/appdata.py); the install window's form also
+# allows profile NAME's profile.json and source. A route found open (a run cut off in a
+# window) is closed first, so that the check runs before every window.
 open_route() {
   vm sudo mkdir -p "$VR"
-  if [[ $(vm sudo bash /opt/mf/net.sh state 2>/dev/null || echo open) == closed ]]; then
-    vm sudo bash /opt/mf/net.sh open || die "opening the route was refused"
+  if [[ $(vm sudo bash /opt/mf/net.sh state 2>/dev/null || echo open) != closed ]]; then
+    vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed"
   fi
+  vm sudo bash /opt/mf/net.sh open run "$RUN_NAME" "$@" || die "opening the route was refused; it stays closed"
   OPEN=1
+}
+# The scrub before a window: one that fails stops the run, with the route closed. It keeps
+# this run's folder and removes every other run's, which that run's own cleanup may have
+# left (the VM stopped under it), and every install not exactly as its manifest recorded
+# it; it prints the installs' counts.
+window_scrub() {
+  vm sudo "${SCRUB[@]}" "$RUN_NAME" 2>>"$PRIV/vm-stderr.log" | show \
+    || die "the scrub before the $1 window failed; the route stays closed"
 }
 
 # unfinished STEP EXIT AFTERMATH: a step of the cleanup that did not complete (EXIT 137 is
@@ -244,7 +295,8 @@ finish() {
       r=0; fetch_outputs 2>>"$PRIV/vm-stderr.log" || r=$?
       ((r == 0)) || unfinished "fetching the run's files from the VM" "$r" "some of them may be missing from its private folder"
     fi
-    r=0; vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null || r=$?
+    # Without a run to keep, the scrub removes every run's folder, this one's included.
+    r=0; vm sudo "${SCRUB[@]}" >/dev/null || r=$?
     ((r == 0)) || unfinished "the scrub in the VM" "$r" \
       "the subject's data may stay on the VM's disks until the next run's first scrub"
     r=0; vm sudo rm -rf "$VR" || r=$?
@@ -287,14 +339,34 @@ TOUCHED=1
 say "copying the harness"
 vm sudo mkdir -p /opt/mf
 tar -C "$SLICE/guest" --exclude __pycache__ -cf - . | untar /opt/mf
+if [[ $STAGE == b ]]; then
+  vm sudo rm -rf /opt/mf/s1
+  vm sudo mkdir /opt/mf/s1
+  tar -C "$S1" --exclude __pycache__ -cf - . | untar /opt/mf/s1
+fi
 if ! vm sudo test -e /var/lib/mf/setup-v2; then
   say "setup, with the route open"
-  vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || die "the scrub before the setup failed; the route stays closed"
+  window_scrub setup
   open_route
   vm sudo bash -c 'bash /opt/mf/setup.sh > /var/log/mf-setup.log 2>&1' || die "setup failed; its log is in the VM"
   close_route setup
 fi
-if [[ $STAGE != a ]]; then
+if [[ $STAGE == b ]] && ! vm sudo test -e /var/lib/mf/setup-b-v4; then
+  say "stage B setup, with the route open"
+  window_scrub "stage B setup"
+  open_route
+  vm sudo bash -c "bash /opt/mf/setup-b.sh $RUN_NAME > /var/log/mf-setup-b.log 2>&1" || die "stage B setup failed; its log is in the VM"
+  close_route setup-b
+fi
+if [[ $STAGE == b ]] && ! vm sudo test -e "/var/lib/mf/setup-b-neon-$NEON_KEY"; then
+  say "stage B Neon setup, with the route open"
+  window_scrub "Neon setup"
+  open_route
+  vm sudo bash -c "bash /opt/mf/setup-neon.sh $NEON_KEY > /var/log/mf-setup-neon.log 2>&1" \
+    || say "the Neon setup failed; stage B reports Neon as unavailable"
+  close_route setup-neon
+fi
+if [[ $STAGE == c || $STAGE == d ]]; then
   # Stages C and D use slice 3's boundary, clock and random control and its comparison
   # of database messages (measurements/record-replay), and slice 4's browser harness
   # (measurements/browser-determinism/harness), as those slices have them. The
@@ -323,16 +395,18 @@ if [[ $STAGE != a ]]; then
   CD_KEY=$(cat "$SLICE/guest/setup-cd.sh" <(echo "$RR_SHA") | shasum -a 256 | cut -c1-16)
   if ! vm sudo test -e "/var/lib/mf/setup-cd-$CD_KEY"; then
     say "setup of stages C and D, with the route open"
-    vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || die "the scrub before the setup failed; the route stays closed"
+    window_scrub "setup of stages C and D"
     open_route
     vm sudo bash -c "bash /opt/mf/setup-cd.sh $CD_KEY > /var/log/mf-setup-cd.log 2>&1" \
       || die "setup of stages C and D failed; its log is in the VM"
     close_route setup-cd
   fi
 fi
-vm sudo python3 -I /opt/mf/mf.py scrub
+vm sudo "${SCRUB[@]}" "$RUN_NAME" | show
 vm sudo mkdir -p "$GP" "$VR"
-tar -C "$PROFILE" -cf - . | untar "$GP"
+# Only what the install needs is in the VM before its window: profile.json and the
+# source. The rest of the profile comes in once the route is closed and checked.
+tar -C "$PROFILE" -cf - ./profile.json | untar "$GP"
 if [[ -d $SOURCE ]]; then
   vm sudo mkdir -p "$GP/source"
   tar -C "$SOURCE" --exclude ./node_modules -cf - . | untar "$GP/source"
@@ -358,7 +432,11 @@ else
 fi
 if [[ -n $fresh ]]; then
   say "install, with the route open"
-  open_route
+  # The earlier install goes first, with the route closed: the window's check allows
+  # nothing of this profile's install but what the window makes.
+  vm sudo python3 -I /opt/mf/mf.py uninstall "$GP" >/dev/null 2>>"$PRIV/vm-stderr.log" \
+    || die "removing the earlier install failed"
+  open_route install "$NAME"
   install_rc=0
   vm sudo systemd-run --quiet --wait --collect --unit=mf-netwin-install -p "StandardOutput=file:$VR/install.out" \
     -p "StandardError=file:$VR/install.err" python3 -I /opt/mf/mf.py install "$GP" "$RUN_NAME" "$COMMIT" "$fresh" \
@@ -369,6 +447,9 @@ if [[ -n $fresh ]]; then
   ((install_rc == 0)) || die "install failed"
   # Kept beside the install, so that a later run that reuses it reports the same window.
   tail -n 1 "$OUT/route-windows.txt" | vm sudo sh -c "cat > '/data/app/$NAME/install-window.txt'"
+  # The install as its window left it: every later window, and every later run's reuse,
+  # refuses it unless it is still exactly this (appdata.py).
+  vm sudo python3 -I /opt/mf/appdata.py manifest "$NAME" || die "recording the install's manifest failed"
 else
   w=$(vm sudo cat "/data/app/$NAME/install-window.txt" 2>/dev/null) || w=""
   w=${w#install: }
@@ -378,6 +459,8 @@ close_route
 if ! vm sudo bash /opt/mf/net.sh check > "$OUT/net-before-dump.txt"; then
   die "the route out is not closed; refusing to copy the dump or start anything"
 fi
+tar -C "$PROFILE" --exclude ./profile.json -cf - . | untar "$GP"
+vm sudo chmod -R a+rX /data/profile
 if [[ -n $DUMP ]]; then
   say "copying the dump in, with the route closed"
   vm sudo sh -c "umask 077; mkdir -p /data/dumps; cat > /data/dumps/$NAME.dump" < "$DUMP"
@@ -389,14 +472,21 @@ if [[ $FAULT == route_open ]]; then
   vm sudo bash -c 'ip route del default; ip -6 route del default; nft delete table inet mfguard' >/dev/null 2>&1 || true
 fi
 
-# ------------------------------------------------------------------ stage A, detached from this ssh session
+# ------------------------------------------------------------------ the stage, detached from this ssh session
 if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') ]]; then
   die "an earlier stage is still running in the VM"
 fi
 UNIT=mf-stage-$STAGE-$RUN_NAME
-if [[ $STAGE == a ]]; then STAGE_PY=/opt/mf/mf.py; else STAGE_PY=/opt/mf/stage_cd.py; fi
-vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
-  bash -c "python3 -I $STAGE_PY stage-$STAGE $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+if [[ $STAGE == b ]]; then
+  # The stage's own faults go in through its environment; route_open is the harness's.
+  sfault=$FAULT; [[ $sfault != route_open ]] || sfault=''
+  vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
+    -E "MF_FAULT=$sfault" -E "MF_SERVERS=$SERVERS" -E "MF_NEON_KEY=$NEON_KEY" bash -c "python3 -I /opt/mf/stage_b.py stage-b $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+else
+  if [[ $STAGE == a ]]; then STAGE_PY=/opt/mf/mf.py; else STAGE_PY=/opt/mf/stage_cd.py; fi
+  vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
+    bash -c "python3 -I $STAGE_PY stage-$STAGE $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+fi
 say "stage $STAGE_UC running in the VM"
 shown=0
 while :; do
@@ -438,10 +528,14 @@ POWER_END=$(power_state)
   echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
   echo "sha256 over the slice's tracked files except results and the README: $SLICE_SHA"
   echo "sha256 over the profile's files: $PROFILE_SHA"
-  if [[ $STAGE != a ]]; then
+  if [[ $STAGE == c || $STAGE == d ]]; then
     echo "stage: $STAGE_UC"
     echo "sha256 over slice 3's tools as copied: $RR_SHA"
     echo "sha256 over slice 4's harness as copied: $HARNESS_SHA"
+  fi
+  if [[ $STAGE == b ]]; then
+    echo "slice 1's code: commit $S1_COMMIT, sha256 over its guest files $S1_SHA"
+    echo "server methods: ${SERVERS:-all}"
   fi
   echo "power: $POWER_START at start, $POWER_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"

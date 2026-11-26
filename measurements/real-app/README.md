@@ -1,7 +1,8 @@
-# Real application, stages A, C and D
+# Real application, stages A to D
 
-Stages A, C and D of slice 5 of [the measurement plan](../../docs/plans/fork-replay-measurements.md#slice-5-real-app).
-Stage A is described first; [stage C](#stage-c-record-and-replay) and
+Stages A, B, C and D of slice 5 of [the measurement plan](../../docs/plans/fork-replay-measurements.md#slice-5-real-app).
+Stage A is described first; [stage B](#stage-b),
+[stage C](#stage-c-record-and-replay) and
 [stage D](#stage-d-the-pages-in-the-browser-modes) build on it and have sections of
 their own.
 
@@ -32,19 +33,23 @@ are not committed.
 ./run.sh --quick                    # the sample application, two of every loop a full run repeats
 ./run.sh                            # the sample application, full run
 ./run.sh --profile DIR [--quick]    # another application, described by the profile in DIR
+./run.sh --stage b [--quick] ...    # stage B (below)
 ./run.sh --stage c|d [--quick] [--profile DIR]  # stage C or D (stage A is --stage a, the default)
-tests/faults.sh [--vm]              # the fault tests (below)
+tests/faults.sh [--vm|--vm-b [CASE...]|--vm-reach]  # the fault tests (below)
 tests/fullrun.sh                    # run.sh's full-run path against stand-ins (below)
 python3 -I tests/test_diffclass.py  # the comparison's tests
 python3 -I tests/test_states.py     # the tests of the comparison between restores
 python3 -I tests/test_stage.py      # the install record, the stage's end, the summary's words
 python3 -I tests/test_stage_cd.py   # stages C and D: every acceptance rule, both stages against stand-ins
+python3 -I tests/test_stage_b.py    # stage B's checks, cleanup and faults (below)
+python3 -I tests/test_appdata.py    # the check before the route opens (below)
 ./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
 ./refresh-sample-names.sh .runs/ID  # rewrites sample/profile/leak-names.txt from a run of the sample (below)
 ```
 
 The Python tests run under Python 3.9 or later, so under the system `/usr/bin/python3`
-of macOS too.
+of macOS too. The tests in `test_stage_b.py` that run slice 1's code skip below
+Python 3.12, which that code needs (the VM has a later one).
 
 Requirements on the host: Lima 2.x with the vz driver, `jq`, `perl`, and mains power.
 Nothing is installed on the host. The first run creates the VM `mf-real-app` from
@@ -123,7 +128,14 @@ Lima reaches the VM's ssh over AF_VSOCK (systemd's `sshd-vsock.socket`), not ove
 the network. The guest firewall (nftables table `mfguard`, `guest/net.sh`) therefore
 needs no ssh rule and accepts no established flow. It drops every packet that would
 leave the VM except loopback and DHCP; name lookups are dropped too. Inbound, it
-accepts only loopback and DHCP replies. Closing the route also stops everything that
+accepts only loopback and DHCP replies. Docker's bridges (`docker0` and `br-*`, the
+internal links of a VM that runs Docker, as stage B's VM does for [Neon](#neon)) are
+accepted by name both ways. Forwarding drops by default and is
+accepted only between those bridges, so neither a container nor any other link (`eth0`,
+`lima0`) has a route out; a VM without Docker forwards nothing. `net.sh rules` prints the rule
+set, and an offline test (`GuardLinks` in `tests/test_stage_b.py`) fails a rule set
+whose forward chain is missing, accepts by default, or accepts a link outside that
+list. Closing the route also stops everything that
 ran while it was open: the window's units and every process of the application's
 user. It also flushes the connection tracking table.
 
@@ -142,13 +154,60 @@ The route is open only in windows that `run.sh` opens and closes itself:
 - the setup of stages C and D (`setup-cd`), on their VM, whenever `setup-cd.sh` or
   slice 3's tools changed;
 - installing the application's dependencies: in every full run, and in a quick run
-  when the source, the install command or the Node version changed, or the last
-  install did not complete;
+  when the source, the install command or the Node version changed, the last install
+  did not complete, or the install changed since its window closed;
 - the build too, when the profile marks it `network: true`.
 
 Each window records the addresses and names contacted (private) and their count
-(`route-windows.txt`). The route cannot be opened while a database, an application
-process, a stage or a dump is present.
+(`route-windows.txt`).
+
+The route cannot be opened while anything of a subject application is in the VM, its
+installs apart. `net.sh open` runs `guest/appdata.py` first, which prints counts only
+and refuses on any entry in the databases (`/data/pg`), the profiles (`/data/profile`),
+the dumps (`/data/dumps`), Neon's storage (`/data/neon`), the outputs and notes
+(`/data/out`, `/data/private`), the run-time homes (`/data/run`), the runs' folders
+(`/var/lib/mf/run`) or CRIU's images (`/dev/shm/mfb-criu`); outside those, on any entry
+in `/tmp` or `/var/tmp` that the application's user or `postgres` owns, any entry in
+`/dev/shm` that is a database's shared memory segment (`PostgreSQL.*`, left by a
+database killed while it ran) or holds anything those users own, and any core dump
+(`/var/crash`, `/var/lib/systemd/coredump`); on any container, running or stopped, or a
+container list that cannot be read; and on any database, application, microVM or forwarder process, stage B
+namespace or active stage unit. An install (`/data/app/NAME`) may stay, holding only the
+install's own entries (its installed and built trees, the package manager's home and
+its records), and only exactly as its window left it: once the install window has
+closed, `run.sh` records the install's manifest (each entry's path, type, size, mode and
+content hash) in `/var/lib/mf/install-manifests`, outside the install. An install with
+an entry added, removed or changed since, or without a manifest, refuses the open, and
+is not current, so the next run installs it again. In an allowed folder no symbolic
+link may lead out of it and no file may have a hard link elsewhere. The install
+window's own open (`net.sh open install NAME`) also allows that profile's folder
+holding exactly `profile.json` and the source (`source/` or `source.tar.gz`): `run.sh`
+copies only those before the window, and the rest of the profile once the route is
+closed and `net.sh check` has passed. Every open names its run (`net.sh open run RUN
+[install NAME]`), and only that run's own folder may be there, holding nothing but the
+records of its earlier windows (`window-setup`, `window-setup-b`, `window-setup-neon`,
+`window-setup-cd`, each exactly `destinations.txt` and `lookups.txt`, plain files); any other run's folder,
+which a cleanup that failed can leave, refuses. Before each window `run.sh` closes a
+route it finds open (a run cut off in a window), so that the check runs, and scrubs the
+VM; that scrub (`mf.py scrub RUN`) keeps the run's own folder and removes every other,
+and the cleanup's scrub, which names no run, removes them all. Every scrub also removes
+each install under `/data/app` that does not match its manifest, one without a manifest
+included, and keeps one that matches; it touches nothing else there, and prints only
+counts (`scrub installs: checked N, removed with no manifest N, removed as changed N,
+kept N`). The window still refuses such an install, as a second line of defence. Every
+scrub also removes what the application's user or `postgres` owns in `/tmp` and
+`/var/tmp` (following no link; what other users own stays) and every `PostgreSQL.*`
+segment in `/dev/shm`, and prints the counts (`scrub outside data: files removed N,
+database memory segments removed N`). It does not remove a core dump: one refuses the
+window until someone looks at it. Cores are off for every process of the stage, and so
+for the application, its copies and their databases (`mf.py` sets the core size limit
+to 0 for itself and its children; `fc-init.sh` does the same in a microVM); a core of
+anything else, a Neon container's included, still refuses. The
+cost is one reinstall per old install on each VM. A scrub that fails,
+a refused open or a manifest that cannot be recorded stops the run with the route
+closed.
+`guest/setup-b.sh RUN` runs the same check before it makes the microVMs' root
+filesystem.
 
 `net.sh check` proves the route closed. It probes as root and as the application's
 user: HTTPS and HTTP to public IPv4 addresses, UDP to a public resolver, IPv6, a
@@ -156,7 +215,19 @@ private address, TCP and UDP to the gateway, and a name lookup. Every probe must
 fail, and the rule set must be the one the close wrote (by hash). A probe that could
 not succeed even without the rule set, because the VM has no route for it (no IPv6
 route, no gateway), is reported as `no route in this machine`, apart from `blocked`,
-and counted apart in the check (`probes_without_route`). `run.sh` runs the check
+and counted apart in the check (`probes_without_route`). Where Docker runs with stage
+B's compute image (`built-compute`), the check also probes from a container on the
+default and on a user-defined bridge, and from a namespace set up as stage B's Neon source is: a TCP
+connection out and a name lookup, each of which must fail. A container's connection is
+bounded inside it (10 s), since its dropped packets get no answer; an image without
+`timeout` makes that probe read as reached. Controls must answer too (`control NAME:
+answered`): on each bridge, the VM reaching a container's published port; a
+container reaching another; and that namespace reaching the port through its
+forwarder. So a probe that fails because no container ran on its network is not taken
+for blocked. Once the Neon setup is done (its marker `/var/lib/mf/setup-b-neon-KEY`
+exists), these probes are required: without Docker running or without the image, the
+check prints `docker probes: not run, though the Neon setup is done` and fails. Before
+that setup, it prints `docker probes: none, no Neon setup`. `run.sh` runs the check
 before it copies the dump in (`net-before-dump.txt`). The stage runs it again at its
 start and its end (`net-start.txt`, `net-end.txt`; checks `route_closed_start` and
 `route_closed_end`).
@@ -166,8 +237,11 @@ reads them after the start check and again before the end check's probes. It rep
 the application's packets dropped by the firewall and their number of distinct
 destinations; the lookups the application made to the VM's local resolver (answered
 there, or failing there, never sent on); the database's dropped packets; and the
-dropped packets of everything else in the VM, the browser and the resolver included.
-The application's and the database's counts hold neither check's probes. The count
+dropped packets of everything else in the VM, the browser and the resolver included;
+and the packets forwarded through the VM toward the outside and dropped (stage B's
+containers send this way). Nothing is meant to be forwarded out, so that count is
+expected to be 0 whatever the profile states, and any other count fails the run
+(`forwarded_none`). The application's and the database's counts hold neither check's probes. The count
 for everything else can hold the resolver's late retries of the start check's
 lookups. A counter that cannot be read fails the run (`run_completed`), with the
 outputs still written; it is never taken for zero. The counts go to `samples.jsonl`
@@ -188,12 +262,21 @@ also drop the page cache.
 1. **Install and build.** Installing runs in a route window into a read-only
    subvolume. A full run always makes its own install and build, so its build time is
    measured in the run (`build_measured_in_run`); the install's record carries the run
-   id and commit. An install first removes the record of the one before and its window
-   file, then the trees, and empties the application user's home, which holds the
-   package manager's cache, so that no install starts from what an earlier one
-   fetched; the harness's own tools are under `/opt`, outside it. The home is emptied
-   at an install only: every build and server run after it shares it, so a build can
-   find what an earlier build or server run left there. The record
+   id and commit. Before its window opens, `mf.py uninstall` removes the earlier
+   install: its records and window file, its trees, its home and its manifest. The
+   install makes a fresh home for the application user (`/data/app/NAME/home`), which
+   holds the package manager's cache, so that no install starts from what an earlier
+   one fetched; the harness's own tools are under `/opt`, outside it. That home is used
+   in the install window only (the install, and a network build). Every build and
+   server run after it, a microVM's included, has the run-time home
+   `/data/run/NAME/home`, which the stage makes and every scrub removes. Every command
+   of the application, the install window's included, and the browser have the
+   temporary folder `/data/run/NAME/tmp` (`TMPDIR`), which the install window and the
+   stage make and every scrub removes with the homes, so that a temporary file holding
+   the application's data is not left in `/tmp`. Within a stage
+   a build can find what an earlier build or server run of that stage left there, and
+   nothing the application writes while it runs lands in the install, whose manifest
+   (see [The VM and its route out](#the-vm-and-its-route-out)) would no longer match. The record
    (`install.json`) is written last, under a temporary name and then renamed, once the
    install and a network build are complete: an install that fails or is cut off
    leaves no record, and the next run installs again. A quick run reuses a current
@@ -1021,7 +1104,32 @@ private list was filled.
     hook that also writes a random value outside the clock column
     (`end_states_identical`, each);
   - the route left open (`route_closed_start`; `MF_FAULT=route_open`, which also
-    removes the default routes so nothing leaves).
+    removes the default routes so nothing leaves);
+- with `--vm-b`, quick runs of stage B in `mf-real-app-b`, each with one fault, all
+  three or only the cases named (`copy-left`, `copy-route-open`, `microvm-left`; any
+  other name is refused before a test runs). A case takes 5 to 10 minutes, depending
+  on what else the host runs, so a step with a time limit runs one case:
+  - `copy-left`: a copy left running (`copies_cleaned`; `MF_FAULT=copy_left`), and the scrub at
+    the run's end removes it (the run exits 1, not 3);
+  - `copy-route-open`: a copy's route left open (`copy_route_closed`; `MF_FAULT=copy_route_open`, which
+    removes the copy's rule set and adds a route over loopback only);
+  - `microvm-left`: a copy's microVM left running (`copies_cleaned` counts it; `MF_FAULT=microvm_left`,
+    run with `--servers fc_both`), and the scrub removes it (the run exits 1, not 3);
+    skipped, with the reason, when the VM has no `/dev/kvm`;
+- with `--vm-reach`, and with `--vm-b` naming no case after its runs, the route probes given a way
+  out (`guest/fault-reach.sh`, in `mf-real-app-b`). The way out leads to a stand-in for
+  the outside, a namespace inside the VM that holds 1.1.1.1 and answers on port 443, so
+  nothing leaves the VM:
+  - Docker's bridges forwarded to it: `net.sh check` fails, and its TCP probe from a
+    container on each bridge reads as reached; skipped, with the reason, when Docker
+    is not running or there is no compute image;
+  - a copy's namespace, as `netns-b.sh create` makes it, given a route to it and its
+    rule set removed: `netns-b.sh check` fails, and its TCP probe as root and as the
+    application's user reads as reached;
+  - the stand-in removed and `net.sh close` run: `net.sh check` passes.
+  The namespace that `net.sh check` sets up as a Neon source's gets no way out here:
+  it is made inside the check, so its probes are proved blocked, not proved to read a
+  way out.
 
 `tests/test_states.py` tests the comparison between restores without a VM: a
 difference in clock columns only, as stated, passes; a difference elsewhere, more or
@@ -1035,10 +1143,26 @@ exit; an install or a network build that fails after a good install, and an inst
 cut off while writing its record, each leave the install needed; an install refused
 with the route closed keeps the earlier one current; the source, the node version
 and the install command each make a kept install stale; a new install removes the
-earlier window file and empties the home;
+earlier window file and empties the home; only the install window uses the install's
+home, and every build and server run the run-time home, which the stage makes for the
+application's user; every command of the application and the browser get the run's
+temporary folder, which the install window and the stage make; `mf.py` and
+`stage_b.py` turn cores off for themselves and their children; an install changed since its window is needed again; `mf.py
+uninstall` leaves nothing of the install nor its manifest; the scrub removes every
+run's folder but the one it is given (all of them when it is given none), follows no
+link, fails when one is still there, and refuses a run name of another form; the
+scrub removes an install with no manifest and a changed one (with its manifest and
+what was added), keeps a matching one, compares it only after the run's own trees are
+gone, fails when an install cannot be emptied, and leaves nothing the window's check
+refuses; the scrub removes the application users' temporary files, follows no link
+and keeps other users' files, and removes a killed database's shared memory segments,
+after which the window opens;
 `outbound_expected` must hold two counts; a failed first or second reading of the
 counters, a counter without a number, a missing counter and an end check that cannot
 run each end the stage with failed checks and its outputs written, in the vocabulary;
+a forwarded packet dropped fails `forwarded_none`, with its count in the sample and the
+summary, while the application's counts still pass; `net.sh counters`, with `nft`
+replaced, gives the stage every counter it reads;
 and `build_measured_in_run` fails a full run on another run's install, passes on its
 own (also for a build without network, on the record the install wrote), and is not
 checked in a quick run. It also puts the summary through the vocabulary check: five
@@ -1146,6 +1270,19 @@ outside one. Its scenarios:
   of stage D on that VM, which does not run the setup again; a change to slice 3's
   sources, which changes the key and runs the setup again; and a profile whose
   `notes_dir` is inside the repository, refused with no folder made in it;
+- the route's windows, for stage A and stage B: each setup window opens with the plain
+  check and the install window with the install's own, each naming the run (`net.sh
+  open run RUN [install NAME]`); every scrub before the stage keeps the run's folder and
+  only the cleanup's names no run; each window's record is fetched after the later
+  windows' scrubs, and the cleanup removes the folder; an earlier run's folder left by
+  its failed cleanup is removed by the scrub before the first window, which then opens;
+  the scrub before each window, the install's included, shows its install counts;
+  the earlier install is removed before the install window opens and its manifest is
+  recorded after the window's record is kept; only `profile.json` and the source are
+  in the VM during the install window; a route found open is closed before the next
+  open; a scrub failing before the setup, stage B setup or Neon setup window stops the
+  run before the route opens and before that setup runs; and a refused open and a
+  manifest that cannot be recorded each stop the run;
 - interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,
   scrubs the VM and stops it, in that order, exits 130 and writes nothing to
   `results/`; a second TERM during the cleanup's scrub is ignored and the VM is still
@@ -1254,10 +1391,510 @@ Placeholders: commands take `{PORT}` and `{BASE_URL}`; env values also take
 `{DATABASE_URL}`, the `PG*` values and `{SECRET_<name>}`; session paths and bodies
 take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command line.
 
+## Stage B
+
+Stage B copies the whole application while it runs, signed in, with its database
+connections held: its server and its own copy of the database. It measures how long
+each copy takes from the fork command until it answers the signed-in page from its own
+database, and what each further copy costs.
+
+### Running it
+
+`./run.sh --stage b [--quick] [--servers LIST] [--profile DIR]` runs it the way stage A
+runs, with these differences:
+
+- the VM is `mf-real-app-b` with its data disk `mf-real-app-b-data`, made from the
+  same `lima.yaml` (4 CPUs, 8 GiB); stage A's VM is never touched;
+- the unit is `mf-stage-b-<run id>`, and accepted runs go to
+  `results/<profile name>/stage-b/full/` and, for a quick run of the sample, to
+  `results/sample/stage-b/quick/` (git-ignored);
+- slice 1's code (`measurements/database-fork/guest`) is taken from the pinned commit
+  `S1_COMMIT` in `run.sh` with `git archive`, and the run refuses when the hash over its
+  files differs from `S1_SHA`. `run.sh` copies it to `/opt/mf/s1` in the VM, and
+  `host.txt` records the commit and the hash;
+- `--servers`, for a quick run only, limits the run to the pairs of the listed server
+  methods (`cold`, `criu`, `fc`, `fc_both`, separated by commas), so that a quick run
+  can be split to stay short; `host.txt` records the list (`server methods:`). `run.sh`
+  refuses it for a full run, for stage A and with any other name;
+- after stage A's setup, `guest/setup-b.sh` installs, in its own window with the route
+  open (marker `/var/lib/mf/setup-b-v4`): the PostgreSQL driver for Python that slice
+  1's code uses, CRIU with iptables (its network lock), Firecracker and its kernel (see
+  [Firecracker](#firecracker)), and the microVMs' root filesystem, made only while
+  `appdata.py` finds nothing (see [The VM and its route out](#the-vm-and-its-route-out)); `versions.txt`
+  records CRIU's version beside the kernel's, how the servers' io_uring is turned off
+  and the kernel's `kernel.io_uring_disabled`;
+- then `guest/setup-neon.sh` sets up [Neon](#neon) in a window of its own (marker
+  `/var/lib/mf/setup-b-neon-KEY`, where KEY is `lib.sh`'s `neon_key`: 16 hex digits of
+  the sha256 over `setup-neon.sh` and slice 1's Neon stack, the files it copies into
+  `/opt/mf-neon` and changes there; a change to either sets Neon up again, and the stage
+  reads Neon as set up only from that key's marker). A failure there does not stop the run: `run.sh` says
+  so, closes the window, and the stage reports the Neon pairs among the methods that made
+  no copy, with the command of the step that failed;
+- the cleanup scrub is `stage_b.py scrub`, which stops what stage B started
+  (`guest/sweep-b.sh`: every process in a copy's or a microVM source's namespace, the
+  namespaces, the forwarders, every Firecracker process, the CRIU images in
+  `/dev/shm/mfb-criu`, the microVMs' API sockets in `/run/mfb-fc`, every container,
+  running or stopped, and Neon's network), removes the copies' files, the source's data
+  directory and Neon's storage, then runs stage A's scrub. Where Docker is installed
+  but not running (just after the VM starts it can still be starting, or it failed),
+  `sweep-b.sh` starts it and waits, at most 120 s (`MF_DOCKER_WAIT`); if it still does
+  not run, the sweep exits 3 and the scrub fails, saying `scrub: Docker did not start`.
+  `sweep-b.sh` also fails when the container list cannot be read, `docker rm -f` fails,
+  or a container is still listed after it; the scrub fails with it, and on
+  any namespace, database, application, microVM or forwarder process or container left
+  (a container list that cannot be read counts as one). `net.sh close` runs `sweep-b.sh` too, and `net.sh
+  open` refuses while any of it is left (see [The VM and its route out](#the-vm-and-its-route-out)).
+
+### Method
+
+Stage B first does what stage A does up to the comparison between restores: the build,
+the restore of the dump, the golden copy and the prepare hook. Then:
+
+1. **The source.** A writable snapshot of the golden data directory runs as the
+   source's server, the application starts from a snapshot of the built files, and the
+   profile's session signs in once. Its cookies are kept, and each later request to the
+   source sends them and keeps the ones it gets back. When another source on the same
+   database signs in, a source whose kept cookies no longer bring the signed-in page
+   takes the new ones. The source's server runs in a
+   process ID namespace of its own, whose first process leads its own session, so that
+   CRIU can dump its whole tree. That first process has no parent-death signal: CRIU
+   would restore the signal with the copy, and the copy would be killed as soon as CRIU
+   exits. The source's stop kills the namespace's first process instead, which ends the
+   whole namespace.
+
+   Every server of stage B, each source and each cold copy, starts with one command and
+   so runs as the same tree. `guest/nouring.py` comes first. It is a seccomp filter
+   that answers `io_uring_setup` alone with `ENOSYS`. CRIU cannot dump a process that
+   holds an io_uring, and Node's libuv makes one for its event loop whenever the kernel
+   allows it (`UV_USE_IO_URING` governs only its file operations); refused, it uses
+   epoll. The filter covers the server only, not the rest of the machine. Under the
+   filter, a shell stays root, starts the application as its user (the same user stage A
+   runs it as) and ends with it. That shell is the namespace's first process. CRIU takes
+   the namespace's `/proc` through the first process, and a process without privilege
+   cannot mount one.
+
+   The one difference between sources is around that tree. In a microVM, the shell's
+   parent is the microVM's init; on the machine, the shell is the first process of the
+   source's namespace. Each source, once signed in, reports on its server's tree
+   (`nouring.py --report`; a microVM's init writes the report to its console once the
+   application listens). Two checks read the report:
+   - `source_app_user` passes when the shell alone runs as root and every other
+     process runs as the application's user. A process counts as a user's only when its
+     real, effective, saved and file system user IDs are all that user's. The check
+     records the counts only.
+   - `source_io_uring_off` passes when every process is under the filter and no
+     io_uring is open.
+
+   So no figure compares a server with io_uring and one without, or one tree with
+   another. `versions.txt` says how io_uring is turned off and gives the kernel's
+   `kernel.io_uring_disabled`; a check reports it as `absent` on a kernel without that
+   setting, such as the microVM's. Before each copy, every live database server (the
+   source's and each earlier copy's of its own) must report autovacuum off and no
+   autovacuum worker, VACUUM or ANALYZE running, or the stage ends (`no_maintenance`,
+   which records counts only; see [Database conditions](#database-conditions)). Then one
+   request to the source with its kept cookies must bring the signed-in page
+   (`source_session_kept`); when it does not, the pair fails before its window opens and
+   no copy is made. That request makes the source's pool hold connections, and the count of
+   the application's connections to its database must be at least 1
+   (`source_holds_connections`). The pairs of `fc` and `fc_both` fork a source of
+   their own, which runs in a microVM with the same sign-in and the same held
+   connections (see [Firecracker](#firecracker)).
+2. **A copy.** Each copy gets a network namespace of its own (`guest/netns-b.sh`):
+   loopback is its only link, it has no route, and a rule set drops and counts every
+   packet that is not on loopback. The copy's server and database answer on the
+   source's address and port inside it, so the application runs unchanged and has no
+   route out. `netns-b.sh check` proves that before anything runs in it: one link, no
+   route, the rule set as written and every probe (as root and as the application's
+   user) blocked (`copy_route_closed`). "As written" means the namespace's rule set,
+   listed without its counts, is the one `create` loads (loaded into a scratch namespace
+   to list it the same way), and that it has a guard's shape whatever `create` says: the
+   output, input and forward chains each with policy drop, no rule in forward, the
+   output chain ending in the counted drop, and no verdict but accept and drop. A copy whose route is not closed ends the stage. A
+   microVM's namespace has one more link, `tap0`, whose only other end is the
+   microVM's fixed address; the rule set lets that address through and nothing else.
+3. **The fork.** Each copy is made by one server method and one database method:
+   `cold`, `criu` and `fc` each with the six database methods below, and `fc_both`,
+   whose database is in its microVM's snapshot (`in_vm`), and last `cold`, `criu` and
+   `fc` with the database by [Neon](#neon) (`neon`), so there are 22 pairs. Timed
+   from one clock reading: for `criu`, CRIU's dump of the running source (see
+   [CRIU](#criu)); for `fc` and `fc_both`, the snapshot of the paused source microVM
+   (see [Firecracker](#firecracker)); then a btrfs snapshot of the source's built files
+   (a reflink of the microVM's drives for `fc` and `fc_both`), then, except for
+   `fc_both`, the database by one of slice 1's methods, called through slice 1's own
+   `Bench.fork`:
+   - `dump`, `wal_log`, `file_copy` and `file_clone` make a database `copyN` in the
+     source's server. The copy reaches it through `guest/nsfwd.py`, which listens on
+     the source's port inside the copy's namespace and connects to the source's
+     server outside it. The new database is owned by the application's role. On
+     PostgreSQL 16 the setting for the copy way is not sent (16 copies files one way
+     only); the clone setting is sent, so the server answers for it;
+   - `snap` and `cpreflink` copy the source's whole data directory (a btrfs
+     snapshot, `cp -a --reflink=always`) and start a second server on it inside the
+     copy's namespace (`guest/pgb16/postgres` runs it as the postgres user with a
+     socket directory of its own).
+
+   Slice 1's first answer (a fresh connection that answers `SELECT 1`, as the
+   application's role over TCP) ends the database's time. Each database method takes
+   the same path for every kind of server: a database in the source's server, and a
+   Neon branch, is made and first answered from the VM's own namespace, where that
+   server is; a second server is started and first answered in the copy's namespace.
+   Then the server: `cold` starts the application from the copy of its files, with its
+   database set to the copy's; `criu` restores the dump in the copy's namespace; `fc`
+   and `fc_both` restore the snapshot in a Firecracker of the copy's own there. The
+   copy's time ends at the signed-in page (the profile's step marked `workspace`) with
+   the expected status and item count. The deadline is 120 s. CRIU's restore runs
+   iptables in the copy's namespace (its network lock), so once a restored copy
+   answers, `netns-b.sh restored` repeats the check there and adds a control that
+   must answer, a connection to the restored server's port on loopback inside the
+   namespace, so that a probe failing for another reason is not taken for blocked
+   (`restored_route_closed`, which prints counts only). A restored copy whose route
+   is not closed ends the stage.
+4. **The session from before the fork.** While the copy is timed, the page is
+   requested with the source's kept cookies only, and nothing signs in. A copy that
+   answers, but not with the page by the deadline, has not kept the session
+   (`session_kept` 0) and has no page time. Only after its window is it signed in
+   afresh, to tell whether it serves the page at all.
+
+   Every sign-in of stage B, at a source or at a copy, waits until the run has had
+   fewer than 2 in the last 65 s. An application may limit sign-ins, for example to 3
+   in 60 s, and a sign-in counts from when it ended, failed or not. The run records its
+   sign-ins and the most in any 60 s (sample `sign_ins`), and `sign_ins_under_limit`
+   fails when that is 3 or more.
+5. **Its own database.** The copy's fingerprint (every table's row count and hash)
+   must equal the source's, except for the tables the profile lists as written by
+   logging in, and the application must hold at least one connection to the copy's
+   database (`copy_own_database`).
+6. **A write.** With two copies up, the session runs once more through the first. The
+   tables it changed must be among the tables logging in writes, at least one must
+   change, and none of them may change in the source or in the second copy
+   (`write_isolated`).
+7. **The source still serves.** After each method's copies, the profile's steps run
+   against the source with its kept cookies, with no sign-in, and every step must pass
+   (`source_still_serves`).
+8. **Cleanup.** Every copy is removed before the next pair: its application server, its forwarder,
+   its database or second database server, its microVM, the processes left in its namespace,
+   its files, its CRIU images and its namespace. Then nothing may be left: no copy namespace, file tree,
+   CRIU image or database, no database or application process outside the VM's own
+   namespace, no application process that is not the source's, and no microVM and no
+   forwarder but the microVM sources' own (`copies_cleaned`). Anything left ends the stage.
+
+A method that PostgreSQL refuses as a result, not as a failure, passes
+`method_outcome` and is reported with its SQLSTATE, the reason and the statement:
+`wal_log` and `file_copy` with 55006 (the source database has other sessions, which it
+always has here), `file_clone` with 42704 (the server has no such setting) or 55006.
+Any other failure fails the check. The statement is reported only in the fixed forms
+of `COMMANDS` in `stage_b.py`; any other is withheld.
+
+A quick run makes 1 round of 2 copies per pair; a full run makes 5 rounds of up to 3
+copies per pair, the pairs' order rotated by one each round, so every timing has at
+least 5 repetitions.
+
+### Database conditions
+
+Stage B runs its databases as slice 1 (database-fork) runs its own, so that a copy's
+cost here and there is measured under the same conditions: every cluster it makes,
+the golden copy and every copy made from it, runs with `autovacuum = off`, and the
+golden copy is settled with `VACUUM (FREEZE, ANALYZE)` then `CHECKPOINT`, so no
+maintenance is due in a copy. Background maintenance writes to a cluster's files at
+any time, and those writes are no part of what a copy costs. Neon's computes get the
+same setting from slice 1's `config.json`, and the golden timeline the same settling
+(see [Neon](#neon)). `no_maintenance` checks it before each copy's measured window.
+
+Stages A, C and D keep PostgreSQL's defaults (autovacuum on, the golden copy
+analysed, `ANALYZE` then `CHECKPOINT`): they replay the application on its own
+database, and that is the setting it runs with. Stage A is measured so. The conditions
+are `mf.REPLAY` and `mf.COPY_COST` in `guest/mf.py`; only stage B chooses the second.
+
+### CRIU
+
+CRIU, called directly; slice 2 drove it through Podman. What differs from slice 2's
+path: there is no Podman layer (CRIU dumps the source's process tree itself), and the
+restore runs in a fresh network namespace, the copy's. Podman is not used because a
+copy that shared the source's network namespace or files would undermine the copy's
+isolation and the write test.
+
+- **The dump.** `criu dump --leave-running --tcp-established`, with iptables as the
+  network lock, of the source's tree, which keeps running. It runs with CRIU's pagemap
+  cache off (`CRIU_PMC_OFF=1`): CRIU 4.2 on this kernel otherwise stops at a `BUG` in
+  `pagemap-cache.c` on about one dump in four, when the server's stack lands where its
+  cache window runs on into the guard areas CRIU lists after it. Each copy gets a dump of
+  its own, in memory (`/dev/shm/mfb-criu/copyN`); the images' bytes are reported, CRIU's
+  logs go to the private notes, and the images are removed before the copy's memory is
+  read. A failed dump fails `server_made` (step `dump`), forks no database, and the
+  pair is reported among the methods that made no copy.
+- **The restore.** In the copy's namespace, `guest/stage_b.py` bind-mounts the copy's
+  files where the source's are (in a mount namespace of the restore's own) and runs
+  `criu restore --restore-detached --tcp-established`; the server's log file is
+  replaced by the copy's own (`--inherit-fd`). The restored server is found as the first
+  process of its process ID namespace in the copy's namespace. A failed restore fails
+  `server_made` (step `restore`); a restore passes it.
+- **Where the restored connections lead.** The restored server holds the source's
+  connections to its database, with the same addresses. Inside the copy's namespace
+  those addresses lead to the copy's side only: with a database made in the source's
+  server, the forwarder (`guest/nsfwd.py NETNS PORT PORT FROM=TO`) renames the source's
+  database to the copy's in each new connection's startup message (answering an
+  encryption request with "none" first); with a data directory of its own, the copy's
+  own server answers there. `write_isolated` proves that a write through the copy
+  reaches neither the source nor the other copy.
+- **What a CRIU copy reports.** Beside the times of any copy: the dump's and the
+  restore's time, the images' size, and the connections: those the source held at the
+  dump (each restored in the copy), those of them still open in the copy once it
+  answered, those it opened anew, those the source still has after the dump, and the
+  source's database backends from before the dump that are still there after it.
+  These show what the server's connections do after a restore and what the TCP repair
+  of the dump does to the source, which keeps running with the same connections.
+
+### Firecracker
+
+`fc` forks the application's server as a microVM snapshot, with its database made by
+one of slice 1's methods outside it; `fc_both` forks the server and its database at
+once, as one snapshot of a microVM that runs both.
+
+- **What runs.** Slice 2's Firecracker (v1.18.0, aarch64) and guest kernel (6.1.155
+  from Firecracker's CI), from the same addresses and with the same sha256 hashes
+  (`guest/setup-b.sh` checks them). The root filesystem is not slice 2's: slice 2 uses
+  Firecracker CI's Ubuntu 24.04 image, which has neither the application's Node nor
+  PostgreSQL 16. Stage B's is made by `setup-b.sh` from the VM's own root (without its
+  data disk, the default database folder, caches, logs, crash and core dumps, spools,
+  `/srv`, browsers, the harness and the kernel's modules), so that stages A
+  and B run the same application stack. It lies on the data disk (btrfs), and each
+  microVM gets a reflink of it to write to.
+- **The microVM sources.** The process source of the other pairs stays the source of
+  `cold` and `criu`; `fc` and `fc_both` each fork a source of their own, booted once per
+  run in a namespace of its own (`mfbsN`, made like a copy's, with `tap0`;
+  `source_route_closed`). Its drives, in order: the root filesystem, a read-only
+  configuration drive (the application's environment and the server's command, which is
+  every stage B server's, with `guest/nouring.py`, `guest/fc-init.sh` as the microVM's
+  init, and `guest/nsfwd.py`), the application's
+  built files, and for `fc_both` a snapshot of the golden data directory. Its init
+  mounts them, starts PostgreSQL (`fc_both`), relays the microVM's port 3080 to the
+  application and starts the server. A forwarder in the source's
+  namespace makes the application answer on the source's address there; for `fc`,
+  another one leads the microVM's database connections to the process source's
+  server. The source then signs in with the profile's session, like the process
+  source, and holds connections the same way before each copy
+  (`microvm_source_ready`; the time from its start to the ready page is reported as
+  `boot`). A source that does not answer signed in is dropped: its pairs are reported
+  among the methods that made no copy, with the reason.
+- **The copy.** Firecracker's API pauses the source, writes a Full snapshot (its state
+  and memory files) into the copy's folder, `cp --reflink=always` copies the source's
+  drives there, and the source is resumed. The copy's database is then made (`fc`), and
+  a Firecracker of the copy's own, started in the copy's folder and namespace, loads the
+  snapshot and resumes it. The drives are named by paths relative to Firecracker's
+  working folder, so the restored microVM opens the copy's drives, not the source's.
+  For `fc`, the copy's forwarders lead its database connections to the copy's own
+  database, as for a process copy. A failed snapshot or restore fails `server_made`
+  (step `snapshot` or `restore`) and the source is resumed in any case.
+- **Checks.** Each drive the copy's microVM holds open must be one of the expected
+  drives in the copy's own folder (`microvm_own_drives`), and the drives must be
+  reflinks: on btrfs, and less than a tenth of their bytes the copy's alone
+  (`drives_reflinked`; a full copy fails it).
+- **What a microVM copy reports.** Beside the times of any copy: the time from the pause
+  to the written snapshot, the time the source was paused (from the pause to its
+  resume), the restore's time, the snapshot's size, and the connections, as for CRIU
+  (for `fc`, the microVM's connections to its database end in the copy's namespace;
+  for `fc_both`, the database's own backends in the microVM).
+- **Without `/dev/kvm`.** Firecracker needs KVM; when the VM has no `/dev/kvm`
+  (nested virtualization not offered), the `fc` and `fc_both` pairs are reported among
+  the methods that made no copy, with that reason and `test -c /dev/kvm`.
+
+### Neon
+
+The `neon` pairs fork the database by slice 1's Neon method: a branch of a timeline in
+Neon's storage, served by a compute of its own. They run last, after every other pair's
+copies are removed and the other sources stopped.
+
+- **Setup.** `guest/setup-neon.sh` installs Docker, copies slice 1's Neon stack
+  (`/opt/mf/s1/neon`, from the pinned commit) to `/opt/mf-neon`, points its compute
+  image at Neon's PostgreSQL 16 compute and its storage at the data disk
+  (`/data/neon`), pulls the storage image and builds the compute image, each by the
+  digest in the script. Every compute runs with autovacuum off (see [Database
+  conditions](#database-conditions)): the setup adds database-fork's entry for it to
+  the copied `config.json`, after `fsync` and in its layout, when the pinned copy does
+  not have it yet, and fails when the file sets autovacuum to anything else. That compute image is Debian 11, whose packages are now served
+  only from archive.debian.org, so the build reads its packages from there. A failed
+  step is reported by its command, as written in the script. `versions.txt` records both
+  images, or `not set up`. The stack's
+  containers run only on Docker's bridges, which the firewall lets talk to the VM and to
+  each other and nothing else (see [The VM and its route out](#the-vm-and-its-route-out));
+  the route is closed again before any of the application's data is loaded.
+- **The golden timeline.** Slice 1's `NeonEnv` brings the stack up (storage, safekeepers,
+  the main compute). The application's role and database are made there, the source's
+  database is loaded with `pg_dump` piped to `pg_restore` (their messages go to the
+  private notes; the count of `pg_restore`'s error lines is reported), the database is
+  settled as the golden copy is (`VACUUM (FREEZE, ANALYZE)`, then `CHECKPOINT`), the
+  timeline is flushed and uploaded (slice 1's `settle`) and the main compute stopped (`neon_golden`: the load's time and that count).
+- **The Neon sources.** Each kind of server forks a source whose database is a branch of
+  the golden timeline with a compute of its own: `cold` and `criu` a process source in a
+  namespace of its own (`mfbs3`, made like a copy's, `source_route_closed`), from a
+  snapshot of the built files of its own, its database reached through a forwarder to
+  the compute's port; `fc` a microVM source (`mfbs4`) made as in
+  [Firecracker](#firecracker), whose database connections lead to that compute. Each
+  signs in and holds connections as the other sources do (`neon_source_ready`); one that
+  does not is stopped and its pairs reported among the methods that made no copy.
+- **The copy.** The database is slice 1's `NeonEnv.fork`: a branch at the source's last
+  flushed position (LSN) and a compute for it, the compute published on a port of the
+  VM. The copy's forwarders lead the database port of its namespace (`cold`, `criu`) or
+  of its microVM (`fc`) to that port, so the copy reaches its own branch. Slice 1's first
+  answer, as the application's role over TCP, ends the database's time. A fork that
+  fails fails `method_outcome` with Neon's fixed command.
+- **What a Neon copy reports.** Beside the times of any copy: the branch's bytes in
+  Neon's storage (local, remote and safekeeper) and the compute container's writable
+  layer, both added to the copy's own bytes; the compute's processes count in the
+  copy's memory.
+- **Cleanup.** A copy's removal deletes its compute and its branch. The phase then
+  stops the Neon sources (their computes and branches too) and takes the stack down. A
+  copy's compute (`mfneon_c_copyN`) or a branch that no source holds, left behind,
+  fails `copies_cleaned`. The processes in Docker's containers are counted there, not
+  as processes outside the VM's own namespace.
+
+### What a copy reports
+
+Per copy (`samples.jsonl`, kind `copy`): the time to the signed-in page and its parts
+(files, database, server; the page's and the server's time only for a copy that kept
+the session), the first response of any kind, the responses that were not
+the page, whether the session from before the fork was kept, the copy's connections to
+its database, the proportional memory (PSS) of its processes (its namespace, its
+forwarder and its backends in the source's server), the drop in available memory, the
+bytes only the copy's files and data hold (`btrfs filesystem du` exclusive), and the
+growth of the data disk's use. Per removed copy (`copy_end`): the packets its rule set
+dropped. A CRIU copy adds what [CRIU](#criu) lists, a microVM copy what
+[Firecracker](#firecracker) lists, a Neon copy what [Neon](#neon) lists; `fc_both` has
+no database time of its own. Per source (`source`) the tables and held connections, per
+microVM source (`boot`) its time to the ready page, and once per run Neon's load
+(`neon_golden`) and the run's sign-ins (`sign_ins`). `summary.md` gives the medians with minimum and maximum per
+pair of server and database method, the server forks' capture, pause and restore,
+the pairs that did not make a copy, and the write tests.
+
+### Its tests
+
+`tests/test_stage_b.py` tests `guest/stage_b.py` without a VM. Each acceptance rule
+has a test that fails when the rule is removed: which refusals are a result, the
+public reason and statement, the signed-in page, the copy's route facts, its own
+database, the write's isolation, and every kind of leftover in the cleanup. It proves
+the [database conditions](#database-conditions): a stage B cluster's settings and the
+golden copy's settling, and `no_maintenance` (each count fails it, as does no cluster
+read; it reads the source and each earlier copy with a server of its own; a failure
+ends the stage before the measured window). `tests/test_stage.py` proves that stage A
+and a plain `mf.Pg` keep today's settings and that no guest file but `stage_b.py`
+chooses database conditions. It runs
+slice 1's `Bench.fork` from the pinned commit against a stand-in driver: the methods
+match, a template copy refused for sessions sends only the copy statement and reports
+it, a clone setting refused is kept with its SQLSTATE, and the first answer is the
+application's role over TCP. It runs `nsfwd.py` over loopback (bytes, the half-close,
+and with a rename the declined encryption request and the renamed startup message).
+For CRIU it proves the dump's and the restore's commands (the restore's script runs
+against stand-ins for `mount` and `criu`: the copy's files bound first, no restore when
+that fails, the copy's log in the place of the source's), the connections read from
+`ss`, the facts derived from them, how the restored server is found, and `make_copy`'s
+server step with the machine stubbed: each database method's path the same for every
+kind of server, the dump before the files and the database, the
+forwarder's rename for a CRIU copy only, and a failed dump or restore reported without
+a page wait. For Firecracker it proves the microVM's configuration (drives by relative
+paths in order, the configuration drive read-only, memory, `tap0`), the reflink and
+own-drives rules (a full copy, a drive deleted or outside the copy's folder, one
+missing or extra), the connections read in a microVM's namespace, the failure reasons,
+and `make_copy` with Firecracker's API stubbed: the pause, the snapshot, the drives'
+copy and the resume in that order before the database and the restore, the forwarders
+per database method, `fc_both` with no database fork, and a failed snapshot (the source
+resumed) or restore reported without a page wait. For Neon it proves which target slice
+1's first answer serves as the application's role, the Neon pairs left to their own
+phase, the phase's order with the stack stubbed (up, load, a source per kind of server,
+the copies, then the sources stopped and the stack down), a failed setup, step or source
+reported with its command and the other pairs untouched, the golden timeline frozen and
+checkpointed before it is settled, the setup's `config.json` step on slice 1's file from
+the pinned commit (the entry added once after `fsync`, nothing else changed, a second
+run a no-op, a file with autovacuum on refused), the source each server forks,
+`make_copy` for each kind of server (the CRIU dump in the Neon source's namespace and
+from its folder, the fork outside every namespace, the forwarders to the compute's
+port, the copy's database and its reported bytes), a failed fork, the removal of a
+Neon copy and the stop of a Neon source (its own server only), and the leftover counts
+of a copy's compute and branch. The fixed-string vocabulary test also takes the command
+of each step of `setup-neon.sh` (what a failed setup reports) and every line
+`net.sh check` prints, the Docker probes included, which run only once the Neon setup
+has built its compute image, and the keys of every set of facts given to a stage B
+check or sample: a static test resolves each `**facts` to the rule that makes it, a
+dictionary written out, or the keywords the function's callers pass, and fails when
+it comes from a rule the vocabulary test does not call (shown to catch one). Those
+probes run offline with Docker, `systemctl`, `ip`
+and `timeout` replaced: with the image and no egress every probe is blocked and every
+control answers; once the Neon setup is done, no Docker, Docker not running or no image
+fails the check, and before it they do not; a network where no container runs fails
+its control; and a container that reaches out fails the check. The faults run with the machine's
+commands replaced: a copy left running fails `copies_cleaned` and ends the stage, so
+does a copy's microVM left running (and every other microVM is stopped), and a copy's
+route left open fails `copy_route_closed` before anything starts in it. `netns-b.sh
+check` runs with `ip`, `nft` and `timeout` replaced: a rule set as `create` writes it
+(with or without the microVM's link) is as written, its counts and handles aside; a
+policy of accept, an added accept, a rule in forward, the counted drop gone or the
+microVM's link let through without one is changed; a rule set whose reference has the
+same fault is still changed; and no rule set, no reference or a reference that did not
+load fails the check. The summary,
+with every kind of sample, goes through the vocabulary check. `setup-b.sh` does not make
+the microVMs' root filesystem while `appdata.py` finds anything, and leaves every folder
+data can lie in out of it. `sweep-b.sh`, run with Docker replaced, removes every
+container, running or stopped, and fails on a `docker rm -f` that fails (even with
+nothing left), on a container still listed after it and on a list that cannot be read,
+starts a Docker that is starting, failed or stopped and goes on once it runs, leaves a
+running one as it is, exits 3 without asking Docker anything when Docker does not
+start or its start does not return within its wait, and passes without Docker;
+`stage_b.py scrub` fails on a failed sweep and on a container left, says when Docker
+did not start, and keeps only the run's folder it is given;
+`setup-b.sh` refuses to start without its run, which its check is given.
+
+The sessions' tests run with the clock and the application replaced:
+- No run of sign-ins, however quick, puts 3 in any 60 s, and a failed sign-in counts.
+- Too many sign-ins in 60 s fail `sign_ins_under_limit`.
+- A static check finds no sign-in outside the budget, and no source's sign-in whose
+  cookies are not kept and shared.
+- The source keeps the session only when its page comes, and only then are its
+  cookies replaced.
+- Only a source on the same database whose session ended takes another's cookies.
+- A copy's page time is its first page on the kept cookies, with no sign-in in it.
+- A copy that lost the session is signed in only after its deadline, has no page
+  time, and never signs in when it never answered.
+- A source that no longer keeps the session fails its pair before the fork.
+- The source still serves on its kept cookies.
+
+`tests/test_appdata.py` tests `guest/appdata.py` on a scratch folder, with the machine's
+commands replaced: an empty machine, an unchanged install and an empty install folder
+pass; an application user's temporary files (each entry of a tree, in `/tmp` and
+`/var/tmp`; another user's pass), a database's shared memory segment and anything an
+application user owns in `/dev/shm`, any core dump, and both application users' IDs (a
+missing user is none) each count; CRIU's images count once; an entry in each folder
+of subject data, CRIU's images, an entry beside an
+install's own, and a file or link in place of an install folder each refuse; a file
+written into an install's home after its window, a file changed in its built tree, a
+change of the same size, a changed mode, a removed file and an install without a
+manifest each refuse, and the manifest is kept outside the install, readable by root
+only; a symbolic link or a hard link out of an install, and an install entry that is a
+link, refuse, and links within an install pass; the install window's form passes
+exactly `profile.json` and its source, and any other entry, a missing one, another
+profile's folder, a folder that is a link and a link or hard link out of it refuse;
+another run's folder refuses in every form, and the run's own passes only holding its
+windows' records (the stage's output, the install window's record, another file, a
+record that is a file, a link or a hard link, and a folder that is a link each refuse),
+and the records it allows are the windows `run.sh` closes before the install's; each
+kind of process, stage B's namespaces, an active stage unit, running and stopped
+containers and a container list that cannot be read refuse; it prints counts only; and
+`net.sh open` runs it in each form before the route opens, passes only its counts on and
+refuses any other form.
+
+`tests/fullrun.sh` runs stage B's path through `run.sh` against stand-ins: the VM made
+under its own name, setup and the setup windows (the Neon setup's too, and a failed
+Neon setup stated, its window closed and the stage still run; its keyed marker, which the
+same files skip, a marker of any other name does not, and a changed `setup-neon.sh` or
+Neon stack file sets up again), slice 1's code copied in with its hash
+recorded, stage B's scrub (and not stage A's), the refusals when slice 1's code cannot
+be read, has another hash or setup fails, an unknown fault, the three faults rejected,
+`--servers` reaching the stage and `host.txt` and refused for a full run, for stage A
+and with an unknown name, and an interrupt that stops stage B's unit, runs its scrub
+and then stops the VM.
+
 ## Not covered
 
-- Stage B (forking the running application) is later work in the plan; stages C and D
-  use stage A's restore path for their fresh copies until it lands.
+- Stages C and D make their fresh copies by stage A's restore path, not by stage B's
+  forks.
 - Stage C's replays answer the application's clock and random reads through the
   preload library only (`LD_PRELOAD`), not slice 3's tracer: a read the library does
   not intercept stays real and shows as a difference. In the VM, node 22's
@@ -1277,6 +1914,14 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
   missing) is run by no test: the offline full-run test gives the folder. The full
   runs of stages C and D read the harness from its folder.
 - Quick runs are not made alone; their timings are provisional.
+- CRIU's dump and restore themselves (the process ID namespace, the bind mount in the
+  restore's mount namespace, `--inherit-fd`, the network lock, the restored
+  connections) are proved only by a run in the VM; the offline tests prove the
+  commands and what is derived from their results. The same holds for Firecracker:
+  the microVMs' boot from `guest/fc-init.sh`, the root filesystem `setup-b.sh` makes,
+  the snapshot, its load in another folder and namespace, and the restored
+  connections. And for Neon: `setup-neon.sh`, slice 1's stack on PostgreSQL 16, the
+  load, the branches and their computes.
 - A statement count is what PostgreSQL executed for the application's role between
   two steps, read 300 ms after the response. Statements the server runs later
   (background work) land in the next step or nowhere.
