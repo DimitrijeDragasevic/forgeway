@@ -19,6 +19,19 @@ tools_dirty() {
     ../browser-determinism/harness | grep -c . || true
 }
 
+# The base of this slice's own commits, so that BASE..HEAD holds every one of them: where
+# HEAD left main, or, on main itself (or on a branch with nothing past main), the parent
+# of the slice's first commit. Fails when there is no main, or when the slice's first
+# commit has no parent.
+slice_base() {
+  local head base first
+  head=$(git -C "$SLICE" rev-parse -q --verify HEAD) || return 1
+  base=$(git -C "$SLICE" merge-base main HEAD 2>/dev/null) || return 1
+  if [[ $base != "$head" ]]; then echo "$base"; return 0; fi
+  first=$(git -C "$SLICE" rev-list --topo-order --reverse HEAD -- . | head -n 1)
+  [[ -n $first ]] && git -C "$SLICE" rev-parse -q --verify "$first^"
+}
+
 # sha256 over the tracked slice files that take part in a run, as they are on disk:
 # every one except results/ and README.md, whose results table is written after the run.
 slice_hash() {

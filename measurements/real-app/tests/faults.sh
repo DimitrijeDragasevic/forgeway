@@ -555,13 +555,38 @@ result "$([[ $(grep -c '\[private#1\]' "$said") -ge 10 && -z $(shown "$said") ]]
 chmod 600 "$gr/Kestrelmoor/locked.txt" "$cc/s/results/Kestrelmoor/locked.md"; rm -r "$WORK/qzxlookup-above" "$cc/s/results"
 gitc reset -q --hard "$tip"
 
+# The base of the slice's own commits (lib.sh slice_base), on its branch and on main
+# after the merge: a scratch repository whose main has a commit before the slice's
+# first and one made while the branch was open.
+cc_was=$cc; cc=$WORK/sb; mkdir -p "$cc/s"
+gitc init -q -b main; echo a > "$cc/other"; gitc add -A; commit before
+before=$(gitc rev-parse HEAD); gitc checkout -qb slice
+echo a > "$cc/s/f"; gitc add -A; commit "slice first"
+echo b >> "$cc/s/f"; gitc add -A; commit "slice second"; slice_tip=$(gitc rev-parse HEAD)
+gitc reset -q --hard
+on_branch=$(SLICE=$cc/s slice_base)
+gitc checkout -q main; echo b >> "$cc/other"; gitc add -A; commit "main moves on"
+gitc checkout -q "$slice_tip" -- s; MERGE=$slice_tip commit merge; gitc reset -q --hard
+on_main=$(SLICE=$cc/s slice_base)
+result "$([[ $on_branch == "$before" && $(gitc rev-list --count "$on_branch..slice") == 2 ]] && echo 1 || echo 0)" \
+  "slice base on its branch: where the branch left main, so the range holds the branch's 2 commits"
+result "$([[ $on_main == "$before" && $(gitc rev-list --count "$on_main..main") == 4 ]] && echo 1 || echo 0)" \
+  "slice base on main after the merge: the parent of the slice's first commit, so the range is not empty"
+cc=$cc_was
+
 # The commit check on this slice itself, with a real profile's names, when MF_REAL_NAMES
-# names the names folder of its newest run (MF_REAL_BASE, default main). Only the counts
-# are printed; the hits (positions and entry numbers) go to the file MF_REAL_HITS names.
+# names the names folder of its newest run (MF_REAL_BASE, default the slice's base:
+# lib.sh slice_base). Only the counts are printed; the hits (positions and entry numbers)
+# go to the file MF_REAL_HITS names.
 if [[ -n ${MF_REAL_NAMES:-} ]]; then
-  "$SLICE/commit-check.sh" "$MF_REAL_NAMES" "${MF_REAL_BASE:-main}" > "$WORK/out" 2> "${MF_REAL_HITS:-/dev/null}"
-  rc=$?
-  sed 's/^/  /' "$WORK/out"
+  if real_base=${MF_REAL_BASE:-$(slice_base)}; then
+    "$SLICE/commit-check.sh" "$MF_REAL_NAMES" "$real_base" > "$WORK/out" 2> "${MF_REAL_HITS:-/dev/null}"
+    rc=$?
+    sed 's/^/  /' "$WORK/out"
+  else
+    echo "  the slice's base cannot be found (no main, or no commit before the slice's first)"
+    rc=2
+  fi
   result "$([[ $rc == 0 ]] && echo 1 || echo 0)" "commit check of this slice with the real names: passes (exit $rc)"
 else
   echo "NOT RUN commit check of this slice with the real names: MF_REAL_NAMES names no names folder"

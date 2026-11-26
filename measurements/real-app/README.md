@@ -1089,9 +1089,14 @@ private list was filled.
     whose text conversion is configured; and fewer commits scanned than the range
     holds (each fails); made-up checked names only inside the words around a clean
     commit (no hit); and a merge that deletes a binary file (counted);
+  - the base of the slice's own commits (`lib.sh` `slice_base`), in a scratch
+    repository: on the slice's branch, where the branch left main (the range holds the
+    branch's commits); on main after the merge, the parent of the slice's first commit
+    (the range holds the slice's history, not nothing);
   - with `MF_REAL_NAMES` naming the names folder of a real profile's newest run, the
-    commit check of this slice itself, which prints its counts and writes its hits to
-    the file `MF_REAL_HITS` names; without it, a `NOT RUN` line;
+    commit check of this slice itself from `MF_REAL_BASE`, by default the slice's base,
+    which prints its counts and writes its hits to the file `MF_REAL_HITS` names;
+    without it, a `NOT RUN` line;
   - the slice hash: a change to this README or to `results/` leaves it, a change to
     `run.sh` moves it;
   - a word outside the vocabulary in results (the vocabulary check fails), and on
