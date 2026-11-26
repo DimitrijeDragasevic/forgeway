@@ -45,7 +45,7 @@ SLICE=$S
 [[ $(slice_dirty) == 0 ]] || { echo "FAIL setup: the slice copy is not clean"; exit 1; }
 
 mkdir "$WORK/bin"
-for t in limactl caffeinate pmset sleep; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
+for t in limactl caffeinate pmset sleep pgrep lsof ps date; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
 
 # Profiles outside the slice: one that is accepted (a source archive and a dump, so the
 # list of folders the leak check skips is empty), and one for each profile refusal.
@@ -103,6 +103,9 @@ fullrun created FAKE_VM=absent FAKE_SETUP=needed FAKE_INSTALL=needed
 ok=$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/full"* && $VM_END == Stopped \
   && -s $S/results/sample/full/checks.txt && $(cat "$PRIVATE/acceptance.txt") == accepted ]] && echo 1 || echo 0)
 result "$ok" "created: a VM that does not exist is created, set up and installed; the run is accepted and copied to results/sample/full"
+result "$([[ $(grep -cE '^(pgrep|lsof|ps) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/vm-census.txt ]] \
+  && ! grep -q 'virtual machine census' "$S/results/sample/full/host.txt" && echo 1 || echo 0)" \
+  "created: stage A takes no census of the host's virtual machines, and its host.txt holds none"
 windows=$(cat "$S/results/sample/full/route-windows.txt" 2>/dev/null)
 result "$([[ $windows == *"setup: window destinations 2"* && $windows == *"install: window destinations 2"* ]] && echo 1 || echo 0)" \
   "created: the setup and install windows are counted in route-windows.txt"
@@ -215,6 +218,17 @@ result "$([[ $(grep -c 'stage_b\.py scrub' "$FAKE/calls.log") -ge 2 && $(grep -c
   && $(grep -c 'systemd-run .*--unit=mf-stage-b-stage-b-created .*stage_b\.py stage-b ' "$FAKE/calls.log") == 1 \
   && $(cat "$FAKE/state/stage-fault" 2>/dev/null) == "" && -e $FAKE/state/stage-fault ]] && echo 1 || echo 0)" \
   "stage-b-created: the stage runs as unit mf-stage-b-*, with no fault, and every scrub is stage B's"
+census=$(grep -A99 '^virtual machine census (' "$S/results/sample/stage-b/full/host.txt" 2>/dev/null)
+result "$([[ $(grep -c '^[0-9:]* [0-9]* ok own:[0-9]*:[0-9.]*:[0-9]* other:[0-9]*:0\.00:204800 other:[0-9]*:0\.00:204800$' \
+    "$PRIVATE/vm-census.txt") -ge 2 \
+  && $(grep -c . "$PRIVATE/vm-census.txt") == $(grep -c . "$PRIVATE/machine-samples.txt") \
+  && $(grep -c '^virtual machine census: censuses=[0-9]* failed=0 own_missing=0 other_vms=2 new_other_vms=0 intervals=[1-9][0-9]* other_vm_load_max=0\.000$' \
+    "$S/results/sample/stage-b/full/host.txt") == 1 \
+  && $census == *"own VM: cpu="*"other VM 1: cpu=0.0 s, rss=200 MiB; other VM 2: cpu=0.0 s, rss=200 MiB"* \
+  && $census == *"other VM 2: started "*" days before the first census"* \
+  && ! $(cat "$PRIVATE/vm-census.txt" "$S/results/sample/stage-b/full/host.txt") =~ (^|[^0-9.])10[1-4]([^0-9.]|$) ]] \
+  && echo 1 || echo 0)" \
+  "stage-b-created: a census with every machine sample, its own VM found by its disk and the others by number; no process ID is written"
 rm -rf "$S/results/sample/stage-b"
 BVM=$WORK/fake/stage-b-created/vm
 KEY1=$(cat "$FAKE/state/setup-neon" 2>/dev/null)
@@ -289,6 +303,25 @@ fullrun stage-b-route-open MF_FAULT=route_open MF_S1_REPO="$S1R" -- --stage b
 rejected stage-b-route-open fault_injected
 result "$([[ -e $FAKE/state/stage-fault && -z $(cat "$FAKE/state/stage-fault") ]] && echo 1 || echo 0)" \
   "stage-b-route-open: the harness's own fault is not given to the stage"
+# The census of the host's virtual machines rejects a full stage B run: other VMs that
+# use more CPU than the limit, one that appears during the run, a VM whose own process
+# is not found, and a census that cannot list the processes. A quick run is not judged.
+for c in busy:other_vm_load new:new_other_vm unfound:own_vm_not_found failed:vm_census_failed; do
+  fullrun "stage-b-census-${c%%:*}" FAKE_CENSUS="${c%%:*}" MF_S1_REPO="$S1R" -- --stage b
+  rejected "stage-b-census-${c%%:*}" "${c#*:}"
+done
+result "$(grep -c '^virtual machine census: censuses=[0-9]* failed=0 own_missing=0 other_vms=3 new_other_vms=1 ' \
+  "$S/.runs/stage-b-census-new/out/host.txt" 2>/dev/null)" "stage-b-census-new: the census counts the new VM"
+fullrun stage-b-census-ended FAKE_CENSUS=ended MF_S1_REPO="$S1R" -- --stage b
+result "$([[ $RC == 0 && $TERM_OUT == *"accepted;"* \
+  && $(grep -c 'censuses=[0-9]* failed=0 own_missing=0 other_vms=2 new_other_vms=0 intervals=[1-9]' \
+    "$S/results/sample/stage-b/full/host.txt") == 1 ]] && echo 1 || echo 0)" \
+  "stage-b-census-ended: another VM that ends during the run (ps exits 1) neither stops nor rejects it"
+rm -rf "$S/results/sample/stage-b"
+fullrun stage-b-census-quick FAKE_CENSUS=busy FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --quick
+result "$([[ $RC == 0 && $(grep -c 'other_vm_load_max=0\.400$' "$S/results/sample/stage-b/quick/host.txt") == 1 ]] \
+  && echo 1 || echo 0)" "stage-b-census-quick: a quick run records the others' load but is not rejected for it"
+rm -rf "$S/results/sample/stage-b"
 
 # ------------------------------------------------------------------ the route's windows
 # net.sh open runs appdata.py's check before every window (its own tests are

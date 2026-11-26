@@ -111,7 +111,10 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
 - a fault was injected (`MF_FAULT`, for the fault tests);
 - for a full run: a `limactl list` sample failed, showed the stage's VM not Running,
   showed another machine Running, or showed battery power; or files in this
-  directory changed during the run.
+  directory changed during the run. That check covers only Lima's `mf-*` machines;
+- for a full stage B run: the census of every virtual machine on the host failed, or
+  found another VM that appeared or that used more CPU than allowed (see
+  [the census](#the-census-of-the-hosts-virtual-machines)).
 
 An accepted full run replaces `results/<profile name>/full/` (stage A) or
 `results/<profile name>/stage-c/full/` and `.../stage-d/full/`. An accepted quick run
@@ -787,7 +790,7 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
   this README, one over the profile's files, power at both ends, sleep entries, and
   the machine samples (this slice's machines by name, others as a count); for stages
   C and D also the stage and hashes over slice 3's tools and slice 4's harness as
-  copied into the VM;
+  copied into the VM; for stage B also its census of the host's virtual machines;
 - `net-*.txt` and `route-windows.txt`;
 - `leak-check.txt`.
 
@@ -803,7 +806,7 @@ the word's length.
 
 One full run, at commit 4dd3a35, on 2026-11-25 from 19:34 to 20:17 host local time.
 The host was on mains power throughout, with no sleep entries, and no other
-machine ran during the run. All 232 checks pass. Figures are medians, with the
+machine ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 232 checks pass. Figures are medians, with the
 minimum to maximum and the number of repetitions; `results/real/full/summary.md`
 has every table.
 
@@ -847,7 +850,7 @@ destinations.
 
 One full run, at commit 8ff80af, on 2026-11-26 from 08:32 to 09:23 host local time.
 The host was on mains power throughout, with no sleep entries, and no other machine
-ran during the run. All 444 checks pass. Figures are medians, with the minimum to
+ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 444 checks pass. Figures are medians, with the minimum to
 maximum and the number of samples; `results/real/stage-c/full/summary.md` has every
 table.
 
@@ -899,7 +902,7 @@ each time 14 probes were blocked, 2 found no route, and none got through.
 
 One full run, at commit 811ef2c, on 2026-11-26 from 09:33 to 11:53 host local time.
 The host was on mains power throughout, with no sleep entries, and no other machine
-ran during the run. All 60 checks pass. `results/real/stage-d/full/summary.md` has
+ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 60 checks pass. `results/real/stage-d/full/summary.md` has
 every table.
 
 The server ran from one fresh copy by restore (23,329 ms). There are two pages: A,
@@ -1044,6 +1047,19 @@ private list was filled.
     counted as uncommitted;
   - a failed machine sample (`machine_sample_failed`), the VM not Running, and
     another machine Running;
+  - stage B's census against stand-ins for `pgrep`, `lsof` and `ps`, under `run.sh`'s
+    `set -euo pipefail`: the process that holds the VM's disk is the run's own, the
+    rest are others; start times and both forms of CPU time (`M:S.ss`, `D-H:M:S`) are
+    read; no process ID, path or name is written; `pgrep` failing is a failed census,
+    and no process at all (`pgrep` exits 1), no process holding the disk (`lsof` exits
+    1) and a process gone before `ps` (`ps` exits 1) each let the run go on. Over
+    written census files: two quiet VMs are accepted, a load of exactly 0.05 of a core
+    is accepted and 0.051 summed over two VMs is rejected, a VM that appears is rejected
+    and its CPU time is not counted in the interval it appeared in, a VM that ends is
+    no reason, a census without the run's VM or a failed one is rejected, a short tail
+    joins the last interval, a short run is one interval, one census or censuses in one
+    second are rejected, a quick run and a run with no census are not judged, and the
+    table shows labels only;
   - a name planted in results, inside other letters, and a private name on the allow
     list (the leak check fails);
   - with an empty allow list: generic computing words in other spellings and as
@@ -1448,7 +1464,38 @@ runs, with these differences:
   or a container is still listed after it; the scrub fails with it, and on
   any namespace, database, application, microVM or forwarder process or container left
   (a container list that cannot be read counts as one). `net.sh close` runs `sweep-b.sh` too, and `net.sh
-  open` refuses while any of it is left (see [The VM and its route out](#the-vm-and-its-route-out)).
+  open` refuses while any of it is left (see [The VM and its route out](#the-vm-and-its-route-out));
+- every machine sample also takes a census of the host's virtual machines (below).
+
+### The census of the host's virtual machines
+
+`limactl list` shows Lima's machines only. Every virtual machine on the host, whatever
+started it (Lima, Colima, Docker Desktop), runs as one process named
+`com.apple.Virtualization.VirtualMachine`, so stage B also takes a census of those
+(`vm_census` in `lib.sh`), with each machine sample and once more at the end:
+
+- `pgrep -f` lists them, and `ps` gives each one's start time, cumulative CPU time and
+  resident size. The run's own VM is the process that holds `mf-real-app-b`'s disk
+  open (`lsof -t ~/.lima/mf-real-app-b/disk`); every other is written only as "other
+  VM 1", "other VM 2" and so on, in the order first seen, with no process ID, path,
+  instance or user name. A process that ends between `pgrep` and `ps` is left out.
+- The census file (`vm-census.txt`) stays in the private folder. `host.txt` gets the
+  counts (`virtual machine census:` with `censuses`, `failed`, `own_missing`,
+  `other_vms`, `new_other_vms`, `intervals` and `other_vm_load_max`, from
+  `judge_census`), one line per census with each VM's CPU time since the first census
+  and its resident size, and for each other VM how many days before the first census
+  it started.
+- A full run is rejected when a census failed (`vm_census_failed`), one did not find
+  the run's VM (`own_vm_not_found`), another VM appeared after the first census
+  (`new_other_vm`), the run has no interval to judge (`no_census_interval`), or the
+  other VMs together used more than 0.05 of a core (`CENSUS_MAX_LOAD`) averaged over
+  an interval (`other_vm_load`). The intervals run from one census to the first at
+  least 10 s later (`CENSUS_MIN_INTERVAL`); a shorter tail joins the last interval, and
+  a run shorter than that is one interval. An interval counts only the VMs present at
+  both its ends, so a VM that ends during the run is no reason. A quick run records
+  the census and is not judged by it.
+
+Stages A, C and D take no census; their check covers only `mf-*` machines.
 
 ### Method
 
@@ -1894,7 +1941,12 @@ recorded, stage B's scrub (and not stage A's), the refusals when slice 1's code 
 be read, has another hash or setup fails, an unknown fault, the three faults rejected,
 `--servers` reaching the stage and `host.txt` and refused for a full run, for stage A
 and with an unknown name, and an interrupt that stops stage B's unit, runs its scrub
-and then stops the VM.
+and then stops the VM. Its stand-ins for `pgrep`, `lsof`, `ps` and the census's clock
+(`date`, 30 s per census) prove the census: one with every machine sample, the run's
+VM found by its disk and the others by number, no process ID written; a full run
+rejected for others that are busy, a VM that appears, the run's VM not found and a
+census that fails; a VM that ends not stopping or rejecting it; a quick run recording
+the load without being rejected; and stage A taking no census.
 
 ## Not covered
 
@@ -1919,6 +1971,11 @@ and then stops the VM.
   missing) is run by no test: the offline full-run test gives the folder. The full
   runs of stages C and D read the harness from its folder.
 - Quick runs are not made alone; their timings are provisional.
+- The census's reading of the real `pgrep`, `lsof` and `ps` on macOS is proved only by
+  running it on the host; the tests use stand-ins with the same output and exits. It
+  sees virtual machines run by Virtualization.framework only, not ones run by another
+  hypervisor (QEMU's own, for example), and it measures their CPU time, not their disk
+  or memory traffic.
 - CRIU's dump and restore themselves (the process ID namespace, the bind mount in the
   restore's mount namespace, `--inherit-fd`, the network lock, the restored
   connections) are proved only by a run in the VM; the offline tests prove the

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Stand-ins for the host tools run.sh calls, for tests/fullrun.sh: limactl (with a fake
-# VM whose files live in a folder), pmset, caffeinate and sleep. tests/fullrun.sh links
+# VM whose files live in a folder), pmset, caffeinate, sleep, and pgrep, lsof, ps and
+# date for stage B's census of the host's virtual machines. tests/fullrun.sh links
 # this file under each tool's name; it acts by the name it was called as. A VM command
 # it does not know fails with "not handled", which tests/fullrun.sh looks for.
 #
@@ -34,6 +35,10 @@
 #   FAKE_SLEEP      yes: the power log holds a sleep during the stage
 #   FAKE_SAMPLE     failed: machine samples fail; other: another machine runs;
 #                   stopped: samples show the VM stopped
+#   FAKE_CENSUS     quiet (default): the two other virtual machine processes use no CPU;
+#                   busy: they use far more than the limit; new: a third appears once the
+#                   stage starts; unfound: no process holds the VM's disk; failed: pgrep fails;
+#                   ended: one other VM ends once the stage starts
 #   FAKE_CLEANUP    scrub_fail: a scrub after the stage fails; stop_hang: stopping the VM
 #                   hangs for 60 s and leaves it running; unit_stop_fail: stopping the
 #                   stage unit fails while it still runs (a stage unit that has ended
@@ -50,6 +55,14 @@ me=$(basename "$0")
 st=$FAKE/state
 VMD=${FAKE_VM_DIR:-$FAKE/vm}
 mkdir -p "$st" "$VMD"
+# date: the census's clock (lib.sh vm_census asks for "+%H:%M:%S %s") moves 30 s per
+# census from the first one, as the sampler's sleep 30 would, so a fake run of a second
+# still spans intervals the census can judge; every other format is the real date's.
+if [[ $me == date ]]; then
+  [[ $* == '+%H:%M:%S %s' ]] || exec /bin/date "$@"
+  t=$(cat "$st/census-clock" 2>/dev/null || /bin/date +%s); echo $((t + 30)) > "$st/census-clock"
+  exec /bin/date -r "$t" '+%H:%M:%S %s'
+fi
 echo "$me $*" >> "$FAKE/calls.log"
 
 # The first call of a run (caffeinate) sets the VM up as the scenario says.
@@ -94,6 +107,36 @@ case $me in
       *) echo "fake-host: pmset $* is not handled" >&2; exit 97 ;;
     esac
     exit 0 ;;
+  pgrep)
+    # The host's virtual machine processes (lib.sh vm_census): this run's VM's (101) and
+    # two others'; with FAKE_CENSUS=new a third other appears once the stage has started.
+    [[ $* == "-f com.apple.Virtualization.VirtualMachine" ]] || { echo "fake-host: pgrep $* is not handled" >&2; exit 97; }
+    [[ ${FAKE_CENSUS:-} != failed ]] || exit 3
+    printf '101\n102\n103\n'
+    [[ ${FAKE_CENSUS:-} != new || ! -e $st/stage-time ]] || echo 104
+    exit 0 ;;
+  lsof)
+    # lsof -t DISK: only this run's VM's process holds its disk open; with
+    # FAKE_CENSUS=unfound none does, and lsof exits 1 as the real one does then.
+    [[ $1 == -t ]] || { echo "fake-host: lsof $* is not handled" >&2; exit 97; }
+    [[ ${FAKE_CENSUS:-} != unfound && $2 == */"$(cat "$st/vm-name" 2>/dev/null)"/disk ]] || exit 1
+    echo 101; exit 0 ;;
+  ps)
+    # ps -o pid=,lstart=,time=,rss= -p LIST: each call (one per census, 30 s apart on the
+    # census's clock) adds 1 s of CPU time to this run's VM, and with FAKE_CENSUS=busy 6 s
+    # to each other one: the two together use 0.4 of a core, eight times the limit. With
+    # FAKE_CENSUS=ended other VM 2 has ended once the stage has started, between pgrep and
+    # ps: ps leaves it out and exits 1, as the real one does.
+    [[ $1 == -o && $3 == -p ]] || { echo "fake-host: ps $* is not handled" >&2; exit 97; }
+    n=$(($(cat "$st/ps-calls" 2>/dev/null || echo 0) + 1)); echo "$n" > "$st/ps-calls"
+    rc=0
+    for p in ${4//,/ }; do
+      if [[ $p == 103 && ${FAKE_CENSUS:-} == ended && -e $st/stage-time ]]; then rc=1; continue; fi
+      cpu=0
+      if [[ $p == 101 ]]; then cpu=$n; elif [[ ${FAKE_CENSUS:-} == busy ]]; then cpu=$((n * 6)); fi
+      printf '%5d Fri Nov 13 15:51:%02d 2026 %d:%02d.00 %d\n' "$p" "$((p % 60))" "$((cpu / 60))" "$((cpu % 60))" 204800
+    done
+    exit "$rc" ;;
   limactl) ;;
   *) echo "fake-host: $me is not handled" >&2; exit 97 ;;
 esac

@@ -331,8 +331,11 @@ if [[ $status != Running ]]; then
   STARTED_HERE=1
   limactl start --tty=false --timeout 5m "$VM" >>"$PRIV/limactl.log" 2>&1 || die "the VM did not start"
 fi
-# Which machines run, every 30 s from here to the end of the run.
-(while :; do machine_sample; sleep 30; done) > "$PRIV/machine-samples.txt" &
+# Which machines run, every 30 s from here to the end of the run; for stage B also a
+# census of every virtual machine process on the host (lib.sh vm_census).
+CENSUS=''
+[[ $STAGE != b ]] || CENSUS=$PRIV/vm-census.txt
+(while :; do machine_sample; [[ -z $CENSUS ]] || vm_census "$VM" >> "$CENSUS"; sleep 30; done) > "$PRIV/machine-samples.txt" &
 SAMPLER=$!
 
 TOUCHED=1
@@ -509,6 +512,7 @@ kill "$SAMPLER" 2>/dev/null || true
 wait "$SAMPLER" 2>/dev/null || true
 SAMPLER=''
 machine_sample >> "$PRIV/machine-samples.txt"
+[[ -z $CENSUS ]] || vm_census "$VM" >> "$CENSUS"
 SAMPLES=$PRIV/machine-samples.txt
 DIRTY_END=$(dirty)
 
@@ -545,6 +549,11 @@ POWER_END=$(power_state)
       line = "  " $1 " " $2 " " $3; others = 0
       for (i = 4; i <= NF; i++) { split($i, kv, "="); if (index(slice, " " kv[1] " ")) line = line " " $i; else if (kv[2] == "Running") others++ }
       print line " other machines running=" others }' "$SAMPLES"
+  if [[ -n $CENSUS ]]; then
+    echo "virtual machine census: $(judge_census "$CENSUS")"
+    echo "virtual machine census (host local time; this run's VM, then the others by number):"
+    census_table "$CENSUS"
+  fi
 } > "$OUT/host.txt"
 
 # ------------------------------------------------------------------ leak and vocabulary checks
@@ -573,7 +582,7 @@ fi
 # ------------------------------------------------------------------ accept or reject
 reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
   SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT NAMES_CHANGED=$NAMES_CHANGED \
-  reject_reasons)
+  CENSUS=$CENSUS reject_reasons)
 DONE=1
 # After a real profile's run: the gate before every commit of the slice, with this
 # run's names lists; finish prints it as the run's last message.

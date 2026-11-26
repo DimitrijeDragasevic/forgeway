@@ -81,6 +81,8 @@ cause
 cd
 cell
 cells
+census
+censuses
 changed
 changes
 characters
@@ -133,6 +135,7 @@ counting
 counts
 cp
 cpreflink
+cpu
 cpus
 create
 criu
@@ -143,6 +146,7 @@ database
 databases
 datadir
 date
+days
 db
 debian
 declarations
@@ -240,6 +244,7 @@ form
 forward
 forwarded
 forwarders
+found
 four
 framework
 fresh
@@ -293,6 +298,8 @@ ins
 inspect
 install
 installs
+interval
+intervals
 into
 io
 is
@@ -731,11 +738,13 @@ verdicts
 version
 versions
 view
+virtual
 visible
 visit
 visitor
 visits
 vm
+vms
 wait
 wal
 wall

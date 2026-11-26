@@ -136,10 +136,114 @@ judge_samples() {
             n, failed, novm, slice_run, other_run, notac }' "$file"
 }
 
+# The host's virtual machines, every one Virtualization.framework runs (Lima's, and any
+# other tool's that limactl list does not show), each as one process of this name.
+VZ_PROCESS=com.apple.Virtualization.VirtualMachine
+# Below this many seconds a census interval is too short to judge a load (see judge_census).
+CENSUS_MIN_INTERVAL=10
+# The most CPU the other virtual machines may use together, in cores, averaged over an interval.
+CENSUS_MAX_LOAD=0.05
+
+# vm_census VM: one census of the host's virtual machine processes, as one line
+# "HH:MM:SS EPOCH ok TOKEN...", a TOKEN "KIND:START:CPU:RSS" per process: KIND own for
+# VM's (the process that holds its disk open) and other for every other, START its start
+# (epoch seconds), CPU its cumulative CPU time (s), RSS its resident size (KiB). No
+# process ID, path or name is written. "HH:MM:SS EPOCH failed" when the processes cannot
+# be listed.
+vm_census() {
+  # run.sh runs under set -e and pipefail; each tool's exit 1 below is an answer, not a
+  # failure, and must not end the run.
+  local hms now pids rc=0 own list=''
+  read -r hms now < <(date '+%H:%M:%S %s')
+  # pgrep exits 1 when there is no such process (then no own VM is found).
+  pids=$(pgrep -f "$VZ_PROCESS" 2>/dev/null) || rc=$?
+  if ((rc > 1)); then echo "$hms $now failed"; return 0; fi
+  # lsof exits 1 when no process holds the disk open.
+  own=$(lsof -t "${LIMA_HOME:-$HOME/.lima}/$1/disk" 2>/dev/null | tr '\n' ',') || true
+  # ps exits 1 when a process ended since pgrep; the ones still there are listed.
+  [[ -z $pids ]] || list=$(LC_ALL=C ps -o pid=,lstart=,time=,rss= -p "$(tr '\n' ',' <<<"$pids" | sed 's/,$//')" 2>/dev/null) || true
+  perl -MTime::Local -e '
+      my ($own, $hms, $now) = @ARGV;
+      my %own = map { $_ => 1 } grep { length } split /,/, $own;
+      my %mon; @mon{qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)} = 0 .. 11;
+      my @t;
+      while (<STDIN>) {
+        my @f = split;
+        next unless @f == 8 && exists $mon{$f[2]};
+        my ($pid, $mo, $d, $clock, $y, $time, $rss) = @f[0, 2 .. 7];
+        my ($H, $M, $S) = split /:/, $clock;
+        my $days = $time =~ s/^(\d+)-// ? $1 : 0;
+        my $cpu = 0; $cpu = $cpu * 60 + $_ for split /:/, $time;
+        push @t, sprintf "%s:%d:%.2f:%d", ($own{$pid} ? "own" : "other"),
+          timelocal($S, $M, $H, $d, $mon{$mo}, $y), $cpu + 86400 * $days, $rss;
+      }
+      print join(" ", $hms, $now, "ok", @t), "\n";' "$own" "$hms" "$now" <<<"$list"
+}
+
+# judge_census FILE: counts over a census file, as "key=value" words:
+#   censuses failed own_missing other_vms new_other_vms intervals other_vm_load_max
+# The other VMs are those of the first census; one seen later is new. The load is judged
+# over intervals of at least CENSUS_MIN_INTERVAL s, each from one census to the first that
+# far after it; a shorter tail joins the last interval, and a run shorter than that is
+# one interval. An interval's load is the CPU time the other VMs present at both its ends
+# used in it, over its length, in cores; other_vm_load_max is the highest.
+judge_census() {
+  awk -v min="$CENSUS_MIN_INTERVAL" '
+    $3 == "failed" { n++; failed++; next }
+    $3 == "ok" { n++; k++; t[k] = $2; own = 0
+      for (i = 4; i <= NF; i++) {
+        split($i, f, ":")
+        if (f[1] == "own") { own = 1; continue }
+        c[k, f[2]] = f[3]
+        if (!(f[2] in seen)) { seen[f[2]] = 1; others++ }
+        if (k == 1) base[f[2]] = 1
+        else if (!(f[2] in base) && !(f[2] in fresh)) { fresh[f[2]] = 1; new++ }
+      }
+      if (!own) nown++
+    }
+    END {
+      m = 0
+      if (k >= 2) {
+        b[++m] = 1
+        for (j = 2; j <= k; j++) if (t[j] - t[b[m]] >= min) b[++m] = j
+        if (b[m] != k) { if (m > 1) b[m] = k; else b[++m] = k }
+      }
+      for (j = 2; j <= m; j++) {
+        dt = t[b[j]] - t[b[j - 1]]
+        if (dt <= 0) continue
+        iv++; sum = 0
+        for (s in seen) if (((b[j - 1], s) in c) && ((b[j], s) in c)) sum += c[b[j], s] - c[b[j - 1], s]
+        if (sum / dt > max) max = sum / dt
+      }
+      printf "censuses=%d failed=%d own_missing=%d other_vms=%d new_other_vms=%d intervals=%d other_vm_load_max=%.3f\n",
+        n, failed, nown, others, new, iv, max }' "$1"
+}
+
+# census_table FILE: the census for host.txt, one line per census: this run's VM as
+# "own VM" and every other as "other VM N" (numbered in order of first appearance), each
+# with its CPU time since the first census and its resident size; then, for each other
+# VM, how long before the first census it started.
+census_table() {
+  awk '
+    $3 != "ok" { print "  " $1 " census failed"; next }
+    { k++; if (k == 1) t0 = $2; line = "  " $1
+      for (i = 4; i <= NF; i++) {
+        split($i, f, ":")
+        key = f[1] == "own" ? "own" : f[2]
+        if (!(key in c0)) { c0[key] = f[3]; if (key != "own") { label[key] = "other VM " ++nl; order[nl] = key } }
+        name = key == "own" ? "own VM" : label[key]
+        line = line sprintf("%s %s: cpu=%.1f s, rss=%d MiB", i == 4 ? "" : ";", name, f[3] - c0[key], f[4] / 1024)
+      }
+      print line
+    }
+    END { for (j = 1; j <= nl; j++) printf "  %s: started %.1f days before the first census\n", label[order[j]], (t0 - order[j]) / 86400 }' "$1"
+}
+
 # The reasons to reject a run, one fixed identifier per line; none means accept.
 # Reads: MODE, STAGE_RC, LEAK_RC, VOCAB_RC, SLEPT (none, yes or unknown), POWER_END,
 # SAMPLES (file), VM, DIRTY_START, DIRTY_END, FAULT (empty unless a fault was injected),
-# NAMES_CHANGED (1 when a run of the sample wrote names lists other than leak-names.txt's).
+# NAMES_CHANGED (1 when a run of the sample wrote names lists other than leak-names.txt's),
+# CENSUS (stage B's census file; empty for the other stages, which take none).
 reject_reasons() {
   [[ $STAGE_RC == 0 ]] || echo stage_failed
   [[ $LEAK_RC == 0 ]] || echo leak_check_failed
@@ -157,6 +261,15 @@ reject_reasons() {
     [[ $j == *" other_slice_running=0 "* && $j == *" other_running=0 "* ]] || echo other_machine_running
     [[ $j == *" not_ac=0" ]] || echo not_on_ac_power_during_run
     [[ $DIRTY_START == 0 && $DIRTY_END == 0 ]] || echo slice_not_committed
+    if [[ -n ${CENSUS:-} ]]; then
+      j=$(judge_census "$CENSUS")
+      [[ $j == *" failed=0 "* ]] || echo vm_census_failed
+      [[ $j == *" own_missing=0 "* ]] || echo own_vm_not_found
+      [[ $j == *" new_other_vms=0 "* ]] || echo new_other_vm
+      [[ $j != *" intervals=0 "* ]] || echo no_census_interval
+      awk -v j="$j" -v lim="$CENSUS_MAX_LOAD" 'BEGIN { sub(/.*other_vm_load_max=/, "", j); exit !(j + 0 > lim) }' \
+        && echo other_vm_load
+    fi
   fi
   return 0
 }
