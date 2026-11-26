@@ -120,6 +120,16 @@ The product plan (`product-plan.md`, section 3.1) builds on three capabilities: 
 
 Stage A is built while slices 1 to 4 finish. Stages B to D are built while the remaining final runs are made: stage B in one worktree, stages C and D in another, both starting from stage A's harness. They reuse the merged slices' code, and the code of slices 1 and 4 once those are merged; their final runs follow slice 1's merge, because stage B uses slice 1's methods and what slice 1 found about which of them work on this database.
 
+## Slice 6: browser-animation
+
+**Question.** Does a page with CSS `@keyframes` animations render identically, in screenshot and serialised page, under Chromium's virtual time with frame control when each frame's time is stepped from the navigation commit, and does that hold across separate browser processes?
+
+**Subject.** Two local pages: four boxes animating `transform`, `opacity`, `left` and `background-color` (one with `steps()`), and the same layout with nothing animated as the control for the screenshot method. `chrome-headless-shell` with `--deterministic-mode`, one browser process per run.
+
+**Variants.** They differ only in the `frameTimeTicks` given to `HeadlessExperimental.beginFrame`: none (`unstepped`, the control); stepped from the timestamp of the navigation's own `commit` lifecycle event (`commit`); stepped from the virtual-time base (`base`, slice 4's anchor but not its schedule). Every variant runs one schedule: 1024 ms of virtual time for load with no frame, then 41 frames 16 ms apart, the last with the screenshot.
+
+**Measure.** 100 runs per page and variant. Per cell and signal (screenshot, serialised page, both): runs identical to run 0, the largest group, distinct outcomes, and the largest group against the control's as same, differs, tie or n/a. A run's session is its process (boot id, pid, start time); no two runs may share one, and every cell's outcomes come from at least 2 sessions. `summary.json` commits every group's digests and sessions and the build (sources hash, Node, Playwright, browser version from each run's browser); `harness/compare.js` checks a later series against `results/`, refuses a different build, and states whether the two series ran in different VM boots. There is no repeat mode in `run.sh`.
+
 ## Follow-up measurements
 
 Questions that the slices raised and do not answer. None is started.
@@ -142,4 +152,5 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | real-app (stage A) | merged; final full run of the real profile made alone on 2026-11-25 from 19:34 to 20:17 at commit `4dd3a35`, accepted with 232 checks passed and none failed, on mains power with no `Sleep` entry; the application sent no packet out; results in `measurements/real-app/results/real/full/`, each measured figure repeated 5 times (20 for the pairs of sessions; the build once, in the install window) |
 | real-app stage B | being built on stage A at `4dd3a35`; the CRIU and Firecracker quick steps accepted; Neon and the full sample quick run to come |
 | real-app stages C and D | merged; final full runs of the real profile made alone on 2026-11-26 on mains power: stage C from 08:32 to 09:23 at `8ff80af`, accepted with 444 checks passed and none failed, 60 of 60 replays; stage D from 09:33 to 11:53 at `811ef2c`, accepted with 60 checks passed and none failed, 196 long cells of 100 runs; results in `measurements/real-app/results/real/stage-c/full/` and `stage-d/full/`; findings in the README: clock reads out of line under full control (Node's real-time Date-header timer, at most 2 past the end allowed and reported), the browser's own icon requests answered outside the recorded order, and the stand-in's password exchange differing under full control |
+| browser-animation | harness, README and offline tests merged; reviewed (3 important and 4 minor findings fixed); to run on its own VM `mf-browser-animation`: a quick run, then the final full run alone |
 | Final runs alone, index written | record-replay, compute-fork, browser-determinism and real-app stages A, C and D made; database-fork and real-app stage B to come; index (`measurements/README.md`) written for the merged slices, database-fork and stage B marked not yet merged; finished after the last merge |
