@@ -72,12 +72,12 @@ cat @TMP@/vms 2>/dev/null | while read -r pid start since rate rss; do
 done
 EOF
 sed -i '' "s|@TMP@|$tmp|g" "$tmp/bin/ps"
-# lsof, for the census: no process holds the slice's machine, which never starts here
-printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/lsof"
+# lsof, for the census: no process holds the slice's machine, which never starts here (lsof's exit 1)
+printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/lsof"
 chmod +x "$tmp/bin/setsid" "$tmp/bin/limactl" "$tmp/bin/ps" "$tmp/bin/lsof"
 # The census keeps its samples in TMPDIR; none may be left after a run.
 mkdir "$tmp/tmpdir"
-export TMPDIR="$tmp/tmpdir"
+export TMPDIR="$tmp/tmpdir" LIMA_HOME="$tmp/lima"
 CPU_LIMIT=$(bash "$here/../lib/vm-census.sh" limit)
 : > "$tmp/limactl.log"
 printf "Now drawing from 'AC Power'\n" > "$tmp/ac"

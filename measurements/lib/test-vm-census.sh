@@ -2,8 +2,9 @@
 # Offline tests of vm-census.sh, on the host, with stand-ins for ps, lsof, limactl and the clock: no VM is read.
 #   bash measurements/lib/test-vm-census.sh
 # Each case takes samples of a made-up host and checks the reasons and the report: the pass case, each reject reason
-# (a VM that appeared, the other VMs over the limit, a failed sample), how the own VM is told apart, the joining of a
-# short last interval, and that the report names no process, path, other instance or user. CPU loads are set as
+# (a VM that appeared, the other VMs over the limit, a failed sample), the limit's boundary, how the own VM is told
+# apart, a host with no VM at all, a VM that ends between the listing and the lsof read, the joining of a short last
+# interval, and that the report names no process, path, other instance or user. CPU loads are set as
 # shares of the limit that vm-census.sh prints, so a change of the limit needs no change here. Exits 1 if any fails.
 set -uo pipefail
 CENSUS="$(cd "$(dirname "$0")" && pwd)/vm-census.sh"
@@ -24,10 +25,20 @@ while read -r pid start cpu _ rss; do
     "$(awk -v s="$cpu" 'BEGIN { printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$rss" "$VMX"
 done < "$SIM/vms"
 EOF
-# lsof -F pn: for each "pid file" line of $SIM/open, the file that pid holds open
+# lsof -t FILE: the pids that hold FILE open by the "pid file" lines of $SIM/open; like lsof, exit 1 when none does.
+# When $SIM/end-at-lsof names a pid, that VM ends just before the read (after the census listed it): it leaves
+# $SIM/vms and $SIM/open, and the own machine reads Stopped.
 cat > "$W/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
-awk '{ if ($1 != last) print "p" $1; last = $1; print "f3"; print "n" $2 }' "$SIM/open"
+[ "$1" = -t ] && [ $# = 2 ] || { echo "lsof stand-in: unexpected $*" >&2; exit 2; }
+if [ -e "$SIM/end-at-lsof" ]; then
+  p=$(cat "$SIM/end-at-lsof"); rm "$SIM/end-at-lsof"
+  for f in vms open; do awk -v p="$p" '$1 != p' "$SIM/$f" > "$SIM/x"; mv "$SIM/x" "$SIM/$f"; done
+  sed -i '' "s/^mf-x|[A-Za-z]*|/mf-x|Stopped|/" "$SIM/lima"
+fi
+out=$(awk -v f="$2" '$2 == f {print $1}' "$SIM/open")
+[ -n "$out" ] || exit 1
+echo "$out"
 EOF
 # limactl list: the "name|status|dir" lines of $SIM/lima; fails when $SIM/limafail exists
 cat > "$W/bin/limactl" <<'EOF'
@@ -42,9 +53,9 @@ cat > "$W/bin/perl" <<'EOF'
 case "$*" in *Time::HiRes*) cat "$SIM/clock" ;; *) exec /usr/bin/perl "$@" ;; esac
 EOF
 chmod +x "$W/bin/"*
-export PATH="$W/bin:$PATH" SIM
-export VMX=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
 D=/Users/someone-private
+export PATH="$W/bin:$PATH" SIM LIMA_HOME=$D/.lima
+export VMX=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
 fails=0
 
 # The made-up host: the own VM mf-x (pid 500, 4 cores busy) under ~/.lima/mf-x, and three other VMs started days
@@ -55,7 +66,7 @@ fresh() {
   printf '%s\n' "mf-x|Running|$D/.lima/mf-x" "mf-x2|Running|$D/.lima/mf-x2" "privatebox|Running|$D/.colima/_lima/privatebox" > "$SIM/lima"
   : > "$SIM/vms"; vm 500 1799990000 4 4194304; vm 701 1799200000 "$(share 0.2)" 307200; vm 702 1799000000 "$(share 0.3)" 1843200
   vm 703 1799100000 "$(share 0.2)" 204800
-  printf '%s\n' "500 $D/.lima/mf-x/disk" "500 $D/.lima/mf-x/serialv.log" "701 $D/.lima/mf-x2/disk" \
+  printf '%s\n' "500 $D/.lima/mf-x/disk" "701 $D/.lima/mf-x2/disk" \
     "702 $D/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw" "703 $D/.colima/_lima/privatebox/disk" > "$SIM/open"
 }
 share() { awk -v f="$1" -v l="$LIMIT" 'BEGIN { printf "%.6f", f * l }'; }  # a share of the limit, as a CPU rate
@@ -90,6 +101,12 @@ expect '! grep -Eq "(^|[^0-9])(500|701|702|703)([^0-9]|$)|/|privatebox|mf-x2|som
 name=over-the-limit; fresh; rate 702 "$(share 0.7)"; sample; tick 30; sample
 check "the other VMs together at 1.1 of the limit" "other-vm-cpu" 1
 expect 'grep -q "(over the limit)" $W/report && grep -q "census verdict: reject (other-vm-cpu)" $W/report'
+# the boundary: the others together at the limit over a 100 s interval are accepted, 0.001 core over it rejected
+name=at-the-limit; fresh; rate 701 0; rate 702 0; rate 703 "$LIMIT"; sample; tick 100; sample
+check "the other VMs together at the limit, $LIMIT core" "" 0
+expect 'grep -q "others together $LIMIT[0-9]* core;" $W/report'
+name=just-over-the-limit; fresh; rate 701 0; rate 702 0; rate 703 "$(awk -v l="$LIMIT" 'BEGIN { print l + 0.001 }')"; sample; tick 100; sample
+check "the other VMs together 0.001 core over the limit" "other-vm-cpu" 1
 name=one-interval-over; fresh; sample; tick 30; sample; rate 703 "$(share 1)"; tick 30; sample; rate 703 "$(share 0.2)"; tick 30; sample
 check "one interval of three at 1.5 of the limit" "other-vm-cpu" 1
 expect '[ "$(grep -c "(over the limit)" $W/report)" = 1 ]'
@@ -117,10 +134,29 @@ expect 'grep -q "^vm 500 .* other$" $W/samples'
 # and one that releases its disk while it stops, still listed, is still the own VM: its CPU is not counted
 name=own-releasing-its-disk; fresh; sample; tick 30; sample; unheld 500; state Stopping; tick 30; sample
 check "the own VM own in earlier samples, other in the last" "" 0
-# identification: the process holding a file of mf-x's directory, not of mf-x2's, whose path starts the same
+# identification: the process holding mf-x's disk, not mf-x2's, whose path starts the same
 name=own-not-taken-by-prefix; fresh; sample
 expect '[ "$(grep " own$" $W/samples | cut -d" " -f2)" = 500 ] && grep -q "^vm 701 .* other$" $W/samples'
-echo "ok: $name: the own VM is the one holding mf-x/, not mf-x2/"
+echo "ok: $name: the own VM is the one holding mf-x/disk, not mf-x2/disk"
+# a process that is not a VM (a backup tool, say) also holding the disk is not counted as a holder
+name=disk-also-held-by-non-vm; fresh; echo "900 $D/.lima/mf-x/disk" >> "$SIM/open"; sample; tick 30; sample
+check "the own disk also held by a process that is not a VM" "" 0
+# the own VM ends after the census listed it and before lsof read its disk: lsof finds no holder and exits 1, limactl
+# then reads it Stopped; the sample stands, and the VM, own in the sample before, is still the own VM
+name=own-ended-before-lsof; fresh; sample; tick 30; echo 500 > "$SIM/end-at-lsof"; sample; tick 30; sample
+check "the own VM ended between the listing and the lsof read" "" 0
+expect '[ "$(grep -c "^census .* ok$" $W/samples)" = 3 ] && grep -q "^vm 500 .* other$" $W/samples'
+# no VM process at all, the own machine stopped: every sample stands, and nothing ran beside it
+name=no-vm-at-all; fresh; : > "$SIM/vms"; : > "$SIM/open"; state Stopped; sample; tick 30; sample
+check "no VM process at all" "" 0
+expect 'grep -q "^  at the start: none$" $W/report && ! grep -q "^vm " $W/samples'
+# no VM process while the own machine is Running: its process is missing, the sample fails
+name=no-vm-own-running; fresh; : > "$SIM/vms"; : > "$SIM/open"; sample; tick 30; sample
+check "no VM process, the own machine Running" "census-failed" 1
+# limactl places the own machine outside LIMA_HOME: the disk read would not be its own, the sample fails
+name=own-not-in-lima-home; fresh; sed -i '' "s#^mf-x|Running|.*#mf-x|Running|$D/other/mf-x#" "$SIM/lima"; sample; tick 30; sample
+check "limactl lists the own machine outside LIMA_HOME" "census-failed" 1
+expect 'grep -q "failed own VM not in LIMA_HOME$" $W/samples'
 # the own VM Running and held by no VM process, or by two: the sample fails
 name=own-not-held; fresh; unheld 500; sample; tick 30; sample
 check "the own VM Running, held by no VM process" "census-failed" 1

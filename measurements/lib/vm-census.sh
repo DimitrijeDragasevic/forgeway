@@ -14,8 +14,9 @@
 set -euo pipefail
 
 # The limit for the VMs other than the slice's own, together: their CPU time over an interval between samples, divided
-# by the interval's length. 0.05 is a twentieth of one core. Defined here only; slices and tests read it with `limit`.
-VM_CENSUS_CPU_LIMIT=0.05
+# by the interval's length. 0.25 is a quarter of one core, about 1.8% of a 14-core host; the README gives the idle
+# figures it was set against. Defined here only; slices and tests read it with `limit`.
+VM_CENSUS_CPU_LIMIT=0.25
 # Intervals shorter than this are joined to the next one (the last to the one before), so that a sample taken just
 # after another (the end of a run, a few seconds after the last periodic sample) does not judge a second on its own.
 VM_CENSUS_MIN_INTERVAL_S=10
@@ -33,23 +34,27 @@ now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time' 2>/dev/null || date +
 #   vm PID START_EPOCH START_DATE START_TIME CPU_S RSS_KB own|other
 # or a single "census EPOCH DATE TIME failed WHY" (exit 1).
 sample() {
-  local vm=$1 t stamp procs lima dir status line pid lstart cpu rss start pids owners n
+  local vm=$1 t stamp procs lima dir status line pid lstart cpu rss start owners n
   t=$(now); stamp=$(date -r "${t%.*}" '+%Y-%m-%d %H:%M:%S')
   failed() { echo "census $t $stamp failed $*"; exit 1; }
-  # pid, start, cumulative CPU time (user + system), resident memory in KiB, executable path
+  # The list and the figures in one call (pid, start, cumulative CPU time (user + system), resident memory in KiB,
+  # executable path), so no VM can end between being listed and being read. ps -A lists whatever runs; it exits
+  # non-zero only when it cannot list.
   procs=$(LC_ALL=C ps -A -o pid= -o lstart= -o time= -o rss= -o comm=) || failed "ps failed"
   procs=$(awk -v p="$VM_PROCESS" '$NF == p || substr($NF, length($NF) - length(p)) == "/" p' <<<"$procs")
-  # The slice's own machine: its state and its instance directory.
+  # Own: the VM process listed above that holds the own machine's disk open, LIMA_HOME/VM/disk as Lima lays it out.
+  # lsof exits 1 when no process holds it (the machine stopped, or its process ended since the listing): an answer,
+  # not a failure.
+  dir=${LIMA_HOME:-$HOME/.lima}/$vm
+  owners=
+  if [ -n "$procs" ]; then
+    owners=$(lsof -t "$dir/disk" 2>/dev/null | awk 'NR == FNR { vm[$1] = 1; next } $1 in vm' <(awk '{print $1}' <<<"$procs") - | sort -u) || true
+  fi
+  # The machine's state, read after lsof, so that a machine that stops between the two reads is no longer Running here.
   lima=$(limactl list --format '{{.Name}}|{{.Status}}|{{.Dir}}') || failed "limactl list failed"
   line=$(awk -F'|' -v vm="$vm" '$1 == vm' <<<"$lima")
-  status=$(cut -d'|' -f2 <<<"$line"); dir=$(cut -d'|' -f3- <<<"$line")
-  # Own: the VM process that holds a file of the instance directory open (its disk, its serial log).
-  owners=
-  if [ -n "$procs" ] && [ -n "$dir" ]; then
-    pids=$(awk '{print $1}' <<<"$procs" | paste -sd, -)
-    owners=$(lsof -w -n -P -F pn -p "$pids" 2>/dev/null |
-      awk -v d="$dir/" '/^p/ {p = substr($0, 2)} /^n/ && index(substr($0, 2), d) == 1 {print p}' | sort -u) || true
-  fi
+  status=$(cut -d'|' -f2 <<<"$line")
+  [ -z "$line" ] || [ "$(cut -d'|' -f3- <<<"$line")" = "$dir" ] || failed "own VM not in LIMA_HOME"
   n=$(grep -c . <<<"$owners" || true)
   [ "$n" -le 1 ] || failed "own VM held by $n VM processes"
   [ "$status" != Running ] || [ "$n" = 1 ] || failed "own VM Running but held by no VM process"

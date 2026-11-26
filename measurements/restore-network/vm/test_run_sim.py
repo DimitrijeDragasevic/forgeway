@@ -55,9 +55,10 @@ if cmd == "--version":
     print("limactl version 0.0-sim")
 elif cmd == "list":
     state = read("vmstate")
-    if "{{.Dir}}" in " ".join(args):  # the census: the machine's directory, which its VM process holds open
+    if "{{.Dir}}" in " ".join(args):  # the census: the machine's state, and its directory where Lima keeps it
+        lima_home = os.environ.get("LIMA_HOME") or os.path.join(os.environ["HOME"], ".lima")
         if state:
-            print(f"mf-restore-network|{state}|{path('lima')}/mf-restore-network")
+            print(f"mf-restore-network|{state}|{lima_home}/mf-restore-network")
         print(f"privatebox|Running|{path('colima')}/privatebox")
         sys.exit(0)
     if len(args) == 4:  # list --format FMT NAME
@@ -130,9 +131,13 @@ for line in vms:
 STANDINS = {
     "limactl": LIMACTL,
     "ps": PS,
-    # lsof -F pn, for the census: the machine's VM process holds its disk while it is Running
+    # lsof -t FILE, for the census: the machine's VM process holds its disk while it is Running; like lsof, exit 1
+    # when no process holds the file
     "lsof": r'''#!/bin/bash
-[[ $(cat "$MF_SIM/vmstate" 2>/dev/null) != Running ]] || printf 'p500\nf3\nn%s\n' "$MF_SIM/lima/mf-restore-network/disk"
+if [[ $* == "-t ${LIMA_HOME:-$HOME/.lima}/mf-restore-network/disk" && $(cat "$MF_SIM/vmstate" 2>/dev/null) == Running ]]; then
+  echo 500; exit 0
+fi
+exit 1
 ''',
     "pmset": r'''#!/bin/bash
 case "$*" in

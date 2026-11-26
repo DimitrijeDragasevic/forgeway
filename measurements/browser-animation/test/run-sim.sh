@@ -23,8 +23,9 @@ F=$STUB; echo "limactl $*" | cut -c1-160 >> $F/calls
 case "$1" in
   --version) if [ -n "${STUB_REAL_VERSION:-}" ]; then echo "limactl version 2.0.0"; else echo "limactl stand-in for test/run-sim.sh"; fi ;;
   list)
-    if [[ "$*" == *"{{.Dir}}"* ]]; then  # the census: the machine's directory, which its VM process holds open
-      echo "mf-browser-animation|$(cat $F/state)|$F/lima/mf-browser-animation"; [ -e $F/others ] && echo "mf-other|Running|$F/lima/mf-other"; exit 0
+    if [[ "$*" == *"{{.Dir}}"* ]]; then  # the census: the machine's state, and its directory where Lima keeps it
+      L=${LIMA_HOME:-$HOME/.lima}
+      echo "mf-browser-animation|$(cat $F/state)|$L/mf-browser-animation"; [ -e $F/others ] && echo "mf-other|Running|$L/mf-other"; exit 0
     fi
     if [ "$*" = list ]; then echo "NAME STATUS"; echo "mf-browser-animation $(cat $F/state)"; [ -e $F/others ] && echo "mf-other Running"; exit 0; fi
     case "$*" in
@@ -86,10 +87,12 @@ while read -r pid start since rate rss; do
     "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$rss" "$X"
 done
 EOF
-# lsof -F pn, for the census: the machine's VM process holds its disk while it is Running
+# lsof -t FILE, for the census: the machine's VM process holds its disk while it is Running; like lsof, exit 1 when no
+# process holds the file
 cat > "$W/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
-[ "$(cat $STUB/state)" != Running ] || printf 'p500\nf3\nn%s\n' "$STUB/lima/mf-browser-animation/disk"
+if [ "$*" = "-t ${LIMA_HOME:-$HOME/.lima}/mf-browser-animation/disk" ] && [ "$(cat $STUB/state)" = Running ]; then echo 500; exit 0; fi
+exit 1
 EOF
 cat > "$W/bin/caffeinate" <<'EOF'
 #!/usr/bin/env bash
