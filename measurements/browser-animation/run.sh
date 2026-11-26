@@ -234,7 +234,10 @@ if [ "$status" -ne 0 ]; then
   if grep -qs '^CHECK FAILED' "$STAGE/checks.txt"; then reasons+=(checks-failed); else reasons+=(step-failed); fi
 fi
 [ "$copied" -eq 0 ] || reasons+=(copy-failed)
-awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt" | grep -q . && reasons+=(host-slept)
+# Read whole, not piped into grep -q: under pipefail, grep -q leaving at its first line can kill awk with SIGPIPE while
+# it writes the rest, and the failed pipeline would then drop host-slept. A file that cannot be read counts as slept.
+slept=$(awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt") || slept="(host-power.txt not read)"
+[ -z "$slept" ] || reasons+=(host-slept)
 if [ "$MODE" = full ]; then
   seen=$(awk -v me="$VM" '{for (i = 3; i <= NF; i++) if ($i ~ /^mf-/ && $i != me) print $i}' "$STAGE/.samples" | sort -u | paste -sd' ' -)
   [ -z "$seen$others_end" ] || reasons+=(not-alone)

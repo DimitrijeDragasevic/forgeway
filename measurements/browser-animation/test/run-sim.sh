@@ -69,7 +69,10 @@ cat > "$W/bin/pmset" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   "-g batt") printf "Now drawing from '%s'\n -InternalBattery-0 (id=4653155)\t%s; charging; present: true\n" "${STUB_SOURCE:-AC Power}" "${STUB_PCT:-90%}" ;;
-  "-g log") [ "${STUB_SLEPT:-0}" = 1 ] && [ -f $STUB/measure-time ] && echo "$(cat $STUB/measure-time) +0100 Sleep               	Entering Sleep state due to 'Idle Sleep'" ; true ;;
+  # STUB_SLEPT: the number of Sleep entries logged at the time of the measure step
+  "-g log") if [ "${STUB_SLEPT:-0}" -gt 0 ] && [ -f $STUB/measure-time ]; then
+              t=$(cat $STUB/measure-time); for ((i = 0; i < STUB_SLEPT; i++)); do echo "$t +0100 Sleep               	Entering Sleep state due to 'Idle Sleep'"; done
+            fi ;;
 esac
 EOF
 # ps, for the census: launchd, the machine's VM process (pid 500) while it is Running, and the VMs of $STUB/vms
@@ -81,7 +84,7 @@ cat > "$W/bin/ps" <<'EOF'
 [ ! -e $STUB/psfail ] || { echo "ps: stand-in failure" >&2; exit 1; }
 if [ -e $STUB/psdie ]; then  # kill the census helper itself (its outermost process), before it prints anything
   p=$PPID
-  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && /bin/ps -o command= -p "$pp" | grep -q vm-census.sh; do p=$pp; done
+  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && c=$(/bin/ps -o command= -p "$pp") && grep -q vm-census.sh <<<"$c"; do p=$pp; done
   kill -KILL "$p"; exit 1
 fi
 X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
@@ -161,6 +164,10 @@ name=repeat-is-not-a-mode; setup_repo $name; old_results; run $name 2 --repeat
 expect '[ "$(cat $H/results/table.md)" = old ] && ! vm_started && grep -q "usage: run.sh \[--quick\]" $W/$name.out'
 name=host-slept; setup_repo $name; old_results; run $name 3 "" STUB_SLEPT=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = host-slept ]'
+# more Sleep entries than a pipe holds (3000 lines, about 270 KB): a reader that leaves at the first line would kill the
+# writer with SIGPIPE, and under pipefail the sleep would be missed and the run accepted
+name=host-slept-many-entries; setup_repo $name; old_results; run $name 3 "" STUB_SLEPT=3000
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = host-slept ] && [ "$(grep -c "Entering Sleep" $H/.rejected/*/host-power.txt)" = 3000 ]'
 name=not-alone-at-start; setup_repo $name; old_results; touch $F/others; run $name 5 ""
 expect '[ "$(cat $H/results/table.md)" = old ] && ! vm_started && clean && [ ! -e $H/.rejected ]'
 name=quick-not-refused-when-others-run; setup_repo $name; touch $F/others; run $name 0 --quick
@@ -169,7 +176,7 @@ expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = not-alone ]'
 # another machine Running in a middle sample only, gone again before the end listing
 name=not-alone-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=others-briefly BA_TEST_SAMPLE_S=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = not-alone ] && [ ! -e $F/others ]'
-expect 'p=$(ls -d $H/.rejected/*)/host-power.txt; grep -q "^[0-9:]* running: .*mf-other" $p && ! sed -n "/^machines at end/,/^machines running/p" $p | grep -q mf-other'
+expect 'p=$(ls -d $H/.rejected/*)/host-power.txt; grep -q "^[0-9:]* running: .*mf-other" $p && ! grep -q mf-other <<<"$(sed -n "/^machines at end/,/^machines running/p" $p)"'
 # the test-only interval with a real limactl: refused before anything is touched
 name=test-variable-refused-with-real-limactl; setup_repo $name; old_results; run $name 2 --quick STUB_REAL_VERSION=1 BA_TEST_SAMPLE_S=1
 expect '! vm_started && [ ! -e $H/.staging ] && [ ! -e $H/.quick-results ] && grep -q "BA_TEST_SAMPLE_S is set but limactl is not the stand-in" $W/$name.out'
@@ -307,7 +314,7 @@ if [ "$got" = 2 ] && grep -q "runs inside the VM" "$W/$name.out"; then echo "ok:
 expect '[ ! -e $W/no-home ]'
 # sources: a file git ignores is neither hashed nor sent, so it does not block a full run; a tracked file is sent
 name=ignored-file-not-sent; setup_repo $name; echo x > $H/harness/scratch.tmp; echo browser-animation/harness/scratch.tmp >> $R/.git/info/exclude; run $name 0 ""
-expect '[ "$(cat $H/results/table.md)" = new ] && tar -tf $F/sync.tar | grep -qx "harness/lib.js" && tar -tf $F/sync.tar | grep -qx "test/offline.sh" && ! tar -tf $F/sync.tar | grep -q scratch.tmp'
+expect '[ "$(cat $H/results/table.md)" = new ] && l=$(tar -tf $F/sync.tar) && grep -qx "harness/lib.js" <<<"$l" && grep -qx "test/offline.sh" <<<"$l" && ! grep -q scratch.tmp <<<"$l"'
 
 # the census of the Virtualization.framework VMs on the host. Loads are shares of its limit far enough from it
 # (0.3, 3) that CPU times in hundredths of a second, over the runs of about a second here, cannot move them across it.

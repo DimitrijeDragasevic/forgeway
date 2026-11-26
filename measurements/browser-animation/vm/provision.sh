@@ -20,7 +20,8 @@ mkdir -p "$ROOT" && cd "$ROOT"
 if [ ! -d node_modules/playwright ] || [ "$(node -p "require('playwright/package.json').version")" != "$PW_VERSION" ]; then
   npm i --save-exact playwright@$PW_VERSION >/dev/null 2>&1
 fi
-if ! find "$PLAYWRIGHT_BROWSERS_PATH" -maxdepth 1 -name 'chromium_headless_shell*' 2>/dev/null | grep -q .; then
+shells=$(find "$PLAYWRIGHT_BROWSERS_PATH" -maxdepth 1 -name 'chromium_headless_shell*' 2>/dev/null) || shells=
+if [ -z "$shells" ]; then
   sudo env PATH="$PATH" npx playwright install-deps chromium >/dev/null 2>&1
   npx playwright install chromium-headless-shell >/dev/null 2>&1
 fi
