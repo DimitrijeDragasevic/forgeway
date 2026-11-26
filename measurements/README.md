@@ -15,6 +15,7 @@ Results of the measurement slices of [the plan](../docs/plans/fork-replay-measur
 | [browser-animation](browser-animation/README.md) | harness merged, not yet run |
 | [restore-network](restore-network/README.md) | harness merged, not yet run |
 | [replay-concurrency](replay-concurrency/README.md) | harness merged, not yet run |
+| [fork-filesystems](fork-filesystems/README.md) | harness merged, not yet run |
 
 ## compute-fork
 
