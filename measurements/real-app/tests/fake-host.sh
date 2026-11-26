@@ -7,6 +7,8 @@
 # Read from the environment (set by the test, one scenario at a time):
 #   FAKE            the scenario's folder: state/ and calls.log
 #   FAKE_VM_DIR     the fake VM's files (default FAKE/vm); shared to model a second run
+#   FAKE_VM_NAME    the VM's name in limactl list (default mf-real-app; mf-real-app-cd for
+#                   stages C and D)
 #   FAKE_SLICE      the slice copy (for the "slice changed during the run" scenario)
 #   FAKE_VM         stopped (default), running or absent: the VM before the run
 #   FAKE_LIMA       yq_fail, edit_fail or start_fail
@@ -30,6 +32,7 @@
 #                   stage unit fails while it still runs (a stage unit that has ended
 #                   is gone: its stop exits 5); fault_close_fail: closing the route the fault left
 #                   open fails; fetch_fail: the VM cannot say whether a folder exists
+#   FAKE_SCRUB      fail: every scrub fails
 #                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails
 set -uo pipefail
 me=$(basename "$0")
@@ -82,7 +85,8 @@ case $1 in
   list)
     if [[ $3 == *'{{.Name}}'* ]]; then
       [[ ${FAKE_SAMPLE:-} != failed ]] || exit 1
-      if [[ ${FAKE_SAMPLE:-} == stopped ]]; then echo "mf-real-app=Stopped"; else echo "mf-real-app=$(status)"; fi
+      vm_name=${FAKE_VM_NAME:-mf-real-app}
+      if [[ ${FAKE_SAMPLE:-} == stopped ]]; then echo "$vm_name=Stopped"; else echo "$vm_name=$(status)"; fi
       [[ ${FAKE_SAMPLE:-} != other ]] || echo "mf-database-fork=Running"
     else
       status
@@ -104,20 +108,29 @@ shift 4; [[ ${1:-} == -- ]] && shift
 [[ $1 == sudo ]] && shift
 cmd=$1; shift
 
-# The stage unit: writes what mf.py stage-a leaves behind. The planted catalog name is
-# put together here, so that no slice file holds it and the tree scan stays clean.
+# The stage unit: writes what mf.py stage-a (or stage_cd.py stage-c or stage-d) leaves
+# behind; stages C and D also leave a recording, the server's, a browser command's and
+# the database's output and the page list in the run's bulk folder, which only the VM's
+# scrub removes. The planted catalog name is put together
+# here, so that no slice file holds it and the tree scan stays clean.
 stage() {
-  local line=$1 vr=$2 name run mode rc=0 out priv n planted=qzx
-  local re='stage-a /data/profile/([a-z0-9-]+) (full|quick) ([0-9a-z-]+)'
+  local line=$1 vr=$2 name run mode rc=0 out priv n planted=qzx letter
+  local re='stage-([acd]) /data/profile/([a-z0-9-]+) (full|quick) ([0-9a-z-]+)'
   planted+=gadget; planted+=_ledger
   [[ $line =~ $re ]] || { echo "fake-host: stage line not understood" >&2; exit 96; }
-  name=${BASH_REMATCH[1]} mode=${BASH_REMATCH[2]} run=${BASH_REMATCH[3]}
+  letter=$(tr '[:lower:]' '[:upper:]' <<<"${BASH_REMATCH[1]}")
+  name=${BASH_REMATCH[2]} mode=${BASH_REMATCH[3]} run=${BASH_REMATCH[4]}
   out=$VMD/data/out/$name/$run priv=$VMD/data/private/$name/$run vr=$(map "$vr")
   mkdir -p "$out" "$priv/names" "$vr"
+  echo "$letter" > "$st/stage-letter"
+  if [[ $letter != A ]]; then
+    mkdir -p "$priv.bulk/har/A"; echo '{}' > "$priv.bulk/har/A/r1.har"; echo 'listening' > "$priv.bulk/server-001.log"
+    echo 'done' > "$priv.bulk/node-discover.log"; echo '[]' > "$priv.bulk/pages.json"; echo 'ready' > "$priv.bulk/postgres.log"
+  fi
   date '+%Y-%m-%d %H:%M:%S' > "$st/stage-time"
   [[ ${FAKE_POWER_END:-} != battery ]] || touch "$st/power-battery"
   echo "PASS run_completed mode=$mode" > "$out/checks.txt"
-  echo "Stage A, $mode run: every check passed." > "$out/summary.md"
+  echo "Stage $letter, $mode run: every check passed." > "$out/summary.md"
   case ${FAKE_STAGE:-ok} in
     failed) rc=1 ;;
     planted) echo "a table named $planted" >> "$out/summary.md" ;;
@@ -181,6 +194,7 @@ case $cmd in
         # A cleanup's scrub that hangs, until its time limit ends it.
         if [[ -e $st/hang-scrub ]]; then rm -f "$st/hang-scrub"; exec /bin/sleep 60; fi
         [[ ${FAKE_CLEANUP:-} != scrub_fail || ! -e $st/stage-time ]] || exit 1
+        [[ ${FAKE_SCRUB:-} != fail ]] || exit 1
         exit 0 ;;
       install-needed)   # 10 needed, 11 current, as mf.py answers
         case ${FAKE_INSTALL:-reuse} in
@@ -195,6 +209,10 @@ case $cmd in
       if [[ $2 == *setup.sh* ]]; then
         [[ ${FAKE_SETUP:-} != fail ]] || exit 1
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"
+      fi
+      if [[ $2 =~ setup-cd\.sh\ ([0-9a-f]+) ]]; then   # stages C and D: the marker names its key
+        mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-cd-${BASH_REMATCH[1]}"
+        echo "${BASH_REMATCH[1]}" >> "$st/setup-cd"
       fi
       [[ ${FAKE_CLEANUP:-} != fault_close_fail || $2 != *"net.sh close"* ]] || exit 1
       exit 0
@@ -212,7 +230,7 @@ case $cmd in
       is-active) [[ -e $st/stage-active ]] || exit 3 ;;
       # A stage unit that has ended is collected: its stop exits 5, as systemd's does.
       stop)
-        if [[ ${2:-} == mf-stage-a-* ]]; then
+        if [[ ${2:-} == mf-stage-* ]]; then
           [[ ${FAKE_CLEANUP:-} != unit_stop_fail ]] || exit 1
           [[ -e $st/stage-active ]] || exit 5
           rm -f "$st/stage-active"
@@ -231,7 +249,7 @@ case $cmd in
         mkdir -p "$(dirname "$(map "$outfile")")" "$VMD/data/app/$(basename "${a[n-4]}")"
         echo "${a[n-2]} ${a[n-1]}" > "$st/install-args"   # the commit and fresh|reuse
         echo "10:00:00 install done" > "$(map "$outfile")" ;;
-      mf-stage-a-*) stage "${*: -1}" "$(dirname "$outfile")" ;;
+      mf-stage-*) stage "${*: -1}" "$(dirname "$outfile")" ;;
       *) echo "fake-host: unit $unit is not handled" >&2; exit 97 ;;
     esac ;;
   *) echo "fake-host: VM command $cmd is not handled" >&2; exit 97 ;;

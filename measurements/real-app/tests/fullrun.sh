@@ -27,6 +27,10 @@ echo "# /bin/bash $(/bin/bash -c 'echo $BASH_VERSION')"
 REPO=$WORK/repo S=$WORK/repo/s
 mkdir -p "$S"
 git -C "$SRC" ls-files -z --cached --others --exclude-standard -- . | tar -C "$SRC" --null -T - -cf - | tar -C "$S" -xf -
+# Stages C and D copy slice 3's sources and slice 4's harness from beside the slice.
+mkdir -p "$REPO/record-replay/src/go" "$REPO/record-replay/vm" "$REPO/browser-determinism/harness"
+echo stub > "$REPO/record-replay/src/go/main.go"; echo stub > "$REPO/record-replay/vm/bench.py"
+echo stub > "$REPO/browser-determinism/harness/run.js"
 git -C "$REPO" init -q
 git -C "$REPO" add -A
 # The commit is written by fast-import from the index, so that no git identity is needed.
@@ -55,6 +59,8 @@ echo '{"name":"x","source":"'"$WORK"'","dump":"absent"}' > "$P/nodump/profile.js
 echo '{"name":"x","source":"'"$WORK"'"}' > "$P/nodumpnamed/profile.json"
 echo '{"name":"x","source":"'"$WORK"'","dump_sql":"data.sql"}' > "$P/nonotes/profile.json"
 echo '{"name":"x","source":"'"$WORK"'","dump_sql":"data.sql","notes_dir":"'"$NOTES"'"}' > "$P/notsample/profile.json"
+mkdir -p "$P/innotes"
+echo '{"name":"x","source":"'"$WORK"'","dump_sql":"data.sql","notes_dir":"'"$REPO"'/private/notes"}' > "$P/innotes/profile.json"
 
 # fullrun LABEL [VAR=VALUE]... [-- RUN.SH ARG...]: one run of the copy's run.sh, full mode,
 # named LABEL, with the stand-ins first on PATH. Sets RC, TERM_OUT (its terminal output),
@@ -133,6 +139,61 @@ result "$([[ $last == "[run] before every commit of the slice: "*"/commit-check.
   "outside: the last message after a profile with private notes names the commit check with the run's names lists"
 rm -rf "$S/results/outside"
 
+# ------------------------------------------------------------------ stages C and D
+# Stage C on its own VM, created with its own data disk: the tools of slices 3 and 4 are
+# copied in, their setup runs once under its key, and the run is accepted to its own
+# folder. The stage leaves its recording, the server's, the browser commands' and the
+# database's output and the page list in the run's bulk folder in the VM; none of it
+# reaches the host.
+# no_bulk DIR...: 1 when none of the bulk folder's kinds of file is under any DIR.
+no_bulk() {
+  [[ -z $(find "$@" \( -name '*.har' -o -name 'server-*.log' -o -name 'node-*.log' -o -name pages.json \
+    -o -name postgres.log \) 2>/dev/null) ]] && echo 1 || echo 0
+}
+probe=$WORK/no-bulk
+mkdir -p "$probe"; caught=$(no_bulk "$probe")
+for f in r1.har server-001.log node-discover.log pages.json postgres.log; do
+  mkdir -p "$probe/$f.d"; : > "$probe/$f.d/$f"; caught+=$(no_bulk "$probe"); rm -rf "$probe/$f.d"
+done
+rm -rf "$probe"
+result "$([[ $caught == 100000 ]] && echo 1 || echo 0)" \
+  "no_bulk: finds each of the bulk folder's kinds of file (recording, server, browser command and database logs, page list)"
+fullrun stage-c FAKE_VM_NAME=mf-real-app-cd FAKE_VM=absent FAKE_SETUP=needed FAKE_INSTALL=needed -- --stage c --quick
+result "$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/stage-c/quick"* && $VM_END == Stopped \
+  && $(cat "$S/results/sample/stage-c/quick/summary.md" 2>/dev/null) == "Stage C, quick run: every check passed." \
+  && $(grep -c '^stage: C$' "$S/results/sample/stage-c/quick/host.txt" 2>/dev/null) == 1 && ! -e $S/results/sample/quick ]] \
+  && echo 1 || echo 0)" "stage-c: a quick run of stage C is accepted to results/sample/stage-c/quick, its record names the stage"
+result "$([[ $(grep -c 'limactl create --name mf-real-app-cd .*mf-real-app-cd-data' "$FAKE/calls.log") == 1 \
+  && $(grep -c 'limactl shell --workdir / mf-real-app ' "$FAKE/calls.log") == 0 \
+  && -s $FAKE/vm/opt/mf-cd/record-replay/vm/bench.py && -s $FAKE/vm/opt/mf-cd/harness/run.js ]] && echo 1 || echo 0)" \
+  "stage-c: the run creates and uses its own VM and data disk only, and copies slice 3's tools and slice 4's harness into it"
+key=$(cat "$FAKE/state/setup-cd" 2>/dev/null)
+windows=$(cat "$PRIVATE/out/route-windows.txt" 2>/dev/null)
+result "$([[ $key =~ ^[0-9a-f]{16}$ && -e $FAKE/vm/var/lib/mf/setup-cd-$key && $windows == *"setup-cd: window destinations 2"* ]] \
+  && echo 1 || echo 0)" "stage-c: the setup of stages C and D runs once in its own counted window and leaves the marker that names its key"
+bulk=$FAKE/vm/data/private/sample/stage-c.bulk
+result "$([[ -s $bulk/har/A/r1.har && -s $bulk/server-001.log && -s $bulk/node-discover.log && -s $bulk/pages.json \
+  && -s $bulk/postgres.log && $(no_bulk "$S" "$PRIVATE") == 1 ]] && echo 1 || echo 0)" \
+  "stage-c: the recording, the outputs and the page list in the run's bulk folder in the VM are not fetched to the host"
+rm -rf "$S/results/sample/stage-c"
+# Stage D on the same VM, whose setup is current: it is not run again.
+fullrun stage-d FAKE_VM_NAME=mf-real-app-cd FAKE_VM=running FAKE_VM_DIR="$WORK/fake/stage-c/vm" -- --stage d --quick
+result "$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/stage-d/quick"* && $VM_END == Running \
+  && ! -e $FAKE/state/setup-cd && $(no_bulk "$S" "$PRIVATE") == 1 ]] && echo 1 || echo 0)" \
+  "stage-d: a quick run of stage D on the VM stage C set up is accepted to results/sample/stage-d/quick without a second setup"
+rm -rf "$S/results/sample/stage-d"
+# A changed slice 3 changes the key: the setup runs again.
+echo changed >> "$REPO/record-replay/src/go/main.go"
+fullrun stage-c-tools FAKE_VM_NAME=mf-real-app-cd FAKE_VM=running FAKE_VM_DIR="$WORK/fake/stage-c/vm" -- --stage c --quick
+result "$([[ $RC == 0 && $(cat "$FAKE/state/setup-cd" 2>/dev/null) =~ ^[0-9a-f]{16}$ && $(cat "$FAKE/state/setup-cd") != "$key" ]] \
+  && echo 1 || echo 0)" "stage-c-tools: a change to slice 3's sources changes the key, and the setup runs again"
+git -C "$REPO" checkout -q -- record-replay/src/go/main.go
+rm -rf "$S/results/sample/stage-c"
+fullrun stage-c-notes-in-repo -- --stage c --profile "$P/innotes"
+refused stage-c-notes-in-repo "for stages C and D, notes_dir must be outside the repository"
+result "$([[ ! -e $REPO/private ]] && echo 1 || echo 0)" \
+  "stage-c-notes-in-repo: the refusal makes no folder in the repository"
+
 # ------------------------------------------------------------------ refusals
 fullrun not-ac FAKE_POWER=battery; refused not-ac "not on AC power"
 fullrun bad-name -- --profile "$P/badname"; refused bad-name "the profile name must be"
@@ -146,12 +207,26 @@ fullrun bad-run-name MF_RUN_NAME=Bad_Run; refused bad-run-name "the run id must 
 touch "$S/untracked"
 fullrun dirty; refused dirty "refusing a full run: the slice has uncommitted changes"
 rm -f "$S/untracked"
+# Stages C and D copy the other slices' tools: an edit to one refuses their full run.
+echo changed >> "$REPO/browser-determinism/harness/run.js"
+fullrun dirty-harness -- --stage d; refused dirty-harness "refusing a full run: the slice has uncommitted changes"
+git -C "$REPO" checkout -q -- browser-determinism/harness/run.js
+touch "$REPO/record-replay/src/untracked"
+fullrun dirty-tools -- --stage c; refused dirty-tools "refusing a full run: the slice has uncommitted changes"
+rm -f "$REPO/record-replay/src/untracked"
 mkdir -p "$S/.runs/private-exists"
 fullrun private-exists; refused private-exists "the run's private folder exists already"
 fullrun yq-fail FAKE_LIMA=yq_fail; refused yq-fail "reading lima.yaml failed"
 fullrun edit-fail FAKE_LIMA=edit_fail; refused edit-fail "updating the VM's boot provision failed"
 fullrun start-fail FAKE_LIMA=start_fail; refused start-fail "the VM did not start"
 fullrun setup-fail FAKE_SETUP=fail; refused setup-fail "setup failed"
+# Every scrub fails, the cleanup's too: the run stops before the route opens and says that
+# its cleanup did not complete.
+fullrun setup-scrub-fail FAKE_SETUP=needed FAKE_SCRUB=fail
+result "$([[ $RC == 3 && $TERM_OUT == *"the scrub before the setup failed; the route stays closed"* \
+  && $TERM_OUT == *"the cleanup did not complete"* && $VM_END != Running \
+  && $(grep -c 'net.sh open' "$FAKE/calls.log") == 0 ]] && echo 1 || echo 0)" \
+  "setup-scrub-fail: a failed scrub before the setup stops the run with the route closed, exit 3, the VM stopped"
 fullrun install-fail FAKE_INSTALL=fail; refused install-fail "install failed"
 fullrun route-open FAKE_NET=open; refused route-open "the route out is not closed"
 fullrun busy FAKE_BUSY=yes; refused busy "an earlier stage is still running"
@@ -168,7 +243,7 @@ result "$([[ ! -e $PRIVATE/acceptance.txt && ! -e $PRIVATE/cleanup.log ]] && ech
 # cleanup_order LOG: 1 when the log holds, in this order, the stop of the stage unit, a
 # scrub of the VM and the stop of the VM (the README's order for an interrupt).
 cleanup_order() {
-  awk 'step == 0 && /systemctl stop mf-stage-a-/ { step = 1; next }
+  awk 'step == 0 && /systemctl stop mf-stage-/ { step = 1; next }
        step == 1 && /mf\.py scrub/ { step = 2; next }
        step == 2 && /^limactl stop / { step = 3 }
        END { print (step == 3) ? 1 : 0 }' "$1"

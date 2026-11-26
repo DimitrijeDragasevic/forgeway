@@ -1,4 +1,5 @@
 # Quick runs and private run folders are never committed; results/ holds full runs only.
 results/*/quick/
+results/*/stage-*/quick/
 .runs/
 __pycache__/

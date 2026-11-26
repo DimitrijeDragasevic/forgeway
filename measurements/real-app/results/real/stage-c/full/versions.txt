@@ -1,0 +1,10 @@
+guest: Ubuntu 26.04
+kernel: 7.0.0
+postgres: 16.16
+node: 22.23.4
+framework: 16.4.6
+playwright: 1.61.1
+python: 3.14.4
+btrfs: 6.17.1
+cpus: 4
+memory MiB: 7913

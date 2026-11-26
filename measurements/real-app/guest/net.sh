@@ -8,8 +8,8 @@
 #                              written there (private) and their count is printed as
 #                              "window destinations N".
 #   net.sh open                remove that rule set and start recording what is contacted;
-#                              refused while a database, the application, a stage or a dump
-#                              is present
+#                              refused while a database, the application, a stage, a dump or
+#                              a run's private files are present
 #   net.sh check               probe the route as root and as the application's user; exit 0
 #                              only when every probe is blocked and the rule set is the one
 #                              close wrote
@@ -103,11 +103,17 @@ case "${1:-}" in
     if pgrep -x postgres >/dev/null || pgrep -u mfapp >/dev/null; then
       echo "[net] refusing to open the route: a database or application process is running" >&2; exit 1
     fi
-    if [ -n "$(systemctl list-units --no-legend --state=active 'mf-stage-a-*' 2>/dev/null)" ]; then
+    if [ -n "$(systemctl list-units --no-legend --state=active 'mf-stage-*' 2>/dev/null)" ]; then
       echo "[net] refusing to open the route: a stage is running" >&2; exit 1
     fi
     if [ -n "$(ls -A /data/dumps 2>/dev/null)" ]; then
       echo "[net] refusing to open the route: a dump is present" >&2; exit 1
+    fi
+    # A run's private notes and bulk folder (recordings, pages, server output), and the
+    # files a run writes beside the secrets (the visitor's login, stage D's config).
+    if [ -n "$(ls -A /data/private 2>/dev/null)" ] \
+      || [ -e /var/lib/mf/secrets/creds.json ] || [ -e /var/lib/mf/secrets/stage-d.json ]; then
+      echo "[net] refusing to open the route: a run's private files are present" >&2; exit 1
     fi
     mkdir -p "$WIN"; chmod 700 "$WIN"
     rm -f "$WIN/dns.pcap"

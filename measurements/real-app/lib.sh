@@ -4,13 +4,20 @@
 # the rules that accept or reject a run. Sourced, with SLICE set to this directory.
 
 # The machines this program's slices use; any other Lima machine is only counted.
-SLICE_VMS="mf-real-app mf-database-fork mf-compute-fork mf-record-replay mf-browser-determinism"
+SLICE_VMS="mf-real-app mf-real-app-cd mf-database-fork mf-compute-fork mf-record-replay mf-browser-determinism"
 
 # Slice files, tracked and untracked but not ignored, NUL-separated, relative to SLICE.
 slice_files() { git -C "$SLICE" ls-files -z --cached --others --exclude-standard -- . | LC_ALL=C sort -zu; }
 
 # Number of changed, added, deleted or untracked files under the slice.
 slice_dirty() { git -C "$SLICE" status --porcelain --untracked-files=all -- . | grep -c . || true; }
+
+# Number of such files among the other slices' tools that stages C and D copy into the
+# VM (run.sh), so that a full run measures tools that match its commit.
+tools_dirty() {
+  git -C "$SLICE" status --porcelain --untracked-files=all -- ../record-replay/src ../record-replay/vm/bench.py \
+    ../browser-determinism/harness | grep -c . || true
+}
 
 # sha256 over the tracked slice files that take part in a run, as they are on disk:
 # every one except results/ and README.md, whose results table is written after the run.

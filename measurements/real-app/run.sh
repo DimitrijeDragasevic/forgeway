@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# Stage A of the real-app measurement: restore an application's database, start the
+# The real-app measurement. Stage A: restore an application's database, start the
 # application with no route out of the VM, and time a scripted logged-in session.
+# Stage C: record that session at the boundary and replay it against a fresh copy and
+# against the recording alone. Stage D: the session's pages under each browser mode.
 #
-#   ./run.sh [--quick] [--profile DIR]
+#   ./run.sh [--stage a|c|d] [--quick] [--profile DIR]
 #
-# --profile names a profile directory (default: sample/profile, the sample application
-# in this directory). --quick makes two of every loop a full run repeats; without it,
-# every timing is repeated 5 times and the sameness check runs 20 pairs. See README.md.
+# --stage picks the stage (default a); stage A runs in the VM mf-real-app, stages C and
+# D in mf-real-app-cd. --profile names a profile directory (default: sample/profile,
+# the sample application in this directory). --quick makes two of every loop a full run
+# repeats. See README.md.
 #
 # Each run has an id and a private folder: <notes_dir>/<run id> for a profile that
-# names one (required outside this directory), .runs/<run id> (git-ignored) for the
-# sample. Everything the run produces stays there. An accepted full run is copied to
-# results/<profile name>/full; an accepted quick run of the sample to
-# results/sample/quick, which git ignores. Only fixed messages and numbers reach the
-# terminal.
+# names one (required outside this directory; for stages C and D, outside the
+# repository), .runs/<run id> (git-ignored) for the sample. Everything the run produces
+# stays there; recordings, screenshots and page dumps of stages C and D stay in the VM
+# and are removed by its scrub. An accepted full run is copied to
+# results/<profile name>/full (stage A) or results/<profile name>/stage-<c|d>/full; an
+# accepted quick run of the sample to the same place under quick, which git ignores.
+# Only fixed messages and numbers reach the terminal.
 #
 # Environment: MF_RUN_NAME names the run (default: date, time and process id); MF_FAULT=route_open,
 # for tests/faults.sh only, leaves the route open (sample only; the run is never accepted);
@@ -24,19 +29,25 @@ SLICE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(git -C "$SLICE" rev-parse --show-toplevel)
 # shellcheck source=lib.sh
 . "$SLICE/lib.sh"
-VM=mf-real-app
-DATA_DISK=mf-real-app-data
 MODE=full
+STAGE=a
 PROFILE=$SLICE/sample/profile
 
 while (($#)); do
   case $1 in
     --quick) MODE=quick ;;
     --profile) PROFILE=${2:?--profile needs a directory}; shift ;;
-    *) echo "usage: $0 [--quick] [--profile DIR]" >&2; exit 2 ;;
+    --stage) STAGE=${2:?--stage needs a, c or d}; shift ;;
+    *) echo "usage: $0 [--stage a|c|d] [--quick] [--profile DIR]" >&2; exit 2 ;;
   esac
   shift
 done
+case $STAGE in
+  a) VM=mf-real-app DATA_DISK=mf-real-app-data ;;
+  c|d) VM=mf-real-app-cd DATA_DISK=mf-real-app-cd-data ;;
+  *) echo "usage: $0 [--stage a|c|d] [--quick] [--profile DIR]" >&2; exit 2 ;;
+esac
+STAGE_UC=$(tr '[:lower:]' '[:upper:]' <<<"$STAGE")
 PROFILE=$(cd "$PROFILE" && pwd -P)
 
 say() { echo "[run] $*"; }
@@ -44,7 +55,7 @@ die() { echo "[run] $*" >&2; exit 1; }
 
 # Keep the Mac from idle-sleeping while the run lasts; a sleep pauses the VM.
 if [[ -z ${MF_CAFFEINATED:-} ]]; then
-  again=(--profile "$PROFILE")
+  again=(--stage "$STAGE" --profile "$PROFILE")
   [[ $MODE != quick ]] || again+=(--quick)
   MF_CAFFEINATED=1 exec caffeinate -i "$0" "${again[@]}"
 fi
@@ -65,6 +76,14 @@ SOURCE=$(cd "$(dirname "$SOURCE")" && pwd -P)/$(basename "$SOURCE")
 [[ -z $DUMP || -f $DUMP ]] || die "the profile's dump does not exist"
 [[ -n $DUMP || -n $(pj '.dump_sql // empty') ]] || die "the profile names neither dump nor dump_sql"
 [[ -n $NOTES || $PROFILE == "$SLICE"/* ]] || die "a profile outside this directory must name notes_dir"
+if [[ $STAGE != a && -n $NOTES ]]; then
+  # The folder's physical path, from its nearest existing parent: nothing is made
+  # before the refusal.
+  have=$NOTES rest=''
+  while [[ ! -d $have ]]; do rest=/$(basename "$have")$rest; have=$(dirname "$have"); done
+  [[ $(cd "$have" && pwd -P)$rest/ != "$REPO"/* ]] || die "for stages C and D, notes_dir must be outside the repository"
+  mkdir -p "$NOTES"
+fi
 
 FAULT=${MF_FAULT:-}
 if [[ -n $FAULT ]]; then
@@ -76,7 +95,9 @@ RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 CLEANUP_LIMIT=${MF_CLEANUP_LIMIT:-300}
 [[ $CLEANUP_LIMIT =~ ^[1-9][0-9]*$ ]] || die "MF_CLEANUP_LIMIT must be a number of seconds"
 
-DIRTY_START=$(slice_dirty)
+# Stages C and D count the other slices' tools they copy with the slice's files.
+dirty() { if [[ $STAGE == a ]]; then slice_dirty; else echo $(($(slice_dirty) + $(tools_dirty))); fi; }
+DIRTY_START=$(dirty)
 [[ $MODE == quick || $DIRTY_START == 0 ]] || die "refusing a full run: the slice has uncommitted changes"
 
 if [[ -n $NOTES ]]; then PRIV=$NOTES/$RUN_NAME; else PRIV=$SLICE/.runs/$RUN_NAME; fi
@@ -125,9 +146,14 @@ if [[ -z $status ]]; then
     limactl disk create "$DATA_DISK" --size 60GiB --format raw >>"$PRIV/limactl.log" 2>&1
   fi
   say "creating the VM"
-  limactl create --name "$VM" --tty=false "$SLICE/lima.yaml" >>"$PRIV/limactl.log" 2>&1
+  # lima.yaml names stage A's data disk; stages C and D attach their own.
+  limactl create --name "$VM" --tty=false --set ".additionalDisks[0].name = \"$DATA_DISK\"" "$SLICE/lima.yaml" \
+    >>"$PRIV/limactl.log" 2>&1
   status=Stopped
 fi
+# Slice 4's commit, for its browser harness while that slice is not on this branch.
+SLICE4_COMMIT=5dfca3e
+RR_SHA='' HARNESS_SHA=''
 STARTED_HERE=0 TOUCHED=0 SAMPLER='' UNIT='' OPEN=0 ROUTE_FAULT=0 FETCHED=0 DONE=0 GATE_MSG=''
 GP=/data/profile/$NAME
 VR=/var/lib/mf/run/$RUN_NAME
@@ -263,10 +289,46 @@ vm sudo mkdir -p /opt/mf
 tar -C "$SLICE/guest" --exclude __pycache__ -cf - . | untar /opt/mf
 if ! vm sudo test -e /var/lib/mf/setup-v2; then
   say "setup, with the route open"
-  vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || true
+  vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || die "the scrub before the setup failed; the route stays closed"
   open_route
   vm sudo bash -c 'bash /opt/mf/setup.sh > /var/log/mf-setup.log 2>&1' || die "setup failed; its log is in the VM"
   close_route setup
+fi
+if [[ $STAGE != a ]]; then
+  # Stages C and D use slice 3's boundary, clock and random control and its comparison
+  # of database messages (measurements/record-replay), and slice 4's browser harness
+  # (measurements/browser-determinism/harness), as those slices have them. The
+  # browser harness is read from slice 4's commit while that slice is not on this
+  # branch; the fallback goes once it is.
+  say "copying the tools of slices 3 and 4"
+  TOOLS=$PRIV/tools
+  mkdir -p "$TOOLS/record-replay" "$TOOLS/harness"
+  tar -C "$SLICE/../record-replay" --exclude src/go/boundary --exclude __pycache__ -cf - src vm/bench.py \
+    | tar -C "$TOOLS/record-replay" -xf -
+  if [[ -d $SLICE/../browser-determinism/harness ]]; then
+    tar -C "$SLICE/../browser-determinism/harness" -cf - . | tar -C "$TOOLS/harness" -xf -
+  else
+    git -C "$REPO" archive "$SLICE4_COMMIT" measurements/browser-determinism/harness \
+      | tar -C "$TOOLS/harness" --strip-components 3 -xf -
+  fi
+  RR_SHA=$(tree_hash "$TOOLS/record-replay")
+  HARNESS_SHA=$(tree_hash "$TOOLS/harness")
+  vm sudo mkdir -p /opt/mf-cd
+  vm sudo rm -rf /opt/mf-cd/record-replay /opt/mf-cd/harness
+  vm sudo mkdir -p /opt/mf-cd/record-replay /opt/mf-cd/harness
+  tar -C "$TOOLS/record-replay" -cf - . | untar /opt/mf-cd/record-replay
+  tar -C "$TOOLS/harness" -cf - . | untar /opt/mf-cd/harness
+  rm -rf "$TOOLS"
+  # The setup is redone whenever it or the tools change; its marker names their hashes.
+  CD_KEY=$(cat "$SLICE/guest/setup-cd.sh" <(echo "$RR_SHA") | shasum -a 256 | cut -c1-16)
+  if ! vm sudo test -e "/var/lib/mf/setup-cd-$CD_KEY"; then
+    say "setup of stages C and D, with the route open"
+    vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || die "the scrub before the setup failed; the route stays closed"
+    open_route
+    vm sudo bash -c "bash /opt/mf/setup-cd.sh $CD_KEY > /var/log/mf-setup-cd.log 2>&1" \
+      || die "setup of stages C and D failed; its log is in the VM"
+    close_route setup-cd
+  fi
 fi
 vm sudo python3 -I /opt/mf/mf.py scrub
 vm sudo mkdir -p "$GP" "$VR"
@@ -328,13 +390,14 @@ if [[ $FAULT == route_open ]]; then
 fi
 
 # ------------------------------------------------------------------ stage A, detached from this ssh session
-if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-a-*') ]]; then
+if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') ]]; then
   die "an earlier stage is still running in the VM"
 fi
-UNIT=mf-stage-a-$RUN_NAME
+UNIT=mf-stage-$STAGE-$RUN_NAME
+if [[ $STAGE == a ]]; then STAGE_PY=/opt/mf/mf.py; else STAGE_PY=/opt/mf/stage_cd.py; fi
 vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
-  bash -c "python3 -I /opt/mf/mf.py stage-a $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
-say "stage A running in the VM"
+  bash -c "python3 -I $STAGE_PY stage-$STAGE $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+say "stage $STAGE_UC running in the VM"
 shown=0
 while :; do
   sleep 10
@@ -349,7 +412,7 @@ done
 read -r exit_id STAGE_RC < <(vm sudo cat "$VR/exit")
 [[ $exit_id == "$RUN_NAME" ]] || die "the exit file belongs to another run"
 UNIT=''
-say "stage A exited $STAGE_RC"
+say "stage $STAGE_UC exited $STAGE_RC"
 fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
 kill "$SAMPLER" 2>/dev/null || true
@@ -357,7 +420,7 @@ wait "$SAMPLER" 2>/dev/null || true
 SAMPLER=''
 machine_sample >> "$PRIV/machine-samples.txt"
 SAMPLES=$PRIV/machine-samples.txt
-DIRTY_END=$(slice_dirty)
+DIRTY_END=$(dirty)
 
 # ------------------------------------------------------------------ host record
 if pmlog=$(pmset -g log 2>/dev/null); then
@@ -375,6 +438,11 @@ POWER_END=$(power_state)
   echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
   echo "sha256 over the slice's tracked files except results and the README: $SLICE_SHA"
   echo "sha256 over the profile's files: $PROFILE_SHA"
+  if [[ $STAGE != a ]]; then
+    echo "stage: $STAGE_UC"
+    echo "sha256 over slice 3's tools as copied: $RR_SHA"
+    echo "sha256 over slice 4's harness as copied: $HARNESS_SHA"
+  fi
   echo "power: $POWER_START at start, $POWER_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"
   echo "machine samples: $(judge_samples "$SAMPLES" "$VM")"
@@ -432,10 +500,11 @@ if [[ -n $reasons ]]; then
 fi
 echo "accepted" > "$PRIV/acceptance.txt"
 if [[ $MODE == full || -z $NOTES ]]; then
-  DEST=$SLICE/results/$NAME/$MODE
+  if [[ $STAGE == a ]]; then REL=results/$NAME/$MODE; else REL=results/$NAME/stage-$STAGE/$MODE; fi
+  DEST=$SLICE/$REL
   rm -rf "$DEST"; mkdir -p "$DEST"
   cp -R "$OUT"/. "$DEST"/
-  say "accepted; results in results/$NAME/$MODE"
+  say "accepted; results in $REL"
 else
   say "accepted; a quick run of this profile stays in its private folder"
 fi

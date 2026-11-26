@@ -1,6 +1,9 @@
-# Real application, stage A
+# Real application, stages A, C and D
 
-Stage A of slice 5 of [the measurement plan](../../docs/plans/fork-replay-measurements.md#slice-5-real-app).
+Stages A, C and D of slice 5 of [the measurement plan](../../docs/plans/fork-replay-measurements.md#slice-5-real-app).
+Stage A is described first; [stage C](#stage-c-record-and-replay) and
+[stage D](#stage-d-the-pages-in-the-browser-modes) build on it and have sections of
+their own.
 
 ## Question
 
@@ -28,11 +31,13 @@ are not committed.
 ./run.sh --quick                    # the sample application, two of every loop a full run repeats
 ./run.sh                            # the sample application, full run
 ./run.sh --profile DIR [--quick]    # another application, described by the profile in DIR
+./run.sh --stage c|d [--quick] [--profile DIR]  # stage C or D (stage A is --stage a, the default)
 tests/faults.sh [--vm]              # the fault tests (below)
 tests/fullrun.sh                    # run.sh's full-run path against stand-ins (below)
 python3 -I tests/test_diffclass.py  # the comparison's tests
 python3 -I tests/test_states.py     # the tests of the comparison between restores
 python3 -I tests/test_stage.py      # the install record, the stage's end, the summary's words
+python3 -I tests/test_stage_cd.py   # stages C and D: every acceptance rule, both stages against stand-ins
 ./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
 ./refresh-sample-names.sh .runs/ID  # rewrites sample/profile/leak-names.txt from a run of the sample (below)
 ```
@@ -42,8 +47,11 @@ of macOS too.
 
 Requirements on the host: Lima 2.x with the vz driver, `jq`, `perl`, and mains power.
 Nothing is installed on the host. The first run creates the VM `mf-real-app` from
-`lima.yaml` and its 60 GiB data disk `mf-real-app-data`. The tools inside the VM are
-installed by `guest/setup.sh` in a window with the route open (below).
+`lima.yaml` and its 60 GiB data disk `mf-real-app-data`. Stages C and D run on a VM of
+their own, `mf-real-app-cd`, made from the same `lima.yaml` with the data disk
+`mf-real-app-cd-data`. The tools inside the VM are installed by `guest/setup.sh` in a
+window with the route open (below), and those of stages C and D by
+`guest/setup-cd.sh`.
 
 Each run has an id and a private folder: `<notes_dir>/<run id>` for a profile that
 names `notes_dir` (required for a profile outside this directory), `.runs/<run id>`
@@ -95,13 +103,15 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
 - `pmset -g log` shows a sleep between start and end, or cannot be read;
 - the host was not on mains power at the end;
 - a fault was injected (`MF_FAULT`, for the fault tests);
-- for a full run: a `limactl list` sample failed, showed `mf-real-app` not Running,
+- for a full run: a `limactl list` sample failed, showed the stage's VM not Running,
   showed another machine Running, or showed battery power; or files in this
   directory changed during the run.
 
-An accepted full run replaces `results/<profile name>/full/`. An accepted quick run
-of the sample goes to `results/sample/quick/`, which git ignores; a quick run of
-another profile stays in its private folder.
+An accepted full run replaces `results/<profile name>/full/` (stage A) or
+`results/<profile name>/stage-c/full/` and `.../stage-d/full/`. An accepted quick run
+of the sample goes to `results/sample/quick/` (or `results/sample/stage-c/quick/` and
+`.../stage-d/quick/`), which git ignores; a quick run of another profile stays in its
+private folder.
 
 ## The VM and its route out
 
@@ -128,6 +138,8 @@ it.
 The route is open only in windows that `run.sh` opens and closes itself:
 
 - setup, once per VM;
+- the setup of stages C and D (`setup-cd`), on their VM, whenever `setup-cd.sh` or
+  slice 3's tools changed;
 - installing the application's dependencies: in every full run, and in a quick run
   when the source, the install command or the Node version changed, or the last
   install did not complete;
@@ -287,6 +299,375 @@ A quick run makes two of everything a full run repeats: builds, restores, timed
 runs, statement-count runs, pairs and browser runs. So no loop's second round, and
 no comparison between restores, runs for the first time in a full run.
 
+## Stages C and D: what they share
+
+Both stages are `guest/stage_cd.py`, run as a unit `mf-stage-c-<run id>` or
+`mf-stage-d-<run id>` on `mf-real-app-cd`, with `run.sh`'s path, cleanup, leak check,
+vocabulary check and acceptance unchanged. Each makes the reference state as stage A
+does (method, steps 1 to 4: build, restore, schema check and prepare, golden), then
+runs its own phases instead of stage A's steps 5 to 10. Stage A's write check and
+state check (`writes_login_only`, `state_matches_golden`) apply after each of their
+server runs that has a database.
+
+**Other slices' tools.** `run.sh` copies slice 3's sources and `vm/bench.py`
+(`measurements/record-replay`) and slice 4's harness
+(`measurements/browser-determinism/harness`) into `/opt/mf-cd` in the VM at every
+run. Slice 4 is not on this branch yet, so its harness is read from its commit
+(`SLICE4_COMMIT` in `run.sh`) when its folder is missing. Those tools count as the
+slice's files for stages C and D: a full run refuses uncommitted changes to them, and
+a change during the run rejects it, so a full run measures the tools of its commit
+(stage A does not copy them and does not count them). `guest/setup-cd.sh`, run in
+a route window, builds slice 3's boundary (Go) and its clock and random preload
+library (C), and installs the Playwright version slice 4 measured with (1.65.1) and
+its Chromium builds. Its marker names a hash of `setup-cd.sh` and slice 3's tools, so
+a change to either runs it again. The stage checks that every tool is there
+(`tools_present`).
+
+**Fresh copies.** Every server run starts from a fresh copy of the reference state:
+the database and the application's directory as the golden snapshots hold them
+(stage A's restore path). The method is `FRESH_COPY_METHODS[FRESH_COPY]` in
+`stage_cd.py`; stage B's ways of making a copy plug in there. `summary.md` gives the
+copy's time.
+
+**Private data.** Every recording, response, HAR file, screenshot and page, every
+server log and the database's log (a constraint error's detail holds a row's values) go
+to the run's bulk folder in the VM (`/data/private/<profile>/<run id>.bulk`). The
+browser's temporary files (`TMPDIR`) go to `/data/private/.tmp`: a path with the
+profile's name and the run id in it can be too long for the socket Chromium makes
+there, and Chromium then aborts at launch. `run.sh` fetches neither, and the scrub
+removes both with the rest of the subject's data. Stage D's config for
+`stage_d.cjs` (`/var/lib/mf/secrets/stage-d.json`, which holds the login) is removed on
+every exit of the stage, a TERM, INT or HUP included; the scrub removes it and the
+generated credentials file too, keeping the VM's secrets. `net.sh open` refuses to
+open the route while `/data/private` holds anything or either file exists, and a scrub
+that fails before a setup stops the run (exit 3) with the route closed. The outputs
+hold counts, sizes, times, hashes, step and page letters, and mode names. For stages
+C and D a profile's `notes_dir` must be outside this repository; `run.sh` refuses it
+otherwise, before it makes any folder.
+
+## Stage C: record and replay
+
+Recordings, 2 in a quick run and 10 in a full one. Each runs the profile's HTTP
+session (the login and the steps) three times, in an order that rotates by
+recording, each from a fresh copy:
+
+- **direct**: no boundary;
+- **record**: slice 3's boundary in record mode in front of the database (5433 to
+  PostgreSQL) and the downstream port; the session's requests and responses are
+  recorded at the session's client;
+- **record with control**: the same, with slice 3's preload library recording the
+  application's clock reads and random bytes.
+
+**Departure from slice 3.** Slice 3 records the HTTP side with the boundary's inbound
+proxy (8080 to the application on 8081). That proxy follows redirects and rewrites the
+requests it passes on (it adds a request header of its own, and sets `Content-Type` and
+`Content-Length` on responses), so the application would answer requests the session
+did not send. Stage C therefore sends every request, in every arm, straight to the
+application on 8081, and records them at the client. Recorded and replayed requests
+are the same bytes: two runs of the session against the same address send the same
+bytes (tested). The inbound proxy's own cost is slice 3's figure, not stage C's.
+
+A recording is whole (`recording_complete`) when the boundary wrote it on its TERM,
+the ready path answered 200, the session sent its requests and none went through the
+inbound proxy, and the application's database traffic went through the boundary;
+with the control also when the library counted clock or random reads and wrote its
+log. A recording arm must also get what the direct arm of the same round got
+(`recording_passed_on`): the same steps, each with the same status and the same names
+of cookies set; a recording that fails it is not replayed. The control must run in
+one process (`control_one_process`): each process that loads the library starts its
+log again, so a second one makes the recording or the replay wrong. The stage counts
+the processes that open the library (fanotify) while the server runs; the start
+command must therefore `exec` the server, and a command that runs it as a child, such
+as `npm start`, fails the check. **What recording costs** is each step's median
+latency in the three arms, and the difference.
+
+Each recording made with the control is then replayed in six arms, each from a fresh
+start of the server:
+
+| arm | database | clock and random |
+|---|---|---|
+| fresh | a fresh copy, behind the boundary's replay | real |
+| fresh with control | the same | answered from the recording |
+| canary clock | the same | the clock real, random from the recording |
+| canary random | the same | random real, the clock from the recording |
+| no database | none: `guest/pg_standin.py` answers from the recording alone | real |
+| no database with control | the same | answered from the recording |
+
+Every response is compared with the recorded one by stage A's comparison
+(`guest/diffclass.py`; method, step 8), with the proxies' own headers (`Connection`,
+`Content-Length` and the like) left out. A step a replay did not reach, or reached
+out of place, is never counted as a difference, and two arms are compared only over
+the recordings both served in full. A replay with the control must serve every step
+of the session, each in its place (`replay_served`): one that does not fails. A
+replay with no control (fresh, no database) that does not is a result: `summary.md`
+gives, per recording, the steps each of them served ("served 3 of 5 steps"), and the
+run is not failed for it; an application that will not start with no database shows
+there. It also gives, per arm and per step, the responses
+identical and the difference units by source (status, listed headers by name, other
+headers, declared parts, unexplained body segments), and, for the arms with a
+database, the database messages that differ from the recording, by count. Their
+types go to the private notes. The arms with the control show how many differences
+remain once the clock and random numbers are controlled.
+
+The canaries test the control. The clock canary must differ from the recording in
+more units than the same recording's replay with full control
+(`clock_canary_noticed`), both replays having served every step: that shows the
+comparison sees what the clock control removes. The random canary has no such check; `summary.md` states its effect on a line
+of its own (with how many units differ with and without it), and states no effect as
+"no visible effect". A random control with no visible effect is not shown to work: the
+application may read randomness the library does not see, or its responses may not
+show it.
+
+**Clock alignment with full control.** The library (slice 3's preload) answers clock
+reads in the one order the process made them when recorded, whichever thread or part
+of the application reads, and it cannot tell one caller from another. Node's own HTTP
+module puts a `Date` header on every response as it writes the response's head
+(`node:_http_outgoing`), from a value cached in `node:internal/http` that a timer
+clears once a second. That timer runs on real time, also in a
+replay, so the number of times the cache is refilled during a session depends on where
+the real second boundaries fall, not on the recording. A replay can therefore make one
+or two clock reads more than its recording (past the end, answered with the time zero)
+or fewer (recorded reads left unused). From the first read out of line on, every later
+clock read gets the answer recorded for another read. With the real profile, that made
+the framework (the `next` package) take another path and read the clock less often in
+the later steps. Every clock read of the real profile's sessions is made on the main
+thread while a step is served; none comes between steps, after the last one or at
+shutdown, so the recordings are whole and recording until the application is quiet
+would change nothing.
+Whether a shifted answer mattered is judged by what judges every replay: the
+comparison of each response with the recorded one, `replay_served`, and, with a
+database, `state_matches_golden`. `summary.md` gives, per arm with full control, the
+replays out of line (any read past the end or any recorded read left unused) of all
+the replays, with the reads past the end and the recorded reads left unused, summed;
+the share out of line is the headline. A replay with more than two clock reads past
+the end fails `replay_controlled`; a random byte past the end always fails it (the
+random reads did not vary). The proper fix is in the library, not in this stage: it
+could hold the last recorded time past the end instead of answering the time zero,
+though it would still not know which caller a read belongs to.
+
+A canary is not a controlled replay. Leaving one source real can change the
+application's path and with it how many reads of the other source it makes, so a
+canary may read the source it still controls past the recording's end. The library
+answers such a read as it does in every arm: the time zero for a clock read, zero
+bytes for random bytes. A canary's reads past the end fail no check and pass none;
+`summary.md` counts them per canary and recording. No figure from a canary arm stands
+for a controlled replay.
+
+The stand-in listens where the database's proxy would, with PostgreSQL stopped. Each
+connection of the application follows one unused recorded connection, one whose first
+message is the same bytes if there is one. After each message of the application the
+stand-in sends the recorded answers up to the next recorded message of the
+application, whatever it sent; nothing is computed. It counts the connections it
+served, those left without a recorded one, and the application's messages as
+recorded, differing, and past the recorded connection's end (which closes the
+connection). The application's password exchange differs from the recorded one in
+both arms with no database, with the control as without it: in the real profile's
+final run, each connection of every such replay had one message as recorded and the
+next one differing, so the recorded answer to the exchange is wrong. The replays with
+no database therefore answered every step with another status than recorded; they
+show the application's error path, not a working replay, and with full control they
+make far fewer clock reads than their recording (the clock alignment table in
+`summary.md`). It is not the controlled random source that makes the exchange
+differ: with a database, as many of the application's messages differ in the replay
+that leaves the random source real (`canary_random`) as in the one with full control.
+Why it still differs under full control is not verified; one possibility is that the
+crypto library mixes data the preload does not control, such as the process id or a
+high-resolution time, into its generator. For a stand-in this means that replaying
+the password exchange byte for byte does not work, even under full control: a
+stand-in has to answer the authentication itself. These figures are results, not
+failures.
+
+Checks: `replay_served` (above, in every replay with the control); `control_one_process` (as above,
+in every replay with the control); `replay_controlled` (the replay served every step,
+and no read of a source the arm controls went to the real source, an open of the
+random devices counting as a real read of the random source; in the two arms with full
+control (`fresh_ctl`, `no_db_ctl`), the control also answered at least one read from
+the recording, no random byte past its end and at most two clock reads past it; a canary is held only to no real read of the
+source it still controls, so a clock canary that reads no random passes, and a random
+canary may open the random devices); `canaries_live` (each canary's real source was
+really read, in a replay that served every step); `clock_canary_noticed` (above); `replay_no_database` (the stand-in served a
+connection and ended every thread, nothing listened on the database's port and no
+PostgreSQL ran); `runs_complete` (every recording was replayed in every arm, so a recording that is
+not whole fails it). The arms with no database start from a fresh copy of the
+application's directory only.
+
+## Stage D: the pages in the browser modes
+
+The pages are the login page (A) and every step of the session that is not a JSON
+request, named by the step's letter, with the path the live session reached it at.
+One server run, from a fresh copy, serves the whole stage:
+
+1. **Pages.** The HTTP session runs once (`session_steps` as in stage A). Each page is
+   then opened live once by `guest/stage_d.cjs`, in page order: the login page as it
+   is, and every other page from the login page. Only the first page with a target
+   logs in: the profile's HTTP login is sent by the page's own `fetch`, and once its
+   answer has been read whole (leaving earlier aborts the login request, which a
+   recorded visit counts as failed) the browser navigates to the page. That login's
+   cookies are kept in the bulk folder; every later visit of a page with a target, the
+   rest of discovery, the visits and the runs of every mode, adds them to its own
+   browser context and navigates from the login page to the page without logging in.
+   An application may refuse more than a few logins of one account within a minute,
+   and a stage makes far more visits than that. Each page must load with a title and
+   text, its login must be answered as the profile states, and its visit must reach
+   its target signed in (`pages_load_live`). Discovery also counts the password fields
+   each page shows at the end of its visit.
+
+   *Leaving the login page.* Every flow, the login and the later visits alike, in
+   every command and mode, leaves the login page only once no request of its own frame
+   tree has been in flight for 50 ms, polled every 10 ms in real time: leaving earlier
+   aborts what the login page still loads, which a recorded visit counts as failed.
+   In the modes whose page time is paused between the harness's calls (the Playwright
+   clock's and virtual time's), the login page is first given 50 ms of its own time,
+   as the real-time modes give it during the wait. A request still in flight after
+   15 s is a time-out (exit 7, or a failed run in the runs). The limit is three times
+   the ordered replay's stall window (slice 4's `ORDER_WAIT_MS`, 5 s): when the replay
+   holds an answer of the login page, the replay's own stall, raised 5 s after the
+   held answer is ready, comes first and is the run's cause whenever that answer is
+   ready within 10 s of the wait's start. With the two at 5 s each, either could come
+   first. The limit stays below slice 4's real-time bound for its own waits (20 s).
+
+   *Reaching the target.* Each visit of a page with a target must reach it signed in,
+   checked without the page's title (an application may give its login page the same
+   one). Right after the navigation to the target, the page's URL path and query must
+   be the target's. At the visit's end (before a run's screenshot, when a recorded
+   visit's context closes, and at the end of discovery's visit) the URL must still be
+   the target's, and a page whose target showed no password field at the end of
+   discovery's visit must show none either (a login form at the target's own URL). The
+   field count is compared only at a visit's end, the moment discovery took it, so a
+   signed-in page that shows its login form for a moment while it checks its session
+   passes. A page whose target showed a password field, and discovery's own visit, get
+   the URL check only. `summary.md` says per page which check it got ("URL and password
+   field", "URL only", or unknown when discovery did not count the fields), with the
+   count discovery took. The check has a limit: a signed-out view that keeps the
+   target's URL and shows no password field in the document passes it, such as a
+   "please sign in" page with only a link, an error page served without a redirect, or
+   a form inside a frame or a shadow root. A visit that does not reach its target, for
+   example with an expired session cookie, fails as its own kind (exit 8, tryout cause
+   12, `off_target` in the page samples and `failed_off_target` in the cell samples).
+2. **Visits.** Each page is visited live 5 times in a quick run and 40 in a full one,
+   pages interleaved, each recorded as a HAR file as slice 4's `record-har.js` does.
+   Slice 4's `recordings.js` then sorts the visits by request order and chooses the
+   recordings the replay modes answer from; every page needs one (`recordings_made`).
+   Then each page is visited twice more the same way with the headless shell build;
+   those visits are not chosen or replayed. A `recording_icons` sample per recording
+   (`build` full, its number) and per shell visit (`build` shell, its number) counts
+   the browser's own icon requests in it (Chromium's default `/favicon.ico` and each
+   icon a recorded document declares): before the target's document
+   (`before_target`: every one on a page without a target, -1 when the target's
+   document is missing) and in all (`total`), and the page's own requests of another
+   resource type at an icon's URL, an image of it, say (`other_type`). There is one
+   sample per recording and per shell visit, all of them. A shell visit that fails
+   counts -1.
+   The recordings keep these requests, but the replay modes answer them apart
+   (below, "The browser's own icon requests").
+3. **Tryout.** Slice 4's `run.js tryout`, 2 tries per cell in a quick run and 3 in a
+   full one, judged by its `cells.js`: a cell whose every try stalled in a mode with
+   virtual time and the ordered replay (4v, 4, 5) is left out of the long runs; a
+   cell that stalled in any other mode, mixed stalls and passes, or failed in another
+   way stops the run. The tryout must end without stopping the run
+   (`tryout_settled`). Whether it stops or not, a `tryout_group` sample per page and
+   mode counts its cells, verdicts, stops, left-out cells and tries per kind, and a
+   `tryout_failed` sample per cause of its failed tries (the first 200) counts the
+   tries with it: the cause (the first line of the try's error, matched against the
+   causes listed in `stage_d.cjs`; 0 for none), the Chromium error code in it, and
+   for a request it names, the request's resource type and its part of the page's
+   recording (0 before the target's document, 1 from it on, -1 not in the
+   recording) and whether it is one of the browser's own icon requests of the
+   recording (`icon`: 1 yes, 2 at an icon's URL but of another resource type, the
+   page's own, 0 no, -1 no request named or no recording). For a
+   request not in the recording, `match` says how it stands to the recorded requests
+   with its method and path: 1 one exists and only the query differs, 2 one with the
+   same URL exists (it was asked for more times than recorded; the ordered replay
+   answers each recorded request once), 0 none. A body cannot make a request
+   unrecorded, since the replay looks requests up by method and URL only. For a
+   Playwright time-out, `wait` says which wait it was: 1 the page's first
+   navigation, 2 the navigation to the target, 3 the screenshot, 4 another named
+   call, 0 none named. For an error no cause names, `error` is its entry in the list
+   of error kinds in `stage_d.cjs`, 0 for none. Each of the three is -1 for any
+   other cause. All of these are numbers.
+   A `tryout_group` sample also has the group's icon counts (below).
+4. **Long runs.** Slice 4's `run.js long`, 2 runs per cell in a quick run and 100 in a
+   full one, for every page, mode and recording the tryout kept. Every kept cell must
+   have run, with every run (`runs_complete`). Each `cell` sample has the cell's icon
+   counts (below).
+
+**The browser's own icon requests.** The browser asks for the page's icon on its own schedule, not the page's, so its place
+in a recorded order says nothing about when a replay's browser will ask for it. Left in
+the order, the ordered replay holds every later answer until the icon is asked for, and
+a page whose flow waits for its icon before navigating (as every flow does: it leaves
+the login page only once nothing is in flight) deadlocks; a build that never asks for
+the icon (the headless shell) stalls on it instead. So in every mode, build, page and
+recording, `stage_d.cjs` answers each recorded icon request at once from the
+recording, outside the order. An icon request is the browser's own icon fetch only:
+a request at Chromium's default `/favicon.ico` or at an icon a recorded document
+declares, of the resource type the icon fetch has (`other`, in the route, the request
+events and the HAR alike, by a probe of the harness's builds). A page's own request at
+the same URL, an `<img>` of its icon, say, is of another type and stays the page's:
+
+- the ordered replay is given the recording without its icon entries, so the order
+  holds only the page's own requests;
+- on each page the harness makes, a route of `stage_d.cjs` registered after the
+  harness's own (Playwright tries the last one first) answers a request with the
+  method, URL and resource type of a recorded icon entry, once per entry, and passes
+  every other request on to the harness's route unchanged: the ordered replay, or
+  Playwright's HAR replay, which answers the page's own requests by its own rules;
+- an icon answer that cannot be given fails the run as an answer of the replay does:
+  with the ordered replay, as the replay's own failure (kind `fulfil`, tryout cause 3);
+  with Playwright's HAR replay, as a failed request. In both the request is aborted, so
+  it ends at once and does not hold the wait for quiet (below) to its limit;
+- the wait for quiet before leaving the login page is unchanged, so it still waits on
+  every request of the page, icons included.
+
+A build that never asks for the icon has nothing held and nothing answered. Each run
+logs how many icon requests were answered this way and how many of those answers could
+not be given, and by resource type how many requests at an icon's URL it answered
+(`matched`) and passed on (`passed`); a `tryout_group` sample per page and mode, and a
+`cell` sample per long cell, count over its runs: `icon_runs` (runs logged),
+`icon_answered` (icon requests answered), `icon_with` (runs with at least one),
+`icon_max` (the most in one run) and `icon_fulfil_failed` (answers not given); -1 for a
+value that is not a number. An `icon_type` sample per resource type, for each of those
+groups and cells with a request at an icon's URL, holds the type's number in
+`stage_d.cjs`'s list (from 1), whether it was answered (`matched` 1) or passed on (0),
+and the number of requests. `summary.md` tables them under "Icon requests". Slice 4's
+files are unchanged; `stage_d.cjs` wraps its `orderedReplay`, `runOne` and the pages
+its modules make.
+
+The modes are slice 4's (its README, "Modes"), with its harness unchanged; only its
+pages are replaced by the session's. `summary.md` gives the pages, how each is checked for reaching its target (above), and
+their visits by request-order class, the tryout's verdicts, and per page, mode and recording, for the
+screenshot, the serialised page, the request order, the console and all four: the
+runs identical to the first, the largest group of identical runs, and the number of
+distinct outcomes. A failed run is an outcome of its own. It also counts the visits
+and runs that did not reach their target, and tables the icon requests.
+
+A command of `stage_d.cjs` that fails exits with the kind of its failure (listed at
+the top of the file: a request failed during a recorded visit, a HAR entry with no
+response event, an answered request missing from the HAR, the login answered with
+another status, a time-out of Playwright's or of a login page that does not go quiet,
+a visit that did not reach its target signed in),
+and that exit code, in the check and the `node` sample,
+is all the outputs say about it: its message may hold a path, so it stays in the
+command's log in the bulk folder. When the recording fails, a `record_failed` sample
+also names the visit it failed in: the page's letter, the visits of that page recorded
+before it, the exit code and the number of the visit's failed requests. A
+`record_failed_request` sample follows for each of them (the first 50): whether it went
+to the application's host, its resource type and its Chromium error code as numbers
+(the tables in `stage_d.cjs`; 0 for one not in them), the ms after the visit's context
+was made, whether that context was already closing, and `leaving`: whether the
+visit's flow had already started its own navigation from the login page to the
+target. A failed request with `leaving` 0 was not cut off by our own navigation: it is
+a real failure, of the application or of the run. Slice 4's `record-har.js` and
+`run-one.js` make their browsers and contexts themselves and are left unchanged, so
+`stage_d.cjs` watches every context through the launch function the harness's modules
+share.
+
+Every login the stage sends (its own HTTP login, and each one a page's `fetch` sends)
+is logged with its time and status in the bulk folder. After each command a `login`
+sample counts them so far: how many, the largest number sent within any 60 seconds,
+how many were refused, and the first refusal's number, status and recorded visit. An
+application may limit how often one account logs in; these counts show whether a
+refusal came from such a limit.
+
 ## Deviation: the dump is older than the source
 
 The development database records fewer of the source's migration files than the
@@ -319,13 +700,15 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
 - `host.txt`: the host, the run's times, the commit, the uncommitted-file counts at
   start and end, a hash over this directory's tracked files except `results/` and
   this README, one over the profile's files, power at both ends, sleep entries, and
-  the machine samples (this slice's machines by name, others as a count);
+  the machine samples (this slice's machines by name, others as a count); for stages
+  C and D also the stage and hashes over slice 3's tools and slice 4's harness as
+  copied into the VM;
 - `net-*.txt` and `route-windows.txt`;
 - `leak-check.txt`.
 
 The hashes in them cover: the dump file's bytes (`samples.jsonl`), this directory's
-tracked files except `results/` and this README, and the profile's files
-(`host.txt`). Nothing else is hashed into the results.
+tracked files except `results/` and this README, the profile's files, and for stages
+C and D the other slices' tools (`host.txt`). Nothing else is hashed into the results.
 
 Every word in them must be in `vocabulary.txt`. `vocab-check.sh files` checks that
 for every run. It reports counts only, and each offending place as file, line and
@@ -551,6 +934,79 @@ terminal (the strings of `summary_md`, both arms of a choice, the text of `say()
 the ids, kinds, keys and text values of checks and samples) is in the vocabulary,
 which is shown to find a word planted in each of those places.
 
+`tests/test_stage_cd.py` tests `guest/stage_cd.py` and `guest/pg_standin.py` without a
+VM. Every acceptance rule of stages C and D has a passing case and one failing case
+per condition. The stand-in is run over real sockets: the recorded answers and a
+message past the recording's end, the SSL request, a connection following the
+recorded one with the same first message, a connection with none left, and a
+connection still open at its stop. With `node` on the path, `stage_d.cjs` itself is
+loaded against a stand-in harness: the login it accepts (an opaque redirect only when
+the profile states a redirect), that the login flow leaves the login page only after
+the login's answer has been read, that every login it sends is logged with its status,
+that it logs in once whatever the number of pages, visits and runs (every later visit
+adds the kept cookies and opens its page), the visit a failed recording names and its
+failed requests as numbers (whether each was at the app's host, at close and after
+leaving), that a flow leaves the login page only once its own requests have been done
+for a spell and times out (exit 7) on one that never ends, that under the Playwright
+clock and virtual time it first gives the login page 50 ms of its own time, that a login answer slice
+4's ordered replay holds fails the run as the replay's stall wherever in the quiet
+wait's margin it becomes ready (on one stepped clock that both poll, the same outcome
+every time, and the quiet wait's time-out instead with the two limits equal), that a
+visit landing on the login page fails as its own kind, at the navigation to its target
+(an expired session cookie, a target discovery could not reach) or at the visit's end
+(a login form at the target, a session that ends during a run, a recorded visit or
+discovery's settle), that a target that shows a password field signed in passes, and
+one that shows a login form only right after the navigation passes too, that the
+summary's pages table says how each page is checked and shows a count discovery did
+not take as unknown, the tryout's
+counts per page and mode under slice 4's own `cells.js` with each failed try's cause,
+error code, request type and part of the recording and whether it is an icon request,
+each long cell's runs off their target and its icon requests per resource type added up
+over its runs, and the exit code of each kind of failure. The icon tests run slice 4's own ordered
+replay behind stage D's routes on a stand-in page: the full build's icon answered
+apart in either order and with Playwright's HAR replay, no deadlock and no stall for
+the headless shell, a page that declares `/logo.png` as its icon and shows it as an
+image (in both builds the image is passed on to the replay and answered by its rules),
+and an icon answer that fails, which fails the run and is aborted, so the run ends
+without waiting for the quiet wait's limit. Each run's icon counts, by
+resource type, are logged for that run alone while runs overlap and when one fails,
+and each recording's and shell visit's icon requests are counted on the recorded
+order, a page's image at its icon's URL apart. The tryout's counts reach the samples even when
+the tryout stops, and only for known pages and modes. Both stages then run their
+phases against stand-ins for the boundary, the server, the clock and random library's
+counts and `stage_d.cjs`, which proves that their checks pass on a good run, that
+their summaries read what their phases write, that every line of both summaries is
+run, and that every word of their outputs, and every fixed string of `stage_cd.py`
+(its summary writers read with every function and constant they use, found by
+following their calls), is in the vocabulary. A recording is named in the outputs by number only. Each helper
+a stage starts (the boundary, the stand-in, the server, the database, `stage_d.cjs`'s
+process group and its config file) is shown ended when a phase fails, and the bulk
+folder is shown to sit beside the private notes, not in them, with the server's log
+and the browser's `TMPDIR` in it. A TERM, INT or HUP ends a stage through its cleanup
+(exit 128 plus the signal) with the config file removed, and the scrub removes a run's
+files beside the secrets, a dangling link included, and keeps the secrets. Each check
+of stage C is shown to fail on its own fault: a request through the inbound proxy, a
+recording arm that got another status or other cookies than the direct arm, the
+control in two processes (recording and replay), a read in an arm with full control
+answered by the real source, a random byte or a third clock read past the recording, a canary's real read of the source
+it still controls, a random device opened, a clock canary that changes nothing or is
+missing, or an application that dies on its first request, which fails its replay,
+the control's checks and the clock canary and is compared with nothing. A canary that
+reads only past its recording, a clock canary that reads no random and a random canary
+that opens the random devices are shown to pass, as are replays with full control that
+read up to two clock reads past their recording or leave recorded clock reads unused,
+whose share out of line the summary is shown to give. The database's log of both stages is
+shown to be written in the bulk folder, made for postgres before the database starts.
+The browsers' temporary folder is shown to leave room for Chromium's socket path
+whatever the profile's name and the run id.
+`net.sh open` is run on a copy whose paths are moved into a scratch folder, with the
+machine's commands stubbed: it opens with nothing of a run left, and refuses with a
+run's private notes, its bulk folder or an empty run folder, either file beside the
+secrets, a database or application process, a running stage, or a dump. The watch is shown to count the processes in the
+events it reads, to fail on an overflow and on a watch that could not start, and to
+close each events file. A small server shows that two runs of the session against the
+same address send the same bytes, cookies passed on included.
+
 `tests/fullrun.sh` runs `run.sh` without `--quick`, under `/bin/bash` (bash 3.2 on a
 Mac), so that no line of a full run executes for the first time in a full run. It
 copies the slice into a scratch git repository and puts stand-ins for `limactl`,
@@ -563,6 +1019,16 @@ outside one. Its scenarios:
   own window; a quick run that reuses the install; a profile outside the slice, with
   a dump and a source archive, whose last message names the commit check; a quick
   run whose install is not current, which installs;
+- stages C and D: a quick run of stage C on its own VM, created with its own data
+  disk, with slice 3's tools and slice 4's harness copied in, the setup of stages C
+  and D run once in its own counted window and its marker named by its key, the
+  results in `results/sample/stage-c/quick/` and the stage named in `host.txt`, and
+  the recording and the server's log the stage left in the bulk folder in the VM not
+  fetched (no HAR file, page list, or server, browser command or database log
+  reaches the host in any scenario, a check shown to find each of them); a quick run
+  of stage D on that VM, which does not run the setup again; a change to slice 3's
+  sources, which changes the key and runs the setup again; and a profile whose
+  `notes_dir` is inside the repository, refused with no folder made in it;
 - interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,
   scrubs the VM and stops it, in that order, exits 130 and writes nothing to
   `results/`; a second TERM during the cleanup's scrub is ignored and the VM is still
@@ -576,10 +1042,14 @@ outside one. Its scenarios:
   route the fault test left open failing; the stage's unit not stopping while it
   still runs (a unit that has ended and is gone, after a stage without an exit file
   or with another run's, is no failure: exit 1); the cleanup's fetch of the run's
-  files failing; and the run's folder in the VM not removed after an accepted run;
+  files failing; the run's folder in the VM not removed after an accepted run; and a
+  scrub before the setup failing, which stops the run with the route never opened
+  and the VM stopped;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
-  a bad run name, uncommitted slice files, an existing private folder, `lima.yaml`
+  a bad run name, uncommitted slice files, an uncommitted change to slice 4's harness
+  (stage D) or an untracked file in slice 3's sources (stage C), an existing private
+  folder, `lima.yaml`
   unreadable, the boot provision not updated, the VM not starting, setup or install
   failing, the route check failing, an earlier stage still
   running, a stage without an exit file, an exit file from another run, the fetch
@@ -669,7 +1139,28 @@ take `{LOGIN}`, `{PASSWORD}` and captured values. Secrets never go on a command 
 
 ## Not covered
 
-- Stages B to D (fork, record and replay on this setup) are later work in the plan.
+- Stage B (forking the running application) is later work in the plan; stages C and D
+  use stage A's restore path for their fresh copies until it lands.
+- Stage C's replays answer the application's clock and random reads through the
+  preload library only (`LD_PRELOAD`), not slice 3's tracer: a read the library does
+  not intercept stays real and shows as a difference. In the VM, node 22's
+  `crypto.randomBytes`, `crypto.randomUUID` and `Math.random` differ between two
+  replays of one recording, although the library answers each random read it sees from
+  the recording. So the random control is not shown to make node's random output
+  repeat.
+- `control_one_process` counts the processes that open the library. A server that
+  forks workers without `exec` shares the loaded library and opens nothing, so it
+  counts as one process while its workers replay from shared log offsets; node does
+  not fork without `exec`.
+- Stage D logs in by the page's `fetch` of the profile's HTTP login, not through the
+  form (stage A's step 10 covers the form). Requests of a page to other hosts fail
+  with the route closed, in the live visits too, and Chromium's own background
+  traffic is counted with everything else in the VM.
+- No full run of stage C or D has been made. A full run of stage D is 100 runs per
+  page, mode and recording, hours of browser time.
+- Slice 4's harness read from its commit (`git archive`, while its folder is missing)
+  is run only by `run.sh` against the real repository; the offline full-run test gives
+  the folder.
 - Quick runs are not made alone; their timings are provisional.
 - A statement count is what PostgreSQL executed for the application's role between
   two steps, read 300 ms after the response. Statements the server runs later

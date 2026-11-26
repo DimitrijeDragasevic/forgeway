@@ -1,0 +1,60 @@
+PASS route_closed_start probes_blocked=14 probes_reached=0 probes_without_route=2 rule_set_closed=1
+PASS build_measured_in_run measured=1
+PASS dump_present 
+PASS restore_exit rep=1 exit=0 error_lines=0
+PASS restore_objects rep=1 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=1 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=1 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=1 exit=0 keys_differing=0
+PASS prepare_applied_all rep=1 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS restore_exit rep=2 exit=0 error_lines=0
+PASS restore_objects rep=2 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=2 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=2 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=2 exit=0 keys_differing=0
+PASS prepare_applied_all rep=2 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS restore_exit rep=3 exit=0 error_lines=0
+PASS restore_objects rep=3 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=3 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=3 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=3 exit=0 keys_differing=0
+PASS prepare_applied_all rep=3 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS restore_exit rep=4 exit=0 error_lines=0
+PASS restore_objects rep=4 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=4 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=4 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=4 exit=0 keys_differing=0
+PASS prepare_applied_all rep=4 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS restore_exit rep=5 exit=0 error_lines=0
+PASS restore_objects rep=5 types_compared=8 types_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_as_restored rep=5 exit=0 keys_differing=0
+PASS hook_keys_known unknown_keys=0
+PASS prepare_exit rep=5 exit=0
+PASS hook_keys_known unknown_keys=0
+PASS schema_after_prepare rep=5 exit=0 keys_differing=0
+PASS prepare_applied_all rep=5 unrecorded_before=11 applied=11 unrecorded_after=0
+PASS end_states_identical restores=5 tables=61 identical_all=60 identical_without_time=61 differing_all=1 expected_differing_all=1 catalogs_identical=5
+PASS visitor_seeded 
+PASS tools_present tools=6 missing=0
+PASS session_steps run=pages steps=6 failing=0
+PASS pages_load_live pages=2 failing=0 unresolved=0 exit=0
+PASS recordings_made pages=2 without_recording=0 exit=0
+PASS tryout_settled exit=0 stopped=0
+PASS runs_complete exit=0 cells=196 expected_cells=196 cells_short=0
+PASS writes_login_only run=browser tables_written=2 tables_outside=0
+PASS state_matches_golden run=browser tables=61 tables_differing=0
+PASS route_closed_end probes_blocked=14 probes_reached=0 probes_without_route=2 rule_set_closed=1
+PASS run_completed phase=10
