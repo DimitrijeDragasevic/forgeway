@@ -254,12 +254,19 @@ expect "control: the same archive with bench.py's owner filter accepted" 0 "$s" 
 # over the runs of a few seconds here, cannot move them across it. Another
 # machine running from the start, idle: accepted; host.txt names it only by
 # number and records the helper's hash.
+# names_pid FILE: FILE holds one of the stand-in process ids (701, 500) as a
+# number of its own, not as digits inside a hash or a figure.
+names_pid() { grep -Eq "(^|[^0-9A-Za-z.:])(701|500)([^0-9A-Za-z.:]|$)" "$1"; }
+printf 'source commit: 3fa701bc500e\n  other VM 1 0.701 core 500.5 MiB\n' > "$tmp/pid-hash"
+printf '  other VM pid 701 started\n' > "$tmp/pid-named"
+! names_pid "$tmp/pid-hash" && names_pid "$tmp/pid-named"
+expect "control: the anonymity check ignores 701 and 500 inside a hash or a figure, and finds pid 701" 0 0 $?
 other_vm 0.3
 run census-idle "sleep 2; $done"
 s=$?
 host="$tmp/vm-census-idle/results/host.txt"
 grep -q "^  census verdict: pass$" "$host" && grep -q "^  at the start: other VM 1 started " "$host" &&
-  ! grep -Eq "(^|[^0-9.:])(701|500)([^0-9.:]|$)" "$host" && ! grep -q "$tmp" "$host" &&
+  ! names_pid "$host" && ! grep -q "$tmp" "$host" &&
   grep -q "^census helper ../lib/vm-census.sh (not in the source hash): SHA-256 [0-9a-f]\{64\}$" "$host"
 expect "control: a full run beside an idle virtual machine accepted, reported anonymously" 0 "$s" $?
 # The same machine busy

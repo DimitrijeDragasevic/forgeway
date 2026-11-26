@@ -306,10 +306,16 @@ expect '[ "$(cat $H/results/table.md)" = new ] && tar -tf $F/sync.tar | grep -qx
 # the census of the Virtualization.framework VMs on the host. Loads are shares of its limit far enough from it
 # (0.3, 3) that CPU times in hundredths of a second, over the runs of about a second here, cannot move them across it.
 # Another machine running at the start, idle, and the slice's machine Running at the start: accepted; the report in
-# host-power.txt names the other only by number, and the samples, which hold process ids, are not kept
+# host-power.txt names the other only by number, and the samples, which hold process ids, are not kept.
+# names_pid FILE: FILE holds one of the stand-in process ids (701, 500) as a number of its own, not as digits inside
+# a hash or a figure.
+names_pid() { grep -Eq "(^|[^0-9A-Za-z.:])(701|500)([^0-9A-Za-z.:]|$)" "$1"; }
+name=census-anonymity-check
+printf 'commit: 3fa701bc500e\n  other VM 1 0.701 core 500.5 MiB\n' > $W/pid-hash; printf '  other VM pid 701 started\n' > $W/pid-named
+expect '! names_pid $W/pid-hash && names_pid $W/pid-named'
 name=census-other-vm-idle-accepted; setup_repo $name; old_results; echo Running > $F/state; other_vm 0.3; run $name 0 ""
 expect 'p=$H/results/host-power.txt; grep -q "census verdict: pass" $p && grep -q "^  at the start: mf-browser-animation (own) started .*, other VM 1 started" $p && grep -q "; mf-browser-animation [0-9.]* core 4096 MiB" $p'
-expect '! grep -q "$W" $H/results/host-power.txt && ! grep -Eq "(^|[^0-9.:])(701|500)([^0-9.:]|$)" $H/results/host-power.txt && [ ! -e $H/results/.census ] && grep -q "^vm census helper .*: SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
+expect '! grep -q "$W" $H/results/host-power.txt && ! names_pid $H/results/host-power.txt && [ ! -e $H/results/.census ] && grep -q "^vm census helper .*: SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
 # the same machine busy: over the limit
 name=census-other-vm-busy; setup_repo $name; old_results; other_vm 3; run $name 3 ""
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = other-vm-cpu ] && grep -q "others together [0-9.]* core (over the limit)" $H/.rejected/*/host-power.txt && [ ! -e $H/.rejected/*/.census ]'

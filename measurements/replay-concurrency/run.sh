@@ -159,8 +159,9 @@ fi
 # limit is stopped by that group alone. Only the setsid command goes in the
 # background (the braces), so no shell holds the session open.
 in_vm "rm -rf ~/rc/out ~/rc/bench.pid && mkdir -p ~/rc/out && { setsid nohup bash -c 'echo \$\$ > ~/rc/bench.pid; { $BENCH; } > ~/rc/out/console.log 2>&1; echo \$? > ~/rc/out/exit-status' >/dev/null 2>&1 < /dev/null & }"
-# A census sample as the bench starts, so the first judged interval covers the
-# bench alone, not the VM's start and provisioning as well.
+# A census sample as the bench starts. The first judged interval runs from the
+# start sample to this one and so covers the VM's start and provisioning; this
+# sample keeps that interval apart from the bench's own intervals.
 census
 shown=0
 began=$SECONDS

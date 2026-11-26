@@ -24,7 +24,7 @@ A machine that starts during a sample can be `Running` in `limactl list` while i
 
 **Reject reasons**, in this order:
 
-- `new-vm`: a machine other than the own one appeared after the first sample, even if it was gone again by the end.
+- `new-vm`: a machine other than the own one, absent from the first sample, was seen by any later sample, even if it was gone again by the end. A machine that appeared and ended between two samples is seen by none and is not reported.
 - `other-vm-cpu`: the machines other than the own one together used more than the limit, averaged over each sample interval of at least 10 s; shorter ones are joined to the next (the last, which has no next, to the one before), because a CPU-time difference over a few seconds is mostly noise.
 - `census-failed`: a sample failed, or fewer than two samples succeeded.
 

@@ -129,5 +129,6 @@ measurements/browser-animation/test/offline.sh  # the offline tests; no browser 
 - `base` takes the anchor of `measurements/browser-determinism/` but not its frame schedule, so its results say nothing about that slice's condition.
 - That slice's request-order and console signals are not compared here; neither page has a script or a subresource.
 - All sessions of a series run in one boot of one VM. Equality across boots is shown only by `compare.js` on two series whose `comparison.md` says they ran in different boots.
+- The census and the `mf-*` listing are read once before the machine's create and start, then from its start on, where the measurement starts. A virtual machine that appears during the create and start and is still there at the first sample after it rejects a full run as new (`new-vm`); one that both appears and ends within that window is seen by neither.
 - There is no repeat mode in `run.sh`; a later series is checked against `results/` with `compare.js`, by hand.
 - The diagnostics (timeline, `performance.now()`, animation times) are recorded, not checked or compared. A cause of any difference is stated only where a saved result shows it.

@@ -154,9 +154,11 @@ fi
 if [ "$state" != Running ]; then echo "starting VM $VM"; STARTED_VM=1; : > "$STAGE/.started-vm"; limactl start "$VM" --tty=false; fi
 
 # Running machines, sampled every SAMPLE_S seconds from the machine's start to the end of the run; a listing that failed is
-# a failed sample, which rejects a full run. The sampler starts once the machine runs, so no census sample is read
-# while the machine's process appears (the first census sample, taken before the start, stays the baseline, and a VM
-# that appeared meanwhile is still new). Each sample also takes a census sample, appended to .census whole once complete,
+# a failed sample, which rejects a full run. The sampler starts once the machine runs, where the measurement starts, so
+# no census sample is read while the machine's process appears. The first census sample, taken before the create and
+# start, stays the baseline: a VM that appeared during the create and start and is still there at the sampler's first
+# sample is new. One that both appeared and ended within that window is seen by no sample, of the census or of the
+# mf-* listing. Each sample also takes a census sample, appended to .census whole once complete,
 # so a sampler ended during one appends nothing. The sampler looks every second whether run.sh ($$, in the subshell
 # too) still exists and ends itself when it does not, so a run.sh ended by KILL, which no trap sees, leaves no sampler
 # behind.
