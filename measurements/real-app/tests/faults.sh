@@ -164,12 +164,12 @@ j=$(judge_census "$WORK/c-quiet")
 result "$([[ $j == "censuses=3 failed=0 own_missing=0 other_vms=2 new_other_vms=0 intervals=2 other_vm_load_max=0.020" \
   && -z $(cr "$WORK/c-quiet") ]] && echo 1 || echo 0)" \
   "census: two other VMs at 0.02 of a core over two intervals are counted and accepted"
-# 1.5 s in 30 s is the limit, 0.05 of a core; 1.53 s is over it.
-cen "$WORK/c-limit" "86400 10 50.0 7.0" "86430 40 51.5 7.0"
-cen "$WORK/c-over" "86400 10 50.0 7.0" "86430 40 51.0 7.53"
-result "$([[ -z $(cr "$WORK/c-limit") && $(judge_census "$WORK/c-over") == *" other_vm_load_max=0.051" ]] \
+# 7.5 s in 30 s is the limit, 0.25 of a core; 7.53 s is over it.
+cen "$WORK/c-limit" "86400 10 50.0 7.0" "86430 40 57.5 7.0"
+cen "$WORK/c-over" "86400 10 50.0 7.0" "86430 40 56.0 8.53"
+result "$([[ -z $(cr "$WORK/c-limit") && $(judge_census "$WORK/c-over") == *" other_vm_load_max=0.251" ]] \
   && [[ $(cr "$WORK/c-over") == other_vm_load ]] && echo 1 || echo 0)" \
-  "census: the others' load at 0.05 of a core is accepted; summed over the VMs, 0.051 is rejected (other_vm_load)"
+  "census: the others' load at 0.25 of a core is accepted; summed over the VMs, 0.251 is rejected (other_vm_load)"
 result "$([[ -z $(cr "$WORK/c-over" MODE=quick) && -z $(cr '') ]] && echo 1 || echo 0)" \
   "census: a quick run, and a run with no census (stages A, C and D), are not judged by it"
 # A VM that appears during the run: rejected, though it used no CPU while seen. The CPU

@@ -1053,8 +1053,8 @@ private list was filled.
     read; no process ID, path or name is written; `pgrep` failing is a failed census,
     and no process at all (`pgrep` exits 1), no process holding the disk (`lsof` exits
     1) and a process gone before `ps` (`ps` exits 1) each let the run go on. Over
-    written census files: two quiet VMs are accepted, a load of exactly 0.05 of a core
-    is accepted and 0.051 summed over two VMs is rejected, a VM that appears is rejected
+    written census files: two quiet VMs are accepted, a load of exactly 0.25 of a core
+    is accepted and 0.251 summed over two VMs is rejected, a VM that appears is rejected
     and its CPU time is not counted in the interval it appeared in, a VM that ends is
     no reason, a census without the run's VM or a failed one is rejected, a short tail
     joins the last interval, a short run is one interval, one census or censuses in one
@@ -1485,15 +1485,18 @@ started it (Lima, Colima, Docker Desktop), runs as one process named
   `judge_census`), one line per census with each VM's CPU time since the first census
   and its resident size, and for each other VM how many days before the first census
   it started.
-- A full run is rejected when a census failed (`vm_census_failed`), one did not find
-  the run's VM (`own_vm_not_found`), another VM appeared after the first census
+- A full run is rejected when a census failed (`vm_census_failed`), one did not find the
+  run's VM (`own_vm_not_found`), another VM appeared after the first census
   (`new_other_vm`), the run has no interval to judge (`no_census_interval`), or the
-  other VMs together used more than 0.05 of a core (`CENSUS_MAX_LOAD`) averaged over
-  an interval (`other_vm_load`). The intervals run from one census to the first at
-  least 10 s later (`CENSUS_MIN_INTERVAL`); a shorter tail joins the last interval, and
-  a run shorter than that is one interval. An interval counts only the VMs present at
-  both its ends, so a VM that ends during the run is no reason. A quick run records
-  the census and is not judged by it.
+  other VMs together used more than 0.25 of a core (`CENSUS_MAX_LOAD`) averaged over an
+  interval (`other_vm_load`). That is about 1.8% of the host's 14 cores: a five-minute
+  census of the host with two Colima VMs and Docker Desktop's VM idle measured 0.086 to
+  0.098 of a core for them together; the limit is set well above that and meant to catch
+  one of them doing real work. The intervals run from one census to the first at least
+  10 s later (`CENSUS_MIN_INTERVAL`); a shorter tail joins the last interval, and a run
+  shorter than that is one interval. An interval counts only the VMs present at both its
+  ends, so a VM that ends during the run is no reason. A quick run records the census
+  and is not judged by it.
 
 Stages A, C and D take no census; their check covers only `mf-*` machines.
 

@@ -141,8 +141,10 @@ judge_samples() {
 VZ_PROCESS=com.apple.Virtualization.VirtualMachine
 # Below this many seconds a census interval is too short to judge a load (see judge_census).
 CENSUS_MIN_INTERVAL=10
-# The most CPU the other virtual machines may use together, in cores, averaged over an interval.
-CENSUS_MAX_LOAD=0.05
+# The most CPU the other virtual machines may use together, in cores, averaged over an interval:
+# about 1.8% of a 14-core host, well above the 0.086 to 0.098 measured with the host's
+# other VMs idle, and meant to catch one of them doing real work.
+CENSUS_MAX_LOAD=0.25
 
 # vm_census VM: one census of the host's virtual machine processes, as one line
 # "HH:MM:SS EPOCH ok TOKEN...", a TOKEN "KIND:START:CPU:RSS" per process: KIND own for
