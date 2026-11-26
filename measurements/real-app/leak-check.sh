@@ -52,8 +52,9 @@
 #   found anywhere, inside other letters too. A name is an ordinary word when it, as
 #   written or compared, or the plural of one (without a trailing "s" or "es", each
 #   tried, leaving 3 or more letters), is in /usr/share/dict/words or in
-#   generic-words.txt, the computing words that list lacks. A key named after an
-#   ordinary word, that word followed by "id" or "ids", is ordinary too. No other
+#   generic-words.txt, the computing words that list lacks. A key named after a word
+#   of generic-words.txt, that word followed by "id" or "ids", is ordinary too; one
+#   named after a word only the dictionary holds is checked. No other
 #   inflection is taken off, and otherwise only the whole name is looked up, so a
 #   compound of an ordinary word and other letters is checked.
 # --exclude skips files under DIR: the sample's own profile and application, which
@@ -178,9 +179,9 @@ perl -e '
   use File::Basename qw(dirname basename);
   my ($names, $dict, $generic, $list, $work, @excl) = @ARGV;
   sub norm { my $s = lc shift; $s =~ s/[_-]//g; return $s }
-  my %dict;
+  my (%dict, %generic);
   open my $d, "<", $dict or die; while (<$d>) { chomp; $dict{lc $_} = 1 } close $d;
-  open my $g, "<", $generic or die; while (<$g>) { chomp; $dict{norm($_)} = 1 if length && !/^#/ } close $g;
+  open my $g, "<", $generic or die; while (<$g>) { chomp; $dict{norm($_)} = $generic{norm($_)} = 1 if length && !/^#/ } close $g;
   # A word on either list, or the plural of one: both the "s" and the "es" stem are tried.
   sub word {
     my $w = shift;
@@ -188,8 +189,8 @@ perl -e '
     for my $end ("s", "es") { return 1 if $w =~ /^(.{3,})$end$/ && $dict{$1} }
     return 0;
   }
-  # A key named after an ordinary word ("<word>_id") tells no more than the word.
-  sub ordinary { my $k = norm($_[0]); return word(lc $_[0]) || word($k) || ($k =~ /^(.{3,})ids?$/ && word($1)) }
+  # A key named after a generic word ("<word>_id") tells no more than the word.
+  sub ordinary { my $k = norm($_[0]); return word(lc $_[0]) || word($k) || ($k =~ /^(.{3,})ids?$/ && $generic{$1}) }
   my %allow;
   open my $al, "<", "$names/allow.txt" or die; while (<$al>) { chomp; $allow{norm($_)} = 1 if length } close $al;
   my (%sub, %tok, %stat, $plant_sub, $plant_tok);

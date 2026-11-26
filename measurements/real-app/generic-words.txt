@@ -1,4 +1,5 @@
-# Computing words that /usr/share/dict/words lacks. The leak check does not look for
+# Computing words that /usr/share/dict/words lacks, and computing words it holds that
+# a key may be named after ("<word>_id"). The leak check does not look for
 # a catalog name or path segment that is one of these, the plural of one, or a key
 # named after one (README, "The leak check"). One word per line, compared after
 # lower-casing and removing "_" and "-"; a line starting with "#" is a comment. Only
@@ -48,6 +49,7 @@ namespace
 numeric
 offline
 online
+parent
 pathname
 payload
 readonly

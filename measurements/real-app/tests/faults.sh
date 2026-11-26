@@ -89,18 +89,19 @@ rm "$WORK/scan/private.txt"
 
 # Ordinary words pass by rule, with an empty allow list: the six computing words the
 # first real profile had to allow, in other spellings and as plurals, an English
-# plural ending in "es", and a key named after an English word. A distinctive name, a
-# generic word or "id" joined to distinctive letters, and an English word inflected
-# other than as a plural stay checked.
+# plural ending in "es", and a key named after a generic word. A distinctive name, a
+# generic word or "id" joined to distinctive letters, an English word inflected other
+# than as a plural, and a key named after a word only the dictionary holds stay
+# checked.
 gn=$WORK/names-generic; mkdir "$gn"
-printf 'Auth\nemail\nmetaData\nrow_count\nchecksum\nFileName\nqzxbrindle\nqzxvorn_email\nwalruses\nWalrus_ID\nqzxvorn_id\nthawings\n' > "$gn/catalog.txt"
+printf 'Auth\nemail\nmetaData\nrow_count\nchecksum\nFileName\nqzxbrindle\nqzxvorn_email\nwalruses\nWebhook_ID\nqzxvorn_id\nthawings\nWalrus_ID\n' > "$gn/catalog.txt"
 printf 'check-sums\nemails\n' > "$gn/profile.txt"; : > "$gn/private.txt"; : > "$gn/allow.txt"; manifest "$gn"
 gs=$WORK/scan-generic; mkdir "$gs"
-echo "auth, emails, meta_data, Row-Count, rowcount, check_sum, file-names, walruses, walrus_ids; an email to qzxvorn, a brindle" > "$gs/words.txt"
+echo "auth, emails, meta_data, Row-Count, rowcount, check_sum, file-names, walruses, webhook_ids; an email to qzxvorn, a brindle" > "$gs/words.txt"
 "$SLICE/leak-check.sh" "$gn" files "$gs" > "$WORK/out" 2>/dev/null
-result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -qx 'database catalog names: 12, of which 4 checked' "$WORK/out" \
+result "$([[ $? == 0 ]] && grep -qx 'hits: 0' "$WORK/out" && grep -qx 'database catalog names: 13, of which 5 checked' "$WORK/out" \
   && grep -qx 'profile path segment names: 2, of which 0 checked' "$WORK/out" && echo 1 || echo 0)" \
-  "generic computing words, English plurals and a key named after an English word, no allow list: not checked, no hit"
+  "generic computing words, English plurals and a key named after a generic word, no allow list: not checked, no hit"
 echo "a line with xxQZXBrindleyy inside" > "$gs/planted.txt"
 "$SLICE/leak-check.sh" "$gn" files "$gs" > "$WORK/out" 2> "$WORK/hits"
 result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q ' catalog#7$' "$WORK/hits" && echo 1 || echo 0)" \
@@ -113,6 +114,10 @@ echo "the Thawings were late" > "$gs/planted.txt"
 "$SLICE/leak-check.sh" "$gn" files "$gs" > "$WORK/out" 2> "$WORK/hits"
 result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q ' catalog#12$' "$WORK/hits" && echo 1 || echo 0)" \
   "English word inflected other than as a plural, on neither list, planted: the leak check fails"
+echo "the walrus_ids column" > "$gs/planted.txt"
+"$SLICE/leak-check.sh" "$gn" files "$gs" > "$WORK/out" 2> "$WORK/hits"
+result "$([[ $? == 1 ]] && grep -qx 'hits: 1' "$WORK/out" && grep -q ' catalog#13$' "$WORK/hits" && echo 1 || echo 0)" \
+  "key named after a word only the dictionary holds, planted: the leak check fails"
 rm -r "$gn" "$gs"
 
 echo "planted" > "$WORK/scan/locked.txt"; chmod 000 "$WORK/scan/locked.txt"
@@ -406,19 +411,17 @@ shown() {
   perl -e '
     my ($names, $dict, $generic, $file) = @ARGV;
     sub norm { my $s = lc shift; $s =~ s/[_-]//g; return $s }
-    my (%dict, %allow);
+    my (%dict, %generic, %allow);
     open my $d, "<", $dict or die; while (<$d>) { chomp; $dict{lc $_} = 1 }
-    open my $g, "<", $generic or die; while (<$g>) { chomp; $dict{norm($_)} = 1 if length && !/^#/ }
+    open my $g, "<", $generic or die; while (<$g>) { chomp; $dict{norm($_)} = $generic{norm($_)} = 1 if length && !/^#/ }
     open my $al, "<", "$names/allow.txt" or die; while (<$al>) { chomp; $allow{norm($_)} = 1 if length }
-    # An ordinary word: as written or compared, or once a plural'"'"'s "s" or "es" or a
-    # key'"'"'s "id" is taken off.
+    # An ordinary word: as written or compared, or once a plural'"'"'s "s" or "es" is
+    # taken off; or a key named after a generic word.
     sub ordinary {
-      my @w = @_;
-      push @w, $1 if $_[1] =~ /^(.{3,})ids?$/;
-      for my $w (@w) {
+      for my $w (@_) {
         return 1 if $dict{$w} || ($w =~ /^(.{3,})s$/ && $dict{$1}) || ($w =~ /^(.{3,})es$/ && $dict{$1});
       }
-      return 0;
+      return ($_[1] =~ /^(.{3,})ids?$/ && $generic{$1}) ? 1 : 0;
     }
     open my $f, "<", $file or die; my $text = norm(do { local $/; <$f> } // "");
     for my $kind ("catalog", "profile", "private") {

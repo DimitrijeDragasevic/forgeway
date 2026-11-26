@@ -882,7 +882,8 @@ The rule compares text and names after lower-casing and removing `_` and `-`:
 > A name is an ordinary word when it, as written or compared, or the plural of one
 > (without a trailing "s" or "es", each tried, leaving at least 3 letters), is in
 > `/usr/share/dict/words` or in [`generic-words.txt`](generic-words.txt). A key named
-> after an ordinary word, that word followed by "id" or "ids", is ordinary too. No
+> after a word of `generic-words.txt`, that word followed by "id" or "ids", is
+> ordinary too; one named after a word only the dictionary holds is checked. No
 > other inflection is taken off, and otherwise only the whole name is looked up, so
 > an ordinary word joined to other letters stays checked.
 
@@ -893,7 +894,7 @@ rules an application needs no `leak_allow` entry for an ordinary word: the sampl
 list is empty, and the commit check passes with the real profile's latest names and
 its list emptied. `leak_allow` remains for a word the rules miss. What the rules let
 through is every name that is an ordinary word: a leaked name of that kind is not
-found. Of the real profile's latest names they check 970 of the 1,061 catalog names
+found. Of the real profile's latest names they check 987 of the 1,061 catalog names
 and 1 of the 11 path segments; the dictionary rule alone checked 995 and 4 with no
 allow list, and 989 and 2 with the profile's.
 
@@ -963,10 +964,10 @@ private list was filled.
   - a name planted in results, inside other letters, and a private name on the allow
     list (the leak check fails);
   - with an empty allow list: generic computing words in other spellings and as
-    plurals, an English plural in "es" and a key named after an English word (not
+    plurals, an English plural in "es" and a key named after a generic word (not
     checked, no hit); a distinctive name, a generic word joined to distinctive
-    letters, and an English word inflected other than as a plural, planted (the leak
-    check fails);
+    letters, an English word inflected other than as a plural, and a key named after
+    a word only the dictionary holds, planted (the leak check fails);
   - a name only in a file's name and only in a folder of its path (fails), the same
     folder excluded (no hit), and a name above the folder scanned (not read, no hit);
     a file reached a second time by a path that holds a name; a link whose own name
