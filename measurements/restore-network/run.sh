@@ -141,7 +141,54 @@ if [[ $status != Running ]]; then
   started_here=1
 fi
 stop_vm() { ((started_here)) && { echo "[run] stopping VM $VM"; limactl stop "$VM" >/dev/null 2>&1; }; true; }
-trap 'rm -f "$census_samples"; stop_vm' EXIT
+# No process run.sh started outlives it. The machine sampler (below) runs as a
+# process group of its own, so that one signal ends it with whatever it has
+# started (a census sample, a machine listing, its sleep), which would
+# otherwise run on and append to its files after the end. Every other process
+# below run.sh (a VM command in progress when a signal ends the run) is found
+# by its parent. Each gets TERM, and run.sh waits until all have gone (a zombie
+# counts as gone), for at most 10 s, then sends KILL to what is left. The
+# waits call /bin/sleep: in the simulation (vm/test_run_sim.py) a plain sleep
+# is the sampler's stand-in.
+sampler=''
+gone() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 0; [[ -z $s || $s == Z* ]]; }
+end_processes() { # PID...
+  local p i left=()
+  (($#)) || return 0
+  kill -TERM "$@" 2>/dev/null || true
+  for ((i = 0; i < 200; i++)); do
+    left=()
+    for p in "$@"; do gone "$p" || left+=("$p"); done
+    ((${#left[@]})) || return 0
+    /bin/sleep 0.05
+  done
+  kill -KILL "${left[@]}" 2>/dev/null || true
+}
+# The members of process group $1 (none when empty) and, with "tree", every
+# process below run.sh.
+run_processes() {
+  ps -A -o pid=,ppid=,pgid= | awk -v me=$$ -v g="${1:--}" -v tree="${2:-}" '
+    $3 == g {print $1}
+    {parent[$1] = $2}
+    END {
+      if (tree == "") exit
+      for (p in parent)
+        for (q = parent[p]; q != "" && q > 1; q = parent[q])
+          if (q == me) {print p; break}
+    }' | sort -u
+}
+# end_sampler [tree]: ends the sampler's group (and, with "tree", everything
+# else below run.sh) and waits for it.
+end_sampler() {
+  local pids
+  [[ -z $sampler ]] || kill -TERM -- "-$sampler" 2>/dev/null || true
+  pids=$(run_processes "$sampler" "${1:-}")
+  # shellcheck disable=SC2086 # one pid per word
+  end_processes $pids
+  [[ -z $sampler ]] || wait "$sampler" 2>/dev/null || true
+  sampler=''
+}
+trap 'end_sampler tree; rm -f "$census_samples"; stop_vm' EXIT
 
 vm sudo rm -rf "$GUEST_SRC" "$GUEST_OUT"
 vm mkdir -p "$GUEST_SRC" "$GUEST_OUT"
@@ -194,17 +241,18 @@ sample_machines() {
 }
 echo "[run] measuring (log: $STAGE/measure.log)"
 t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
+# set -m starts the sampler as a process group of its own (see end_sampler).
+set -m
 sample_machines &
 sampler=$!
-trap 'kill $sampler 2>/dev/null || true; rm -f "$census_samples"; stop_vm' EXIT
+set +m
 mrc=0
 vm sudo bash "$GUEST_SRC/vm/measure.sh" --out "$GUEST_OUT" ${MEASURE_ARGS[@]+"${MEASURE_ARGS[@]}"} 2>&1 |
   tee "$STAGE/measure.log" || mrc=$?
 t_end=$(date '+%Y-%m-%d %H:%M:%S') e_end=$(date +%s)
 sampler_alive=1
 kill -0 "$sampler" 2>/dev/null || sampler_alive=0
-kill "$sampler" 2>/dev/null || true
-wait "$sampler" 2>/dev/null || true
+end_sampler
 if ((mrc != 0)); then
   echo "[run] measure.sh exited $mrc (an error stopped the measurement)" >&2
   rc=1

@@ -114,6 +114,12 @@ def read(name):
 phase = {"measuring": "sample", "measured": "end"}.get(read("phase").strip(), "start")
 if os.environ.get("SIM_PS_FAILS") == phase:
     sys.exit("ps: stand-in failure")
+if os.environ.get("SIM_PS_SLOW") == phase:
+    # A sample that takes 3 s: its pid is written once it has started.
+    with open(os.path.join(sim, "slow_sample.part"), "w") as f:
+        f.write(f"{os.getpid()}\n")
+    os.rename(os.path.join(sim, "slow_sample.part"), os.path.join(sim, "slow_sample"))
+    time.sleep(3)
 if os.environ.get("SIM_PS_DIES") == phase:
     # Kill the census helper itself (its outermost process, not the subshell reading ps), before it prints anything.
     import subprocess
@@ -207,6 +213,7 @@ exit "${SIM_VERSIONS_RC:-0}"
 set -eu
 [[ $1 == --out ]] && out=$2 && shift 2
 echo "$*" >"$MF_SIM/measure_args"
+echo $$ >"$MF_SIM/measure_pid"
 echo measuring >"$MF_SIM/phase"
 for ((i = 0; i < 600; i++)); do
   [[ -e $MF_SIM/killed_sampler || $(cat "$MF_SIM/sample_lists" 2>/dev/null | wc -l) -ge 3 ]] && break
@@ -282,11 +289,13 @@ class RunSim(unittest.TestCase):
         (self.repo / "vm" / "__pycache__").mkdir()
         (self.repo / "vm" / "__pycache__" / "stale.pyc").write_text("untracked\n")
 
-    def run_sh(self, *args, **scenario):
+    def env(self, **scenario):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
                "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C"}
-        env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
-        p = subprocess.run([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
+        return env | {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
+
+    def run_sh(self, *args, **scenario):
+        p = subprocess.run([BASH, str(self.repo / "run.sh"), *args], env=self.env(**scenario), stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=120)
         self.out = p.stdout
         return p.returncode
@@ -382,6 +391,41 @@ class RunSim(unittest.TestCase):
     def test_a_sampler_that_died_rejects_the_run(self):
         rc = self.run_sh(kill_sampler=1)
         self.assert_rejected(rc, "the machine sampler died during the measurement")
+
+    def test_a_signal_during_a_census_sample_leaves_no_process_of_the_run(self):
+        # run.sh ended by TERM while the sampler's census sample (3 s here) and the measurement run. Killing only the
+        # sampler's shell left the sample, the census helper, the stand-in measure.sh and tee running after run.sh.
+        def tree(root):
+            rows = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True,
+                                  check=True).stdout.split()
+            parent = dict(zip(map(int, rows[::2]), map(int, rows[1::2])))
+            def below(p):
+                while p > 1:
+                    p = parent.get(p, 0)
+                    if p == root:
+                        return True
+                return False
+            return {p for p in parent if below(p)}
+        def alive(pid):
+            st = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+            return st.strip() != "" and not st.strip().startswith("Z")
+        with open(self.tmp / "out.txt", "w") as out:
+            p = subprocess.Popen([BASH, str(self.repo / "run.sh")], env=self.env(ps_slow="sample"), stdout=out,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        for _ in range(600):
+            if (self.sim / "slow_sample").exists() or p.poll() is not None:
+                break
+            time.sleep(0.05)
+        self.assertTrue((self.sim / "slow_sample").exists(), (self.tmp / "out.txt").read_text())
+        procs = tree(p.pid)
+        self.addCleanup(lambda: [os.kill(q, 9) for q in procs if alive(q)])
+        sample, measure = (int((self.sim / f).read_text()) for f in ("slow_sample", "measure_pid"))
+        self.assertLessEqual({sample, measure}, procs, "the scenario did not reach a sample during the measurement")
+        os.kill(p.pid, 15)
+        p.wait(timeout=30)
+        self.assertEqual(sorted(q for q in procs if alive(q)), [], "processes of the run outlived it")
+        self.assertNotEqual(p.returncode, 0)
 
     def test_a_gap_between_samples_rejects_the_run(self):
         # Every clock reading 100 s after the last: fewer samples than the run's length calls for.
