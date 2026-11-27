@@ -19,7 +19,7 @@
 # VM is not the code hashed on the host, before or after the bench; 8 the
 # output could not be copied out of the VM; 7 the bench did not finish (an
 # exit status other than 0 or 1, or no summary.json); 6 the output names the
-# local user; 9 (a full run only) the census found a virtual machine new since
+# local user or the host's time zone; 9 (a full run only) the census found a virtual machine new since
 # the start, the other virtual machines over its CPU limit, or a census sample
 # that failed. When more than one applies, the first in that order is given.
 # With 3 to 9 the output is kept in results*.incoming/, not results*/.
@@ -272,24 +272,31 @@ if { [ "$status" != 0 ] && [ "$status" != 1 ]; } || [ ! -f "$STAGE/summary.json"
   exit 7
 fi
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's). Every .tar.gz, wherever it is, is searched
-# whole once decompressed: member headers (owner names, member names) as well
-# as contents. An archive that cannot be read counts as naming the user; an
-# archive inside an archive is not opened (the bench writes none). grep -c
-# reads its whole input: grep -q would stop at the first match and fail the
-# decompressor with SIGPIPE, which pipefail would turn into "not found".
-user=$(id -un)
-named=$(cd "$STAGE" && grep -rliF -- "$user" . || true)
+# VM's user after the host's) nor the host's time zone, whole or its city part
+# alone (Lima gives the guest the host's zone; a zone is recorded only as a UTC
+# offset). A host in UTC has no zone name to hide. Every .tar.gz, wherever it
+# is, is searched whole once decompressed: member headers (owner names, member
+# names) as well as contents. An archive that cannot be read counts as naming
+# them; an archive inside an archive is not opened (the bench writes none).
+# grep -c reads its whole input: grep -q would stop at the first match and
+# fail the decompressor with SIGPIPE, which pipefail would turn into "not found".
+names=(-e "$(id -un)")
+zone=$(readlink /etc/localtime | sed 's|.*zoneinfo/||' || true)
+case "$zone" in
+  "" | UTC | Etc/UTC) ;;
+  *) names+=(-e "$zone" -e "${zone##*/}") ;;
+esac
+named=$(cd "$STAGE" && grep -rliF "${names[@]}" . || true)
 while IFS= read -r -d '' t; do
   if ! tar -tzf "$t" >/dev/null 2>&1; then
     named="$named ./${t#"$STAGE"/} (unreadable)"
     continue
   fi
-  n=$(gzip -dc "$t" | grep -caiF -- "$user" || true)
+  n=$(gzip -dc "$t" | grep -caiF "${names[@]}" || true)
   [ "${n:-0}" = 0 ] || named="$named ./${t#"$STAGE"/}"
 done < <(find "$STAGE" -name '*.tar.gz' -print0)
 if [ -n "$named" ]; then
-  echo "the output names the local user; $KEPT:" $named >&2
+  echo "the output names the local user or the host's time zone; $KEPT:" $named >&2
   exit 6
 fi
 # The census, last: what ran beside the bench. A quick run only records it.

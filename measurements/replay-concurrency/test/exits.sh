@@ -29,7 +29,9 @@
 #           inside an archive in a subdirectory, at the start of an archive of
 #           8 MB, and only as the owner in an archive's member headers
 #           (control: bench.py's owner filter -> 0), with the paths named
-#           relative to the staging directory
+#           relative to the staging directory; and the host's time zone
+#           name, whole or its city alone, in a file or an archive (control:
+#           a UTC offset -> 0)
 #   exit 9  a full run with another virtual machine over the census's CPU
 #           limit, one that appeared during the run, or a census sample that
 #           failed (controls: the same machine idle -> 0, and a quick run with
@@ -225,7 +227,7 @@ expect "control: a failed check with summary.json accepted" 1 "$s" $?
 # pipe buffer (a reader that stops at the first match ends tar with SIGPIPE).
 run user "$done; id -un > ~/rc/out/who.txt" --quick
 s=$?
-staged_only "$tmp/vm-user" && grep -q "user; output kept in results-quick.incoming/, not in results-quick/: ./who.txt$" "$tmp/out-user"
+staged_only "$tmp/vm-user" && grep -q "time zone; output kept in results-quick.incoming/, not in results-quick/: ./who.txt$" "$tmp/out-user"
 expect "output naming the local user rejected" 6 "$s" $?
 run user-tar "$done; mkdir ~/w && id -un > ~/w/who.txt && tar -C ~/w -czf ~/rc/out/recordings.tar.gz who.txt" --quick
 s=$?
@@ -243,6 +245,36 @@ run user-badtar "$done; echo not gzip > ~/rc/out/recordings.tar.gz" --quick
 s=$?
 staged_only "$tmp/vm-user-badtar" && grep -q ": ./recordings.tar.gz (unreadable)$" "$tmp/out-user-badtar"
 expect "unreadable archive rejected as possibly naming the local user" 6 "$s" $?
+
+# exit 6 also for the host's time zone name, whole or its city part alone in
+# another case, in a file or inside an archive; a UTC offset is accepted
+# (control). A host in UTC has no zone name, so these arms need another zone.
+# The bench commands read the names from files: RC_TEST_BENCH takes no single
+# quotes, and this keeps the names out of the commands run.sh logs.
+zone=$(readlink /etc/localtime | sed 's|.*zoneinfo/||')
+printf '%s\n' "$zone" > "$tmp/zone-name"
+printf '%s\n' "${zone##*/}" | tr '[:lower:]' '[:upper:]' > "$tmp/zone-city"
+case "$zone" in
+  "" | UTC | Etc/UTC) echo "FAIL the zone arms need a host time zone other than UTC"; failed=1 ;;
+  *)
+    run zone "$done; cat $tmp/zone-name > ~/rc/out/versions.txt" --quick
+    s=$?
+    staged_only "$tmp/vm-zone" && grep -q "time zone; output kept in results-quick.incoming/, not in results-quick/: ./versions.txt$" "$tmp/out-zone"
+    expect "output naming the host's time zone rejected" 6 "$s" $?
+    run zone-city "$done; cat $tmp/zone-city > ~/rc/out/versions.txt" --quick
+    s=$?
+    staged_only "$tmp/vm-zone-city" && grep -q ": ./versions.txt$" "$tmp/out-zone-city"
+    expect "output naming only the city of the host's time zone, in another case, rejected" 6 "$s" $?
+    run zone-tar "$done; mkdir ~/w && cp $tmp/zone-name ~/w/pg.jsonl && tar -C ~/w -czf ~/rc/out/recordings.tar.gz pg.jsonl" --quick
+    s=$?
+    staged_only "$tmp/vm-zone-tar" && grep -q ": ./recordings.tar.gz$" "$tmp/out-zone-tar"
+    expect "output naming the host's time zone inside an archive rejected" 6 "$s" $?
+    run zone-offset "$done; date +%z > ~/rc/out/versions.txt; echo TimeZone UTC >> ~/rc/out/versions.txt" --quick
+    s=$?
+    c=1
+    if [ -e "$tmp/vm-zone-offset/results-quick/versions.txt" ] && [ ! -e "$tmp/vm-zone-offset/results-quick.incoming" ]; then c=0; fi
+    expect "control: a UTC offset and the UTC zone accepted" 0 "$s" "$c" ;;
+esac
 
 # The recordings archive as bench.py writes it (tarfile.add), where the user's
 # name is only in the member headers' owner fields: without bench.py's filter

@@ -25,6 +25,19 @@ fi
   sudo -u postgres psql -qc "CREATE ROLE bench LOGIN"
 [ "$(sudo -u postgres psql -qtAc "SELECT 1 FROM pg_database WHERE datname='bench'")" = 1 ] ||
   sudo -u postgres psql -qc "CREATE DATABASE bench OWNER bench"
+
+# UTC in the guest and in PostgreSQL. Lima gives the guest the host's zone
+# name, PostgreSQL takes it at install and reports its zone to every client,
+# and the recordings keep that report; results record no zone name. Set on
+# every run because Lima may set the zone again at boot. bench.py refuses to
+# start if either is not UTC (analysis.zone_problems).
+[ "$(readlink -f /etc/localtime)" = /usr/share/zoneinfo/Etc/UTC ] || sudo timedatectl set-timezone Etc/UTC
+if [ "$(sudo -u postgres psql -qtAc "SHOW timezone")" != UTC ] ||
+   [ "$(sudo -u postgres psql -qtAc "SHOW log_timezone")" != UTC ]; then
+  sudo -u postgres psql -qc "ALTER SYSTEM SET timezone = 'UTC'"
+  sudo -u postgres psql -qc "ALTER SYSTEM SET log_timezone = 'UTC'"
+  sudo -u postgres psql -qtAc "SELECT pg_reload_conf()" >/dev/null
+fi
 psql -h 127.0.0.1 -U bench bench -qc "
 CREATE TABLE IF NOT EXISTS orders (
   seq bigserial PRIMARY KEY, order_id text NOT NULL, customer text NOT NULL, item text NOT NULL,

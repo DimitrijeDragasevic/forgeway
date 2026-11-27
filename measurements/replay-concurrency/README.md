@@ -251,7 +251,10 @@ the tracked files of this directory except `results/` and `README.md` into
 SHA-256 as on the host, provisions and builds inside the VM
 (`vm/provision.sh`), runs `vm/bench.py` detached there, checks the hash again,
 copies the output back and stops the VM. Nothing is installed on the host,
-which is kept awake with `caffeinate`.
+which is kept awake with `caffeinate`. Lima gives the guest the host's time
+zone, and PostgreSQL reports its zone to every client, which the recordings
+keep, so `vm/provision.sh` sets the guest and PostgreSQL to UTC on every run,
+and `bench.py` stops with exit 7 before any run if either is not UTC.
 
 A full run needs mains power, no uncommitted change in this directory or in
 the census helper `../lib/vm-census.sh`, and a first census sample of the
@@ -268,9 +271,11 @@ process group is stopped, exit 4), the code in the VM still hashes as on the
 host (exit 5), the output was copied out of the VM in full (exit 8), the bench
 finished (exit 7: it exited with a status other than 0 or 1, as `bench.py`
 does with 7 on an uncaught error, or left no `summary.json`, which it writes
-last), and nothing in it names the local user (exit 6; every `.tar.gz` in it,
+last), and nothing in it names the local user or the host's time zone, whole
+or its city part alone, in any case (exit 6; a zone is recorded only as a UTC
+offset, and a host in UTC has no zone name to look for; every `.tar.gz` in it,
 at any depth, is searched whole once decompressed, member headers (owner and
-member names) included, and one that cannot be read counts as naming the user;
+member names) included, and one that cannot be read counts as naming them;
 `bench.py` writes its archive with no owner name. An archive inside an archive
 is not opened, and the bench writes none), and, in a full run, the census
 found no virtual machine that was not running at the start, no sample interval
@@ -286,7 +291,7 @@ Output, in `results/`:
 | file | what it holds |
 |---|---|
 | `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the census helper's hash, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
-| `versions.txt` | kernel, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, and the DWARF offsets the tracer used |
+| `versions.txt` | kernel, the guest's UTC offset, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, and the DWARF offsets the tracer used |
 | `runs.jsonl` | one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
 | `summary.json` | per arm: Job 1 the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
 | `failures.json` | the failed checks (empty when none) |
@@ -331,6 +336,9 @@ that sample behind.
   feed the checks stand-in values for them.
 - The hash check before the bench (exit 5 before anything runs) is exercised
   only in the VM; `test/exits.sh` covers the check after the bench.
-- A user name inside an archive inside an archive (exit 6 opens one level).
+- A user name or zone name inside an archive inside an archive (exit 6 opens
+  one level).
+- Setting the guest and PostgreSQL to UTC is exercised only in the VM; the
+  offline tests cover the check `bench.py` makes of it.
 - Whether a reconnect within a load run succeeds while its four-tuple is in
   `TIME_WAIT`: the kernel decides, and a failure shows only as a load error.
