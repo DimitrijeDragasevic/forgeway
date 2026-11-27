@@ -4,7 +4,8 @@
 #   (none)    the full run: 100 runs per page per variant, output in results/ (committed)
 # There is no repeat mode: a later series is checked against results/ with harness/compare.js (README).
 # A run is accepted only when every step and every check passed, the host did not sleep during it, and its output
-# names no host user, host or home directory; a full run
+# names no host user, host or home directory, and not the host's time zone or its city when the zone names a place
+# (the leak check, which must itself run); a full run
 # also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at its end,
 # and when every one of those listings succeeded; and when the census of the Virtualization.framework virtual
 # machines on the host (../lib/vm-census.sh, at the start, with each sample and at the end) found no new one and the
