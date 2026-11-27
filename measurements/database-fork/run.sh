@@ -148,7 +148,8 @@ private_hits() { # $1: a directory; prints "<file>: <pattern number>" for each p
   # "<file>: unreadable" for a file it cannot read, and "pattern N: could not be read" for a pattern it could not learn.
   # 1 the user name (host and guest), 2 the host's LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name,
   # whole or its city part alone (a zone is recorded only as a UTC offset; a UTC zone names no place and is not scanned).
-  # Every file is read as text (grep -a) and without regard to case. The patterns are read once, before the file list:
+  # Every file is read as text (grep -a), without regard to case, and in the C locale: in a UTF-8 one, macOS grep
+  # misses a pattern after a byte that is not UTF-8 on the same line. The patterns are read once, before the file list:
   # sh_vm (limactl shell) passes its stdin into the VM, so inside the loop it would take the rest of the list.
   local hu gu hn zone city f n p
   hu=$(id -un); gu=$(sh_vm id -un < /dev/null 2>/dev/null); hn=$(scutil --get LocalHostName 2>/dev/null)
@@ -163,7 +164,7 @@ private_hits() { # $1: a directory; prints "<file>: <pattern number>" for each p
     [ -r "$1/$f" ] || { echo "$f: unreadable"; continue; }
     n=1
     for p in "$hu|$gu" "$hn" "/Users/" "/home/" "$zone|$city"; do
-      printf '%s\n' "$p" | tr '|' '\n' | grep . | grep -qaiFf - "$1/$f" && echo "$f: $n"
+      printf '%s\n' "$p" | tr '|' '\n' | grep . | LC_ALL=C grep -qaiFf - "$1/$f" && echo "$f: $n"
       n=$((n + 1))
     done
   done 3< <(cd "$1" && find . -type f | LC_ALL=C sort)

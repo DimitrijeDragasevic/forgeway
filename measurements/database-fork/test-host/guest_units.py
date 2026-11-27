@@ -817,22 +817,25 @@ def oom_line(pid=4242, at=None):
 
 class SeriesEnv:
     """A snap series on stand-ins: forks that answer at once; the kernel kills a process at fork `kill_at`'s verify
-    (in the verify pass), or inside fork 1's measure (kill_at=0), and the read loses its server unless `silent`; or
+    (in the verify pass), or inside fork 1's measure (kill_at=0; at its object count, after the source's hash, with
+    kill_late), and the read loses its server unless `silent`; or
     while fork `kill_making` is made, outside any read; the
     kernel log then holds the kill (with oom=True), after any `early` lines; MemAvailable mem(forks made), with a fall
     to `dip` inside fork 1's first object count until the 100 ms sampling has read it; the source can restart
     (`src_restarted`) or answer another row-count hash after fork 1's measure (`src_hash`)."""
     def __init__(self, series_max=3, mem=lambda n: 4 * GB, kill_at=None, silent=False, oom=True, early="", dip=None,
-                 src_restarted=False, src_hash="h", kill_making=None):
+                 src_restarted=False, src_hash="h", kill_making=None, kill_late=False):
         self.made, self.dropped, self.started, self.kernel_reads = 0, [], [], 0
         self.measured = self.killed = self.dipping = False
         self.sampled = threading.Event()
         self.mem, self.kill_at, self.silent, self.oom, self.early, self.dip = mem, kill_at, silent, oom, early, dip
-        self.src_restarted, self.src_hash, self.kill_making = src_restarted, src_hash, kill_making
+        self.src_restarted, self.src_hash, self.kill_making, self.kill_late = src_restarted, src_hash, kill_making, kill_late
         env = self
         class Held:
+            def __init__(self):
+                self.before_kill = not env.killed       # a connection made after the restart answers
             def execute(self, sql):
-                if env.src_restarted and env.killed:
+                if env.src_restarted and env.killed and self.before_kill:
                     raise LostServer("terminating connection because of crash of another server process")
             def close(self):
                 pass
@@ -876,6 +879,8 @@ class SeriesEnv:
         return "h"
 
     def structure(self, t):
+        if t.name != "source" and t.n == 1 and self.kill_late and not self.measured:
+            self.kill()
         if t.name != "source" and t.n == 1 and self.dip is not None and not self.measured:
             self.dipping = True
             self.sampled.wait(5)      # until the sampling thread has read the fall
@@ -995,13 +1000,43 @@ report("a kill in the verify pass keeps what had stopped the forking in the note
        and f"; forking had stopped on: limit: memory: MemAvailable {F - 1} bytes" in made, repr(made))
 
 # (e) the source hit by the oom-kill stops the run: its held connection lost, or its row-count hash changed
-for why, env, want in (("its connection held since fork 1 is lost", dict(src_restarted=True), "a connection held to it since fork 1 was lost"),
+for why, env, want in (("its connection held since the series began is lost", dict(src_restarted=True),
+                        "a connection held to it since the series began was lost"),
                        ("its row-count hash changed", dict(src_hash="other"), "its row-count hash differs")):
     e = SeriesEnv(series_max=3, kill_at=2, **env)
     raised = e.run()
     report(f"an oom-kill that hit the source ({why}) stops the run",
            isinstance(raised, C.Stop) and "the source was hit by the oom-kill found at the verify of fork 2" in str(raised)
            and want in str(raised), repr(raised))
+
+# the source restarted by a kill while fork 1 is made, before any read: the connection held from the series' start
+# is lost, which one made after the restart would not show
+e = SeriesEnv(series_max=3, kill_making=1, src_restarted=True)
+raised = e.run()
+report("an oom-kill that restarts the source before fork 1's measure stops the run (its connection is held from the "
+       "series' start)", isinstance(raised, C.Stop) and "since the series began was lost" in str(raised), repr(raised))
+
+# a kill late in fork 1's measure, after the source's row-count hash was read: that hash is compared
+e = SeriesEnv(series_max=3, kill_at=None, kill_late=True)
+raised = e.run()
+made = note_of(series_rows("forks_made"))
+report("an oom-kill after the source's hash was read in fork 1's measure compares the source with that hash",
+       raised is None and made is not None and "the source answered with its row-count hash unchanged" in made,
+       f"raised {raised!r}; note {made!r}")
+
+# the independence statements on a server that is lost: the error reaches the caller (the safety net), it is not a
+# failed marker (independent = 0, which fails the subject)
+class LostQ:
+    db = "bench"
+    class server:
+        @staticmethod
+        def q(*a):
+            raise LostServer("server closed the connection unexpectedly")
+try:
+    got = C.independent(LostQ, LostQ, "t")
+except Exception as ex:
+    got = ex
+report("the independence statements on a lost server raise its error to the caller", isinstance(got, LostServer), repr(got))
 
 # (c) the limit: fork k is refused exactly when MemAvailable < floor + the forks to verify with k forks x the drop
 lim = SeriesEnv().b

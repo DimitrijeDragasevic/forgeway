@@ -102,7 +102,8 @@ full reject-sleep 3 MF_STUB_SLEEP=1 -- --sizes "1gb 10gb" --no-dump &&
   { has "REJECTED (the host slept during the run)"; sentinel
     ! grep -q "== pgbench-10gb" "$FP/$CASE.out" && ok "$CASE: no further subject runs after a sleep" || bad "$CASE: ran on after a sleep"; }
 full reject-sleep-log-unreadable 3 MF_STUB_LOG_FAIL=1 -- --sizes 1gb --no-dump && { has "REJECTED (the sleep log could not be read)"; sentinel; }
-full reject-private-patterns-and-battery-id 3 MF_STUB_PLANT=1 -- --sizes 1gb --no-dump && {
+# in a UTF-8 locale, as on a Mac, where grep misses a pattern after a byte that is not UTF-8 (p4.txt has two)
+full reject-private-patterns-and-battery-id 3 MF_STUB_PLANT=1 LC_ALL=en_US.UTF-8 -- --sizes 1gb --no-dump && {
   Z=$(readlink /etc/localtime); Z=${Z##*/}
   case $Z in UTC|UCT|GMT*|Universal|Zulu) P5= ;; *) P5=", p5-city.txt: 5, p5-zone.txt: 5" ;; esac   # a UTC host has no zone name to plant
   has "REJECTED (the private-pattern scan found (p1-guest.txt: 1, p1.txt: 1, p2.txt: 2, p3.txt: 3, p4.txt: 4$P5); a result file contains the battery id)"

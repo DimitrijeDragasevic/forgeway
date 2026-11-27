@@ -100,7 +100,7 @@ class OomGuard:
         try:
             C.rowcount_hash(f.target)
             low.append(C.mem_available())
-            want = C.rowcount_hash(self.src)
+            self.want = C.rowcount_hash(self.src)     # kept at once: a later read may lose its server
             low.append(C.mem_available())
             for t in (f.target, self.src):
                 C.structure(t)
@@ -108,7 +108,7 @@ class OomGuard:
         finally:
             done.set()
             th.join()
-        self.want, self.drop = want, max(low[0] - min(low), 0)
+        self.drop = max(low[0] - min(low), 0)
         self.b.rec(*self.where, "verify_mem_drop_bytes", self.drop, "bytes",
                    f"largest fall of MemAvailable while verifying fork 1 ({len(low)} samples, every {MEM_SAMPLE_S} s and "
                    f"after each read)", k=1)
@@ -149,7 +149,7 @@ class OomGuard:
         try:
             self.held.execute("SELECT 1")
         except psycopg.Error:
-            raise C.Stop(hit + "a connection held to it since fork 1 was lost (the server restarted)")
+            raise C.Stop(hit + "a connection held to it since the series began was lost (the server restarted)")
         try:
             h = C.rowcount_hash(self.src)
         except psycopg.Error:
@@ -878,7 +878,8 @@ class Bench:
     def series(self, method, mode, rep):
         exp = f"series_{mode}"
         self.prep()
-        forks, parent, parent_fork, stop, guard, verified, since = [], self.srcT, None, None, None, 0, time.time()
+        forks, parent, parent_fork, stop, verified, since = [], self.srcT, None, None, 0, time.time()
+        guard = self.oom_guard(self.srcT, method, exp, rep, since) if mode == "fan_running" else None
         try:
             for k in range(1, self.p["series_max"] + 1):
                 stop = self.limit(method, mode, k, guard.drop if guard else None)
@@ -895,8 +896,7 @@ class Bench:
                     break
                 self.rec(method, exp, rep, "time_to_answer_ms", ms(el), "ms", "", k=k)
                 forks.append(f)
-                if mode == "fan_running" and k == 1:
-                    guard = self.oom_guard(self.srcT, method, exp, rep, since)
+                if guard and k == 1:
                     guard.run(lambda: guard.measure(f), "fork 1's verify reads, right after it was made", 1, 1)
                     if guard.stop:
                         break
@@ -930,7 +930,7 @@ class Bench:
                     for x in (f, p):
                         if x is not None and x.method in CLUSTER_METHODS and not (mode == "chain" and x is forks[-1]):
                             self.stop_fork(x)
-            if guard and guard.stop is None:
+            if guard and guard.stop is None and guard.drop is not None:
                 guard.after(n)
             self.rec(method, exp, rep, "forks_made", n, "forks", self.series_note(stop, n, guard, verified), k=n)
         finally:

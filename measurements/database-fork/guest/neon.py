@@ -392,7 +392,8 @@ class NeonEnv:
         exp = f"series_{mode}"
         src = self.new_source(b)
         self.connect(src)
-        forks, parent, stop, guard, verified, since = [], src, None, None, 0, time.time()
+        forks, parent, stop, verified, since = [], src, None, 0, time.time()
+        guard = b.oom_guard(src.target, "neon", exp, rep, since) if mode == "fan_running" else None
         try:
             for k in range(1, self.p["series_max"] + 1):
                 stop = b.limit("neon", mode, k, guard.drop if guard else None)
@@ -407,8 +408,7 @@ class NeonEnv:
                     break
                 b.rec("neon", exp, rep, "time_to_answer_ms", ms(el), "ms", "", k=k)
                 forks.append(f)
-                if mode == "fan_running" and k == 1:
-                    guard = b.oom_guard(src.target, "neon", exp, rep, since)
+                if guard and k == 1:
                     guard.run(lambda: guard.measure(f), "fork 1's verify reads, right after it was made", 1, 1)
                     if guard.stop:
                         break
@@ -441,7 +441,7 @@ class NeonEnv:
                     verified += guard.run(check, f"the verify of fork {k} with {n} forks running", k, n)
                     if guard.stop:
                         break
-            if guard and guard.stop is None:
+            if guard and guard.stop is None and guard.drop is not None:
                 guard.after(n)
             b.rec("neon", exp, rep, "forks_made", n, "forks", b.series_note(stop, n, guard, verified), k=n)
         finally:

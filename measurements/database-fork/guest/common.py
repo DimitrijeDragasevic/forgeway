@@ -321,6 +321,8 @@ def independent(fork, parent, tag):
         parent.server.q(parent.db, "INSERT INTO fork_marker VALUES (%s) RETURNING 1", (f"parent-{tag}",))
         cnt = lambda t, s: t.server.q(t.db, "SELECT count(*) FROM fork_marker WHERE tag = %s", (s,))
         pattern = f"{cnt(parent, f'fork-{tag}')}{cnt(fork, f'parent-{tag}')}{cnt(fork, f'fork-{tag}')}{cnt(parent, f'parent-{tag}')}"
+    except psycopg.OperationalError:
+        raise           # a lost server is the caller's to judge (OomGuard: an oom-kill), not a failed marker
     except psycopg.Error as e:
         return f"query failed: {e.diag.message_primary}"
     return "ok" if pattern == "0011" else f"marker pattern {pattern}, expected 0011"
