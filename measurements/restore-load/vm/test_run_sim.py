@@ -852,16 +852,31 @@ class Stopping(Sim):
         self.assertTrue((self.stage() / "load.jsonl").exists())
         self.assertFalse((self.repo / "quick-results").exists())
 
-    def test_the_sampler_ends_on_the_runs_stop_when_the_run_started_with_term_ignored(self):
-        # An ignored signal is inherited and bash cannot trap it again, so the sampler would ignore the TERM the
-        # run ends it with, and the run would wait for it for ever. The sampler sleeps 30 s for a stand-in 0.1 s, so
-        # the whole run takes seconds; one that has to be killed after the timeout fails.
+    def run_with_term_ignored(self, **scenario):
+        """A quick run started with TERM ignored, which must end on its own within the time a run takes here.
+
+        An ignored signal is inherited and bash cannot trap it again, so a process that run.sh ends with TERM and
+        then waits for would ignore it, and the run would wait for ever. The sampler sleeps 30 s for a stand-in
+        0.1 s, so the whole run takes seconds; one that has to be killed after the timeout fails."""
         t0 = time.monotonic()
-        rc = self.run_sh("--quick", timeout=60, term_ignored=True)
+        rc = self.run_sh("--quick", timeout=60, term_ignored=True, **scenario)
         self.assertEqual(rc, 0, self.out)
         self.assertLess(time.monotonic() - t0, 45)
-        self.assertIn("  host CPU busy: ", (self.repo / "quick-results" / "lima-machines-during-run.txt").read_text())
         self.assert_nothing_left_running()
+
+    def test_the_sampler_ends_on_the_runs_stop_when_the_run_started_with_term_ignored(self):
+        # The run waits for the sampler once the measurement has finished. The steps' top fails at once here, so
+        # no watcher is left to end and only the sampler's wait can hold the run up.
+        self.run_with_term_ignored(top_fails=1)
+        self.assertIn("\nsample ", "\n" + (self.repo / "quick-results" / "lima-machines-during-run.txt").read_text())
+
+    def test_the_step_watcher_ends_on_the_steps_end_when_the_run_started_with_term_ignored(self):
+        # The run ends each step's top watcher and waits for it before the next step; every step's busy share
+        # comes from it. Every run also has a sampler, so this needs the sampler to end too.
+        self.run_with_term_ignored()
+        busy = [h["busy_pct"] for h in self.records("host_cpu", self.repo / "quick-results")]
+        self.assertEqual(len(busy), 10)
+        self.assertTrue(all(b and set(b) == {15.0} for b in busy), busy)
 
     def test_a_failed_beside_step_stops_its_load_and_the_load_vms(self):
         rc = self.run_sh("--quick", series_fails_at="beside cpu-4 1")
