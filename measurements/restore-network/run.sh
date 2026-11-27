@@ -354,8 +354,9 @@ done
 limactl copy -r "$VM:$GUEST_OUT/criu-logs" "$STAGE/" || { echo "[run] criu-logs/ is missing in the VM" >&2; rc=1; }
 # The output is committed, so it must not name the local user (Lima names the
 # VM's user after the host's, and that user's home, /home/<user>.guest), the
-# host, a path on the host or under a home directory, nor carry the battery's
-# id. Only the names of the files that match are printed, never the match.
+# host or its time zone, a path on the host or under a home directory, nor
+# carry the battery's id. Only the names of the files that match are printed,
+# never the match.
 leak() { # WHAT GREP-ARGS...
   local what=$1 files r=0
   shift
@@ -374,6 +375,21 @@ if host=$(scutil --get LocalHostName 2>/dev/null) && [[ -n $host ]]; then
   leak "the host name" -iF -- "$host"
 else
   echo "[run] the host's LocalHostName could not be read, so the output was not checked for it" >&2
+  rc=1
+fi
+# The host's time zone, whole and as its city part alone (a city written with
+# "_" is also looked for with a space); the output may give a zone only as a
+# UTC offset. A zone without a city part (UTC, Etc/...) is checked whole.
+tz=$(readlink /etc/localtime 2>/dev/null) || tz=''
+tz=${tz##*zoneinfo/}
+if [[ -n $tz && $tz != /* ]]; then
+  leak "the host's time zone" -iF -- "$tz"
+  city=${tz##*/}
+  if [[ $city != "$tz" && $tz != Etc/* ]]; then
+    leak "the host's time zone city" -iF -e "$city" -e "${city//_/ }"
+  fi
+else
+  echo "[run] the host's time zone could not be read, so the output was not checked for it" >&2
   rc=1
 fi
 leak "a path under /Users/" -F -- /Users/

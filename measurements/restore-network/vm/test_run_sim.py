@@ -406,12 +406,17 @@ class RunSim(unittest.TestCase):
         rc = self.run_sh(kill_sampler=1)
         self.assert_rejected(rc, "the machine sampler died during the measurement")
 
-    def test_output_naming_the_user_the_host_a_home_path_or_the_battery_is_rejected(self):
+    def test_output_naming_the_user_the_host_its_time_zone_a_home_path_or_the_battery_is_rejected(self):
         # Every matching file is named, and only its name is printed, not the text that matched.
         host = subprocess.run(["/usr/sbin/scutil", "--get", "LocalHostName"], capture_output=True, text=True,
                               check=True).stdout.strip()
         user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+        zone = os.readlink("/etc/localtime").split("zoneinfo/", 1)[1]
+        city = zone.rsplit("/", 1)[-1]
+        self.assertNotEqual(city, zone, "the host's zone has no city part, so the city case cannot be shown")
         for leak, what in [(f"/x/{user.upper()}/y", "the local user name"), (f"{host.lower()}.local", "the host name"),
+                           (f"tz {zone}", "the host's time zone"),
+                           (f"in {city.replace('_', ' ').lower()} at noon", "the host's time zone city"),
                            ("/Users/someone/x", "a path under /Users/"), ("/home/someone.guest/x", "a path under /home/"),
                            ("InternalBattery-0", "the battery's id")]:
             with self.subTest(what=what):
