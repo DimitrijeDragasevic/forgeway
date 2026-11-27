@@ -144,7 +144,7 @@ A full run takes about 12 to 13.5 minutes longer than the steps alone, for the r
 - It copies the tracked files of this directory, except `results/` and this README, into each VM, and checks a SHA-256 over them inside it.
 - It runs `vm/setup.sh`, `vm/versions.sh`, `vm/measure.sh`, `vm/load.py` and `vm/summarize.py`, and holds the Mac awake with `caffeinate -i`.
 
-**Which machines it stops.** An `EXIT` trap stops every load that is still running, then every VM this run started, and only those. It does this on success, on a failed step, and on an interrupt (`INT`, `TERM`, `HUP`). Once the cleanup has begun it ignores those signals, so a second interrupt cannot cut it short. A VM that was already running when the run began is never stopped. The load VMs are left in place, stopped, and are not deleted.
+**Which machines it stops.** An `EXIT` trap stops every load that is still running, then every VM this run started, and only those. It does this on success, on a failed step, and on an interrupt (`INT`, `TERM`, `HUP`). Once the cleanup has begun it ignores those signals, so a second interrupt cannot cut it short. A signal that was already ignored when `run.sh` started cannot be trapped, so it does not end the run: `INT` for a run started with `&` from a script, `HUP` for one started under `nohup`. Send such a run `TERM`. A VM that was already running when the run began is never stopped. The load VMs are left in place, stopped, and are not deleted.
 
 To delete them and their disks, the owner runs:
 
@@ -225,7 +225,7 @@ To recompute the summary and the plots without measuring again, run `python3 vm/
 - `load.py` on a made-up `/proc`, and the residency check's decisions on made-up page counts and file owners;
 - the step-order shuffle: consecutive seeds give unrelated orders;
 - `lib.sh`;
-- `run.sh` under stand-ins for Lima, the `ps` and `lsof` the census reads and its clock (`perl`), `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, the census's verdicts, when it samples and the gaps between its samples, and which machines and loads are stopped, including on a second interrupt during the cleanup.
+- `run.sh` under stand-ins for Lima, the `ps` and `lsof` the census reads and its clock (`perl`), `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, the census's verdicts, when it samples and the gaps between its samples, and which machines and loads are stopped, including on a second interrupt during the cleanup. The simulation starts `run.sh` with `INT`, `TERM` and `HUP` at their defaults, so its interrupts land however the suite itself was started.
 
 It also runs the census helper's tests (`../lib/test-vm-census.sh`). When Go is installed, it also runs `gofmt`, `go vet` and `go test` of the two Go modules, including the probe's reading at the first answer. It starts no VM, Firecracker or load.
 

@@ -406,6 +406,14 @@ def shuffled(seeds, words):
     return [line.split() for line in out.stdout.splitlines()]
 
 
+def as_from_a_terminal():
+    """Sets the signals run.sh traps back to their default in the child, before run.sh starts. This suite may have
+    been started with some of them ignored (INT by a script's &, HUP by nohup), the child would inherit that, and
+    bash cannot trap a signal that was ignored when it started."""
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, signal.SIG_DFL)
+
+
 class Shuffle(unittest.TestCase):
     """run.sh's shuffle, alone: the repeats' seeds are consecutive, so their
     orders must not follow from each other."""
@@ -487,7 +495,8 @@ class Sim(unittest.TestCase):
                "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C", "ORDER_SEED": str(SEED)}
         env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
         p = subprocess.Popen([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                             preexec_fn=as_from_a_terminal)
         (self.sim / "runpid").write_text(f"{p.pid}\n")
         try:
             self.out, _ = p.communicate(timeout=timeout)
@@ -830,6 +839,10 @@ class Stopping(Sim):
         self.assertEqual(self.census_left(), [], "the census samples were left")
 
     def test_an_interrupt_stops_the_load_and_every_vm_the_run_started(self):
+        # As when this suite is started with & from a script (INT ignored), under nohup (HUP ignored) or by a parent
+        # that ignores TERM: run.sh is still started as from a terminal, so each signal still ends the run.
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, s, signal.signal(s, signal.SIG_IGN))
         for sig, code in (("INT", 130), ("TERM", 143), ("HUP", 129)):
             with self.subTest(sig):
                 shutil.rmtree(self.sim / "active", True)
