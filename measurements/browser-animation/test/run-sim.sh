@@ -131,6 +131,9 @@ if [ -e $STUB/psdie ]; then  # kill the census helper itself (its outermost proc
   while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && c=$(/bin/ps -o command= -p "$pp") && grep -q vm-census.sh <<<"$c"; do p=$pp; done
   kill -KILL "$p"; exit 1
 fi
+if [ -n "${STUB_SLOW_FIRST:-}" ] && [ "$(cat $STUB/state)" = Running ] && mkdir $STUB/slowed 2>/dev/null; then
+  sleep 3  # STUB_SLOW_FIRST: the first census sample taken while the machine runs, the sampler's first, takes 3 s more
+fi
 if [ -e $STUB/psslow ]; then  # a census sample that takes 3 s: this process and its sleep are recorded in slow-pids
   sleep 3 & echo "$$ $!" >> $STUB/slow-pids; wait $!
 fi
@@ -454,9 +457,10 @@ expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = census-faile
 # that the judge would skip and bridge
 name=census-helper-killed-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=ps-dies-briefly BA_TEST_SAMPLE_S=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = census-failed ] && grep -q "failed sample at [0-9:]* (sample aborted, exit 137)" $H/.rejected/*/host-power.txt'
-# census samples further apart than the gap allowed (samples every 3 s, at most 1 s apart): rejected
-name=census-gap-over-the-bound; setup_repo $name; old_results; run $name 3 "" STUB_DURING=pause BA_TEST_SAMPLE_S=3 BA_TEST_GAP_S=1
-expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = sample-gap ] && grep -q "^sample-gap: [0-9.]* s between the census samples of [0-9:]* and [0-9:]*, over 1 s$" $W/$name.out'
+# census samples further apart than the gap allowed: samples every 1 s, at most 3 s apart, and only the first interval
+# counted, from the sampler's first sample (3 s slow) to its second, over the bound: rejected, so that interval counts
+name=census-gap-over-the-bound; setup_repo $name; old_results; run $name 3 "" STUB_SLOW_FIRST=1 STUB_DURING=pause BA_TEST_SAMPLE_S=1 BA_TEST_GAP_S=3
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = sample-gap ] && [ "$(grep -c "^sample-gap: " $W/$name.out)" = 1 ] && grep -q "^sample-gap: [4-9]\.[0-9] s between the census samples of [0-9:]* and [0-9:]*, over 3 s$" $W/$name.out'
 # the 6 s from the baseline sample to the sampler's first, across the machine's start, are not a gap: samples every
 # 1 s, at most 4 s apart, accepted
 name=census-gap-not-counted-across-the-start; setup_repo $name; old_results; run $name 0 "" STUB_SLOW_START=1 STUB_DURING=pause BA_TEST_SAMPLE_S=1 BA_TEST_GAP_S=4
