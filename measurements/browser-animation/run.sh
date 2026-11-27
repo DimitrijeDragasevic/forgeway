@@ -34,16 +34,15 @@ CENSUS="$HERE/../lib/vm-census.sh"   # the Virtualization.framework VMs on the h
 refuse() { local code=$1; shift; echo "not starting: $*" >&2; exit "$code"; }
 
 # Test only: BA_TEST_SAMPLE_S shortens the machine-sampling interval so test/run-sim.sh can place a sample inside a
-# run, and BA_TEST_GAP_S lowers the longest gap allowed between census samples so that a run of seconds can exceed it.
-# Each is honoured only under that test's stand-in limactl; with any other limactl the run refuses to start, so a
+# run. It is honoured only under that test's stand-in limactl; with any other limactl the run refuses to start, so a
 # variable left in an environment cannot change a real run.
-for v in BA_TEST_SAMPLE_S BA_TEST_GAP_S; do
+for v in BA_TEST_SAMPLE_S; do
   [ -n "${!v:-}" ] || continue
   [ "$(limactl --version 2>/dev/null || true)" = "limactl stand-in for test/run-sim.sh" ] ||
     refuse 2 "$v is set but limactl is not the stand-in of test/run-sim.sh; unset it"
   [[ "${!v}" =~ ^[1-9][0-9]*$ ]] || refuse 2 "$v must be a whole number of seconds"
 done
-SAMPLE_S=${BA_TEST_SAMPLE_S:-30} GAP_S=${BA_TEST_GAP_S:-45}
+SAMPLE_S=${BA_TEST_SAMPLE_S:-30} GAP_S=45
 
 # Acceptance. JOURNAL names the destination (written to a temporary name and renamed, so it is never half written);
 # then the destination is moved to .replaced, .staging moved in, and .replaced deleted. Each step is skipped once done,
