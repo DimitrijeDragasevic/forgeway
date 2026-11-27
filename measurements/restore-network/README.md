@@ -21,11 +21,12 @@ Full run of 2026-11-27. Timings in ms, median [minimum–maximum] (n). Every win
 | failed copies | 0 | 0 | 0 | 0 |
 
 - The cold network setup costs a median 24.79 ms in a series and 22.31 ms for a single copy, and a pool claim costs 0.01 ms. Setting up a pool entry, done before the window, takes 20.07 [15.53–28.30] (55), and a copy's teardown, outside every window, takes 13.28 [7.78–21.65] (129).
-- The whole window is about 250 ms, and about 240 ms of it runs from the loaded snapshot to the first answer, in both modes.
+- Most of every window comes after the snapshot load. Median whole windows are 274.31 and 253.25 (series cold and pool) and 273.36 and 224.51 (single cold and pool). From the loaded snapshot to the first answer they are 241.44, 246.54, 241.30 and 218.43.
 - In a series the medians differ by 21.06 ms (274.31 against 253.25), close to the setup cost.
-- For single copies the medians differ by 48.85 ms (273.36 against 224.51). About 23 ms of that difference lies after the snapshot load (241.30 against 218.43), not in the network. These single-copy rows have n = 5 each.
+- For single copies the medians differ by 48.85 ms (273.36 against 224.51). That is within this run's own noise at n = 5. Two restores that are treated the same up to their call, dbext stale and dbext retry (both from the pool, n = 5 each), differ by 57.90 ms in median restore total (269.08 against 211.18).
 - Of the 14 cold steps (`results/summary.md`, "Cold setup steps", n = 55 each), making the namespace (2.42) and adding the veth pair (2.09) are the largest medians. Every other step's median lies between 1.08 and 1.73.
-- Ten copies alive at once did not slow the last copy: its median is 284.62 cold and 265.03 pool, against 294.00 and 264.80 for the first. The copies alive at the end were 10 in every series of both modes (`results/summary.json`, `copies_alive_at_last`).
+- No trend with the number of copies alive was measured; each position in a series has n = 5. The last copy's median is 284.62 cold and 265.03 pool, against 294.00 and 264.80 for the first. The first copy is itself among the slowest positions. The tenth is 12.07 ms (cold) and 15.45 ms (pool) above the median of copies 2 to 9 together (n = 40 each; per-copy totals in `results/samples.jsonl`).
+- `copies_alive_at_last` in `results/summary.json` is 10 for both modes. It is the highest copy number that answered, one value per mode (`vm/summarize.py`, lines 74–78), not a count of how many of copies 1 to 9 were still alive.
 
 **Held database connection** (`results/summary.md`, "Held database connection"; 5 calls each):
 
@@ -35,7 +36,7 @@ Full run of 2026-11-27. Timings in ms, median [minimum–maximum] (n). Every win
 | database outside, client retry | remedy_ok x5 | 211.18 [193.33–271.36] | 35.28 [31.33–56.37] |
 | database inside the snapshot (*cosnap*) | ok x5 | 207.49 [207.35–293.01] | 39.17 [24.87–77.33] |
 
-- A restored guest's connection to a forked database on the same address is reset on its first use, in every one of the 5 calls.
+- A restored guest's connection to a forked database on the same address is reset on its first use, in every one of the 5 calls. In all 5 stale records the forked database's value after the call is still 3, with 0 connections accepted, so the call was not applied (`results/samples.jsonl`, `fork_after`).
 - One retry that redials fixes it: the answer is the snapshot's value plus 1, and nothing was applied twice.
 - A database inside the microVM comes back with its connection and answers correctly.
 - Two dbin copies alive at once each counted from the snapshot, so each has its own database ("Two dbin copies alive at once: each copy counted from the snapshot.").
@@ -50,7 +51,7 @@ Full run of 2026-11-27. Timings in ms, median [minimum–maximum] (n). Every win
 - CRIU 4.2 cannot checkpoint a Go service whose listener is MPTCP. The dump fails with `Error (criu/sk-inet.c:137): inet: Unsupported proto 262` (`results/criu-logs/dump-default-1.log`, line 812), and CRIU itself suggests `GODEBUG=multipathtcp=0` on the next line.
 - With that setting the listener is TCP, and every checkpoint and restore worked, with the counter brought back.
 
-**Checks** (`results/summary.md`, "Checks"; also printed last in the run's log): 0 failed checks, 0 missing readings, 0 failed copies, 0 lost pins.
+**Checks** (`results/summary.md`, "Checks"; `run.sh` also prints the counts last on its console, which is not kept in `results/`): 0 failed checks, 0 missing readings, 0 failed copies, 0 lost pins.
 
 **Limits as the results show them.**
 - The "dump error" lines that `results/summary.md` lists under MPTCP are mostly CRIU's mount-listing lines, which contain the mount option `errors=remount-ro`, not errors. In each dump log the failure is the `Error (...)` lines.
@@ -62,10 +63,13 @@ Full run of 2026-11-27. Timings in ms, median [minimum–maximum] (n). Every win
 - VM: Ubuntu 26.04.1 LTS, kernel 7.0.0-38-generic, 4 CPUs, Go 1.26.8, Firecracker v1.18.0, CRIU 4.2, iptables 1.8.11 (nf_tables), `net.mptcp.enabled` 1.
 - Measurement ran 2026-11-27 01:36:09 to 01:41:23, host local time (UTC+1; the VM's `date` reads 00:36:10Z at the start).
 - Source commit `b1ed27d68e72d107cc4b2e64d78dd0233c5d0f48`, with 0 uncommitted changes, and source hash `13b5cd9c43bd101c1d5f9965cd6c1badf5a23ba327c3be1ff19e107bf3fb057a`. The census helper's hash is `389e3222da4c5444027526b700436f2aa0fc48f3b1e152bfaffef98abe03cfdd`.
-- The host was on AC power at the start and at the end (100%, charged). `pmset -g log` shows no host sleep during the measurement.
+- The host was on AC power at the start and at the end. The battery state (100%, charged) is recorded only at the end. `pmset -g log` shows no host sleep during the measurement.
+- The host was not idle. The census covers only other virtual machines, and other offline work was running on the host. The 1-minute load average was 4.81 to 7.64 on 14 CPUs: 5.29 at the start, and at least 7.27 from 01:39:43. The 15-minute load average was 9.96 at the start (`results/lima-machines-during-run.txt`).
+- The run booted the VM itself, so the ten single restores ran 15.8 to 36.7 s after the VM's boot (monotonic readings `t0_mono_ns` in `results/samples.jsonl`). chrony started at 01:36:06 (`results/timesync-journal.txt`). The census put the VM's own CPU at 0.590 core in 01:36:40..01:37:10, at 0.335 to 0.460 core from then until 01:40:44, and at 0.770 core in the last interval (`results/versions.txt`).
+- The VM's clock was stepped twice by Lima's time sync, at 01:36:12 (drift 356 ms) and 01:36:22 (drift −240 ms) (`results/timesync-journal.txt`). No timed window contains either step. The windows ran from 01:36:14.32 to 01:41:17.95, the second step falls between the windows ending 01:36:21.46 and starting 01:36:23.76, and no window's clock offset changed by more than 0.036 ms (`results/samples.jsonl`, `clock_offset_change_ms`). Windows are timed on the monotonic clock.
 - Lima machines: no other `mf-*` machine was Running at the start, at the end, or in any of the 11 samples taken every 30 s from 01:36:09 to 01:41:14 or the end sample at 01:41:23 (`results/lima-machines-during-run.txt`). There were two Lima machines not named `mf-*`, neither Running.
 - Census of the host's virtual machines: 13 samples, 0 failed, 01:36:01 to 01:41:23. Three other VMs were running from before the start and none started during the run. Together they used at most 0.104 core and a mean of 0.097 core over 323 s, against a limit of 0.25 core. Verdict: pass.
-- The run's driver noted, outside `results/`, swap used of 20560.19 MiB of 21504 MiB at the start and 20528.19 MiB at the end, and 22 power samples (every 15 s), all on AC.
+- The run's driver noted, outside `results/` and not committed, swap used of 20560.19 MiB of 21504 MiB at the start and 20528.19 MiB at the end (`final-20261127-010359-notes.txt`), and 22 power samples taken every 15 s, all on AC (`final-20261127-010359-power.txt`, counted in the notes file). Both files are in the run's scratch directory.
 
 ## Method
 
