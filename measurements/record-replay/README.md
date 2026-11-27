@@ -147,10 +147,11 @@ controlled. Two Colima VMs and Docker Desktop's VM, started days before the run 
 restarted, were also running; the run's check covered only `mf-*` machines, and
 their load was not recorded. It was made from the tree committed as cae4746. That `run.sh`
 copied the bench's pid file into the output; `results/bench.pid` was deleted
-by hand after the run. The later commits change only where `run.sh` writes the
-pid file, comments, the pipe handling and shellcheck warnings in `run.sh` and `vm/provision.sh` (`6de26fa`, `0ef4ef0`, which also added `test/pipe_guard.py`; none changes what is measured), and the owner recorded in
+by hand after the run. Later commits changed no measured behaviour. Among what they
+changed are where `run.sh` writes the pid file, comments, the pipe handling and shellcheck warnings in `run.sh` and `vm/provision.sh` (`3c03136` and `3a5a024`, which also added `test/pipe_guard.py`), and the owner recorded in
 `results/examples/recordings-control-c1.tar.gz`, which was repacked with owner
-0 and no names, every file's content, mode and time unchanged. Raw data:
+0 and no names, every file's content, mode and time unchanged. `git log cae4746..HEAD -- measurements/record-replay`
+lists every commit since the final. Raw data:
 `results/runs.jsonl` (one line per run, 1,278 runs, each
 with its start and end time), condensed in `results/summary.json` and
 `results/summary.md`. The table is `results/summary.md` verbatim:
