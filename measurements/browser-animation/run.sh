@@ -36,12 +36,11 @@ refuse() { local code=$1; shift; echo "not starting: $*" >&2; exit "$code"; }
 # Test only: BA_TEST_SAMPLE_S shortens the machine-sampling interval so test/run-sim.sh can place a sample inside a
 # run. It is honoured only under that test's stand-in limactl; with any other limactl the run refuses to start, so a
 # variable left in an environment cannot change a real run.
-for v in BA_TEST_SAMPLE_S; do
-  [ -n "${!v:-}" ] || continue
+if [ -n "${BA_TEST_SAMPLE_S:-}" ]; then
   [ "$(limactl --version 2>/dev/null || true)" = "limactl stand-in for test/run-sim.sh" ] ||
-    refuse 2 "$v is set but limactl is not the stand-in of test/run-sim.sh; unset it"
-  [[ "${!v}" =~ ^[1-9][0-9]*$ ]] || refuse 2 "$v must be a whole number of seconds"
-done
+    refuse 2 "BA_TEST_SAMPLE_S is set but limactl is not the stand-in of test/run-sim.sh; unset it"
+  [[ $BA_TEST_SAMPLE_S =~ ^[1-9][0-9]*$ ]] || refuse 2 "BA_TEST_SAMPLE_S must be a whole number of seconds"
+fi
 SAMPLE_S=${BA_TEST_SAMPLE_S:-30} GAP_S=45
 
 # Acceptance. JOURNAL names the destination (written to a temporary name and renamed, so it is never half written);
