@@ -1,0 +1,167 @@
+host: Mac16,5, Apple M4 Max, 36 GiB
+host cores at start: hw.ncpu=14 hw.perflevel0.logicalcpu=10 (performance) hw.perflevel1.logicalcpu=4 (efficiency)
+host OS: macOS 26.6.2 (25G83)
+host Lima: limactl version 2.3.0
+host power at start: Now drawing from 'AC Power'
+host power at end: Now drawing from 'AC Power' (100%; charged; 0:00 remaining present: true)
+measurement ran: 2026-11-27 08:51:13 to 2026-11-27 09:37:42 (host local time)
+source commit: d29bd69b4afee66a56a688955e530930a88474a8
+uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh at start: 0
+source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): 213d35f9f7520fc9fb52ac8d4882972ebc2286207f914de949e0d6030fdedb5f
+census helper measurements/lib/vm-census.sh (not in the source hash): SHA-256 4a788abcda9b7e7e01e39d9231a3bd152a5685ac29f0540beb2b4c77064a8bdb
+host Sleep entries in pmset -g log during the measurement: none
+Lima machines at start:
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+Lima machines at end:
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+virtual machines on the host (Virtualization.framework processes; read-only census by the measurements lib vm-census.sh):
+  limit for the other VMs together: 0.25 core, averaged over each sample interval of at least 10 s
+  samples: 103 (0 failed), 2026-11-27 08:51:03 to 2026-11-27 09:37:42
+  at the start: other VM 1 started 2026-11-13 14:33:54, other VM 2 started 2026-11-13 15:51:38, other VM 3 started 2026-11-18 13:15:44
+  new since the start (not an own VM): none
+  other VMs together: highest 0.122 core (09:34:50..09:35:22), mean 0.107 core over 2798 s
+  per interval: core = CPU seconds per second, RSS in MiB at the interval end
+    08:51:03..08:51:45  41.1 s: others together 0.112 core; other VM 1 0.010 core 415 MiB; other VM 2 0.009 core 351 MiB; other VM 3 0.093 core 2055 MiB
+    08:51:45..08:52:16  31.8 s: others together 0.109 core; other VM 1 0.009 core 415 MiB; other VM 2 0.009 core 351 MiB; other VM 3 0.090 core 2059 MiB; mf-restore-load 0.744 core 6119 MiB
+    08:52:16..08:52:48  31.8 s: others together 0.101 core; other VM 1 0.008 core 415 MiB; other VM 2 0.009 core 351 MiB; other VM 3 0.084 core 2060 MiB; mf-restore-load 3.057 core 6185 MiB
+    08:52:48..08:53:20  31.8 s: others together 0.103 core; other VM 1 0.008 core 416 MiB; other VM 2 0.008 core 351 MiB; other VM 3 0.087 core 2061 MiB; mf-restore-load 1.676 core 6188 MiB
+    08:53:20..08:53:52  31.8 s: others together 0.108 core; other VM 1 0.009 core 416 MiB; other VM 2 0.008 core 351 MiB; other VM 3 0.091 core 2063 MiB; mf-restore-load 1.665 core 6203 MiB
+    08:53:52..08:54:24  31.8 s: others together 0.101 core; other VM 1 0.010 core 416 MiB; other VM 2 0.008 core 351 MiB; other VM 3 0.083 core 2064 MiB; mf-restore-load 1.670 core 6219 MiB
+    08:54:24..08:54:56  31.8 s: others together 0.114 core; other VM 1 0.009 core 447 MiB; other VM 2 0.010 core 351 MiB; other VM 3 0.095 core 2065 MiB; mf-restore-load 0.090 core 6223 MiB
+    08:54:56..08:55:27  31.9 s: others together 0.112 core; other VM 1 0.009 core 447 MiB; other VM 2 0.010 core 351 MiB; other VM 3 0.093 core 2066 MiB; mf-restore-load 0.262 core 6243 MiB
+    08:55:27..08:55:59  31.8 s: others together 0.109 core; other VM 1 0.011 core 457 MiB; other VM 2 0.009 core 351 MiB; other VM 3 0.089 core 2067 MiB; mf-restore-load 0.276 core 6255 MiB
+    08:55:59..08:56:31  31.8 s: others together 0.113 core; other VM 1 0.009 core 472 MiB; other VM 2 0.009 core 351 MiB; other VM 3 0.095 core 2068 MiB; mf-restore-load 1.776 core 6252 MiB
+    08:56:31..08:57:03  31.8 s: others together 0.100 core; other VM 1 0.008 core 473 MiB; other VM 2 0.008 core 351 MiB; other VM 3 0.083 core 2069 MiB; mf-restore-load 3.380 core 6254 MiB
+    08:57:03..08:57:35  31.8 s: others together 0.103 core; other VM 1 0.008 core 473 MiB; other VM 2 0.009 core 351 MiB; other VM 3 0.086 core 2073 MiB; mf-restore-load 0.849 core 6297 MiB
+    08:57:35..08:58:07  31.9 s: others together 0.108 core; other VM 1 0.011 core 496 MiB; other VM 2 0.010 core 361 MiB; other VM 3 0.086 core 2074 MiB; mf-restore-load 0.924 core 6319 MiB
+    08:58:07..08:58:38  31.8 s: others together 0.105 core; other VM 1 0.009 core 496 MiB; other VM 2 0.009 core 361 MiB; other VM 3 0.087 core 2076 MiB; mf-restore-load 1.596 core 6319 MiB
+    08:58:38..08:59:10  31.9 s: others together 0.108 core; other VM 1 0.009 core 496 MiB; other VM 2 0.009 core 361 MiB; other VM 3 0.089 core 2077 MiB; mf-restore-load 1.038 core 6318 MiB
+    08:59:10..08:59:42  31.9 s: others together 0.113 core; other VM 1 0.010 core 497 MiB; other VM 2 0.009 core 361 MiB; other VM 3 0.094 core 2078 MiB; mf-restore-load 0.476 core 6320 MiB
+    08:59:42..09:00:14  31.8 s: others together 0.100 core; other VM 1 0.009 core 497 MiB; other VM 2 0.008 core 361 MiB; other VM 3 0.083 core 2078 MiB; mf-restore-load 4.007 core 6319 MiB
+    09:00:14..09:00:46  31.9 s: others together 0.110 core; other VM 1 0.009 core 497 MiB; other VM 2 0.010 core 361 MiB; other VM 3 0.091 core 2082 MiB; mf-restore-load 0.747 core 6322 MiB
+    09:00:46..09:01:18  31.8 s: others together 0.114 core; other VM 1 0.009 core 497 MiB; other VM 2 0.009 core 362 MiB; other VM 3 0.095 core 2083 MiB; mf-restore-load 1.151 core 6321 MiB
+    09:01:18..09:01:50  31.8 s: others together 0.104 core; other VM 1 0.008 core 497 MiB; other VM 2 0.009 core 362 MiB; other VM 3 0.086 core 2083 MiB; mf-restore-load 2.617 core 6319 MiB
+    09:01:50..09:02:21  31.8 s: others together 0.111 core; other VM 1 0.010 core 497 MiB; other VM 2 0.008 core 362 MiB; other VM 3 0.093 core 2089 MiB; mf-restore-load 0.854 core 6320 MiB
+    09:02:21..09:02:53  31.8 s: others together 0.107 core; other VM 1 0.010 core 510 MiB; other VM 2 0.008 core 362 MiB; other VM 3 0.089 core 2091 MiB; mf-restore-load 0.830 core 6324 MiB
+    09:02:53..09:03:25  31.9 s: others together 0.105 core; other VM 1 0.008 core 510 MiB; other VM 2 0.010 core 392 MiB; other VM 3 0.087 core 2092 MiB; mf-restore-load 1.984 core 6323 MiB
+    09:03:25..09:03:57  31.9 s: others together 0.113 core; other VM 1 0.012 core 510 MiB; other VM 2 0.012 core 392 MiB; other VM 3 0.090 core 2093 MiB; mf-restore-load 0.166 core 6325 MiB
+    09:03:57..09:04:29  31.8 s: others together 0.101 core; other VM 1 0.008 core 511 MiB; other VM 2 0.008 core 393 MiB; other VM 3 0.084 core 2098 MiB; mf-restore-load 0.861 core 6332 MiB
+    09:04:29..09:05:01  31.8 s: others together 0.110 core; other VM 1 0.009 core 511 MiB; other VM 2 0.009 core 393 MiB; other VM 3 0.092 core 2101 MiB; mf-restore-load 0.848 core 6336 MiB
+    09:05:01..09:05:33  31.8 s: others together 0.096 core; other VM 1 0.008 core 511 MiB; other VM 2 0.008 core 394 MiB; other VM 3 0.080 core 2102 MiB; mf-restore-load 4.007 core 6333 MiB
+    09:05:33..09:06:04  31.9 s: others together 0.106 core; other VM 1 0.010 core 511 MiB; other VM 2 0.009 core 394 MiB; other VM 3 0.087 core 2102 MiB; mf-restore-load 0.500 core 6334 MiB
+    09:06:04..09:06:36  31.8 s: others together 0.110 core; other VM 1 0.010 core 511 MiB; other VM 2 0.010 core 394 MiB; other VM 3 0.090 core 2103 MiB; mf-restore-load 0.285 core 6334 MiB
+    09:06:36..09:07:08  31.8 s: others together 0.107 core; other VM 1 0.010 core 511 MiB; other VM 2 0.010 core 395 MiB; other VM 3 0.088 core 2104 MiB; mf-restore-load 0.251 core 6331 MiB
+    09:07:08..09:07:40  31.9 s: others together 0.103 core; other VM 1 0.008 core 511 MiB; other VM 2 0.009 core 395 MiB; other VM 3 0.085 core 2104 MiB; mf-restore-load 1.032 core 6332 MiB
+    09:07:40..09:08:12  31.9 s: others together 0.109 core; other VM 1 0.010 core 511 MiB; other VM 2 0.009 core 395 MiB; other VM 3 0.089 core 2106 MiB; mf-restore-load 2.748 core 6331 MiB
+    09:08:12..09:08:44  31.8 s: others together 0.106 core; other VM 1 0.009 core 511 MiB; other VM 2 0.009 core 395 MiB; other VM 3 0.087 core 2107 MiB; mf-restore-load 2.122 core 6333 MiB
+    09:08:44..09:09:15  31.9 s: others together 0.107 core; other VM 1 0.010 core 511 MiB; other VM 2 0.009 core 395 MiB; other VM 3 0.088 core 2107 MiB; mf-restore-load 1.377 core 6332 MiB
+    09:09:15..09:09:47  31.8 s: others together 0.106 core; other VM 1 0.009 core 511 MiB; other VM 2 0.010 core 395 MiB; other VM 3 0.086 core 2111 MiB; mf-restore-load 0.317 core 6334 MiB
+    09:09:47..09:10:19  31.9 s: others together 0.110 core; other VM 1 0.011 core 512 MiB; other VM 2 0.010 core 395 MiB; other VM 3 0.090 core 2125 MiB; mf-restore-load 0.323 core 6335 MiB
+    09:10:19..09:10:51  31.8 s: others together 0.109 core; other VM 1 0.009 core 512 MiB; other VM 2 0.009 core 395 MiB; other VM 3 0.091 core 2125 MiB; mf-restore-load 2.660 core 6341 MiB
+    09:10:51..09:11:23  31.9 s: others together 0.111 core; other VM 1 0.009 core 512 MiB; other VM 2 0.010 core 395 MiB; other VM 3 0.092 core 2131 MiB; mf-restore-load 0.263 core 6338 MiB
+    09:11:23..09:11:55  31.8 s: others together 0.106 core; other VM 1 0.010 core 512 MiB; other VM 2 0.010 core 395 MiB; other VM 3 0.086 core 2131 MiB; mf-restore-load 0.655 core 6338 MiB
+    09:11:55..09:12:27  31.9 s: others together 0.103 core; other VM 1 0.009 core 512 MiB; other VM 2 0.009 core 402 MiB; other VM 3 0.085 core 2132 MiB; mf-restore-load 0.867 core 6338 MiB
+    09:12:27..09:12:58  31.9 s: others together 0.114 core; other VM 1 0.011 core 515 MiB; other VM 2 0.012 core 409 MiB; other VM 3 0.090 core 2132 MiB; mf-restore-load 0.245 core 6338 MiB
+    09:12:58..09:13:30  31.8 s: others together 0.097 core; other VM 1 0.008 core 515 MiB; other VM 2 0.008 core 410 MiB; other VM 3 0.081 core 2135 MiB; mf-restore-load 3.287 core 6337 MiB
+    09:13:30..09:14:02  31.9 s: others together 0.112 core; other VM 1 0.011 core 515 MiB; other VM 2 0.009 core 410 MiB; other VM 3 0.092 core 2135 MiB; mf-restore-load 1.517 core 6340 MiB
+    09:14:02..09:14:34  31.9 s: others together 0.109 core; other VM 1 0.009 core 515 MiB; other VM 2 0.010 core 410 MiB; other VM 3 0.090 core 2136 MiB; mf-restore-load 0.322 core 6337 MiB
+    09:14:34..09:15:06  31.8 s: others together 0.107 core; other VM 1 0.009 core 515 MiB; other VM 2 0.010 core 410 MiB; other VM 3 0.088 core 2139 MiB; mf-restore-load 0.340 core 6338 MiB
+    09:15:06..09:15:38  31.9 s: others together 0.107 core; other VM 1 0.009 core 515 MiB; other VM 2 0.009 core 410 MiB; other VM 3 0.089 core 2139 MiB; mf-restore-load 0.258 core 6341 MiB
+    09:15:38..09:16:10  31.9 s: others together 0.110 core; other VM 1 0.011 core 515 MiB; other VM 2 0.010 core 410 MiB; other VM 3 0.089 core 2140 MiB; mf-restore-load 0.324 core 6342 MiB
+    09:16:10..09:16:41  31.8 s: others together 0.105 core; other VM 1 0.008 core 515 MiB; other VM 2 0.009 core 410 MiB; other VM 3 0.088 core 2140 MiB; mf-restore-load 1.145 core 6341 MiB
+    09:16:41..09:17:13  31.8 s: others together 0.102 core; other VM 1 0.009 core 515 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.085 core 2142 MiB; mf-restore-load 1.733 core 6342 MiB
+    09:17:13..09:17:45  31.8 s: others together 0.095 core; other VM 1 0.008 core 515 MiB; other VM 2 0.008 core 411 MiB; other VM 3 0.078 core 2143 MiB; mf-restore-load 3.367 core 6340 MiB
+    09:17:45..09:18:17  31.8 s: others together 0.103 core; other VM 1 0.010 core 516 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.084 core 2143 MiB; mf-restore-load 2.592 core 6340 MiB
+    09:18:17..09:18:49  31.8 s: others together 0.108 core; other VM 1 0.009 core 516 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.090 core 2144 MiB; mf-restore-load 1.515 core 6340 MiB
+    09:18:49..09:19:21  31.8 s: others together 0.098 core; other VM 1 0.009 core 516 MiB; other VM 2 0.008 core 411 MiB; other VM 3 0.080 core 2144 MiB; mf-restore-load 2.135 core 6340 MiB
+    09:19:21..09:19:33  12.0 s: others together 0.110 core; other VM 1 0.008 core 516 MiB; other VM 2 0.007 core 411 MiB; other VM 3 0.094 core 2145 MiB; mf-restore-load 1.004 core 6340 MiB
+    09:19:33..09:19:47  14.8 s: others together 0.087 core; other VM 1 0.008 core 516 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.070 core 2145 MiB; mf-restore-load 1.001 core 6340 MiB
+    09:19:47..09:20:24  36.4 s: others together 0.105 core; other VM 1 0.010 core 517 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.087 core 2145 MiB; mf-restore-load 1.002 core 6340 MiB; mf-restore-load-1 0.141 core 1259 MiB; mf-restore-load-2 0.073 core 1554 MiB
+    09:20:24..09:20:56  31.9 s: others together 0.107 core; other VM 1 0.010 core 517 MiB; other VM 2 0.010 core 411 MiB; other VM 3 0.087 core 2145 MiB; mf-restore-load 1.003 core 6340 MiB; mf-restore-load-1 0.318 core 1259 MiB; mf-restore-load-2 0.361 core 1554 MiB; mf-restore-load-3 0.318 core 1557 MiB
+    09:20:56..09:21:28  31.9 s: others together 0.108 core; other VM 1 0.009 core 517 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.090 core 2146 MiB; mf-restore-load 1.014 core 6341 MiB; mf-restore-load-1 0.004 core 1260 MiB; mf-restore-load-2 0.044 core 1554 MiB; mf-restore-load-3 0.162 core 1557 MiB
+    09:21:28..09:22:00  32.0 s: others together 0.098 core; other VM 1 0.008 core 517 MiB; other VM 2 0.007 core 411 MiB; other VM 3 0.084 core 2146 MiB; mf-restore-load 0.281 core 6341 MiB; mf-restore-load-1 2.842 core 1261 MiB; mf-restore-load-2 2.821 core 1554 MiB; mf-restore-load-3 2.799 core 1557 MiB
+    09:22:00..09:22:32  32.9 s: others together 0.114 core; other VM 1 0.008 core 517 MiB; other VM 2 0.007 core 411 MiB; other VM 3 0.099 core 2147 MiB; mf-restore-load 0.199 core 6340 MiB; mf-restore-load-1 2.027 core 1261 MiB; mf-restore-load-2 1.773 core 1554 MiB; mf-restore-load-3 1.784 core 1557 MiB
+    09:22:32..09:23:04  31.9 s: others together 0.101 core; other VM 1 0.008 core 517 MiB; other VM 2 0.010 core 411 MiB; other VM 3 0.083 core 2148 MiB; mf-restore-load 0.236 core 6339 MiB; mf-restore-load-1 3.999 core 1261 MiB; mf-restore-load-2 0.004 core 1554 MiB; mf-restore-load-3 0.004 core 1557 MiB
+    09:23:04..09:23:36  31.9 s: others together 0.115 core; other VM 1 0.010 core 517 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.095 core 2148 MiB; mf-restore-load 0.114 core 6340 MiB; mf-restore-load-1 2.100 core 1261 MiB; mf-restore-load-2 2.052 core 1555 MiB; mf-restore-load-3 0.007 core 1557 MiB
+    09:23:36..09:24:08  32.1 s: others together 0.108 core; other VM 1 0.010 core 517 MiB; other VM 2 0.008 core 411 MiB; other VM 3 0.090 core 2148 MiB; mf-restore-load 0.254 core 6342 MiB; mf-restore-load-1 2.444 core 1261 MiB; mf-restore-load-2 2.459 core 1555 MiB; mf-restore-load-3 0.004 core 1557 MiB
+    09:24:08..09:24:40  31.9 s: others together 0.107 core; other VM 1 0.009 core 517 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.089 core 2150 MiB; mf-restore-load 0.214 core 6341 MiB; mf-restore-load-1 0.007 core 1261 MiB; mf-restore-load-2 0.007 core 1555 MiB; mf-restore-load-3 0.006 core 1557 MiB
+    09:24:40..09:25:12  31.9 s: others together 0.118 core; other VM 1 0.009 core 518 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.101 core 2151 MiB; mf-restore-load 0.287 core 6342 MiB; mf-restore-load-1 3.344 core 1261 MiB; mf-restore-load-2 3.319 core 1555 MiB; mf-restore-load-3 0.006 core 1557 MiB
+    09:25:12..09:25:44  32.1 s: others together 0.104 core; other VM 1 0.007 core 518 MiB; other VM 2 0.008 core 411 MiB; other VM 3 0.089 core 2151 MiB; mf-restore-load 0.127 core 6345 MiB; mf-restore-load-1 2.075 core 1261 MiB; mf-restore-load-2 2.072 core 1556 MiB; mf-restore-load-3 0.912 core 1558 MiB
+    09:25:44..09:26:17  32.7 s: others together 0.094 core; other VM 1 0.005 core 518 MiB; other VM 2 0.005 core 412 MiB; other VM 3 0.083 core 2151 MiB; mf-restore-load 0.357 core 6343 MiB; mf-restore-load-1 3.610 core 1261 MiB; mf-restore-load-2 3.625 core 1556 MiB; mf-restore-load-3 3.647 core 1558 MiB
+    09:26:17..09:26:49  31.9 s: others together 0.110 core; other VM 1 0.010 core 518 MiB; other VM 2 0.010 core 412 MiB; other VM 3 0.090 core 2151 MiB; mf-restore-load 0.098 core 6344 MiB; mf-restore-load-1 2.310 core 1261 MiB; mf-restore-load-2 0.006 core 1556 MiB; mf-restore-load-3 0.005 core 1558 MiB
+    09:26:49..09:27:21  31.9 s: others together 0.108 core; other VM 1 0.010 core 518 MiB; other VM 2 0.009 core 412 MiB; other VM 3 0.089 core 2152 MiB; mf-restore-load 0.152 core 6342 MiB; mf-restore-load-1 2.100 core 1261 MiB; mf-restore-load-2 0.086 core 1556 MiB; mf-restore-load-3 0.061 core 1558 MiB
+    09:27:21..09:27:54  32.8 s: others together 0.109 core; other VM 1 0.007 core 519 MiB; other VM 2 0.008 core 424 MiB; other VM 3 0.094 core 2153 MiB; mf-restore-load 0.291 core 6341 MiB; mf-restore-load-1 3.846 core 1261 MiB; mf-restore-load-2 3.854 core 1556 MiB; mf-restore-load-3 3.856 core 1558 MiB
+    09:27:54..09:28:26  32.6 s: others together 0.100 core; other VM 1 0.009 core 519 MiB; other VM 2 0.008 core 425 MiB; other VM 3 0.082 core 2153 MiB; mf-restore-load 0.992 core 6344 MiB; mf-restore-load-1 0.613 core 1261 MiB; mf-restore-load-2 0.633 core 1556 MiB; mf-restore-load-3 0.648 core 1558 MiB
+    09:28:26..09:28:58  31.9 s: others together 0.103 core; other VM 1 0.008 core 519 MiB; other VM 2 0.008 core 425 MiB; other VM 3 0.086 core 2153 MiB; mf-restore-load 0.553 core 6342 MiB; mf-restore-load-1 1.177 core 1262 MiB; mf-restore-load-2 0.005 core 1556 MiB; mf-restore-load-3 0.005 core 1558 MiB
+    09:28:58..09:29:30  31.9 s: others together 0.104 core; other VM 1 0.009 core 519 MiB; other VM 2 0.008 core 435 MiB; other VM 3 0.086 core 2147 MiB; mf-restore-load 0.244 core 6345 MiB; mf-restore-load-1 3.163 core 1262 MiB; mf-restore-load-2 0.004 core 1556 MiB; mf-restore-load-3 0.004 core 1558 MiB
+    09:29:30..09:30:02  31.9 s: others together 0.117 core; other VM 1 0.010 core 520 MiB; other VM 2 0.009 core 435 MiB; other VM 3 0.098 core 2148 MiB; mf-restore-load 0.182 core 6344 MiB; mf-restore-load-1 2.936 core 1262 MiB; mf-restore-load-2 2.913 core 1556 MiB; mf-restore-load-3 0.006 core 1558 MiB
+    09:30:02..09:30:34  32.1 s: others together 0.104 core; other VM 1 0.008 core 520 MiB; other VM 2 0.008 core 435 MiB; other VM 3 0.087 core 2148 MiB; mf-restore-load 0.806 core 6344 MiB; mf-restore-load-1 2.091 core 1262 MiB; mf-restore-load-2 2.084 core 1556 MiB; mf-restore-load-3 0.006 core 1558 MiB
+    09:30:34..09:31:06  32.1 s: others together 0.103 core; other VM 1 0.008 core 520 MiB; other VM 2 0.007 core 435 MiB; other VM 3 0.088 core 2149 MiB; mf-restore-load 0.791 core 6343 MiB; mf-restore-load-1 3.995 core 1262 MiB; mf-restore-load-2 3.997 core 1556 MiB; mf-restore-load-3 0.006 core 1558 MiB
+    09:31:06..09:31:38  31.9 s: others together 0.114 core; other VM 1 0.010 core 521 MiB; other VM 2 0.011 core 435 MiB; other VM 3 0.094 core 2150 MiB; mf-restore-load 0.115 core 6343 MiB; mf-restore-load-1 0.011 core 1262 MiB; mf-restore-load-2 0.028 core 1556 MiB; mf-restore-load-3 0.007 core 1558 MiB
+    09:31:38..09:32:10  32.0 s: others together 0.102 core; other VM 1 0.007 core 521 MiB; other VM 2 0.008 core 436 MiB; other VM 3 0.086 core 2150 MiB; mf-restore-load 0.265 core 6342 MiB; mf-restore-load-1 1.808 core 1396 MiB; mf-restore-load-2 1.756 core 1556 MiB; mf-restore-load-3 1.730 core 1562 MiB
+    09:32:10..09:32:43  32.7 s: others together 0.101 core; other VM 1 0.006 core 521 MiB; other VM 2 0.006 core 436 MiB; other VM 3 0.089 core 2151 MiB; mf-restore-load 0.291 core 6341 MiB; mf-restore-load-1 2.826 core 1398 MiB; mf-restore-load-2 2.848 core 1556 MiB; mf-restore-load-3 2.856 core 1562 MiB
+    09:32:43..09:33:15  31.9 s: others together 0.104 core; other VM 1 0.008 core 521 MiB; other VM 2 0.010 core 436 MiB; other VM 3 0.085 core 2151 MiB; mf-restore-load 0.156 core 6342 MiB; mf-restore-load-1 3.142 core 1398 MiB; mf-restore-load-2 0.005 core 1556 MiB; mf-restore-load-3 0.005 core 1562 MiB
+    09:33:15..09:33:46  31.9 s: others together 0.112 core; other VM 1 0.010 core 521 MiB; other VM 2 0.010 core 436 MiB; other VM 3 0.093 core 2152 MiB; mf-restore-load 0.103 core 6344 MiB; mf-restore-load-1 2.095 core 1398 MiB; mf-restore-load-2 0.873 core 1556 MiB; mf-restore-load-3 0.006 core 1562 MiB
+    09:33:46..09:34:19  32.0 s: others together 0.106 core; other VM 1 0.009 core 521 MiB; other VM 2 0.008 core 436 MiB; other VM 3 0.089 core 2155 MiB; mf-restore-load 0.358 core 6343 MiB; mf-restore-load-1 3.620 core 1398 MiB; mf-restore-load-2 3.639 core 1556 MiB; mf-restore-load-3 0.005 core 1562 MiB
+    09:34:19..09:34:50  31.9 s: others together 0.108 core; other VM 1 0.009 core 521 MiB; other VM 2 0.010 core 436 MiB; other VM 3 0.089 core 2156 MiB; mf-restore-load 0.098 core 6342 MiB; mf-restore-load-1 2.457 core 1398 MiB; mf-restore-load-2 0.005 core 1556 MiB; mf-restore-load-3 0.005 core 1562 MiB
+    09:34:50..09:35:22  32.0 s: others together 0.122 core; other VM 1 0.010 core 521 MiB; other VM 2 0.010 core 436 MiB; other VM 3 0.103 core 2156 MiB; mf-restore-load 0.154 core 6342 MiB; mf-restore-load-1 2.097 core 1398 MiB; mf-restore-load-2 0.238 core 1556 MiB; mf-restore-load-3 0.216 core 1562 MiB
+    09:35:22..09:35:55  32.9 s: others together 0.096 core; other VM 1 0.005 core 521 MiB; other VM 2 0.005 core 436 MiB; other VM 3 0.086 core 2157 MiB; mf-restore-load 0.387 core 6341 MiB; mf-restore-load-1 3.835 core 1398 MiB; mf-restore-load-2 3.845 core 1556 MiB; mf-restore-load-3 3.845 core 1563 MiB
+    09:35:55..09:36:28  32.7 s: others together 0.111 core; other VM 1 0.010 core 521 MiB; other VM 2 0.009 core 436 MiB; other VM 3 0.092 core 2158 MiB; mf-restore-load 0.118 core 6342 MiB; mf-restore-load-1 0.409 core 1398 MiB; mf-restore-load-2 0.432 core 1556 MiB; mf-restore-load-3 0.449 core 1563 MiB
+    09:36:28..09:37:00  31.9 s: others together 0.104 core; other VM 1 0.010 core 521 MiB; other VM 2 0.009 core 436 MiB; other VM 3 0.086 core 2159 MiB; mf-restore-load 0.222 core 6342 MiB; mf-restore-load-1 0.163 core 1399 MiB; mf-restore-load-2 0.162 core 1556 MiB; mf-restore-load-3 0.039 core 1563 MiB
+    09:37:00..09:37:32  31.9 s: others together 0.108 core; other VM 1 0.009 core 521 MiB; other VM 2 0.008 core 436 MiB; other VM 3 0.090 core 2159 MiB; mf-restore-load 0.003 core 6342 MiB; mf-restore-load-1 0.317 core 1399 MiB; mf-restore-load-2 0.317 core 1556 MiB; mf-restore-load-3 0.361 core 1563 MiB
+    09:37:32..09:37:42  10.1 s: others together 0.097 core; other VM 1 0.007 core 521 MiB; other VM 2 0.010 core 436 MiB; other VM 3 0.080 core 2159 MiB; mf-restore-load 0.017 core 6342 MiB
+  census verdict: pass
+date: 2026-11-27T07:51:13Z
+os: Ubuntu 26.04.1 LTS
+kernel: 7.0.0-38-generic
+cpus: 4
+memtotal_kb: 3988828
+swap_total_kb: 0
+dev_kvm: crw-rw---- 1 root kvm 10, 232 Nov 27 08:51 /dev/kvm
+kvm_boot (journalctl -k -b):
+  CPU: All CPU(s) started at EL2
+  kvm [1]: nv: 570 coarse grained trap handlers
+  kvm [1]: nv: 664 fine grained trap handlers
+  kvm [1]: IPA Size Limit: 40 bits
+  kvm [1]: GICv3: no GICV resource entry
+  kvm [1]: disabling GICv2 emulation
+  kvm [1]: GIC system register CPU interface enabled
+  kvm [1]: vgic interrupt IRQ9
+  kvm [1]: Hyp nVHE mode initialized successfully
+go: go version go1.26.8 linux/arm64
+python3: Python 3.14.4
+firecracker: Firecracker v1.18.0
+firecracker_tgz_sha256: 2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2
+guest_kernel: http://spec.ccfc.min.s3.amazonaws.com/firecracker-ci/v1.15/aarch64/vmlinux-6.1.155 sha256=e3544b10603acbf3db492cb52e000d22ba202cb4b63b9add027565683e11c591
+guest_rootfs: http://spec.ccfc.min.s3.amazonaws.com/firecracker-ci/v1.15/aarch64/ubuntu-24.04.squashfs sha256=0efb6a3ff2982baa6ca7e3d940966516ba7ddd2df5deb3e6c2161d369a15d608
+iptables: iptables v1.8.11 (nf_tables)
+iproute2: ip utility, iproute2-6.19.0, libbpf 1.6.3
+psi: some avg10=3.09 avg60=0.71 avg300=0.15 total=522587

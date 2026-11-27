@@ -1,0 +1,25 @@
+2026-11-27T08:51:09.258968+01:00 lima-mf-restore-load systemd[1]: Starting chrony.service - chrony, an NTP client/server...
+2026-11-27T08:51:09.374975+01:00 lima-mf-restore-load chronyd[1163]: chronyd version 4.8 starting (+CMDMON +REFCLOCK +RTC +PRIVDROP +SCFILTER +SIGND +NTS +SECHASH +IPV6 -DEBUG)
+2026-11-27T08:51:09.375466+01:00 lima-mf-restore-load chronyd[1163]: Loaded 0 symmetric keys
+2026-11-27T08:51:09.375665+01:00 lima-mf-restore-load chronyd[1163]: Using leap second list /usr/share/zoneinfo/leap-seconds.list
+2026-11-27T08:51:09.375900+01:00 lima-mf-restore-load chronyd[1163]: Frequency -3.142 +/- 37.660 ppm read from /var/lib/chrony/chrony.drift
+2026-11-27T08:51:09.376581+01:00 lima-mf-restore-load chronyd[1163]: Loaded seccomp filter (level 1)
+2026-11-27T08:51:09.376710+01:00 lima-mf-restore-load chronyd[1163]: Added pool 1.ntp.ubuntu.com
+2026-11-27T08:51:09.376721+01:00 lima-mf-restore-load chronyd[1163]: Added pool 2.ntp.ubuntu.com
+2026-11-27T08:51:09.376728+01:00 lima-mf-restore-load chronyd[1163]: Added pool 3.ntp.ubuntu.com
+2026-11-27T08:51:09.376738+01:00 lima-mf-restore-load chronyd[1163]: Added pool 4.ntp.ubuntu.com
+2026-11-27T08:51:09.376744+01:00 lima-mf-restore-load chronyd[1163]: Added pool ntp-bootstrap.ubuntu.com
+2026-11-27T08:51:09.377893+01:00 lima-mf-restore-load systemd[1]: Started chrony.service - chrony, an NTP client/server.
+2026-11-27T08:51:14.712381+01:00 lima-mf-restore-load chronyd[1163]: Selected source 91.189.91.112 (3.ntp.ubuntu.com)
+2026-11-27T08:51:14.712910+01:00 lima-mf-restore-load chronyd[1163]: System clock TAI offset set to 37 seconds
+2026-11-27T08:51:15.886976+01:00 lima-mf-restore-load chronyd[1163]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-27T08:51:16.086786+01:00 lima-mf-restore-load chronyd[1163]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-27T08:51:16.383550+01:00 lima-mf-restore-load chronyd[1163]: Detected falseticker 185.125.190.121 (ntp-bootstrap.ubuntu.com)
+2026-11-27T08:51:16.586316+01:00 lima-mf-restore-load chronyd[1163]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-27T08:51:16.586328+01:00 lima-mf-restore-load chronyd[1163]: Detected falseticker 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-27T08:51:16.586331+01:00 lima-mf-restore-load chronyd[1163]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-27T08:51:16.746229+01:00 lima-mf-restore-load chronyd[1163]: Detected falseticker 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-27T08:56:39.154499+01:00 lima-mf-restore-load chronyd[1163]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-27T08:57:43.410458+01:00 lima-mf-restore-load chronyd[1163]: Detected falseticker 185.125.190.121 (ntp-bootstrap.ubuntu.com)
+2026-11-27T08:57:43.975483+01:00 lima-mf-restore-load chronyd[1163]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-27T09:03:06.629369+01:00 lima-mf-restore-load chronyd[1163]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
