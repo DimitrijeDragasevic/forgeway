@@ -1,0 +1,589 @@
+{
+ "startup": {
+  "locked": {
+   "replays": 100,
+   "differing_replays": 3,
+   "differing_connections": 37,
+   "labels": {
+    "identical": 97,
+    "thread": 0,
+    "draws": 3,
+    "mixed": 0,
+    "unattributed": 0,
+    "unobserved": 0
+   },
+   "connections": {
+    "order-differs P:m-same P:state-differs S:m-same S:state-differs": 37,
+    "order-same P:m-same P:state-differs S:m-same S:state-differs": 11,
+    "order-same P:m-same P:state-same S:m-same S:state-same": 1552
+   },
+   "per_recording": {
+    "startup-locked-rec0": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec1": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-locked-rec2": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-locked-rec3": {
+     "replays": 25,
+     "differing": 0
+    }
+   },
+   "parameter_orders": 5,
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "observed": {
+   "replays": 100,
+   "differing_replays": 33,
+   "differing_connections": 416,
+   "labels": {
+    "identical": 67,
+    "thread": 1,
+    "draws": 32,
+    "mixed": 0,
+    "unattributed": 0,
+    "unobserved": 0
+   },
+   "connections": {
+    "order-differs P:m-differs P:state-differs S:m-differs S:state-differs": 12,
+    "order-differs P:m-same P:state-differs S:m-same S:state-differs": 403,
+    "order-differs P:m-same P:state-same S:m-differs S:state-differs": 1,
+    "order-same P:m-differs P:state-differs S:m-differs S:state-differs": 3,
+    "order-same P:m-same P:state-differs S:m-same S:state-differs": 109,
+    "order-same P:m-same P:state-same S:m-same S:state-same": 1072
+   },
+   "per_recording": {
+    "startup-observed-rec0": {
+     "replays": 25,
+     "differing": 24
+    },
+    "startup-observed-rec1": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-observed-rec2": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-observed-rec3": {
+     "replays": 25,
+     "differing": 6
+    }
+   },
+   "parameter_orders": 5,
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "plain": {
+   "replays": 100,
+   "differing_replays": 5,
+   "differing_connections": 59,
+   "labels": {
+    "identical": 95,
+    "thread": 0,
+    "draws": 0,
+    "mixed": 0,
+    "unattributed": 0,
+    "unobserved": 5
+   },
+   "connections": {},
+   "per_recording": {
+    "startup-plain-rec0": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-plain-rec1": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-plain-rec2": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec3": {
+     "replays": 25,
+     "differing": 3
+    }
+   },
+   "parameter_orders": 5,
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ "load": {
+  "global-c16": {
+   "replays": 50,
+   "identical": 0,
+   "differing_requests": [
+    995,
+    998,
+    999
+   ],
+   "status_differs": 0,
+   "creates": 35600,
+   "creates_same_except_seq": 52,
+   "create_fields": {
+    "seq": {
+     "same": 498,
+     "changed": 0,
+     "moved": 35102,
+     "new": 0
+    },
+    "order_id": {
+     "same": 515,
+     "changed": 0,
+     "moved": 35085,
+     "new": 0
+    },
+    "customer": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "item": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "qty": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "warehouse": {
+     "same": 7593,
+     "changed": 28007,
+     "moved": 0,
+     "new": 0
+    },
+    "quote_id": {
+     "same": 749,
+     "changed": 0,
+     "moved": 34851,
+     "new": 0
+    },
+    "unit_cents": {
+     "same": 788,
+     "changed": 0,
+     "moved": 34812,
+     "new": 0
+    },
+    "total_cents": {
+     "same": 788,
+     "changed": 0,
+     "moved": 13697,
+     "new": 21115
+    },
+    "created_at": {
+     "same": 251,
+     "changed": 0,
+     "moved": 14669,
+     "new": 20680
+    },
+    "quoted_at": {
+     "same": 749,
+     "changed": 0,
+     "moved": 34851,
+     "new": 0
+    }
+   },
+   "recent_differs": 9865,
+   "stats_differs": 4450,
+   "db_identical": 0,
+   "db_identical_except_seq": 0,
+   "in_flight": [
+    16,
+    16,
+    16
+   ],
+   "service_in_flight": [
+    16,
+    16,
+    16
+   ],
+   "keyed_reads": [
+    0,
+    0,
+    0
+   ],
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "keyed-c1": {
+   "replays": 50,
+   "identical": 50,
+   "differing_requests": [
+    0,
+    0,
+    0
+   ],
+   "status_differs": 0,
+   "creates": 35600,
+   "creates_same_except_seq": 35600,
+   "create_fields": {
+    "seq": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "order_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "customer": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "item": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "qty": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "warehouse": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quote_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "unit_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "total_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "created_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quoted_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    }
+   },
+   "recent_differs": 0,
+   "stats_differs": 0,
+   "db_identical": 50,
+   "db_identical_except_seq": 50,
+   "in_flight": [
+    1,
+    1,
+    1
+   ],
+   "service_in_flight": [
+    1,
+    1,
+    1
+   ],
+   "keyed_reads": [
+    2424,
+    2424,
+    2424
+   ],
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "keyed-c16": {
+   "replays": 50,
+   "identical": 0,
+   "differing_requests": [
+    991,
+    996,
+    999
+   ],
+   "status_differs": 0,
+   "creates": 35600,
+   "creates_same_except_seq": 7562,
+   "create_fields": {
+    "seq": {
+     "same": 488,
+     "changed": 0,
+     "moved": 35112,
+     "new": 0
+    },
+    "order_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "customer": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "item": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "qty": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "warehouse": {
+     "same": 7562,
+     "changed": 28038,
+     "moved": 0,
+     "new": 0
+    },
+    "quote_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "unit_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "total_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "created_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quoted_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    }
+   },
+   "recent_differs": 9878,
+   "stats_differs": 4449,
+   "db_identical": 0,
+   "db_identical_except_seq": 0,
+   "in_flight": [
+    16,
+    16,
+    16
+   ],
+   "service_in_flight": [
+    16,
+    16,
+    16
+   ],
+   "keyed_reads": [
+    2424,
+    2424,
+    2424
+   ],
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "keyed-c16-system": {
+   "replays": 50,
+   "identical": 0,
+   "differing_requests": [
+    977,
+    987,
+    995
+   ],
+   "status_differs": 0,
+   "creates": 35600,
+   "creates_same_except_seq": 35600,
+   "create_fields": {
+    "seq": {
+     "same": 568,
+     "changed": 0,
+     "moved": 35032,
+     "new": 0
+    },
+    "order_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "customer": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "item": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "qty": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "warehouse": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quote_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "unit_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "total_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "created_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quoted_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    }
+   },
+   "recent_differs": 9857,
+   "stats_differs": 4450,
+   "db_identical": 0,
+   "db_identical_except_seq": 50,
+   "in_flight": [
+    16,
+    16,
+    16
+   ],
+   "service_in_flight": [
+    16,
+    16,
+    16
+   ],
+   "keyed_reads": [
+    3533,
+    3537,
+    3537
+   ],
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ "parameters": {
+  "startup_recs": 4,
+  "startup_replays": 25,
+  "load_recs": 2,
+  "load_replays": 25,
+  "load_n": 1000
+ }
+}

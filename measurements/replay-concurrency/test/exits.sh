@@ -245,6 +245,21 @@ run user-badtar "$done; echo not gzip > ~/rc/out/recordings.tar.gz" --quick
 s=$?
 staged_only "$tmp/vm-user-badtar" && grep -q ": ./recordings.tar.gz (unreadable)$" "$tmp/out-user-badtar"
 expect "unreadable archive rejected as possibly naming the local user" 6 "$s" $?
+# A compressed file that is not a tar archive (bench.py's runs.jsonl.gz) is
+# searched decompressed too, and one that cannot be read counts as naming them.
+run user-gz "$done; id -un > ~/rc/out/runs.jsonl && gzip -n ~/rc/out/runs.jsonl" --quick
+s=$?
+staged_only "$tmp/vm-user-gz" && grep -q ": ./runs.jsonl.gz$" "$tmp/out-user-gz"
+expect "output naming the local user inside a compressed file rejected" 6 "$s" $?
+run user-badgz "$done; echo not gzip > ~/rc/out/runs.jsonl.gz" --quick
+s=$?
+staged_only "$tmp/vm-user-badgz" && grep -q ": ./runs.jsonl.gz (unreadable)$" "$tmp/out-user-badgz"
+expect "unreadable compressed file rejected as possibly naming the local user" 6 "$s" $?
+run clean-gz "$done; echo {} > ~/rc/out/runs.jsonl && gzip -n ~/rc/out/runs.jsonl" --quick
+s=$?
+c=1
+if [ -e "$tmp/vm-clean-gz/results-quick/runs.jsonl.gz" ] && [ ! -e "$tmp/vm-clean-gz/results-quick.incoming" ]; then c=0; fi
+expect "control: a compressed file naming neither accepted" 0 "$s" "$c"
 
 # exit 6 also for the host's time zone name, whole or its city part alone in
 # another case, in a file or inside an archive; a UTC offset is accepted

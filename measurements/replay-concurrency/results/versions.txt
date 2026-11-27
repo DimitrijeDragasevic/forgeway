@@ -12,7 +12,7 @@ $ nproc
 [exit 0]
 $ free -m | head -2
                total        used        free      shared  buff/cache   available
-Mem:            3895         525        3084          18         452        3370
+Mem:            3895         494        3086          18         481        3400
 [exit 0]
 $ go version
 go version go1.26.8 linux/arm64
@@ -41,3 +41,13 @@ service-go: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically
 $ cat ~/rc/bin/service-go.goff
 48,232,1336,256,288,296
 [exit 0]
+$ systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
+masked
+masked
+masked
+[exit 1]
+$ cat ~/rc/provision-notes.txt 2>/dev/null || echo 'no notes'
+no notes
+[exit 0]
+unattended upgrades in this guest (UTC start, packages planned, of them installed; fewer installed is an upgrade cut short):
+2026-11-27 12:45:17 52 30
