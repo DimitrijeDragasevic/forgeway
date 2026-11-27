@@ -306,6 +306,69 @@ class Wilson(unittest.TestCase):
         self.assertIsNone(A.wilson(0, 0))
 
 
+class GuestGuard(unittest.TestCase):
+    """The guest's own upgrades restarted PostgreSQL under the final of 2026-11-27 (rejected/20261127-133915-*)."""
+
+    UNITS = ["apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service"]
+
+    def test_provision_accepts_only_every_upgrade_unit_reported_masked(self):
+        self.assertEqual(A.unmasked_units(self.UNITS, "masked\nmasked\nmasked\n"), [])
+        self.assertEqual(A.unmasked_units(self.UNITS, "masked\nenabled\nmasked\n"),
+                         ["apt-daily-upgrade.timer (enabled)"])
+        # masked-runtime goes at the next boot; a missing line is not a masked unit.
+        self.assertEqual(A.unmasked_units(self.UNITS, "masked-runtime\nmasked\n"),
+                         ["apt-daily.timer (masked-runtime)", "unattended-upgrades.service (no state)"])
+        self.assertEqual(A.unmasked_units(self.UNITS, ""), [f"{u} (no state)" for u in self.UNITS])
+
+    def test_an_unattended_upgrade_that_installed_less_than_it_planned_is_reported_partial(self):
+        uu_log = "\n".join([
+            "2026-11-20 06:10:01,100 INFO Starting unattended upgrades script",
+            "2026-11-20 06:10:09,200 INFO Packages that will be upgraded: tzdata",
+            "2026-11-26 06:10:01,100 INFO Starting unattended upgrades script",
+            "2026-11-26 06:10:02,100 INFO No packages found that can be upgraded unattended and no pending auto-removals",
+            "2026-11-27 12:45:17,429 INFO Starting unattended upgrades script",
+            "2026-11-27 12:45:38,396 INFO Packages that will be upgraded: apt krb5-locales libk5crypto3 perl",
+            "2026-11-27 12:45:38,396 INFO Writing dpkg log to /var/log/unattended-upgrades/unattended-upgrades-dpkg.log",
+            "",
+        ])
+        history = "\n".join([
+            "", "Start-Date: 2026-11-20  06:10:20", "Commandline: /usr/bin/unattended-upgrade",
+            "Upgrade: tzdata:all (2026a-1, 2026b-1)", "End-Date: 2026-11-20  06:10:21",
+            # An upgrade the user asked for is not the unattended one's.
+            "", "Start-Date: 2026-11-27  12:30:00", "Commandline: apt-get install -y perl",
+            "Requested-By: someone (1000)", "Upgrade: perl:arm64 (5.40.1-7ubuntu0.3, 5.40.1-7ubuntu0.4)",
+            "End-Date: 2026-11-27  12:30:01",
+            "", "Start-Date: 2026-11-27  12:46:00", "Commandline: /usr/bin/unattended-upgrade",
+            "Upgrade: krb5-locales:arm64 (1.22.1-2ubuntu4.1, 1.22.1-2ubuntu4.3), "
+            "libk5crypto3:arm64 (1.22.1-2ubuntu4.1, 1.22.1-2ubuntu4.3)",
+            "End-Date: 2026-11-27  12:46:00", "",
+        ])
+        self.assertEqual(A.unattended_upgrades(uu_log, history),
+                         [("2026-11-20 06:10:01", 1, 1), ("2026-11-27 12:45:17", 4, 2)])
+        self.assertEqual(A.unattended_upgrades("", ""), [])
+
+    def test_an_apt_or_dpkg_process_at_the_start_is_a_reason_not_to_start(self):
+        self.assertEqual(A.package_jobs(""), [])
+        self.assertEqual(A.package_jobs("\n"), [])
+        reasons = A.package_jobs("812 unattended-upgr\n901 dpkg\n")
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("unattended-upgr, dpkg", reasons[0])
+
+    def test_each_change_of_the_guest_under_the_bench_has_its_own_reason(self):
+        start = {"boot_id": "b1", "postmaster_start": "t1", "dpkg_status_sha": "s1"}
+        self.assertEqual(A.guest_changes(start, dict(start)), [])
+        for field, want in [("boot_id", "rebooted"), ("postmaster_start", "PostgreSQL restarted"),
+                            ("dpkg_status_sha", "packages changed")]:
+            end = dict(start, **{field: "other"})
+            reasons = A.guest_changes(start, end)
+            self.assertEqual(len(reasons), 1, (field, reasons))
+            self.assertIn(want, reasons[0])
+        # PostgreSQL not answering at the end counts as a restart.
+        self.assertIn("PostgreSQL restarted", A.guest_changes(start, dict(start, postmaster_start=None))[0])
+        # The final of 2026-11-27: restarted PostgreSQL and changed packages, same boot.
+        self.assertEqual(len(A.guest_changes(start, dict(start, postmaster_start="t2", dpkg_status_sha="s2"))), 2)
+
+
 class Load(unittest.TestCase):
     def test_max_in_flight_counts_touching_requests_once(self):
         self.assertEqual(A.max_in_flight([(0, 10), (10, 20), (20, 30)]), 1)

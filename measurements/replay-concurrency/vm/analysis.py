@@ -52,6 +52,79 @@ def zone_problems(localtime_target, pg_timezone):
     return problems
 
 
+# The guest's own package upgrades. Ubuntu's apt-daily-upgrade timer fired
+# under the final of 2026-11-27 and needrestart restarted PostgreSQL mid-run;
+# vm/provision.sh masks these units and bench.py guards against the class.
+UPGRADE_UNITS = ("apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service")
+# pgrep's pattern for a package job at the start (process names, cut at 15 characters as the kernel keeps them).
+PACKAGE_JOB_PATTERN = "^(apt|apt-get|dpkg|unattended-upgr|apt.systemd.dai)$"
+
+
+def unmasked_units(units, is_enabled_out):
+    """The units that `systemctl is-enabled UNITS` (one state per line, in the units' order) does not report as
+    masked, each with its state; [] when every one is masked. vm/provision.sh fails on any."""
+    states = is_enabled_out.split("\n")
+    out = []
+    for i, unit in enumerate(units):
+        state = states[i].strip() if i < len(states) else ""
+        if state != "masked":
+            out.append(f"{unit} ({state or 'no state'})")
+    return out
+
+
+def unattended_upgrades(uu_log, apt_history):
+    """Each unattended upgrade that planned packages, as (start, planned, installed): uu_log is
+    /var/log/unattended-upgrades/unattended-upgrades.log, apt_history /var/log/apt/history.log, and installed
+    counts the planned packages that unattended-upgrade's own entries in apt's history installed or upgraded
+    between this start and the next. installed < planned is an upgrade cut short, as the VM's stop did to the
+    one under the final of 2026-11-27; bench.py writes these into versions.txt."""
+    runs = []  # [start, planned names]
+    for line in uu_log.splitlines():
+        stamp = " ".join(line.split()[:2]).split(",")[0]
+        if "INFO Starting unattended upgrades script" in line:
+            runs.append([stamp, set()])
+        elif "INFO Packages that will be upgraded:" in line and runs:
+            runs[-1][1] = set(line.partition("upgraded:")[2].split())
+    done = []  # (start date, names) of unattended-upgrade's entries in apt's history
+    for block in apt_history.split("\n\n"):
+        fields = dict(line.partition(": ")[::2] for line in block.strip().splitlines() if ": " in line)
+        if fields.get("Commandline", "").endswith("unattended-upgrade") and "Start-Date" in fields:
+            names = set()
+            for key in ("Upgrade", "Install"):
+                for entry in fields.get(key, "").split("), "):
+                    if entry.strip():
+                        names.add(entry.split()[0].split(":")[0])
+            done.append((" ".join(fields["Start-Date"].split()), names))
+    out = []
+    for i, (start, planned) in enumerate(runs):
+        if not planned:
+            continue
+        end = runs[i + 1][0] if i + 1 < len(runs) else "9999"
+        installed = set().union(*[n for t, n in done if start <= t < end]) & planned
+        out.append((start, len(planned), len(installed)))
+    return out
+
+
+def package_jobs(pgrep_out):
+    """Why the bench may not start, as far as package jobs go: [] when `pgrep -l PACKAGE_JOB_PATTERN` printed
+    nothing. An upgrade running beside the bench takes CPU from it even when it restarts nothing."""
+    names = [line.split()[-1] for line in pgrep_out.splitlines() if line.strip()]
+    return [f"an apt or dpkg process was running at the start: {', '.join(names)}"] if names else []
+
+
+def guest_changes(start, end):
+    """What changed in the guest under the bench, one reason per change: start and end are bench.guest_state()'s
+    dicts (boot_id, postmaster_start, which is None when PostgreSQL does not answer, and dpkg_status_sha)."""
+    reasons = []
+    if start["boot_id"] != end["boot_id"]:
+        reasons.append("the guest rebooted during the run")
+    if start["postmaster_start"] != end["postmaster_start"]:
+        reasons.append("PostgreSQL restarted during the run (or does not answer at its end)")
+    if start["dpkg_status_sha"] != end["dpkg_status_sha"]:
+        reasons.append("the guest's packages changed during the run")
+    return reasons
+
+
 def dir_sha(path):
     """SHA-256 over every regular file under path: its relative path and the SHA-256 of its content."""
     h = hashlib.sha256()
@@ -664,6 +737,17 @@ def evaluate(runs):
 if __name__ == "__main__":
     # python3 -I vm/analysis.py runs.jsonl.gz: the summary evaluate() gives,
     # as bench.py writes it to summary.json less its "parameters".
+    # vm/provision.sh: --upgrade-units prints UPGRADE_UNITS, one per line;
+    # --check-masked reads `systemctl is-enabled` of them on stdin and exits 1,
+    # naming each, if one is not masked.
     import sys
+    if sys.argv[1] == "--upgrade-units":
+        print("\n".join(UPGRADE_UNITS))
+        sys.exit(0)
+    if sys.argv[1] == "--check-masked":
+        bad = unmasked_units(UPGRADE_UNITS, sys.stdin.read())
+        if bad:
+            print("not masked: " + ", ".join(bad), file=sys.stderr)
+        sys.exit(1 if bad else 0)
     json.dump(evaluate(read_runs(sys.argv[1]))[0], sys.stdout, indent=1)
     print()

@@ -20,11 +20,16 @@ run ends; compressed to runs.jsonl.gz with `gzip -n` once every run is
 evaluated, so the same lines give the same bytes), recordings.tar.gz (every
 recording), failures.json and, last, summary.json. Exits 0 when every check of vm/analysis.py passed, 1 when one
 failed, and 7, with no summary.json, when the bench itself failed (an
-exception, a tool that failed) before it could evaluate the runs.
+exception, a tool that failed) before it could evaluate the runs. The guest
+is guarded as well: the bench does not start beside an apt or dpkg process,
+and fails (7, the reason last on the console) when the guest rebooted,
+PostgreSQL restarted or the guest's packages changed between the first run
+and the last (analysis.package_jobs, analysis.guest_changes).
 """
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import random
@@ -137,6 +142,20 @@ def db_query(sql):
             return cur.fetchall() if cur.description else None
     finally:
         c.close()
+
+
+def guest_state():
+    """What main compares before the first run and after the last (analysis.guest_changes): the boot id,
+    PostgreSQL's start time (None when it does not answer) and the SHA-256 of dpkg's package database."""
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        boot_id = f.read().strip()
+    with open("/var/lib/dpkg/status", "rb") as f:
+        dpkg = hashlib.sha256(f.read()).hexdigest()
+    try:
+        postmaster = str(db_query("SELECT pg_postmaster_start_time()")[0][0])
+    except psycopg2.Error:
+        postmaster = None
+    return {"boot_id": boot_id, "postmaster_start": postmaster, "dpkg_status_sha": dpkg}
 
 
 def db_rows():
@@ -390,6 +409,16 @@ def versions(out):
     with open(f"{out}/versions.txt", "w") as f:
         for c in cmds:
             f.write(sh(c))
+        # The guest's own upgrades: masked by vm/provision.sh, which also
+        # finishes one left unconfigured and notes it in ~/rc/provision-notes.txt.
+        f.write(sh("systemctl is-enabled " + " ".join(analysis.UPGRADE_UNITS)))
+        f.write(sh("cat ~/rc/provision-notes.txt 2>/dev/null || echo 'no notes'"))
+        logs = [subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
+                for p in ("/var/log/unattended-upgrades/unattended-upgrades.log", "/var/log/apt/history.log")]
+        f.write("unattended upgrades in this guest (UTC start, packages planned, of them installed;"
+                " fewer installed is an upgrade cut short):\n")
+        for start, planned, installed in analysis.unattended_upgrades(*logs):
+            f.write(f"{start} {planned} {installed}\n")
 
 
 def main():
@@ -401,13 +430,29 @@ def main():
     zones = analysis.zone_problems(os.path.realpath("/etc/localtime"), db_query("SHOW timezone")[0][0])
     if zones:
         raise RuntimeError("; ".join(zones) + " (vm/provision.sh sets both)")
+    jobs = analysis.package_jobs(subprocess.run(["pgrep", "-l", analysis.PACKAGE_JOB_PATTERN],
+                                                capture_output=True, text=True).stdout)
+    if jobs:
+        raise RuntimeError("; ".join(jobs) + " (vm/provision.sh masks the guest's upgrade units)")
     fresh(WORK)
     versions(a.out)
     b = Bench(a.out, a.quick)
+    before = guest_state()
+    log("guest at start:", json.dumps(before))
     try:
         b.run()
+    except Exception as e:
+        changed = analysis.guest_changes(before, guest_state())
+        if changed:
+            raise RuntimeError("; ".join(changed)) from e
+        raise
     finally:
         Pricing.ensure(False)
+    after = guest_state()
+    log("guest at end:", json.dumps(after))
+    changed = analysis.guest_changes(before, after)
+    if changed:
+        raise RuntimeError("; ".join(changed))
     summary, failures = analysis.evaluate(b.runs)
     summary["parameters"] = b.p
     with open(f"{a.out}/failures.json", "w") as f:

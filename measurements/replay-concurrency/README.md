@@ -246,6 +246,17 @@ which no offline test runs (see the last section).
   replay has the real pricing service listening; every keyed-c1 replay is
   identical (responses and database), as slice 3's control was at one client.
 
+The guest is guarded as well, by `bench.py` with functions of `vm/analysis.py` and their offline tests.
+- **Start.** The bench refuses to start (exit 7) beside an apt or dpkg process (`package_jobs`).
+- **End.** After the last run, or when a run fails, the bench compares three readings with those it took
+  before the first run: the guest's boot id, PostgreSQL's start time and the SHA-256 of dpkg's package
+  database. Any change fails the bench (exit 7), with one reason per change as the console's last line
+  (`guest_changes`).
+- **Provisioning.** `vm/provision.sh` stops and masks the guest's own upgrade units (`apt-daily.timer`,
+  `apt-daily-upgrade.timer` and `unattended-upgrades.service`). It runs `dpkg --configure -a` to finish an
+  upgrade left unconfigured, and fails unless `systemctl is-enabled` reports every unit masked
+  (`unmasked_units`) and `dpkg --audit` lists nothing.
+
 ## Results
 
 The next full run, with Job 1 as Method describes it, writes `results/`. Until then the figures below come from
@@ -261,6 +272,9 @@ The harness changed after that run, in these ways:
 - The bench writes its runs compressed, as `runs.jsonl.gz`, where that run wrote `runs.jsonl`.
 - `run.sh`'s exit-6 search opens every `.gz`, not only every `.tar.gz`, so it searches `runs.jsonl.gz` too.
 - The source hash covers `superseded/`.
+- The guest's own upgrades are off and the bench guards the guest (Method, Checks). `versions.txt` lists
+  each unattended upgrade the guest has made, with the packages it planned and installed. It also lists the
+  units' states and `provision.sh`'s notes of any `dpkg --configure -a` that finished something.
 
 This harness had two quick runs, both at commit 740bb20 with source hash `afa5bbb0…5818cc`. A quick run
 writes the git-ignored `results-quick/`, and neither run gives a figure here:
@@ -500,7 +514,7 @@ Output, in `results/`:
 | file | what it holds |
 |---|---|
 | `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the census helper's hash, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
-| `versions.txt` | kernel, the guest's UTC offset, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, and the DWARF offsets the tracer used |
+| `versions.txt` | kernel, the guest's UTC offset, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, the DWARF offsets the tracer used, the upgrade units' states, `provision.sh`'s notes, and each unattended upgrade the guest made (start, packages planned, of them installed) |
 | `runs.jsonl.gz` | compressed with `gzip -n`, so the same runs give the same bytes; one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
 | `summary.json` | per arm: Job 1 the recordings with a differing replay and their 95% Wilson interval, the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
 | `failures.json` | the failed checks (empty when none) |
@@ -554,5 +568,11 @@ that sample behind.
   UTC rests on `bench.py`'s refusal to start otherwise.
 - Setting the guest and PostgreSQL to UTC is exercised only in the VM; the
   offline tests cover the check `bench.py` makes of it.
+- Masking the guest's upgrade units, and the readings the guest guard compares
+  (boot id, PostgreSQL's start time, dpkg's database), are exercised only in
+  the VM; the offline tests cover the decisions made from them. A package job
+  started by anything other than those units, such as PackageKit, is seen only
+  if it changes dpkg's database or restarts PostgreSQL during the run, or runs
+  as apt or dpkg at its start.
 - Whether a reconnect within a load run succeeds while its four-tuple is in
   `TIME_WAIT`: the kernel decides, and a failure shows only as a load error.
