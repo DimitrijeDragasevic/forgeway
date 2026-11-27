@@ -122,6 +122,13 @@ case $1 in
     SIM_VM=$vm exec "${args[@]}"
     ;;
   copy)
+    # The VM's output directory is root's (measure.sh makes it under sudo) and a copy into the VM writes as the VM's
+    # user, so, as with Lima, a copy into it fails.
+    to=${!#}
+    if [[ $to == mf-*:/tmp/mf-restore-load-out* ]]; then
+      echo "rsync: [receiver] mkstemp \"${to#*:}\" failed: Permission denied (13)" >&2
+      exit 1
+    fi
     args=()
     for a in "${@:2}"; do
       if [[ $a == mf-*:* ]]; then args+=("$S/guest/${a%%:*}${a#*:}"); else args+=("$a"); fi
@@ -370,7 +377,9 @@ from pathlib import Path
 d = Path(sys.argv[1])
 if not (d / "load.jsonl").exists():
     sys.exit("stand-in summarize.py: no load.jsonl")
-rc = int(os.environ.get("SIM_SUMMARIZE_RC", "0"))
+# what it was given to judge, for the test to set against the run's own load.jsonl
+(Path(os.environ["MF_SIM"]) / "summarized-load.jsonl").write_bytes((d / "load.jsonl").read_bytes())
+rc =int(os.environ.get("SIM_SUMMARIZE_RC", "0"))
 (d / "summary.md").write_text("# summary\n")
 if not os.environ.get("SIM_NO_PLOT"):
     (d / "first-answer-vs-load.svg").write_text("<svg/>\n")
@@ -644,6 +653,8 @@ class Full(Sim):
         self.assertLess(max(i for i, c in enumerate(calls) if c == f"stop {L1}"), finish)
         # The plan and the host's cores, read at run time.
         plan = json.loads((res / "load.jsonl").read_text().splitlines()[0])
+        # summarize.py, in the VM, judged the run's load records as they are (into the VM's root-owned output).
+        self.assertEqual((self.sim / "summarized-load.jsonl").read_bytes(), (res / "load.jsonl").read_bytes())
         self.assertEqual((plan["kind"], plan["reps"], plan["copies"], plan["load_vms"]), ("plan", 5, 10, 3))
         self.assertEqual((plan["order_seed"], plan["cool_s"], plan["boot_settle_s"], plan["calibrate_samples"]),
                          (SEED, 15, 20, 3))

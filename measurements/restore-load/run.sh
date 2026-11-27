@@ -733,7 +733,8 @@ rm "$STAGE/versions-vm.txt"
 vm sudo journalctl -b --no-pager -o short-iso-precise -u chrony.service -u systemd-timesyncd.service \
   >"$STAGE/timesync-journal.txt" 2>&1 || true
 # summarize.py runs checks.py over samples.jsonl and load.jsonl and exits 1 on a failed check.
-limactl copy "$LOADS" "$VM:$GUEST_OUT/load.jsonl" || { echo "[run] could not copy load.jsonl into the VM" >&2; rc=1; }
+# The output directory in the VM is root's (measure.sh makes it under sudo), so load.jsonl goes in through sudo.
+vm sudo tee "$GUEST_OUT/load.jsonl" <"$LOADS" >/dev/null || { echo "[run] could not copy load.jsonl into the VM" >&2; rc=1; }
 src=0
 vm sudo python3 -I "$GUEST_SRC/vm/summarize.py" "$GUEST_OUT" >/dev/null || src=$?
 if ((src != 0)); then
