@@ -41,8 +41,12 @@ def xfs_reading(alloc, df_offset=65536):
     return F.xfs_reading(TF.XFS_INFO, TF.freesp(free), TF.statvfs(BLOCKS, free + df_offset // 4096))
 
 
-def zfs_reading(alloc):
-    return F.zfs_reading(f"allocated\t{alloc}\n", f"used\t{alloc - 3 * MIB}\n")
+def zfs_reading(alloc, meta=0, other=0):
+    """The source's dataset holds alloc less 4 MiB; the pool's own metadata 1 MiB + meta, charged to the root; the
+    blocks charged to no dataset 3 MiB + other."""
+    ds = alloc - 4 * MIB
+    used = ds + 1 * MIB + meta
+    return F.zfs_reading(f"allocated\t{used + 3 * MIB + other}\n", f"mfff\t{used}\nmfff/src\t{ds}\n", "mfff")
 
 
 def btrfs_reading(alloc):
@@ -111,7 +115,9 @@ class Server:
 
 class SimBench(B.Bench):
     """bench.Bench with every action in the VM simulated. plan: the allocated bytes of the configuration's
-    filesystem at each reading; change() alters a unit's simulation, by configuration and rep."""
+    filesystem at each reading (on ZFS, of the datasets: the pool's metadata and the blocks charged to no dataset
+    move by the unit plan's "meta" and "other", {reading: bytes}); change() alters a unit's simulation, by
+    configuration and rep."""
     base = 1100 * MIB
     plan = {"u0": 0, "u0b": 0, "at_fork": 8192, "u1": 300 * MIB, "u2": 4096}
     source_plan = {"u0": 0, "u0b": 0, "u1": 250 * MIB}
@@ -146,7 +152,13 @@ class SimBench(B.Bench):
             self.unit_plan = dict(self.plan if self.who == "fork" else self.source_plan)
             self.change(self, cfg, self.rep)
         alloc = self.base + self.unit_plan[at]
-        r = xfs_reading(alloc, self.df_offset.get(at, 65536)) if cfg.kind == "xfs" else READINGS[cfg.kind](alloc)
+        if cfg.kind == "xfs":
+            r = xfs_reading(alloc, self.df_offset.get(at, 65536))
+        elif cfg.kind == "zfs":
+            p = self.unit_plan
+            r = zfs_reading(alloc, p.get("meta", {}).get(at, 0), p.get("other", {}).get(at, 0))
+        else:
+            r = READINGS[cfg.kind](alloc)
         return {**r, **{f"walfs_{k}": v for k, v in xfs_reading(200 * MIB).items()}}, 0
 
     def fork(self, cfg):
@@ -252,6 +264,10 @@ class Main(unittest.TestCase):
             self.assertEqual(js["medians"][f"{c}_fork alloc_after_writes_bytes"], 300 * MIB)
         self.assertEqual(get("xfs_fork", "df_after_writes_bytes"), {300 * MIB})
         self.assertEqual(get("zfs8k_fork", "zfsused_after_writes_bytes"), {300 * MIB})
+        self.assertEqual(get("zfs8k_fork", "ds_after_writes_bytes"), {300 * MIB})
+        self.assertEqual(get("zfs8k_fork", "pool_meta_after_writes_bytes"), {0})
+        self.assertEqual(get("zfs8k_fork", "ds_left_after_drop_bytes"), {4096})
+        self.assertEqual(get("xfs_fork", "ds_after_writes_bytes"), set())
         self.assertEqual(get("zfs8k_fork", "walfs_alloc_after_writes_bytes"), {0})
         for c in ("btrfs_snap", "btrfs_reflink"):     # the writes are data; the metadata does not move here
             self.assertEqual(get(f"{c}_fork", "data_after_writes_bytes"), {300 * MIB})
@@ -287,8 +303,63 @@ class Checks(unittest.TestCase):
 
     def test_control_above_its_bound(self):
         self.assertCaught(self.only("xfs")(lambda s: s.unit_plan.update(u0b=20480)), "a xfs control difference of 20480")
-        # ZFS's bound is one 128 KiB record: 20 KiB passes there
-        self.assertEqual(failures(self.only("zfs128k")(lambda s: s.unit_plan.update(u0b=20480))), [])
+        # on ZFS the datasets' part has XFS's bound
+        self.assertCaught(self.only("zfs128k")(lambda s: s.unit_plan.update(u0b=20480)),
+                          "a zfs_ds control difference of 20480")
+
+    def test_zfs_control_bounds_are_its_parts_and_their_sums(self):
+        """The datasets and the blocks charged to no dataset 16 KiB, the pool's own metadata 2 MiB; the root's used
+        (datasets and metadata) and the headline (all three) the sums of their parts."""
+        rows = run_main()[1]
+        for metric, q, bound in (("ds_control_bytes", "zfs_ds", 16384),
+                                 ("pool_other_control_bytes", "zfs_other", 16384),
+                                 ("pool_meta_control_bytes", "zfs_meta", 2097152),
+                                 ("zfsused_control_bytes", "zfs_used", 16384 + 2097152),
+                                 ("alloc_control_bytes", "zfs", 16384 + 2097152 + 16384)):
+            row = next(r for r in rows if r["method"] == "zfs8k_fork" and r["metric"] == metric)
+            for v, caught in ((-bound, False), (-bound - 1, True)):
+                with self.subTest(q=q, v=v):
+                    row["value"] = str(v)
+                    bad = check.check(rows, B.QUICK["min_n"])
+                    self.assertEqual(any(f"a {q} control difference of {-v} bytes" in b for b in bad), caught, bad)
+            row["value"] = "0"
+
+    def test_rejected_run_a_pool_metadata_free_between_control_readings_is_within_the_bounds(self):
+        """rejected/20261127-065642: zfs128k_source rep 2 failed on an alloc and root-used control of -589,824 bytes,
+        48 of the pool's 12 KiB metadata steps. The same move read by its parts: in the pool's metadata it passes, in
+        the datasets it fails."""
+        def at(change):
+            return lambda sim, cfg, rep: change(sim) if (cfg.name, sim.who, rep) == ("zfs128k", "source", 2) else None
+        rows = run_main(change=at(lambda s: s.unit_plan.update(meta={"u0b": -589824})))[1]
+        self.assertEqual({r["metric"]: int(r["value"]) for r in rows if r["method"] == "zfs128k_source"
+                          and r["experiment"] == "control" and r["rep"] == "2"},
+                         {"alloc_control_bytes": -589824, "zfsused_control_bytes": -589824, "ds_control_bytes": 0,
+                          "pool_meta_control_bytes": -589824, "pool_other_control_bytes": 0,
+                          "walfs_alloc_control_bytes": 0, "walfs_df_control_bytes": 0})
+        self.assertEqual(check.check(rows, B.QUICK["min_n"]), [])
+        self.assertCaught(at(lambda s: s.unit_plan.update(u0b=-589824)), "a zfs_ds control difference of 589824")
+
+    def test_rejected_run_a_pool_metadata_free_inside_a_forks_figures_leaves_the_datasets_figures_steady(self):
+        """rejected/20261127-065642: zfs8k_fork rep 1 read 208,896 allocated and 77,824 root-used at the fork (the
+        other reps 774,144 to 815,104) and -1,007,616 left after the drop (the others +110,592 to +233,472), with
+        nothing flagged: the pool's metadata shrank between the readings. The datasets' figures are the same in every
+        rep, the run passes, and the summary's datasets' row reads them."""
+        def change(sim, cfg, rep):
+            if (cfg.name, sim.who) == ("zfs8k", "fork"):
+                sim.unit_plan.update(at_fork=794624, u2=110592)
+                if rep == 1:
+                    sim.unit_plan.update(meta={"at_fork": 77824 - 794624, "u2": -1007616 - 110592},
+                                         other={"at_fork": 131072})
+        rows = run_main(change=change)[1]
+        get = lambda k: {r["rep"]: int(r["value"]) for r in rows if r["method"] == "zfs8k_fork" and r["metric"] == k}
+        self.assertEqual(get("alloc_at_fork_bytes"), {"1": 208896, "2": 794624})
+        self.assertEqual(get("zfsused_at_fork_bytes"), {"1": 77824, "2": 794624})
+        self.assertEqual(get("left_after_drop_bytes"), {"1": -1007616, "2": 110592})
+        self.assertEqual(get("ds_at_fork_bytes"), {"1": 794624, "2": 794624})
+        self.assertEqual(get("ds_left_after_drop_bytes"), {"1": 110592, "2": 110592})
+        self.assertEqual(check.check(rows, B.QUICK["min_n"]), [])
+        self.assertIn("| ZFS fork: datasets' used at the fork (KiB) | - | 776 (776-776, n=2) | 8 (8-8, n=2) | - | - |",
+                      check.summary(rows, []))
 
     def test_btrfs_control_bounds_are_database_forks(self):
         """Data 16 KiB and metadata 64 KiB: database-fork's CONTROL_BOUND for Btrfs."""
@@ -312,15 +383,33 @@ class Checks(unittest.TestCase):
                                   f"btrfs_reflink_fork idle_ckpt rep 1: {k} = 0")
 
     def test_disk_figure_below_minus_the_noise_floor(self):
-        self.assertCaught(self.only("zfs8k")(lambda s: s.unit_plan.update(at_fork=-1 * MIB)),
+        self.assertCaught(self.only("xfs")(lambda s: s.unit_plan.update(at_fork=-1 * MIB)),
                           "alloc_at_fork_bytes = -1048576, below minus the noise floor")
+        self.assertCaught(self.only("zfs8k")(lambda s: s.unit_plan.update(at_fork=-1 * MIB)),
+                          "ds_at_fork_bytes = -1048576, below minus the noise floor")
 
-    def test_wal_filesystem_and_pool_metadata_are_not_floor_gated(self):
+    def test_figures_holding_the_wal_or_the_pools_metadata_are_not_floor_gated(self):
+        """The WAL filesystem's, the pool's metadata, the blocks charged to no dataset, and ZFS's headline and root
+        used, which hold the metadata: any of them far below zero passes. The datasets' figures and the other
+        filesystems' headline are gated."""
+        def waived(r):
+            k = r["metric"]
+            return r["experiment"] != "control" and k.endswith("_bytes") and (
+                k.startswith(("walfs_alloc_", "pool_other_", "pool_meta_"))
+                or (r["method"].startswith("zfs") and k.startswith(("alloc_", "zfsused_"))))
         rows = run_main()[1]
-        for r in rows:
-            if r["metric"].startswith(("walfs_alloc_after", "pool_other_after")):
-                r["value"] = str(-50 * MIB)
+        hit = [r for r in rows if waived(r)]
+        self.assertTrue({"pool_meta_at_fork_bytes", "alloc_at_fork_bytes", "zfsused_after_writes_bytes",
+                         "walfs_alloc_after_writes_bytes"} <= {r["metric"] for r in hit})
+        for r in hit:
+            r["value"] = str(-50 * MIB)
         self.assertEqual(check.check(rows, B.QUICK["min_n"]), [])
+        for method, metric in (("zfs8k_fork", "ds_after_writes_bytes"), ("btrfs_snap_fork", "alloc_at_fork_bytes")):
+            with self.subTest(metric=metric):
+                row = next(r for r in rows if r["method"] == method and r["metric"] == metric)
+                row["value"] = str(-50 * MIB)
+                self.assertIn(f"{method} idle_ckpt rep {row['rep']}: {metric} = {-50 * MIB}, below minus the noise "
+                              "floor 0", check.check(rows, B.QUICK["min_n"]))
 
     def test_statfs_far_from_the_btrees(self):
         # 300 MiB written: the bound is 1 MiB + 2% = 7 MiB; statfs here counts 12 MiB fewer
@@ -404,7 +493,8 @@ class Checks(unittest.TestCase):
 
     def test_every_disk_figure_the_bench_records_has_a_noise_floor(self):
         rows = run_main()[1]
-        ungated_ok = ("settle_freed_", "left_after_drop_bytes", "wal_at_fork_bytes", "wal_writes_bytes")
+        ungated_ok = ("settle_freed_", "left_after_drop_bytes", "ds_left_after_drop_bytes", "wal_at_fork_bytes",
+                      "wal_writes_bytes")
         for r in rows:
             k = r["metric"]
             if k.endswith("_bytes") and r["method"] not in ("-",) and not k.startswith(ungated_ok):

@@ -132,14 +132,37 @@ def int_values(text, names):
         raise Unreadable(f"a property of {','.join(names)} is not a number: {v}")
 
 
-def zfs_reading(pool_text, root_text):
-    """One reading of the pool: alloc, the pool's allocated space (every block of every dataset and of the pool's own
-    metadata, ZIL blocks still allocated included); zfsused, the root dataset's used (the datasets, their snapshots
-    and their metadata); pool_other, the difference: the pool's own metadata and anything not charged to a
-    dataset. Bytes."""
+def zfs_reading(pool_text, list_text, pool):
+    """One reading of the pool, in bytes, from `zpool get -Hp -o property,value allocated <pool>` and
+    `zfs list -Hp -o name,used -d 1 -t filesystem <pool>`:
+      alloc       the pool's allocated space: every block the pool holds (the headline)
+      zfsused     the root dataset's used. ZFS charges its own metadata (the MOS: space maps, the dataset directory)
+                  to the root as hidden children, so this holds that metadata as well as the datasets
+      ds          the sum of the used of the datasets one level below the root (the source, the clone), each with
+                  its snapshots
+      pool_meta   zfsused - ds: the pool's own metadata and the root's own empty filesystem
+      pool_other  alloc - zfsused: allocated blocks charged to no dataset (ZIL blocks, the likely part)
+    alloc = ds + pool_meta + pool_other."""
     alloc = int_values(pool_text, ["allocated"])["allocated"]
-    used = int_values(root_text, ["used"])["used"]
-    return {"alloc": alloc, "zfsused": used, "pool_other": alloc - used}
+    used, children = None, {}
+    for line in list_text.splitlines():
+        if not line.strip():
+            continue
+        f = line.split("\t")
+        if len(f) != 2 or not f[1].isdigit():
+            raise Unreadable(f"zfs list: unreadable line {line.strip()!r}")
+        name, v = f[0], int(f[1])
+        if name == pool and used is None:
+            used = v
+        elif name.startswith(pool + "/") and "/" not in name[len(pool) + 1:] and "@" not in name \
+                and name not in children:
+            children[name] = v
+        else:
+            raise Unreadable(f"zfs list: {name!r} is not {pool} or a dataset one level below it, once")
+    if used is None:
+        raise Unreadable(f"zfs list: no line for {pool}")
+    ds = sum(children.values())
+    return {"alloc": alloc, "zfsused": used, "ds": ds, "pool_meta": used - ds, "pool_other": alloc - used}
 
 
 # ---------------------------------------------------------------- Btrfs

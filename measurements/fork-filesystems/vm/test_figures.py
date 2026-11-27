@@ -120,14 +120,28 @@ class Zfs(unittest.TestCase):
         with self.assertRaises(F.Unreadable):
             F.upstream("unknown")
 
-    def test_reading_is_the_pools_allocated_its_root_datasets_used_and_their_difference(self):
-        self.assertEqual(F.zfs_reading("allocated\t1200000000\n", "used\t1150000000\n"),
-                         {"alloc": 1200000000, "zfsused": 1150000000, "pool_other": 50000000})
+    def test_reading_splits_the_roots_used_into_the_datasets_and_the_pools_metadata(self):
+        """alloc = ds + pool_meta + pool_other: ds the children's used, pool_meta what the root holds beyond them (the
+        MOS), pool_other what the pool holds beyond the root."""
+        listed = "mfff\t1150000000\nmfff/src\t1100000000\nmfff/fork\t40000000\n"
+        self.assertEqual(F.zfs_reading("allocated\t1200000000\n", listed, "mfff"),
+                         {"alloc": 1200000000, "zfsused": 1150000000, "ds": 1140000000, "pool_meta": 10000000,
+                          "pool_other": 50000000})
+        self.assertEqual(F.zfs_reading("allocated\t200000\n", "mfff\t100000\n", "mfff")["ds"], 0)   # no dataset yet
 
     def test_reading_refuses_a_missing_or_extra_or_non_numeric_property(self):
-        for pool, root in (("", "used\t1\n"), ("allocated\t1\nfree\t2\n", "used\t1\n"), ("allocated\t-\n", "used\t1\n")):
+        for pool in ("", "allocated\t1\nfree\t2\n", "allocated\t-\n"):
             with self.subTest(pool=pool), self.assertRaises(F.Unreadable):
-                F.zfs_reading(pool, root)
+                F.zfs_reading(pool, "mfff\t1\n", "mfff")
+
+    def test_reading_refuses_a_listing_it_would_miscount(self):
+        """A snapshot or a grandchild is already in its parent's used, another pool's dataset is not this pool's, and
+        a line twice or none for the root would count the wrong total."""
+        for listed in ("", "mfff/src\t1\n", "mfff\t9\nmfff\t9\n", "mfff\t9\nmfff/src\t1\nmfff/src\t1\n",
+                       "mfff\t9\nmfff/src@fork\t1\n", "mfff\t9\nmfff/src/a\t1\n", "mfff\t9\nmfffx/src\t1\n",
+                       "mfff\t9\nmfff/src\t-\n", "mfff 9\n", "mfff\t9\t1\n"):
+            with self.subTest(listed=listed), self.assertRaises(F.Unreadable):
+                F.zfs_reading("allocated\t10\n", listed, "mfff")
 
 
 def btrfs_df(data, meta, system=16384, profile="single", reserve=49152):

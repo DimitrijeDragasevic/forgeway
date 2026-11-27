@@ -92,10 +92,11 @@ class Xfs:
 
 
 class Zfs:
-    """The ZFS pool. Its reading: alloc (the pool's allocated, the headline), zfsused (the root dataset's used) and
-    pool_other (their difference). Settling makes the pool commit ZPOOL_SYNCS transaction groups, so that blocks
-    freed before it (deferred by two groups) are free, then waits until a destroyed dataset's background free
-    (the pool's freeing) is done."""
+    """The ZFS pool. Its reading (figures.zfs_reading): alloc (the pool's allocated, the headline), zfsused (the root
+    dataset's used), split into ds (the datasets below the root) and pool_meta (the pool's own metadata, charged to
+    the root), and pool_other (alloc less zfsused). Settling makes the pool commit ZPOOL_SYNCS transaction groups, so
+    that blocks freed before it (deferred by two groups) are free, then waits until a destroyed dataset's background
+    free (the pool's freeing) is done."""
     kind = "zfs"
 
     def __init__(self, pool, sh=sh_default, sleep=time.sleep, clock=time.monotonic):
@@ -104,7 +105,9 @@ class Zfs:
     def read(self):
         try:
             return F.zfs_reading(must(self.sh, ["zpool", "get", "-Hp", "-o", "property,value", "allocated", self.pool]),
-                                 must(self.sh, ["zfs", "get", "-Hp", "-o", "property,value", "used", self.pool]))
+                                 must(self.sh, ["zfs", "list", "-Hp", "-o", "name,used", "-d", "1", "-t", "filesystem",
+                                                self.pool]),
+                                 self.pool)
         except F.Unreadable as e:
             raise Unsettled(f"pool {self.pool}: {e}")
 

@@ -8,7 +8,7 @@ Rules (database-fork's, for the units this slice runs, and two of its own):
                wrote no WAL while its data and its WAL were copied, which are two steps here (README.md "Method")
   count        every metric of the units has at least N values, and each configuration has N fork and N source units
   control      no control difference (two readings with nothing in between) is larger than CONTROL_BOUND
-  disk         no disk figure is below minus the noise floor of its quantity
+  disk         no disk figure is below minus the noise floor of its quantity, except those NEGATIVE_OK names
   crosscheck   this slice's: on XFS, each figure by statfs (df_*) is within crosscheck_bound of the same figure by
                the free-space btrees (alloc_*)
   files        no file of the fork is left once it is dropped (fork_files_left)
@@ -30,16 +30,23 @@ UNIT_EXPERIMENTS = ("idle_ckpt", "control")
 EXPECTED = [("idle_ckpt", f"{c}_{who}", k) for c in CONFIGS
             for who, k in (("fork", "time_to_answer_ms"), ("fork", "alloc_after_writes_bytes"),
                            ("source", "write_tps"), ("source", "alloc_after_writes_bytes"))]
-# The largest control difference each quantity may have before the run is rejected. Provisional until the first
-# real run (README.md "What this does not cover"): XFS one 4 KiB block four times over, as database-fork allowed
-# for Btrfs data; ZFS one 128 KiB record, since the pool's own metadata (space maps, the MOS) moves in larger steps;
-# the exclusive bytes and the WAL filesystem as XFS; Btrfs database-fork's own bounds for its data, metadata and
-# exclusive bytes, and their sum for the headline (data and metadata).
-CONTROL_BOUND = {"xfs": 16384, "zfs": 131072, "xfs_excl": 16384, "zfs_excl": 16384, "walfs": 16384,
+# The largest control difference each quantity may have before the run is rejected (README.md "Noise floor"). XFS
+# one 4 KiB block four times over, as database-fork allowed for Btrfs data; the exclusive bytes and the WAL filesystem
+# as XFS; Btrfs database-fork's own bounds for its data, metadata and exclusive bytes, and their sum for the
+# headline. ZFS by the parts of its reading (figures.zfs_reading): the datasets (ds) and the blocks charged
+# to no dataset (pool_other) as XFS; the pool's own metadata (pool_meta) 2 MiB, the weakest-grounded number: the
+# largest between-unit swing of pool_meta in the probe of the readings was 1,904,640 bytes; the root's used
+# (ds + pool_meta) and the headline (all three) the sums of their parts.
+ZFS_DS, ZFS_OTHER, ZFS_META = 16384, 16384, 2097152
+CONTROL_BOUND = {"xfs": 16384, "xfs_excl": 16384, "walfs": 16384,
+                 "zfs": ZFS_DS + ZFS_META + ZFS_OTHER, "zfs_used": ZFS_DS + ZFS_META, "zfs_ds": ZFS_DS,
+                 "zfs_meta": ZFS_META, "zfs_other": ZFS_OTHER, "zfs_excl": 16384,
                  "btrfs": 16384 + 65536, "btrfs_data": 16384, "btrfs_meta": 65536, "btrfs_excl": 16384}
-# Disk figures that may be negative by more than the noise floor and are not gated: the WAL filesystem's (PostgreSQL
-# removes and recycles segments) and the pool's own metadata.
-UNGATED = ("walfs_", "pool_other_")
+# Quantities whose figures may be negative by more than the noise floor and are not gated: the WAL filesystem's
+# (PostgreSQL removes and recycles segments), the pool's own metadata and what no dataset is charged for, and the
+# ZFS figures that contain the pool's metadata (the headline, the root's used): its frees between two readings can
+# outweigh a small figure. The datasets' figures (zfs_ds) are gated.
+NEGATIVE_OK = ("walfs", "zfs", "zfs_used", "zfs_meta", "zfs_other")
 
 
 def fs_of(method):
@@ -66,12 +73,16 @@ def checkpoint_trigger(rows):
 
 def quantity(method, metric):
     """Which noise floor and control bound applies to a disk metric, or None for a metric that is not a disk figure
-    (timings, WAL positions, settle_freed_*, left_after_drop_bytes, counts)."""
-    if not metric.endswith("_bytes"):
+    (timings, WAL positions, settle_freed_*, the left_after_drop figures, counts)."""
+    if not metric.endswith("_bytes") or "left_after_drop" in metric:
         return None
     if metric.startswith("walfs_"):
         return "walfs"
-    if metric.startswith(("alloc_", "df_", "zfsused_", "pool_other_")):
+    for prefix, q in (("ds_", "zfs_ds"), ("pool_meta_", "zfs_meta"), ("pool_other_", "zfs_other"),
+                      ("zfsused_", "zfs_used")):
+        if metric.startswith(prefix):
+            return q
+    if metric.startswith(("alloc_", "df_")):
         return fs_of(method)
     if metric.startswith(("data_", "meta_")):
         return f"btrfs_{metric.split('_', 1)[0]}"
@@ -116,7 +127,7 @@ def check(rows, min_n):
             bad.append(f"{where}: the write test wrote {v} bytes of WAL, at or above the checkpoint trigger {trigger}: "
                        "a checkpoint may have run during it")
         q = quantity(m, k)
-        if q and e != "control" and not k.startswith(UNGATED) and int(v) < -fl[q]:
+        if q and e != "control" and q not in NEGATIVE_OK and int(v) < -fl[q]:
             bad.append(f"{where}: {k} = {v}, below minus the noise floor {fl[q]}")
         if e in UNIT_EXPERIMENTS and r["rep"] not in ("-", "0"):
             count[(e, m, k)] += 1
@@ -144,10 +155,20 @@ MIB = 1048576
 ROWS = [  # (label, method suffix, metric, unit)
     ("fork: time to first answer", "fork", "time_to_answer_ms", "ms"),
     ("fork: allocated at the fork", "fork", "alloc_at_fork_bytes", "MiB"),
+    ("ZFS fork: datasets' used at the fork", "fork", "ds_at_fork_bytes", "KiB"),
+    ("ZFS fork: pool's own metadata at the fork", "fork", "pool_meta_at_fork_bytes", "KiB"),
     ("fork: allocated after the writes", "fork", "alloc_after_writes_bytes", "MiB"),
+    ("ZFS fork: datasets' used after the writes", "fork", "ds_after_writes_bytes", "MiB"),
+    ("ZFS fork: pool's own metadata after the writes", "fork", "pool_meta_after_writes_bytes", "MiB"),
     ("source never forked: allocated after the same writes", "source", "alloc_after_writes_bytes", "MiB"),
+    ("ZFS source never forked: datasets' used after the same writes", "source", "ds_after_writes_bytes", "MiB"),
+    ("ZFS source never forked: pool's own metadata after the same writes", "source", "pool_meta_after_writes_bytes",
+     "MiB"),
     ("fork: exclusive bytes after the writes", "fork", "excl_after_writes_bytes", "MiB"),
     ("fork: freed by its drop", "fork", "alloc_freed_on_drop_bytes", "MiB"),
+    ("ZFS fork: datasets' used freed by its drop", "fork", "ds_freed_on_drop_bytes", "MiB"),
+    ("fork: allocated after the drop less before the fork", "fork", "left_after_drop_bytes", "KiB"),
+    ("ZFS fork: datasets' used after the drop less before the fork", "fork", "ds_left_after_drop_bytes", "KiB"),
     ("fork: WAL filesystem allocated after the writes", "fork", "walfs_alloc_after_writes_bytes", "MiB"),
     ("fork: write test", "fork", "write_tps", "tps"),
     ("source: write test", "source", "write_tps", "tps"),
@@ -169,7 +190,8 @@ def cell(vals, unit):
     if not vals:
         return "-"
     med, lo, hi = F.median_range(vals)
-    s = {"MiB": lambda x: f"{x / MIB:.1f}", "count": lambda x: f"{x:.0f}"}.get(unit, lambda x: f"{x:.1f}")
+    s = {"MiB": lambda x: f"{x / MIB:.1f}", "KiB": lambda x: f"{x / 1024:.0f}",
+         "count": lambda x: f"{x:.0f}"}.get(unit, lambda x: f"{x:.1f}")
     return f"{s(med)} ({s(lo)}-{s(hi)}, n={len(vals)})"
 
 
@@ -181,7 +203,10 @@ def summary(rows, bad):
     subject = rows[0]["subject"] if rows else "-"
     out = [f"# fork-filesystems: {subject}", "",
            "Median (min-max, n) per configuration. Allocated figures are the measured filesystem's allocated blocks "
-           "from before the fork, WAL excluded (it is on its own filesystem). README.md \"Figures\" defines each.", "",
+           "from before the fork, WAL excluded (it is on its own filesystem). On ZFS the allocated figure is split "
+           "into the datasets' used, the pool's own metadata and blocks charged to no dataset; the metadata moves by up to "
+           "about 2 MiB between readings, so figures of a few MiB or less are read from the datasets' row. README.md "
+           "\"Figures\" defines each.", "",
            f"Every unit's write test is the same work: pgbench -t {setup_value(rows, 'write_xacts_per_client')} for "
            f"each of 4 clients, {setup_value(rows, 'write_xacts_total')} transactions in all.", "",
            "| figure | " + " | ".join(CONFIGS) + " |", "|---|" + "---|" * len(CONFIGS)]
