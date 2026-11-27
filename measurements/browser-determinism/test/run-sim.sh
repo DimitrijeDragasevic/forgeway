@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage (on the host, by hand, from a clean checkout; needs bash and git, not the machine): test/run-sim.sh
+# Usage (on the host, by hand, from a clean checkout; needs bash, git and python3, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
 # slice in a temporary directory, with stand-ins for limactl, pmset and caffeinate: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
@@ -140,10 +140,10 @@ name=interrupted; setup_repo $name; old_results; run $name 143 "" STUB_DURING=te
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = interrupted ] && clean && [ "$(cat $F/state)" = Stopped ]'
 # signals sent to run.sh alone, from outside, during a measure step of 20 s. run.sh is started by its full path, so
 # any process of it (the sampler is a subshell of run.sh) is found by that path.
-# INT is set back to its default first: a command started with & by a shell without job control has INT ignored, and
-# bash cannot trap a signal that was ignored when it started.
+# INT and HUP are set back to their default first: a command started with & by a shell without job control has INT
+# ignored, a test run under nohup has HUP ignored, and bash cannot trap a signal that was ignored when it started.
 start_bg() { # env...
-  (cd "$H" || exit 1; exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
+  (cd "$H" || exit 1; exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{HUP} = "DEFAULT"; exec @ARGV' env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
   BG=$!; for i in $(seq 100); do [ -s "$F/measure-pid" ] && [ -s "$F/runsh-pid" ] && return; sleep 0.1; done
   echo "  FAILED: $name: the measure step did not start"; fails=$((fails+1))
 }
@@ -274,7 +274,7 @@ for v in RUNS MODES CONC; do
 done
 # sources: a file git ignores is neither hashed nor sent, so it does not block a repeat; a committed change to run.sh does
 name=repeat-ignores-ignored-file; setup_repo $name; run full-first-$name 0 ""; echo x > $H/harness/scratch.tmp; echo harness/scratch.tmp >> $H/.git/info/exclude; rm -f $F/sync.tar; run $name 0 --repeat
-expect '[ "$(cat $H/results/repeat/table.md)" = new ] && l=$(tar -tf $F/sync.tar); grep -q "harness/lib.js" <<<"$l" && ! grep -q scratch.tmp <<<"$l"'
+expect '[ "$(cat $H/results/repeat/table.md)" = new ] && l=$(tar -tf $F/sync.tar) && grep -q "harness/lib.js" <<<"$l" && ! grep -q scratch.tmp <<<"$l"'
 name=repeat-run-sh-changed; setup_repo $name; run full-first-$name 0 ""; echo "# x" >> $H/run.sh; (cd $H && git -c user.name=t -c user.email=t@t commit -qam y); rm -f $F/calls; run $name 2 --repeat
 expect 'grep -q "sources differ" $W/$name.out && ! vm_started'
 name=repeat-needs-recordings; setup_repo $name; old_results; rm -rf $H/results/har; run $name 2 --repeat

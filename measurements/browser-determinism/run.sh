@@ -221,7 +221,8 @@ if [ "$status" -ne 0 ]; then
   elif grep -qs '^CHECK FAILED' "$STAGE/checks.txt" "$STAGE/controls-checks.txt"; then reasons+=(checks-failed); else reasons+=(step-failed); fi
 fi
 [ "$copied" -eq 0 ] || reasons+=(copy-failed)
-grep -q . <<<"$(awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt")" && reasons+=(host-slept)
+# the awk's own status counts: a failed awk is no sleep entry
+slept_lines=$(awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt") && grep -q . <<<"$slept_lines" && reasons+=(host-slept)
 if [ "$MODE" = full ]; then
   seen=$(awk -v me="$VM" '{for (i = 3; i <= NF; i++) if ($i ~ /^mf-/ && $i != me) print $i}' "$STAGE/.samples" | sort -u | paste -sd' ' -)
   [ -z "$seen$others_end" ] || reasons+=(not-alone)
