@@ -236,6 +236,124 @@ which no offline test runs (see the last section).
   replay has the real pricing service listening; every keyed-c1 replay is
   identical (responses and database), as slice 3's control was at one client.
 
+## Results
+
+These figures come from one full run on 2026-11-27, from 10:51:11 to 10:54:20 host time (UTC+01:00), at commit
+68db571 (`results/host.txt`). The bench exited 0 (`results/exit-status`), and every check passed:
+`results/failures.json` is empty, and `results/console.log` ends with "all checks passed". Each figure is from
+`results/summary.json` unless another file is named. Where a figure is a range, it is the
+`summary.json` triple: the lowest value, the middle one and the highest.
+
+### Job 1: where the Go startup differences come from
+
+| arm | differing replays (of 100) | differing connections | labels of the differing replays | differing replays per recording |
+|---|---|---|---|---|
+| plain | 5 | 59 | unobserved 5 | 0, 0, 2, 3 |
+| observed | 33 | 416 | draws 32, thread 1 | 24, 2, 1, 6 |
+| locked | 3 | 37 | draws 3 | 2, 0, 1, 0 |
+
+No replay of any arm was labelled mixed or unattributed. Each arm's replays sent their parameters in 5 distinct
+orders, and no replay left a clock value or random byte of its log unread.
+
+- **Every difference the observer saw has a source.** In each differing connection of the observed and locked
+  arms, the M or the generator state differs from the recording at P or at S, as Method's account says it must.
+- **Almost all of them are draws.** In the observed arm, 403 of the 416 differing connections were on the same M
+  as recorded at both points, with the generator at another position at both. The other 13 were:
+  - 12 with another M at both points;
+  - 1 with another M at S only.
+
+  All 13 fall in the one replay labelled thread, since no replay is mixed.
+- **The lock does not remove the differences.** Holding the connection loop on one OS thread cut the differing
+  replays from 33 to 3, against the observed arm. All 3 left are draws: one M, at another position of its stream.
+- **The observer changes the rate.** Without it (plain), 5 of 100 replays differed, as in slice 3's control. With
+  it, 33 did, 24 of them from one recording. The labels describe the observed program, not the plain one.
+- **Another draw does not always give another order.** These connections kept the recorded order although a state
+  differed:
+
+  | arm | connections, M as recorded | connections, M differs |
+  |---|---|---|
+  | observed | 109 | 3 |
+  | locked | 11 | none |
+
+### Job 2: a log per load client, 16 requests in flight
+
+| arm | identical replays (of 50) | differing responses per replay (of 1,000) | creates identical but for `seq` (of 35,600) | databases identical but for `seq` (of 50) | most in flight, load tool / service |
+|---|---|---|---|---|---|
+| keyed-c1 | 50 | 0, 0, 0 | 35,600 | 50 (50 identical whole) | 1 / 1 |
+| global-c16 | 0 | 995, 998, 999 | 52 | 0 | 16 / 16 |
+| keyed-c16 | 0 | 991, 996, 999 | 7,562 | 0 | 16 / 16 |
+| keyed-c16-system | 0 | 977, 987, 995 | 35,600 | 50 | 16 / 16 |
+
+No response's status differed from the recording in any arm. Each replay made 1,000 requests: 712 creates and
+288 reads (`results/runs.jsonl`).
+
+- **One global log at 16 in flight (global-c16)** hands recorded values to other requests. Across the 35,600
+  creates:
+
+  | field | creates in which it differs |
+  |---|---|
+  | `order_id` | moved in 35,085 |
+  | `quote_id` | moved in 34,851 |
+  | `unit_cents` | moved in 34,812 |
+  | `total_cents` | new in 21,115, moved in 13,697 |
+  | `created_at` | new in 20,680, moved in 14,669 |
+  | `warehouse` | changed in 28,007 |
+
+  `customer`, `item` and `qty` were the same in all of them.
+- **A log per client (keyed-c16)** puts every field taken from the clock or from a read of random bytes back
+  where it was recorded.
+  `order_id`, `quote_id`, `unit_cents`, `total_cents`, `created_at` and `quoted_at` were the same in all 35,600
+  creates. Only two fields still differ:
+  - `seq` moved in 35,112;
+  - `warehouse` changed in 28,038. That is the value `random.choice` draws from the one Mersenne Twister every
+    thread shares, which the per-client log does not reach.
+- **With the warehouse from `random.SystemRandom` (keyed-c16-system):**
+  - Every create was identical but for `seq` (moved in 35,032).
+  - Every one of the 50 databases was identical to its recording as a set of rows without `seq`.
+  - Still, no replay was identical. Over the 50 replays, 9,857 recent-order reads and 4,450 totals reads
+    differed. Both depend on the order in which the 16 clients' inserts reach the database.
+- **The keyed reads.** A load run made these reads under the client keys:
+  - keyed-c1 and keyed-c16: 2,424 each;
+  - keyed-c16-system: 3,533 to 3,537, which includes the `getrandom` reads that `SystemRandom` adds.
+
+### Run conditions
+
+- **Code.** `results/host.txt` records:
+  - 0 uncommitted changes;
+  - the source hash `8f16e3a8…0db381`, with the guest's hash the same before and after the bench.
+
+  The quick run ran at b2828cf with the same source hash. The commits between b2828cf and 68db571 only reworded a
+  merge commit's message and changed this README. Its output is in the git-ignored `results-quick/`, and none of its figures
+  is used here.
+- **Software** (`results/versions.txt`): Ubuntu 26.04.1, Linux 7.0.0-38, Go 1.26.8, Python 3.14.4, PostgreSQL 18.6.
+  The guest's UTC offset was +0000.
+- **Power and sleep** (`results/host.txt`): mains power at start and end, and no host sleep.
+- **Census** (`results/host.txt`): the verdict was pass.
+  - 15 samples, none failed.
+  - 3 other virtual machines, all running at the start, and none new.
+  - The others together used at most 0.114 core (10:52:30 to 10:52:46), against the 0.25 core limit, and 0.104
+    core on average.
+  - The census helper the run used has SHA-256 `389e3222…`. Main's helper later gained a comma-separated list of
+    machines. `../lib/test-vm-census.sh` pins its single-machine samples, reasons and report, byte for byte, to
+    those of this helper as at commit 24646ee.
+- **Swap**, from outside `results/`: 25,333.94 MiB used of 26,624.00 MiB at both start and end.
+- **Host load**, from the coordinator's 15 s sampler of the load average, kept in the coordinator's scratch
+  directory outside `results/`. Over its 13 samples from 10:51:11 to 10:54:12:
+
+  | load average | min | median | max |
+  |---|---|---|---|
+  | 1 minute | 5.27 | 5.93 | 7.42 |
+  | 5 minutes | 6.19 | 6.43 | 6.72 |
+
+  These figures include the run's own load. In `results/host.txt`, its VM used 1.0 to 1.35 cores in each census
+  interval of the bench. The census counts only the other virtual machines. These results cannot split the rest
+  of the host's work from the run's own.
+- **A rejected run.** The first full run, at the same commit from 10:47:21 to 10:50:14, passed every check.
+  - It is kept unchanged in `rejected/20261127-104721-host-tests-beside-run/`, with its reason.
+  - The reason: another measurement's offline test suites ran on the host from 10:47:12 to about 10:49:33. That
+    covers its three startup arms and its first three load arms.
+  - The run above is its repeat, made at once.
+
 ## How to run
 
 ```
@@ -248,7 +366,8 @@ measurements/replay-concurrency/test.sh          # offline tests, no VM, about a
 `vz`, 4 CPUs, 4 GiB, no mounts) on first use and reuses it after. It copies
 the tracked files of this directory except `results/` and `README.md` into
 `~/rc/code` over `limactl shell`, checks that the copies hash to the same
-SHA-256 as on the host, provisions and builds inside the VM
+SHA-256 as on the host (that source hash covers `rejected/` too, so any run
+after it was added has its own hash), provisions and builds inside the VM
 (`vm/provision.sh`), runs `vm/bench.py` detached there, checks the hash again,
 copies the output back and stops the VM. Nothing is installed on the host,
 which is kept awake with `caffeinate`. Lima gives the guest the host's time
