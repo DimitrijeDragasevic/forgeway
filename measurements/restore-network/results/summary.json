@@ -1,0 +1,413 @@
+{
+  "cold_steps_ms": {
+    "dnat": {
+      "max": 4.614484,
+      "median": 1.729416,
+      "min": 1.255458,
+      "n": 55
+    },
+    "ip_forward": {
+      "max": 7.848375,
+      "median": 1.638125,
+      "min": 1.04975,
+      "n": 55
+    },
+    "lo_up": {
+      "max": 2.693634,
+      "median": 1.317256,
+      "min": 0.940375,
+      "n": 55
+    },
+    "neigh_pin": {
+      "max": 1.813583,
+      "median": 1.07525,
+      "min": 0.7197,
+      "n": 55
+    },
+    "netns_add": {
+      "max": 4.818281,
+      "median": 2.423083,
+      "min": 1.209042,
+      "n": 55
+    },
+    "tap_add": {
+      "max": 2.727208,
+      "median": 1.390803,
+      "min": 0.906375,
+      "n": 55
+    },
+    "tap_addr": {
+      "max": 1.959916,
+      "median": 1.151693,
+      "min": 0.813644,
+      "n": 55
+    },
+    "tap_mac": {
+      "max": 2.036958,
+      "median": 1.1745,
+      "min": 0.824734,
+      "n": 55
+    },
+    "tap_up": {
+      "max": 1.938987,
+      "median": 1.121924,
+      "min": 0.810293,
+      "n": 55
+    },
+    "veth_add": {
+      "max": 9.182063,
+      "median": 2.088583,
+      "min": 1.195583,
+      "n": 55
+    },
+    "veth_host_addr": {
+      "max": 7.295903,
+      "median": 1.596184,
+      "min": 0.624959,
+      "n": 55
+    },
+    "veth_host_up": {
+      "max": 8.019291,
+      "median": 1.348125,
+      "min": 0.690542,
+      "n": 55
+    },
+    "veth_ns_addr": {
+      "max": 6.213834,
+      "median": 1.414023,
+      "min": 0.802417,
+      "n": 55
+    },
+    "veth_ns_up": {
+      "max": 6.275085,
+      "median": 1.509629,
+      "min": 0.815061,
+      "n": 55
+    }
+  },
+  "counts": {
+    "failed_checks": 0,
+    "failed_copies": 0,
+    "lost_pins": 0,
+    "missing_readings": 0
+  },
+  "failed_checks": [],
+  "failed_copies": [],
+  "independence": true,
+  "lost_pins": [],
+  "missing_readings": [],
+  "mptcp": {
+    "default": {
+      "dump_errors": [
+        "(00.001423) \ttype ext4 source /dev/vda1 mnt_id 50 s_dev 0xfd00001 / @ ./ flags 0x300000 options discard,errors=remount-ro,commit=30",
+        "(00.001515) \ttype vfat source /dev/vda15 mnt_id 57 s_dev 0xfd0000f / @ ./boot/efi flags 0x300000 options fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro",
+        "(00.004143) Error (criu/sk-inet.c:137): inet: Unsupported proto 262 for socket 15d99",
+        "(00.001128) \ttype ext4 source /dev/vda1 mnt_id 50 s_dev 0xfd00001 / @ ./ flags 0x300000 options discard,errors=remount-ro,commit=30",
+        "(00.001198) \ttype vfat source /dev/vda15 mnt_id 57 s_dev 0xfd0000f / @ ./boot/efi flags 0x300000 options fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro"
+      ],
+      "dump_ms": {
+        "max": 21.121,
+        "median": 7.956,
+        "min": 7.382,
+        "n": 5
+      },
+      "listener_protocols": {
+        "262": 5
+      },
+      "notes": [],
+      "outcomes": {
+        "dump_failed": 5
+      }
+    },
+    "off": {
+      "dump_errors": [
+        "(00.001418) \ttype ext4 source /dev/vda1 mnt_id 50 s_dev 0xfd00001 / @ ./ flags 0x300000 options discard,errors=remount-ro,commit=30",
+        "(00.001493) \ttype vfat source /dev/vda15 mnt_id 57 s_dev 0xfd0000f / @ ./boot/efi flags 0x300000 options fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro",
+        "(00.001402) \ttype ext4 source /dev/vda1 mnt_id 50 s_dev 0xfd00001 / @ ./ flags 0x300000 options discard,errors=remount-ro,commit=30",
+        "(00.001475) \ttype vfat source /dev/vda15 mnt_id 57 s_dev 0xfd0000f / @ ./boot/efi flags 0x300000 options fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro",
+        "(00.001190) \ttype ext4 source /dev/vda1 mnt_id 50 s_dev 0xfd00001 / @ ./ flags 0x300000 options discard,errors=remount-ro,commit=30"
+      ],
+      "dump_ms": {
+        "max": 12.622,
+        "median": 10.955,
+        "min": 10.089,
+        "n": 5
+      },
+      "listener_protocols": {
+        "6": 5
+      },
+      "notes": [],
+      "outcomes": {
+        "works": 5
+      }
+    }
+  },
+  "network": {
+    "series cold": {
+      "answered_when_asked_again": 0,
+      "copies_alive_at_last": 10,
+      "failed_copies": 0,
+      "fc_to_socket_ms": {
+        "max": 3.972625,
+        "median": 1.623736,
+        "min": 0.755667,
+        "n": 50
+      },
+      "first_copy_total_ms": {
+        "max": 347.089117,
+        "median": 294.003391,
+        "min": 256.402625,
+        "n": 5
+      },
+      "last_copy_total_ms": {
+        "max": 322.417509,
+        "median": 284.621324,
+        "min": 253.878333,
+        "n": 5
+      },
+      "load_ms": {
+        "max": 9.377939,
+        "median": 4.3311245,
+        "min": 2.96314,
+        "n": 50
+      },
+      "network_ms": {
+        "max": 34.878991,
+        "median": 24.792737000000002,
+        "min": 18.961392,
+        "n": 50
+      },
+      "to_answer_ms": {
+        "max": 317.42211,
+        "median": 241.4442085,
+        "min": 189.437986,
+        "n": 50
+      },
+      "to_fc_start_ms": {
+        "max": 36.29356,
+        "median": 25.710245,
+        "min": 19.974081,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 347.741616,
+        "median": 274.308031,
+        "min": 215.982418,
+        "n": 50
+      }
+    },
+    "series pool": {
+      "answered_when_asked_again": 0,
+      "copies_alive_at_last": 10,
+      "failed_copies": 0,
+      "fc_to_socket_ms": {
+        "max": 2.093356,
+        "median": 1.5899785,
+        "min": 1.336895,
+        "n": 50
+      },
+      "first_copy_total_ms": {
+        "max": 403.057388,
+        "median": 264.795919,
+        "min": 244.509209,
+        "n": 5
+      },
+      "last_copy_total_ms": {
+        "max": 273.306583,
+        "median": 265.026761,
+        "min": 237.546875,
+        "n": 5
+      },
+      "load_ms": {
+        "max": 6.686196,
+        "median": 3.9271385,
+        "min": 2.772167,
+        "n": 50
+      },
+      "network_ms": {
+        "max": 0.052005,
+        "median": 0.0126675,
+        "min": 0.010791,
+        "n": 50
+      },
+      "to_answer_ms": {
+        "max": 395.57741,
+        "median": 246.5428655,
+        "min": 178.005907,
+        "n": 50
+      },
+      "to_fc_start_ms": {
+        "max": 1.424732,
+        "median": 0.954554,
+        "min": 0.787082,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 403.057388,
+        "median": 253.248895,
+        "min": 183.703357,
+        "n": 50
+      }
+    },
+    "single cold": {
+      "answered_when_asked_again": 0,
+      "failed_copies": 0,
+      "fc_to_socket_ms": {
+        "max": 1.945917,
+        "median": 1.348792,
+        "min": 0.707458,
+        "n": 5
+      },
+      "load_ms": {
+        "max": 7.157292,
+        "median": 4.493125,
+        "min": 2.738917,
+        "n": 5
+      },
+      "network_ms": {
+        "max": 25.797958,
+        "median": 22.313625,
+        "min": 20.42025,
+        "n": 5
+      },
+      "to_answer_ms": {
+        "max": 272.893418,
+        "median": 241.303126,
+        "min": 221.537459,
+        "n": 5
+      },
+      "to_fc_start_ms": {
+        "max": 26.630958,
+        "median": 23.1515,
+        "min": 21.363458,
+        "n": 5
+      },
+      "total_ms": {
+        "max": 300.263252,
+        "median": 273.361668,
+        "min": 253.267584,
+        "n": 5
+      }
+    },
+    "single pool": {
+      "answered_when_asked_again": 0,
+      "failed_copies": 0,
+      "fc_to_socket_ms": {
+        "max": 1.58075,
+        "median": 1.53725,
+        "min": 1.524417,
+        "n": 5
+      },
+      "load_ms": {
+        "max": 4.524792,
+        "median": 3.4395,
+        "min": 3.095375,
+        "n": 5
+      },
+      "network_ms": {
+        "max": 0.016166,
+        "median": 0.013333,
+        "min": 0.011209,
+        "n": 5
+      },
+      "to_answer_ms": {
+        "max": 265.682001,
+        "median": 218.428668,
+        "min": 213.749168,
+        "n": 5
+      },
+      "to_fc_start_ms": {
+        "max": 1.045459,
+        "median": 0.990541,
+        "min": 0.830042,
+        "n": 5
+      },
+      "total_ms": {
+        "max": 272.721751,
+        "median": 224.508084,
+        "min": 219.55346,
+        "n": 5
+      }
+    }
+  },
+  "notes": [],
+  "pool_entry_setup_ms": {
+    "max": 28.296198,
+    "median": 20.068211,
+    "min": 15.532576,
+    "n": 55
+  },
+  "snapshots": {
+    "dbext": {
+      "create_ms": 204.28,
+      "memory_file_bytes": 268435456
+    },
+    "dbin": {
+      "create_ms": 295.792,
+      "memory_file_bytes": 268435456
+    },
+    "plain": {
+      "create_ms": 179.573,
+      "memory_file_bytes": 268435456
+    }
+  },
+  "tcp": {
+    "dbext retry": {
+      "call_ms": {
+        "max": 56.369,
+        "median": 35.283,
+        "min": 31.329,
+        "n": 5
+      },
+      "outcomes": {
+        "remedy_ok": 5
+      },
+      "restore_total_ms": {
+        "max": 271.361333,
+        "median": 211.184584,
+        "min": 193.334917,
+        "n": 5
+      }
+    },
+    "dbext stale": {
+      "call_ms": {
+        "max": 9.703,
+        "median": 6.433,
+        "min": 5.312,
+        "n": 5
+      },
+      "outcomes": {
+        "reset": 5
+      },
+      "restore_total_ms": {
+        "max": 336.369042,
+        "median": 269.080791,
+        "min": 203.758251,
+        "n": 5
+      }
+    },
+    "dbin cosnap": {
+      "call_ms": {
+        "max": 77.335,
+        "median": 39.167,
+        "min": 24.866,
+        "n": 5
+      },
+      "outcomes": {
+        "ok": 5
+      },
+      "restore_total_ms": {
+        "max": 293.012667,
+        "median": 207.487542,
+        "min": 207.3515,
+        "n": 5
+      }
+    }
+  },
+  "teardown_ms": {
+    "max": 21.648,
+    "median": 13.278,
+    "min": 7.78,
+    "n": 129
+  }
+}
