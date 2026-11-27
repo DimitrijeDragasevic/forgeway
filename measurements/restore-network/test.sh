@@ -6,7 +6,7 @@
 #   bash test.sh
 #
 # The Python tests (checks, summary, lib.sh, run.sh under stand-ins), the
-# static guard against a pipe into grep -q (vm/pipe-guard.sh), the tests of
+# static guard against a pipe into an early-exiting reader (vm/pipe-guard.sh), the tests of
 # the census helper run.sh uses (../lib/test-vm-census.sh), then,
 # when Go is installed, gofmt, go vet (for this OS and for linux/arm64, where
 # the code runs) and go test of each Go module. test_run_sim.py needs the

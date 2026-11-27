@@ -3,7 +3,7 @@
 run.sh runs under /bin/bash (3.2 on macOS) in a throwaway git repository that
 holds this directory's tracked files and, beside them, ../lib (the census of the
 host's virtual machines), with stand-ins first on PATH for limactl, pmset,
-caffeinate, sleep, date, journalctl, and the ps and lsof the census reads, and
+readlink (the host's time zone, so no test depends on the machine's), caffeinate, sleep, date, journalctl, and the ps and lsof the census reads, and
 with stand-ins
 for the scripts it runs in the VM (setup.sh, versions.sh, measure.sh,
 summarize.py). The stand-in limactl runs "VM" commands on the host, in a
@@ -161,6 +161,11 @@ if [[ $* == "-t ${LIMA_HOME:-$HOME/.lima}/mf-restore-network/disk" && $(cat "$MF
   echo 500; exit 0
 fi
 exit 1
+''',
+    # The host's time zone, as run.sh reads it from /etc/localtime: the scenario's, never the machine's.
+    "readlink": r'''#!/bin/bash
+if [[ $* == /etc/localtime ]]; then echo "/var/db/timezone/zoneinfo/${SIM_ZONE:-Asia/Tokyo}"; exit 0; fi
+exec /usr/bin/readlink "$@"
 ''',
     "pmset": r'''#!/bin/bash
 case "$*" in
@@ -411,12 +416,12 @@ class RunSim(unittest.TestCase):
         host = subprocess.run(["/usr/sbin/scutil", "--get", "LocalHostName"], capture_output=True, text=True,
                               check=True).stdout.strip()
         user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
-        zone = os.readlink("/etc/localtime").split("zoneinfo/", 1)[1]
-        city = zone.rsplit("/", 1)[-1]
-        self.assertNotEqual(city, zone, "the host's zone has no city part, so the city case cannot be shown")
+        zone, city = "Asia/Tokyo", "Tokyo"
         for leak, what in [(f"/x/{user.upper()}/y", "the local user name"), (f"{host.lower()}.local", "the host name"),
                            (f"tz {zone}", "the host's time zone"),
-                           (f"in {city.replace('_', ' ').lower()} at noon", "the host's time zone city"),
+                           (f"in {city.lower()} at noon", "the host's time zone city"),
+                           (f"in {city.lower()}.", "the host's time zone city"),
+                           (f'"{city}"', "the host's time zone city"),
                            ("/Users/someone/x", "a path under /Users/"), ("/home/someone.guest/x", "a path under /home/"),
                            ("InternalBattery-0", "the battery's id")]:
             with self.subTest(what=what):
@@ -425,6 +430,25 @@ class RunSim(unittest.TestCase):
                 self.assert_rejected(rc, f"[run] the output contains {what}, in:\n")
                 listed = self.out.split(f"contains {what}, in:\n", 1)[1].split("[run]", 1)[0]
                 self.assertEqual(sorted(listed.splitlines()), ["  criu-logs/dump-default-1.log", "  samples.jsonl"])
+
+    def test_a_city_with_an_underscore_is_found_written_with_a_space_or_an_underscore(self):
+        for zone, leak in [("America/New_York", "in new york at noon"), ("America/New_York", "tz_new_york.log"),
+                           ("America/New_York", "New_York")]:
+            with self.subTest(zone=zone, leak=leak):
+                self.setUp()
+                rc = self.run_sh(leak=leak, zone=zone)
+                self.assert_rejected(rc, "[run] the output contains the host's time zone city, in:\n")
+
+    def test_a_city_inside_a_longer_word_is_not_a_leak_but_the_whole_zone_name_is(self):
+        # "Tokyoites" and "Tokyo2" are not the city; the same text with the zone's own name is.
+        for zone, city in [("Asia/Tokyo", "Tokyo"), ("America/New_York", "New_York")]:
+            with self.subTest(zone=zone):
+                self.setUp()
+                rc = self.run_sh(leak=f"{city.replace('_', ' ')}ers x{city}y {city}2 {city}s", zone=zone)
+                self.assertEqual(rc, 0, self.out)
+                self.setUp()
+                rc = self.run_sh(leak=f"see {zone}.", zone=zone)
+                self.assert_rejected(rc, "[run] the output contains the host's time zone, in:\n")
 
     def test_a_signal_during_a_census_sample_leaves_no_process_of_the_run(self):
         # run.sh ended by TERM while the sampler's census sample (3 s here) and the measurement run. Killing only the
