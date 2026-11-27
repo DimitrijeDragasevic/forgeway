@@ -36,7 +36,8 @@
 #   exit 7  the bench crashed: another exit status with summary.json, or exit
 #           1 without it; earlier results stay (control: exit 1 with
 #           summary.json, a failed check, is accepted and returns 1)
-#   exit 6  the output names the local user
+#   exit 6  the output names the local user, also after a byte that is not
+#           valid UTF-8 under a UTF-8 locale
 #   exit 9  a full run with another virtual machine over the census's CPU
 #           limit, one that appeared during the run, a census sample that
 #           failed, a census helper killed mid-sample, or a census judge that
@@ -425,6 +426,14 @@ run user "$done; id -un > ~/ff/out/who.txt" --quick
 s=$?
 staged_only "$tmp/vm-user" && grep -q "user; output kept in results-quick.incoming/, not in results-quick/: ./who.txt$" "$tmp/out-user"
 expect "output naming the local user rejected" 6 "$s" $?
+# The search is by bytes: the name after a byte that is not valid UTF-8 (a
+# cp1252 e-acute) is found under a UTF-8 locale too, where a search by
+# characters would find no match after the byte.
+printf '{"e":"caf\351"} %s\n' "$(id -un)" > "$tmp/user-after-byte"
+LC_ALL=en_US.UTF-8 run user-utf8 "$done; cat $tmp/user-after-byte > ~/ff/out/who.txt" --quick
+s=$?
+staged_only "$tmp/vm-user-utf8" && grep -q "user; output kept in results-quick.incoming/, not in results-quick/: ./who.txt$" "$tmp/out-user-utf8"
+expect "output naming the local user after a byte that is not valid UTF-8 rejected, in a UTF-8 locale" 6 "$s" $?
 
 # The census of the Virtualization.framework VMs. Loads are shares of its
 # limit far enough from it (0.3, 3) that CPU times in hundredths of a second,
