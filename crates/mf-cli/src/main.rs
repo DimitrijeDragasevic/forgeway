@@ -4,23 +4,29 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mf_browser::{build_deterministic_preload_js, build_headless_chromium_args};
 use mf_cli::{detect_and_build_config, MakefastEngine};
+use mf_cloud::{generate_cloud_plan, write_cloud_plan, CloudUpOptions};
+use mf_control::{ControlPlaneConfig, ControlPlaneServer};
 use mf_forge_mcp::McpServer;
 use mf_gate::{lint_migrations_dir, lint_sql_migrations};
+use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
-    ApprovalMode, DbLockProof, ForkSpec, GateAction, MakefastOperations, ProofBundleInput,
+    now_utc_rfc3339, AlertSource, ApprovalMode, CloudProvider, DbLockProof, ForkSpec, GateAction,
+    GoldenSnapshotEntry, IncidentReproStatus, MakefastOperations, ProofBundleInput,
     SignedAuditReceipt, StorageBackendPreference,
 };
 use mf_replay::{load_corpus, run_trifork_proof_live};
+use mf_ui::{render_snapshot_headless, run_tui_interactive, start_ui_server, TuiTab};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "makefast",
     version,
-    about = "Stateful system fork, deterministic traffic/browser replay, and PR proof gate"
+    about = "Stateful system fork, deterministic traffic/browser replay, PR proof gate, and cloud platform"
 )]
 struct Cli {
     /// Repository root containing `makefast.toml` and `.makefast/` state.
@@ -50,6 +56,61 @@ impl From<ModeArg> for ApprovalMode {
             ModeArg::Ask => ApprovalMode::Ask,
             ModeArg::Auto => ApprovalMode::Auto,
             ModeArg::Propose => ApprovalMode::Propose,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CloudArg {
+    Aws,
+    Gcp,
+}
+
+impl From<CloudArg> for CloudProvider {
+    fn from(val: CloudArg) -> Self {
+        match val {
+            CloudArg::Aws => CloudProvider::Aws,
+            CloudArg::Gcp => CloudProvider::Gcp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AlertSourceArg {
+    Pagerduty,
+    Datadog,
+    Otel,
+    Generic,
+}
+
+impl From<AlertSourceArg> for AlertSource {
+    fn from(val: AlertSourceArg) -> Self {
+        match val {
+            AlertSourceArg::Pagerduty => AlertSource::PagerDuty,
+            AlertSourceArg::Datadog => AlertSource::Datadog,
+            AlertSourceArg::Otel => AlertSource::OpenTelemetry,
+            AlertSourceArg::Generic => AlertSource::Generic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TabArg {
+    Overview,
+    Forks,
+    Runs,
+    Incidents,
+    Receipts,
+}
+
+impl From<TabArg> for TuiTab {
+    fn from(val: TabArg) -> Self {
+        match val {
+            TabArg::Overview => TuiTab::Overview,
+            TabArg::Forks => TuiTab::Forks,
+            TabArg::Runs => TuiTab::Runs,
+            TabArg::Incidents => TuiTab::Incidents,
+            TabArg::Receipts => TuiTab::Receipts,
         }
     }
 }
@@ -88,7 +149,6 @@ enum Commands {
     /// Verify a signed Ed25519 DSSE (`in-toto` v1) audit receipt.
     ReceiptVerify {
         receipt_path: PathBuf,
-        /// Optional hex public key (defaults to local `.makefast/signing.seed` public key).
         #[arg(long)]
         pubkey: Option<String>,
     },
@@ -107,22 +167,57 @@ enum Commands {
         preload_js: bool,
     },
 
+    /// Reproduce production alerts on pre-incident CoW snapshots and prove candidate fixes.
+    Incident {
+        #[command(subcommand)]
+        action: Box<IncidentCommands>,
+    },
+
+    /// Start the HTTP/SSE Control Plane server (GitHub webhooks + signed VPC runner job queue).
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8788")]
+        bind: SocketAddr,
+        #[arg(long)]
+        webhook_secret: Option<String>,
+        #[arg(long)]
+        agent_token: Option<String>,
+    },
+
+    /// Start the embedded air-gapped Web Console + PWA on localhost.
+    Ui {
+        #[arg(long, default_value = "127.0.0.1:8789")]
+        bind: SocketAddr,
+    },
+
+    /// Launch the interactive `ratatui` Terminal UI (or render one frame with `--once`).
+    Tui {
+        #[arg(long)]
+        once: bool,
+        #[arg(long, value_enum, default_value_t = TabArg::Overview)]
+        tab: TabArg,
+        #[arg(long, default_value_t = 120)]
+        width: u16,
+        #[arg(long, default_value_t = 30)]
+        height: u16,
+    },
+
+    /// Generate OpenTofu (`MPL-2.0`) AWS/GCP BYOC Fork-Pool, OIDC, K8s & Flux manifests.
+    Up(Box<UpArgs>),
+
     /// Start the `2026-07-28` MCP tool server over stdio (default) or Streamable HTTP.
     Mcp {
         #[arg(long)]
         http: Option<SocketAddr>,
     },
 
-    /// Show active forks, recent proof verdicts, and local Ed25519 verifying key.
+    /// Show active forks, recent proof verdicts, incidents, queued jobs, and Ed25519 pubkey.
     Status,
 }
 
 #[derive(Debug, Args)]
 struct ProveArgs {
-    /// Optional pre-assembled `ProofBundleInput` JSON file.
     #[arg(long)]
     bundle: Option<PathBuf>,
-    /// Optional recorded `ReplayCorpus` JSON for live Tri-Fork HTTP execution.
     #[arg(long)]
     corpus: Option<PathBuf>,
     #[arg(long)]
@@ -182,6 +277,65 @@ enum ForkCommands {
     Destroy {
         fork_id: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum IncidentCommands {
+    /// Register a pre-incident Golden Parent snapshot for deterministic incident replay.
+    SnapshotRegister {
+        snapshot_id: String,
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long, default_value = "HEAD")]
+        commit: String,
+        #[arg(long)]
+        created_at: Option<String>,
+    },
+    /// Reproduce an alert against recorded traffic and optionally prove a candidate fix.
+    Reproduce {
+        #[arg(long)]
+        alert: PathBuf,
+        #[arg(long)]
+        corpus: PathBuf,
+        #[arg(long)]
+        broken: String,
+        #[arg(long)]
+        fix: Option<String>,
+        #[arg(long)]
+        fix_commit: Option<String>,
+        #[arg(long, value_enum)]
+        source: Option<AlertSourceArg>,
+        #[arg(long, default_value = "local/repo")]
+        repo: String,
+        #[arg(long, default_value = "makefast-default-salt")]
+        salt: String,
+        #[arg(long, default_value_t = 60)]
+        margin_secs: i64,
+    },
+    /// List recorded incident reproductions and proven fix PRs.
+    List,
+}
+
+#[derive(Debug, Args)]
+struct UpArgs {
+    #[arg(long, value_enum)]
+    cloud: CloudArg,
+    #[arg(long)]
+    project: Option<String>,
+    #[arg(long)]
+    region: Option<String>,
+    #[arg(long)]
+    instance_type: Option<String>,
+    #[arg(long)]
+    k8s: bool,
+    #[arg(long)]
+    flux: bool,
+    #[arg(long, default_value = "https://control.makefast.internal")]
+    control_plane_url: String,
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(long)]
+    overwrite: bool,
 }
 
 #[tokio::main]
@@ -547,6 +701,241 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
+        Commands::Incident { action } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            match *action {
+                IncidentCommands::SnapshotRegister {
+                    snapshot_id,
+                    path,
+                    commit,
+                    created_at,
+                } => {
+                    let entry = GoldenSnapshotEntry {
+                        snapshot_id,
+                        created_at_utc: created_at.unwrap_or_else(now_utc_rfc3339),
+                        path: path.to_string_lossy().into_owned(),
+                        commit_sha: commit,
+                    };
+                    engine.incident_store().register_snapshot(&entry)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&entry)?);
+                    } else {
+                        println!(
+                            "Registered Golden Snapshot `{}` at {} ({})",
+                            entry.snapshot_id, entry.path, entry.created_at_utc
+                        );
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                IncidentCommands::Reproduce {
+                    alert,
+                    corpus,
+                    broken,
+                    fix,
+                    fix_commit,
+                    source,
+                    repo,
+                    salt,
+                    margin_secs,
+                } => {
+                    let raw_alert = fs::read_to_string(alert)?;
+                    let parsed_alert = parse_alert_webhook(source.map(Into::into), &raw_alert)?;
+                    let loaded_corpus = load_corpus(&corpus)?;
+                    let fork_target_root = engine.state_dir().join("forks");
+                    fs::create_dir_all(&fork_target_root)?;
+
+                    let req = IncidentReproRequest {
+                        alert: parsed_alert,
+                        corpus: loaded_corpus,
+                        broken_origin: broken,
+                        candidate_fix_origin: fix,
+                        candidate_fix_commit: fix_commit,
+                        repo,
+                        fork_target_root,
+                        mask_salt: salt,
+                        safety_margin_secs: margin_secs,
+                    };
+
+                    let (report, receipt_opt) = reproduce_and_prove_incident(
+                        engine.fork_manager(),
+                        engine.incident_store(),
+                        engine.signer(),
+                        engine.config(),
+                        req,
+                    )
+                    .await?;
+
+                    if let Some(ref rcpt) = receipt_opt {
+                        engine.store().save_receipt(rcpt)?;
+                    }
+
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "incident": report,
+                                "receipt": receipt_opt,
+                            }))?
+                        );
+                    } else {
+                        println!(
+                            "Incident `{}` status: {:?} (5xx: {} -> {:?})",
+                            report.incident_id,
+                            report.status,
+                            report.before_5xx_count,
+                            report.after_5xx_count
+                        );
+                        if let Some(ref body) = report.pr_body_markdown {
+                            println!("\n{body}");
+                        }
+                    }
+
+                    Ok(match report.status {
+                        IncidentReproStatus::FixFailed => ExitCode::from(2),
+                        _ => ExitCode::SUCCESS,
+                    })
+                }
+                IncidentCommands::List => {
+                    let list = engine.incident_store().list_incidents(50)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    } else if list.is_empty() {
+                        println!("No recorded incidents.");
+                    } else {
+                        for inc in list {
+                            println!(
+                                "{}  {:?}  {}  (5xx: {} -> {:?})",
+                                inc.incident_id,
+                                inc.status,
+                                inc.alert.service,
+                                inc.before_5xx_count,
+                                inc.after_5xx_count
+                            );
+                        }
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+            }
+        }
+
+        Commands::Serve {
+            bind,
+            webhook_secret,
+            agent_token,
+        } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let cp_cfg = ControlPlaneConfig {
+                webhook_secret: webhook_secret.map(|s| s.into_bytes()),
+                agent_bearer_token: agent_token,
+            };
+            let server = Arc::new(ControlPlaneServer::new(
+                Arc::clone(engine.job_queue()),
+                engine.store_arc(),
+                Arc::new(engine.cluster_job_signer()),
+                cp_cfg,
+            ));
+            let handle = server.start_http_server(bind).await?;
+            eprintln!(
+                "Makefast Control Plane listening on http://{}",
+                handle.local_addr()
+            );
+            tokio::signal::ctrl_c().await?;
+            handle.shutdown().await;
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Ui { bind } => {
+            let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
+            let provider_engine = Arc::clone(&engine);
+            let handle =
+                start_ui_server(bind, Arc::new(move || provider_engine.dashboard_snapshot()))
+                    .await?;
+            eprintln!(
+                "Makefast Web Console + PWA listening on http://{}",
+                handle.local_addr()
+            );
+            tokio::signal::ctrl_c().await?;
+            handle.shutdown().await;
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Tui {
+            once,
+            tab,
+            width,
+            height,
+        } => {
+            let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
+            if once {
+                let snap = engine.dashboard_snapshot()?;
+                let rendered = render_snapshot_headless(&snap, tab.into(), width, height)?;
+                print!("{rendered}");
+            } else {
+                let provider_engine = Arc::clone(&engine);
+                run_tui_interactive(
+                    Arc::new(move || provider_engine.dashboard_snapshot()),
+                    Duration::from_millis(500),
+                )?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Up(up_args) => {
+            let UpArgs {
+                cloud,
+                project,
+                region,
+                instance_type,
+                k8s,
+                flux,
+                control_plane_url,
+                out,
+                overwrite,
+            } = *up_args;
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let provider: CloudProvider = cloud.into();
+            let default_region = match provider {
+                CloudProvider::Aws => "us-east-1",
+                CloudProvider::Gcp => "us-central1",
+            };
+            let raw_name =
+                project.unwrap_or_else(|| sanitize_cloud_name(&engine.config().project.name));
+            let opts = CloudUpOptions {
+                provider,
+                project_name: raw_name,
+                region: region.unwrap_or_else(|| default_region.to_string()),
+                fork_instance_type: instance_type,
+                include_managed_k8s: k8s,
+                include_flux_gitops: flux,
+                control_plane_url,
+            };
+            let plan = generate_cloud_plan(&opts)?;
+            let out_dir = out.unwrap_or_else(|| cli.root.clone());
+            let written = write_cloud_plan(&plan, &out_dir, overwrite)?;
+
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "plan": plan,
+                        "written_paths": written,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Generated {} OpenTofu/GitOps files for {:?} ({}) — est. base ${:.2}/mo:",
+                    written.len(),
+                    plan.provider,
+                    plan.region,
+                    plan.estimated_base_monthly_usd
+                );
+                for p in &written {
+                    println!("  {}", p.display());
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
         Commands::Mcp { http } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             let server = Arc::new(McpServer::new(engine));
@@ -568,33 +957,33 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 
         Commands::Status => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
-            let forks = engine.fork_list()?;
-            let runs = engine.store().list_proof_runs(10)?;
-            let receipts = engine.store().list_receipts(10)?;
+            let snap = engine.dashboard_snapshot()?;
             let _ = StorageBackendPreference::Auto;
 
             if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "project": engine.config().project.name,
-                        "mode": engine.config().approval.mode,
-                        "public_key_hex": engine.public_key_hex(),
-                        "active_forks": forks,
-                        "recent_proof_runs": runs,
-                        "recent_receipts": receipts.len(),
-                    }))?
-                );
+                let mut val = serde_json::to_value(&snap)?;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "project".to_string(),
+                        serde_json::Value::String(snap.project_name.clone()),
+                    );
+                    obj.insert(
+                        "mode".to_string(),
+                        serde_json::to_value(snap.approval_mode)?,
+                    );
+                }
+                println!("{}", serde_json::to_string_pretty(&val)?);
             } else {
                 println!(
                     "Project: {} (mode: {:?})",
-                    engine.config().project.name,
-                    engine.config().approval.mode
+                    snap.project_name, snap.approval_mode
                 );
-                println!("Receipt verifying key: {}", engine.public_key_hex());
-                println!("Active forks:          {}", forks.len());
-                println!("Recorded proof runs:   {}", runs.len());
-                println!("Signed DSSE receipts:  {}", receipts.len());
+                println!("Receipt verifying key: {}", snap.public_key_hex);
+                println!("Active forks:          {}", snap.active_forks.len());
+                println!("Recorded proof runs:   {}", snap.recent_runs.len());
+                println!("Signed DSSE receipts:  {}", snap.recent_receipts.len());
+                println!("Tracked incidents:     {}", snap.recent_incidents.len());
+                println!("Control-plane jobs:    {}", snap.queued_jobs.len());
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -612,5 +1001,29 @@ fn load_sql_lint(path: &Path) -> anyhow::Result<mf_protocol::SqlMigrationLintRep
             .to_string();
         let body = fs::read_to_string(path)?;
         Ok(lint_sql_migrations(&[(name, body)]))
+    }
+}
+
+fn sanitize_cloud_name(raw: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while s.contains("--") {
+        s = s.replace("--", "-");
+    }
+    let trimmed = s.trim_matches('-');
+    let truncated: String = trimmed.chars().take(48).collect();
+    let clean = truncated.trim_end_matches('-');
+    if clean.is_empty() {
+        "makefast-app".to_string()
+    } else {
+        clean.to_string()
     }
 }

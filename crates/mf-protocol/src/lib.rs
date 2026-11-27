@@ -620,7 +620,159 @@ pub trait MakefastOperations: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Deterministic Hashing & Time Helpers
+// 7. Phase 2 Contracts: Incidents, Control Plane, UI Snapshot & Cloud IaC
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertSource {
+    PagerDuty,
+    Datadog,
+    OpenTelemetry,
+    Generic,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncidentAlert {
+    pub incident_id: String,
+    pub source: AlertSource,
+    pub service: String,
+    pub title: String,
+    pub triggered_at_utc: String,
+    #[serde(default)]
+    pub failing_route: Option<String>,
+    #[serde(default)]
+    pub error_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoldenSnapshotEntry {
+    pub snapshot_id: String,
+    pub created_at_utc: String,
+    pub path: String,
+    pub commit_sha: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncidentReproStatus {
+    Pending,
+    Reproduced,
+    NotReproduced,
+    FixProven,
+    FixFailed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncidentReport {
+    pub incident_id: String,
+    pub alert: IncidentAlert,
+    #[serde(default)]
+    pub selected_snapshot_id: Option<String>,
+    #[serde(default)]
+    pub repro_fork_id: Option<String>,
+    pub status: IncidentReproStatus,
+    #[serde(default)]
+    pub failing_exchange_ids: Vec<String>,
+    pub before_5xx_count: usize,
+    #[serde(default)]
+    pub after_5xx_count: Option<usize>,
+    #[serde(default)]
+    pub proven_fix_commit: Option<String>,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
+    #[serde(default)]
+    pub pr_title: Option<String>,
+    #[serde(default)]
+    pub pr_body_markdown: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    PrProof,
+    MergeGroupProof,
+    IncidentRepro,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlJob {
+    pub job_id: String,
+    pub kind: JobKind,
+    pub status: JobStatus,
+    pub repo: String,
+    #[serde(default)]
+    pub pr_number: Option<u64>,
+    pub commit_sha: String,
+    pub payload_json: String,
+    #[serde(default)]
+    pub worker_id: Option<String>,
+    pub created_at_utc: String,
+    pub updated_at_utc: String,
+    pub attempts: u32,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlEvent {
+    pub seq: u64,
+    pub timestamp_utc: String,
+    pub event_type: String,
+    pub summary: String,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardSnapshot {
+    pub project_name: String,
+    pub approval_mode: ApprovalMode,
+    #[serde(default)]
+    pub cloud: Option<CloudProvider>,
+    pub public_key_hex: String,
+    #[serde(default)]
+    pub active_forks: Vec<ForkHandle>,
+    #[serde(default)]
+    pub recent_runs: Vec<ProofRunSummary>,
+    #[serde(default)]
+    pub recent_receipts: Vec<SignedAuditReceipt>,
+    #[serde(default)]
+    pub recent_incidents: Vec<IncidentReport>,
+    #[serde(default)]
+    pub queued_jobs: Vec<ControlJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedFile {
+    pub relative_path: String,
+    pub content: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudGenerationPlan {
+    pub provider: CloudProvider,
+    pub project_name: String,
+    pub region: String,
+    pub include_managed_k8s: bool,
+    pub include_flux_gitops: bool,
+    pub estimated_base_monthly_usd: f64,
+    pub files: Vec<GeneratedFile>,
+}
+
+// ---------------------------------------------------------------------------
+// 8. Deterministic Hashing & Time Helpers
 // ---------------------------------------------------------------------------
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

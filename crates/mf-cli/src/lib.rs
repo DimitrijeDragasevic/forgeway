@@ -1,30 +1,39 @@
-//! Unified Makefast orchestrator merging all five subsystems:
+//! Unified Makefast orchestrator merging Phase 1 and Phase 2 subsystems:
 //! - `mf-gate` (IaC blast-radius, SQL migration lint, asymmetric gate, Ed25519 DSSE receipts)
 //! - `mf-fork` (CoW directory/DB cloning, deterministic PII & secret masking)
 //! - `mf-replay` (L7 recording proxy, egress stubbing, Tri-Fork noise-calibrated proof)
 //! - `mf-browser` (stock `chrome-headless-shell` CDP controller & Twin-Fork `DeFlaker`)
 //! - `mf-forge-mcp` (SQLite WAL state store, GitHub PR single-comment adapter, `2026-07-28` MCP)
+//! - `mf-incident` (PagerDuty/Datadog/OTel alert parser, pre-incident snapshot selector, fix-prover)
+//! - `mf-control` (HTTP/SSE control plane, GitHub App webhooks, signed VPC job queue)
+//! - `mf-ui` (Air-gapped embedded Web Console + PWA & `ratatui` Terminal UI)
+//! - `mf-cloud` (OpenTofu AWS & GCP BYOC Fork-Pool, OIDC, managed K8s & Flux OCI generator)
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use mf_control::{ClusterJobSigner, JobQueue};
 use mf_forge_mcp::{render_pr_proof_comment, ForgeMcpError, StateStore};
 use mf_fork::ForkManager;
 use mf_gate::{evaluate_gate, score_plan_json, sign_receipt, verify_receipt, ReceiptSigner};
+use mf_incident::IncidentStore;
 use mf_protocol::{
     now_utc_rfc3339, sha256_hex, ApprovalConfig, ApprovalMode, BrowserPolicyConfig, CloudProvider,
-    DatabaseSpec, ForkHandle, ForkPolicyConfig, ForkSpec, GateDecision, IacBlastRadiusReport,
-    MakefastConfig, MakefastOperations, ProjectConfig, ProofBundleInput, ProofRunSummary,
-    ProtocolError, ReplayPolicyConfig, SignedAuditReceipt,
+    DashboardSnapshot, DatabaseSpec, ForkHandle, ForkPolicyConfig, ForkSpec, GateDecision,
+    IacBlastRadiusReport, MakefastConfig, MakefastOperations, ProjectConfig, ProofBundleInput,
+    ProofRunSummary, ProtocolError, ReplayPolicyConfig, SignedAuditReceipt,
 };
 
-/// Unified runtime engine wiring forks, state store, policy config, and DSSE signing.
+/// Unified runtime engine wiring forks, state store, incidents, job queue, policy config, and DSSE signing.
 pub struct MakefastEngine {
     root_dir: PathBuf,
     state_dir: PathBuf,
     config: MakefastConfig,
     fork_manager: ForkManager,
-    store: StateStore,
+    store: Arc<StateStore>,
+    incident_store: Arc<IncidentStore>,
+    job_queue: Arc<JobQueue>,
     signer: ReceiptSigner,
 }
 
@@ -49,7 +58,9 @@ impl MakefastEngine {
         };
 
         let fork_manager = ForkManager::new(state_dir.join("fork-meta"))?;
-        let store = StateStore::open(state_dir.join("state.db"))?;
+        let store = Arc::new(StateStore::open(state_dir.join("state.db"))?);
+        let incident_store = Arc::new(IncidentStore::open(state_dir.join("incidents.db"))?);
+        let job_queue = Arc::new(JobQueue::open(state_dir.join("jobs.db"))?);
         let signer = load_or_create_signer(&state_dir.join("signing.seed"))?;
 
         Ok(Self {
@@ -58,6 +69,8 @@ impl MakefastEngine {
             config,
             fork_manager,
             store,
+            incident_store,
+            job_queue,
             signer,
         })
     }
@@ -74,16 +87,63 @@ impl MakefastEngine {
         &self.config
     }
 
+    pub fn fork_manager(&self) -> &ForkManager {
+        &self.fork_manager
+    }
+
     pub fn store(&self) -> &StateStore {
         &self.store
+    }
+
+    pub fn store_arc(&self) -> Arc<StateStore> {
+        Arc::clone(&self.store)
+    }
+
+    pub fn incident_store(&self) -> &Arc<IncidentStore> {
+        &self.incident_store
+    }
+
+    pub fn job_queue(&self) -> &Arc<JobQueue> {
+        &self.job_queue
     }
 
     pub fn signer(&self) -> &ReceiptSigner {
         &self.signer
     }
 
+    pub fn cluster_job_signer(&self) -> ClusterJobSigner {
+        ClusterJobSigner::from_receipt_signer(self.signer.clone())
+    }
+
     pub fn public_key_hex(&self) -> String {
         self.signer.public_key_hex()
+    }
+
+    /// Collects a live cross-subsystem [`DashboardSnapshot`] for `makefast ui` and `makefast tui`.
+    pub fn dashboard_snapshot(&self) -> Result<DashboardSnapshot, ProtocolError> {
+        let active_forks = self.fork_manager.list_forks()?;
+        let recent_runs = self
+            .store
+            .list_proof_runs(50)
+            .map_err(forge_err_to_protocol)?;
+        let recent_receipts = self
+            .store
+            .list_receipts(50)
+            .map_err(forge_err_to_protocol)?;
+        let recent_incidents = self.incident_store.list_incidents(50)?;
+        let queued_jobs = self.job_queue.list_jobs(50)?;
+
+        Ok(DashboardSnapshot {
+            project_name: self.config.project.name.clone(),
+            approval_mode: self.config.approval.mode,
+            cloud: self.config.project.cloud,
+            public_key_hex: self.public_key_hex(),
+            active_forks,
+            recent_runs,
+            recent_receipts,
+            recent_incidents,
+            queued_jobs,
+        })
     }
 }
 
