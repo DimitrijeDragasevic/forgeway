@@ -16,7 +16,7 @@ for a in "${@:2}"; do case $a in "$HOME"*) a="~${a#"$HOME"}" ;; esac; echo "$a";
   /usr/bin/id -un > "$OUT/p1.txt"; echo mfguest > "$OUT/p1-guest.txt"
   scutil --get LocalHostName | tr '[:upper:]' '[:lower:]' > "$OUT/p2.txt"; printf 'a\0b at /Users/x\n' > "$OUT/p3.txt"
   printf 'b\377\376 at /home/x\n' > "$OUT/p4.txt"; echo "zone $z" > "$OUT/p5-zone.txt"; echo "in ${z##*/}" > "$OUT/p5-city.txt"
-  pmset -g batt | sed -n 2p > "$OUT/battery.txt"; }
+  { printf 'b\377 '; pmset -g batt | sed -n 2p; } > "$OUT/battery.txt"; }
 [ "${MF_STUB_NO_CLOCK:-0}" = 1 ] || { echo "detected_at,step_us,unit"; for i in $(seq "${MF_STUB_STEPS:-0}"); do echo "2000-01-01T00:00:0${i},150000,loaded dump $i"; done; } > "$OUT/clock-steps.csv"
 [ -n "${MF_STUB_OOM_KILLS:-}" ] && printf 'subject,method,experiment,rep,k,metric,value,unit,note\nt,-,run,-,,oom_kills,%s,count,"kernel oom-kills, counted"\n' "$MF_STUB_OOM_KILLS" > "$OUT/raw.csv"
 sleep "${MF_STUB_GUEST_S:-0}"

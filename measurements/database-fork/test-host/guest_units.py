@@ -1038,6 +1038,21 @@ except Exception as ex:
     got = ex
 report("the independence statements on a lost server raise its error to the caller", isinstance(got, LostServer), repr(got))
 
+# ... but an OperationalError of a server that answers (disk full, SQLSTATE 53100) is a failed marker, as before
+class DiskFull(LostServer):
+    sqlstate, diag = "53100", types.SimpleNamespace(message_primary="could not extend file")
+class FullQ(LostQ):
+    class server:
+        @staticmethod
+        def q(*a):
+            raise DiskFull("could not extend file")
+try:
+    got = C.independent(FullQ, FullQ, "t")
+except Exception as ex:
+    got = ex
+report("an OperationalError from a server that answers (disk full) is a failed marker, not a lost server",
+       got == "query failed: could not extend file", repr(got))
+
 # (c) the limit: fork k is refused exactly when MemAvailable < floor + the forks to verify with k forks x the drop
 lim = SeriesEnv().b
 saved_mem, saved_free = C.mem_available, C.fs_free

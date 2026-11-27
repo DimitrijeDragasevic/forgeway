@@ -271,7 +271,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   echo "private-pattern scan of $NAME (1 user name, 2 host name, 3 /Users/, 4 /home/, 5 time zone name): ${HITS:-no match}"
   [ -n "$HITS" ] && WHY="${WHY:+$WHY; }the private-pattern scan found ($HITS)"
   BID=$(pmset -g batt | sed -n 's/.*(id=\([0-9]*\)).*/\1/p')
-  [ -n "$BID" ] && grep -rqF -- "id=$BID" "$STAGE" && WHY="${WHY:+$WHY; }a result file contains the battery id"
+  [ -n "$BID" ] && LC_ALL=C grep -rqaF -- "id=$BID" "$STAGE" && WHY="${WHY:+$WHY; }a result file contains the battery id"
   if [ -z "$WHY" ]; then
     rm -rf "$RESULTS/$NAME.new"; mv "$STAGE" "$RESULTS/$NAME.new"
     rm -rf "$RESULTS/$NAME"; mv "$RESULTS/$NAME.new" "$RESULTS/$NAME"; chmod 755 "$RESULTS/$NAME"
