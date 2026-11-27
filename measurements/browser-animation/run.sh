@@ -9,8 +9,9 @@
 # also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at its end,
 # and when every one of those listings succeeded; and when the census of the Virtualization.framework virtual
 # machines on the host (../lib/vm-census.sh, at the start, with each sample and at the end) found no new one and the
-# others within its CPU limit. Only an accepted run replaces the destination; any other run is kept in
-# .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
+# others within its CPU limit, with no two of its samples from the machine's start on more than 45 s apart. Only an
+# accepted run replaces the destination; any other run is kept in .rejected/<time>-<reason>/ (git-ignored) and
+# run.sh exits 3. Refused starts print why and exit 2
 # (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed or counted) or 6 (state left by an interrupted
 # run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT), 143 (TERM) or 129 (HUP) at
 # once, even during the measure step, which it ends; nothing run.sh starts outlives it, and its machine sampler and
@@ -33,15 +34,16 @@ CENSUS="$HERE/../lib/vm-census.sh"   # the Virtualization.framework VMs on the h
 refuse() { local code=$1; shift; echo "not starting: $*" >&2; exit "$code"; }
 
 # Test only: BA_TEST_SAMPLE_S shortens the machine-sampling interval so test/run-sim.sh can place a sample inside a
-# run. It is honoured only under that test's stand-in limactl; with any other limactl the run refuses to start, so the
+# run, and BA_TEST_GAP_S lowers the longest gap allowed between census samples so that a run of seconds can exceed it.
+# Each is honoured only under that test's stand-in limactl; with any other limactl the run refuses to start, so a
 # variable left in an environment cannot change a real run.
-SAMPLE_S=30
-if [ -n "${BA_TEST_SAMPLE_S:-}" ]; then
+for v in BA_TEST_SAMPLE_S BA_TEST_GAP_S; do
+  [ -n "${!v:-}" ] || continue
   [ "$(limactl --version 2>/dev/null || true)" = "limactl stand-in for test/run-sim.sh" ] ||
-    refuse 2 "BA_TEST_SAMPLE_S is set but limactl is not the stand-in of test/run-sim.sh; unset it"
-  [[ "$BA_TEST_SAMPLE_S" =~ ^[1-9][0-9]*$ ]] || refuse 2 "BA_TEST_SAMPLE_S must be a whole number of seconds"
-  SAMPLE_S=$BA_TEST_SAMPLE_S
-fi
+    refuse 2 "$v is set but limactl is not the stand-in of test/run-sim.sh; unset it"
+  [[ "${!v}" =~ ^[1-9][0-9]*$ ]] || refuse 2 "$v must be a whole number of seconds"
+done
+SAMPLE_S=${BA_TEST_SAMPLE_S:-30} GAP_S=${BA_TEST_GAP_S:-45}
 
 # Acceptance. JOURNAL names the destination (written to a temporary name and renamed, so it is never half written);
 # then the destination is moved to .replaced, .staging moved in, and .replaced deleted. Each step is skipped once done,
@@ -262,6 +264,13 @@ if [ "$MODE" = full ]; then
   ! grep -q ' sample failed$' "$STAGE/.samples" && [ -n "$end_listed" ] || reasons+=(sample-failed)
   # the census: new-vm, other-vm-cpu, census-failed
   for r in $("$CENSUS" reasons "$VM" "$STAGE/.census" || echo census-failed); do reasons+=("$r"); done
+  # sample-gap: from the sampler's first census sample to the end one, no two samples more than GAP_S apart, or a
+  # virtual machine could start, load the host and end between two samples, unseen. The first sample, the baseline,
+  # is left out: the machine's create and start, which can take minutes, lie between it and the sampler's first.
+  gap=$(awk -v max="$GAP_S" '$1 == "census" && $2 ~ /^[0-9]+(\.[0-9]+)?$/ {
+      n++; if (n > 2 && $2 - t > max) { printf "%.1f s between the census samples of %s and %s", $2 - t, w, $4; exit }
+      t = $2; w = $4 }' "$STAGE/.census") || gap="(.census not read)"
+  [ -z "$gap" ] || { echo "sample-gap: $gap, over $GAP_S s" >&2; reasons+=(sample-gap); }
 fi
 rm -f "$STAGE/.samples" "$STAGE/.census" "$STAGE/.started-vm"
 # Leaks: results are committed, and must not name the host's user, machine or place, or a home directory (the VM's home

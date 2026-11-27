@@ -8,13 +8,14 @@
 # sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once,
 # leaving no process of it (a census sample in progress included), and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
 # by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
-# Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit or on a failed
-# census sample, refuses one whose first census sample fails, and only records in a quick run; an output that names
+# Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit, on a failed
+# census sample or on samples further apart than allowed (not counting the machine's start), refuses one whose first
+# census sample fails, and only records in a quick run; an output that names
 # the host user, the host, or the host's time zone or its city, or holds a home path, is rejected, in a text file that
 # holds a NUL too, as is a run whose leak check could not run, and neither the UTC a run writes nor a PNG image's bytes
 # are taken for a leak. Exits 1 if any scenario
 # fails.
-unset BA_TEST_SAMPLE_S
+unset BA_TEST_SAMPLE_S BA_TEST_GAP_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
 LIMIT=$(bash "$SLICE/../lib/vm-census.sh" limit)
 # nothing started here outlives the test, whatever a scenario left running
@@ -36,7 +37,7 @@ case "$1" in
       *"{{.Status}}"*) cat $F/state ;;
       *) echo "4 CPUs, 4294967296 bytes memory" ;;
     esac ;;
-  start) echo Running > $F/state ;;
+  start) [ -z "${STUB_SLOW_START:-}" ] || sleep 6; echo Running > $F/state ;;  # STUB_SLOW_START: a start of 6 s
   stop) echo Stopped > $F/state ;;
   shell)
     case "$*" in
@@ -56,6 +57,7 @@ case "$1" in
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
           long-slow-census) touch $F/psslow; echo $$ > $F/measure-pid; exec sleep 20 ;;  # the same, census samples of 3 s
+          pause) sleep 5 ;;  # a measure step of 5 s, in which the sampler takes more than one sample
         esac
         mkdir -p $F/out; echo new > $F/out/table.md; echo '{}' > $F/out/summary.json
         # STUB_LEAK=N: an output that holds a leak pattern of run.sh (the stand-in id, scutil and readlink give 1, 2
@@ -269,6 +271,9 @@ expect 'p=$(ls -d $H/.rejected/*)/host-power.txt; grep -q "^[0-9:]* running: .*m
 # the test-only interval with a real limactl: refused before anything is touched
 name=test-variable-refused-with-real-limactl; setup_repo $name; old_results; run $name 2 --quick STUB_REAL_VERSION=1 BA_TEST_SAMPLE_S=1
 expect '! vm_started && [ ! -e $H/.staging ] && [ ! -e $H/.quick-results ] && grep -q "BA_TEST_SAMPLE_S is set but limactl is not the stand-in" $W/$name.out'
+# the test-only census gap with a real limactl: a full run refuses before anything is touched
+name=gap-variable-refused-with-real-limactl; setup_repo $name; old_results; run $name 2 "" STUB_REAL_VERSION=1 BA_TEST_GAP_S=1
+expect '! vm_started && [ ! -e $H/.staging ] && [ "$(cat $H/results/table.md)" = old ] && grep -q "BA_TEST_GAP_S is set but limactl is not the stand-in" $W/$name.out'
 name=replacement-during-run; setup_repo $name; old_results; run $name 3 "" STUB_DURING=replaced
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = replacement-in-progress ] && [ -e $H/.replaced ]'
 name=interrupted; setup_repo $name; old_results; run $name 143 "" STUB_DURING=term
@@ -440,6 +445,13 @@ expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = census-faile
 # that the judge would skip and bridge
 name=census-helper-killed-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=ps-dies-briefly BA_TEST_SAMPLE_S=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = census-failed ] && grep -q "failed sample at [0-9:]* (sample aborted, exit 137)" $H/.rejected/*/host-power.txt'
+# census samples further apart than the gap allowed (samples every 3 s, at most 1 s apart): rejected
+name=census-gap-over-the-bound; setup_repo $name; old_results; run $name 3 "" STUB_DURING=pause BA_TEST_SAMPLE_S=3 BA_TEST_GAP_S=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = sample-gap ] && grep -q "^sample-gap: [0-9.]* s between the census samples of [0-9:]* and [0-9:]*, over 1 s$" $W/$name.out'
+# the 6 s from the baseline sample to the sampler's first, across the machine's start, are not a gap: samples every
+# 1 s, at most 4 s apart, accepted
+name=census-gap-not-counted-across-the-start; setup_repo $name; old_results; run $name 0 "" STUB_SLOW_START=1 STUB_DURING=pause BA_TEST_SAMPLE_S=1 BA_TEST_GAP_S=4
+expect '[ "$(cat $H/results/table.md)" = new ] && vm_started'
 # the first census sample fails: a full run refuses before the machine starts; a quick run goes on and records it
 name=census-fails-at-start; setup_repo $name; old_results; touch $F/psfail; run $name 5 ""
 expect '! vm_started && clean && [ ! -e $H/.rejected ] && grep -q "could not take the census of the virtual machines (ps failed)" $W/$name.out'
