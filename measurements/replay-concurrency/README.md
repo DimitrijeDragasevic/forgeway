@@ -293,9 +293,10 @@ to 13:46:18 host time (UTC+01:00) and exited 7. Its output is in
 `rejected/20261127-133915-guest-upgrade-restarted-postgres/`, with the reason in `REASON.txt`.
 - **What happened.** Job 1 finished. During Job 2, Ubuntu's `apt-daily-upgrade` timer in the guest started an
   unattended upgrade, and the upgrade restarted PostgreSQL. The bench failed on its next connection.
-- **What it left.** Stopping the VM cut the upgrade short, so the guest kept only part of it. The next
-  provisioning finished it with `dpkg --configure -a`, and `versions.txt` lists what that upgrade planned and
-  installed.
+- **What it left.** Stopping the VM cut the upgrade short, so the guest kept only part of it: the
+  `versions.txt` of each later run lists 30 of the 52 packages it planned as installed. No package was left half-configured. The next
+  provisioning's `dpkg --audit` listed nothing, so its `dpkg --configure -a` had nothing to finish and wrote no
+  provision note. The guest keeps that partial upgrade.
 - **Earlier figures.** The superseded run's Job 2 ran on the guest's packages from before that upgrade. Its
   figures are not compared with a run made after it.
 
