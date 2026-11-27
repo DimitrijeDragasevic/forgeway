@@ -101,8 +101,18 @@ soon as it listens. No request is sent. Three arms:
 | observed | plain, and the tracer also stops every `write` and `newfstatat` (`CTL_STARTUP`) to take the P and S samples |
 | locked | observed, with `RC_LOCK_STARTUP=1` |
 
-A full run makes 4 recordings per arm and 25 replays of each, so 100 replays
-per arm; a quick run 1 recording and 3 replays.
+A full run makes 40 recordings per arm and 25 replays of each, so 1,000
+replays per arm; a quick run 2 recordings and 3 replays of each. The arms are
+interleaved, so that no arm has a stretch of the run's time to itself: round
+*i* makes recording *i* of each arm, then its replays with the arms taking
+turns run by run, and the arm that goes first moves on by one every round
+(`startup_schedule` in `vm/analysis.py`).
+
+The replays of one recording are not independent: a recording that caught an
+uncommon startup order is seldom repeated by any of its replays. So the rate
+an arm reports is the share of its recordings with at least one differing
+replay, with a 95% Wilson score interval over the recordings, not the replays.
+The differing replays per recording and the labels are reported beside it.
 
 The startup messages compared are the ones the database proxy received
 (`pg.jsonl`), in connection order. The service opens its connections one after
@@ -238,14 +248,28 @@ which no offline test runs (see the last section).
 
 ## Results
 
-The accepted figures come from one full run on 2026-11-27, from 10:51:11 to 10:54:20 host time, at commit
-68db571 (`results/host.txt`).
-- **Time zone.** `results/host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from the
-  coordinator's load sampler, whose timestamps carry it; that file is outside `results/`. `results/console.log`
-  gives the guest's times in UTC, an hour behind `results/host.txt`'s.
-- **Outcome.** The bench exited 0 (`results/exit-status`), and every check passed: `results/failures.json` is
-  empty, and `results/console.log` ends with "all checks passed".
-- **Sources.** Each figure is from `results/summary.json` unless another file is named. Where a figure is a
+The next full run, with Job 1 as Method describes it, writes `results/`. Until then the figures below come from
+the accepted full run on 2026-11-27, from 10:51:11 to 10:54:20 host time, at commit 68db571. Its output is kept
+unchanged in `superseded/20261127-105111-job1-four-recordings/`, with the reason in `REASON.txt`: its Job 1
+made 4 recordings per arm and ran the arms in blocks, which the counts below show is not enough to measure a
+rate per arm. A file named below without a directory is in that one.
+
+The harness changed after that run, in these ways:
+
+- Job 1 makes 40 recordings per arm, with the arms interleaved, and reports the share of recordings with a
+  differing replay with its Wilson interval (Method).
+- The bench writes its runs compressed, as `runs.jsonl.gz`, where that run wrote `runs.jsonl`.
+- `run.sh`'s exit-6 search opens every `.gz`, not only every `.tar.gz`, so it searches `runs.jsonl.gz` too.
+- The source hash covers `superseded/`.
+
+Of that run:
+
+- **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from the
+  coordinator's load sampler, whose timestamps carry it; that file is outside the run's output. `console.log`
+  gives the guest's times in UTC, an hour behind `host.txt`'s.
+- **Outcome.** The bench exited 0 (`exit-status`), and every check passed: `failures.json` is
+  empty, and `console.log` ends with "all checks passed".
+- **Sources.** Each figure is from `summary.json` unless another file is named. Where a figure is a
   range, it is the `summary.json` triple: the lowest value, the middle one and the highest.
 
 The first full run, at the same commit four minutes earlier, was rejected: another measurement's test suites ran
@@ -257,7 +281,7 @@ disagree. Its figures come from that directory's `summary.json` and `runs.jsonl`
 
 Differing replays of 100, with the differing replays per recording (rec0 to rec3) in brackets:
 
-| arm | accepted run (`results/`) | rejected run (`rejected/…/`) |
+| arm | accepted run (`superseded/…/`) | rejected run (`rejected/…/`) |
 |---|---|---|
 | plain | 5 (0, 0, 2, 3) | 34 (1, 2, 6, 25) |
 | observed | 33 (24, 2, 1, 6) | 10 (5, 2, 2, 1) |
@@ -273,7 +297,7 @@ Labels of the differing replays:
 
 **The counts do not measure the arms.** They cluster by recording, not by arm:
 - In the accepted run, 24 of the observed arm's 33 come from rec0, and all 24 sent one and the same alternative
-  sequence of orders (`results/runs.jsonl`).
+  sequence of orders (`runs.jsonl`).
 - In the rejected run, 25 of the plain arm's 34 come from rec3, 22 of them with one alternative sequence.
 
 So an arm's count mostly shows whether one of its 4 recordings caught a startup whose order its replays seldom
@@ -357,20 +381,20 @@ recent-order reads and 89 totals reads (`requests_file` in `vm/bench.py`, seed 2
 
 ### Run conditions
 
-- **Code.** `results/host.txt` records 0 uncommitted changes and the source hash `8f16e3a8…0db381`. The guest's
+- **Code.** `host.txt` records 0 uncommitted changes and the source hash `8f16e3a8…0db381`. The guest's
   hash was the same before and after the bench.
-- **The quick run.** `results-quick/host.txt` (git-ignored) records commit cab0813 with 7 uncommitted changes.
+- **The quick run.** Its `host.txt`, in the git-ignored `results-quick/`, recorded commit cab0813 with 7 uncommitted changes.
   - The run's files were committed after it as b2828cf.
   - Its source hash and the guest's hash before and after were `8f16e3a8…0db381`, the same as the full runs'.
   - cab0813 and b2828cf were later rewritten, with the same trees, as 035487a and 5e0aa95. The rewrite only
     changed a merge commit's message.
   - The one commit after that, 68db571, changed only this README.
   - None of the quick run's figures is used here.
-- **Software** (`results/versions.txt`): Ubuntu 26.04.1, Linux 7.0.0-38, Go 1.26.8, Python 3.14.4, PostgreSQL 18.6.
+- **Software** (`versions.txt`): Ubuntu 26.04.1, Linux 7.0.0-38, Go 1.26.8, Python 3.14.4, PostgreSQL 18.6.
   The guest's UTC offset was +0000.
-- **Power and sleep** (`results/host.txt`): mains power at start and end, and no host sleep.
-- **Lima** (`results/host.txt`): no Lima machine other than this slice's was running at start or end.
-- **Census** (`results/host.txt`): the verdict was pass.
+- **Power and sleep** (`host.txt`): mains power at start and end, and no host sleep.
+- **Lima** (`host.txt`): no Lima machine other than this slice's was running at start or end.
+- **Census** (`host.txt`): the verdict was pass.
   - 15 samples, none failed.
   - 3 other virtual machines, all running at the start, and none new.
   - The others together used at most 0.114 core (10:52:30 to 10:52:46), against the 0.25 core limit, and 0.104
@@ -379,9 +403,9 @@ recent-order reads and 89 totals reads (`requests_file` in `vm/bench.py`, seed 2
     machines. `../lib/test-vm-census.sh` pins its single-machine samples, reasons and report, byte for byte, to
     those of this helper as at commit 24646ee.
 - **Swap**, from two readings of `sysctl vm.swapusage`, just before and just after the run, kept in the scratch
-  directory outside `results/`: 25,333.94 MiB used of 26,624.00 MiB at both.
+  directory outside the run's output: 25,333.94 MiB used of 26,624.00 MiB at both.
 - **Host load**, from the coordinator's 15 s sampler of the load average. Its samples are kept in the
-  coordinator's scratch directory outside `results/`.
+  coordinator's scratch directory outside the run's output.
 
   | run | samples | 1-minute min | 1-minute median | 1-minute max |
   |---|---|---|---|---|
@@ -391,7 +415,7 @@ recent-order reads and 89 totals reads (`requests_file` in `vm/bench.py`, seed 2
   - **The load predates both runs.** The first sample, 5 s into the rejected run, gives a 15-minute average of
     6.81.
   - **Other work ran during the accepted run.** From 10:52:12 to 10:52:57, the 1-minute average rose from 5.60
-    to 7.42. Over that time, the run's VM used a steady 1.25 to 1.33 cores (`results/host.txt`, census
+    to 7.42. Over that time, the run's VM used a steady 1.25 to 1.33 cores (`host.txt`, census
     intervals). That points to other host work during the global-c16 arm and the start of keyed-c16.
   - **The repeat was not run on a quieter host.**
   - These figures include the run's own load. Its VM used:
@@ -419,8 +443,8 @@ measurements/replay-concurrency/test.sh          # offline tests, no VM, about a
 `vz`, 4 CPUs, 4 GiB, no mounts) on first use and reuses it after. It copies
 the tracked files of this directory except `results/` and `README.md` into
 `~/rc/code` over `limactl shell`, checks that the copies hash to the same
-SHA-256 as on the host (that source hash covers `rejected/` too, so any run
-after it was added has its own hash), provisions and builds inside the VM
+SHA-256 as on the host (that source hash covers `rejected/` and `superseded/` too, so
+any run after either changed has its own hash), provisions and builds inside the VM
 (`vm/provision.sh`), runs `vm/bench.py` detached there, checks the hash again,
 copies the output back and stops the VM. Nothing is installed on the host,
 which is kept awake with `caffeinate`. Lima gives the guest the host's time
@@ -465,11 +489,14 @@ Output, in `results/`:
 |---|---|
 | `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the census helper's hash, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
 | `versions.txt` | kernel, the guest's UTC offset, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, and the DWARF offsets the tracer used |
-| `runs.jsonl` | one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
-| `summary.json` | per arm: Job 1 the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
+| `runs.jsonl.gz` | compressed with `gzip -n`, so the same runs give the same bytes; one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
+| `summary.json` | per arm: Job 1 the recordings with a differing replay and their 95% Wilson interval, the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
 | `failures.json` | the failed checks (empty when none) |
 | `recordings.tar.gz` | every recording |
 | `console.log`, `exit-status` | the bench's output and exit status |
+
+`python3 -I vm/analysis.py results/runs.jsonl.gz` prints the summary again
+from the runs alone: `summary.json` less its `parameters`.
 
 `test.sh` runs `vm/test_analysis.py`, `test/exits.sh`, `test/pipe-guard.sh`
 and the tests of the census helper `run.sh` uses (`../lib/test-vm-census.sh`).

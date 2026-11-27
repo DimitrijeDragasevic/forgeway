@@ -16,8 +16,9 @@ LOAD_RECS times and replayed LOAD_REPLAYS times per recording, in the arms of
 LOAD_ARMS.
 
 Writes into DIR: versions.txt, runs.jsonl (one line per run, written as the
-run ends), recordings.tar.gz (every recording), failures.json and, last,
-summary.json. Exits 0 when every check of vm/analysis.py passed, 1 when one
+run ends; compressed to runs.jsonl.gz with `gzip -n` once every run is
+evaluated, so the same lines give the same bytes), recordings.tar.gz (every
+recording), failures.json and, last, summary.json. Exits 0 when every check of vm/analysis.py passed, 1 when one
 failed, and 7, with no summary.json, when the bench itself failed (an
 exception, a tool that failed) before it could evaluate the runs.
 """
@@ -56,8 +57,8 @@ LOAD_ARMS = {
     "keyed-c16": {"key": "client", "clients": 16, "warehouse": "random"},
     "keyed-c16-system": {"key": "client", "clients": 16, "warehouse": "system"},
 }
-FULL = {"startup_recs": 4, "startup_replays": 25, "load_recs": 2, "load_replays": 25, "load_n": 1000}
-QUICK = {"startup_recs": 1, "startup_replays": 3, "load_recs": 1, "load_replays": 2, "load_n": 100}
+FULL = {"startup_recs": 40, "startup_replays": 25, "load_recs": 2, "load_replays": 25, "load_n": 1000}
+QUICK = {"startup_recs": 2, "startup_replays": 3, "load_recs": 1, "load_replays": 2, "load_n": 100}
 
 
 def log(*a):
@@ -335,6 +336,16 @@ class Bench:
             run["comparison"] = analysis.compare_replay(self.kinds, rec_resps, resps, rec_rows, rows)
         self.finish(run, out, rec_dir)
 
+    def startup(self, nrec, nrep):
+        """Job 1, the arms interleaved (analysis.startup_schedule)."""
+        sched = analysis.startup_schedule(STARTUP_ARMS, nrec, nrep)
+        per_round = len(sched) // nrec
+        for n, (arm, mode, rec, name) in enumerate(sched, 1):
+            self.startup_run(arm, mode, rec, name)
+            if n % per_round == 0:
+                log(f"startup round {n // per_round} of {nrec}: {len(STARTUP_ARMS)} recordings, "
+                    f"{len(STARTUP_ARMS) * nrep} replays")
+
     def series(self, job, arms, nrec, nrep, fn):
         for arm in arms:
             recs = [f"{job}-{arm}-rec{i}" for i in range(nrec)]
@@ -346,7 +357,7 @@ class Bench:
 
     def run(self):
         p = self.p
-        self.series("startup", STARTUP_ARMS, p["startup_recs"], p["startup_replays"], self.startup_run)
+        self.startup(p["startup_recs"], p["startup_replays"])
         self.series("load", list(LOAD_ARMS), p["load_recs"], p["load_replays"], self.load_run)
         Pricing.ensure(False)
         with tarfile.open(f"{self.out}/recordings.tar.gz", "w:gz") as t:
@@ -401,6 +412,8 @@ def main():
     summary["parameters"] = b.p
     with open(f"{a.out}/failures.json", "w") as f:
         json.dump(failures, f, indent=1)
+    b.runs_fh.close()
+    subprocess.run(analysis.GZIP_RUNS + [f"{a.out}/runs.jsonl"], check=True)
     # Written last: run.sh takes its presence as the sign the bench finished.
     with open(f"{a.out}/summary.json", "w") as f:
         json.dump(summary, f, indent=1)

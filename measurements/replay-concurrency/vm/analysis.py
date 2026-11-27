@@ -6,13 +6,14 @@ Job 1 (startup): which source each differing Go startup replay comes from.
 Job 2 (load): what a replay of the Python build gives with 16 requests in
 flight, with the control's log kept per load client.
 
-A run is a dict, one line of runs.jsonl; bench.py fills it from the run's
+A run is a dict, one line of runs.jsonl.gz (read_runs); bench.py fills it from the run's
 files with the parse functions here, and evaluate() checks and summarizes
 all of them. The fields each check reads are named in its docstring.
 """
 
 import base64
 import collections
+import gzip
 import hashlib
 import json
 import os
@@ -509,6 +510,47 @@ def check_sanity_identical(run):
     return None
 
 
+# ---------------------------------------------------------------- runs file
+
+# How bench.py compresses runs.jsonl: no file name and no time in the header,
+# so the same lines always give the same bytes.
+GZIP_RUNS = ["gzip", "-n", "-9"]
+
+
+def read_runs(path):
+    """The runs of a runs.jsonl.gz, in the order the bench made them."""
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return [json.loads(line) for line in f]
+
+
+# ---------------------------------------------------------------- schedule
+
+def startup_schedule(arms, nrec, nrep):
+    """Job 1's runs in the order the bench makes them, as (arm, mode, rec, name).
+
+    Round i makes recording i of every arm, then replays each nrep times, the
+    arms taking turns run by run; the first arm moves on by one every round.
+    So no arm runs in a stretch of time of its own, and none always first."""
+    out = []
+    for i in range(nrec):
+        k = i % len(arms)
+        order = arms[k:] + arms[:k]
+        out += [(arm, "record", f"startup-{arm}-rec{i}", f"startup-{arm}-rec{i}") for arm in order]
+        for j in range(nrep):
+            out += [(arm, "replay", f"startup-{arm}-rec{i}", f"startup-{arm}-rep{i * nrep + j}") for arm in order]
+    return out
+
+
+def wilson(k, n, z=1.96):
+    """The Wilson score interval (95% with z = 1.96) for k successes in n trials, or None for n = 0."""
+    if n == 0:
+        return None
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * (p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5 / (1 + z * z / n)
+    return [round(max(0.0, centre - half), 4), round(min(1.0, centre + half), 4)]
+
+
 # ---------------------------------------------------------------- evaluate
 
 def _range(xs):
@@ -573,7 +615,13 @@ def evaluate(runs):
         arm_reps = [r for r in runs if r["job"] == "startup" and r["arm"] == arm and r["mode"] == "replay"]
         tally, tfail = tally_attribution(attributions)
         failures.extend(tfail)
+        # The rate is read per recording: whether any replay of a recording
+        # differs. Replays of one recording are not independent trials.
+        rec_differing = sum(1 for v in per_rec.values() if v[1])
         summary["startup"][arm] = {
+            "recordings": len(per_rec),
+            "recordings_differing": rec_differing,
+            "recordings_differing_wilson95": wilson(rec_differing, len(per_rec)),
             "replays": len(attributions),
             "differing_replays": sum(1 for _, at in attributions if at["differing"]),
             "differing_connections": sum(len(at["differing"]) for _, at in attributions),
@@ -611,3 +659,11 @@ def evaluate(runs):
             "unread_random": _range([(r.get("unread") or {}).get("random", 0) for r in reps]),
         }
     return summary, failures
+
+
+if __name__ == "__main__":
+    # python3 -I vm/analysis.py runs.jsonl.gz: the summary evaluate() gives,
+    # as bench.py writes it to summary.json less its "parameters".
+    import sys
+    json.dump(evaluate(read_runs(sys.argv[1]))[0], sys.stdout, indent=1)
+    print()
