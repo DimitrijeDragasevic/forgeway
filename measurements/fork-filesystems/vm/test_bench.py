@@ -326,8 +326,9 @@ class Checks(unittest.TestCase):
 
     def test_rejected_run_a_pool_metadata_free_between_control_readings_is_within_the_bounds(self):
         """rejected/20261127-065642: zfs128k_source rep 2 failed on an alloc and root-used control of -589,824 bytes,
-        48 of the pool's 12 KiB metadata steps. The same move read by its parts: in the pool's metadata it passes, in
-        the datasets it fails."""
+        48 of the pool's 12 KiB metadata steps, attributed to the pool's metadata: that run did not record the split,
+        and in the probe's and the quick run's 108 control pairs the datasets moved by at most 8,192. The same move read
+        by its parts: in the pool's metadata it passes, in the datasets it fails."""
         def at(change):
             return lambda sim, cfg, rep: change(sim) if (cfg.name, sim.who, rep) == ("zfs128k", "source", 2) else None
         rows = run_main(change=at(lambda s: s.unit_plan.update(meta={"u0b": -589824})))[1]
@@ -342,8 +343,9 @@ class Checks(unittest.TestCase):
     def test_rejected_run_a_pool_metadata_free_inside_a_forks_figures_leaves_the_datasets_figures_steady(self):
         """rejected/20261127-065642: zfs8k_fork rep 1 read 208,896 allocated and 77,824 root-used at the fork (the
         other reps 774,144 to 815,104) and -1,007,616 left after the drop (the others +110,592 to +233,472), with
-        nothing flagged: the pool's metadata shrank between the readings. The datasets' figures are the same in every
-        rep, the run passes, and the summary's datasets' row reads them."""
+        nothing flagged, attributed to the pool's metadata shrinking between the readings (that run did not record
+        the split). Simulated so: the datasets' figures are the same in every rep, the run passes, and the summary's
+        datasets' row reads them."""
         def change(sim, cfg, rep):
             if (cfg.name, sim.who) == ("zfs8k", "fork"):
                 sim.unit_plan.update(at_fork=794624, u2=110592)
@@ -410,6 +412,17 @@ class Checks(unittest.TestCase):
                 row["value"] = str(-50 * MIB)
                 self.assertIn(f"{method} idle_ckpt rep {row['rep']}: {metric} = {-50 * MIB}, below minus the noise "
                               "floor 0", check.check(rows, B.QUICK["min_n"]))
+
+    def test_what_the_drop_leaves_is_recorded_without_gating(self):
+        """README.md "Comparing the filesystems": left_after_drop_bytes and ds_left_after_drop_bytes are recorded,
+        not gated. A fork unit whose source ends 16 KiB below where it started, beyond every floor of this run,
+        passes."""
+        rows = run_main(change=lambda sim, cfg, rep: sim.unit_plan.update(u2=-16384)
+                        if (cfg.name, sim.who, rep) in (("zfs8k", "fork", 1), ("xfs", "fork", 1)) else None)[1]
+        get = lambda m, k: {int(r["value"]) for r in rows if r["method"] == m and r["rep"] == "1" and r["metric"] == k}
+        self.assertEqual(get("zfs8k_fork", "ds_left_after_drop_bytes"), {-16384})
+        self.assertEqual(get("xfs_fork", "left_after_drop_bytes"), {-16384})
+        self.assertEqual(check.check(rows, B.QUICK["min_n"]), [])
 
     def test_statfs_far_from_the_btrees(self):
         # 300 MiB written: the bound is 1 MiB + 2% = 7 MiB; statfs here counts 12 MiB fewer
@@ -613,6 +626,49 @@ class Summary(unittest.TestCase):
         self.assertIn("| fork: allocated after the writes (MiB) | 300.0 (300.0-300.0, n=2) |", s)
         self.assertIn("difference of the medians (MiB) | 50.0 | 50.0 | 50.0 | 50.0 | 50.0 |", s)
         self.assertIn("Checks: all passed", s)
+
+    def test_zfs_parts_add_up_to_each_allocated_row_and_the_cost_is_also_given_by_parts(self):
+        """The quick run of the split, zfs8k fork: +108 KiB of pool metadata and +128 KiB charged to no dataset at the
+        fork, +336 and +12 after the writes, 128 KiB of the latter freed by the drop, so 116 KiB fewer left after it
+        than before the fork, which is what takes the allocated figure left after the drop below zero. The pool's
+        parts left after the drop are after the writes less freed by the drop."""
+        def change(sim, cfg, rep):
+            if cfg.name == "zfs8k" and sim.who == "fork":
+                sim.unit_plan.update(meta={"at_fork": 110592, "u1": 344064, "u2": 53248},
+                                     other={"at_fork": 131072, "u1": 12288, "u2": -118784})
+            elif cfg.name == "zfs8k":
+                sim.unit_plan.update(meta={"u1": 12288})
+        s = check.summary(run_main(change=change)[1], [])
+        z = lambda v8, v128: f" | - | {v8} | {v128} | - | - |"
+        n2 = lambda v: f"{v} ({v}-{v}, n=2)"
+        for row in ("| fork: allocated at the fork (MiB) | " + " | ".join(n2(v) for v in ("0.0", "0.2", "0.0")) + " |",
+                    "| ZFS fork: datasets' used at the fork (KiB)" + z(n2(8), n2(8)),
+                    "| ZFS fork: pool's own metadata at the fork (KiB)" + z(n2(108), n2(0)),
+                    "| ZFS fork: blocks charged to no dataset at the fork (KiB)" + z(n2(128), n2(0)),
+                    "| ZFS fork: datasets' used after the writes (MiB)" + z(n2("300.0"), n2("300.0")),
+                    "| ZFS fork: pool's own metadata after the writes (KiB)" + z(n2(336), n2(0)),
+                    "| ZFS fork: blocks charged to no dataset after the writes (KiB)" + z(n2(12), n2(0)),
+                    "| ZFS source never forked: datasets' used after the same writes (MiB)"
+                    + z(n2("250.0"), n2("250.0")),
+                    "| ZFS source never forked: pool's own metadata after the same writes (KiB)" + z(n2(12), n2(0)),
+                    "| ZFS source never forked: blocks charged to no dataset after the same writes (KiB)"
+                    + z(n2(0), n2(0)),
+                    "| ZFS fork: datasets' used freed by its drop (MiB)" + z(n2("300.0"), n2("300.0")),
+                    "| ZFS fork: pool's own metadata freed by its drop (KiB)" + z(n2(284), n2(0)),
+                    "| ZFS fork: blocks charged to no dataset freed by its drop (KiB)" + z(n2(128), n2(0)),
+                    "| fork: allocated after the drop less before the fork (KiB) | 4 (4-4, n=2) | -60 (-60--60, n=2) |",
+                    "| ZFS fork: datasets' used after the drop less before the fork (KiB)" + z(n2(4), n2(4)),
+                    "| ZFS fork: pool's own metadata after the drop less before the fork (KiB)" + z(n2(52), n2(0)),
+                    "| ZFS fork: blocks charged to no dataset after the drop less before the fork (KiB)"
+                    + z("-116 (-116--116, n=2)", n2(0)),
+                    "| ZFS fork: at the fork, by parts: the medians of its three parts' rows, summed (KiB)" + z(244, 8),
+                    "| ZFS fork: after the writes, by parts: the medians of its three parts' rows, summed (MiB)"
+                    + z("300.3", "300.0"),
+                    "| ZFS source never forked: after the same writes, by parts: the medians of its three parts' rows, "
+                    "summed (MiB)" + z("250.0", "250.0"),
+                    "| ZFS fork's cost beyond the same writes on a source never forked, by parts: difference of the "
+                    "sums (MiB)" + z("50.3", "50.0")):
+            self.assertIn(row, s)
 
     def test_summary_shows_the_write_tests_equal_work_with_its_transactions_and_time(self):
         s = check.summary(run_main()[1], [])
