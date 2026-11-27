@@ -265,13 +265,24 @@ if [ "$MODE" = full ]; then
 fi
 rm -f "$STAGE/.samples" "$STAGE/.census" "$STAGE/.started-vm"
 # Leaks: results are committed, and must not name the host's user, machine or place, or a home directory (the VM's home
-# is /home/<host user>.guest). Every staged text file is searched for fixed strings: 1 the host user name, 2 the host's
-# LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name (readlink /etc/localtime, after zoneinfo/) and
-# its city on its own, also with spaces for underscores; 1, 2 and 5 ignoring case. A zone that names no place (no "/",
-# or under Etc/, such as UTC) gives no pattern 5: the outputs say UTC on purpose. A hit rejects the run (leak) and is
-# listed by file and pattern number only, never by the text it matched. A pattern that cannot be read, or a search
-# that fails, rejects it as leak-check-failed: a check that did not run shows nothing.
-leak_found='' leak_failed='' leak_hits='' pats=()
+# is /home/<host user>.guest). Every staged file but a PNG image is searched, as text, for fixed strings: 1 the host
+# user name, 2 the host's LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name (readlink /etc/localtime,
+# after zoneinfo/) and its city on its own, also with spaces for underscores; 1, 2 and 5 ignoring case. A zone that
+# names no place (no "/", or under Etc/, such as UTC) gives no pattern 5: the outputs say UTC on purpose. A hit rejects
+# the run (leak) and is listed by file and pattern number only, never by the text it matched. A pattern that cannot be
+# read, a file list that cannot be made, or a search that fails, rejects it as leak-check-failed: a check that did not
+# run shows nothing.
+# Files are searched as text (grep -a): grep -I takes a file holding a NUL for binary and skips it, so text in it would
+# go unsearched. PNG images, known by their 8-byte signature rather than their name, are not searched: they are the
+# screenshots, the output's only binary files, and their compressed pixels could spell a short pattern by chance.
+leak_found='' leak_failed='' leak_hits='' pats=() scan=()
+if files=$(cd "$STAGE" && find . -type f); then
+  while IFS= read -r f; do
+    [ -z "$f" ] || [ "$(head -c 8 "$STAGE/$f" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ] || scan+=("$f")
+  done <<<"$files"
+else
+  echo "leak check: the output's files could not be listed" >&2; leak_failed=1
+fi
 leak_add() { if [ -n "$2" ]; then pats+=("$1 $2"); else echo "leak check: pattern $1 could not be read" >&2; leak_failed=1; fi; }
 leak_add 1 "$(id -un 2>/dev/null)"
 leak_add 2 "$(scutil --get LocalHostName 2>/dev/null)"
@@ -285,9 +296,10 @@ case "$zone" in
   *) ;;                                   # UTC, GMT: no place
 esac
 for e in "${pats[@]}"; do
+  [ ${#scan[@]} -gt 0 ] || break   # no file to search (grep given none would read its stdin)
   n=${e%% *} p=${e#* }
-  case $n in 3|4) opt=-rIlF ;; *) opt=-rIliF ;; esac
-  r=0; hits=$(cd "$STAGE" && grep "$opt" -e "$p" -- .) || r=$?
+  case $n in 3|4) opt=-alF ;; *) opt=-aliF ;; esac
+  r=0; hits=$(cd "$STAGE" && grep "$opt" -e "$p" -- "${scan[@]}") || r=$?
   if [ "$r" -gt 1 ]; then echo "leak check: the search for pattern $n failed" >&2; leak_failed=1; continue; fi
   while IFS= read -r f; do [ -z "$f" ] || leak_hits+="leak: ${f#./} holds pattern $n"$'\n'; done <<<"$hits"
 done

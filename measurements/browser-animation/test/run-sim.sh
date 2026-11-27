@@ -10,8 +10,9 @@
 # by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
 # Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit or on a failed
 # census sample, refuses one whose first census sample fails, and only records in a quick run; an output that names
-# the host user, the host, or the host's time zone or its city, or holds a home path, is rejected, as is a run whose
-# leak check could not run, and the UTC a run writes is not taken for a place. Exits 1 if any scenario
+# the host user, the host, or the host's time zone or its city, or holds a home path, is rejected, in a text file that
+# holds a NUL too, as is a run whose leak check could not run, and neither the UTC a run writes nor a PNG image's bytes
+# are taken for a leak. Exits 1 if any scenario
 # fails.
 unset BA_TEST_SAMPLE_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
@@ -59,7 +60,8 @@ case "$1" in
         mkdir -p $F/out; echo new > $F/out/table.md; echo '{}' > $F/out/summary.json
         # STUB_LEAK=N: an output that holds a leak pattern of run.sh (the stand-in id, scutil and readlink give 1, 2
         # and 5): 1 in other case, 4 in a nested file, 5 as the zone name (5), the city in other case (6) and the city
-        # with spaces (7); 8 the time zone lines a run writes, which name no place
+        # with spaces (7); 8 the time zone lines a run writes, which name no place; 9 the user in a text file that also
+        # holds a NUL; 10 a PNG image whose bytes spell the user
         case "${STUB_LEAK:-}" in
           1) echo "browser: /x/SimUser.guest/pw" > $F/out/versions.txt ;;
           2) echo "built on sim-host" > $F/out/versions.txt ;;
@@ -69,6 +71,8 @@ case "$1" in
           6) echo "near SIM_CITY" > $F/out/versions.txt ;;
           7) echo "<p>Sim City</p>" > $F/out/examples.html ;;
           8) echo "cpus: 4  memory_mb: 3904  system time zone: UTC offset +0100 (the zone's name is not recorded; every browser context sets UTC)" > $F/out/versions.txt ;;
+          9) printf '{"error":"x\\u0000"}\0\n{"browser":"/x/SimUser.guest/pw"}\n' > $F/out/runs.jsonl ;;
+          10) mkdir -p $F/out/examples/a; printf '\211PNG\r\n\032\n\0\0\0\rIHDR\0\0\3\40SimUser\0' > $F/out/examples/a/g1.png ;;
         esac
         case "${STUB_CHECKS:-ok}" in
           fail) echo "CHECK FAILED: x" > $F/out/checks.txt; exit 1 ;;
@@ -215,6 +219,12 @@ for n in 1 2 3 4 5 6 7; do
   expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && ! grep -qiE "simuser|sim-host|/Users/x|/home/x|sim.city|sim_area" $W/$name.out'
 done
 expect 'grep -q "^leak: versions.txt holds pattern 3$" $W/leak-pattern-3.out && grep -q "^leak: examples/a/dom.html holds pattern 4$" $W/leak-pattern-4.out'
+# a text file that holds a NUL is still searched: grep -I would take it for binary and skip it
+name=leak-in-a-file-with-a-nul; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=9
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && grep -q "^leak: runs.jsonl holds pattern 1$" $W/$name.out'
+# a PNG image is not searched as text: its bytes spelling a pattern are no match
+name=png-bytes-not-a-leak; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=10
+expect '[ "$(cat $H/results/table.md)" = new ] && [ -e $H/results/examples/a/g1.png ]'
 # the zone name and its city both hit versions.txt: one line
 expect '[ "$(grep -c "^leak: " $W/leak-pattern-5.out)" = 1 ] && grep -q "^leak: versions.txt holds pattern 5$" $W/leak-pattern-5.out && grep -q "^leak: examples.html holds pattern 5$" $W/leak-pattern-7.out'
 # the time zone line a run writes, under a zone with a place and under Etc/UTC, whose name is in it: accepted
