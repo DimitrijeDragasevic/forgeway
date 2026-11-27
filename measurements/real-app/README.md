@@ -1513,7 +1513,8 @@ in [../lib/README.md](../lib/README.md#vm-censussh-the-virtualizationframework-m
   machine sample and its census sample) before it stops (`end_sampler` in `run.sh`), so
   each machine sample has its census sample. A pair still running 30 s
   (`SAMPLE_PAIR_S`) after the end is ended, and a failed line (`sample aborted after 30
-  s`) stands for its census sample.
+  s`) stands for its census sample. What is still left 5 s later is killed; the shell's
+  notice of that kill goes to the private `sampler.log`, never the terminal.
 - `host.txt` gets the helper's SHA-256 and its report (`vm-census.sh report`), which
   names the run's own VM and writes every other only as "other VM 1", "other VM 2"
   and so on, with no process ID, path or name.

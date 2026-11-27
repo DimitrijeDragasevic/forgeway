@@ -378,6 +378,17 @@ rejected stage-b-census-hung-end census_failed
 result "$([[ $(grep -c '^census [0-9]* [0-9-]* [0-9:]* failed sample aborted after 30 s$' "$PRIVATE/vm-census.txt") == 1 \
   && ! -e $FAKE/state/slow-done && $(cat "$PRIVATE/acceptance.txt") == $'rejected:\n  census_failed' ]] && echo 1 || echo 0)" \
   "stage-b-census-hung-end: a census sample still running 30 s after the end is ended and recorded as failed, the only reason"
+# A machine sample hung at the end that ignores TERM: end_group's KILL ends it and the
+# sampler's shell (a failed census sample stands for the pair, as for hung_end), and
+# bash states a job ended by a signal on its own stderr. That notice goes to the private
+# sampler.log, never the terminal (fullrun's own check); its presence there shows the KILL ran.
+rm -rf "$S/results/sample/stage-b"
+fullrun stage-b-census-deaf-end FAKE_CENSUS=deaf_end MF_S1_REPO="$S1R" -- --stage b
+end_left
+rejected stage-b-census-deaf-end census_failed
+result "$([[ $(grep -cE 'line [0-9]+: +[0-9]+ Killed' "$PRIVATE/sampler.log") -ge 1 \
+  && $(grep -c 'Killed' "$FAKE/terminal.txt") == 0 ]] && echo 1 || echo 0)" \
+  "stage-b-census-deaf-end: the shell's notice of the sampler killed at the end goes to sampler.log, not the terminal"
 rm -rf "$S/results/sample/stage-b"
 fullrun stage-b-census-quick FAKE_CENSUS=busy FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --quick
 result "$([[ $RC == 0 && $(grep -c '^  census verdict: reject (other-vm-cpu)$' "$S/results/sample/stage-b/quick/host.txt") == 1 ]] \

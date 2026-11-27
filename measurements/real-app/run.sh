@@ -183,7 +183,10 @@ limited() {
 # kill of PID alone would leave the sample's commands running past run.sh, or keep the
 # shell waiting for them. PID is signalled by itself too, in case it leads no group. What
 # is still there after 5 s is killed, and the wait for PID comes only once it is gone, so
-# that nothing in the group can keep it waiting.
+# that nothing in the group can keep it waiting. The shell states a job ended by a signal
+# (its "Killed: 9") on its own stderr, after whichever command reaped it, so that no
+# redirection of a single command catches it: the whole function's stderr goes to the
+# private sampler.log, never the terminal.
 end_group() {
   kill -TERM -- "-$1" "$1" 2>/dev/null || true
   kill -CONT -- "-$1" 2>/dev/null || true
@@ -194,7 +197,7 @@ end_group() {
     i=$((i + 1))
   done
   wait "$1" 2>/dev/null || true
-}
+} 2>>"$PRIV/sampler.log"
 # The sampler: a machine sample and, for stage B, a census sample every 30 s. A TERM to
 # its shell alone ends it after the pair in progress, never between the two samples: bash
 # runs the trap once the command in progress has ended, and the trap ends the sleep
@@ -214,7 +217,8 @@ sampler() {
 # end_sampler PID: the end of a run that went to the end. The sampler finishes the pair in
 # progress, so that each machine sample has its census sample; a pair still unfinished
 # after SAMPLE_PAIR_S is hung, and end_group ends it, with a failed census sample in its
-# place, which rejects a full run. end_group also ends what is left of the group.
+# place, which rejects a full run. end_group also ends what is left of the group. Its
+# stderr goes to sampler.log, as end_group's does, for the same notice.
 SAMPLE_PAIR_S=30
 end_sampler() {
   kill -TERM "$1" 2>/dev/null || true
@@ -227,7 +231,7 @@ end_sampler() {
   else
     end_group "$1"
   fi
-}
+} 2>>"$PRIV/sampler.log"
 # LIMIT is set during the cleanup only.
 LIMIT=''
 vm() {
