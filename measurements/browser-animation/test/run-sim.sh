@@ -10,7 +10,7 @@
 # by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
 # Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit, on a failed
 # census sample or on samples further apart than allowed (not counting the machine's start), refuses one whose first
-# census sample fails, and only records in a quick run; an output that names
+# census sample fails, and only records in a quick run; a full run whose sampler died is rejected; an output that names
 # the host user, the host, or the host's time zone or its city, or holds a home path, is rejected, in a text file that
 # holds a NUL too, as is a run whose leak check could not run, and neither the UTC a run writes nor a PNG image's bytes
 # are taken for a leak. Exits 1 if any scenario
@@ -58,6 +58,12 @@ case "$1" in
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
           long-slow-census) touch $F/psslow; echo $$ > $F/measure-pid; exec sleep 20 ;;  # the same, census samples of 3 s
           pause) sleep 5 ;;  # a measure step of 5 s, in which the sampler takes more than one sample
+          sampler-dies) # KILL the sampler: the child of run.sh that leads a process group of its own, not this step's
+            for i in $(seq 50); do [ -s $F/runsh-pid ] && break; sleep 0.1; done  # written by the stand-in caffeinate
+            m=$(/bin/ps -o pgid= -p $$ | tr -d " ")
+            for g in $(/bin/ps -A -o pid=,ppid=,pgid= | awk -v r="$(cat $F/runsh-pid)" -v m="$m" '$2 == r && $1 == $3 && $3 != m {print $3}'); do
+              kill -KILL -- "-$g"; echo "$g" >> $F/sampler-killed
+            done; sleep 1 ;;
         esac
         mkdir -p $F/out; echo new > $F/out/table.md; echo '{}' > $F/out/summary.json
         # STUB_LEAK=N: an output that holds a leak pattern of run.sh (the stand-in id, scutil and readlink give 1, 2
@@ -452,6 +458,9 @@ expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = sample-gap ]
 # 1 s, at most 4 s apart, accepted
 name=census-gap-not-counted-across-the-start; setup_repo $name; old_results; run $name 0 "" STUB_SLOW_START=1 STUB_DURING=pause BA_TEST_SAMPLE_S=1 BA_TEST_GAP_S=4
 expect '[ "$(cat $H/results/table.md)" = new ] && vm_started'
+# the sampler killed during the measure step: it is gone at the end, so it sampled nothing since; rejected
+name=sampler-died; setup_repo $name; old_results; run $name 3 "" STUB_DURING=sampler-dies
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = sampler-died ] && [ "$(wc -l < $F/sampler-killed)" -eq 1 ]'
 # the first census sample fails: a full run refuses before the machine starts; a quick run goes on and records it
 name=census-fails-at-start; setup_repo $name; old_results; touch $F/psfail; run $name 5 ""
 expect '! vm_started && clean && [ ! -e $H/.rejected ] && grep -q "could not take the census of the virtual machines (ps failed)" $W/$name.out'

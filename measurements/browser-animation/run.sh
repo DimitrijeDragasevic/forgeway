@@ -9,9 +9,9 @@
 # also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at its end,
 # and when every one of those listings succeeded; and when the census of the Virtualization.framework virtual
 # machines on the host (../lib/vm-census.sh, at the start, with each sample and at the end) found no new one and the
-# others within its CPU limit, with no two of its samples from the machine's start on more than 45 s apart. Only an
-# accepted run replaces the destination; any other run is kept in .rejected/<time>-<reason>/ (git-ignored) and
-# run.sh exits 3. Refused starts print why and exit 2
+# others within its CPU limit, with no two of its samples from the machine's start on more than 45 s apart, and the
+# sampler that takes them still running at the end. Only an accepted run replaces the destination; any other run is
+# kept in .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
 # (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed or counted) or 6 (state left by an interrupted
 # run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT), 143 (TERM) or 129 (HUP) at
 # once, even during the measure step, which it ends; nothing run.sh starts outlives it, and its machine sampler and
@@ -227,6 +227,9 @@ copied=$?
 set -e
 
 # Host record. The VM is paused while the host sleeps, which changes timing-dependent results.
+# The sampler runs until it is ended here: one already gone took no sample since it ended, of the machines or of the
+# census, and a full run is rejected (sampler-died).
+sampler_alive=1; kill -0 "$SAMPLER" 2>/dev/null || sampler_alive=
 end_group "$SAMPLER"; SAMPLER=
 END_TS=$(date '+%Y-%m-%d %H:%M:%S'); END_VMS=$(limactl list || echo "(limactl list failed)")
 end_listed=1; others_end=$(others_running) || { end_listed=; others_end=; }
@@ -262,6 +265,7 @@ if [ "$MODE" = full ]; then
   seen=$(awk -v me="$VM" '{for (i = 3; i <= NF; i++) if ($i ~ /^mf-/ && $i != me) print $i}' "$STAGE/.samples" | sort -u | paste -sd' ' -)
   [ -z "$seen$others_end" ] || reasons+=(not-alone)
   ! grep -q ' sample failed$' "$STAGE/.samples" && [ -n "$end_listed" ] || reasons+=(sample-failed)
+  [ -n "$sampler_alive" ] || reasons+=(sampler-died)
   # the census: new-vm, other-vm-cpu, census-failed
   for r in $("$CENSUS" reasons "$VM" "$STAGE/.census" || echo census-failed); do reasons+=("$r"); done
   # sample-gap: from the sampler's first census sample to the end one, no two samples more than GAP_S apart, or a
