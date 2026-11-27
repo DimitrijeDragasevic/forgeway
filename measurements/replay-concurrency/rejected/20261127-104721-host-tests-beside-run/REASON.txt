@@ -4,7 +4,8 @@ console.log's times are the guest's, in UTC: 09:47:28 there is 10:47:28 host tim
 
 Reason: the run did not have the host to itself. From 10:47:12 to about 10:49:33 host time, while this run held
 the machine lock, another measurement's offline test suites ran on the host (two runs, under nice -n 10; no
-virtual machine). console.log logs each arm as it ends: the three startup arms (ended 10:47:28 to 10:47:41),
+virtual machine). That window is the coordinator's report of those tests; nothing in this run's output records
+them. console.log logs each arm as it ends: the three startup arms (ended 10:47:28 to 10:47:41),
 load keyed-c1 (10:48:18), load global-c16 (10:48:56) and load keyed-c16 (10:48:56 to 10:49:35) ran while they did.
 Only load keyed-c16-system (10:49:35 to 10:50:13) ran after them.
 

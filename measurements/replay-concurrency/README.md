@@ -238,37 +238,65 @@ which no offline test runs (see the last section).
 
 ## Results
 
-These figures come from one full run on 2026-11-27, from 10:51:11 to 10:54:20 host time (UTC+01:00), at commit
-68db571 (`results/host.txt`). The bench exited 0 (`results/exit-status`), and every check passed:
-`results/failures.json` is empty, and `results/console.log` ends with "all checks passed". Each figure is from
-`results/summary.json` unless another file is named. Where a figure is a range, it is the
-`summary.json` triple: the lowest value, the middle one and the highest.
+The accepted figures come from one full run on 2026-11-27, from 10:51:11 to 10:54:20 host time, at commit
+68db571 (`results/host.txt`).
+- **Time zone.** `results/host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from the
+  coordinator's load sampler, whose timestamps carry it; that file is outside `results/`. `results/console.log`
+  gives the guest's times in UTC, an hour behind `results/host.txt`'s.
+- **Outcome.** The bench exited 0 (`results/exit-status`), and every check passed: `results/failures.json` is
+  empty, and `results/console.log` ends with "all checks passed".
+- **Sources.** Each figure is from `results/summary.json` unless another file is named. Where a figure is a
+  range, it is the `summary.json` triple: the lowest value, the middle one and the highest.
+
+The first full run, at the same commit four minutes earlier, was rejected: another measurement's test suites ran
+on the host during it (below, "Run conditions"). Its output is kept unchanged in
+`rejected/20261127-104721-host-tests-beside-run/`. Job 1 cites it beside the accepted run, because the two
+disagree. Its figures come from that directory's `summary.json` and `runs.jsonl`.
 
 ### Job 1: where the Go startup differences come from
 
-| arm | differing replays (of 100) | differing connections | labels of the differing replays | differing replays per recording |
-|---|---|---|---|---|
-| plain | 5 | 59 | unobserved 5 | 0, 0, 2, 3 |
-| observed | 33 | 416 | draws 32, thread 1 | 24, 2, 1, 6 |
-| locked | 3 | 37 | draws 3 | 2, 0, 1, 0 |
+Differing replays of 100, with the differing replays per recording (rec0 to rec3) in brackets:
 
-No replay of any arm was labelled mixed or unattributed. Each arm's replays sent their parameters in 5 distinct
-orders, and no replay left a clock value or random byte of its log unread.
+| arm | accepted run (`results/`) | rejected run (`rejected/…/`) |
+|---|---|---|
+| plain | 5 (0, 0, 2, 3) | 34 (1, 2, 6, 25) |
+| observed | 33 (24, 2, 1, 6) | 10 (5, 2, 2, 1) |
+| locked | 3 (2, 0, 1, 0) | 9 (3, 1, 3, 2) |
 
-- **Every difference the observer saw has a source.** In each differing connection of the observed and locked
-  arms, the M or the generator state differs from the recording at P or at S, as Method's account says it must.
-- **Almost all of them are draws.** In the observed arm, 403 of the 416 differing connections were on the same M
-  as recorded at both points, with the generator at another position at both. The other 13 were:
-  - 12 with another M at both points;
-  - 1 with another M at S only.
+Labels of the differing replays:
 
-  All 13 fall in the one replay labelled thread, since no replay is mixed.
-- **The lock does not remove the differences.** Holding the connection loop on one OS thread cut the differing
-  replays from 33 to 3, against the observed arm. All 3 left are draws: one M, at another position of its stream.
-- **The observer changes the rate.** Without it (plain), 5 of 100 replays differed, as in slice 3's control. With
-  it, 33 did, 24 of them from one recording. The labels describe the observed program, not the plain one.
-- **Another draw does not always give another order.** These connections kept the recorded order although a state
-  differed:
+| arm | accepted run | rejected run |
+|---|---|---|
+| plain | unobserved 5 | unobserved 34 |
+| observed | draws 32, thread 1 | draws 9, thread 1 |
+| locked | draws 3 | draws 9 |
+
+**The counts do not measure the arms.** They cluster by recording, not by arm:
+- In the accepted run, 24 of the observed arm's 33 come from rec0, and all 24 sent one and the same alternative
+  sequence of orders (`results/runs.jsonl`).
+- In the rejected run, 25 of the plain arm's 34 come from rec3, 22 of them with one alternative sequence.
+
+So an arm's count mostly shows whether one of its 4 recordings caught a startup whose order its replays seldom
+repeat. The arms also ran one after another, in blocks of about 7 s after the VM booted, so arm and time are
+confounded. Neither run measures the observer's or the lock's effect on the rate. Slice 3's rate moved as well:
+record-replay's README reports 5 of 100 differing in its accepted run and 50 in an earlier one.
+
+**What holds in both runs:**
+- **Every difference the observer saw has a source.** No replay of either run was labelled mixed or
+  unattributed. In each differing connection of the observed and locked arms, the M or the generator state
+  differs from the recording at P or at S, as Method's account says it must.
+- **Almost all are draws.** Every differing observed or locked replay but one per run is labelled draws: the same
+  M as recorded, with its generator at another position. The one in each run is an observed replay labelled
+  thread.
+  - In the accepted run's observed arm, 403 of the 416 differing connections were draws at both points.
+  - The other 13 had another M: 12 at both points, and 1 at S only. All 13 fall in the one replay labelled
+    thread, since no replay is mixed.
+- **The lock does not remove the differences.** With the connection loop held on one OS thread, 3 and 9 replays
+  still differed, all of them draws: one M, at another position of its stream.
+- **Each arm's replays sent their parameters in 5 distinct orders.** No replay left a clock value or random byte
+  of its log unread.
+- **Another draw does not always give another order.** In the accepted run, these connections kept the recorded
+  order although a state differed:
 
   | arm | connections, M as recorded | connections, M differs |
   |---|---|---|
@@ -284,16 +312,23 @@ orders, and no replay left a clock value or random byte of its log unread.
 | keyed-c16 | 0 | 991, 996, 999 | 7,562 | 0 | 16 / 16 |
 | keyed-c16-system | 0 | 977, 987, 995 | 35,600 | 50 | 16 / 16 |
 
-No response's status differed from the recording in any arm. Each replay made 1,000 requests: 712 creates and
-288 reads (`results/runs.jsonl`).
+The rejected run agrees closely:
+- The identical replays and the databases identical but for `seq` match in every arm.
+- The creates identical but for `seq` were 32 in global-c16 and 7,464 in keyed-c16, against 52 and 7,562.
+- Its differing responses per replay lie within 976 to 999 in every arm at 16 in flight.
+
+No response's status differed from the recording in any arm. Each replay made 1,000 requests: 712 creates, 199
+recent-order reads and 89 totals reads (`requests_file` in `vm/bench.py`, seed 20261124).
 
 - **One global log at 16 in flight (global-c16)** hands recorded values to other requests. Across the 35,600
   creates:
 
   | field | creates in which it differs |
   |---|---|
+  | `seq` | moved in 35,102 |
   | `order_id` | moved in 35,085 |
   | `quote_id` | moved in 34,851 |
+  | `quoted_at` | moved in 34,851 |
   | `unit_cents` | moved in 34,812 |
   | `total_cents` | new in 21,115, moved in 13,697 |
   | `created_at` | new in 20,680, moved in 14,669 |
@@ -310,24 +345,31 @@ No response's status differed from the recording in any arm. Each replay made 1,
 - **With the warehouse from `random.SystemRandom` (keyed-c16-system):**
   - Every create was identical but for `seq` (moved in 35,032).
   - Every one of the 50 databases was identical to its recording as a set of rows without `seq`.
-  - Still, no replay was identical. Over the 50 replays, 9,857 recent-order reads and 4,450 totals reads
-    differed. Both depend on the order in which the 16 clients' inserts reach the database.
+  - Still, no replay was identical. Over the 50 replays these reads differed:
+    - 9,857 of the 9,950 recent-order reads;
+    - all 4,450 totals reads.
+
+    Both reads depend on the order in which the 16 clients' inserts reach the database. That this order causes
+    the differences is inferred from it; the comparison does not classify the cause.
 - **The keyed reads.** A load run made these reads under the client keys:
   - keyed-c1 and keyed-c16: 2,424 each;
   - keyed-c16-system: 3,533 to 3,537, which includes the `getrandom` reads that `SystemRandom` adds.
 
 ### Run conditions
 
-- **Code.** `results/host.txt` records:
-  - 0 uncommitted changes;
-  - the source hash `8f16e3a8…0db381`, with the guest's hash the same before and after the bench.
-
-  The quick run ran at b2828cf with the same source hash. The commits between b2828cf and 68db571 only reworded a
-  merge commit's message and changed this README. Its output is in the git-ignored `results-quick/`, and none of its figures
-  is used here.
+- **Code.** `results/host.txt` records 0 uncommitted changes and the source hash `8f16e3a8…0db381`. The guest's
+  hash was the same before and after the bench.
+- **The quick run.** `results-quick/host.txt` (git-ignored) records commit cab0813 with 7 uncommitted changes.
+  - The run's files were committed after it as b2828cf.
+  - Its source hash and the guest's hash before and after were `8f16e3a8…0db381`, the same as the full runs'.
+  - cab0813 and b2828cf were later rewritten, with the same trees, as 035487a and 5e0aa95. The rewrite only
+    changed a merge commit's message.
+  - The one commit after that, 68db571, changed only this README.
+  - None of the quick run's figures is used here.
 - **Software** (`results/versions.txt`): Ubuntu 26.04.1, Linux 7.0.0-38, Go 1.26.8, Python 3.14.4, PostgreSQL 18.6.
   The guest's UTC offset was +0000.
 - **Power and sleep** (`results/host.txt`): mains power at start and end, and no host sleep.
+- **Lima** (`results/host.txt`): no Lima machine other than this slice's was running at start or end.
 - **Census** (`results/host.txt`): the verdict was pass.
   - 15 samples, none failed.
   - 3 other virtual machines, all running at the start, and none new.
@@ -336,23 +378,34 @@ No response's status differed from the recording in any arm. Each replay made 1,
   - The census helper the run used has SHA-256 `389e3222…`. Main's helper later gained a comma-separated list of
     machines. `../lib/test-vm-census.sh` pins its single-machine samples, reasons and report, byte for byte, to
     those of this helper as at commit 24646ee.
-- **Swap**, from outside `results/`: 25,333.94 MiB used of 26,624.00 MiB at both start and end.
-- **Host load**, from the coordinator's 15 s sampler of the load average, kept in the coordinator's scratch
-  directory outside `results/`. Over its 13 samples from 10:51:11 to 10:54:12:
+- **Swap**, from two readings of `sysctl vm.swapusage`, just before and just after the run, kept in the scratch
+  directory outside `results/`: 25,333.94 MiB used of 26,624.00 MiB at both.
+- **Host load**, from the coordinator's 15 s sampler of the load average. Its samples are kept in the
+  coordinator's scratch directory outside `results/`.
 
-  | load average | min | median | max |
-  |---|---|---|---|
-  | 1 minute | 5.27 | 5.93 | 7.42 |
-  | 5 minutes | 6.19 | 6.43 | 6.72 |
+  | run | samples | 1-minute min | 1-minute median | 1-minute max |
+  |---|---|---|---|---|
+  | rejected (10:47:21 to 10:50:14) | 12 | 6.26 | 7.05 | 7.95 |
+  | accepted (10:51:11 to 10:54:20) | 13 | 5.27 | 5.93 | 7.42 |
 
-  These figures include the run's own load. In `results/host.txt`, its VM used 1.0 to 1.35 cores in each census
-  interval of the bench. The census counts only the other virtual machines. These results cannot split the rest
-  of the host's work from the run's own.
-- **A rejected run.** The first full run, at the same commit from 10:47:21 to 10:50:14, passed every check.
-  - It is kept unchanged in `rejected/20261127-104721-host-tests-beside-run/`, with its reason.
+  - **The load predates both runs.** The first sample, 5 s into the rejected run, gives a 15-minute average of
+    6.81.
+  - **Other work ran during the accepted run.** From 10:52:12 to 10:52:57, the 1-minute average rose from 5.60
+    to 7.42. Over that time, the run's VM used a steady 1.25 to 1.33 cores (`results/host.txt`, census
+    intervals). That points to other host work during the global-c16 arm and the start of keyed-c16.
+  - **The repeat was not run on a quieter host.**
+  - These figures include the run's own load. Its VM used:
+    - 1.05 to 1.35 cores in each census interval while the bench ran;
+    - 0.10 core in the last interval, 10:54:03 to 10:54:20, after the bench had finished.
+  - The census counts only the other virtual machines. These results cannot split the rest of the host's work
+    from the run's own.
+- **The rejected run.** The first full run, at the same commit from 10:47:21 to 10:50:14, passed every check.
+  - It is kept unchanged in `rejected/20261127-104721-host-tests-beside-run/`, with its reason in `REASON.txt`.
   - The reason: another measurement's offline test suites ran on the host from 10:47:12 to about 10:49:33. That
-    covers its three startup arms and its first three load arms.
-  - The run above is its repeat, made at once.
+    window is from the coordinator's report of those tests. It covers the run's three startup arms and its first
+    three load arms.
+  - Its Job 2 figures agree closely with the accepted run's, and its Job 1 counts differ (above).
+  - The accepted run is its repeat, made at once.
 
 ## How to run
 
