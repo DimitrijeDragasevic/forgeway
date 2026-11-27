@@ -1,0 +1,460 @@
+(00.000000) CRIU run id = 7ddbb9be-7d38-4e36-b19a-1efde7971c50
+(00.000012) Version: 4.2 (gitid 0)
+(00.000014) Running on lima-mf-restore-network Linux 7.0.0-38-generic #38-Ubuntu SMP PREEMPT_DYNAMIC Fri Sep  4 09:28:02 UTC 2026 aarch64
+(00.000019) Loaded kdat cache from /run/criu.kdat
+(00.000029) Hugetlb size 0 Mb is supported but cannot get dev's number
+(00.000033) Hugetlb size 2 Mb is supported but cannot get dev's number
+(00.000036) Hugetlb size 32 Mb is supported but cannot get dev's number
+(00.000039) Hugetlb size 1024 Mb is supported but cannot get dev's number
+(00.000541) rlimit: RLIMIT_NOFILE unlimited for self
+(00.000564) Dump CRIU run id = a4f9abd8-73a7-492e-9c0b-f96a741f4117
+(00.000648) kernel pid_max=4194304
+(00.000649) Reading image tree
+(00.000658) Add mnt ns 6 pid 16213
+(00.000659) Add net ns 2 pid 16213
+(00.000660) Add pid ns 1 pid 16213
+(00.000661) pstree pid_max=16213
+(00.000663) Will restore in 0 namespaces
+(00.000663) NS mask to use 0
+(00.000694) Collecting 51/56 (flags 3)
+(00.000697) No memfd.img image
+(00.000698)  `- ... done
+(00.000699) Collecting 40/54 (flags 2)
+(00.000704) Collected [var/lib/mf-restore-network/bin/svc] ID 0x1
+(00.000705) Collected [dev/null] ID 0x2
+(00.000706) Collected [dev/null] ID 0x3
+(00.000707) epoll: Collected eventpoll: id 0x000004 flags 0x02
+(00.000708) eventfd: Collected : id 0x000005 flags 0x802 counter 0000000000000000
+(00.000715) Collected [.] ID 0x7
+(00.000715) Collected [.] ID 0x8
+(00.000716)  `- ... done
+(00.000717) Collecting 46/69 (flags 0)
+(00.000718) No remap-fpath.img image
+(00.000719)  `- ... done
+(00.000722) No apparmor.img image
+(00.000723) No cgroup.img image
+(00.000725) Running pre-restore scripts
+(00.000738) No pidns-1.img image
+(00.000759) Forking task with 16213 pid (flags 0x0)
+(00.000759) Creating process using clone3()
+(00.000874) PID: real 16213 virt 16213
+(00.000982)  16213: timens: monotonic -1 987824291
+(00.000988)  16213: timens: boottime -1 987818208
+(00.001007)  16213: cg: Cgroup namespace inherited from parent
+(00.001008)  16213: cg: Cgroups 1 inherited from parent
+(00.001009)  16213: Calling restore_sid() for init
+(00.001009)  16213: Restoring 16213 to 16213 sid
+(00.001032)  16213: Collecting 44/37 (flags 2)
+(00.001034)  16213: No tty-info.img image
+(00.001034)  16213:  `- ... done
+(00.001035)  16213: Collecting 45/51 (flags 0)
+(00.001036)  16213: No tty-data.img image
+(00.001037)  16213:  `- ... done
+(00.001038)  16213: Restoring namespaces 16213 flags 0x0
+(00.001040)  16213: Preparing info about shared resources
+(00.001046)  16213: Collecting 48/38 (flags 0)
+(00.001047)  16213: No filelocks.img image
+(00.001048)  16213:  `- ... done
+(00.001048)  16213: Collecting 42/27 (flags 0)
+(00.001049)  16213: No pipes-data.img image
+(00.001050)  16213:  `- ... done
+(00.001050)  16213: Collecting 43/27 (flags 0)
+(00.001051)  16213: No fifo-data.img image
+(00.001052)  16213:  `- ... done
+(00.001052)  16213: Collecting 41/70 (flags 0)
+(00.001053)  16213: No sk-queues.img image
+(00.001054)  16213:  `- ... done
+(00.001065)  16213: Found 27 VMAs in image
+(00.001066)  16213: vma 0x10000 0x251000
+(00.001067)  16213: vma 0x260000 0x515000
+(00.001067)  16213: vma 0x520000 0x56b000
+(00.001068)  16213: vma 0x56b000 0x25b3000
+(00.001068)  16213: vma 0x45f3c000000 0x45f3f400000
+(00.001069)  16213: vma 0x45f3f400000 0x45f3fc00000
+(00.001069)  16213: vma 0x45f3fc00000 0x45f40000000
+(00.001069)  16213: vma 0xf8fb1c8c0000 0xf8fb1cb00000
+(00.001070)  16213: vma 0xf8fb1cb00000 0xf8fb1ec00000
+(00.001070)  16213: vma 0xf8fb1ec00000 0xf8fb1f4be000
+(00.001070)  16213: vma 0xf8fb1f4be000 0xf8fb1f4bf000
+(00.001071)  16213: vma 0xf8fb1f4bf000 0xf8fb3f4be000
+(00.001071)  16213: vma 0xf8fb3f4be000 0xf8fb3f4bf000
+(00.001072)  16213: vma 0xf8fb3f4bf000 0xf8fb5ed17000
+(00.001072)  16213: vma 0xf8fb5ed17000 0xf8fb5ed18000
+(00.001072)  16213: vma 0xf8fb5ed18000 0xf8fb62c22000
+(00.001073)  16213: vma 0xf8fb62c22000 0xf8fb62c23000
+(00.001073)  16213: vma 0xf8fb62c23000 0xf8fb63400000
+(00.001073)  16213: vma 0xf8fb6340b000 0xf8fb6340c000
+(00.001074)  16213: vma 0xf8fb6340c000 0xf8fb6341e000
+(00.001076)  16213: vma 0xf8fb6341e000 0xf8fb63422000
+(00.001077)  16213: vma 0xf8fb63422000 0xf8fb63423000
+(00.001077)  16213: vma 0xf8fb63423000 0xf8fb6351e000
+(00.001077)  16213: vma 0xf8fb6351e000 0xf8fb6357e000
+(00.001078)  16213: vma 0xf8fb6357e000 0xf8fb63582000
+(00.001078)  16213: vma 0xf8fb63582000 0xf8fb63584000
+(00.001078)  16213: vma 0xffffc0bf0000 0xffffc0c11000
+(00.001082)  16213: Collect fdinfo pid=16213 fd=0 id=0x2
+(00.001083)  16213: Collect fdinfo pid=16213 fd=1 id=0x3
+(00.001083)  16213: Collect fdinfo pid=16213 fd=2 id=0x3
+(00.001084)  16213: Collect fdinfo pid=16213 fd=3 id=0x4
+(00.001084)  16213: Collect fdinfo pid=16213 fd=4 id=0x5
+(00.001085)  16213: Collect fdinfo pid=16213 fd=5 id=0x6
+(00.001131)  16213: skqueue: Preparing SCMs
+(00.001132)  16213: unix: ghost: Resolving addresses
+(00.001133)  16213: File descs:
+(00.001133)  16213:  `- type 1 ID 0x1
+(00.001134)  16213:  `- type 1 ID 0x2
+(00.001134)  16213:    `- FD 0 pid 16213
+(00.001134)  16213:  `- type 1 ID 0x3
+(00.001135)  16213:    `- FD 1 pid 16213
+(00.001135)  16213:    `- FD 2 pid 16213
+(00.001136)  16213:  `- type 7 ID 0x4
+(00.001136)  16213:    `- FD 3 pid 16213
+(00.001136)  16213:  `- type 6 ID 0x5
+(00.001137)  16213:    `- FD 4 pid 16213
+(00.001137)  16213:  `- type 4 ID 0x6
+(00.001137)  16213:    `- FD 5 pid 16213
+(00.001138)  16213:  `- type 1 ID 0x7
+(00.001138)  16213:  `- type 1 ID 0x8
+(00.001182)  16213: No parent images directory provided
+(00.001193)  16213: Opened local page read 1 (parent 0)
+(00.001200)  16213: nr_restored_pages: 324
+(00.001201)  16213: nr_shared_pages:   0
+(00.001201)  16213: nr_dropped_pages:  0
+(00.001202)  16213: nr_enqueued:       72
+(00.001202)  16213: nr_lazy:           0
+(00.001206)  16213: Shrunk premap area to 0xe3514115d000(0)
+(00.001206)  16213: Restore on-core sigactions for 16213
+(00.001229)  16213: Restoring children in alien sessions:
+(00.001229)  16213: Restoring children in our session:
+(00.001232)  16213: Restoring 16213 to 16213 pgid
+(00.001234)  16213: Restoring resources
+(00.001236)  16213: Opening fdinfo-s
+(00.001242)  16213: 		Create fd for 0
+(00.001244)  16213: 		Create fd for 1
+(00.001244)  16213: 			Going to dup 1 into 2
+(00.001245)  16213: 	Receive fd for 2
+(00.001246)  16213: epoll: Restore eventpoll: id 0x000004 flags 0x02
+(00.001248)  16213: 		Create fd for 3
+(00.001251)  16213: 		Create fd for 4
+(00.001252)  16213: inet: 	Restore: family AF_INET    type SOCK_STREAM    proto IPPROTO_TCP      port 18080 state TCP_LISTEN       src_addr 127.0.0.1
+(00.001277)  16213: sockets: 5 restore sndbuf 16384 rcv buf 131072
+(00.001279)  16213: sockets: 	restore buf_lock 0 for socket
+(00.001280)  16213: sockets: 	restore priority 0 for socket
+(00.001280)  16213: sockets: 	restore rcvlowat 1 for socket
+(00.001283)  16213: 		Create fd for 5
+(00.001284)  16213: epoll: Restore eventpoll-tfd: id 0x000004 tfd        4 events 0x000019 data 0x00000000592cd0
+(00.001287)  16213: epoll: Restore eventpoll-tfd: id 0x000004 tfd        5 events 0x8000201d data 0x7c7d8e4887000002
+(00.001288)  16213: Opening 0x00000000010000-0x00000000251000 0000000000000000 (41) vma
+(00.001305)  16213: Opening 0x00000000260000-0x00000000515000 0x00000000250000 (20000041) vma
+(00.001305)  16213: Opening 0x00000000520000-0x0000000056b000 0x00000000510000 (41) vma
+(00.001339)  16213: `- render 71 iovs (0x10000:4096...)
+(00.001340)  16213: Restore via sigreturn
+(00.001356)  16213: Parsed b369baff0000-b369bb158000 vma
+(00.001357)  16213: Parsed b369bb162000-b369bb180000 vma
+(00.001357)  16213: Parsed b369bb162000-b369bb187000 vma
+(00.001358)  16213: Parsed b369bb162000-b369bb1b9000 vma
+(00.001358)  16213: Parsed b369d0c2d000-b369d0e00000 vma
+(00.001359)  16213: Parsed e3518e3c0000-e3518e3d0000 vma
+(00.001359)  16213: Parsed e3518e3c0000-e3518e3e6000 vma
+(00.001360)  16213: Parsed e3518e3c0000-e3518e3ff000 vma
+(00.001360)  16213: Parsed e3518e3c0000-e3518e400000 vma
+(00.001361)  16213: Parsed e3518e3c0000-e3518e401000 vma
+(00.001361)  16213: Parsed e3518e410000-e3518e41f000 vma
+(00.001362)  16213: Parsed e3518e410000-e3518e42f000 vma
+(00.001363)  16213: Parsed e3518e410000-e3518e430000 vma
+(00.001363)  16213: Parsed e3518e410000-e3518e431000 vma
+(00.001364)  16213: Parsed e3518e440000-e3518e44e000 vma
+(00.001364)  16213: Parsed e3518e440000-e3518e45f000 vma
+(00.001364)  16213: Parsed e3518e440000-e3518e460000 vma
+(00.001365)  16213: Parsed e3518e440000-e3518e461000 vma
+(00.001365)  16213: Parsed e3518e440000-e3518e464000 vma
+(00.001366)  16213: Parsed e3518e470000-e3518e4a4000 vma
+(00.001366)  16213: Parsed e3518e470000-e3518e4bd000 vma
+(00.001366)  16213: Parsed e3518e470000-e3518e4c0000 vma
+(00.001367)  16213: Parsed e3518e470000-e3518e4c2000 vma
+(00.001367)  16213: Parsed e3518e4d0000-e3518e4d5000 vma
+(00.001368)  16213: Parsed e3518e4d0000-e3518e4ef000 vma
+(00.001368)  16213: Parsed e3518e4d0000-e3518e4f0000 vma
+(00.001368)  16213: Parsed e3518e4d0000-e3518e4f1000 vma
+(00.001369)  16213: Parsed e3518e500000-e3518e580000 vma
+(00.001369)  16213: Parsed e3518e500000-e3518e58f000 vma
+(00.001370)  16213: Parsed e3518e500000-e3518e590000 vma
+(00.001370)  16213: Parsed e3518e500000-e3518e591000 vma
+(00.001371)  16213: Parsed e3518e5a0000-e3518e5f0000 vma
+(00.001371)  16213: Parsed e3518e5a0000-e3518e5fe000 vma
+(00.001371)  16213: Parsed e3518e5a0000-e3518e600000 vma
+(00.001372)  16213: Parsed e3518e5a0000-e3518e601000 vma
+(00.001372)  16213: Parsed e3518e610000-e3518e657000 vma
+(00.001373)  16213: Parsed e3518e610000-e3518e66e000 vma
+(00.001381)  16213: Parsed e3518e610000-e3518e670000 vma
+(00.001382)  16213: Parsed e3518e610000-e3518e671000 vma
+(00.001382)  16213: Parsed e3518e680000-e3518e694000 vma
+(00.001383)  16213: Parsed e3518e680000-e3518e6af000 vma
+(00.001383)  16213: Parsed e3518e680000-e3518e6b0000 vma
+(00.001383)  16213: Parsed e3518e680000-e3518e6b1000 vma
+(00.001384)  16213: Parsed e3518e6c0000-e3518e89c000 vma
+(00.001384)  16213: Parsed e3518e6c0000-e3518e8ac000 vma
+(00.001385)  16213: Parsed e3518e6c0000-e3518e8b0000 vma
+(00.001385)  16213: Parsed e3518e6c0000-e3518e8b1000 vma
+(00.001386)  16213: Parsed e3518e8c0000-e3518e8de000 vma
+(00.001386)  16213: Parsed e3518e8c0000-e3518e8ef000 vma
+(00.001386)  16213: Parsed e3518e8c0000-e3518e8f0000 vma
+(00.001387)  16213: Parsed e3518e8c0000-e3518e8f1000 vma
+(00.001387)  16213: Parsed e3518e900000-e3518eae0000 vma
+(00.001388)  16213: Parsed e3518e900000-e3518eaee000 vma
+(00.001388)  16213: Parsed e3518e900000-e3518eb00000 vma
+(00.001389)  16213: Parsed e3518e900000-e3518eb0f000 vma
+(00.001389)  16213: Parsed e3518eb10000-e3518eb1c000 vma
+(00.001389)  16213: Parsed e3518eb10000-e3518eb2f000 vma
+(00.001390)  16213: Parsed e3518eb10000-e3518eb30000 vma
+(00.001390)  16213: Parsed e3518eb10000-e3518eb31000 vma
+(00.001391)  16213: Parsed e3518eb40000-e3518ece9000 vma
+(00.001391)  16213: Parsed e3518eb40000-e3518ecfd000 vma
+(00.001391)  16213: Parsed e3518eb40000-e3518ed00000 vma
+(00.001392)  16213: Parsed e3518eb40000-e3518ed02000 vma
+(00.001392)  16213: Parsed e3518eb40000-e3518ed0e000 vma
+(00.001393)  16213: Parsed e3518ed10000-e3518ed17000 vma
+(00.001393)  16213: Parsed e3518ed10000-e3518ed2f000 vma
+(00.001393)  16213: Parsed e3518ed10000-e3518ed30000 vma
+(00.001394)  16213: Parsed e3518ed10000-e3518ed31000 vma
+(00.001394)  16213: Parsed e3518ed40000-e3518ed59000 vma
+(00.001395)  16213: Parsed e3518ed40000-e3518ed6f000 vma
+(00.001395)  16213: Parsed e3518ed40000-e3518ed70000 vma
+(00.001395)  16213: Parsed e3518ed40000-e3518ed71000 vma
+(00.001403)  16213: Parsed e3518ed80000-e3518eda1000 vma
+(00.001403)  16213: Parsed e3518ed80000-e3518edbe000 vma
+(00.001404)  16213: Parsed e3518ed80000-e3518edc0000 vma
+(00.001404)  16213: Parsed e3518ed80000-e3518edc1000 vma
+(00.001405)  16213: Parsed e3518edd0000-e3518edd8000 vma
+(00.001405)  16213: Parsed e3518edd0000-e3518edef000 vma
+(00.001405)  16213: Parsed e3518edd0000-e3518edf0000 vma
+(00.001406)  16213: Parsed e3518edd0000-e3518edf1000 vma
+(00.001406)  16213: Parsed e3518ee00000-e3518eee9000 vma
+(00.001407)  16213: Parsed e3518ee00000-e3518eefc000 vma
+(00.001407)  16213: Parsed e3518ee00000-e3518ef10000 vma
+(00.001407)  16213: Parsed e3518ee00000-e3518ef11000 vma
+(00.001408)  16213: Parsed e3518ee00000-e3518ef12000 vma
+(00.001409)  16213: Parsed e3518ef20000-e3518f113000 vma
+(00.001409)  16213: Parsed e3518ef20000-e3518f120000 vma
+(00.001410)  16213: Parsed e3518ef20000-e3518f130000 vma
+(00.001410)  16213: Parsed e3518ef20000-e3518f132000 vma
+(00.001410)  16213: Parsed e3518ef20000-e3518f136000 vma
+(00.001411)  16213: Parsed e3518ef20000-e3518f140000 vma
+(00.001411)  16213: Parsed e3518ef20000-e3518f152000 vma
+(00.001412)  16213: Parsed e3518ef20000-e3518f16f000 vma
+(00.001412)  16213: Parsed e3518ef20000-e3518f170000 vma
+(00.001412)  16213: Parsed e3518ef20000-e3518f171000 vma
+(00.001413)  16213: Parsed e3518ef20000-e3518f172000 vma
+(00.001414)  16213: Parsed e3518f178000-e3518f17b000 vma
+(00.001414)  16213: Parsed e3518f178000-e3518f17f000 vma
+(00.001414)  16213: Parsed e3518f178000-e3518f1a9000 vma
+(00.001415)  16213: Parsed e3518f178000-e3518f1af000 vma
+(00.001415)  16213: Parsed e3518f178000-e3518f1b1000 vma
+(00.001416)  16213: Parsed e3518f178000-e3518f1b3000 vma
+(00.001416)  16213: Parsed e3518f178000-e3518f1b4000 vma
+(00.001416)  16213: Parsed e3518f178000-e3518f1b5000 vma
+(00.001417)  16213: Parsed e3518f178000-e3518f1b7000 vma
+(00.001417)  16213: Parsed e3518f178000-e3518f1bb000 vma
+(00.001418)  16213: Parsed e3518f178000-e3518f1bd000 vma
+(00.001418)  16213: Parsed e3518f178000-e3518f1bf000 vma
+(00.001418)  16213: Parsed e3518f178000-e3518f1c0000 vma
+(00.001419)  16213: Parsed e3518f178000-e3518f1c1000 vma
+(00.001419)  16213: Parsed ffffe7073000-ffffe7094000 vma
+(00.001421)  16213: 5 threads require 244K of memory
+(00.001421)  16213: Found bootstrap VMA hint at: 0x25b3000 (needs ~268K)
+(00.001467)  16213: 	call mremap(0xe3518f178000, 8192, 8192, MAYMOVE | FIXED, 0x25ec000)
+(00.001470)  16213: 	call mremap(0xe3518f1af000, 8192, 8192, MAYMOVE | FIXED, 0x25ee000)
+(00.001474)  16213: Thread    0 stack 0x25bd080 rt_sigframe 0x25c5080
+(00.001476)  16213: Thread    1 stack 0x25c6380 rt_sigframe 0x25ce380
+(00.001477)  16213: Thread    2 stack 0x25cf680 rt_sigframe 0x25d7680
+(00.001477)  16213: Thread    3 stack 0x25d8980 rt_sigframe 0x25e0980
+(00.001478)  16213: Thread    4 stack 0x25e1c80 rt_sigframe 0x25e9c80
+(00.001485)  16213: Going to chroot into /proc/self/fd/10
+(00.001487)  16213: Restoring umask to 22
+(00.001493)  16213: task_args: 0x25eb000
+task_args->pid: 16213
+task_args->nr_threads: 5
+task_args->clone_restore_fn: 0x25b4b2c
+task_args->thread_args: 0x25eb580
+(00.001496) pie: 16213: Switched to the restorer 16213
+(00.001499) pie: 16213: vdso: Remap rt-vdso 0xe3518f1bb000 -> 0x25f4000
+(00.001503) pie: 16213: vdso: Remap rt-vvar 0xe3518f1b7000 -> 0x25f0000
+(00.001507) pie: 16213: vdso: Using gettimeofday() on vdso at 0x25f4920
+(00.001608) pie: 16213: vdso: Using gettimeofday() on vdso at 0x25f4920
+(00.001610) pie: 16213: 	mmap(0x10000 -> 0x251000, 0x7 0x12 6)
+(00.001612) pie: 16213: 	mmap(0x260000 -> 0x515000, 0x1 0x12 6)
+(00.001613) pie: 16213: 	mmap(0x520000 -> 0x56b000, 0x3 0x12 6)
+(00.001614) pie: 16213: 	mmap(0x56b000 -> 0x25b3000, 0x3 0x32 -1)
+(00.001615) pie: 16213: 	mmap(0x45f3c000000 -> 0x45f3f400000, 0x0 0x32 -1)
+(00.001617) pie: 16213: 	mmap(0x45f3f400000 -> 0x45f3fc00000, 0x3 0x32 -1)
+(00.001618) pie: 16213: 	mmap(0x45f3fc00000 -> 0x45f40000000, 0x0 0x32 -1)
+(00.001618) pie: 16213: 	mmap(0xf8fb1c8c0000 -> 0xf8fb1cb00000, 0x3 0x32 -1)
+(00.001619) pie: 16213: 	mmap(0xf8fb1cb00000 -> 0xf8fb1ec00000, 0x3 0x32 -1)
+(00.001620) pie: 16213: 	mmap(0xf8fb1ec00000 -> 0xf8fb1f4be000, 0x0 0x32 -1)
+(00.001621) pie: 16213: 	mmap(0xf8fb1f4be000 -> 0xf8fb1f4bf000, 0x3 0x32 -1)
+(00.001622) pie: 16213: 	mmap(0xf8fb1f4bf000 -> 0xf8fb3f4be000, 0x0 0x32 -1)
+(00.001623) pie: 16213: 	mmap(0xf8fb3f4be000 -> 0xf8fb3f4bf000, 0x3 0x32 -1)
+(00.001624) pie: 16213: 	mmap(0xf8fb3f4bf000 -> 0xf8fb5ed17000, 0x0 0x32 -1)
+(00.001626) pie: 16213: 	mmap(0xf8fb5ed17000 -> 0xf8fb5ed18000, 0x3 0x32 -1)
+(00.001627) pie: 16213: 	mmap(0xf8fb5ed18000 -> 0xf8fb62c22000, 0x0 0x32 -1)
+(00.001627) pie: 16213: 	mmap(0xf8fb62c22000 -> 0xf8fb62c23000, 0x3 0x32 -1)
+(00.001628) pie: 16213: 	mmap(0xf8fb62c23000 -> 0xf8fb63400000, 0x0 0x32 -1)
+(00.001630) pie: 16213: 	mmap(0xf8fb6340b000 -> 0xf8fb6340c000, 0x3 0x4038 -1)
+(00.001631) pie: 16213: 	mmap(0xf8fb6340c000 -> 0xf8fb6341e000, 0x3 0x32 -1)
+(00.001633) pie: 16213: 	mmap(0xf8fb6341e000 -> 0xf8fb63422000, 0x0 0x32 -1)
+(00.001634) pie: 16213: 	mmap(0xf8fb63422000 -> 0xf8fb63423000, 0x3 0x32 -1)
+(00.001635) pie: 16213: 	mmap(0xf8fb63423000 -> 0xf8fb6351e000, 0x0 0x32 -1)
+(00.001636) pie: 16213: 	mmap(0xf8fb6351e000 -> 0xf8fb6357e000, 0x3 0x32 -1)
+(00.001637) pie: 16213: 	mmap(0xf8fb6357e000 -> 0xf8fb63582000, 0x1 0x32 -1)
+(00.001638) pie: 16213: 	mmap(0xf8fb63582000 -> 0xf8fb63584000, 0x7 0x32 -1)
+(00.001638) pie: 16213: 	mmap(0xffffc0bf0000 -> 0xffffc0c11000, 0x3 0x132 -1)
+(00.001639) pie: 16213: Preadv 0x10000:4096... (71 iovs)
+(00.001943) pie: 16213: `- returned 1327104
+(00.001944) pie: 16213:    `- skip pagemap
+(00.001945) pie: 16213:    `- skip pagemap
+(00.001945) pie: 16213:    `- skip pagemap
+(00.001946) pie: 16213:    `- skip pagemap
+(00.001946) pie: 16213:    `- skip pagemap
+(00.001947) pie: 16213:    `- skip pagemap
+(00.001947) pie: 16213:    `- skip pagemap
+(00.001948) pie: 16213:    `- skip pagemap
+(00.001948) pie: 16213:    `- skip pagemap
+(00.001948) pie: 16213:    `- skip pagemap
+(00.001949) pie: 16213:    `- skip pagemap
+(00.001949) pie: 16213:    `- skip pagemap
+(00.001949) pie: 16213:    `- skip pagemap
+(00.001950) pie: 16213:    `- skip pagemap
+(00.001950) pie: 16213:    `- skip pagemap
+(00.001951) pie: 16213:    `- skip pagemap
+(00.001951) pie: 16213:    `- skip pagemap
+(00.001951) pie: 16213:    `- skip pagemap
+(00.001952) pie: 16213:    `- skip pagemap
+(00.001952) pie: 16213:    `- skip pagemap
+(00.001953) pie: 16213:    `- skip pagemap
+(00.001953) pie: 16213:    `- skip pagemap
+(00.001953) pie: 16213:    `- skip pagemap
+(00.001954) pie: 16213:    `- skip pagemap
+(00.001954) pie: 16213:    `- skip pagemap
+(00.001955) pie: 16213:    `- skip pagemap
+(00.001955) pie: 16213:    `- skip pagemap
+(00.001956) pie: 16213:    `- skip pagemap
+(00.001956) pie: 16213:    `- skip pagemap
+(00.001956) pie: 16213:    `- skip pagemap
+(00.001957) pie: 16213:    `- skip pagemap
+(00.001957) pie: 16213:    `- skip pagemap
+(00.001957) pie: 16213:    `- skip pagemap
+(00.001958) pie: 16213:    `- skip pagemap
+(00.001958) pie: 16213:    `- skip pagemap
+(00.001959) pie: 16213:    `- skip pagemap
+(00.001959) pie: 16213:    `- skip pagemap
+(00.001959) pie: 16213:    `- skip pagemap
+(00.001960) pie: 16213:    `- skip pagemap
+(00.001960) pie: 16213:    `- skip pagemap
+(00.001961) pie: 16213:    `- skip pagemap
+(00.001961) pie: 16213:    `- skip pagemap
+(00.001961) pie: 16213:    `- skip pagemap
+(00.001962) pie: 16213:    `- skip pagemap
+(00.001962) pie: 16213:    `- skip pagemap
+(00.001963) pie: 16213:    `- skip pagemap
+(00.001963) pie: 16213:    `- skip pagemap
+(00.001963) pie: 16213:    `- skip pagemap
+(00.001964) pie: 16213:    `- skip pagemap
+(00.001964) pie: 16213:    `- skip pagemap
+(00.001965) pie: 16213:    `- skip pagemap
+(00.001965) pie: 16213:    `- skip pagemap
+(00.001965) pie: 16213:    `- skip pagemap
+(00.001966) pie: 16213:    `- skip pagemap
+(00.001966) pie: 16213:    `- skip pagemap
+(00.001967) pie: 16213:    `- skip pagemap
+(00.001967) pie: 16213:    `- skip pagemap
+(00.001967) pie: 16213:    `- skip pagemap
+(00.001968) pie: 16213:    `- skip pagemap
+(00.001968) pie: 16213:    `- skip pagemap
+(00.001969) pie: 16213:    `- skip pagemap
+(00.001969) pie: 16213:    `- skip pagemap
+(00.001969) pie: 16213:    `- skip pagemap
+(00.001970) pie: 16213:    `- skip pagemap
+(00.001970) pie: 16213:    `- skip pagemap
+(00.001971) pie: 16213:    `- skip pagemap
+(00.001971) pie: 16213:    `- skip pagemap
+(00.001971) pie: 16213:    `- skip pagemap
+(00.001972) pie: 16213:    `- skip pagemap
+(00.001972) pie: 16213:    `- skip pagemap
+(00.001972) pie: 16213:    `- skip pagemap
+(00.001974) pie: 16213: vdso: Parsing at 0xf8fb63582000 0xf8fb63584000
+(00.001974) pie: 16213: vdso: PT_LOAD p_vaddr: 0x0
+(00.001975) pie: 16213: vdso: DT_GNU_HASH: 0xe8
+(00.001975) pie: 16213: vdso: DT_STRTAB: 0x1d0
+(00.001976) pie: 16213: vdso: DT_SYMTAB: 0x128
+(00.001977) pie: 16213: vdso: DT_STRSZ: 0x8a
+(00.001977) pie: 16213: vdso: DT_SYMENT: 0x18
+(00.001978) pie: 16213: vdso: nbucket 0x3 sym_off 0x1 bloom_sz 0x1 bucket 0xf8fb63582100
+(00.001978) pie: 16213: vdso: symbol __kernel_clock_getres at address 0x948
+(00.001979) pie: 16213: vdso: symbol __kernel_clock_gettime at address 0x8f0
+(00.001979) pie: 16213: vdso: symbol __kernel_gettimeofday at address 0x920
+(00.001980) pie: 16213: vdso: symbol __kernel_rt_sigreturn at address 0xa20
+(00.001980) pie: 16213: vdso: image [vdso] 0xf8fb63582000-0xf8fb63584000 [vvar] 0xf8fb6357e000-0xf8fb63582000
+(00.001981) pie: 16213: vdso: Runtime vdso/vvar matches dumpee, remap inplace
+(00.001984) pie: 16213: vdso: Remap rt-vdso 0x25f4000 -> 0xf8fb63582000
+(00.001987) pie: 16213: vdso: Remap rt-vvar 0x25f0000 -> 0xf8fb6357e000
+(00.001991) pie: 16213: vdso: Using gettimeofday() on vdso at 0xf8fb63582920
+(00.002002) pie: 16213: Restoring scheduler params 0.0.0
+(00.002012) pie: 16213: rseq: nothing to restore
+(00.002012) pie: 16213: Using clone3 to restore the process
+(00.002040) pie: 16213: Using clone3 to restore the process
+(00.002065) pie: 16215: Restoring scheduler params 0.0.0
+(00.002069) pie: 16215: rseq: nothing to restore
+(00.002070) pie: 16215: 16215: Restored
+(00.002121) pie: 16216: Restoring scheduler params 0.0.0
+(00.002125) pie: 16216: rseq: nothing to restore
+(00.002126) pie: 16216: 16216: Restored
+(00.002132) pie: 16213: Using clone3 to restore the process
+(00.002147) pie: 16213: Using clone3 to restore the process
+(00.002164) pie: 16213: 16213: Restored
+(00.002174) pie: 16217: Restoring scheduler params 0.0.0
+(00.002177) pie: 16217: rseq: nothing to restore
+(00.002178) pie: 16217: 16217: Restored
+(00.002185) pie: 16218: Restoring scheduler params 0.0.0
+(00.002188) pie: 16218: rseq: nothing to restore
+(00.002189) pie: 16218: 16218: Restored
+(00.002308) Running post-restore scripts
+(00.002331) pidfile: Wrote pid 16213 to /run/mf-restore-network/criu-off-5/restore.pid (5 bytes)
+(00.002333) net: Unlock network
+(00.002424) 16213: Restoring PAC keys
+(00.002456) 16215: Restoring PAC keys
+(00.002474) 16216: Restoring PAC keys
+(00.002497) 16217: Restoring PAC keys
+(00.002563) 16218: Restoring PAC keys
+(00.002592) pie: 16218: seccomp: mode 0 on tid 16218
+(00.002596) pie: 16216: seccomp: mode 0 on tid 16216
+(00.002610) pie: 16213: seccomp: mode 0 on tid 16213
+(00.002620) pie: 16215: seccomp: mode 0 on tid 16215
+(00.002631) pie: 16217: seccomp: mode 0 on tid 16217
+(00.003294) 16218 was trapped
+(00.003305) 16213 was trapped
+(00.003421) 16213 was trapped
+(00.003425) 16213 (native) is going to execute the syscall 139, required is 139
+(00.003490) 16213 was stopped
+(00.003491) 16218 was trapped
+(00.003492) 16218 (native) is going to execute the syscall 139, required is 139
+(00.003506) 16218 was stopped
+(00.003507) 16217 was trapped
+(00.003513) 16216 was trapped
+(00.003517) 16215 was trapped
+(00.003538) 16217 was trapped
+(00.003539) 16217 (native) is going to execute the syscall 139, required is 139
+(00.003580) 16217 was stopped
+(00.003581) 16216 was trapped
+(00.003582) 16216 (native) is going to execute the syscall 139, required is 139
+(00.003625) 16216 was stopped
+(00.003626) 16215 was trapped
+(00.003626) 16215 (native) is going to execute the syscall 139, required is 139
+(00.003683) 16215 was stopped
+(00.003759) 16213 was trapped
+(00.003762) 16213 (native) is going to execute the syscall 215, required is 215
+(00.003814) 16213 was stopped
+(00.003826) Run late stage hook from criu master for external devices
+(00.003827) Running pre-resume scripts
+(00.003848) Restore finished successfully. Tasks resumed.
+(00.003848) Writing stats
+(00.003867) Running post-resume scripts
