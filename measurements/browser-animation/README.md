@@ -2,7 +2,49 @@
 
 **Question.** Does a page with CSS `@keyframes` animations render identically, in its screenshot and its serialised page, on every run under Chromium's virtual time with frame control (`HeadlessExperimental.beginFrame`), when each frame's time is stepped from the navigation's first lifecycle event (`init`) or from the virtual-time base? And does that hold across separate browser processes, not only within one?
 
-**Status.** The harness and its offline tests are written. No run has been made, so there are no results and `results/` does not exist yet.
+**Status.** One accepted full run (`results/`), of commit `d247a7f`. "Results" gives its figures and the conditions it was made under.
+
+## Results
+
+The run is of commit `d247a7fe9b85a219ee6a6eaee8b1a3c09426902c`, with sources hash `42d8d7d2225cb41b1fdfa27108ddee9269d4263b69bcd10d556fdd9c047c4ac1` and no uncommitted changes (`source.txt`). It used Ubuntu 24.04.5 on Linux 6.8.0 aarch64, Node 22.11.0, Playwright 1.65.1 and `chrome-headless-shell` 159.0.8154.6 (`versions.txt`; `summary.json`, `build`). The VM's own run of the offline Node tests passed: checks 38, run-one 12, analyze and compare 15, 0 failures (`tests.txt`).
+
+### Run conditions
+
+- **Date and window.** 2026-11-27, 01:47:17 .. 01:48:58 host local time, UTC+1 (`host-power.txt`; `versions.txt` is dated 2026-11-27T00:47:25Z).
+- **Host.** Mac16,5 (Apple M4 Max, 36 GB memory), macOS 26.6.2, Lima 2.3.0. The VM `mf-browser-animation` is `vz` with 4 CPUs and 4 GiB (`host-info.txt`).
+- **Power.** On `AC Power` at start and at end, 100%, charged (`host-power.txt`).
+- **Sleep.** No Sleep entry in the window (`host-power.txt`, "host Sleep entries in the window").
+- **Machines.** 4 samples about every 30 s, at 01:47:24, 01:47:55, 01:48:26 and 01:48:56. Each shows only `mf-browser-animation` running (`host-power.txt`).
+- **Census.** 6 samples, 0 failed, 01:47:17 to 01:48:58. The limit for the other VMs together is 0.25 core, averaged over each sample interval of at least 10 s. At the start there were 3 other VMs, started on 2026-11-13 (two) and 2026-11-18, and no VM was new since the start. The other VMs together used at most 0.095 core (01:47:55..01:48:26), with a mean of 0.094 core over 102 s. The verdict is `pass`. The run's own VM used 1.751 and 1.747 core in the two intervals that list it (`host-power.txt`).
+- **Not in `results/`, read by hand outside the run.**
+  - Before the run, the host was on mains power from 01:42:01, checked every 15 s with `pmset -g batt`, and had been for 5 minutes at 01:47:01.
+  - Host swap (`sysctl vm.swapusage`) was 20456.19M used of 21504.00M at 01:47:12, and the same at 01:49:05.
+- **What the run exercised.** The last quick run before the full run was of commit `9735b51`, and it passed. `d247a7f` changes only how `harness/checks.js` formats the init − base value. That change is proven by the offline tests, and the VM steps that quick run exercised are unchanged.
+- **Provisioning.** The VM had been provisioned before the run, so `vm/provision.sh` installed nothing in it. Its logging of the install steps to `~/provision.log` did not run. The leak check covers the output whatever provisioning printed.
+
+### What the run measured
+
+Each signal is given as runs identical to run 0 / size of the largest group / number of distinct outcomes, over 100 runs per cell.
+
+| figure | value | source |
+|---|---|---|
+| cells, runs per cell, browser sessions | 6, 100, 600 (one per run) | `table.md`; `checks.txt` |
+| failed runs | 0 in every cell (limit: at most 5 per cell) | `checks.txt` |
+| checks | 34 `check ok`, 0 `CHECK FAILED` | `checks.txt` |
+| `keyframes`, `unstepped`: screenshot, serialised page, both | 1 / 3 / 77, 100 / 100 / 1, 1 / 3 / 77 | `table.md` |
+| `keyframes`, `unstepped`: screenshot groups by size | 4 of 3 runs, 15 of 2 runs, 58 of 1 run | `summary.json`, `cells[].stats.shot.groups` |
+| `keyframes`, `init`: all three signals | 100 / 100 / 1 | `table.md` |
+| `keyframes`, `base`: all three signals | 100 / 100 / 1 | `table.md` |
+| `still`, each variant: all three signals | 100 / 100 / 1 | `table.md` |
+| `keyframes` against the control: `init` and `base` | screenshot `tie`, serialised page `same`, both `tie` | `table.md`; `summary.json`, `againstControl` |
+| `still` against the control: `init` and `base` | `same` for all three signals | `table.md`; `summary.json`, `againstControl` |
+| `keyframes` screenshot, `init` against `base` | one outcome each, with different digests (`8f52bdf9…` and `e3cb571d…`) | `summary.json`, `cells[].stats.shot.groups` |
+| `keyframes` serialised page | one digest (`681d451c…`) in all three variants | `summary.json`, `cells[].stats.dom.groups` |
+| `still` | one screenshot (`cc6c02f3…`) and one serialised page (`820dd7a5…`) in all three variants | `summary.json`; `examples/still-*/` |
+| init − base, each `init` cell | 0.000 ms in 100 runs (recorded, not limited) | `checks.txt`; `table.md` |
+| the navigation's lifecycle events, all 600 runs | `init` at the base (0.000 ms), then `DOMContentLoaded`, `load`, `networkAlmostIdle` and `networkIdle` at base + 10.000 ms; no `commit` | `runs.jsonl`, `lifecycle` |
+
+Both stepped variants gave one screenshot in 100 runs of the `keyframes` page, each from 100 browser sessions. The unstepped control gave 77 distinct screenshots in 100 runs. In every cell the serialised page was the same in all 100 runs, so here it told no runs apart. `still` gave one screenshot under every variant, so the screenshot method showed no variation of its own. This holds for one build on one VM in one boot ("What this does not cover").
 
 ## What is run
 
@@ -125,8 +167,8 @@ measurements/browser-animation/test/offline.sh  # the offline tests; no browser 
 
 ## What this does not cover
 
-- This build (159.0.8154.6) emits no `Page.lifecycleEvent` named `commit` for the navigation under paused virtual time: in the quick run of 2026-11-27 the navigation's loader gave `init`, `DOMContentLoaded`, `load`, `networkAlmostIdle` and `networkIdle`. The variant therefore anchors on the navigation's first lifecycle event, `init`. Whether `init` is Chromium's commit point is not verified.
-- In that quick run `init` fell at the base to 0.000 ms in every run, so `init` frame k was given base + k × 16 ms: the same frames at the same virtual times as `base`, with frame times 1024 ms behind the virtual time at which each is issued.
+- This build (159.0.8154.6) emits no `Page.lifecycleEvent` named `commit` for the navigation under paused virtual time. In each of the full run's 600 runs, the navigation's loader gave `init`, `DOMContentLoaded`, `load`, `networkAlmostIdle` and `networkIdle` (`results/runs.jsonl`). The variant therefore anchors on the navigation's first lifecycle event, `init`. Whether `init` is Chromium's commit point is not verified.
+- In the full run, `init` fell at the base, to 0.000 ms, in every run. So `init` frame k was given base + k × 16 ms. It got the same frames at the same virtual times as `base`, with frame times 1024 ms behind the virtual time at which each is issued, and its screenshot differs from `base`'s (Results).
 - One machine, a Lima `vz` guest with software rendering, and one `chrome-headless-shell` build on arm64 Linux. Other builds, GPUs and machines are not tested.
 - Two pages: CSS `@keyframes` on four properties, one capture frame, 656 ms of virtual time after the 1024 ms granted for load. CSS transitions, the Web Animations API, `requestAnimationFrame`, video, canvas, images and fonts are not tested.
 - Whether the lifecycle timestamps are on the same virtual clock as `virtualTimeTicksBase` and the `frameTimeTicks` sent is not verified. The init − base offset in `checks.txt` and `summary.json` shows what each run saw; no value fails a check.
