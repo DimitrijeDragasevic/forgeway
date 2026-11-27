@@ -445,9 +445,11 @@ class RunSim(unittest.TestCase):
                 rc = self.run_sh(leak=leak, zone="Asia/Tokyo")
                 self.assert_rejected(rc, f"[run] the output contains {what}, in:\n")
 
-    def test_a_city_at_the_very_start_of_a_line_is_found(self):
-        # The stand-in writes the leak to samples.jsonl as a line of its own and to the log after "path ", so only
-        # samples.jsonl has a line that begins with the city: it must be listed.
+    def test_a_city_at_the_very_start_of_a_line_is_still_found(self):
+        # Boundary pin of the whole-word match: the old substring search found this too, so it does not prove the
+        # change; it fails if the "^" alternative is dropped from word() in run.sh, which would miss a city with
+        # nothing before it on its line. The stand-in writes the leak to samples.jsonl as a line of its own and to
+        # the log after "path ", so only samples.jsonl has a line that begins with the city: it must be listed.
         rc = self.run_sh(leak="Tokyo, then nothing else", zone="Asia/Tokyo")
         self.assert_rejected(rc, "[run] the output contains the host's time zone city, in:\n")
         listed = self.out.split("contains the host's time zone city, in:\n", 1)[1].split("[run]", 1)[0]
