@@ -60,7 +60,7 @@ case "$1" in
         mkdir -p $F/out; echo new > $F/out/table.md; echo '{}' > $F/out/summary.json
         # STUB_LEAK=N: an output that holds a leak pattern of run.sh (the stand-in id, scutil and readlink give 1, 2
         # and 5): 1 in other case, 4 in a nested file, 5 as the zone name (5), the city in other case (6) and the city
-        # with spaces (7); 8 the time zone lines a run writes, which name no place; 9 the user in a text file that also
+        # with spaces (7); 8 the versions.txt that vm/measure.sh writes; 9 the user in a text file that also
         # holds a NUL; 10 a PNG image whose bytes spell the user
         case "${STUB_LEAK:-}" in
           1) echo "browser: /x/SimUser.guest/pw" > $F/out/versions.txt ;;
@@ -70,7 +70,23 @@ case "$1" in
           5) echo "system timezone: Sim_Area/Sim_City" > $F/out/versions.txt ;;
           6) echo "near SIM_CITY" > $F/out/versions.txt ;;
           7) echo "<p>Sim City</p>" > $F/out/examples.html ;;
-          8) echo "cpus: 4  memory_mb: 3904  system time zone: UTC offset +0100 (the zone's name is not recorded; every browser context sets UTC)" > $F/out/versions.txt ;;
+          8) # the versions.txt that the real vm/measure.sh writes, run in a stand-in VM whose time zone is the host's
+            # (STUB_ZONE, as readlink gives it below), readable where an Ubuntu VM keeps it: /etc/timezone, the link
+            # /etc/localtime and timedatectl. The commands it would run in the VM are functions here, which win over
+            # any command of the path it sets; node, pkill and the server do nothing, and no test or browser runs.
+            V=$F/vm-home; rm -rf $V; mkdir -p $V/ba/vm $V/ba/test; cp "$STUB_HERE/vm/measure.sh" $V/ba/vm/
+            echo 'exit 0' > $V/ba/vm/server.sh; echo 'echo "failures: 0"' > $V/ba/test/offline.sh
+            export STUB_VM_ZONE=${STUB_ZONE:-Sim_Area/Sim_City} PRETTY_NAME="Ubuntu 24.04.5 LTS"  # no /etc/os-release here
+            uname() { case "$*" in -s) echo Linux ;; *) echo "Linux 6.8.0 aarch64" ;; esac; }
+            node() { case "${1:-}" in -v) echo v22.11.0 ;; -p) echo stand-in ;; esac; }
+            pkill() { :; }; nproc() { echo 4; }; free() { echo "Mem: 3904 1 1"; }
+            cat() { if [ "$*" = /etc/timezone ]; then echo "$STUB_VM_ZONE"; else command cat "$@"; fi; }
+            readlink() { if [ "$*" = /etc/localtime ]; then echo "/usr/share/zoneinfo/$STUB_VM_ZONE"; else command readlink "$@"; fi; }
+            timedatectl() { echo "$STUB_VM_ZONE"; }
+            export -f uname node pkill nproc free cat readlink timedatectl
+            a="$*"; read -r m h <<<"${a##*vm/measure.sh }"
+            (cd $V/ba && HOME=$V bash vm/measure.sh "$m" "$h") > $F/vm-measure.out 2>&1
+            command cat $V/ba/res/"$m"/versions.txt > $F/out/versions.txt ;;
           9) printf '{"error":"x\\u0000"}\0\n{"browser":"/x/SimUser.guest/pw"}\n' > $F/out/runs.jsonl ;;
           10) mkdir -p $F/out/examples/a; printf '\211PNG\r\n\032\n\0\0\0\rIHDR\0\0\3\40SimUser\0' > $F/out/examples/a/g1.png ;;
         esac
@@ -227,11 +243,13 @@ name=png-bytes-not-a-leak; setup_repo $name; old_results; run $name 0 "" STUB_LE
 expect '[ "$(cat $H/results/table.md)" = new ] && [ -e $H/results/examples/a/g1.png ]'
 # the zone name and its city both hit versions.txt: one line
 expect '[ "$(grep -c "^leak: " $W/leak-pattern-5.out)" = 1 ] && grep -q "^leak: versions.txt holds pattern 5$" $W/leak-pattern-5.out && grep -q "^leak: examples.html holds pattern 5$" $W/leak-pattern-7.out'
-# the time zone line a run writes, under a zone with a place and under Etc/UTC, whose name is in it: accepted
+# the versions.txt vm/measure.sh writes in a VM whose zone is the host's, a zone with a place and Etc/UTC: accepted, so
+# it names no zone with a place. The line with the VM's CPUs, which holds the time zone, must be there: a stand-in VM
+# that wrote no versions.txt would show nothing.
 name=zone-offset-only; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=8
-expect '[ "$(cat $H/results/table.md)" = new ]'
+expect '[ "$(cat $H/results/table.md)" = new ] && grep -q "^cpus: 4 " $H/results/versions.txt'
 name=zone-without-a-place; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=8 STUB_ZONE=Etc/UTC
-expect '[ "$(cat $H/results/table.md)" = new ]'
+expect '[ "$(cat $H/results/table.md)" = new ] && grep -q "^cpus: 4 " $H/results/versions.txt'
 name=zone-unreadable; setup_repo $name; old_results; run $name 3 "" STUB_ZONE=none
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak-check-failed ] && grep -q "pattern 5 could not be read" $W/$name.out'
 name=leak-in-a-quick-run; setup_repo $name; run $name 3 --quick STUB_LEAK=2
