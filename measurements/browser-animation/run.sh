@@ -263,23 +263,35 @@ if [ "$MODE" = full ]; then
   for r in $("$CENSUS" reasons "$VM" "$STAGE/.census" || echo census-failed); do reasons+=("$r"); done
 fi
 rm -f "$STAGE/.samples" "$STAGE/.census" "$STAGE/.started-vm"
-# Leaks: results are committed, and must not name the host's user or machine or a home directory (the VM's home is
-# /home/<host user>.guest). Every staged text file is searched for four fixed strings: 1 the host user name and 2 the
-# host's LocalHostName (both ignoring case), 3 "/Users/", 4 "/home/". A hit rejects the run (leak) and is listed by file
-# and pattern number only, never by the text it matched. A pattern that cannot be read, or a search that fails,
-# rejects it as leak-check-failed: a check that did not run shows nothing.
-leak_found='' leak_failed=''
-leak1=$(id -un 2>/dev/null) || leak1=
-leak2=$(scutil --get LocalHostName 2>/dev/null) || leak2=
-n=0
-for p in "$leak1" "$leak2" /Users/ /home/; do
-  n=$((n + 1))
-  if [ -z "$p" ]; then echo "leak check: pattern $n could not be read" >&2; leak_failed=1; continue; fi
-  if [ $n -le 2 ]; then opt=-rIliF; else opt=-rIlF; fi
+# Leaks: results are committed, and must not name the host's user, machine or place, or a home directory (the VM's home
+# is /home/<host user>.guest). Every staged text file is searched for fixed strings: 1 the host user name, 2 the host's
+# LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name (readlink /etc/localtime, after zoneinfo/) and
+# its city on its own, also with spaces for underscores; 1, 2 and 5 ignoring case. A zone that names no place (no "/",
+# or under Etc/, such as UTC) gives no pattern 5: the outputs say UTC on purpose. A hit rejects the run (leak) and is
+# listed by file and pattern number only, never by the text it matched. A pattern that cannot be read, or a search
+# that fails, rejects it as leak-check-failed: a check that did not run shows nothing.
+leak_found='' leak_failed='' leak_hits='' pats=()
+leak_add() { if [ -n "$2" ]; then pats+=("$1 $2"); else echo "leak check: pattern $1 could not be read" >&2; leak_failed=1; fi; }
+leak_add 1 "$(id -un 2>/dev/null)"
+leak_add 2 "$(scutil --get LocalHostName 2>/dev/null)"
+leak_add 3 /Users/
+leak_add 4 /home/
+zone=$(readlink /etc/localtime 2>/dev/null) && zone=${zone#*zoneinfo/} || zone=''
+case "$zone" in
+  '') leak_add 5 '' ;;                    # unreadable
+  Etc/*) ;;                               # no place
+  */*) city=${zone##*/}; leak_add 5 "$zone"; leak_add 5 "$city"; [ "${city//_/ }" = "$city" ] || leak_add 5 "${city//_/ }" ;;
+  *) ;;                                   # UTC, GMT: no place
+esac
+for e in "${pats[@]}"; do
+  n=${e%% *} p=${e#* }
+  case $n in 3|4) opt=-rIlF ;; *) opt=-rIliF ;; esac
   r=0; hits=$(cd "$STAGE" && grep "$opt" -e "$p" -- .) || r=$?
   if [ "$r" -gt 1 ]; then echo "leak check: the search for pattern $n failed" >&2; leak_failed=1; continue; fi
-  while IFS= read -r f; do [ -z "$f" ] || { echo "leak: ${f#./} holds pattern $n" >&2; leak_found=1; }; done <<<"$hits"
+  while IFS= read -r f; do [ -z "$f" ] || leak_hits+="leak: ${f#./} holds pattern $n"$'\n'; done <<<"$hits"
 done
+# one line per file and pattern: the zone name and its city may both hit one file
+if [ -n "$leak_hits" ]; then sort -u <<<"${leak_hits%$'\n'}" >&2; leak_found=1; fi
 [ -z "$leak_found" ] || reasons+=(leak)
 [ -z "$leak_failed" ] || reasons+=(leak-check-failed)
 # An acceptance or replacement started by someone else during this run: this run is not accepted over it.
