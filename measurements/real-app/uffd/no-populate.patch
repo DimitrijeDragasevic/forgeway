@@ -1,0 +1,11 @@
+--- a/uffd_utils.rs
++++ b/uffd_utils.rs
+@@ -214,7 +214,7 @@
+                 ptr::null_mut(),
+                 backing_memory_size,
+                 libc::PROT_READ,
+-                libc::MAP_PRIVATE | libc::MAP_POPULATE,
++                libc::MAP_PRIVATE,
+                 backing_file.as_raw_fd(),
+                 0,
+             )

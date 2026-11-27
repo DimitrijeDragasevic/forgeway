@@ -343,6 +343,36 @@ fullrun boot-diag-stage-a -- --boot-diag; refused boot-diag-stage-a "--boot-diag
 fullrun boot-diag-servers -- --stage b --quick --servers fc --boot-diag
 refused boot-diag-servers "--boot-diag is for stage B only, without --servers"
 fullrun boot-diag-fault MF_FAULT=copy_left -- --stage b --boot-diag; refused boot-diag-fault "faults do not run with --boot-diag"
+# The restore diagnostic: as the boot diagnostic, with the uffd handler copied into the VM
+# beside the sha256 the slice records, which is this stand-in's for the scenarios that
+# need one to match.
+UF=$WORK/uffd-handler UF2=$WORK/uffd-other
+printf 'a handler\n' > "$UF"; printf 'another handler\n' > "$UF2"
+UF_SHA=$(shasum -a 256 "$UF" | cut -c1-64)
+echo "$UF_SHA  mf-uffd-handler" > "$S/uffd/handler.sha256"
+fullrun stage-b-restore-diag FAKE_VM=running MF_S1_REPO="$S1R" MF_UFFD_HANDLER="$UF" -- --stage b --restore-diag
+result "$([[ $RC == 0 && $TERM_OUT == *"accepted; a restore diagnostic stays in its private folder"* \
+  && $(cat "$FAKE/state/stage-restore-diag" 2>/dev/null) == 1 && -z $(cat "$FAKE/state/stage-boot-diag" 2>/dev/null) \
+  && $(grep -c "^restore diagnostic: yes, uffd handler SHA-256 $UF_SHA\$" "$PRIVATE/out/host.txt" 2>/dev/null) == 1 \
+  && $(grep -c '^run: quick, ' "$PRIVATE/out/host.txt" 2>/dev/null) == 1 && ! -e $S/results/sample/stage-b \
+  && -x $FAKE/vm/opt/mf-uffd/mf-uffd-handler && $(cmp -s "$UF" "$FAKE/vm/opt/mf-uffd/mf-uffd-handler" && echo same) == same \
+  && $(cmp -s "$S/uffd/handler.sha256" "$FAKE/vm/opt/mf-uffd/mf-uffd-handler.sha256" && echo same) == same ]] \
+  && echo 1 || echo 0)" "stage-b-restore-diag: a restore diagnostic runs quick with the handler and its sha256 in the VM, is in host.txt, and stays out of results/"
+fullrun restore-diag-sha MF_UFFD_HANDLER="$UF2" -- --stage b --restore-diag
+refused restore-diag-sha "the uffd handler's sha256 is not the one uffd/handler.sha256 records"
+fullrun restore-diag-fault MF_FAULT=copy_left MF_UFFD_HANDLER="$UF" -- --stage b --restore-diag
+refused restore-diag-fault "faults do not run with --boot-diag or --restore-diag"
+git -C "$REPO" checkout -q -- s/uffd/handler.sha256
+fullrun restore-diag-recorded MF_UFFD_HANDLER="$UF" -- --stage b --restore-diag
+refused restore-diag-recorded "the uffd handler's sha256 is not the one uffd/handler.sha256 records"
+fullrun restore-diag-no-handler -- --stage b --restore-diag
+refused restore-diag-no-handler "--restore-diag needs MF_UFFD_HANDLER, the handler uffd/build.sh built"
+fullrun restore-diag-stage-a MF_UFFD_HANDLER="$UF" -- --restore-diag
+refused restore-diag-stage-a "--restore-diag is for stage B only, without --servers"
+fullrun restore-diag-servers MF_UFFD_HANDLER="$UF" -- --stage b --quick --servers fc --restore-diag
+refused restore-diag-servers "--restore-diag is for stage B only, without --servers"
+fullrun restore-diag-and-boot -- --stage b --boot-diag --restore-diag
+refused restore-diag-and-boot "--boot-diag and --restore-diag do not run together"
 fullrun servers-full -- --stage b --servers fc; refused servers-full "--servers is for a quick run of stage B only"
 fullrun servers-stage-a -- --quick --servers fc; refused servers-stage-a "--servers is for a quick run of stage B only"
 fullrun servers-bad -- --stage b --quick --servers fc,other

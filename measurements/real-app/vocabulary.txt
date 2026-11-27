@@ -84,6 +84,7 @@ bytes
 cache
 call
 calls
+came
 can
 canaries
 canary
@@ -168,6 +169,7 @@ debian
 declarations
 declared
 declares
+default
 design
 destinations
 detached
@@ -238,6 +240,7 @@ failing
 failure
 false
 fault
+faults
 fc
 fewer
 field
@@ -289,6 +292,8 @@ groups
 growth
 guard
 guest
+handler
+handlers
 harness
 has
 hash
@@ -309,6 +314,8 @@ how
 http
 https
 huge
+hugetlb
+hwm
 icon
 icons
 id
@@ -390,6 +397,7 @@ longest
 lookup
 lookups
 low
+lower
 lowest
 lsn
 mac
@@ -399,6 +407,7 @@ macos
 made
 maintenance
 majflt
+major
 make
 makes
 manifest
@@ -428,7 +437,9 @@ mfprobe
 mib
 microvm
 microvms
+minflt
 minimum
+minor
 minutes
 missing
 mixed
@@ -521,12 +532,14 @@ path
 pause
 paused
 pauses
+peak
 per
 pg
 phase
 plan
 planned
 playwright
+pool
 port
 post
 postgres
@@ -562,6 +575,7 @@ query
 quick
 ran
 random
+rdiag
 reached
 reaching
 read
@@ -587,6 +601,7 @@ reject
 remote
 removed
 rep
+repeat
 repeats
 repetitions
 replay
@@ -753,6 +768,7 @@ those
 though
 threads
 through
+throughout
 ticks
 time
 timed
@@ -787,6 +803,7 @@ type
 types
 ubuntu
 udp
+uffd
 unavailable
 unchanged
 under
@@ -809,6 +826,7 @@ url
 use
 used
 user
+userfaultfd
 vacuums
 value
 variable

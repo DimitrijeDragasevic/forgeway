@@ -9,7 +9,9 @@ Runs as root inside mf-real-app-b.
                                                  mf.py scrub removes
 
 With MF_BOOT_DIAG=1, a quick stage-b runs the boot diagnostic (BootDiag) in place of the
-measurement: microVM sources booted one at a time, with no forks.
+measurement: microVM sources booted one at a time, with no forks. With MF_RESTORE_DIAG=1,
+it runs the restore diagnostic (RestoreDiag) instead: copies restored one at a time from
+two fc sources, one on 2 MiB huge pages, by File and Uffd restores.
 
 The source is stage A's prepared database (a writable snapshot of its golden copy) and
 the application built from it, signed in once before any copy is made. Each copy runs
@@ -44,6 +46,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -153,6 +156,26 @@ DIAG_SAMPLE_S = 2.0
 HUGE_PAGE_KIB = 2048         # Firecracker's huge_pages "2M"
 PHASES_DIAG = ("start", "build", "dump", "restore", "golden", "source", "bootdiag", "end")
 CHECK_IDS_DIAG = CHECK_IDS_B + ("diag_kvm", "diag_one_microvm")
+# The restore diagnostic (RestoreDiag; README.md, Stage B's restore diagnostic): two fc
+# sources of RDIAG_MEM_MIB, one on 4 KiB pages and one on 2 MiB huge pages, alive
+# throughout, and copies restored from them one at a time in a shuffled order. An arm is
+# (its letter, the source's index in RDIAG_SOURCES, the memory backend of the restore,
+# the restore's huge_pages override or None): a File restore of the 4 KiB source; a File
+# restore of the huge source on the host's default pages ("None"); a Uffd restore of the
+# huge source on its 2 MiB pages, its faults served by UFFD_HANDLER.
+RDIAG_MEM_MIB = FC_MEM_MIB
+RDIAG_SOURCES = ((1, 0), (2, 1))    # (the namespace's and folder's number, on huge pages)
+RDIAG_ARMS = (("a", 0, "File", None), ("b", 1, "File", "None"), ("c", 1, "Uffd", None))
+RDIAG_REPEATS = 3
+RDIAG_COPIES = 2                    # copies per arm and repeat
+UFFD_HANDLER = "/opt/mf-uffd/mf-uffd-handler"   # run.sh copies it in (uffd/build.sh builds it)
+UFFD_COMM = "mf-uffd-handler"       # its command name in /proc (15 characters, so whole)
+UFFD_SOCKET_S = 5.0                 # how long the handler may take to bind its socket
+RDIAG_HOLD_S = 4.0                  # a copy kept after its page, for its console's and this VM's steal
+RDIAG_KEYS = ("fc", "fc_2m")        # the sources' keys in StageB.sources, by RDIAG_SOURCES' order
+RDIAG_METHOD = "shared"             # a copy's database: the process source's, never forked
+PHASES_RDIAG = ("start", "build", "dump", "restore", "golden", "source", "restorediag", "end")
+CHECK_IDS_RDIAG = CHECK_IDS_B + ("diag_kvm", "diag_one_copy")
 # Slice 1's Neon stack as setup-neon.sh sets it up for PostgreSQL 16, with its storage on
 # the data disk; the images are the ones setup-neon.sh pulls.
 NEON_DIR = "/opt/mf-neon"
@@ -306,7 +329,8 @@ def leftovers(namespaces, entries, databases, procs, root_ns, app_uid, source_si
     CRIU images among images, the copies' databases, and among procs, each (command name,
     uid, network namespace inode, session id, command line): database or application
     processes outside the root namespace, application processes outside the source
-    server's session, microVMs and forwarders; the copies' Neon computes among the
+    server's session, microVMs, the restore diagnostic's uffd handlers and forwarders;
+    the copies' Neon computes among the
     container names, and their Neon timelines. The other sources' processes (in a
     namespace of source_ns, or a forwarder to one of their namespaces) are not counted."""
     procs = [p for p in procs if p[2] not in source_ns and "nsfwd.py mfbs" not in p[4]]
@@ -318,6 +342,7 @@ def leftovers(namespaces, entries, databases, procs, root_ns, app_uid, source_si
                                           if (comm == "postgres" or uid == app_uid) and ns != root_ns),
             "app_processes_not_source": sum(1 for _, uid, _, sid, _ in procs if uid == app_uid and sid != source_sid),
             "microvms": sum(1 for comm, *_ in procs if comm == "firecracker"),
+            "uffd_handlers": sum(1 for comm, *_ in procs if comm == UFFD_COMM),
             "forwarders": sum(1 for *_, cmd in procs if "nsfwd.py" in cmd),
             "neon_computes": sum(1 for n in containers if re.fullmatch(r"mfneon_c_copy\d+", n)),
             "neon_timelines": timelines}
@@ -402,8 +427,9 @@ def fc_config(server, vcpus, mem_mib, huge_pages=False):
     """A microVM source's Firecracker configuration: drives by paths relative to its
     folder (Firecracker's working directory), so that a copy restored in its own folder
     opens its own; the link tap0 of its namespace; vcpus and mem_mib (fc_machine). With
-    huge_pages (the boot diagnostic's arm only), the guest's memory is on 2 MiB huge
-    pages, which must be reserved in this VM first (huge_pool)."""
+    huge_pages (the diagnostics' only: the boot diagnostic's huge arm and the restore
+    diagnostic's huge source), the guest's memory is on 2 MiB huge pages, which must be
+    reserved in this VM first (huge_pool)."""
     drives = [{"drive_id": name.split(".")[0], "path_on_host": name, "is_root_device": name == "rootfs.ext4",
                "is_read_only": name == "cfg.ext4"} for name in FC_DRIVES[server]]
     machine = {"vcpu_count": vcpus, "mem_size_mib": mem_mib, **({"huge_pages": "2M"} if huge_pages else {})}
@@ -699,6 +725,38 @@ def fc_counts(first, second):
     return out
 
 
+PROC_MEMORY_UNREAD = {"minflt": -1, "majflt": -1, "hwm_kib": -1, "rss_kib": -1, "hugetlb_kib": -1,
+                      "page_kib": -1}
+
+
+def proc_memory(pid, proc="/proc"):
+    """Process pid's faults and memory (PROC_MEMORY_UNREAD's keys, -1 for what could not
+    be read): its minor and major faults so far, all its threads' (stat); its peak and
+    present resident memory and its huge pages of hugetlbfs, which the resident counts
+    leave out (status); and the largest page size the kernel maps any of its memory with
+    (smaps), 2048 for memory on 2 MiB huge pages."""
+    out = dict(PROC_MEMORY_UNREAD)
+    if not pid:
+        return out
+    with contextlib.suppress(OSError, IndexError, ValueError):
+        with open(f"{proc}/{pid}/stat") as f:
+            rest = f.read().rsplit(")", 1)[1].split()
+        # After the command: minflt (field 10) and majflt (12).
+        out["minflt"], out["majflt"] = int(rest[7]), int(rest[9])
+    with contextlib.suppress(OSError, IndexError, ValueError):
+        with open(f"{proc}/{pid}/status") as f:
+            for line in f:
+                name, _, value = line.partition(":")
+                key = {"VmHWM": "hwm_kib", "VmRSS": "rss_kib", "HugetlbPages": "hugetlb_kib"}.get(name)
+                if key:
+                    out[key] = int(value.split()[0])
+    with contextlib.suppress(OSError, IndexError, ValueError):
+        with open(f"{proc}/{pid}/smaps") as f:
+            sizes = [int(line.split()[1]) for line in f if line.startswith("KernelPageSize:")]
+        out["page_kib"] = max(sizes) if sizes else -1
+    return out
+
+
 def read_console(console):
     """The console's text and the milliseconds since it was last written (-1: unread)."""
     try:
@@ -717,6 +775,102 @@ def diag_plan(rng, arms=DIAG_ARMS, repeats=DIAG_REPEATS):
     plan = [(a, r) for a in range(len(arms)) for r in range(1, repeats + 1)]
     rng.shuffle(plan)
     return plan
+
+
+# ---------------------------------------------------------------- the restore diagnostic's records
+
+def rdiag_plan(rng, arms=RDIAG_ARMS, repeats=RDIAG_REPEATS, copies=RDIAG_COPIES):
+    """The restore diagnostic's copies as (arm index, repeat from 1, copy of the repeat
+    from 1): every arm repeats times copies copies, all in one order rng shuffles, so
+    that no arm always restores first, or after the same one."""
+    plan = [(a, r, k) for a in range(len(arms)) for r in range(1, repeats + 1) for k in range(1, copies + 1)]
+    rng.shuffle(plan)
+    return plan
+
+
+def mib_2m(mib):
+    """mib rounded up to whole 2 MiB pages, which Firecracker needs on huge pages."""
+    return -(-mib // 2) * 2
+
+
+def rdiag_pool_pages(mem_mib, page_kib=HUGE_PAGE_KIB):
+    """The huge pages the restore diagnostic reserves for a guest memory of mem_mib: the
+    huge source's and one copy's, as one copy is alive at a time."""
+    return 2 * (mib_2m(mem_mib) * 1024 // page_kib)
+
+
+def rdiag_load(arm, cdir, sock):
+    """Firecracker's snapshot/load call for a copy of arm (an index of RDIAG_ARMS) in
+    folder cdir: its memory from the copy's file (File) or from the handler listening on
+    sock (Uffd), resumed at once, with the arm's huge_pages override if it has one."""
+    _, _, backend, override = RDIAG_ARMS[arm]
+    body = {"snapshot_path": f"{cdir}/vm.state", "resume_vm": True,
+            "mem_backend": {"backend_type": backend, "backend_path": sock if backend == "Uffd" else f"{cdir}/vm.mem"}}
+    if override:
+        body["huge_pages"] = override
+    return body
+
+
+def uffd_ready(handler=UFFD_HANDLER, proc="/proc"):
+    """Whether this VM can serve a Uffd restore: its kernel has userfaultfd (uffd_kernel,
+    by the setting only such a kernel has) and the handler is there with the sha256
+    run.sh copied beside it (uffd_handler)."""
+    kernel = os.path.exists(f"{proc}/sys/vm/unprivileged_userfaultfd")
+    ok = False
+    with contextlib.suppress(OSError):
+        with open(f"{handler}.sha256") as f:
+            want = f.read().split()[0]
+        with open(handler, "rb") as f:
+            ok = os.access(handler, os.X_OK) and hashlib.sha256(f.read()).hexdigest() == want
+    return {"uffd_kernel": int(kernel), "uffd_handler": int(ok)}
+
+
+# Why a source of the restore diagnostic did not run: 1 its huge pages could not be
+# reserved, 2 it was not ready and signed in (the private notes have why).
+SOURCE_ERRORS = {"huge_pages_short": 1, "not_ready": 2}
+# Why a copy of the restore diagnostic was not restored: 1 its source does not run, 2 this
+# VM cannot serve a Uffd restore (uffd_ready), 3 its source no longer kept the session, 4
+# the snapshot failed, 5 the handler, Firecracker or the load failed.
+RESTORE_ERRORS = {"source_unavailable": 1, "uffd_unavailable": 2, "session_lost": 3, "snapshot_failed": 4,
+                  "restore_failed": 5}
+RDIAG_TIMES = ("capture_ms", "paused_ms", "files_ms", "restore_ms", "server_ms", "page_ms", "first_response_ms")
+
+
+def prefixed(prefix, facts):
+    return {f"{prefix}{k}": v for k, v in facts.items()}
+
+
+def rdiag_source_facts(ready_ms=-1, fc=None, huge_needed=0, huge_reserved=0, huge_size_kib=-1, pool_used=-1,
+                       source_error=0):
+    """One source of the restore diagnostic as numbers only, every key always there (-1
+    for what was not read): whether it runs (source_error 0) or why not (SOURCE_ERRORS);
+    the ms from its Firecracker's start to its ready page; its Firecracker's faults and
+    memory once signed in (proc_memory, fc_...), fc_hugetlb_kib and fc_page_kib 2048
+    showing a guest on huge pages; for the huge source, the pages it needs with a copy, those
+    the pool held, their size in KiB, and how many of them were in use once it signed in."""
+    return {"running": int(source_error == 0), "source_error": source_error, "ready_ms": ready_ms,
+            **prefixed("fc_", fc or PROC_MEMORY_UNREAD), "huge_needed": huge_needed,
+            "huge_reserved": huge_reserved, "huge_size_kib": huge_size_kib, "pool_used": pool_used}
+
+
+def rdiag_copy_facts(timings=None, res=None, fc=None, handler=None, text="", steal=(), mem=(), image_bytes=-1,
+                     restore_error=0):
+    """One copy of the restore diagnostic as numbers only, every key always there (-1 for
+    what was not read): whether it was restored (restore_error 0) or why not
+    (RESTORE_ERRORS); whether it answered the signed-in page and kept the session from
+    before its snapshot (wait_page's res); its times (RDIAG_TIMES, from the pause of the
+    source but restore_ms and server_ms, from the restore's start); its snapshot's bytes;
+    its Firecracker's and, for a Uffd copy, the handler's faults and memory when the page
+    came (proc_memory); the guest's steal on the copy's console (guest_steal); and this
+    VM's steal median and reads, and its lowest available memory, over the copy (VmSampler)."""
+    res = res or {}
+    return {"restored": int(restore_error == 0), "restore_error": restore_error,
+            "answered": int(bool(res.get("answered"))), "session_kept": res.get("kept", 0),
+            "not_ok_responses": res.get("not_ok", -1), **{k: -1 for k in RDIAG_TIMES}, **(timings or {}),
+            "image_bytes": image_bytes, **prefixed("fc_", fc or PROC_MEMORY_UNREAD),
+            **prefixed("handler_", handler or PROC_MEMORY_UNREAD), **guest_steal(text),
+            "vm_steal_median": median_or_unread(list(steal)), "vm_steal_reads": len(steal),
+            "vm_memavailable_low_mib": min(mem) if mem else -1}
 
 
 STAMPED = re.compile(r"^\[ *(\d+\.\d+)\] (.*)$")
@@ -2080,10 +2234,12 @@ class StageB(mf.StageA):
                                              inside=True))
         src.vm = MicroVM(src.ns, src.dir, f"{FC_RUN}/{src.ns}.sock", console)
 
-    def start_microvm_source(self, src):
+    def start_microvm_source(self, src, huge_pages=False):
         """Builds the microVM's drives, boots it, waits for its ready page and signs in.
         Returns whether the session passed. A Neon source's database answers at
-        src.db_port and is reached through src.pg."""
+        src.db_port and is reached through src.pg. With huge_pages (the restore
+        diagnostic's), its memory, rounded up to whole 2 MiB pages, is on huge pages,
+        which must be reserved first (huge_pool)."""
         server = src.server
         key = source_key(src)
         self.open_source_ns(src)
@@ -2091,7 +2247,9 @@ class StageB(mf.StageA):
         os.makedirs(src.dir, mode=0o700)
         data_bytes = self.build_source_drives(server, src.dir)
         vcpus, mem_mib = fc_machine(server, self.local_buffers if server == "fc_both" else 0, data_bytes)
-        self.source_vm(src, fc_config(server, vcpus, mem_mib), f"{self.private}/fc-{src.ns}.log")
+        if huge_pages:
+            mem_mib = mib_2m(mem_mib)
+        self.source_vm(src, fc_config(server, vcpus, mem_mib, huge_pages), f"{self.private}/fc-{src.ns}.log")
         pg = src.pg or (self.src_db if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
         t0 = time.monotonic()
         src.vm.start("--config-file", "vm.json")
@@ -2750,21 +2908,9 @@ class StageB(mf.StageA):
         restored by a Firecracker of the copy's own in the copy's namespace."""
         cdir = f"{self.prof.app_root}/{c.name}"
         os.makedirs(cdir, mode=0o700)
-        vm = src.vm
         t0 = time.monotonic()
-        t_capture = t_files = t_resumed = None
         try:
-            vm.api("PATCH", "/vm", {"state": "Paused"})
-            try:
-                vm.api("PUT", "/snapshot/create", {"snapshot_type": "Full", "snapshot_path": f"{cdir}/vm.state",
-                                                   "mem_file_path": f"{cdir}/vm.mem"})
-                t_capture = time.monotonic()
-                run(["cp", "--reflink=always", *[f"{src.dir}/{d}" for d in FC_DRIVES[src.server]], cdir],
-                    capture=True)
-                t_files = time.monotonic()
-            finally:
-                vm.api("PATCH", "/vm", {"state": "Resumed"})
-                t_resumed = time.monotonic()
+            t_capture, t_files, t_resumed = self.snapshot_source(src, cdir)
         except Exception:  # noqa: BLE001
             note(traceback.format_exc())
             return self.server_failed(c, where, "snapshot", 1)
@@ -2812,6 +2958,24 @@ class StageB(mf.StageA):
             extra["db_ms"] = db_ms
         return self.record_copy(c, src, where, res, base, t0, t_db, files_ms=round((t_files - t_capture) * 1000, 1),
                                 **extra)
+
+    @staticmethod
+    def snapshot_source(src, cdir):
+        """A Full snapshot of microVM source src, paused for it, in folder cdir (vm.state
+        and vm.mem) with reflinks of its drives; the source is resumed whatever became of
+        the snapshot. Returns when the snapshot was written, when the drives were and when
+        the source was resumed (time.monotonic()); raises what failed."""
+        vm = src.vm
+        vm.api("PATCH", "/vm", {"state": "Paused"})
+        try:
+            vm.api("PUT", "/snapshot/create", {"snapshot_type": "Full", "snapshot_path": f"{cdir}/vm.state",
+                                               "mem_file_path": f"{cdir}/vm.mem"})
+            t_capture = time.monotonic()
+            run(["cp", "--reflink=always", *[f"{src.dir}/{d}" for d in FC_DRIVES[src.server]], cdir], capture=True)
+            t_files = time.monotonic()
+        finally:
+            vm.api("PATCH", "/vm", {"state": "Resumed"})
+        return t_capture, t_files, time.monotonic()
 
     def record_copy(self, c, src, where, res, base, t0, t_db, **timings):
         """The copy's own database check and its sample: the page's time (only when the
@@ -3407,6 +3571,278 @@ def summary_diag(samples, checks):
     return "\n".join(out) + "\n"
 
 
+class RestoreDiag(StageB):
+    """The restore diagnostic (README.md, Stage B's restore diagnostic), never a measured
+    run: stage B's phases up to the process source, then two fc sources of
+    RDIAG_MEM_MIB that run throughout, one on 4 KiB pages and one on 2 MiB huge pages,
+    and copies restored from them one at a time, each arm of RDIAG_ARMS RDIAG_REPEATS
+    times RDIAG_COPIES copies in one shuffled order (rdiag_plan). Each copy is made as the
+    measured path makes an fc copy, from a Full snapshot of its paused source taken for
+    it, with the source's session from before the snapshot, but with no database fork:
+    its server reaches the process source's database itself. It waits DEADLINE_S at most
+    for the signed-in page and is removed before the next starts; its record (rdiag_copy)
+    is numbers only. It runs as a quick run, so that the microVMs write their procstate
+    lines."""
+    PHASES = PHASES_RDIAG
+    CHECK_IDS = CHECK_IDS_RDIAG
+
+    def __init__(self, prof, run_name, rng=None):
+        super().__init__(prof, "quick", run_name, servers=("fc",))
+        self.rng = rng or random.SystemRandom()
+        self.rdiag_sources = []   # by RDIAG_SOURCES' order: each source, or None for one that does not run
+
+    def phase_list(self):
+        return (("build", self.phase_build), ("dump", self.phase_dump), ("restore", self.phase_restore),
+                ("golden", self.phase_golden), ("source", self.phase_source),
+                ("restorediag", self.phase_restorediag))
+
+    def summary(self):
+        return summary_rdiag(self.samples, self.checks)
+
+    def phase_restorediag(self):
+        if not self.check("diag_kvm", os.path.exists("/dev/kvm")):
+            raise Abort()
+        os.makedirs(FC_RUN, mode=0o700, exist_ok=True)
+        uffd = uffd_ready()
+        plan = rdiag_plan(self.rng)
+        self.sample("rdiag_plan", copies=len(plan), arms=len(RDIAG_ARMS), repeats=RDIAG_REPEATS,
+                    per_repeat=RDIAG_COPIES, mem_mib=RDIAG_MEM_MIB, cap_s=DEADLINE_S, hold_s=RDIAG_HOLD_S,
+                    order=" ".join(RDIAG_ARMS[a][0] for a, _, _ in plan), **uffd)
+        try:
+            for i in range(len(RDIAG_SOURCES)):
+                self.rdiag_source(i)
+            for n, (arm, rep, k) in enumerate(plan, start=1):
+                self.rdiag_copy(n, arm, rep, k, uffd)
+        finally:
+            self.stop_sources()
+            self.rdiag_sources = []
+            huge_pool(0)
+
+    def rdiag_source(self, i):
+        """Source i of RDIAG_SOURCES, booted and signed in (start_microvm_source), and
+        recorded as rdiag_source; the huge one first reserves the pool for itself and one
+        copy (rdiag_pool_pages). One that cannot run is recorded with why and is None in
+        rdiag_sources, and the copies of its arms are recorded unrestored."""
+        num, huge = RDIAG_SOURCES[i]
+        where = {"source": i + 1, "huge_pages": huge}
+        pool = {}
+        if huge:
+            size = meminfo_value("Hugepagesize")
+            need = rdiag_pool_pages(RDIAG_MEM_MIB)
+            got = huge_pool(need) if size == HUGE_PAGE_KIB else 0
+            pool = {"huge_needed": need, "huge_reserved": got, "huge_size_kib": size}
+            if got < need:
+                huge_pool(0)
+                self.rdiag_sources.append(None)
+                self.sample("rdiag_source", **where,
+                            **rdiag_source_facts(**pool, source_error=SOURCE_ERRORS["huge_pages_short"]))
+                return
+        src = self.sources[RDIAG_KEYS[i]] = Source("fc", f"mfbs{num}")
+        src.dir = f"{self.prof.app_root}/fcsrc{num}"
+        boots = sum(1 for s in self.samples if s["kind"] == "boot")
+        try:
+            ok = self.start_microvm_source(src, huge_pages=bool(huge))
+        except Abort:
+            raise
+        except Exception:  # noqa: BLE001
+            note(traceback.format_exc())
+            ok = False
+        ready = [s["ready_ms"] for s in self.samples if s["kind"] == "boot"][boots:]
+        if not ok:
+            self.stop_source(self.sources.pop(RDIAG_KEYS[i]))
+            if huge:
+                huge_pool(0)
+            self.rdiag_sources.append(None)
+            self.sample("rdiag_source", **where, **rdiag_source_facts(ready[-1] if ready else -1, **pool,
+                                                                      source_error=SOURCE_ERRORS["not_ready"]))
+            return
+        used = meminfo_value("HugePages_Total") - meminfo_value("HugePages_Free") if huge else -1
+        self.rdiag_sources.append(src)
+        self.sample("rdiag_source", **where, **rdiag_source_facts(ready[-1] if ready else -1, proc_memory(src.vm.pid),
+                                                                  **pool, pool_used=used))
+
+    def rdiag_copy(self, n, arm, rep, k, uffd):
+        """Copy n of the plan: arm (an index of RDIAG_ARMS) for its repeat rep, copy k,
+        from a Full snapshot of the arm's source taken for it, restored in a namespace of
+        its own, timed to its signed-in page, kept RDIAG_HOLD_S more and removed;
+        recorded as rdiag_copy. Only the sources' Firecrackers may run when it starts
+        (diag_one_copy), and nothing of it may be left after (copies_cleaned)."""
+        _, si, backend, _ = RDIAG_ARMS[arm]
+        procs = [comm for _, comm, _ in processes()]
+        alive, handlers = procs.count("firecracker"), procs.count(UFFD_COMM)
+        running = sum(1 for s in self.rdiag_sources if s is not None)
+        if not self.check("diag_one_copy", alive == running and handlers == 0, copy=n, alive=alive, sources=running,
+                          handlers=handlers):
+            raise Abort()
+        where = {"copy": n, "arm": arm + 1, "rep": rep, "k": k, "source": si + 1}
+        src = self.rdiag_sources[si] if si < len(self.rdiag_sources) else None
+        if src is None:
+            error = RESTORE_ERRORS["source_unavailable"]
+        elif backend == "Uffd" and not (uffd["uffd_kernel"] and uffd["uffd_handler"]):
+            error = RESTORE_ERRORS["uffd_unavailable"]
+        else:
+            # As before a measured copy: the disk settled, and the source's session from
+            # before the snapshot kept (never a sign-in in the timed window).
+            mf.settle()
+            error = 0 if self.warm_source(src) else RESTORE_ERRORS["session_lost"]
+        if error:
+            self.sample("rdiag_copy", **where, **rdiag_copy_facts(restore_error=error))
+            return
+        c = Copy("fc", RDIAG_METHOD, rep, n)
+        cdir = f"{self.prof.app_root}/{c.name}"
+        console = f"{self.private}/fc-rdiag{n}.log"
+        sock = f"{FC_RUN}/{c.name}.uffd"
+        sampler, handler = VmSampler(), None
+        timings, res, fc, handler_mem, image = {}, None, None, None, -1
+        self.live.append(c)
+        try:
+            netns("create", c.ns, "tap")
+            r = netns("check", c.ns, "tap", check=False)
+            with open(f"{self.private}/net-{c.ns}-rdiag{n}.txt", "w") as f:
+                f.write(r.stdout + (r.stderr or ""))
+            ok, facts = copy_route_facts(r.stdout, r.returncode, taps=1)
+            if not self.check("copy_route_closed", ok, **where, **facts):
+                raise Abort()
+            # The copy's server asks for the database where the source's does: the process
+            # source's, by its own name (no fork, so no rename).
+            c.fwds.append(self.start_forwarder(c.ns, f"{FC_HOST}:{mf.PGPORT}", str(mf.PGPORT)))
+            c.fwds.append(self.start_forwarder(c.ns, f"127.0.0.1:{mf.APP_PORT}", f"{FC_GUEST}:{FC_RELAY_PORT}",
+                                               inside=True))
+            os.makedirs(cdir, mode=0o700)
+            sampler.start()
+            t0 = time.monotonic()
+            try:
+                t_capture, t_files, t_resumed = self.snapshot_source(src, cdir)
+            except Exception:  # noqa: BLE001
+                note(traceback.format_exc())
+                error = RESTORE_ERRORS["snapshot_failed"]
+            if not error:
+                image = sum(os.path.getsize(f"{cdir}/{name}") for name in ("vm.state", "vm.mem"))
+                t_r0 = time.monotonic()
+                try:
+                    if backend == "Uffd":
+                        handler = self.start_handler(c.ns, sock, f"{cdir}/vm.mem", f"{self.private}/uffd-rdiag{n}.log")
+                    c.server = MicroVM(c.ns, cdir, f"{FC_RUN}/{c.name}.sock", console)
+                    c.server.start()
+                    c.server.api("PUT", "/snapshot/load", rdiag_load(arm, cdir, sock))
+                except Exception:  # noqa: BLE001
+                    note(traceback.format_exc())
+                    error = RESTORE_ERRORS["restore_failed"]
+            if not error:
+                t_server = time.monotonic()
+                with in_netns(c.ns):
+                    res = self.wait_page(c, t0 + DEADLINE_S, src)
+                fc, handler_mem = proc_memory(c.server.pid), (proc_memory(handler.pid) if handler else None)
+                timings = {"capture_ms": ms_between(t0, t_capture), "paused_ms": ms_between(t0, t_resumed),
+                           "files_ms": ms_between(t_capture, t_files), "restore_ms": ms_between(t_r0, t_server)}
+                if res.get("first"):
+                    timings["first_response_ms"] = ms_between(t0, res["first"])
+                if res.get("kept"):
+                    timings.update(page_ms=ms_between(t0, res["t"]), server_ms=ms_between(t_r0, res["t"]))
+                time.sleep(RDIAG_HOLD_S)
+        finally:
+            sampler.stop()
+            if handler is not None:
+                with contextlib.suppress(ProcessLookupError):
+                    handler.kill()
+                handler.wait()
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(sock)
+            self.remove_copy(c)
+        state = self.cleanup_state()
+        if not self.check("copies_cleaned", cleaned(state), **where, **state):
+            raise Abort()
+        self.sample("rdiag_copy", **where, **rdiag_copy_facts(timings, res, fc, handler_mem, read_console(console)[0],
+                                                              sampler.steal, sampler.mem, image, error))
+        say(f"restore diagnostic copy {n} of arm {RDIAG_ARMS[arm][0]}: "
+            + (f"page {timings['page_ms']:.0f} ms" if "page_ms" in timings else "no page on the kept session"))
+
+    @staticmethod
+    def start_handler(ns, sock, mem, log):
+        """UFFD_HANDLER for memory file mem in namespace ns (so that the copy's removal
+        stops it too), once it listens on sock; one that has not within UFFD_SOCKET_S is
+        stopped and fails."""
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(sock)
+        with open(log, "a") as f:
+            # ip netns exec runs the handler in place of itself: the process is the handler.
+            p = subprocess.Popen(["ip", "netns", "exec", ns, UFFD_HANDLER, sock, mem], stdin=subprocess.DEVNULL,
+                                 stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + UFFD_SOCKET_S
+        while not os.path.exists(sock):
+            if p.poll() is not None or time.monotonic() >= deadline:
+                with contextlib.suppress(ProcessLookupError):
+                    p.kill()
+                p.wait()
+                raise RuntimeError("the uffd handler did not open its socket")
+            time.sleep(0.002)
+        return p
+
+
+def ms_between(t0, t1):
+    return round((t1 - t0) * 1000, 1)
+
+
+def summary_rdiag(samples, checks):
+    """The restore diagnostic's summary: its plan, one row per source and per copy in
+    the order they ran, each arm's medians over the copies that kept the session, and
+    the checks."""
+    plan = [s for s in samples if s["kind"] == "rdiag_plan"]
+    sources = [s for s in samples if s["kind"] == "rdiag_source"]
+    copies = [s for s in samples if s["kind"] == "rdiag_copy"]
+    failed = [c for c in checks if not c["ok"]]
+    out = ["# Stage B restore diagnostic (quick run)", "",
+           "Copies restored one at a time from two microVM sources that run throughout, one on 4 KiB pages and one "
+           "on 2 MiB huge pages. Arm a: a File restore of the first source. Arm b: a File restore of the second on "
+           "the default pages. Arm c: a Uffd restore of the second on its huge pages, its faults served by the "
+           "handler. Each copy has a Full snapshot of its own and the session from before it, and no database fork. "
+           "Times run from the source's pause; the restore's and the server's from the restore's start. Faults and "
+           "memory are Firecracker's and the handler's when the page came. Not a measured run: none of it goes to "
+           "results.", "",
+           f"Checks: {len(checks) - len(failed)} of {len(checks)} pass.", ""]
+    for s in plan:
+        out += [f"Plan: {s['copies']} copies, {s['arms']} arms each {s['repeats']} times {s['per_repeat']} copies "
+                f"in the order of arms {s['order']}, each waited for at most {s['cap_s']} s and kept {s['hold_s']} s "
+                f"after its page. Sources of {s['mem_mib']} MiB. Userfaultfd in the kernel: {s['uffd_kernel']}; "
+                f"the handler with its sha256: {s['uffd_handler']}.", ""]
+    out += ["## Sources", "",
+            "| source | huge pages | running | error | ready (ms) | huge pages needed | reserved | in use | "
+            "page size (KiB) | Firecracker resident peak (KiB) | Firecracker huge pages (KiB) | largest page (KiB) |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for s in sources:
+        out.append(f"| {s['source']} | {s['huge_pages']} | {s['running']} | {s['source_error']} | {s['ready_ms']} | "
+                   f"{s['huge_needed']} | {s['huge_reserved']} | {s['pool_used']} | {s['huge_size_kib']} | "
+                   f"{s['fc_hwm_kib']} | {s['fc_hugetlb_kib']} | {s['fc_page_kib']} |")
+    out += ["", "## Copies", "",
+            "| copy | arm | repeat | restored | error | kept | restore (ms) | server (ms) | page (ms) | "
+            "minor faults | major faults | resident peak (KiB) | huge pages (KiB) | largest page (KiB) | "
+            "handler minor faults | handler major faults | guest steal (median) | VM steal (median) |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for s in copies:
+        out.append(f"| {s['copy']} | {RDIAG_ARMS[s['arm'] - 1][0]} | {s['rep']} | {s['restored']} | "
+                   f"{s['restore_error']} | {s['session_kept']} | {s['restore_ms']} | {s['server_ms']} | "
+                   f"{s['page_ms']} | {s['fc_minflt']} | {s['fc_majflt']} | {s['fc_hwm_kib']} | {s['fc_hugetlb_kib']} | "
+                   f"{s['fc_page_kib']} | {s['handler_minflt']} | {s['handler_majflt']} | {s['guest_steal_median']} | "
+                   f"{s['vm_steal_median']} |")
+    out += ["", "## Arms", "", "Lower medians over each arm's copies that kept the session (-1 with none).", "",
+            "| arm | copies | kept | restore (ms) | server (ms) | page (ms) | minor faults | major faults | "
+            "resident peak (KiB) | handler minor faults | guest steal | VM steal |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for a, (letter, *_) in enumerate(RDIAG_ARMS, start=1):
+        mine = [s for s in copies if s["arm"] == a]
+        kept = [s for s in mine if s["session_kept"]]
+        med = {key: median_or_unread([s[key] for s in kept if s[key] >= 0])
+               for key in ("restore_ms", "server_ms", "page_ms", "fc_minflt", "fc_majflt", "fc_hwm_kib",
+                           "handler_minflt", "guest_steal_median", "vm_steal_median")}
+        out.append(f"| {letter} | {len(mine)} | {len(kept)} | {med['restore_ms']} | {med['server_ms']} | "
+                   f"{med['page_ms']} | {med['fc_minflt']} | {med['fc_majflt']} | {med['fc_hwm_kib']} | "
+                   f"{med['handler_minflt']} | {med['guest_steal_median']} | {med['vm_steal_median']} |")
+    out += ["", "## Checks", ""] + [f"- {'PASS' if c['ok'] else 'FAIL'} {c['check']} "
+                                    + " ".join(f"{k}={v}" for k, v in c.items() if k not in ("check", "ok"))
+                                    for c in checks]
+    return "\n".join(out) + "\n"
+
+
 # ---------------------------------------------------------------- scrub and main
 
 def scrub(keep_run=None):
@@ -3414,7 +3850,7 @@ def scrub(keep_run=None):
     source's data directory and the microVMs' folders, then runs mf.py's scrub (which
     keeps keep_run's folder, the run that is going on, and no other run's). Fails when
     sweep-b.sh failed, or a stage B namespace, a database or application process, a
-    forwarder, a microVM or a container, running or stopped, is still there (a container
+    forwarder, a microVM, a uffd handler or a container, running or stopped, is still there (a container
     list that cannot be read counts as one)."""
     swept = run(["bash", f"{HERE}/sweep-b.sh"], check=False).returncode
     if swept == 3:
@@ -3433,7 +3869,7 @@ def scrub(keep_run=None):
     mf.scrub(keep_run)
     left = sum(1 for n in netns_list() if re.fullmatch(r"mfbs?\d+", n))
     left += sum(1 for pid, comm, uid in processes()
-                if comm in ("postgres", "firecracker") or "nsfwd.py" in cmdline(pid))
+                if comm in ("postgres", "firecracker", UFFD_COMM) or "nsfwd.py" in cmdline(pid))
     left += len(mf.Server.pids())
     left += appdata.running()["containers"]
     if left or not swept:
@@ -3460,6 +3896,11 @@ def main(argv):
         if diag not in ("", "1") or (diag and (argv[3] != "quick" or servers is not None or fault)):
             print("stage-b: MF_BOOT_DIAG=1 is for a quick run with neither MF_SERVERS nor MF_FAULT", file=sys.stderr)
             return 2
+        rdiag = os.environ.get("MF_RESTORE_DIAG", "")
+        if rdiag not in ("", "1") or (rdiag and (argv[3] != "quick" or servers is not None or fault or diag)):
+            print("stage-b: MF_RESTORE_DIAG=1 is for a quick run with neither MF_SERVERS, MF_FAULT nor MF_BOOT_DIAG",
+                  file=sys.stderr)
+            return 2
         prof = mf.Profile(argv[2])
         out, private = prof.run_dirs(argv[4])
         os.makedirs(out, exist_ok=True)
@@ -3472,6 +3913,8 @@ def main(argv):
         os.chmod("/data/private", 0o711)
         if diag:
             return BootDiag(prof, argv[4]).run()
+        if rdiag:
+            return RestoreDiag(prof, argv[4]).run()
         return StageB(prof, argv[3], argv[4], fault, servers).run()
     print(__doc__, file=sys.stderr)
     return 2

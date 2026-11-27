@@ -1,7 +1,7 @@
 #!/bin/bash
 # Stops what stage B started, run as root: every process in a copy's (mfbN) or a microVM
 # source's (mfbsN) network namespace, the namespaces themselves, the forwarders, the
-# microVMs, the copies' CRIU images (in memory) and the microVMs' API sockets, every
+# microVMs, the restore diagnostic's uffd handlers, the copies' CRIU images (in memory) and the microVMs' API sockets, every
 # container, running or stopped (Neon's, and a probe's that net.sh check left), and
 # Neon's network (stage_b.py scrub removes its storage). Called by net.sh close and by
 # stage_b.py scrub; does nothing when stage B left nothing. Exits 3 when Docker is
@@ -19,6 +19,7 @@ for ns in $(ip netns list 2>/dev/null | awk '$1 ~ /^mfbs?[0-9]+$/ {print $1}'); 
 done
 pkill -KILL -f '/opt/mf/nsfwd\.py' 2>/dev/null
 pkill -KILL -x firecracker 2>/dev/null
+pkill -KILL -x mf-uffd-handler 2>/dev/null   # the restore diagnostic's
 rm -rf /dev/shm/mfb-criu /run/mfb-fc
 if command -v docker >/dev/null; then
   # Just after the VM starts, Docker can still be starting, and one that failed may start

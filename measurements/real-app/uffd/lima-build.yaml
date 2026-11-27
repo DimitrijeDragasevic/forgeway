@@ -1,0 +1,16 @@
+# The throwaway VM build.sh builds the uffd handler in: the slice's image and
+# architecture, no host folder mounted, and deleted once the binary is copied out.
+base:
+- template:_images/ubuntu-26.04
+vmType: vz
+arch: aarch64
+cpus: 4
+memory: 4GiB
+disk: 20GiB
+mounts: []
+containerd:
+  system: false
+  user: false
+portForwards:
+- guestPortRange: [1, 65535]
+  ignore: true

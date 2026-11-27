@@ -437,7 +437,7 @@ class Cleanup(unittest.TestCase):
         self.assertTrue(B.cleaned(state))
         self.assertEqual(sorted(state), ["app_processes_not_source", "databases", "forwarders", "images",
                                          "microvms", "namespaces", "neon_computes", "neon_timelines",
-                                         "outside_root_namespace", "trees"])
+                                         "outside_root_namespace", "trees", "uffd_handlers"])
 
     def test_each_kind_of_leftover_is_counted_and_fails(self):
         for label, kw, key in (
@@ -450,6 +450,8 @@ class Cleanup(unittest.TestCase):
                 ("an application process of a copy", {"procs": [("node", 1001, 100, 60, "node")]},
                  "app_processes_not_source"),
                 ("a microVM", {"procs": [("firecracker", 0, 100, 61, "firecracker")]}, "microvms"),
+                ("a uffd handler", {"procs": [("mf-uffd-handler", 0, 301, 63, "/opt/mf-uffd/mf-uffd-handler")]},
+                 "uffd_handlers"),
                 ("a forwarder", {"procs": [("python3", 0, 100, 62, "python3 -I /opt/mf/nsfwd.py mfb1 5432 5432")]},
                  "forwarders"),
                 ("a copy's Neon compute", {"containers": ["mfneon_c_nsrc2", "mfneon_c_copy3", "mfneon-safekeeper1-1"]},
@@ -4416,7 +4418,7 @@ def stage_b_literals():
     adds to versions.txt."""
     tree = ast.parse(SRC)
     out = [n.value for f in ast.walk(tree)
-           if isinstance(f, ast.FunctionDef) and f.name in ("summary_b", "summary_diag", "write_versions")
+           if isinstance(f, ast.FunctionDef) and f.name in ("summary_b", "summary_diag", "summary_rdiag", "write_versions")
            for n in ast.walk(f) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
     out += [s for c in calls(tree, "say") for a in c.args for s in text_of(a)]
     for c in calls(tree, "check", "sample", "drop_server", "drop_pairs"):
@@ -4432,7 +4434,7 @@ def stage_b_literals():
     out += [k for facts in fact_sets() for k in facts]
     out += [k for _, _, keys in splatted_sources(SRC) if isinstance(keys, list) for k in keys]
     out += [B.public_reason(None), B.public_reason("unknown"), B.public_statement(None), B.public_statement("x y")]
-    out += list(B.CHECK_IDS_DIAG)
+    out += list(B.CHECK_IDS_DIAG) + list(B.CHECK_IDS_RDIAG)
     return out
 
 
@@ -4454,6 +4456,7 @@ def fact_sets():
                                                              broken, types.SimpleNamespace(
                                                                  console=os.path.join(root, "absent.log"), proc=None))
             rows = B.source_rows(None, {}, {})
+            uffd = B.uffd_ready(os.path.join(root, "absent"), root)
     finally:
         shutil.rmtree(root)
     return (B.copy_route_facts(GOOD_NET, 0)[1], B.restored_route_facts(GOOD_NET, 0)[1], B.own_database({}, {}, [], 0)[1],
@@ -4461,7 +4464,8 @@ def fact_sets():
             B.fork_facts(set(), set(), set(), [], []), B.reflinked("btrfs", 0, 0)[1], B.own_drives([], "/", [])[1],
             B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1], B.buffers_facts(0, 0)[1],
             B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
-            B.Traced(None).failed(OSError()).facts, B.ready_facts(), B.diag_facts())
+            B.Traced(None).failed(OSError()).facts, B.ready_facts(), B.diag_facts(), uffd, B.rdiag_source_facts(),
+            B.rdiag_copy_facts())
 
 
 # A facts source given to check() or sample() that is no call of fact_sets(), and the
@@ -5104,6 +5108,402 @@ class FakeSampler:
         pass
 
 
+class RestoreDiagnosticRecords(unittest.TestCase):
+    """The restore diagnostic's plan, its Firecracker calls and what it reads (README.md,
+    Stage B's restore diagnostic)."""
+
+    def test_each_arm_restores_six_copies_in_one_order_the_seed_shuffles(self):
+        every = sorted((a, r, k) for a in range(3) for r in (1, 2, 3) for k in (1, 2))
+        orders = set()
+        for seed in range(20):
+            plan = B.rdiag_plan(B.random.Random(seed))
+            self.assertEqual(sorted(plan), every)
+            orders.add(tuple(plan))
+        self.assertGreater(len(orders), 10)
+        self.assertGreater(len({o[0][0] for o in orders}), 1)   # no arm always restores first
+        self.assertIsInstance(B.RestoreDiag.__new__(B.RestoreDiag), B.StageB)
+
+    def test_the_arms_and_sources_are_the_ones_asked_for(self):
+        self.assertEqual(B.RDIAG_ARMS, (("a", 0, "File", None), ("b", 1, "File", "None"), ("c", 1, "Uffd", None)))
+        self.assertEqual(B.RDIAG_SOURCES, ((1, 0), (2, 1)))
+        self.assertEqual((B.RDIAG_MEM_MIB, B.RDIAG_REPEATS, B.RDIAG_COPIES), (768, 3, 2))
+
+    def test_the_pool_holds_the_huge_source_and_one_copy_in_whole_2_mib_pages(self):
+        self.assertEqual([B.mib_2m(m) for m in (1, 2, 767, 768, 769)], [2, 2, 768, 768, 770])
+        self.assertEqual(B.rdiag_pool_pages(768), 768)   # 384 pages each, 1.5 GiB
+        self.assertEqual(B.rdiag_pool_pages(769), 770)
+
+    def test_each_arm_loads_its_copy_with_its_backend_and_override(self):
+        bodies = [B.rdiag_load(a, "/d/copy1", "/run/copy1.uffd") for a in range(3)]
+        state = {"snapshot_path": "/d/copy1/vm.state", "resume_vm": True}
+        self.assertEqual(bodies, [
+            {**state, "mem_backend": {"backend_type": "File", "backend_path": "/d/copy1/vm.mem"}},
+            {**state, "mem_backend": {"backend_type": "File", "backend_path": "/d/copy1/vm.mem"}, "huge_pages": "None"},
+            {**state, "mem_backend": {"backend_type": "Uffd", "backend_path": "/run/copy1.uffd"}}])
+
+    def test_a_uffd_restore_needs_the_kernels_userfaultfd_and_the_handler_with_its_sha256(self):
+        root = tempfile.mkdtemp(prefix="mf-rdiag-uffd.")
+        self.addCleanup(shutil.rmtree, root)
+        proc, handler = os.path.join(root, "proc"), os.path.join(root, "mf-uffd-handler")
+        os.makedirs(os.path.join(proc, "sys", "vm"))
+        with open(os.path.join(proc, "sys", "vm", "unprivileged_userfaultfd"), "w") as f:
+            f.write("0\n")
+        with open(handler, "wb") as f:
+            f.write(b"a handler\n")
+        good = B.hashlib.sha256(b"a handler\n").hexdigest()
+
+        def ready(sha, mode=0o755, setting=True):
+            if sha is None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(handler + ".sha256")
+            else:
+                with open(handler + ".sha256", "w") as f:
+                    f.write(f"{sha}  mf-uffd-handler\n")
+            os.chmod(handler, mode)
+            return B.uffd_ready(handler, proc if setting else root)
+        self.assertEqual(ready(good), {"uffd_kernel": 1, "uffd_handler": 1})
+        for label, args, want in (("another sha256", ("0" * 64,), 0), ("not executable", (good, 0o644), 0),
+                                  ("no sha256 beside it", (None,), 0)):
+            with self.subTest(label):
+                self.assertEqual(ready(*args), {"uffd_kernel": 1, "uffd_handler": want})
+        self.assertEqual(ready(good, setting=False), {"uffd_kernel": 0, "uffd_handler": 1})
+        self.assertEqual(B.uffd_ready(os.path.join(root, "absent"), proc)["uffd_handler"], 0)
+
+    def test_a_process_faults_and_memory_are_read_from_stat_status_and_smaps(self):
+        root = tempfile.mkdtemp(prefix="mf-rdiag-proc.")
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(os.path.join(root, "77"))
+        with open(os.path.join(root, "77", "stat"), "w") as f:
+            # A command with a ")" and spaces in it: the fields count from the last ")".
+            f.write("77 (fc (x) y) S 1 77 77 0 -1 4194560 555 3 7 0 10 20 0 0\n")
+        with open(os.path.join(root, "77", "status"), "w") as f:
+            f.write("Name:\tfirecracker\nVmHWM:\t  812345 kB\nVmRSS:\t  700000 kB\nHugetlbPages:\t  786432 kB\n")
+        with open(os.path.join(root, "77", "smaps"), "w") as f:
+            f.write("Size:  4 kB\nKernelPageSize:        4 kB\nKernelPageSize:     2048 kB\nKernelPageSize: 4 kB\n")
+        self.assertEqual(B.proc_memory(77, root), {"minflt": 555, "majflt": 7, "hwm_kib": 812345, "rss_kib": 700000,
+                                                   "hugetlb_kib": 786432, "page_kib": 2048})
+        self.assertEqual(B.proc_memory(78, root), B.PROC_MEMORY_UNREAD)   # gone
+        self.assertEqual(B.proc_memory(None, root), B.PROC_MEMORY_UNREAD)
+        with open(os.path.join(root, "77", "smaps"), "w") as f:
+            f.write("")
+        self.assertEqual(B.proc_memory(77, root)["page_kib"], -1)
+
+
+class RestoreDiagnosticRun(unittest.TestCase):
+    """RestoreDiag's sources and copies, with this VM, the namespaces, the snapshots,
+    Firecracker and the handler stood in for: both sources up throughout, one copy at a
+    time, the handler for a Uffd copy only, the pool reserved and released, each record
+    whole."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="mf-rdiag-run.")
+        self.addCleanup(shutil.rmtree, self.root)
+        self.events, self.pool_calls, self.loads, self.deadlines = [], [], [], []
+        self.running = 0          # Firecracker processes: the sources' and a copy's
+        self.copy_vms = 0         # of them, the copies'
+        self.handlers = 0         # uffd handlers running
+        self.extra = []           # other processes this VM has
+        self.pool_gives = None    # what huge_pool gives for a reservation (None: what is asked)
+        self.page_kib = 2048
+        self.not_ready = set()    # the namespaces of the sources whose start fails
+        self.warm, self.kept = True, 1
+        self.failing = set()      # "snapshot" and "load": what fails for the next copies
+        self.uffd = {"uffd_kernel": 1, "uffd_handler": 1}
+        test = self
+
+        class CopyVM:
+            def __init__(self, ns, cdir, sock, console):
+                self.ns, self.pid = ns, None
+
+            def start(self, *args):
+                test.events.append(("copy_start", self.ns))
+                test.running += 1
+                test.copy_vms += 1
+                self.pid = 5151
+
+            def api(self, method, path, body):
+                test.loads.append((method, path, body))
+                if "load" in test.failing:
+                    raise RuntimeError("the load failed")
+
+        rd = self.rd = B.RestoreDiag.__new__(B.RestoreDiag)
+        rd.prof = types.SimpleNamespace(app_root=os.path.join(self.root, "app"))
+        os.makedirs(rd.prof.app_root)
+        rd.private = os.path.join(self.root, "private")
+        os.makedirs(rd.private)
+        rd.sources, rd.samples, rd.checks, rd.mode, rd.live, rd.rdiag_sources = {}, [], [], "quick", [], []
+        rd.rng = B.random.Random(3)
+        rd.start_microvm_source = self.start_microvm_source
+        rd.stop_source = self.stop_source
+        rd.warm_source = lambda src: self.warm
+        rd.start_forwarder = self.start_forwarder
+        rd.snapshot_source = self.snapshot_source
+        rd.start_handler = self.start_handler
+        rd.wait_page = self.wait_page
+        rd.remove_copy = self.remove_copy
+        rd.cleanup_state = self.cleanup_state
+        route = GOOD_NET.replace("links 1", "links 2")   # loopback and the copy's tap
+        exists = os.path.exists
+        mem = {5151: {**B.PROC_MEMORY_UNREAD, "minflt": 900, "majflt": 2, "hwm_kib": 300000},
+               6161: {**B.PROC_MEMORY_UNREAD, "minflt": 50, "majflt": 0, "hwm_kib": 2000}}
+        for target, name, value in (
+                (B, "processes", lambda: ([(4242, "firecracker", 0)] * self.running
+                                          + [(6161, B.UFFD_COMM, 0)] * self.handlers + self.extra)),
+                (B, "netns", lambda op, ns, kind, check=True: (self.events.append((op, ns)) or types.SimpleNamespace(
+                    stdout=route, stderr="", returncode=0))),
+                (B, "in_netns", lambda ns: contextlib.nullcontext()),
+                (B, "meminfo_value", self.meminfo_value),
+                (B, "huge_pool", self.huge_pool),
+                (B, "uffd_ready", lambda: self.uffd),
+                (B, "proc_memory", lambda pid: mem.get(pid, {**B.PROC_MEMORY_UNREAD, "minflt": 1})),
+                (B, "MicroVM", CopyVM),
+                (B, "VmSampler", FakeSampler),
+                (B, "RDIAG_HOLD_S", 0),
+                (B, "note", lambda *a: None),
+                (B, "say", lambda *a: None),
+                (B.mf, "say", lambda *a: None),
+                (B.mf, "settle", lambda: self.events.append(("settle",))),
+                (B, "FC_RUN", os.path.join(self.root, "run")),
+                (B.os.path, "exists", lambda p: p == "/dev/kvm" or exists(p))):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    # -- the stand-ins
+
+    def start_microvm_source(self, src, huge_pages=False):
+        self.events.append(("source", src.ns, huge_pages, self.pool_calls[-1:]))
+        src.vm = FakeVM(self)
+        src.vm.start()
+        self.rd.sample("boot", server=src.server, ready_ms=5000.0)
+        return src.ns not in self.not_ready
+
+    def stop_source(self, src):
+        self.events.append(("stop", src.ns))
+        if src.vm is not None and src.vm.pid:
+            self.running -= 1
+
+    def start_forwarder(self, ns, listen, connect, rename=None, inside=False):
+        self.events.append(("fwd", ns, listen, connect, rename, inside))
+        return object()
+
+    def snapshot_source(self, src, cdir):
+        self.events.append(("snapshot", src.ns))
+        if "snapshot" in self.failing:
+            raise RuntimeError("the snapshot failed")
+        for name, size in (("vm.state", 10), ("vm.mem", 1000)):
+            with open(os.path.join(cdir, name), "wb") as f:
+                f.write(b"x" * size)
+        t = time.monotonic()
+        return t + 0.01, t + 0.02, t + 0.03
+
+    def start_handler(self, ns, sock, mem, log):
+        self.events.append(("handler", ns, os.path.basename(mem)))
+        self.handlers += 1
+        test = self
+
+        class Handler:
+            pid = 6161
+
+            def kill(self):
+                test.handlers -= 1
+
+            def wait(self):
+                return -9
+        return Handler()
+
+    def wait_page(self, c, deadline, src):
+        self.deadlines.append((time.monotonic(), deadline))
+        t = time.monotonic()
+        return {"answered": True, "kept": self.kept, "not_ok": 0, "first": t, "t": t}
+
+    def remove_copy(self, c):
+        self.events.append(("remove", c.ns))
+        if c.server is not None and c.server.pid:
+            self.running -= 1
+            self.copy_vms -= 1
+        shutil.rmtree(os.path.join(self.rd.prof.app_root, c.name), ignore_errors=True)
+        self.rd.live.remove(c)
+
+    def cleanup_state(self):
+        procs = [("firecracker", 0, 1, 0, "firecracker")] * self.copy_vms + [(B.UFFD_COMM, 0, 1, 0, "h")] * self.handlers
+        return B.leftovers([], os.listdir(self.rd.prof.app_root), 0, procs, 0, 99, 0)
+
+    def meminfo_value(self, key, path="/proc/meminfo"):
+        total = self.pool_calls[-1] if self.pool_calls else 0
+        return {"Hugepagesize": self.page_kib, "HugePages_Total": total, "HugePages_Free": total - 384}[key]
+
+    def huge_pool(self, pages, proc="/proc"):
+        self.pool_calls.append(pages)
+        return pages if self.pool_gives is None or not pages else self.pool_gives
+
+    # -- helpers
+
+    def recs(self, kind):
+        return [s for s in self.rd.samples if s["kind"] == kind]
+
+    def sources_up(self):
+        self.rd.rdiag_source(0)
+        self.rd.rdiag_source(1)
+        self.events.clear()
+
+    # -- the tests
+
+    def test_the_sources_run_throughout_and_the_copies_restore_one_at_a_time_in_the_shuffled_order(self):
+        self.rd.phase_restorediag()
+        plan = B.rdiag_plan(B.random.Random(3))
+        copies = self.recs("rdiag_copy")
+        self.assertEqual([(s["arm"] - 1, s["rep"], s["k"]) for s in copies], plan)
+        self.assertEqual(len(copies), 18)
+        self.assertEqual([s["restore_error"] for s in copies], [0] * 18)
+        self.assertEqual(self.recs("rdiag_plan")[0]["order"], " ".join(B.RDIAG_ARMS[a][0] for a, _, _ in plan))
+        # Both sources were started first, the huge one on the pool reserved for it and a copy.
+        self.assertEqual([e for e in self.events if e[0] == "source"], [("source", "mfbs1", False, []),
+                                                                         ("source", "mfbs2", True, [768])])
+        self.assertEqual([(s["running"], s["huge_reserved"], s["pool_used"]) for s in self.recs("rdiag_source")],
+                         [(1, 0, -1), (1, 768, 384)])
+        # Every copy started with only the sources' Firecrackers and no handler, and was gone after.
+        one = [c for c in self.rd.checks if c["check"] == "diag_one_copy"]
+        self.assertEqual([(c["ok"], c["alive"], c["handlers"]) for c in one], [(True, 2, 0)] * 18)
+        self.assertEqual([c["ok"] for c in self.rd.checks if c["check"] == "copies_cleaned"], [True] * 18)
+        kinds = [e[0] for e in self.events if e[0] in ("copy_start", "remove", "stop")]
+        self.assertEqual(kinds, ["copy_start", "remove"] * 18 + ["stop", "stop"])
+        # Each copy was made from its arm's source and loaded as its arm says, a handler for a Uffd one only.
+        self.assertEqual([e[1] for e in self.events if e[0] == "snapshot"],
+                         [f"mfbs{B.RDIAG_SOURCES[B.RDIAG_ARMS[a][1]][0]}" for a, _, _ in plan])
+        self.assertEqual([body for _, _, body in self.loads],
+                         [B.rdiag_load(a, f"{self.rd.prof.app_root}/copy{n}", f"{B.FC_RUN}/copy{n}.uffd")
+                          for n, (a, _, _) in enumerate(plan, start=1)])
+        self.assertEqual([e[1] for e in self.events if e[0] == "handler"],
+                         [f"mfb{n}" for n, (a, _, _) in enumerate(plan, start=1) if a == 2])
+        # The database's forwarder reaches the process source's own database: no fork, no rename.
+        db = [e for e in self.events if e[0] == "fwd" and not e[5]]
+        self.assertEqual({(e[3], e[4]) for e in db}, {(str(B.mf.PGPORT), None)})
+        self.assertEqual(len(db), 18)
+        self.assertEqual(self.pool_calls, [768, 0])   # released at the end
+        self.assertEqual((self.running, self.handlers, self.rd.sources, self.rd.rdiag_sources, self.rd.live),
+                         (0, 0, {}, [], []))
+        self.assertEqual(os.listdir(self.rd.prof.app_root), [])
+
+    def test_a_copy_while_another_microvm_or_a_handler_runs_stops_the_diagnostic(self):
+        self.sources_up()
+        for label, extra in (("a microVM", (5, "firecracker", 0)), ("a handler", (6, B.UFFD_COMM, 0))):
+            with self.subTest(label):
+                self.extra = [extra]
+                with self.assertRaises(B.Abort):
+                    self.rd.rdiag_copy(1, 0, 1, 1, self.uffd)
+                self.assertEqual(self.rd.checks[-1]["check"], "diag_one_copy")
+                self.assertFalse(self.rd.checks[-1]["ok"])
+                self.assertEqual(self.events, [])   # nothing settled, snapshotted or started
+
+    def test_a_huge_source_without_its_pages_does_not_start(self):
+        for label, gives, page_kib, calls_made in (("a short pool", 500, 2048, [768, 0]),
+                                                   ("another page size", None, 1024, [0])):
+            with self.subTest(label):
+                self.pool_calls, self.pool_gives, self.page_kib, self.rd.rdiag_sources = [], gives, page_kib, []
+                self.rd.rdiag_source(1)
+                rec = self.recs("rdiag_source")[-1]
+                self.assertEqual((rec["running"], rec["source_error"], rec["huge_needed"], rec["huge_size_kib"]),
+                                 (0, B.SOURCE_ERRORS["huge_pages_short"], 768, page_kib))
+                self.assertEqual(rec["huge_reserved"], gives or 0)
+                self.assertEqual(self.pool_calls, calls_made)
+                self.assertEqual(self.rd.rdiag_sources, [None])
+                self.assertNotIn("source", [e[0] for e in self.events])
+
+    def test_the_copies_of_a_source_that_does_not_run_are_recorded_unrestored(self):
+        self.not_ready = {"mfbs1"}
+        self.rd.phase_restorediag()
+        first, second = self.recs("rdiag_source")
+        self.assertEqual((first["running"], first["source_error"], first["ready_ms"]),
+                         (0, B.SOURCE_ERRORS["not_ready"], 5000.0))
+        self.assertEqual(second["running"], 1)
+        self.assertLess(self.events.index(("stop", "mfbs1")), self.events.index(("source", "mfbs2", True, [768])))
+        for s in self.recs("rdiag_copy"):
+            want = B.RESTORE_ERRORS["source_unavailable"] if s["arm"] == 1 else 0
+            self.assertEqual((s["restore_error"], s["restored"]), (want, int(not want)), s)
+        one = [c for c in self.rd.checks if c["check"] == "diag_one_copy"]
+        self.assertEqual({(c["ok"], c["alive"], c["sources"]) for c in one}, {(True, 1, 1)})
+
+    def test_a_uffd_copy_runs_its_handler_in_its_namespace_and_stops_it_with_the_copy(self):
+        self.sources_up()
+        before = time.monotonic()
+        self.rd.rdiag_copy(1, 2, 1, 1, self.uffd)
+        self.assertIn(("handler", "mfb1", "vm.mem"), self.events)
+        self.assertLess(self.events.index(("handler", "mfb1", "vm.mem")), self.events.index(("copy_start", "mfb1")))
+        self.assertEqual(self.handlers, 0)
+        called, deadline = self.deadlines[0]
+        self.assertGreaterEqual(deadline, before + B.DEADLINE_S)
+        self.assertLessEqual(deadline, called + B.DEADLINE_S)
+        self.rd.rdiag_copy(2, 0, 1, 1, self.uffd)
+        uffd, file = self.recs("rdiag_copy")
+        self.assertEqual((uffd["handler_minflt"], uffd["fc_minflt"], uffd["image_bytes"]), (50, 900, 1010))
+        self.assertEqual((file["handler_minflt"], file["handler_hwm_kib"]), (-1, -1))
+        self.assertEqual(len([e for e in self.events if e[0] == "handler"]), 1)
+
+    def test_every_record_holds_every_field_whatever_became_of_the_copy(self):
+        self.sources_up()
+        self.rd.rdiag_copy(1, 0, 1, 1, self.uffd)                     # restored and kept
+        self.kept = 0
+        self.rd.rdiag_copy(2, 1, 1, 1, self.uffd)                     # restored, the session not kept
+        self.kept, self.warm = 1, False
+        self.rd.rdiag_copy(3, 0, 1, 2, self.uffd)                     # the source lost its session
+        self.warm, self.failing = True, {"snapshot"}
+        self.rd.rdiag_copy(4, 1, 1, 2, self.uffd)
+        self.failing = {"load"}
+        self.rd.rdiag_copy(5, 2, 1, 1, self.uffd)
+        self.failing = set()
+        self.rd.rdiag_copy(6, 2, 1, 2, {"uffd_kernel": 1, "uffd_handler": 0})
+        self.rd.rdiag_sources[1] = None
+        self.running -= 1
+        self.rd.rdiag_copy(7, 1, 2, 1, self.uffd)
+        recs = self.recs("rdiag_copy")
+        self.assertEqual(len(recs), 7)
+        for rec in recs:
+            self.assertEqual(set(rec), set(recs[0]))
+            self.assertTrue(all(isinstance(v, (int, float)) or k == "kind" for k, v in rec.items()), rec)
+        self.assertEqual([r["restore_error"] for r in recs],
+                         [0, 0] + [B.RESTORE_ERRORS[e] for e in ("session_lost", "snapshot_failed", "restore_failed",
+                                                                 "uffd_unavailable", "source_unavailable")])
+        kept, lost = recs[:2]
+        self.assertEqual((kept["session_kept"], kept["answered"], kept["vm_steal_median"], kept["vm_steal_reads"]),
+                         (1, 1, B.median_or_unread([3, 5]), 2))
+        self.assertGreaterEqual(min(kept[k] for k in B.RDIAG_TIMES), 0)
+        self.assertEqual((lost["session_kept"], lost["page_ms"], lost["server_ms"]), (0, -1, -1))
+        self.assertGreaterEqual(lost["restore_ms"], 0)
+        self.assertEqual((recs[3]["image_bytes"], recs[3]["restore_ms"]), (-1, -1))
+        # A copy that was begun was removed whatever failed; one that was not left nothing to remove.
+        self.assertEqual([e[1] for e in self.events if e[0] == "remove"], ["mfb1", "mfb2", "mfb4", "mfb5"])
+        self.assertEqual([c["ok"] for c in self.rd.checks if c["check"] == "copies_cleaned"], [True] * 4)
+        self.assertEqual((self.copy_vms, self.handlers, self.rd.live), (0, 0, []))
+
+    def test_stage_b_refuses_the_restore_diagnostic_but_for_a_plain_quick_run(self):
+        for label, mode, env in (("a full run", "full", {"MF_RESTORE_DIAG": "1"}),
+                                 ("with servers", "quick", {"MF_RESTORE_DIAG": "1", "MF_SERVERS": "fc"}),
+                                 ("with a fault", "quick", {"MF_RESTORE_DIAG": "1", "MF_FAULT": "copy_left"}),
+                                 ("with the boot diagnostic", "quick", {"MF_RESTORE_DIAG": "1", "MF_BOOT_DIAG": "1"}),
+                                 ("another value", "quick", {"MF_RESTORE_DIAG": "yes"})):
+            with self.subTest(label), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(B.mf, "no_cores", lambda: None), \
+                    mock.patch.object(B.mf, "Profile", lambda d: self.fail("the run started")), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(B.main(["stage_b.py", "stage-b", "/data/profile/x", mode, "r1"]), 2)
+                self.assertIn("MF_RESTORE_DIAG=1 is for a quick run", err.getvalue())
+
+    def test_the_scrub_fails_while_a_uffd_handler_is_left(self):
+        result = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        for procs, want in (([], 0), ([(9, B.UFFD_COMM, 0)], 1)):
+            with self.subTest(procs=procs), mock.patch.object(B, "run", lambda cmd, **k: result), \
+                    mock.patch.object(B.shutil, "rmtree", lambda *a, **k: None), \
+                    mock.patch.object(B.os.path, "isdir", lambda p: False), \
+                    mock.patch.object(B.mf, "scrub", lambda keep=None: 0), \
+                    mock.patch.object(B.mf.Server, "pids", staticmethod(lambda: [])), \
+                    mock.patch.object(B, "netns_list", lambda: []), \
+                    mock.patch.object(B, "processes", lambda: procs), \
+                    mock.patch.object(B.appdata, "running", lambda: collections.Counter(containers=0)), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(B.scrub(), want)
+
+
 class DatabaseConditions(test_stage.Machine):
     """Stage B's clusters are made as database-fork makes its own (README.md, Database
     conditions); stage A's are proved unchanged in test_stage.py."""
@@ -5134,12 +5534,41 @@ def diag_checks():
     return [{"check": cid, "ok": i % 2 == 0, "boot": 1, "alive": 0} for i, cid in enumerate(B.CHECK_IDS_DIAG)]
 
 
+def rdiag_summary_samples():
+    """The restore diagnostic's samples as RestoreDiag writes them: its plan, a source on
+    4 KiB pages and one whose huge pages could not be reserved, a File copy that kept the
+    session, a Uffd copy that did not, and one that was not restored."""
+    fc = {**B.PROC_MEMORY_UNREAD, "minflt": 900, "majflt": 2, "hwm_kib": 300000, "rss_kib": 290000, "page_kib": 4}
+    res = {"answered": True, "kept": 1, "not_ok": 0}
+    times = {k: 100.0 + i for i, k in enumerate(B.RDIAG_TIMES)}
+    return [{"kind": "rdiag_plan", "copies": 18, "arms": 3, "repeats": 3, "per_repeat": 2, "mem_mib": 768,
+             "cap_s": 300, "hold_s": 4.0, "order": "c a b a c b", "uffd_kernel": 1, "uffd_handler": 1},
+            {"kind": "rdiag_source", "source": 1, "huge_pages": 0, **B.rdiag_source_facts(5000.5, fc)},
+            {"kind": "rdiag_source", "source": 2, "huge_pages": 1,
+             **B.rdiag_source_facts(huge_needed=768, huge_reserved=500, huge_size_kib=2048,
+                                    source_error=B.SOURCE_ERRORS["huge_pages_short"])},
+            {"kind": "rdiag_copy", "copy": 1, "arm": 1, "rep": 1, "k": 1, "source": 1,
+             **B.rdiag_copy_facts(times, res, fc, None, DIAG_CONSOLE, [3, 5], [8800, 8900], 805306378)},
+            {"kind": "rdiag_copy", "copy": 2, "arm": 3, "rep": 1, "k": 1, "source": 2,
+             **B.rdiag_copy_facts({"restore_ms": 12.5}, {**res, "kept": 0}, fc, fc, "", [4], [8700], 805306378)},
+            {"kind": "rdiag_copy", "copy": 3, "arm": 2, "rep": 1, "k": 2, "source": 2,
+             **B.rdiag_copy_facts(restore_error=B.RESTORE_ERRORS["source_unavailable"])}]
+
+
+def rdiag_checks():
+    return [{"check": cid, "ok": i % 2 == 0, "copy": 1, "alive": 2, "sources": 2, "handlers": 0}
+            for i, cid in enumerate(B.CHECK_IDS_RDIAG)]
+
+
 class Vocabulary(unittest.TestCase):
     # (what the variant holds, the summary writer, its samples, its checks, its arguments)
     VARIANTS = (("every kind of sample", B.summary_b, summary_samples, stage_b_checks, ("full",)),
                 ("no samples and no checks", B.summary_b, list, list, ("quick",)),
                 ("every boot of the diagnostic", B.summary_diag, diag_summary_samples, diag_checks, ()),
-                ("a diagnostic with no samples and no checks", B.summary_diag, list, list, ()))
+                ("a diagnostic with no samples and no checks", B.summary_diag, list, list, ()),
+                ("every source and kind of copy of the restore diagnostic", B.summary_rdiag, rdiag_summary_samples,
+                 rdiag_checks, ()),
+                ("a restore diagnostic with no samples and no checks", B.summary_rdiag, list, list, ()))
 
     def test_every_sentence_of_the_summary_is_in_the_vocabulary(self):
         root = tempfile.mkdtemp(prefix="mf-stage-b-summary.")
@@ -5151,7 +5580,7 @@ class Vocabulary(unittest.TestCase):
         self.assertEqual(rc, 0, out)
 
     def test_the_variants_run_every_line_of_the_summary_writers(self):
-        for writer in (B.summary_b, B.summary_diag):
+        for writer in (B.summary_b, B.summary_diag, B.summary_rdiag):
             code = writer.__code__
             codes = set(code_objects(code))
             hit = set()

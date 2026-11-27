@@ -1526,7 +1526,7 @@ database, and what each further copy costs.
 
 ### Running it
 
-`./run.sh --stage b [--quick] [--servers LIST] [--boot-diag] [--profile DIR]` runs it
+`./run.sh --stage b [--quick] [--servers LIST] [--boot-diag | --restore-diag] [--profile DIR]` runs it
 the way stage A runs, with these differences:
 
 - the VM is `mf-real-app-b` with its data disk `mf-real-app-b-data`, made from the
@@ -1550,6 +1550,12 @@ the way stage A runs, with these differences:
   measurement: always a quick run, refused for stage A, with `--servers` and with a
   fault; an accepted one stays in its private folder, never in `results/`, the sample's
   too. `host.txt` records `boot diagnostic: yes` (`no` for every other stage B run);
+- `--restore-diag` runs [the restore diagnostic](#stage-bs-restore-diagnostic) the same
+  way, refused also with `--boot-diag`. It needs `MF_UFFD_HANDLER`, the handler
+  [`uffd/build.sh`](#the-uffd-handler) built, and refuses one whose sha256 is not the one
+  `uffd/handler.sha256` records; `run.sh` copies it with that file to `/opt/mf-uffd` in
+  the VM, and `host.txt` records `restore diagnostic: yes, uffd handler SHA-256 <sha256>`
+  (`no` for every other stage B run);
 - after stage A's setup, `guest/setup-b.sh` installs, in its own window with the route
   open (marker `/var/lib/mf/setup-b-v4`): the PostgreSQL driver for Python that slice
   1's code uses, CRIU with iptables (its network lock), Firecracker and its kernel (see
@@ -1566,7 +1572,7 @@ the way stage A runs, with these differences:
   no copy, with the command of the step that failed;
 - the cleanup scrub is `stage_b.py scrub`, which stops what stage B started
   (`guest/sweep-b.sh`: every process in a copy's or a microVM source's namespace, the
-  namespaces, the forwarders, every Firecracker process, the CRIU images in
+  namespaces, the forwarders, every Firecracker process and uffd handler, the CRIU images in
   `/dev/shm/mfb-criu`, the microVMs' API sockets in `/run/mfb-fc`, every container,
   running or stopped, and Neon's network), removes the copies' files, the source's data
   directory and Neon's storage, then runs stage A's scrub. Where Docker is installed
@@ -1575,7 +1581,7 @@ the way stage A runs, with these differences:
   not run, the sweep exits 3 and the scrub fails, saying `scrub: Docker did not start`.
   `sweep-b.sh` also fails when the container list cannot be read, `docker rm -f` fails,
   or a container is still listed after it; the scrub fails with it, and on
-  any namespace, database, application, microVM or forwarder process or container left
+  any namespace, database, application, microVM, uffd handler or forwarder process or container left
   (a container list that cannot be read counts as one). `net.sh close` runs `sweep-b.sh` too, and `net.sh
   open` refuses while any of it is left (see [The VM and its route out](#the-vm-and-its-route-out)).
   On a VM where the application's user does not exist yet (a new VM's first scrub runs
@@ -2046,6 +2052,109 @@ one at a time, with no forks and no sign-in. `./run.sh --stage b --boot-diag` st
   arm), beside the process source; the run lasts the phases up to the source and ten
   boots of at most 180 s each with their setup.
 
+### Stage B's restore diagnostic
+
+A diagnostic, never a measured run, to tell apart what a microVM copy's restore costs
+on 4 KiB pages, on 2 MiB huge pages and with its memory served by a page fault handler
+(Firecracker's `Uffd` backend). `MF_UFFD_HANDLER=<handler> ./run.sh --stage b
+--restore-diag` starts it (see [Running it](#running-it)); the stage gets
+`MF_RESTORE_DIAG=1` and runs `RestoreDiag` in `guest/stage_b.py`, which refuses it for a
+full run and with `MF_SERVERS`, `MF_FAULT` or `MF_BOOT_DIAG`.
+
+- **Phases.** Stage B's phases up to the process source, as in a quick run, then
+  `restorediag`. It needs `/dev/kvm` (`diag_kvm`; without it the stage ends).
+- **Sources** (`RDIAG_SOURCES`). Two `fc` sources of `RDIAG_MEM_MIB` (768 MiB), booted
+  and signed in as the measured path's `fc` source is (their database the process
+  source's), which run throughout: source 1 (`mfbs1`, `fcsrc1`) on 4 KiB pages, source 2
+  (`mfbs2`, `fcsrc2`) on 2 MiB huge pages (`huge_pages: "2M"`, its memory rounded up to
+  whole 2 MiB pages). An `rdiag_source` sample per source records its ready time and,
+  once signed in, its Firecracker's faults, resident peak, hugetlbfs pages and largest
+  page size (2048 KiB for a guest on huge pages).
+- **The pool.** Before source 2 starts, the VM's memory is compacted and
+  `vm.nr_hugepages` set to the pages of source 2 and one copy (`rdiag_pool_pages`: 768,
+  1.5 GiB); its record has the pages needed, held and in use once it signed in. The pool
+  is set back to 0 at the end, and at once when it holds fewer or the default huge page
+  is not 2 MiB: source 2 then does not start (`source_error` 1) and its arms' copies are
+  recorded unrestored.
+- **Arms** (`RDIAG_ARMS`). `a`: a `File` restore of source 1. `b`: a `File` restore of
+  source 2 with `huge_pages: "None"`, so that the copy runs on 4 KiB pages from the same
+  memory. `c`: a `Uffd` restore of source 2 on its huge pages, its page faults served by
+  the handler. Each arm restores three times two copies (`RDIAG_REPEATS`,
+  `RDIAG_COPIES`), the 18 copies in one order shuffled for each run (`rdiag_plan`), so
+  that no arm always restores first or after the same one; the `rdiag_plan` sample
+  records the order and whether the VM can serve a `Uffd` restore (`uffd_kernel`: its
+  kernel has userfaultfd; `uffd_handler`: the handler is there, executable, with the
+  sha256 `run.sh` copied beside it). Without either, the `c` copies are not restored.
+- **A copy.** Made as the measured path makes an `fc` copy: the disk settled, the
+  source's session from before the snapshot checked kept (never a sign-in in the timed
+  window), a namespace of its own with its route checked closed (`copy_route_closed`), a
+  Full snapshot of the paused source taken for it with reflinks of its drives
+  (`snapshot_source`, the measured path's), then a Firecracker loaded from it
+  (`rdiag_load`) and waited for its signed-in page at most `DEADLINE_S` (120 s). There is
+  no database fork: the copy's server reaches the process source's database itself, by
+  its own name. For a `c` copy the handler (`ip netns exec <ns> mf-uffd-handler <socket>
+  <vm.mem>`) runs in the copy's namespace and must open its socket within
+  `UFFD_SOCKET_S` (5 s) before Firecracker starts. Each copy is kept `RDIAG_HOLD_S`
+  (4 s) after its page, so that its console's procstate lines and this VM's reads cover
+  it, then stopped with its handler and removed.
+- **One copy at a time.** Before each copy, `diag_one_copy` requires the sources'
+  Firecrackers alone and no handler (a failure ends the stage), and after it
+  `copies_cleaned` requires nothing of it left, a handler included.
+- **The record.** One `rdiag_copy` sample per copy, numbers only, every key always there
+  (-1 for what was not read): the copy's number, arm, repeat, copy of the repeat and
+  source; whether it was restored, or why not (`restore_error`, `RESTORE_ERRORS`: 1 its
+  source does not run, 2 the VM cannot serve a `Uffd` restore, 3 the source lost its
+  session, 4 the snapshot failed, 5 the handler, Firecracker or the load failed, with the
+  traceback in the private notes); whether it answered and kept the session; the ms from
+  the source's pause to the snapshot's end (`capture_ms`), to the source's resume
+  (`paused_ms`), to the first response (`first_response_ms`) and to the signed-in page
+  (`page_ms`), of the drives' reflinks after the snapshot (`files_ms`), and from the
+  restore's start to the load's end (`restore_ms`) and to the page (`server_ms`); the
+  snapshot's bytes; the copy's
+  Firecracker's and, for a `c` copy, the handler's minor and major faults, resident peak
+  and present, hugetlbfs pages and largest page size when the page came (`proc_memory`);
+  the guest's steal median over its procstate lines; and this VM's steal median and
+  lowest available memory over the copy. `summary.md` gives the plan, a row per source
+  and per copy in the order they ran, each arm's lower medians over its copies that kept
+  the session, and the checks. The consoles (`fc-rdiag<n>.log`), the handlers' output
+  (`uffd-rdiag<n>.log`) and the route checks stay in the private notes.
+- **Its size.** The process source, the two sources of 768 MiB (source 2 on the pool)
+  and one copy of 768 MiB at a time (on the pool for a `c` copy): the pool's 1.5 GiB, and
+  at most 1.5 GiB of guest memory outside it (source 1 and an `a` or `b` copy), in the
+  VM's 12 GiB. The run lasts the phases up to the source, the
+  two sources' boots and sign-ins, and 18 copies of a few seconds each with their 4 s
+  hold.
+
+#### The uffd handler
+
+The handler is Firecracker v1.18.0's on-demand example
+(`src/firecracker/examples/uffd/on_demand_handler.rs` and `uffd_utils.rs`), called as
+`<socket> <memory file>`, built as a crate of its own (`uffd/Cargo.toml`), with one
+change, `uffd/no-populate.patch` (sha256
+`bfd84a06ed3258191b172e1d4e53200ca75df1594261e77d93e0fe651422b275`): upstream maps the
+memory file with `MAP_POPULATE`, which reads all of it into the handler before the
+first fault is served; the patch maps it lazily (`MAP_PRIVATE` alone), as a `File`
+restore maps its memory, so that arm `c` is comparable to arms `a` and `b`. It
+therefore differs from upstream's handler.
+
+`uffd/build.sh <Firecracker v1.18.0 source tarball> <out folder>` builds it in a
+throwaway Lima VM, `mf-uffd-build` (`uffd/lima-build.yaml`: no host folder mounted, no
+port forwarded), and deletes the VM, also when the build fails; nothing is installed on
+the host. In the VM, `uffd/build-in-vm.sh` checks the tarball's sha256
+(`89f02fe6867edcf0a0154305d5533a611e48eaa99ba11d24aa2f076492bef615`), installs Rust
+1.97.0 from its tarball, checked by sha256
+(`4c88fe30a748a8853c19f4e8876a64b32005bc4cbcde48e93732d06a430e808a`), applies the
+patch, and builds with `cargo build --release --offline --locked` from vendored crates
+at the versions of `uffd/Cargo.lock` (sha256
+`c7072e4dbaabaa743cb38fea396498f09e6c435f2b61494949f777fe4ab81c4d`), which is upstream's
+lock reduced to the handler's packages: every package at upstream's locked version, the
+handler's own the only one upstream does not lock. Two builds gave the same binary,
+whose sha256 `uffd/handler.sha256` records
+(`05f3b6747259159531e2576c5d0872257991fd2271c7b346ef790392a4261c08`). Only the binary is
+copied into the stage B VM, by `run.sh`, which refuses one with another sha256; `host.txt`
+records `restore diagnostic: yes, uffd handler SHA-256 <sha256>` (`no` for every other
+stage B run).
+
 ### Neon
 
 The `neon` pairs fork the database by slice 1's Neon method: a branch of a timeline in
@@ -2401,8 +2510,20 @@ this VM stood in for: one microVM at a time, each stopped before the next and th
 diagnostic stopped when one is found running, each wait bounded by the cap and a late
 boot recorded not ready, every record whole whether the boot was ready, late, refused
 or short of huge pages, the pool reserved and released by the huge arm alone, the
-stage's refusals of `MF_BOOT_DIAG`, and the scrub removing the drive folders. The
-summary tests run `summary_diag` too. The fixed-string vocabulary test also takes the command
+stage's refusals of `MF_BOOT_DIAG`, and the scrub removing the drive folders. For the
+[restore diagnostic](#stage-bs-restore-diagnostic), `RestoreDiagnosticRecords` proves
+the plan (each arm three times two copies, in an order the seed shuffles), the pool's
+pages rounded up to whole 2 MiB pages, each arm's `snapshot/load` body, when the VM can
+serve a `Uffd` restore (the handler's sha256, mode and presence, the kernel's setting)
+and the memory read from `/proc`; `RestoreDiagnosticRun` runs `phase_restorediag` with
+Firecracker, the handler, the namespaces and this VM stood in for: the sources first and
+throughout, the pool reserved for the huge source and released, one copy at a time with
+the handler for arm `c` alone, the diagnostic stopped when another microVM or handler is
+found, a huge source short of pages or on another page size and a source that is not
+ready recorded with their copies unrestored, the handler's socket wait bounded, every
+record whole whatever became of the copy, the stage's refusals of `MF_RESTORE_DIAG`, and
+the scrub failing while a handler is left. The summary tests run `summary_diag` and
+`summary_rdiag` too. The fixed-string vocabulary test also takes the command
 of each step of `setup-neon.sh` (what a failed setup reports) and every line
 `net.sh check` prints, the Docker probes included, which run only once the Neon setup
 has built its compute image, and the keys of every set of facts given to a stage B
@@ -2483,6 +2604,10 @@ be read, has another hash or setup fails, an unknown fault, the three faults rej
 `--servers` reaching the stage and `host.txt` and refused for a full run, for stage A
 and with an unknown name, `--boot-diag` running quick, reaching the stage and `host.txt`
 and kept out of `results/`, and refused for stage A, with `--servers` and with a fault,
+`--restore-diag` running quick, reaching the stage and `host.txt`, copying the handler
+and its sha256 into the VM and kept out of `results/`, and refused without
+`MF_UFFD_HANDLER`, for a handler or a recorded sha256 that differ, for stage A, with
+`--servers`, with `--boot-diag` and with a fault,
 and an interrupt that stops stage B's unit, runs its scrub
 and then stops the VM. Its stand-ins for `lsof`, `ps`, `limactl list` and the census's
 clock (perl's, 30 s per sample) prove the census: a sample before the VM starts, one

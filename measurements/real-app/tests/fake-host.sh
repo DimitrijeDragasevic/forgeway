@@ -330,7 +330,7 @@ stage() {
 }
 
 case $cmd in
-  mkdir|chmod|rm|test|cat|tail)
+  mkdir|chmod|rm|test|cat|tail|tee)
     [[ ${FAKE_CLEANUP:-} != fetch_fail || $cmd != test || $1 != -d ]] || exit 2
     [[ ${FAKE_CLEANUP:-} != rm_fail || $cmd != rm || ${*: -1} != /var/lib/mf/run/* ]] || exit 1
     args=(); for a in "$@"; do args+=("$(map "$a")"); done
@@ -471,12 +471,13 @@ case $cmd in
         echo "${a[n-2]} ${a[n-1]}" > "$st/install-args"   # the commit and fresh|reuse
         echo "10:00:00 install done" > "$(map "$outfile")" ;;
       mf-stage-*)
-        # Stage B's fault, server methods and boot diagnostic, as the unit's environment
+        # Stage B's fault, server methods and diagnostics, as the unit's environment
         # gives them; and slice 1's code, which stage B needs in the VM.
         for a in "$@"; do
           [[ $a != MF_FAULT=* ]] || echo "${a#MF_FAULT=}" > "$st/stage-fault"
           [[ $a != MF_SERVERS=* ]] || echo "${a#MF_SERVERS=}" > "$st/stage-servers"
           [[ $a != MF_BOOT_DIAG=* ]] || echo "${a#MF_BOOT_DIAG=}" > "$st/stage-boot-diag"
+          [[ $a != MF_RESTORE_DIAG=* ]] || echo "${a#MF_RESTORE_DIAG=}" > "$st/stage-restore-diag"
           [[ $a != MF_NEON_KEY=* ]] || echo "${a#MF_NEON_KEY=}" > "$st/stage-neon-key"
         done
         [[ $unit != mf-stage-b-* || -s $VMD/opt/mf/s1/bench.py ]] \

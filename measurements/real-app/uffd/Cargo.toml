@@ -1,0 +1,23 @@
+# The restore diagnostic's page fault handler: Firecracker v1.18.0's on-demand uffd
+# example (src/firecracker/examples/uffd/on_demand_handler.rs with uffd_utils.rs) as a
+# crate of its own, at the versions of upstream's Cargo.lock, with no-populate.patch
+# applied (README.md, Stage B's restore diagnostic). build.sh assembles and builds it.
+[package]
+name = "mf-uffd-handler"
+version = "1.18.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "mf-uffd-handler"
+path = "src/on_demand_handler.rs"
+
+[dependencies]
+libc = "=0.2.189"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+userfaultfd = "=0.9.0"
+vmm-sys-util = "=0.15.0"
+
+[profile.release]
+debug = false

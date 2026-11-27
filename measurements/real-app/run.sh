@@ -6,7 +6,7 @@
 # against a fresh copy and against the recording alone. Stage D: the session's pages
 # under each browser mode.
 #
-#   ./run.sh [--stage a|b|c|d] [--quick] [--servers LIST] [--boot-diag] [--profile DIR]
+#   ./run.sh [--stage a|b|c|d] [--quick] [--servers LIST] [--boot-diag | --restore-diag] [--profile DIR]
 #
 # --stage picks the stage (default a); stage A runs in the VM mf-real-app, stage B in
 # mf-real-app-b, stages C and D in mf-real-app-cd. --profile names a profile directory
@@ -17,7 +17,10 @@
 # a quick run can be split in two steps; a full run always makes every pair.
 # --boot-diag, for stage B only and without --servers, makes the run a quick run of
 # stage B's boot diagnostic in place of its measurement (README.md, Stage B's boot
-# diagnostic); an accepted one stays in its private folder, never in results/. See
+# diagnostic); an accepted one stays in its private folder, never in results/.
+# --restore-diag does the same for stage B's restore diagnostic (README.md, Stage B's
+# restore diagnostic), with the uffd handler uffd/build.sh built at MF_UFFD_HANDLER; the
+# handler is refused unless its sha256 is the one uffd/handler.sha256 records. See
 # README.md.
 #
 # Each run has an id and a private folder: <notes_dir>/<run id> for a profile that
@@ -46,7 +49,8 @@ STAGE=a
 PROFILE=$SLICE/sample/profile
 SERVERS=''
 BOOT_DIAG=''
-USAGE="usage: $0 [--stage a|b|c|d] [--quick] [--servers LIST] [--boot-diag] [--profile DIR]"
+RESTORE_DIAG=''
+USAGE="usage: $0 [--stage a|b|c|d] [--quick] [--servers LIST] [--boot-diag | --restore-diag] [--profile DIR]"
 
 while (($#)); do
   case $1 in
@@ -55,6 +59,7 @@ while (($#)); do
     --stage) STAGE=${2:?--stage needs a, b, c or d}; shift ;;
     --servers) SERVERS=${2:?--servers needs a list}; shift ;;
     --boot-diag) BOOT_DIAG=1 ;;
+    --restore-diag) RESTORE_DIAG=1 ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
   shift
@@ -84,7 +89,17 @@ fi
 # The boot diagnostic is never a measured run: always quick, always every microVM arm.
 if [[ -n $BOOT_DIAG ]]; then
   [[ $STAGE == b && -z $SERVERS ]] || die "--boot-diag is for stage B only, without --servers"
+  [[ -z $RESTORE_DIAG ]] || die "--boot-diag and --restore-diag do not run together"
   MODE=quick
+fi
+UFFD=''
+if [[ -n $RESTORE_DIAG ]]; then
+  [[ $STAGE == b && -z $SERVERS ]] || die "--restore-diag is for stage B only, without --servers"
+  MODE=quick
+  UFFD=${MF_UFFD_HANDLER:-}
+  [[ -n $UFFD && -f $UFFD ]] || die "--restore-diag needs MF_UFFD_HANDLER, the handler uffd/build.sh built"
+  [[ $(shasum -a 256 "$UFFD" | cut -c1-64) == $(cut -c1-64 "$SLICE/uffd/handler.sha256") ]] \
+    || die "the uffd handler's sha256 is not the one uffd/handler.sha256 records"
 fi
 
 # Keep the Mac from idle-sleeping while the run lasts; a sleep pauses the VM.
@@ -93,6 +108,7 @@ if [[ -z ${MF_CAFFEINATED:-} ]]; then
   [[ $MODE != quick ]] || again+=(--quick)
   [[ -z $SERVERS ]] || again+=(--servers "$SERVERS")
   [[ -z $BOOT_DIAG ]] || again+=(--boot-diag)
+  [[ -z $RESTORE_DIAG ]] || again+=(--restore-diag)
   MF_CAFFEINATED=1 exec caffeinate -i "$0" "${again[@]}"
 fi
 
@@ -139,7 +155,7 @@ if [[ -n $FAULT ]]; then
   [[ $FAULT == route_open || ($STAGE == b && $FAULT =~ ^(copy_left|copy_route_open|microvm_left)$) ]] \
     || die "unknown fault"
   [[ $NAME == sample ]] || die "faults run with the sample only"
-  [[ -z $BOOT_DIAG ]] || die "faults do not run with --boot-diag"
+  [[ -z $BOOT_DIAG && -z $RESTORE_DIAG ]] || die "faults do not run with --boot-diag or --restore-diag"
 fi
 RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 [[ $RUN_NAME =~ ^[0-9a-z-]+$ ]] || die "the run id must be lower-case letters, digits and dashes"
@@ -457,6 +473,14 @@ if [[ $STAGE == b ]]; then
   vm sudo mkdir /opt/mf/s1
   tar -C "$S1" --exclude __pycache__ -cf - . | untar /opt/mf/s1
 fi
+if [[ -n $UFFD ]]; then
+  # The restore diagnostic's handler, beside the sha256 stage_b.py checks it against.
+  vm sudo rm -rf /opt/mf-uffd
+  vm sudo mkdir -p /opt/mf-uffd
+  vm sudo tee /opt/mf-uffd/mf-uffd-handler < "$UFFD" > /dev/null
+  vm sudo tee /opt/mf-uffd/mf-uffd-handler.sha256 < "$SLICE/uffd/handler.sha256" > /dev/null
+  vm sudo chmod 755 /opt/mf-uffd/mf-uffd-handler
+fi
 # Before anything else runs in the VM: Ubuntu's own upgrades masked, one that runs waited
 # for, a package change that was cut off finished (README, "Ubuntu's own upgrades").
 say "masking the VM's own upgrades"
@@ -610,7 +634,7 @@ if [[ $STAGE == b ]]; then
   # The stage's own faults go in through its environment; route_open is the harness's.
   sfault=$FAULT; [[ $sfault != route_open ]] || sfault=''
   vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
-    -E "MF_FAULT=$sfault" -E "MF_SERVERS=$SERVERS" -E "MF_BOOT_DIAG=$BOOT_DIAG" -E "MF_NEON_KEY=$NEON_KEY" bash -c "python3 -I /opt/mf/stage_b.py stage-b $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+    -E "MF_FAULT=$sfault" -E "MF_SERVERS=$SERVERS" -E "MF_BOOT_DIAG=$BOOT_DIAG" -E "MF_RESTORE_DIAG=$RESTORE_DIAG" -E "MF_NEON_KEY=$NEON_KEY" bash -c "python3 -I /opt/mf/stage_b.py stage-b $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
 else
   if [[ $STAGE == a ]]; then STAGE_PY=/opt/mf/mf.py; else STAGE_PY=/opt/mf/stage_cd.py; fi
   vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
@@ -673,6 +697,7 @@ LOAD_END=$(host_load)
     echo "slice 1's code: commit $S1_COMMIT, sha256 over its guest files $S1_SHA"
     echo "server methods: ${SERVERS:-all}"
     echo "boot diagnostic: $(if [[ -n $BOOT_DIAG ]]; then echo yes; else echo no; fi)"
+    echo "restore diagnostic: $(if [[ -n $RESTORE_DIAG ]]; then echo "yes, uffd handler SHA-256 $(cut -c1-64 "$SLICE/uffd/handler.sha256")"; else echo no; fi)"
     echo "VM memory: $VM_MEM; host memory free or inactive at start (vm_stat): $((HOST_FREE / 1000000)) MB, 14000 MB needed"
   fi
   echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
@@ -739,6 +764,8 @@ fi
 echo "accepted" > "$PRIV/acceptance.txt"
 if [[ -n $BOOT_DIAG ]]; then
   say "accepted; a boot diagnostic stays in its private folder"
+elif [[ -n $RESTORE_DIAG ]]; then
+  say "accepted; a restore diagnostic stays in its private folder"
 elif [[ $MODE == full || -z $NOTES ]]; then
   if [[ $STAGE == a ]]; then REL=results/$NAME/$MODE; else REL=results/$NAME/stage-$STAGE/$MODE; fi
   DEST=$SLICE/$REL
