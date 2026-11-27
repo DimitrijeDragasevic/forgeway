@@ -27,6 +27,9 @@ chmod +x "$tmp/bin/setsid"
 export PATH="$tmp/bin:$PATH" RR_AWAKE=1
 failed=0
 
+# No pipeline in the slice's shell ends in a reader that stops early (pipefail would turn a match into 141).
+if python3 -I "$here/test/pipe_guard.py" > "$tmp/pipe-guard.out" 2>&1; then echo "ok   $(tail -1 "$tmp/pipe-guard.out")"; else echo "FAIL pipe_guard"; cat "$tmp/pipe-guard.out"; failed=1; fi
+
 expect() { # name, wanted exit, got exit, extra condition (0 = holds)
   if [ "$3" = "$2" ] && [ "$4" = 0 ]; then echo "ok   $1 (exit $3)"; else echo "FAIL $1: exit $3, wanted $2, condition $4"; failed=1; fi
 }
