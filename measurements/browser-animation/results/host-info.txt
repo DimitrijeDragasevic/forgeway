@@ -1,0 +1,4 @@
+host model: Mac16,5, Apple M4 Max, 36 GB memory
+host macOS: 26.6.2 (build 25G83)
+lima: limactl version 2.3.0
+vm: mf-browser-animation, vz, 4 CPUs, 4294967296 bytes memory

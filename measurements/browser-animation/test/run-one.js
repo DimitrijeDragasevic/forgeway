@@ -2,7 +2,7 @@
 // Proves the driver (harness/lib.js runOne) against a stand-in browser and CDP session that keep a virtual clock and
 // log every command: each variant sends the frameTimeTicks its definition gives (and the record passes checks.js's
 // anchor check); every variant sends the same schedule of budgets and frames, with no frame before the navigation's
-// budgets are spent; the commit is taken from the navigation's own loader, and a commit-variant run without it fails
+// budgets are spent; the init event is taken from the navigation's own loader, and an init-variant run without it fails
 // before any frame while the other variants still run; the session is read from the launched process; a page that did
 // not load fails the run; the browser and its server are closed whatever the outcome. Exits 1 at the first failed case.
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path'), { EventEmitter } = require('events');
@@ -13,24 +13,24 @@ process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 let passed = 0;
 const pass = msg => { passed++; console.log('ok:', msg); };
 
-// the stand-in's virtual-time base, and the commit's offset from it (ms)
-const BASE = 6000, COMMIT_AT = 500;
+// the stand-in's virtual-time base, and the init event's offset from it (ms)
+const BASE = 6000, INIT_AT = 500;
 // The lifecycle events the stand-in emits after Page.navigate, in this order, each at a timestamp of its own (seconds,
-// as CDP gives them; all exact in binary, so the tests compare milliseconds exactly). Only the second commit is the
-// navigation's own (main frame F1, loader L1); an anchor taken from any other event gives a different commitMs.
+// as CDP gives them; all exact in binary, so the tests compare milliseconds exactly). Only the third init is the
+// navigation's own (main frame F1, loader L1); an anchor taken from any other event gives a different initMs.
 const LIFECYCLE = [
-  { frameId: 'F1', loaderId: 'L-earlier', name: 'commit', timestamp: 6.25 }, // an earlier loader of the main frame
-  { frameId: 'F2', loaderId: 'L1', name: 'commit', timestamp: 6.375 }, // a subframe
-  { frameId: 'F1', loaderId: 'L1', name: 'commit', timestamp: (BASE + COMMIT_AT) / 1000, own: true },
+  { frameId: 'F1', loaderId: 'L-earlier', name: 'init', timestamp: 6.25 }, // an earlier loader of the main frame
+  { frameId: 'F2', loaderId: 'L1', name: 'init', timestamp: 6.375 }, // a subframe
+  { frameId: 'F1', loaderId: 'L1', name: 'init', timestamp: (BASE + INIT_AT) / 1000, own: true },
   { frameId: 'F1', loaderId: 'L1', name: 'DOMContentLoaded', timestamp: 6.75 },
   { frameId: 'F1', loaderId: 'L1', name: 'load', timestamp: 7 },
 ];
 // A stand-in for launchServer, connect and the /proc session, with options:
-//   commit: 'own' (every event of LIFECYCLE), 'other' (all but the navigation's own commit)
+//   init: 'own' (every event of LIFECYCLE), 'other' (all but the navigation's own init)
 //   title: the title the page reports; ready: its readyState; pid: the launched process's id
 //   version: the version the connected browser reports, by default one naming the launched process, so a test can
 //   tell that a recorded version came from the browser of that launch
-function standIn({ commit = 'own', title = null, ready = 'complete', pid = 77, version } = {}) {
+function standIn({ init = 'own', title = null, ready = 'complete', pid = 77, version } = {}) {
   const log = [], closed = { browser: false, server: false };
   let vt = 0;
   const cdp = new EventEmitter();
@@ -43,7 +43,7 @@ function standIn({ commit = 'own', title = null, ready = 'complete', pid = 77, v
     }
     if (method === 'Page.navigate') {
       setImmediate(() => {
-        for (const { own, ...e } of LIFECYCLE) if (commit === 'own' || !own) cdp.emit('Page.lifecycleEvent', e);
+        for (const { own, ...e } of LIFECYCLE) if (init === 'own' || !own) cdp.emit('Page.lifecycleEvent', e);
       });
       return { frameId: 'F1', loaderId: 'L1' };
     }
@@ -87,50 +87,50 @@ const schedule = log => log.map(c => { const p = { ...c.params }; delete p.frame
     const { rec, log } = runs[v];
     assert.ok(!rec.error, `${v}: ${rec.error}`);
     const sent = frames(log).map(c => c.params.frameTimeTicks);
-    const want = Array.from({ length: n }, (_, i) => (v === 'commit' ? BASE + COMMIT_AT + (i + 1) * 16 : v === 'base' ? BASE + 1024 + (i + 1) * 16 : undefined));
+    const want = Array.from({ length: n }, (_, i) => (v === 'init' ? BASE + INIT_AT + (i + 1) * 16 : v === 'base' ? BASE + 1024 + (i + 1) * 16 : undefined));
     assert.deepStrictEqual(sent, want, `${v}: frameTimeTicks sent`);
     assert.deepStrictEqual(rec.frames.map(f => f.ticks), want.map(x => (x === undefined ? null : x)), `${v}: frameTimeTicks recorded`);
     if (v === 'unstepped') assert.ok(frames(log).every(c => !('frameTimeTicks' in c.params)), 'unstepped: no frameTimeTicks key at all');
     assert.strictEqual(K.anchorProblem(rec), null, `${v}: the record passes the anchor check`);
   }
-  pass('unstepped sends no frameTimeTicks; commit sends commit + k × 16; base sends base + 1024 + k × 16; each record passes the anchor check');
+  pass('unstepped sends no frameTimeTicks; init sends init + k × 16; base sends base + 1024 + k × 16; each record passes the anchor check');
   // base's frame k is issued at the virtual time it names: base + 1024 + k × 16
   assert.deepStrictEqual(frames(runs.base.log).map(c => BASE + c.at), frames(runs.base.log).map(c => c.params.frameTimeTicks));
   pass('a base-variant frame names the virtual time at which it is issued');
 
   // the same schedule in every variant, and no frame during navigation
-  assert.deepStrictEqual(schedule(runs.commit.log), schedule(runs.unstepped.log));
+  assert.deepStrictEqual(schedule(runs.init.log), schedule(runs.unstepped.log));
   assert.deepStrictEqual(schedule(runs.base.log), schedule(runs.unstepped.log));
   pass('every variant sends the same budgets and frames at the same virtual times; only frameTimeTicks differ');
-  { const log = runs.commit.log, firstFrame = log.indexOf(frames(log)[0]);
+  { const log = runs.init.log, firstFrame = log.indexOf(frames(log)[0]);
     assert.strictEqual(budgets(log.slice(0, firstFrame)).length, navBudgets + 1);
     assert.strictEqual(budgets(log).length, navBudgets + n);
     assert.ok(budgets(log).every(c => c.params.budget === 16 && c.params.policy === 'pauseIfNetworkFetchesPending'));
     assert.ok(frames(log).every((c, i) => c.params.interval === 16 && !!c.params.screenshot === (i === n - 1)));
     assert.strictEqual(log.findIndex(c => c.method === 'Page.navigate') < firstFrame, true);
     pass(`no frame before the navigation's ${navBudgets} budgets; then one 16 ms budget before each of ${n} frames, the last with the screenshot`); }
-  assert.deepStrictEqual(log0(runs.commit.log), { policy: 'pause', initialVirtualTime: L.FIXED_EPOCH_MS / 1000 });
-  assert.deepStrictEqual(runs.commit.log.find(c => c.method === 'newContext').params, L.CONTEXT);
+  assert.deepStrictEqual(log0(runs.init.log), { policy: 'pause', initialVirtualTime: L.FIXED_EPOCH_MS / 1000 });
+  assert.deepStrictEqual(runs.init.log.find(c => c.method === 'newContext').params, L.CONTEXT);
   pass('virtual time starts paused at the fixed epoch, in the fixed browser context');
 
-  // the commit is the navigation's own: every other event has a timestamp of its own, so an anchor taken from load,
-  // from DOMContentLoaded, from the earlier loader's commit or from the subframe's gives another commitMs
+  // the init event is the navigation's own: every other event has a timestamp of its own, so an anchor taken from load,
+  // from DOMContentLoaded, from the earlier loader's init or from the subframe's gives another initMs
   assert.strictEqual(new Set(LIFECYCLE.map(e => e.timestamp)).size, LIFECYCLE.length);
-  assert.strictEqual(runs.commit.rec.commitMs, BASE + COMMIT_AT);
-  for (const e of LIFECYCLE.filter(x => !x.own)) assert.notStrictEqual(runs.commit.rec.commitMs, e.timestamp * 1000, `anchored to ${e.frameId} ${e.loaderId} ${e.name}`);
-  assert.deepStrictEqual(runs.commit.rec.lifecycle, [{ name: 'commit', ms: 6500 }, { name: 'DOMContentLoaded', ms: 6750 }, { name: 'load', ms: 7000 }]);
-  pass("the commit and lifecycle are taken from the navigation's own loader and main frame, not from load, an earlier loader or a subframe");
-  { const { rec, log, closed } = await run('keyframes', 'commit', { commit: 'other' });
-    assert.match(rec.error, /no Page.lifecycleEvent "commit" for the navigation's loader; seen: DOMContentLoaded, load/);
+  assert.strictEqual(runs.init.rec.initMs, BASE + INIT_AT);
+  for (const e of LIFECYCLE.filter(x => !x.own)) assert.notStrictEqual(runs.init.rec.initMs, e.timestamp * 1000, `anchored to ${e.frameId} ${e.loaderId} ${e.name}`);
+  assert.deepStrictEqual(runs.init.rec.lifecycle, [{ name: 'init', ms: 6500 }, { name: 'DOMContentLoaded', ms: 6750 }, { name: 'load', ms: 7000 }]);
+  pass("the init event and lifecycle are taken from the navigation's own loader and main frame, not from load, an earlier loader or a subframe");
+  { const { rec, log, closed } = await run('keyframes', 'init', { init: 'other' });
+    assert.match(rec.error, /no Page.lifecycleEvent "init" for the navigation's loader; seen: DOMContentLoaded, load/);
     assert.strictEqual(frames(log).length, 0);
     assert.ok(!rec.shot && !rec.dom);
     assert.ok(closed.browser && closed.server);
-    pass('a commit-variant run without the navigation\'s commit fails before any frame, naming the events seen, and closes the browser'); }
+    pass('an init-variant run without the navigation\'s init fails before any frame, naming the events seen, and closes the browser'); }
   for (const v of ['unstepped', 'base']) {
-    const { rec } = await run('keyframes', v, { commit: 'other' });
-    assert.ok(!rec.error, rec.error); assert.strictEqual(rec.commitMs, null); assert.strictEqual(K.anchorProblem(rec), null);
+    const { rec } = await run('keyframes', v, { init: 'other' });
+    assert.ok(!rec.error, rec.error); assert.strictEqual(rec.initMs, null); assert.strictEqual(K.anchorProblem(rec), null);
   }
-  pass('without the commit, the unstepped and base variants still run');
+  pass('without the init event, the unstepped and base variants still run');
 
   // the session, the outputs, the failures
   { const { rec, closed } = await run('still', 'base', { pid: 4321 });
@@ -145,7 +145,7 @@ const schedule = log => log.map(c => { const p = { ...c.params }; delete p.frame
     assert.match(rec.error, /page did not load: title "Not found", expected "keyframes"/);
     assert.strictEqual(frames(log).length, 0); assert.ok(closed.browser && closed.server);
     pass('a page with the wrong title fails the run before any frame'); }
-  { const { rec, log, closed } = await run('keyframes', 'commit', { version: '' });
+  { const { rec, log, closed } = await run('keyframes', 'init', { version: '' });
     assert.match(rec.error, /the browser did not report its version/);
     assert.strictEqual(log.filter(c => c.method === 'Page.navigate').length, 0); assert.ok(closed.browser && closed.server);
     pass('a browser that reports no version fails the run before the navigation, and is closed'); }

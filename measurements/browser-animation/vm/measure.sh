@@ -40,10 +40,10 @@ bash vm/server.sh start
 {
   echo "date: $(date -u +%FT%TZ)"
   echo "uname: $(uname -srm)"; echo "os: $(. /etc/os-release; echo "$PRETTY_NAME")"
-  echo "cpus: $(nproc)  memory_mb: $(free -m | awk '/Mem:/{print $2}')  system timezone: $(cat /etc/timezone 2>/dev/null || date +%Z) (every browser context sets UTC)"
+  echo "cpus: $(nproc)  memory_mb: $(free -m | awk '/Mem:/{print $2}')  system time zone: UTC offset $(date +%z) (the zone's name is not recorded; every browser context sets UTC)"
   echo "node: $NODE_V"
   echo "playwright: $PW_V"
-  echo "browser: $SHELL_BIN (its version, as each run's browser reports it, is in summary.json under build)"
+  echo "browser: ~/${SHELL_BIN#"$HOME"/} (its version, as each run's browser reports it, is in summary.json under build)"
   echo "sources hash: $SOURCES_HASH"
   echo "runs per cell: $RUNS  concurrency: 1"
   node -p "const L=require('./harness/lib');'constants: fixed epoch '+new Date(L.FIXED_EPOCH_MS).toISOString()+', frame '+L.FRAME_MS+' ms, navigation '+L.NAV_VT_MS+' virtual ms with no frame, '+L.SETTLE_FRAMES+' frames then the capture frame, flags '+L.LAUNCH_ARGS.join(' ')"

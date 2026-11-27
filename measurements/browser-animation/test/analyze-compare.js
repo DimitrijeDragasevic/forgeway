@@ -53,7 +53,7 @@ function writeSeries(name, recs) {
   assert.match(read(path.join(OUT, 'table.md')), new RegExp(`Build: sources ${BUILD.sources}, Node v22\\.11\\.0, Playwright 1\\.65\\.1, browser Chromium 159`));
   // the made-up keyframes screenshots differ per variant, the still ones do not
   assert.deepStrictEqual(s.againstControl.map(a => [a.page, a.variant, a.shot, a.dom, a.all]),
-    [['keyframes', 'commit', 'differs', 'same', 'differs'], ['keyframes', 'base', 'differs', 'same', 'differs'], ['still', 'commit', 'same', 'same', 'same'], ['still', 'base', 'same', 'same', 'same']]);
+    [['keyframes', 'init', 'differs', 'same', 'differs'], ['keyframes', 'base', 'differs', 'same', 'differs'], ['still', 'init', 'same', 'same', 'same'], ['still', 'base', 'same', 'same', 'same']]);
   assert.match(read(path.join(OUT, 'table.md')), /\| keyframes \| unstepped \| 0 \| 5 \| 4 \/ 4 \/ 2 \| 5 \/ 5 \/ 1 \| 4 \/ 4 \/ 2 \| 2\.500 \(5\) \|/);
   assert.strictEqual(read(path.join(OUT, 'examples', 'keyframes-unstepped', 'g2-size1-run002.png')), 'other 2');
   assert.ok(fs.existsSync(path.join(OUT, 'examples', 'still-base', 'g1-size5-run000.html')));
@@ -61,11 +61,11 @@ function writeSeries(name, recs) {
   pass('analyze: a correct series exits 0 and writes the digests of every group, the table, the checks and the examples'); }
 
 // --- analyze: a cell run in one browser process
-{ const recs = M.series(5); const c = recs.filter(r => r.page === 'still' && r.variant === 'commit'); for (const r of c) r.session = { ...c[0].session };
+{ const recs = M.series(5); const c = recs.filter(r => r.page === 'still' && r.variant === 'init'); for (const r of c) r.session = { ...c[0].session };
   const IN = writeSeries('one-session', recs), OUT = path.join(TMP, 'one-session-res');
   const r = analyze(IN, OUT);
   assert.strictEqual(r.status, 1);
-  assert.match(read(path.join(OUT, 'checks.txt')), /CHECK FAILED: still\|commit: successful runs from 1 browser session\(s\)/);
+  assert.match(read(path.join(OUT, 'checks.txt')), /CHECK FAILED: still\|init: successful runs from 1 browser session\(s\)/);
   pass('analyze: a cell whose runs all came from one browser process exits 1 with the failed check'); }
 
 // --- analyze: a tie for the largest group names no largest group
@@ -78,7 +78,7 @@ function writeSeries(name, recs) {
   assert.strictEqual(analyze(IN, OUT).status, 0);
   const s = JSON.parse(read(path.join(OUT, 'summary.json')));
   assert.deepStrictEqual(s.againstControl.filter(a => a.page === 'keyframes').map(a => [a.variant, a.shot, a.dom, a.all]),
-    [['commit', 'tie', 'same', 'tie'], ['base', 'tie', 'same', 'tie']]);
+    [['init', 'tie', 'same', 'tie'], ['base', 'tie', 'same', 'tie']]);
   assert.match(read(path.join(OUT, 'table.md')), /\| keyframes \| base \| tie \| same \| tie \|/);
   pass('analyze: a control whose every run is distinct is a tie against each stepped variant, not a match or a difference'); }
 { // the control untied; base in groups of 2, 2 and 1, its first group the control's screenshot
@@ -87,11 +87,11 @@ function writeSeries(name, recs) {
   const IN = writeSeries('ties-base', recs), OUT = path.join(TMP, 'ties-base-res');
   assert.strictEqual(analyze(IN, OUT).status, 0);
   const s = JSON.parse(read(path.join(OUT, 'summary.json')));
-  assert.deepStrictEqual(s.againstControl.filter(a => a.page === 'keyframes').map(a => [a.variant, a.shot]), [['commit', 'differs'], ['base', 'tie']]);
+  assert.deepStrictEqual(s.againstControl.filter(a => a.page === 'keyframes').map(a => [a.variant, a.shot]), [['init', 'differs'], ['base', 'tie']]);
   pass('analyze: a stepped variant with two groups of the largest size is a tie against the control'); }
 
 // --- analyze: the browser version is the one the runs recorded from the browser each launched
-{ const recs = M.series(5); recs.find(r => r.page === 'still' && r.variant === 'commit' && r.run === 3).browser = 'Chromium 160.0.1.0';
+{ const recs = M.series(5); recs.find(r => r.page === 'still' && r.variant === 'init' && r.run === 3).browser = 'Chromium 160.0.1.0';
   const IN = writeSeries('two-browsers', recs), OUT = path.join(TMP, 'two-browsers-res');
   assert.strictEqual(analyze(IN, OUT, [...BUILD_ARGS, '--browser', M.BROWSER]).status, 1);
   const s = JSON.parse(read(path.join(OUT, 'summary.json')));
@@ -127,21 +127,21 @@ const A = summaryDir('a', M.series(5, { boot: 'boot-a' }));
   assert.strictEqual(r.status, 0, r.stderr);
   assert.match(read(r.out), /Boots: not different\. The two series share boot boot-a of the VM, so this is not a comparison across boots/);
   pass('compare: two series in one boot of the VM, in different processes, are compared and said not to be across boots'); }
-{ const recs = M.series(5, { boot: 'boot-b' }); for (const r of recs) if (r.page === 'keyframes' && r.variant === 'commit') r.shot = M.sha('another frame');
+{ const recs = M.series(5, { boot: 'boot-b' }); for (const r of recs) if (r.page === 'keyframes' && r.variant === 'init') r.shot = M.sha('another frame');
   const r = compare(summaryDir('b-diff', recs), 'diff');
   assert.strictEqual(r.status, 0, r.stderr);
   const md = read(r.out);
   assert.match(md, /: 16 of 18\./);
-  assert.match(md, /\| keyframes \| commit \| 0 → 0 \| differs \/ 1 against 1, 0 shared \| same \/ same \| differs \/ 1 against 1, 0 shared \|/);
+  assert.match(md, /\| keyframes \| init \| 0 → 0 \| differs \/ 1 against 1, 0 shared \| same \/ same \| differs \/ 1 against 1, 0 shared \|/);
   pass('compare: a different digest is reported per cell and signal, as a finding'); }
-{ // B's keyframes|commit in groups of 2, 2 and 1, the first of them A's screenshot: a tie, not "same"
+{ // B's keyframes|init in groups of 2, 2 and 1, the first of them A's screenshot: a tie, not "same"
   const recs = M.series(5, { boot: 'boot-b' });
-  for (const r of recs) if (r.page === 'keyframes' && r.variant === 'commit' && r.run >= 2) r.shot = M.sha(`b ${Math.floor(r.run / 2)}`);
+  for (const r of recs) if (r.page === 'keyframes' && r.variant === 'init' && r.run >= 2) r.shot = M.sha(`b ${Math.floor(r.run / 2)}`);
   const r = compare(summaryDir('b-tie', recs), 'tie');
   assert.strictEqual(r.status, 0, r.stderr);
   const md = read(r.out);
   assert.match(md, /: 16 of 18\. Signals with a tie for the largest group: 2\./);
-  assert.match(md, /\| keyframes \| commit \| 0 → 0 \| tie \/ 1 against 3, 1 shared \| same \/ same \| tie \/ 1 against 3, 1 shared \|/);
+  assert.match(md, /\| keyframes \| init \| 0 → 0 \| tie \/ 1 against 3, 1 shared \| same \/ same \| tie \/ 1 against 3, 1 shared \|/);
   pass('compare: a tie for the largest group is reported as a tie, not as the same or a different digest'); }
 refused(compare(summaryDir('b-sources', M.series(5, { boot: 'boot-b' }), { ...BUILD, sources: 'b'.repeat(64) }), 'sources'),
   new RegExp(`not made from the same build: sources ${'a'.repeat(64)} against ${'b'.repeat(64)}`),

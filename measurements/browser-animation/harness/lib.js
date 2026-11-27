@@ -21,8 +21,8 @@ const BUDGET_WAIT_MS = 20000; // real-time limit for one budget to expire
 const VARIANT_LIST = [
   ['unstepped', { anchor: null,
     adds: 'beginFrame without frameTimeTicks: Chromium takes each frame\'s time from its own clock (the control)' }],
-  ['commit', { anchor: rec => rec.commitMs, needsCommit: true,
-    adds: 'frameTimeTicks stepped from the navigation commit: frame k at commit + k × 16 ms, where commit is the timestamp of the Page.lifecycleEvent "commit" of the navigation' }],
+  ['init', { anchor: rec => rec.initMs, needsInit: true,
+    adds: 'frameTimeTicks stepped from the navigation\'s first lifecycle event: frame k at init + k × 16 ms, where init is the timestamp of the Page.lifecycleEvent "init" of the navigation (this build emits no "commit" event)' }],
   ['base', { anchor: rec => rec.baseMs + NAV_VT_MS,
     adds: 'frameTimeTicks stepped from the virtual-time base: frame k at base + 1024 + k × 16 ms, the virtual time at which it is issued (the anchor slice browser-determinism uses)' }],
 ];
@@ -90,14 +90,14 @@ const PROBE = () => ({
 
 // One run: a fresh browser process and context, virtual time paused at FIXED_EPOCH_MS, the page navigated, NAV_VT_MS of
 // virtual time granted with no frame, then SETTLE_FRAMES frames and the capture frame, each after one FRAME_MS budget.
-// Returns the run's record: its session, the browser's version, the virtual-time base, the commit timestamp, the frameTimeTicks actually sent
+// Returns the run's record: its session, the browser's version, the virtual-time base, the timestamp of the navigation's "init" lifecycle event, the frameTimeTicks actually sent
 // with each frame, the screenshot and serialised-page hashes and the probe; or the record with error set.
 async function runOne({ page: pageName, variant, run, outRoot }, deps = realDeps()) {
   const P = PAGES[pageName], V = VARIANTS[variant];
   if (!P || !V) throw new Error(`unknown page or variant: ${pageName} ${variant}`);
   const dir = path.join(outRoot, `${pageName}-${variant}`, String(run).padStart(3, '0'));
   fs.mkdirSync(dir, { recursive: true });
-  const rec = { page: pageName, variant, run, session: null, browser: null, baseMs: null, commitMs: null, lifecycle: [], frames: [] };
+  const rec = { page: pageName, variant, run, session: null, browser: null, baseMs: null, initMs: null, lifecycle: [], frames: [] };
   let server = null, browser = null;
   try {
     server = await deps.launchServer();
@@ -124,10 +124,10 @@ async function runOne({ page: pageName, variant, run, outRoot }, deps = realDeps
     if (title !== P.title) throw new Error(`page did not load: title ${JSON.stringify(title)}, expected ${JSON.stringify(P.title)}`);
     // the main frame's lifecycle events of this navigation, with their timestamps (seconds of TimeTicks) in ms
     rec.lifecycle = life.filter(e => e.frameId === nav.frameId && e.loaderId === nav.loaderId).map(e => ({ name: e.name, ms: e.timestamp * 1000 }));
-    const commit = rec.lifecycle.find(e => e.name === 'commit');
-    rec.commitMs = commit ? commit.ms : null;
-    if (V.needsCommit && rec.commitMs === null) {
-      throw new Error(`no Page.lifecycleEvent "commit" for the navigation's loader; seen: ${rec.lifecycle.map(e => e.name).join(', ') || 'none'}`);
+    const init = rec.lifecycle.find(e => e.name === 'init');
+    rec.initMs = init ? init.ms : null;
+    if (V.needsInit && rec.initMs === null) {
+      throw new Error(`no Page.lifecycleEvent "init" for the navigation's loader; seen: ${rec.lifecycle.map(e => e.name).join(', ') || 'none'}`);
     }
     const anchor = V.anchor ? V.anchor(rec) : null;
     let shot = null;

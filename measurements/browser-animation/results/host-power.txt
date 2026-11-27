@@ -1,0 +1,55 @@
+run window: 2026-11-27 01:47:17 .. 2026-11-27 01:48:58
+power at start:
+Now drawing from 'AC Power'
+ -InternalBattery-0	100%; charged; 0:00 remaining present: true
+power at end:
+Now drawing from 'AC Power'
+ -InternalBattery-0	100%; charged; 0:00 remaining present: true
+machines at start (limactl list):
+NAME                      STATUS     SSH                VMTYPE    ARCH       CPUS    MEMORY    DISK     DIR
+gm-bench                  Stopped    127.0.0.1:56450    vz        aarch64    4       6GiB      45GiB    ~/.lima/gm-bench
+gm-bench-2                Stopped    127.0.0.1:56037    vz        aarch64    4       6GiB      45GiB    ~/.lima/gm-bench-2
+mf-browser-animation      Stopped    127.0.0.1:52837    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-browser-animation
+mf-browser-determinism    Stopped    127.0.0.1:49887    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-browser-determinism
+mf-compute-fork           Stopped    127.0.0.1:52704    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-compute-fork
+mf-database-fork          Stopped    127.0.0.1:49505    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-database-fork
+mf-fork-filesystems       Stopped    127.0.0.1:52498    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-fork-filesystems
+mf-real-app               Stopped    127.0.0.1:49922    vz        aarch64    4       8GiB      40GiB    ~/.lima/mf-real-app
+mf-real-app-b             Stopped    127.0.0.1:52428    vz        aarch64    4       8GiB      40GiB    ~/.lima/mf-real-app-b
+mf-real-app-cd            Stopped    127.0.0.1:64841    vz        aarch64    4       8GiB      40GiB    ~/.lima/mf-real-app-cd
+mf-record-replay          Stopped    127.0.0.1:54546    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-record-replay
+mf-replay-concurrency     Stopped    127.0.0.1:49868    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-replay-concurrency
+mf-restore-network        Stopped    127.0.0.1:53664    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-restore-network
+machines at end (limactl list):
+NAME                      STATUS     SSH                VMTYPE    ARCH       CPUS    MEMORY    DISK     DIR
+gm-bench                  Stopped    127.0.0.1:56450    vz        aarch64    4       6GiB      45GiB    ~/.lima/gm-bench
+gm-bench-2                Stopped    127.0.0.1:56037    vz        aarch64    4       6GiB      45GiB    ~/.lima/gm-bench-2
+mf-browser-animation      Running    127.0.0.1:55152    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-browser-animation
+mf-browser-determinism    Stopped    127.0.0.1:49887    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-browser-determinism
+mf-compute-fork           Stopped    127.0.0.1:52704    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-compute-fork
+mf-database-fork          Stopped    127.0.0.1:49505    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-database-fork
+mf-fork-filesystems       Stopped    127.0.0.1:52498    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-fork-filesystems
+mf-real-app               Stopped    127.0.0.1:49922    vz        aarch64    4       8GiB      40GiB    ~/.lima/mf-real-app
+mf-real-app-b             Stopped    127.0.0.1:52428    vz        aarch64    4       8GiB      40GiB    ~/.lima/mf-real-app-b
+mf-real-app-cd            Stopped    127.0.0.1:64841    vz        aarch64    4       8GiB      40GiB    ~/.lima/mf-real-app-cd
+mf-record-replay          Stopped    127.0.0.1:54546    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-record-replay
+mf-replay-concurrency     Stopped    127.0.0.1:49868    vz        aarch64    4       4GiB      20GiB    ~/.lima/mf-replay-concurrency
+mf-restore-network        Stopped    127.0.0.1:53664    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-restore-network
+machines running, sampled about every 30 s:
+01:47:24 running: mf-browser-animation
+01:47:55 running: mf-browser-animation
+01:48:26 running: mf-browser-animation
+01:48:56 running: mf-browser-animation
+virtual machines on the host (Virtualization.framework processes; read-only census by the measurements lib vm-census.sh):
+  limit for the other VMs together: 0.25 core, averaged over each sample interval of at least 10 s
+  samples: 6 (0 failed), 2026-11-27 01:47:17 to 2026-11-27 01:48:58
+  at the start: other VM 1 started 2026-11-13 14:33:54, other VM 2 started 2026-11-13 15:51:38, other VM 3 started 2026-11-18 13:15:44
+  new since the start (not the own VM): none
+  other VMs together: highest 0.095 core (01:47:55..01:48:26), mean 0.094 core over 102 s
+  per interval: core = CPU seconds per second, RSS in MiB at the interval end
+    01:47:17..01:47:55  38.4 s: others together 0.093 core; other VM 1 0.006 core 430 MiB; other VM 2 0.006 core 395 MiB; other VM 3 0.081 core 1946 MiB
+    01:47:55..01:48:26  30.6 s: others together 0.095 core; other VM 1 0.006 core 430 MiB; other VM 2 0.006 core 395 MiB; other VM 3 0.083 core 1948 MiB; mf-browser-animation 1.751 core 1972 MiB
+    01:48:26..01:48:58  32.5 s: others together 0.094 core; other VM 1 0.006 core 430 MiB; other VM 2 0.006 core 395 MiB; other VM 3 0.082 core 1951 MiB; mf-browser-animation 1.747 core 2033 MiB
+  census verdict: pass
+host Sleep entries in the window (pmset -g log):
+(end of list)

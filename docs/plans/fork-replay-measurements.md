@@ -124,11 +124,11 @@ Stage A is built while slices 1 to 4 finish. Stages B to D are built while the r
 
 ## Slice 6: browser-animation
 
-**Question.** Does a page with CSS `@keyframes` animations render identically, in screenshot and serialised page, under Chromium's virtual time with frame control when each frame's time is stepped from the navigation commit, and does that hold across separate browser processes?
+**Question.** Does a page with CSS `@keyframes` animations render identically, in screenshot and serialised page, under Chromium's virtual time with frame control when each frame's time is stepped from the navigation commit, and does that hold across separate browser processes? The build measured (159.0.8154.6) emits no `commit` lifecycle event, so the slice stepped from the navigation's first lifecycle event, `init`, which is not verified to be the commit point; the question is unanswered.
 
 **Subject.** Two local pages: four boxes animating `transform`, `opacity`, `left` and `background-color` (one with `steps()`), and the same layout with nothing animated as the control for the screenshot method. `chrome-headless-shell` with `--deterministic-mode`, one browser process per run.
 
-**Variants.** They differ only in the `frameTimeTicks` given to `HeadlessExperimental.beginFrame`: none (`unstepped`, the control); stepped from the timestamp of the navigation's own `commit` lifecycle event (`commit`); stepped from the virtual-time base (`base`, slice 4's anchor but not its schedule). Every variant runs one schedule: 1024 ms of virtual time for load with no frame, then 41 frames 16 ms apart, the last with the screenshot.
+**Variants.** They differ only in the `frameTimeTicks` given to `HeadlessExperimental.beginFrame`: none (`unstepped`, the control); stepped from the timestamp of the navigation's first lifecycle event (`init`; the plan named the `commit` event, which this build does not emit, and whether `init` is the commit point is not verified); stepped from the virtual-time base (`base`, slice 4's anchor but not its schedule). Every variant runs one schedule: 1024 ms of virtual time for load with no frame, then 41 frames 16 ms apart, the last with the screenshot.
 
 **Measure.** 100 runs per page and variant. Per cell and signal (screenshot, serialised page, both): runs identical to run 0, the largest group, distinct outcomes, and the largest group against the control's as same, differs, tie or n/a. A run's session is its process (boot id, pid, start time); no two runs may share one, and every cell's outcomes come from at least 2 sessions. `summary.json` commits every group's digests and sessions and the build (sources hash, Node, Playwright, browser version from each run's browser); `harness/compare.js` checks a later series against `results/`, refuses a different build, and states whether the two series ran in different VM boots. There is no repeat mode in `run.sh`.
 
@@ -159,12 +159,43 @@ Stage A is built while slices 1 to 4 finish. Stages B to D are built while the r
 
 **Measure.** Per differing replay exactly one label (thread, draws, mixed, unattributed, unobserved), and per connection the order, M and state at both points as same/differs; per load replay the differing fields as moved/new/changed, `seq`, reads and database rows. Checks: control held including no read past the log, recordings unchanged, startup options pinned, no GC cycle at startup, samples aligned, in flight at both the load tool and the service, every client key read, every load replay answered, keyed-c1 identical.
 
+## Slice 10: fork-filesystems
+
+**Question.** Slice 1's block-sharing forks on XFS with reflink, on ZFS and on Btrfs, in one VM at equal work: which gives the lowest disk cost after the same writes, and what does each cost at the fork and in time to first answer?
+
+**Subject.** Slice 1's pgbench subject (`pgbench-1gb`, scale 68; quick `pgbench-q1`, scale 5) and golden copy, on one Lima VM `mf-fork-filesystems` of slice 1's image and shape (Ubuntu 24.04 arm64, vz, 4 CPUs, 4 GiB, 20 GiB root). It has four raw data disks:
+
+- XFS (`mkfs.xfs -m reflink=1,rmapbt=0`, 4 KiB blocks, noatime);
+- a WAL filesystem made the same way;
+- a ZFS pool (ashift 12, compression off, atime off, ARC max 1 GiB);
+- Btrfs made as slice 1 made it (`-m single -d single`, `noatime,max_inline=0`, no compression).
+
+Provisioning refuses the run when ZFS (`modprobe zfs`, userland and module versions matching), XFS reflink or Btrfs is not as required.
+
+**Methods.** Five configurations, each with a fork unit and a never-forked baseline under `idle_ckpt`:
+
+- `btrfs_snap`: a subvolume snapshot;
+- `btrfs_reflink` and `xfs`: `cp -a --reflink=always` of the running data directory;
+- `zfs8k` and `zfs128k`: snapshot and clone, with recordsize 8K or 128K on the source and the clone.
+
+WAL is on its own filesystem and is reflink-copied inside the timed fork. There are 5 repetitions (quick 2) in a rotated order, after one unrecorded warm-up per configuration.
+
+**Measure.** Every unit runs the same work: `pgbench -n -c 4 -j 4 -t N`, with N = 30,000 per client (quick 9,000), about the size of slice 1's `-T60` load. Btrfs is measured again here at `-t N`, so its figures are not directly comparable with slice 1's. For each fork and baseline the slice records:
+
+- the disk cost after the writes, as allocated bytes from each filesystem's own reading: XFS from its free-space btrees, with statfs as a cross-check; ZFS from the pool's `allocated` after `zpool sync`, with the clone's used and written; Btrfs from `btrfs filesystem df` data plus metadata and system;
+- the fork's exclusive bytes;
+- time to first answer;
+- the write test's transactions, elapsed time and tps, and the WAL it wrote.
+
+**Checks.** Slice 1's rules for these units, plus the XFS cross-check, no fork file left after the drop, noise floors, and no write test (fork or source) at or above the checkpoint trigger computed from the recorded `max_wal_size`, `checkpoint_completion_target` and `wal_segment_size`. Any failure fails the run.
+
+**Other VMs.** The census takes `mf-fork-filesystems` as its own machine. It samples before the VM starts, at bench start, at each poll and at the end. A failed first sample refuses a full run; new-vm, other-vm-cpu or census-failed reject it.
+
 ## Follow-up measurements
 
 Questions that the slices raised and do not answer. None is started.
 
 - **Restore beside a stated load.** Slice 2's final run is made with the machine to itself. Series made while other measurement machines were running showed copies whose vCPU waited for a CPU, and one copy that took 115 seconds to answer; a run alone cannot show either. The same series beside a load of known size, to give the time to first answer against how busy the host is.
-- **Fork cost on other filesystems.** Slice 1 measures block-sharing forks on Btrfs, which keeps a partly overwritten extent allocated. The same methods on XFS with reflink and on ZFS, to see which gives the lowest disk cost after writes.
 
 ## Order and status
 
@@ -179,9 +210,10 @@ Slices 1 to 4 touch different directories and are built in parallel in separate 
 | real-app (stage A) | merged; final full run of the real profile made alone on 2026-11-25 from 19:34 to 20:17 at commit `4dd3a35`, accepted with 232 checks passed and none failed, on mains power with no `Sleep` entry; the application sent no packet out; results in `measurements/real-app/results/real/full/`, each measured figure repeated 5 times (20 for the pairs of sessions; the build once, in the install window) |
 | real-app stage B | being built on stage A at `4dd3a35`; the CRIU and Firecracker quick steps accepted; Neon and the full sample quick run to come |
 | real-app stages C and D | merged; final full runs of the real profile made alone on 2026-11-26 on mains power: stage C from 08:32 to 09:23 at `8ff80af`, accepted with 444 checks passed and none failed, 60 of 60 replays; stage D from 09:33 to 11:53 at `811ef2c`, accepted with 60 checks passed and none failed, 196 long cells of 100 runs; results in `measurements/real-app/results/real/stage-c/full/` and `stage-d/full/`; findings in the README: clock reads out of line under full control (Node's real-time Date-header timer, at most 2 past the end allowed and reported), the browser's own icon requests answered outside the recorded order, and the stand-in's password exchange differing under full control |
-| browser-animation | harness, README and offline tests merged; reviewed (3 important and 4 minor findings fixed); to run on its own VM `mf-browser-animation`: a quick run, then the final full run alone |
-| restore-network | harness, README and offline tests merged; reviewed (7 important findings and the re-review's nits fixed); to run on its own VM `mf-restore-network`: a quick run, then the final full run alone |
+| browser-animation | merged; final full run made alone on 2026-11-27 from 01:47:17 to 01:48:58 host local time (UTC+1) on mains power, at `d247a7f` (same tree as `cba4816` after the merge-message rebuild), accepted with 34 checks passed and none failed, 6 cells of 100 runs; results in `measurements/browser-animation/results/`; findings in the README: the `unstepped` control gave 77 distinct screenshots in 100 runs, `base` and `init` one each but different from each other; `init` fell at the base and its frame times did not drive the page (no damage after frame 13), so the commit question is unanswered |
+| restore-network | merged; final full run made alone on 2026-11-27 from 01:36 to 01:41 at commit `b1ed27d` (rebuilt as `9f0f751`, identical tree), accepted with no failed check and no other VM over the census limit; the host was not idle (1-minute load 4.81 to 7.64 on 14 CPUs, as the README states); results in `measurements/restore-network/results/`: cold network setup a median 24.79 ms of a 274.31 ms window, a pool claim 0.01 ms; a held database connection is reset after a fork, one retry fixes it, a database inside the snapshot keeps it; CRIU cannot dump a Go listener that asks for MPTCP, and `GODEBUG=multipathtcp=0` fixes it |
 | replay-concurrency | harness, README and offline tests merged; reviewed (8 important findings and 6 nits fixed, then the re-review's leak-check finding); to run on its own VM `mf-replay-concurrency`: a quick run, then the final full run alone |
+| fork-filesystems | harness, README and offline tests merged (Btrfs, XFS and ZFS in one VM at equal work `-t N`, with the census wired in); reviewed (three rounds, findings fixed); to run on its own VM `mf-fork-filesystems`: a quick run (the first test of `modprobe zfs` in a vz guest), then the final full run alone |
 | real-app leak rule | merged: ordinary words pass the leak check by a rule shared by every application (host word list and plurals, `generic-words.txt`, keys named after a generic word), so the real profile passes with its allow list emptied; of its 1,061 catalog names 987 are checked (989 with the allow list); reviewed, two rounds narrowing the rule; not yet used by a VM run |
-| vm-census | shared helper merged and wired into browser-animation, restore-network and replay-concurrency; reviewed (1 important finding and nits fixed); a helper that exits without printing its own failed line is recorded as a failed sample in all three, so the run is rejected instead of joining the intervals across it; not yet run against a real VM |
+| vm-census | shared helper merged and wired into browser-animation, restore-network, replay-concurrency and fork-filesystems; reviewed (1 important finding and nits fixed); a helper that exits without printing its own failed line is recorded as a failed sample in all three, so the run is rejected instead of joining the intervals across it; first used by a final in restore-network's run of 2026-11-27 |
 | Final runs alone, index written | record-replay, compute-fork, browser-determinism and real-app stages A, C and D made; database-fork and real-app stage B to come; index (`measurements/README.md`) written for the merged slices, database-fork and stage B marked not yet merged; finished after the last merge |

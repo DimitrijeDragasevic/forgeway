@@ -33,7 +33,11 @@ fetch() { # url dest sha256
 fetch "$FC_URL" "$STATE/dl/firecracker.tgz" "$FC_SHA256"
 fetch "$FC_KERNEL_URL" "$STATE/dl/vmlinux" "$FC_KERNEL_SHA256"
 fetch "$FC_ROOTFS_URL" "$STATE/dl/rootfs.squashfs" "$FC_ROOTFS_SHA256"
-if [[ ! -x /usr/local/bin/firecracker ]] || ! /usr/local/bin/firecracker --version | grep -q "$FC_VERSION"; then
+# The version is read whole before it is matched: a pipe into grep -q can,
+# under pipefail, fail on a match when the writer dies of SIGPIPE.
+fc_have=''
+[[ -x /usr/local/bin/firecracker ]] && fc_have=$(/usr/local/bin/firecracker --version 2>&1 || true)
+if [[ $fc_have != *"$FC_VERSION"* ]]; then
   tmp=$(mktemp -d)
   tar -xzf "$STATE/dl/firecracker.tgz" -C "$tmp"
   install -m 0755 "$tmp/release-$FC_VERSION-aarch64/firecracker-$FC_VERSION-aarch64" /usr/local/bin/firecracker
