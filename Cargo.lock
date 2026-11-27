@@ -869,8 +869,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "mf-agent"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mf-fork",
+ "mf-protocol",
+ "rand 0.8.8",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "mf-browser"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "futures-util",
@@ -885,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "mf-cli"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -896,16 +919,21 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "mf-agent",
  "mf-browser",
  "mf-cloud",
  "mf-control",
+ "mf-drift",
  "mf-forge-mcp",
  "mf-fork",
  "mf-gate",
  "mf-incident",
  "mf-protocol",
  "mf-replay",
+ "mf-rollout",
+ "mf-runner",
  "mf-ui",
+ "mf-worker",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -916,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "mf-cloud"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "mf-protocol",
  "serde",
@@ -927,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "mf-control"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -951,8 +979,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mf-drift"
+version = "1.0.0"
+dependencies = [
+ "mf-protocol",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "mf-forge-mcp"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "http",
@@ -970,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "mf-fork"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "hex",
  "hmac",
@@ -985,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "mf-gate"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -1001,7 +1042,7 @@ dependencies = [
 
 [[package]]
 name = "mf-incident"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1027,7 +1068,7 @@ dependencies = [
 
 [[package]]
 name = "mf-protocol"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "hex",
@@ -1040,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "mf-replay"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "http",
@@ -1056,8 +1097,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "mf-rollout"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mf-protocol",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "mf-runner"
+version = "1.0.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "chrono",
+ "ed25519-dalek",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mf-fork",
+ "mf-gate",
+ "mf-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "mf-ui"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "crossterm",
@@ -1069,6 +1153,29 @@ dependencies = [
  "ratatui",
  "serde",
  "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "mf-worker"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mf-control",
+ "mf-forge-mcp",
+ "mf-fork",
+ "mf-gate",
+ "mf-incident",
+ "mf-protocol",
+ "mf-replay",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
 ]

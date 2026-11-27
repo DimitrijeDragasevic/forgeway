@@ -1,32 +1,44 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use mf_agent::{build_sandbox_command, quarantine_untrusted_data};
 use mf_browser::{build_deterministic_preload_js, build_headless_chromium_args};
 use mf_cli::{detect_and_build_config, MakefastEngine};
 use mf_cloud::{generate_cloud_plan, write_cloud_plan, CloudUpOptions};
 use mf_control::{ControlPlaneConfig, ControlPlaneServer};
+use mf_drift::{
+    audit_catalogue_entries, builtin_stack_catalogue, detect_drift_and_generate_imports,
+    evaluate_policies, parse_cloud_inventory_json, PolicyRule,
+};
 use mf_forge_mcp::McpServer;
 use mf_gate::{lint_migrations_dir, lint_sql_migrations};
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
-    now_utc_rfc3339, AlertSource, ApprovalMode, CloudProvider, DbLockProof, ForkSpec, GateAction,
-    GoldenSnapshotEntry, IncidentReproStatus, MakefastOperations, ProofBundleInput,
-    SignedAuditReceipt, StorageBackendPreference,
+    now_utc_rfc3339, AgentSandboxBackend, AlertSource, ApprovalMode, CanaryDecisionKind,
+    CloudProvider, DbLockProof, ForkSpec, GateAction, GoldenSnapshotEntry, IncidentReproStatus,
+    MakefastOperations, ProofBundleInput, SignedAuditReceipt, StorageBackendPreference,
 };
 use mf_replay::{load_corpus, run_trifork_proof_live};
+use mf_rollout::{
+    evaluate_canary_slo, ingest_focus_1_2_csv, select_impacted_tests, start_slo_webhook_server,
+    CanaryTelemetryWindow, SpeculativeMergeQueue,
+};
+use mf_runner::{execute_workflow_job, parse_workflow_str};
 use mf_ui::{render_snapshot_headless, run_tui_interactive, start_ui_server, TuiTab};
+use mf_worker::{ClusterAgentWorker, WorkerConfig};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "makefast",
     version,
-    about = "Stateful system fork, deterministic traffic/browser replay, PR proof gate, and cloud platform"
+    about = "Stateful system fork, deterministic replay, PR proof gate, CI runner, agent sandbox, and cloud platform"
 )]
 struct Cli {
     /// Repository root containing `makefast.toml` and `.makefast/` state.
@@ -115,6 +127,23 @@ impl From<TabArg> for TuiTab {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SandboxBackendArg {
+    Seatbelt,
+    Bubblewrap,
+    Microvm,
+}
+
+impl From<SandboxBackendArg> for AgentSandboxBackend {
+    fn from(val: SandboxBackendArg) -> Self {
+        match val {
+            SandboxBackendArg::Seatbelt => AgentSandboxBackend::MacosSeatbelt,
+            SandboxBackendArg::Bubblewrap => AgentSandboxBackend::LinuxBubblewrap,
+            SandboxBackendArg::Microvm => AgentSandboxBackend::MicroVm,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Detect repository stack, write `makefast.toml`, and initialize `.makefast/` state.
@@ -181,6 +210,41 @@ enum Commands {
         webhook_secret: Option<String>,
         #[arg(long)]
         agent_token: Option<String>,
+    },
+
+    /// Run the outbound-only VPC Cluster Agent worker verifying Ed25519 job envelopes.
+    Worker(Box<WorkerArgs>),
+
+    /// Execute a GitHub Actions workflow locally with CoW step snapshots and SLSA v1.0 provenance.
+    RunWorkflow(Box<RunWorkflowArgs>),
+
+    /// Build network-denied agent sandboxes and quarantine untrusted inputs (`GitInject` defense).
+    Agent {
+        #[command(subcommand)]
+        action: Box<AgentCommands>,
+    },
+
+    /// Detect brownfield cloud drift and emit `0-diff` OpenTofu `import` + `resource` HCL.
+    Drift(Box<DriftArgs>),
+
+    /// Inspect and license-audit the digest-pinned Makefast Stack Catalogue.
+    Stack {
+        #[arg(long)]
+        audit: bool,
+    },
+
+    /// Evaluate CEL-subset declarative policy rules against JSON documents or proof bundles.
+    Policy {
+        #[arg(long)]
+        rules: PathBuf,
+        #[arg(long)]
+        input: PathBuf,
+    },
+
+    /// Canary SLO analysis, speculative bisecting Merge Queue, cross-language TIA, and FOCUS FinOps.
+    Rollout {
+        #[command(subcommand)]
+        action: Box<RolloutCommands>,
     },
 
     /// Start the embedded air-gapped Web Console + PWA on localhost.
@@ -281,7 +345,6 @@ enum ForkCommands {
 
 #[derive(Debug, Subcommand)]
 enum IncidentCommands {
-    /// Register a pre-incident Golden Parent snapshot for deterministic incident replay.
     SnapshotRegister {
         snapshot_id: String,
         #[arg(long)]
@@ -291,7 +354,6 @@ enum IncidentCommands {
         #[arg(long)]
         created_at: Option<String>,
     },
-    /// Reproduce an alert against recorded traffic and optionally prove a candidate fix.
     Reproduce {
         #[arg(long)]
         alert: PathBuf,
@@ -312,7 +374,108 @@ enum IncidentCommands {
         #[arg(long, default_value_t = 60)]
         margin_secs: i64,
     },
-    /// List recorded incident reproductions and proven fix PRs.
+    List,
+}
+
+#[derive(Debug, Args)]
+struct WorkerArgs {
+    #[arg(long)]
+    control_plane: String,
+    #[arg(long)]
+    token: String,
+    #[arg(long)]
+    pubkey: Option<String>,
+    #[arg(long, default_value = "vpc-worker-1")]
+    worker_id: String,
+    #[arg(long)]
+    once: bool,
+    #[arg(long, default_value_t = 1000)]
+    poll_ms: u64,
+}
+
+#[derive(Debug, Args)]
+struct RunWorkflowArgs {
+    workflow_path: PathBuf,
+    #[arg(long)]
+    job: String,
+    #[arg(long)]
+    workspace: Option<PathBuf>,
+    #[arg(long)]
+    snapshot_root: Option<PathBuf>,
+    #[arg(long, default_value = "HEAD")]
+    commit: String,
+    #[arg(long)]
+    resume_step: Option<usize>,
+    #[arg(long)]
+    provenance_out: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum AgentCommands {
+    /// Emit an OS-level network-denied sandbox execution plan (`Seatbelt` / `bubblewrap` / `microvm`).
+    SandboxPlan {
+        #[arg(long, value_enum, default_value_t = SandboxBackendArg::Seatbelt)]
+        backend: SandboxBackendArg,
+        #[arg(long)]
+        worktree: PathBuf,
+        #[arg(required = true, num_args = 1..)]
+        command: Vec<String>,
+    },
+    /// Quarantine untrusted PR/log/web input, stripping prompt-injection vectors and scrubbing PII/secrets.
+    Quarantine {
+        input_path: PathBuf,
+        #[arg(long, default_value = "pr_diff")]
+        source: String,
+    },
+}
+
+#[derive(Debug, Args)]
+struct DriftArgs {
+    #[arg(long, value_enum)]
+    cloud: CloudArg,
+    #[arg(long)]
+    inventory: PathBuf,
+    #[arg(long)]
+    tfstate: Option<PathBuf>,
+    #[arg(long)]
+    import_out: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum RolloutCommands {
+    /// Evaluate a canary SLO window (`Promote` / `Hold` / `Rollback`).
+    CanaryEval { window_path: PathBuf },
+    /// Serve the live `/api/v1/slo-query` endpoint for `Argo Rollouts` `provider.web` and `KEDA`.
+    SloServe {
+        #[arg(long, default_value = "127.0.0.1:8790")]
+        bind: SocketAddr,
+        #[arg(long)]
+        windows_json: Option<PathBuf>,
+    },
+    /// Select impacted tests across Rust, TypeScript/JS, Go, and Python for changed files.
+    Tia {
+        #[arg(long, value_delimiter = ',')]
+        changed: Vec<String>,
+    },
+    /// Reconcile AWS and GCP FinOps FOCUS 1.2 CSV billing exports.
+    FocusCost { csv_path: PathBuf },
+    /// Enqueue or list items in the forge-agnostic Speculative Merge Queue.
+    MergeQueue {
+        #[command(subcommand)]
+        action: MergeQueueCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum MergeQueueCommands {
+    Enqueue {
+        #[arg(long)]
+        pr: u64,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        author: String,
+    },
     List,
 }
 
@@ -843,6 +1006,372 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             handle.shutdown().await;
             Ok(ExitCode::SUCCESS)
         }
+
+        Commands::Worker(w_args) => {
+            let WorkerArgs {
+                control_plane,
+                token,
+                pubkey,
+                worker_id,
+                once,
+                poll_ms,
+            } = *w_args;
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let pinned_key = pubkey.unwrap_or_else(|| engine.public_key_hex());
+            let w_cfg = WorkerConfig {
+                worker_id,
+                control_plane_origin: control_plane,
+                agent_bearer_token: token,
+                pinned_control_plane_pubkey_hex: pinned_key,
+                work_root: engine.state_dir().join("worker"),
+                makefast_config: engine.config().clone(),
+            };
+            let worker =
+                ClusterAgentWorker::new(w_cfg, engine.signer().clone(), engine.store_arc())?;
+
+            if once {
+                let outcome = worker.poll_and_execute_once().await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&outcome)?);
+                } else if let Some(ref res) = outcome {
+                    println!(
+                        "Worker executed job `{}` — envelope_verified: {}, succeeded: {} ({})",
+                        res.job_id, res.envelope_verified, res.succeeded, res.detail
+                    );
+                } else {
+                    println!("No pending jobs in queue.");
+                }
+                let ok = outcome
+                    .as_ref()
+                    .is_none_or(|o| o.envelope_verified && o.succeeded);
+                Ok(if ok {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
+                })
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(false);
+                tokio::spawn(async move {
+                    let _ = tokio::signal::ctrl_c().await;
+                    let _ = tx.send(true);
+                });
+                let processed = worker
+                    .run_daemon_loop(Duration::from_millis(poll_ms), rx)
+                    .await?;
+                if !cli.json {
+                    println!("Worker exited cleanly after processing {processed} jobs.");
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        }
+
+        Commands::RunWorkflow(rw) => {
+            let RunWorkflowArgs {
+                workflow_path,
+                job,
+                workspace,
+                snapshot_root,
+                commit,
+                resume_step,
+                provenance_out,
+            } = *rw;
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let raw_wf = fs::read_to_string(&workflow_path)?;
+            let wf = parse_workflow_str(&raw_wf)?;
+            let ws_dir = workspace.unwrap_or_else(|| cli.root.clone());
+            let snap_dir = match snapshot_root {
+                Some(explicit) => explicit,
+                None => {
+                    let ws_canon = fs::canonicalize(&ws_dir).unwrap_or_else(|_| ws_dir.clone());
+                    let state_canon = fs::canonicalize(engine.state_dir())
+                        .unwrap_or_else(|_| engine.state_dir().to_path_buf());
+                    let default_state_snap = state_canon.join("workflow-snapshots");
+                    if default_state_snap.starts_with(&ws_canon)
+                        || state_canon.starts_with(&ws_canon)
+                    {
+                        let safe_job = sanitize_cloud_name(&job);
+                        let ws_hash =
+                            &mf_protocol::sha256_hex(ws_canon.to_string_lossy().as_bytes())[..12];
+                        let base_parent = ws_canon
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or_else(|| Path::new("."));
+                        let dir = base_parent
+                            .join(format!(".makefast-wf-snapshots-{ws_hash}"))
+                            .join(safe_job);
+                        if let Ok(meta) = fs::symlink_metadata(&dir) {
+                            if meta.file_type().is_symlink() {
+                                anyhow::bail!(
+                                    "refusing to use symlinked workflow snapshot dir {}",
+                                    dir.display()
+                                );
+                            }
+                        }
+                        fs::create_dir_all(&dir)?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+                        }
+                        dir
+                    } else {
+                        default_state_snap
+                    }
+                }
+            };
+
+            let report = execute_workflow_job(
+                &wf,
+                &job,
+                &ws_dir,
+                &snap_dir,
+                &commit,
+                resume_step,
+                Some(engine.signer()),
+            )
+            .await?;
+
+            if let (Some(out_path), Some(ref env)) = (provenance_out, &report.slsa_provenance_dsse)
+            {
+                fs::write(out_path, serde_json::to_string_pretty(env)?)?;
+            }
+
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Workflow `{}` job `{}` — passed: {} ({} steps)",
+                    report.workflow_name,
+                    report.job_id,
+                    report.passed,
+                    report.steps.len()
+                );
+            }
+            Ok(if report.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
+        }
+
+        Commands::Agent { action } => match *action {
+            AgentCommands::SandboxPlan {
+                backend,
+                worktree,
+                command,
+            } => {
+                let env_map: BTreeMap<String, String> = std::env::vars().collect();
+                let plan = build_sandbox_command(backend.into(), &worktree, &command, &env_map)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&plan)?);
+                } else {
+                    println!(
+                        "Sandbox ({:?}, network_denied={}): {} {}",
+                        plan.backend,
+                        plan.network_denied,
+                        plan.program,
+                        plan.args.join(" ")
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::Quarantine { input_path, source } => {
+                let raw = fs::read_to_string(input_path)?;
+                let quarantined = quarantine_untrusted_data(&source, &raw);
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "nonce": quarantined.nonce,
+                            "injection_attempts_stripped": quarantined.injection_attempts_stripped,
+                            "pii_redacted_count": quarantined.pii_redacted_count,
+                            "tagged_block": quarantined.tagged_block,
+                        }))?
+                    );
+                } else {
+                    println!("{}", quarantined.tagged_block);
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+
+        Commands::Drift(d_args) => {
+            let DriftArgs {
+                cloud,
+                inventory,
+                tfstate,
+                import_out,
+            } = *d_args;
+            let raw_inv = fs::read_to_string(inventory)?;
+            let parsed_inv = parse_cloud_inventory_json(&raw_inv)?;
+            let raw_state = match tfstate {
+                Some(p) => Some(fs::read_to_string(p)?),
+                None => None,
+            };
+            let report =
+                detect_drift_and_generate_imports(cloud.into(), &parsed_inv, raw_state.as_deref())?;
+
+            if let Some(out_hcl) = import_out {
+                fs::write(out_hcl, &report.generated_import_hcl)?;
+            }
+
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Cloud Drift ({:?}) — scanned: {}, findings: {}, zero_diff_ready: {}",
+                    report.provider,
+                    report.scanned_resources,
+                    report.findings.len(),
+                    report.zero_diff_ready
+                );
+                if !report.generated_import_hcl.is_empty() {
+                    println!("\n{}", report.generated_import_hcl);
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Stack { audit } => {
+            let entries = builtin_stack_catalogue();
+            if audit {
+                audit_catalogue_entries(&entries)?;
+            }
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                println!(
+                    "Makefast Stack Catalogue ({} digest-pinned components):",
+                    entries.len()
+                );
+                for c in &entries {
+                    println!(
+                        "  [{:<24}] {:<22} {:<10} ({})",
+                        c.layer, c.name, c.version, c.spdx_license
+                    );
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Policy { rules, input } => {
+            let raw_rules = fs::read_to_string(rules)?;
+            let parsed_rules: Vec<PolicyRule> = serde_json::from_str(&raw_rules)?;
+            let raw_doc = fs::read_to_string(input)?;
+            let parsed_doc: serde_json::Value = serde_json::from_str(&raw_doc)?;
+            let eval = evaluate_policies(&parsed_rules, &parsed_doc)?;
+
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&eval)?);
+            } else {
+                println!(
+                    "Policy Evaluation — checked: {}, passed: {}, max_severity: {:?}",
+                    eval.rules_checked, eval.passed, eval.max_severity
+                );
+                for v in &eval.violations {
+                    println!("  [{}] {:?} — {}", v.rule_id, v.severity, v.description);
+                }
+            }
+            Ok(if eval.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
+        }
+
+        Commands::Rollout { action } => match *action {
+            RolloutCommands::CanaryEval { window_path } => {
+                let raw = fs::read_to_string(window_path)?;
+                let window: CanaryTelemetryWindow = serde_json::from_str(&raw)?;
+                let res = evaluate_canary_slo(&window);
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!(
+                        "Canary `{}` ({}%) -> {:?}: {}",
+                        res.service, res.step_weight_pct, res.decision, res.reason
+                    );
+                }
+                Ok(match res.decision {
+                    CanaryDecisionKind::Rollback => ExitCode::from(2),
+                    _ => ExitCode::SUCCESS,
+                })
+            }
+            RolloutCommands::SloServe { bind, windows_json } => {
+                let map: BTreeMap<String, CanaryTelemetryWindow> = match windows_json {
+                    Some(p) => serde_json::from_str(&fs::read_to_string(p)?)?,
+                    None => BTreeMap::new(),
+                };
+                let handle = start_slo_webhook_server(bind, Arc::new(Mutex::new(map))).await?;
+                eprintln!(
+                    "Makefast Rollout SLO webhook listening on http://{}/api/v1/slo-query",
+                    handle.local_addr()
+                );
+                tokio::signal::ctrl_c().await?;
+                handle.shutdown().await;
+                Ok(ExitCode::SUCCESS)
+            }
+            RolloutCommands::Tia { changed } => {
+                let impacted = select_impacted_tests(&cli.root, &changed)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&impacted)?);
+                } else if impacted.is_empty() {
+                    println!("No impacted test files.");
+                } else {
+                    for t in impacted {
+                        println!("{t}");
+                    }
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            RolloutCommands::FocusCost { csv_path } => {
+                let raw_csv = fs::read_to_string(csv_path)?;
+                let summary = ingest_focus_1_2_csv(&raw_csv)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&summary)?);
+                } else {
+                    println!(
+                        "FOCUS 1.2 Cost Summary ({} records): billed=${:.2}, effective=${:.2}",
+                        summary.records_ingested,
+                        summary.total_billed_usd,
+                        summary.total_effective_usd
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            RolloutCommands::MergeQueue { action } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let mq = SpeculativeMergeQueue::open(engine.state_dir().join("merge-queue.db"))?;
+                match action {
+                    MergeQueueCommands::Enqueue { pr, commit, author } => {
+                        let item = mq.enqueue(pr, &commit, &author)?;
+                        if cli.json {
+                            println!("{}", serde_json::to_string_pretty(&item)?);
+                        } else {
+                            println!(
+                                "Enqueued PR #{} ({}) into Merge Queue.",
+                                item.pr_number, item.commit_sha
+                            );
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
+                    MergeQueueCommands::List => {
+                        let items = mq.list()?;
+                        if cli.json {
+                            println!("{}", serde_json::to_string_pretty(&items)?);
+                        } else {
+                            for it in items {
+                                println!(
+                                    "PR #{:<6} {:?}  {} ({})",
+                                    it.pr_number, it.status, it.commit_sha, it.author
+                                );
+                            }
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
+                }
+            }
+        },
 
         Commands::Ui { bind } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);

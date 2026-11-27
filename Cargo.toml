@@ -11,11 +11,16 @@ members = [
   "crates/mf-control",
   "crates/mf-ui",
   "crates/mf-cloud",
+  "crates/mf-runner",
+  "crates/mf-agent",
+  "crates/mf-worker",
+  "crates/mf-drift",
+  "crates/mf-rollout",
   "crates/mf-cli",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.80"
@@ -31,6 +36,11 @@ mf-incident = { path = "crates/mf-incident" }
 mf-control = { path = "crates/mf-control" }
 mf-ui = { path = "crates/mf-ui" }
 mf-cloud = { path = "crates/mf-cloud" }
+mf-runner = { path = "crates/mf-runner" }
+mf-agent = { path = "crates/mf-agent" }
+mf-worker = { path = "crates/mf-worker" }
+mf-drift = { path = "crates/mf-drift" }
+mf-rollout = { path = "crates/mf-rollout" }
 
 anyhow = "1"
 base64 = "0.22"

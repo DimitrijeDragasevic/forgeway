@@ -1,4 +1,5 @@
-//! Unified Makefast orchestrator merging Phase 1 and Phase 2 subsystems:
+//! Unified Makefast v1.0 orchestrator merging all 16 workspace crates:
+//! - `mf-protocol` (shared `makefast.toml` & cross-subsystem contracts)
 //! - `mf-gate` (IaC blast-radius, SQL migration lint, asymmetric gate, Ed25519 DSSE receipts)
 //! - `mf-fork` (CoW directory/DB cloning, deterministic PII & secret masking)
 //! - `mf-replay` (L7 recording proxy, egress stubbing, Tri-Fork noise-calibrated proof)
@@ -8,6 +9,11 @@
 //! - `mf-control` (HTTP/SSE control plane, GitHub App webhooks, signed VPC job queue)
 //! - `mf-ui` (Air-gapped embedded Web Console + PWA & `ratatui` Terminal UI)
 //! - `mf-cloud` (OpenTofu AWS & GCP BYOC Fork-Pool, OIDC, managed K8s & Flux OCI generator)
+//! - `mf-runner` (GitHub Actions workflow runner, `${{ }}` evaluator, CoW step snapshots, SLSA v1.0)
+//! - `mf-agent` (Seatbelt/Bubblewrap sandbox, `GitInject` quarantine, PR-only guard, BYOK OTel GenAI)
+//! - `mf-worker` (Outbound-only VPC cluster daemon verifying Ed25519 `SignedJobEnvelope`s)
+//! - `mf-drift` (Brownfield cloud drift detector, `0-diff` OpenTofu importer, stack catalogue & CEL policy)
+//! - `mf-rollout` (Canary SLO `provider.web`, bisecting Merge Queue, cross-language TIA & FOCUS 1.2 FinOps)
 
 use std::fs;
 use std::path::{Path, PathBuf};

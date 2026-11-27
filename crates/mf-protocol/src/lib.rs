@@ -772,7 +772,174 @@ pub struct CloudGenerationPlan {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Deterministic Hashing & Time Helpers
+// 8. Phase 3 Contracts: Workflow Runner, Agent Harness, VPC Worker,
+//    Brownfield Drift/Policy & Progressive Rollouts/FinOps
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowStepResult {
+    pub step_index: usize,
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub outcome: String,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub snapshot_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowJobRunReport {
+    pub run_id: String,
+    pub workflow_name: String,
+    pub job_id: String,
+    pub commit_sha: String,
+    #[serde(default)]
+    pub resumed_from_step: Option<usize>,
+    pub passed: bool,
+    pub steps: Vec<WorkflowStepResult>,
+    #[serde(default)]
+    pub slsa_provenance_dsse: Option<DsseEnvelope>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSandboxBackend {
+    MacosSeatbelt,
+    LinuxBubblewrap,
+    MicroVm,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OtelGenAiSpan {
+    pub trace_id: String,
+    pub span_id: String,
+    pub gen_ai_system: String,
+    pub request_model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub quarantine_nonce: String,
+    pub injection_attempts_stripped: usize,
+    pub pii_redacted_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentProposalReceipt {
+    pub session_id: String,
+    pub base_commit: String,
+    pub proposed_branch: String,
+    pub pr_title: String,
+    pub pr_body: String,
+    pub sandbox_backend: AgentSandboxBackend,
+    pub network_denied: bool,
+    pub cloud_write_blocked: bool,
+    pub genai_spans: Vec<OtelGenAiSpan>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriftKind {
+    UnmanagedInCloud,
+    ModifiedInCloud,
+    MissingFromCloud,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftFinding {
+    pub resource_type: String,
+    pub resource_id: String,
+    pub address: String,
+    pub kind: DriftKind,
+    #[serde(default)]
+    pub changed_attributes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftAndImportReport {
+    pub provider: CloudProvider,
+    pub scanned_resources: usize,
+    pub findings: Vec<DriftFinding>,
+    pub generated_import_hcl: String,
+    pub zero_diff_ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StackComponentEntry {
+    pub layer: String,
+    pub name: String,
+    pub version: String,
+    pub spdx_license: String,
+    pub oci_digest: String,
+    #[serde(default)]
+    pub replaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanaryDecisionKind {
+    Promote,
+    Hold,
+    Rollback,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanarySloEvaluation {
+    pub service: String,
+    pub step_weight_pct: u8,
+    pub baseline_error_rate: f64,
+    pub canary_error_rate: f64,
+    pub baseline_p99_ms: f64,
+    pub canary_p99_ms: f64,
+    pub decision: CanaryDecisionKind,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeQueueEntryStatus {
+    Queued,
+    Speculating,
+    ReadyToMerge,
+    EvictedRegression,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeQueueItem {
+    pub pr_number: u64,
+    pub commit_sha: String,
+    pub author: String,
+    pub status: MergeQueueEntryStatus,
+    #[serde(default)]
+    pub eviction_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FocusCostSummary {
+    pub total_billed_usd: f64,
+    pub total_effective_usd: f64,
+    pub by_provider_usd: BTreeMap<String, f64>,
+    pub by_service_usd: BTreeMap<String, f64>,
+    pub records_ingested: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerExecutionOutcome {
+    pub job_id: String,
+    pub worker_id: String,
+    pub envelope_verified: bool,
+    pub succeeded: bool,
+    #[serde(default)]
+    pub decision: Option<GateDecision>,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
+    pub detail: String,
+}
+
+// ---------------------------------------------------------------------------
+// 9. Deterministic Hashing & Time Helpers
 // ---------------------------------------------------------------------------
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
