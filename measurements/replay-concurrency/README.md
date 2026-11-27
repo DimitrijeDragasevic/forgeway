@@ -262,7 +262,19 @@ The harness changed after that run, in these ways:
 - `run.sh`'s exit-6 search opens every `.gz`, not only every `.tar.gz`, so it searches `runs.jsonl.gz` too.
 - The source hash covers `superseded/`.
 
-Of that run:
+This harness had two quick runs, both at commit 740bb20 with source hash `afa5bbb0…5818cc`. A quick run
+writes the git-ignored `results-quick/`, and neither run gives a figure here:
+- **The first quick.** It ran from 13:23:47 to 13:24:04 host time and exited 1, with one failed check.
+  - The recording of keyed-c16 had at most 15 requests in flight at the service, against the 16 claimed.
+  - The load tool's own send and answer times gave 16 at once for that recording.
+  - Both of that recording's replays, and every other run with 16 clients, had 16 at both ends.
+- **The rerun.** It ran unchanged from 13:25:47 to 13:26:05 host time. It exited 0 with every check passed,
+  and every run with 16 clients had 16 in flight at both ends.
+
+Other sessions' offline test suites may have run on the host beside the first quick. Nothing in its output
+records them.
+
+Of the superseded run:
 
 - **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from the
   coordinator's load sampler, whose timestamps carry it; that file is outside the run's output. `console.log`
