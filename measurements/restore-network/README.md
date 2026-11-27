@@ -54,7 +54,7 @@ Full run of 2026-11-27. Timings in ms, median [minimum–maximum] (n). Every win
 **Checks** (`results/summary.md`, "Checks"; `run.sh` also prints the counts last on its console, which is not kept in `results/`): 0 failed checks, 0 missing readings, 0 failed copies, 0 lost pins.
 
 **Limits as the results show them.**
-- The "dump error" lines that `results/summary.md` lists under MPTCP are mostly CRIU's mount-listing lines, which contain the mount option `errors=remount-ro`, not errors. In each dump log the failure is the `Error (...)` lines.
+- The "dump error" lines that `results/summary.md` lists under MPTCP are mostly CRIU's mount-listing lines, which contain the mount option `errors=remount-ro`, not errors. In each dump log the failure is the `Error (...)` lines. The committed `results/` hold that mount line in the successful dumps' `dump_errors`. The harness after the commit "restore-network: error match skips the errors= mount option" (`criu_errors` in `vm/lib.sh`) no longer reports it, so a re-run's lists would be empty for successful dumps. Outcomes and failed-check verdicts are the same under both patterns, since `vm/checks.py` reads a dump's errors only when its exit code is not 0.
 - The summary gives the outcome of the `multipathtcp=0` restores (*works*) but no restore time for them.
 - The single-restore rows have n = 5, so their medians move with one slow copy.
 
