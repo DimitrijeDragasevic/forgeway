@@ -236,6 +236,35 @@ which no offline test runs (see the last section).
   at the service, from its own count. Fewer means the run did not have the
   concurrency it reports (at the client, or because the service took the
   requests one by one), more that a client sent two at a time.
+  The two ends count different windows of the same request, and the service's is the shorter:
+  - **Load tool** (`boundary load`, `max_in_flight`). Each client times a request from just before
+    `Client.Do` to the end of reading the body. The window includes sending the request, the service reading
+    and parsing its headers, and delivering and reading the reply. A client's first request also includes the
+    connect, and the service's one accepting thread starting a thread for that connection. Later requests reuse
+    the keep-alive connection and its thread.
+  - **Service** (`service.py`, `counted`). A request counts from the start of `do_GET` or `do_POST`, after
+    the request line and headers are parsed, until its reply has been written to the socket.
+  - **Why they can differ.** The service window sits inside the load tool's, so the service can only count
+    fewer. It reaches 16 only if all 16 handlers run between entry and reply at the same instant, while the load
+    tool already counts a request still in transit at either end. A shortfall of one is the likeliest:
+    the code allows any shortfall, and one is what both quick runs that failed showed. It needs only one request
+    in transit while the other 15 are in their handlers.
+  - **Why run size matters.** Recordings with 16 clients in the three full runs that kept recordings
+    (`responses.jsonl` in `recordings.tar.gz` of `results/`, `superseded/20261127-105111-job1-four-recordings/`
+    and `rejected/20261127-104721-host-tests-beside-run/`) give these load-tool figures:
+    - full runs, 1,000 requests: 854 to 928 separate spells with all 16 outstanding, 205 to 314 ms in all;
+    - a passing quick run at 4237cf8, 100 requests (in the git-ignored `results-quick/`): 33 to 58 spells, 14
+      to 20 ms in all.
+
+    Each spell is a chance for the service to see 16, and a quick run has fewer than a fourteenth as many. So a
+    quick run's service count is more likely to stay at 15. Other work on the machine changes how the guest's
+    threads are scheduled, which is likely to make this more common, though no run here measures it. In the
+    `runs.jsonl` of the superseded and the first rejected run, and the `runs.jsonl.gz` of `results/` and of
+    `rejected/20261127-133915-guest-upgrade-restarted-postgres/`, all 589 runs with 16 clients had 16 at both
+    ends.
+  - **Not recorded.** No committed file keeps the times of the two quick runs that failed this check. The one
+    at 740bb20 failed in a recording, and its `results-quick/` was later replaced. The one at 4237cf8 failed in
+    a replay, which `recordings.tar.gz` does not keep, and the next run replaced its `results-quick/` too.
 - **Keyed**: a per-client arm must have made reads under every client's key
   (the preload records which keys it saw), and under no other. The global arm
   keys nothing by construction (the preload keys only with `CTL_KEY=client`),
@@ -259,13 +288,29 @@ The guest is guarded as well, by `bench.py` with functions of `vm/analysis.py` a
 
 ## Results
 
-The next full run, with Job 1 as Method describes it, writes `results/`. Until then the figures below come from
-the accepted full run on 2026-11-27, from 10:51:11 to 10:54:20 host time, at commit 68db571. Its output is kept
-unchanged in `superseded/20261127-105111-job1-four-recordings/`, with the reason in `REASON.txt`: its Job 1
-made 4 recordings per arm and ran the arms in blocks, which the counts below show is not enough to measure a
-rate per arm. A file named below without a directory is in that one.
+The figures below come from `results/`, the full run on 2026-11-27 from 14:38:01 to 14:45:52 host time, at
+commit ed903c5 with source hash `10773f60…776e0aa5`.
 
-The harness changed after that run, in these ways:
+- **Outcome.** The bench exited 0 (`exit-status`), and every check passed: `failures.json` is empty, and
+  `console.log` ends with "all checks passed".
+- **Sources.** Each figure is from `summary.json` unless another file is named. Where a figure is a range, it is
+  the `summary.json` triple: the lowest value, the middle one and the highest.
+- **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from the
+  coordinator's load sampler, whose timestamps carry it; that file is outside the run's output. `console.log`
+  gives the guest's times in UTC, an hour behind `host.txt`'s.
+
+### Earlier runs
+
+None of these gives a figure here.
+
+- **Superseded.** The full run at commit 68db571, from 10:51:11 to 10:54:20, passed every check. Its output is
+  kept unchanged in `superseded/20261127-105111-job1-four-recordings/`, with the reason in `REASON.txt`: its Job
+  1 made 4 recordings per arm and ran the arms in blocks, which is not enough to measure a rate per arm.
+- **Rejected beside host tests.** The full run before it, at the same commit from 10:47:21 to 10:50:14, also
+  passed every check. It is kept in `rejected/20261127-104721-host-tests-beside-run/`, with the reason in
+  `REASON.txt`: another measurement's offline test suites ran on the host during it.
+
+The harness changed after the superseded run, in these ways:
 
 - Job 1 makes 40 recordings per arm, with the arms interleaved, and reports the share of recordings with a
   differing replay with its Wilson interval (Method).
@@ -276,198 +321,186 @@ The harness changed after that run, in these ways:
   each unattended upgrade the guest has made, with the packages it planned and installed. It also lists the
   units' states and `provision.sh`'s notes of any `dpkg --configure -a` that finished something.
 
-This harness had two quick runs, both at commit 740bb20 with source hash `afa5bbb0…5818cc`. A quick run
-writes the git-ignored `results-quick/`, and neither run gives a figure here:
-- **The first quick.** It ran from 13:23:47 to 13:24:04 host time and exited 1, with one failed check.
+This harness had two quick runs at commit 740bb20, with source hash `afa5bbb0…5818cc`. A quick run writes the
+git-ignored `results-quick/`.
+- **The first quick.** It ran from 13:23:47 to 13:24:04 and exited 1, with one failed check.
   - The recording of keyed-c16 had at most 15 requests in flight at the service, against the 16 claimed.
   - The load tool's own send and answer times gave 16 at once for that recording.
   - Both of that recording's replays, and every other run with 16 clients, had 16 at both ends.
-- **The rerun.** It ran unchanged from 13:25:47 to 13:26:05 host time. It exited 0 with every check passed,
-  and every run with 16 clients had 16 in flight at both ends.
+- **The rerun.** It ran unchanged from 13:25:47 to 13:26:05. It exited 0 with every check passed, and every run
+  with 16 clients had 16 in flight at both ends.
 
 Other sessions' offline test suites may have run on the host beside the first quick. Nothing in its output
 records them.
 
-The first full run of this harness failed, so it gives no figure either. It ran at commit 431d293 from 13:39:15
-to 13:46:18 host time (UTC+01:00) and exited 7. Its output is in
-`rejected/20261127-133915-guest-upgrade-restarted-postgres/`, with the reason in `REASON.txt`.
+The first full run of this harness failed. It ran at commit 431d293 from 13:39:15 to 13:46:18 and exited 7. Its
+output is in `rejected/20261127-133915-guest-upgrade-restarted-postgres/`, with the reason in `REASON.txt`.
 - **What happened.** Job 1 finished. During Job 2, Ubuntu's `apt-daily-upgrade` timer in the guest started an
   unattended upgrade, and the upgrade restarted PostgreSQL. The bench failed on its next connection.
 - **What it left.** Stopping the VM cut the upgrade short, so the guest kept only part of it: the
-  `versions.txt` of each later run lists 30 of the 52 packages it planned as installed. No package was left half-configured. The next
-  provisioning's `dpkg --audit` listed nothing, so its `dpkg --configure -a` had nothing to finish and wrote no
-  provision note. The guest keeps that partial upgrade.
+  `versions.txt` of each later run lists 30 of the 52 packages it planned as installed. No package was left
+  half-configured. The next provisioning's `dpkg --audit` listed nothing, so its `dpkg --configure -a` had
+  nothing to finish and wrote no provision note. The guest keeps that partial upgrade.
 - **Earlier figures.** The superseded run's Job 2 ran on the guest's packages from before that upgrade. Its
-  figures are not compared with a run made after it.
+  figures are not compared with this run's.
 
-Of the superseded run:
-
-- **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from the
-  coordinator's load sampler, whose timestamps carry it; that file is outside the run's output. `console.log`
-  gives the guest's times in UTC, an hour behind `host.txt`'s.
-- **Outcome.** The bench exited 0 (`exit-status`), and every check passed: `failures.json` is
-  empty, and `console.log` ends with "all checks passed".
-- **Sources.** Each figure is from `summary.json` unless another file is named. Where a figure is a
-  range, it is the `summary.json` triple: the lowest value, the middle one and the highest.
-
-The first full run, at the same commit four minutes earlier, was rejected: another measurement's test suites ran
-on the host during it (below, "Run conditions"). Its output is kept unchanged in
-`rejected/20261127-104721-host-tests-beside-run/`. Job 1 cites it beside the accepted run, because the two
-disagree. Its figures come from that directory's `summary.json` and `runs.jsonl`.
+The guest's upgrade units were then masked and the guard added. Three quick runs at commit 4237cf8 followed.
+They have the same source hash as `results/`, since ed903c5 changed only this README.
+- **The quick.** It ran from 14:02:48 to 14:03:19 and exited 1, with one failed check: a replay of global-c16
+  had at most 15 requests in flight at the service, against the 16 claimed. Its log showed the three units
+  masked, no provision note, and the guard's readings the same at start and end.
+- **Two runs to test the guard.** Each restarted PostgreSQL in the guest during a quick run.
+  - In the first, the restart came after the bench had ended. The run exited 0 with every check passed. Its
+    output is the current `results-quick/`.
+  - In the second, the restart came one second after the bench's first readings. The run exited 7, and the
+    console's last line was the guard's reason: "PostgreSQL restarted during the run (or does not answer at its
+    end)". Afterwards `dpkg --audit` listed nothing, and no package was in a state other than installed.
+  - The output of both is kept outside the repository.
 
 ### Job 1: where the Go startup differences come from
 
-Differing replays of 100, with the differing replays per recording (rec0 to rec3) in brackets:
+Per arm, of 40 recordings and their 1,000 replays:
 
-| arm | accepted run (`superseded/…/`) | rejected run (`rejected/…/`) |
-|---|---|---|
-| plain | 5 (0, 0, 2, 3) | 34 (1, 2, 6, 25) |
-| observed | 33 (24, 2, 1, 6) | 10 (5, 2, 2, 1) |
-| locked | 3 (2, 0, 1, 0) | 9 (3, 1, 3, 2) |
+| arm | recordings with a differing replay | 95% Wilson interval | differing replays | labels of the differing replays |
+|---|---|---|---|---|
+| plain | 38 | 0.835 to 0.986 | 208 | unobserved 208 |
+| observed | 37 | 0.801 to 0.974 | 168 | draws 163, thread 5 |
+| locked | 35 | 0.739 to 0.945 | 102 | draws 102 |
 
-Labels of the differing replays:
+Differing replays of each recording's 25 (`per_recording`):
 
-| arm | accepted run | rejected run |
-|---|---|---|
-| plain | unobserved 5 | unobserved 34 |
-| observed | draws 32, thread 1 | draws 9, thread 1 |
-| locked | draws 3 | draws 9 |
+| arm | rec0 to rec9 | rec10 to rec19 | rec20 to rec29 | rec30 to rec39 |
+|---|---|---|---|---|
+| plain | 1, 6, 5, 3, 1, 4, 2, 4, 2, 2 | 1, 0, 1, 2, 4, 6, 2, 6, 3, 25 | 4, 2, 2, 3, 23, 0, 1, 5, 2, 4 | 25, 2, 1, 23, 2, 1, 3, 2, 21, 2 |
+| observed | 24, 3, 2, 0, 3, 2, 2, 1, 25, 1 | 3, 1, 4, 5, 4, 1, 4, 4, 0, 3 | 1, 3, 1, 2, 2, 1, 22, 2, 2, 3 | 6, 3, 3, 5, 6, 3, 5, 2, 4, 0 |
+| locked | 1, 3, 6, 0, 2, 5, 2, 2, 1, 1 | 0, 1, 1, 4, 3, 3, 2, 2, 0, 3 | 2, 0, 2, 2, 3, 4, 4, 1, 2, 2 | 2, 5, 1, 1, 2, 2, 0, 21, 1, 3 |
 
-**The counts do not measure the arms.** They cluster by recording, not by arm:
-- In the accepted run, 24 of the observed arm's 33 come from rec0, and all 24 sent one and the same alternative
-  sequence of orders (`runs.jsonl`).
-- In the rejected run, 25 of the plain arm's 34 come from rec3, 22 of them with one alternative sequence.
+- **Nearly every recording has a differing replay, in every arm.** The three intervals overlap, so this run does
+  not tell the arms apart by that share. It does not measure the observer's or the lock's effect on it.
+- **The counts of differing replays cluster by recording.** A few recordings have 21 to 25 differing replays,
+  and the rest 0 to 6 each. In `runs.jsonl.gz`, the differing replays of each such recording sent one and the
+  same alternative sequence of orders, with two exceptions (plain rec30: 24 of 25; locked rec37: 20 of 21).
 
-So an arm's count mostly shows whether one of its 4 recordings caught a startup whose order its replays seldom
-repeat. The arms also ran one after another, in blocks of about 7 s after the VM booted, so arm and time are
-confounded. Neither run measures the observer's or the lock's effect on the rate. Slice 3's rate moved as well:
-record-replay's README reports 5 of 100 differing in its accepted run and 50 in an earlier one.
+  | arm | recordings with 21 or more | their differing replays | the other recordings' differing replays |
+  |---|---|---|---|
+  | plain | 5 | 117 | 91 in 35 |
+  | observed | 3 | 71 | 97 in 37 |
+  | locked | 1 | 21 | 81 in 39 |
 
-**What holds in both runs:**
-- **Every difference the observer saw has a source.** No replay of either run was labelled mixed or
-  unattributed. In each differing connection of the observed and locked arms, the M or the generator state
-  differs from the recording at P or at S, as Method's account says it must.
-- **Almost all are draws.** Every differing observed or locked replay but one per run is labelled draws: the same
-  M as recorded, with its generator at another position. The one in each run is an observed replay labelled
-  thread.
-  - In the accepted run's observed arm, 403 of the 416 differing connections were draws at both points.
-  - The other 13 had another M: 12 at both points, and 1 at S only. All 13 fall in the one replay labelled
-    thread, since no replay is mixed.
-- **The lock does not remove the differences.** With the connection loop held on one OS thread, 3 and 9 replays
-  still differed, all of them draws: one M, at another position of its stream.
+  So an arm's count of differing replays depends mostly on how many of its recordings caught a startup order
+  that its replays seldom repeat.
+- **Every difference the observer saw has a source.** No replay was labelled mixed or unattributed. In each
+  differing connection of the observed and locked arms, the M or the generator state differs from the
+  recording at P or at S, as Method's account says it must.
+- **Almost all are draws**: the same M as recorded, with its generator at another position.
+  - Every differing replay of the locked arm, and 163 of the observed arm's 168, is labelled draws. The other 5
+    observed replays are labelled thread.
+  - Of the observed arm's 2,052 differing connections, 2,000 were draws at both points.
+  - The other 52 had another M: 49 at both points, and 3 at S only. All 52 fall in the 5 replays labelled thread,
+    since no replay is mixed.
+- **The lock does not remove the differences.** With the connection loop held on one OS thread, 35 of 40
+  recordings still had a differing replay. All 1,263 differing connections were on the recorded M at both
+  points, with its generator at another position.
 - **Each arm's replays sent their parameters in 5 distinct orders.** No replay left a clock value or random byte
   of its log unread.
-- **Another draw does not always give another order.** In the accepted run, these connections kept the recorded
-  order although a state differed:
+- **Another draw does not always give another order.** These connections kept the recorded order although a
+  state differed:
 
   | arm | connections, M as recorded | connections, M differs |
   |---|---|---|
-  | observed | 109 | 3 |
-  | locked | 11 | none |
+  | observed | 608 | 27 (26 at both points, 1 at S only) |
+  | locked | 328 | none |
 
 ### Job 2: a log per load client, 16 requests in flight
 
 | arm | identical replays (of 50) | differing responses per replay (of 1,000) | creates identical but for `seq` (of 35,600) | databases identical but for `seq` (of 50) | most in flight, load tool / service |
 |---|---|---|---|---|---|
 | keyed-c1 | 50 | 0, 0, 0 | 35,600 | 50 (50 identical whole) | 1 / 1 |
-| global-c16 | 0 | 995, 998, 999 | 52 | 0 | 16 / 16 |
-| keyed-c16 | 0 | 991, 996, 999 | 7,562 | 0 | 16 / 16 |
-| keyed-c16-system | 0 | 977, 987, 995 | 35,600 | 50 | 16 / 16 |
+| global-c16 | 0 | 996, 998, 999 | 45 | 0 | 16 / 16 |
+| keyed-c16 | 0 | 989, 996, 999 | 7,659 | 0 | 16 / 16 |
+| keyed-c16-system | 0 | 979, 987, 997 | 35,600 | 50 | 16 / 16 |
 
-The rejected run agrees closely:
-- The identical replays and the databases identical but for `seq` match in every arm.
-- The creates identical but for `seq` were 32 in global-c16 and 7,464 in keyed-c16, against 52 and 7,562.
-- Its differing responses per replay lie within 976 to 999 in every arm at 16 in flight.
-
-No response's status differed from the recording in any arm. Each replay made 1,000 requests: 712 creates, 199
-recent-order reads and 89 totals reads (`requests_file` in `vm/bench.py`, seed 20261124).
+All 52 runs of each arm with 16 clients had 16 in flight at both ends (`runs.jsonl.gz`). No response's status
+differed from the recording in any arm. Each replay made 1,000 requests: 712 creates, 199 recent-order reads
+and 89 totals reads (`requests_file` in `vm/bench.py`, seed 20261124).
 
 - **One global log at 16 in flight (global-c16)** hands recorded values to other requests. Across the 35,600
   creates:
 
   | field | creates in which it differs |
   |---|---|
-  | `seq` | moved in 35,102 |
-  | `order_id` | moved in 35,085 |
-  | `quote_id` | moved in 34,851 |
-  | `quoted_at` | moved in 34,851 |
-  | `unit_cents` | moved in 34,812 |
-  | `total_cents` | new in 21,115, moved in 13,697 |
-  | `created_at` | new in 20,680, moved in 14,669 |
-  | `warehouse` | changed in 28,007 |
+  | `seq` | moved in 35,066 |
+  | `order_id` | moved in 35,056 |
+  | `quote_id` | moved in 34,862 |
+  | `quoted_at` | moved in 34,862 |
+  | `unit_cents` | moved in 34,821 |
+  | `total_cents` | new in 20,873, moved in 13,948 |
+  | `created_at` | new in 20,741, moved in 14,607 |
+  | `warehouse` | changed in 28,036 |
 
   `customer`, `item` and `qty` were the same in all of them.
 - **A log per client (keyed-c16)** puts every field taken from the clock or from a read of random bytes back
   where it was recorded.
   `order_id`, `quote_id`, `unit_cents`, `total_cents`, `created_at` and `quoted_at` were the same in all 35,600
   creates. Only two fields still differ:
-  - `seq` moved in 35,112;
-  - `warehouse` changed in 28,038. That is the value `random.choice` draws from the one Mersenne Twister every
+  - `seq` moved in 35,094;
+  - `warehouse` changed in 27,941. That is the value `random.choice` draws from the one Mersenne Twister every
     thread shares, which the per-client log does not reach.
 - **With the warehouse from `random.SystemRandom` (keyed-c16-system):**
-  - Every create was identical but for `seq` (moved in 35,032).
+  - Every create was identical but for `seq` (moved in 35,047).
   - Every one of the 50 databases was identical to its recording as a set of rows without `seq`.
   - Still, no replay was identical. Over the 50 replays these reads differed:
-    - 9,857 of the 9,950 recent-order reads;
+    - 9,873 of the 9,950 recent-order reads;
     - all 4,450 totals reads.
 
     Both reads depend on the order in which the 16 clients' inserts reach the database. That this order causes
-    the differences is inferred from it; the comparison does not classify the cause.
+    the differences is inferred from it; the comparison does not classify the cause. The other two arms at 16
+    clients differed in nearly as many: 9,869 and 4,449 in global-c16, 9,863 and 4,450 in keyed-c16.
 - **The keyed reads.** A load run made these reads under the client keys:
   - keyed-c1 and keyed-c16: 2,424 each;
-  - keyed-c16-system: 3,533 to 3,537, which includes the `getrandom` reads that `SystemRandom` adds.
+  - keyed-c16-system: 3,515 to 3,559, which includes the `getrandom` reads that `SystemRandom` adds.
 
 ### Run conditions
 
-- **Code.** `host.txt` records 0 uncommitted changes and the source hash `8f16e3a8…0db381`. The guest's
-  hash was the same before and after the bench.
-- **The quick run.** Its `host.txt`, in the git-ignored `results-quick/`, recorded commit cab0813 with 7 uncommitted changes.
-  - The run's files were committed after it as b2828cf.
-  - Its source hash and the guest's hash before and after were `8f16e3a8…0db381`, the same as the full runs'.
-  - cab0813 and b2828cf were later rewritten, with the same trees, as 035487a and 5e0aa95. The rewrite only
-    changed a merge commit's message.
-  - The one commit after that, 68db571, changed only this README.
-  - None of the quick run's figures is used here.
+- **Code** (`host.txt`): commit ed903c5, 0 uncommitted changes, and the source hash `10773f60…776e0aa5`. The
+  guest's hash was the same before and after the bench. The census helper the run used has SHA-256
+  `4a788abc…`.
 - **Software** (`versions.txt`): Ubuntu 26.04.1, Linux 7.0.0-38, Go 1.26.8, Python 3.14.4, PostgreSQL 18.6.
   The guest's UTC offset was +0000.
+- **The guest** (`versions.txt`, `console.log`):
+  - `systemctl is-enabled` reported all three upgrade units masked, and `provision.sh` wrote no notes.
+  - The one unattended upgrade listed is the one the failed run's VM stop cut short: started 2026-11-27 12:45:17
+    UTC, 52 packages planned, 30 installed.
+  - The guard's three readings were the same at the bench's start and end: boot id `0efffa3f…`, PostgreSQL
+    started at 13:37:56 UTC, and dpkg's database with SHA-256 `ddd01f2c…`.
 - **Power and sleep** (`host.txt`): mains power at start and end, and no host sleep.
+  - The host was on battery when the run's turn came. The run started only after 300 s of continuous mains
+    power, from 14:32:50 to 14:37:51. That is from the power samples of the script that started `run.sh`, kept
+    in the scratch directory outside the run's output.
 - **Lima** (`host.txt`): no Lima machine other than this slice's was running at start or end.
 - **Census** (`host.txt`): the verdict was pass.
-  - 15 samples, none failed.
+  - 33 samples, none failed.
   - 3 other virtual machines, all running at the start, and none new.
-  - The others together used at most 0.114 core (10:52:30 to 10:52:46), against the 0.25 core limit, and 0.104
-    core on average.
-  - The census helper the run used has SHA-256 `389e3222…`. Main's helper later gained a comma-separated list of
-    machines. `../lib/test-vm-census.sh` pins its single-machine samples, reasons and report, byte for byte, to
-    those of this helper as at commit 24646ee.
+  - The others together used at most 0.113 core (14:38:02 to 14:38:18), against the 0.25 core limit, and 0.097
+    core on average over 480 s.
 - **Swap**, from two readings of `sysctl vm.swapusage`, just before and just after the run, kept in the scratch
-  directory outside the run's output: 25,333.94 MiB used of 26,624.00 MiB at both.
+  directory outside the run's output: 25,034.06 MiB used of 26,624.00 MiB before, and 25,002.06 MiB after.
 - **Host load**, from the coordinator's 15 s sampler of the load average. Its samples are kept in the
   coordinator's scratch directory outside the run's output.
 
-  | run | samples | 1-minute min | 1-minute median | 1-minute max |
+  | window | samples | 1-minute min | 1-minute median | 1-minute max |
   |---|---|---|---|---|
-  | rejected (10:47:21 to 10:50:14) | 12 | 6.26 | 7.05 | 7.95 |
-  | accepted (10:51:11 to 10:54:20) | 13 | 5.27 | 5.93 | 7.42 |
+  | the mains wait (14:32:50 to 14:37:51) | 20 | 4.09 | 5.02 | 6.99 |
+  | the run (14:38:01 to 14:45:52) | 31 | 3.87 | 4.96 | 5.90 |
 
-  - **The load predates both runs.** The first sample, 5 s into the rejected run, gives a 15-minute average of
-    6.81.
-  - **Other work ran during the accepted run.** From 10:52:12 to 10:52:57, the 1-minute average rose from 5.60
-    to 7.42. Over that time, the run's VM used a steady 1.25 to 1.33 cores (`host.txt`, census
-    intervals). That points to other host work during the global-c16 arm and the start of keyed-c16.
-  - **The repeat was not run on a quieter host.**
-  - These figures include the run's own load. Its VM used:
-    - 1.05 to 1.35 cores in each census interval while the bench ran;
-    - 0.10 core in the last interval, 10:54:03 to 10:54:20, after the bench had finished.
+  - The run's first sample gives a 15-minute average of 4.89, and its highest 1-minute average came at 14:39:58,
+    during Job 1.
+  - These figures include the run's own load. Its VM used, in each census interval:
+    - 1.08 to 1.18 cores during Job 1, up to 14:43:46;
+    - 1.43 to 1.51 cores during Job 2, from 14:43:47;
+    - 0.75 core in the last interval, 14:45:35 to 14:45:52, in which the bench finished.
   - The census counts only the other virtual machines. These results cannot split the rest of the host's work
     from the run's own.
-- **The rejected run.** The first full run, at the same commit from 10:47:21 to 10:50:14, passed every check.
-  - It is kept unchanged in `rejected/20261127-104721-host-tests-beside-run/`, with its reason in `REASON.txt`.
-  - The reason: another measurement's offline test suites ran on the host from 10:47:12 to about 10:49:33. That
-    window is from the coordinator's report of those tests. It covers the run's three startup arms and its first
-    three load arms.
-  - Its Job 2 figures agree closely with the accepted run's, and its Job 1 counts differ (above).
-  - The accepted run is its repeat, made at once.
 
 ## How to run
 
