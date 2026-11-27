@@ -218,7 +218,10 @@ VMS_START=$(machines || true)
 # The tracked files go to ~/ff/code with no extended attributes, macOS
 # metadata or host owner names; the same hash is then taken over the copies:
 # what runs is what was hashed.
-in_vm 'rm -rf ~/ff/code && mkdir -p ~/ff/code'
+# The old copy is removed as root, so that a file root left in it on an earlier
+# run (bytecode of the provisioning's Python, before it ran with -B) cannot stop
+# a run on a reused VM.
+in_vm 'sudo -n rm -rf ~/ff/code && mkdir -p ~/ff/code'
 tracked | (cd "$HERE" && COPYFILE_DISABLE=1 tar --null -T - --no-xattrs --no-mac-metadata --no-acls \
   --uid 0 --gid 0 --uname root --gname root -cf -) | in_vm 'tar -xf - -C ~/ff/code'
 guest_hash() { tracked | in_vm 'cd ~/ff/code && xargs -0 sha256sum | sha256sum | cut -d" " -f1'; }
