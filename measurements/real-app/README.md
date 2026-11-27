@@ -1526,8 +1526,8 @@ database, and what each further copy costs.
 
 ### Running it
 
-`./run.sh --stage b [--quick] [--servers LIST] [--profile DIR]` runs it the way stage A
-runs, with these differences:
+`./run.sh --stage b [--quick] [--servers LIST] [--boot-diag] [--profile DIR]` runs it
+the way stage A runs, with these differences:
 
 - the VM is `mf-real-app-b` with its data disk `mf-real-app-b-data`, made from the
   same `lima.yaml` (4 CPUs) with 12 GiB in place of its 8 GiB: `run.sh` sets the memory
@@ -1546,6 +1546,10 @@ runs, with these differences:
   methods (`cold`, `criu`, `fc`, `fc_both`, separated by commas), so that a quick run
   can be split to stay short; `host.txt` records the list (`server methods:`). `run.sh`
   refuses it for a full run, for stage A and with any other name;
+- `--boot-diag` runs [the boot diagnostic](#stage-bs-boot-diagnostic) in place of the
+  measurement: always a quick run, refused for stage A, with `--servers` and with a
+  fault; an accepted one stays in its private folder, never in `results/`, the sample's
+  too. `host.txt` records `boot diagnostic: yes` (`no` for every other stage B run);
 - after stage A's setup, `guest/setup-b.sh` installs, in its own window with the route
   open (marker `/var/lib/mf/setup-b-v4`): the PostgreSQL driver for Python that slice
   1's code uses, CRIU with iptables (its network lock), Firecracker and its kernel (see
@@ -1989,6 +1993,56 @@ once, as one snapshot of a microVM that runs both.
   (nested virtualization not offered), the `fc` and `fc_both` pairs are reported among
   the methods that made no copy, with that reason and `test -c /dev/kvm`.
 
+### Stage B's boot diagnostic
+
+A diagnostic, never a measured run, to tell apart what slows the `fc_both` source's
+boot (see [Stage B's sizes](#stage-bs-sizes)): microVM sources of several sizes booted
+one at a time, with no forks and no sign-in. `./run.sh --stage b --boot-diag` starts it
+(see [Running it](#running-it)); the stage gets `MF_BOOT_DIAG=1` and runs `BootDiag` in
+`guest/stage_b.py`, which refuses it for a full run and with `MF_SERVERS` or `MF_FAULT`.
+
+- **Phases.** Stage B's phases up to the process source, as in a quick run, then
+  `bootdiag`. It needs `/dev/kvm` (`diag_kvm`; without it the stage ends). Each microVM
+  server's drives are built once (`fcdiag1` for `fc`, `fcdiag2` for `fc_both`, in the
+  application's folder), and each boot starts from reflinks of them in its own folder,
+  so that no boot reads what an earlier one wrote. The scrub removes those folders.
+- **Arms** (`DIAG_ARMS`). `fc_both` at 1024, 2048 and 3108 MiB; `fc` (the application
+  alone, its database the process source's) at 3108 MiB, which separates the size from
+  what the microVM runs; and `fc_both` at 3108 MiB on huge pages. The vCPUs are those of
+  [Stage B's sizes](#stage-bs-sizes). Each arm boots twice (`DIAG_REPEATS`), the ten
+  boots in an order shuffled for each run (`diag_plan`), so that no arm always boots
+  first or after the same one; the `diag_plan` sample records the order.
+- **One microVM at a time.** Before each boot, `diag_one_microvm` requires no
+  Firecracker process in the VM (a failure ends the stage), and each boot's microVM is
+  stopped, and its folder removed, before the next starts.
+- **The cap.** Each boot waits for its ready page at most `DIAG_READY_S` (180 s) from
+  Firecracker's start; one that does not answer by then is recorded not ready, with how
+  the wait went.
+- **Huge pages.** Firecracker v1.18.0 takes `huge_pages: "2M"` on aarch64 and backs the
+  guest's memory with 2 MiB hugetlbfs pages, which must be reserved before it starts.
+  The huge arm compacts the VM's memory and sets `vm.nr_hugepages` to the pages it needs
+  (1554 for 3108 MiB) just before its boot, and back to 0 after it; no other arm touches
+  the pool. When the pool holds fewer, or the default huge page is not 2 MiB, that boot
+  does not start.
+- **The record.** One `diag_boot` sample per boot, numbers only, every key always there
+  (-1 for what was not read): the boot's number, arm, repeat, server, memory, huge pages
+  and vCPUs; whether it booted, or why not (`boot_error`, `BOOT_ERRORS`: 1 its huge pages
+  could not be reserved, 2 a step before Firecracker's start failed, with the traceback
+  in the private notes); whether it was ready and the ms to it, and how the wait went;
+  from the guest kernel's stamped console lines, the ms from its first line to its first
+  `smp: Brought up`, its first clocksource switch, its first `Run … as init process` and
+  its last ext4 mount of a drive other than the root (`smp_ms`, `clocksource_ms`,
+  `init_ms`, `last_mount_ms`), with the count of those mounts and the memory the guest
+  kernel reports available and in all; the median of the guest's steal over its
+  procstate lines; this VM's steal median over its reads every 2 s and its available
+  memory at the start and at its lowest; Firecracker's ticks and major faults over the
+  boot and its threads by state at the end; and for the huge arm the pages needed, held
+  and their size. `summary.md` gives the plan, a row per boot in the order they ran and
+  the checks. The consoles (`fc-diag<n>.log`) stay in the private notes.
+- **Its size.** At most one microVM runs, of up to 3108 MiB (as huge pages for the huge
+  arm), beside the process source; the run lasts the phases up to the source and ten
+  boots of at most 180 s each with their setup.
+
 ### Neon
 
 The `neon` pairs fork the database by slice 1's Neon method: a branch of a timeline in
@@ -2328,7 +2382,18 @@ database does not answer fails `copy_own_database`, keeps its sample, and the pa
 on; a live cluster that does not answer fails `no_maintenance` with its state, and the
 pairs it ends are not forked. The microVM's init runs its
 own lines against stand-ins for `python3` and `sleep`: a quick run's configuration
-drive starts the procstate loop, a full run's does not. The fixed-string vocabulary test also takes the command
+drive starts the procstate loop, a full run's does not. For the
+[boot diagnostic](#stage-bs-boot-diagnostic), `BootDiagnosticRecords` proves the plan
+(each arm twice, in an order the seed shuffles), that only the huge arm asks Firecracker
+for huge pages, the milestones read from a console (first or last stamped line, an
+unstamped one ignored), the guest's steal, this VM's reads and the huge page pool's
+writes; `BootDiagnosticRun` runs `phase_bootdiag` with Firecracker, the namespaces and
+this VM stood in for: one microVM at a time, each stopped before the next and the
+diagnostic stopped when one is found running, each wait bounded by the cap and a late
+boot recorded not ready, every record whole whether the boot was ready, late, refused
+or short of huge pages, the pool reserved and released by the huge arm alone, the
+stage's refusals of `MF_BOOT_DIAG`, and the scrub removing the drive folders. The
+summary tests run `summary_diag` too. The fixed-string vocabulary test also takes the command
 of each step of `setup-neon.sh` (what a failed setup reports) and every line
 `net.sh check` prints, the Docker probes included, which run only once the Neon setup
 has built its compute image, and the keys of every set of facts given to a stage B
@@ -2407,7 +2472,9 @@ Neon stack file sets up again), slice 1's code copied in with its hash
 recorded, stage B's scrub (and not stage A's), the refusals when slice 1's code cannot
 be read, has another hash or setup fails, an unknown fault, the three faults rejected,
 `--servers` reaching the stage and `host.txt` and refused for a full run, for stage A
-and with an unknown name, and an interrupt that stops stage B's unit, runs its scrub
+and with an unknown name, `--boot-diag` running quick, reaching the stage and `host.txt`
+and kept out of `results/`, and refused for stage A, with `--servers` and with a fault,
+and an interrupt that stops stage B's unit, runs its scrub
 and then stops the VM. Its stand-ins for `lsof`, `ps`, `limactl list` and the census's
 clock (perl's, 30 s per sample) prove the census: a sample before the VM starts, one
 with every machine sample and one at the end, the run's VM found by its disk;

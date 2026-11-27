@@ -4239,7 +4239,8 @@ def stage_b_literals():
     and the method and mode names samples carry, and every string of the lines stage B
     adds to versions.txt."""
     tree = ast.parse(SRC)
-    out = [n.value for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name in ("summary_b", "write_versions")
+    out = [n.value for f in ast.walk(tree)
+           if isinstance(f, ast.FunctionDef) and f.name in ("summary_b", "summary_diag", "write_versions")
            for n in ast.walk(f) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
     out += [s for c in calls(tree, "say") for a in c.args for s in text_of(a)]
     for c in calls(tree, "check", "sample", "drop_server", "drop_pairs"):
@@ -4255,7 +4256,7 @@ def stage_b_literals():
     out += [k for facts in fact_sets() for k in facts]
     out += [k for _, _, keys in splatted_sources(SRC) if isinstance(keys, list) for k in keys]
     out += [B.public_reason(None), B.public_reason("unknown"), B.public_statement(None), B.public_statement("x y")]
-    out += list(B.CHECK_IDS_B)
+    out += list(B.CHECK_IDS_DIAG)
     return out
 
 
@@ -4284,7 +4285,7 @@ def fact_sets():
             B.fork_facts(set(), set(), set(), [], []), B.reflinked("btrfs", 0, 0)[1], B.own_drives([], "/", [])[1],
             B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1], B.buffers_facts(0, 0)[1],
             B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
-            B.Traced(None).failed(OSError()).facts, B.ready_facts())
+            B.Traced(None).failed(OSError()).facts, B.ready_facts(), B.diag_facts())
 
 
 # A facts source given to check() or sample() that is no call of fact_sets(), and the
@@ -4595,6 +4596,338 @@ class StuckDatabase(unittest.TestCase):
                 self.assertEqual(got, [5] if line in bad else [])
 
 
+def diag_state_line(steal):
+    return " ".join([procstate.PREFIX] + [f"{k}={steal if k == 'cpu_steal' else 0}" for k in procstate.STATE_KEYS])
+
+
+# A microVM's console as the boot diagnostic reads it: the guest kernel's stamped lines,
+# procstate's lines (unstamped), and Firecracker's own log lines.
+DIAG_CONSOLE = "\n".join([
+    "2026-11-27T10:00:00.000000000 [anonymous-instance:main] Running Firecracker v1.18.0",
+    "[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x000f0510]",
+    "[    0.000000] Memory: 3012345K/3182592K available (12345K kernel code, 2345K rwdata)",
+    "[    0.412345] smp: Brought up 1 node, 2 CPUs",
+    "[    1.900000] clocksource: Switched to clocksource arch_sys_counter",
+    "[    6.250000] Run /sbin/mf-fc-boot as init process",
+    "[    6.400000] EXT4-fs (vda): mounted filesystem with ordered data mode. Quota mode: none.",
+    "[    7.000000] EXT4-fs (vdb): mounted filesystem without journal. Quota mode: none.",
+    diag_state_line(40),
+    "[   12.500000] EXT4-fs (vdc): mounted filesystem with ordered data mode. Quota mode: none.",
+    diag_state_line(-1),
+    "[   13.250000] EXT4-fs (vdd): mounted filesystem with ordered data mode. Quota mode: none.",
+    "[   14.000000] smp: Brought up 1 node, 2 CPUs",
+    diag_state_line(90),
+    diag_state_line(60)]) + "\n"
+
+DIAG_FIELDS = ("boot", "arm", "rep", "server", "mem_mib", "huge_pages", "vcpus", "booted", "boot_error", "ready",
+               "ready_ms", "attempts", "waited_ms", "vm_running", "smp_ms", "clocksource_ms", "init_ms", "last_mount_ms",
+               "guest_mounts", "guest_mem_available_kib", "guest_mem_total_kib", "guest_steal_median",
+               "guest_steal_lines", "vm_steal_median", "vm_steal_reads", "vm_memavailable_start_mib",
+               "vm_memavailable_low_mib", "fc_ticks", "fc_majflt", "huge_needed", "huge_reserved", "huge_size_kib")
+
+
+class BootDiagnosticRecords(unittest.TestCase):
+    """The boot diagnostic's plan and what it reads (README.md, Stage B's boot diagnostic)."""
+
+    def test_each_arm_boots_twice_in_an_order_the_seed_shuffles(self):
+        every = sorted((a, r) for a in range(len(B.DIAG_ARMS)) for r in (1, 2))
+        orders = set()
+        for seed in range(20):
+            plan = B.diag_plan(B.random.Random(seed))
+            self.assertEqual(sorted(plan), every)
+            orders.add(tuple(plan))
+        self.assertGreater(len(orders), 10)
+        self.assertGreater(len({o[0][0] for o in orders}), 1)   # no arm always boots first
+        self.assertIsInstance(B.BootDiag.__new__(B.BootDiag), B.StageB)
+
+    def test_the_arms_are_the_ones_asked_for_each_a_size_huge_pages_allow(self):
+        self.assertEqual(B.DIAG_ARMS, (("fc_both", 1024, 0), ("fc_both", 2048, 0), ("fc_both", 3108, 0),
+                                       ("fc", 3108, 0), ("fc_both", 3108, 1)))
+        self.assertEqual((B.DIAG_REPEATS, B.DIAG_READY_S), (2, 180))
+        for _, mib, _ in B.DIAG_ARMS:
+            self.assertEqual(mib * 1024 % B.HUGE_PAGE_KIB, 0)   # Firecracker refuses others on huge pages
+
+    def test_only_the_huge_arm_asks_firecracker_for_huge_pages(self):
+        plain = B.fc_config("fc_both", 2, 3108)["machine-config"]
+        self.assertEqual(plain, {"vcpu_count": 2, "mem_size_mib": 3108})
+        self.assertEqual(B.fc_config("fc_both", 2, 3108, huge_pages=1)["machine-config"],
+                         {**plain, "huge_pages": "2M"})
+
+    def test_the_milestones_are_the_first_or_last_stamped_line_of_each(self):
+        got = B.boot_milestones(DIAG_CONSOLE)
+        self.assertEqual(got, {"smp_ms": 412, "clocksource_ms": 1900, "init_ms": 6250, "last_mount_ms": 13250,
+                               "guest_mounts": 3, "guest_mem_available_kib": 3012345, "guest_mem_total_kib": 3182592})
+        self.assertEqual(set(B.boot_milestones("").values()), {-1, 0})
+        self.assertEqual(B.boot_milestones("")["guest_mounts"], 0)
+        # An unstamped line saying the same is not the kernel's.
+        self.assertEqual(B.boot_milestones("smp: Brought up 1 node, 2 CPUs\n")["smp_ms"], -1)
+
+    def test_the_guest_steal_is_the_median_of_the_lines_that_read_it(self):
+        self.assertEqual(B.guest_steal(DIAG_CONSOLE), {"guest_steal_median": 60, "guest_steal_lines": 3})
+        self.assertEqual(B.guest_steal(""), {"guest_steal_median": -1, "guest_steal_lines": 0})
+
+    def fake_proc(self, steal, avail_kib, pool=0):
+        root = tempfile.mkdtemp(prefix="mf-diag-proc.")
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(os.path.join(root, "sys", "vm"))
+        self.write_proc(root, steal, avail_kib, pool)
+        return root
+
+    @staticmethod
+    def write_proc(root, steal, avail_kib, pool=0):
+        with open(os.path.join(root, "stat"), "w") as f:
+            f.write(f"cpu  10 0 5 100 7 0 0 {steal} 0 0\ncpu0 1 0 1 1 1 0 0 1 0 0\n")
+        with open(os.path.join(root, "meminfo"), "w") as f:
+            f.write(f"MemTotal: 12000000 kB\nMemAvailable: {avail_kib} kB\nHugePages_Total: {pool}\n"
+                    "Hugepagesize: 2048 kB\n")
+
+    def test_the_vm_sampler_reads_the_steal_between_reads_and_the_available_memory(self):
+        root = self.fake_proc(100, 9 * 2**20)
+        s = B.VmSampler(proc=root)
+        s.before = B.procstate.read_cpu(os.path.join(root, "stat"))
+        self.write_proc(root, 130, 8 * 2**20)
+        s.read()
+        self.write_proc(root, 135, 7 * 2**20)
+        s.read()
+        self.assertEqual((s.steal, s.mem), ([30, 5], [8192, 7168]))
+        s.stop()   # never started: nothing to wait for
+
+    def test_the_huge_pool_is_compacted_for_before_it_is_set_and_read_back(self):
+        root = self.fake_proc(0, 0, pool=1554)
+        self.assertEqual(B.huge_pool(1554, proc=root), 1554)
+        with open(os.path.join(root, "sys", "vm", "nr_hugepages")) as f:
+            self.assertEqual(f.read(), "1554")
+        with open(os.path.join(root, "sys", "vm", "compact_memory")) as f:
+            self.assertEqual(f.read(), "1")
+        os.unlink(os.path.join(root, "sys", "vm", "compact_memory"))
+        B.huge_pool(0, proc=root)
+        self.assertFalse(os.path.exists(os.path.join(root, "sys", "vm", "compact_memory")))   # a release
+        self.assertEqual(B.meminfo_value("Hugepagesize", os.path.join(root, "meminfo")), 2048)
+        self.assertEqual(B.meminfo_value("Absent", os.path.join(root, "meminfo")), -1)
+
+
+class BootDiagnosticRun(unittest.TestCase):
+    """BootDiag's boots, with this VM, the namespaces and Firecracker stood in for: one
+    microVM at a time, each waited for at most DIAG_READY_S, each record whole."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="mf-diag-run.")
+        self.addCleanup(shutil.rmtree, self.root)
+        self.events, self.configs, self.deadlines, self.pool_calls = [], [], [], []
+        self.running = 0          # Firecracker processes this VM has
+        self.outcomes = []        # per boot that starts: "ready" or "late"
+        self.refuse = 0           # how many of the next boots Firecracker refuses
+        self.pool_gives = None    # what huge_pool gives for a reservation (None: what is asked)
+        self.page_kib = 2048
+        bd = self.bd = B.BootDiag.__new__(B.BootDiag)
+        bd.prof = types.SimpleNamespace(app_root=os.path.join(self.root, "app"))
+        os.makedirs(bd.prof.app_root)
+        bd.private = os.path.join(self.root, "private")
+        os.makedirs(bd.private)
+        bd.sources, bd.samples, bd.checks, bd.mode = {}, [], [], "quick"
+        bd.rng = B.random.Random(7)
+        bd.open_source_ns = lambda src: self.events.append(("ns", src.ns))
+        bd.build_source_drives = lambda server, d: self.events.append(("built", server)) or 0
+        bd.source_vm = self.source_vm
+        bd.wait_ready_at = self.wait_ready_at
+        bd.stop_source = self.stop_source
+        exists = os.path.exists
+        for target, name, value in (
+                (B, "processes", lambda: [(4242, "firecracker", 0)] * self.running),
+                (B, "run", lambda cmd, **k: self.events.append(("run", cmd[0]))),
+                (B, "in_netns", lambda ns: contextlib.nullcontext()),
+                (B, "meminfo_available", lambda path="/proc/meminfo": 9000 * 2**20),
+                (B, "meminfo_value", lambda key, path="/proc/meminfo": self.page_kib),
+                (B, "huge_pool", self.huge_pool),
+                (B, "VmSampler", FakeSampler),
+                (B, "fc_read", lambda pid: (10, 1, ["S", "S", "R"])),
+                (B, "note", lambda *a: None),
+                (B, "say", lambda *a: None),
+                (B.mf, "say", lambda *a: None),
+                (B, "FC_RUN", os.path.join(self.root, "run")),
+                (B.os.path, "exists", lambda p: p == "/dev/kvm" or exists(p))):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def source_vm(self, src, config, console):
+        if self.refuse:
+            self.refuse -= 1
+            raise RuntimeError("Firecracker refused its configuration")
+        self.configs.append(config)
+        with open(console, "w") as f:
+            f.write(DIAG_CONSOLE)
+        src.vm = FakeVM(self)
+
+    def wait_ready_at(self, vm, deadline):
+        self.deadlines.append((time.monotonic(), deadline))
+        if self.outcomes.pop(0) == "late":
+            raise B.NotReady("not ready", B.ready_facts(attempts=9, answered=0, waited_ms=180000))
+        return deadline - B.DIAG_READY_S + 4.2
+
+    def stop_source(self, src):
+        """As StageB.stop_source: the microVM stopped and the source's folder removed."""
+        self.events.append(("stop", src.server))
+        if src.vm is not None and src.vm.pid:
+            self.running -= 1
+        shutil.rmtree(src.dir, ignore_errors=True)
+
+    def huge_pool(self, pages, proc="/proc"):
+        self.pool_calls.append(pages)
+        return pages if self.pool_gives is None or not pages else self.pool_gives
+
+    def boots(self):
+        return [s for s in self.bd.samples if s["kind"] == "diag_boot"]
+
+    def test_the_plan_runs_one_microvm_at_a_time_each_stopped_before_the_next(self):
+        self.outcomes = ["ready"] * 10
+        self.bd.phase_bootdiag()
+        plan = B.diag_plan(B.random.Random(7))
+        boots = self.boots()
+        self.assertEqual([(s["arm"] - 1, s["rep"]) for s in boots], plan)
+        self.assertEqual([s["server"] for s in boots], [B.DIAG_ARMS[a][0] for a, _ in plan])
+        self.assertEqual([c["machine-config"]["mem_size_mib"] for c in self.configs],
+                         [B.DIAG_ARMS[a][1] for a, _ in plan])
+        one = [c for c in self.bd.checks if c["check"] == "diag_one_microvm"]
+        self.assertEqual([(c["ok"], c["alive"]) for c in one], [(True, 0)] * 10)
+        starts_stops = [e[0] for e in self.events if e[0] in ("start", "stop")]
+        self.assertEqual(starts_stops, ["start", "stop"] * 10)
+        self.assertEqual([e for e in self.events if e[0] == "built"], [("built", "fc"), ("built", "fc_both")])
+        # The masters removed (each boot's folder goes with its stop_source, as the real one's does).
+        self.assertEqual(os.listdir(self.bd.prof.app_root), [])
+        self.assertEqual(self.bd.sources, {})
+        self.assertEqual(self.running, 0)
+        plan_rec = [s for s in self.bd.samples if s["kind"] == "diag_plan"]
+        self.assertEqual(plan_rec[0]["order"], " ".join(str(a + 1) for a, _ in plan))
+
+    def test_a_boot_while_a_microvm_runs_stops_the_diagnostic(self):
+        self.running = 1
+        with self.assertRaises(B.Abort):
+            self.bd.diag_boot(1, 0, 1, {"fc_both": self.root})
+        self.assertEqual(self.bd.checks[-1], {"check": "diag_one_microvm", "ok": False, "boot": 1, "alive": 1})
+        self.assertNotIn("start", [e[0] for e in self.events])
+
+    def test_each_boot_waits_at_most_the_cap_and_a_late_one_is_recorded_not_ready(self):
+        self.outcomes = ["late"]
+        before = time.monotonic()
+        self.bd.diag_boot(1, 2, 1, {"fc_both": self.root})
+        called, deadline = self.deadlines[0]
+        self.assertGreaterEqual(deadline, before + B.DIAG_READY_S)
+        self.assertLessEqual(deadline, called + B.DIAG_READY_S)
+        rec = self.boots()[0]
+        self.assertEqual((rec["booted"], rec["ready"], rec["ready_ms"], rec["waited_ms"], rec["attempts"]),
+                         (1, 0, -1, 180000, 9))
+        self.assertEqual(self.events[-1], ("stop", "fc_both"))
+
+    def test_every_record_holds_every_field_whatever_became_of_the_boot(self):
+        self.outcomes = ["ready", "late"]
+        self.bd.diag_boot(1, 0, 1, {"fc_both": self.root})
+        self.bd.diag_boot(2, 3, 1, {"fc": self.root})
+        self.refuse = 1
+        self.bd.diag_boot(3, 1, 1, {"fc_both": self.root})
+        self.pool_gives = 900
+        self.bd.diag_boot(4, 4, 1, {"fc_both": self.root})
+        recs = self.boots()
+        self.assertEqual(len(recs), 4)
+        for rec in recs:
+            self.assertEqual(set(rec), set(recs[0]))
+            self.assertLessEqual(set(DIAG_FIELDS) | {"kind"}, set(rec))
+            self.assertTrue(all(isinstance(v, (int, float)) or k in ("kind", "server") for k, v in rec.items()), rec)
+        ready, late, failed, short = recs
+        self.assertEqual({k: ready[k] for k in ("booted", "ready", "ready_ms", "smp_ms", "clocksource_ms", "init_ms",
+                                                "last_mount_ms", "guest_steal_median", "vm_steal_median",
+                                                "vm_memavailable_start_mib", "vm_memavailable_low_mib", "vcpus")},
+                         {"booted": 1, "ready": 1, "ready_ms": 4200.0, "smp_ms": 412, "clocksource_ms": 1900,
+                          "init_ms": 6250, "last_mount_ms": 13250, "guest_steal_median": 60, "vm_steal_median": 3,
+                          "vm_memavailable_start_mib": 9000, "vm_memavailable_low_mib": 8800,
+                          "vcpus": B.fc_machine("fc_both")[0]})
+        self.assertEqual((late["server"], late["ready"]), ("fc", 0))
+        self.assertEqual((failed["booted"], failed["boot_error"], failed["ready"], failed["smp_ms"]),
+                         (0, B.BOOT_ERRORS["start_failed"], 0, -1))
+        self.assertEqual((short["booted"], short["boot_error"], short["huge_needed"], short["huge_reserved"]),
+                         (0, B.BOOT_ERRORS["huge_pages_short"], 1554, 900))
+        self.assertEqual([e for e in self.events if e[0] == "stop"], [("stop", "fc_both"), ("stop", "fc"),
+                                                                       ("stop", "fc_both")])
+
+    def test_the_huge_arm_reserves_its_pages_and_releases_them_after(self):
+        self.outcomes = ["ready", "ready"]
+        self.bd.diag_boot(1, 4, 1, {"fc_both": self.root})
+        self.assertEqual(self.pool_calls, [1554, 0])
+        self.assertEqual(self.configs[-1]["machine-config"]["huge_pages"], "2M")
+        self.assertEqual(self.boots()[-1]["huge_reserved"], 1554)
+        self.bd.diag_boot(2, 2, 1, {"fc_both": self.root})
+        self.assertEqual(self.pool_calls, [1554, 0])   # no other arm touches the pool
+        self.assertNotIn("huge_pages", self.configs[-1]["machine-config"])
+
+    def test_a_huge_arm_without_its_pages_does_not_boot(self):
+        for label, gives, page_kib, calls_made in (("a short pool", 900, 2048, [1554, 0]),
+                                                   ("another page size", None, 1024, [0])):
+            with self.subTest(label):
+                self.pool_calls, self.pool_gives, self.page_kib = [], gives, page_kib
+                self.bd.diag_boot(1, 4, 1, {"fc_both": self.root})
+                rec = self.boots()[-1]
+                self.assertEqual((rec["booted"], rec["boot_error"], rec["huge_size_kib"]),
+                                 (0, B.BOOT_ERRORS["huge_pages_short"], page_kib))
+                self.assertEqual(self.pool_calls, calls_made)
+                self.assertNotIn("start", [e[0] for e in self.events])
+
+    def test_stage_b_refuses_the_diagnostic_but_for_a_plain_quick_run(self):
+        for label, mode, env in (("a full run", "full", {"MF_BOOT_DIAG": "1"}),
+                                 ("with servers", "quick", {"MF_BOOT_DIAG": "1", "MF_SERVERS": "fc"}),
+                                 ("with a fault", "quick", {"MF_BOOT_DIAG": "1", "MF_FAULT": "copy_left"}),
+                                 ("another value", "quick", {"MF_BOOT_DIAG": "yes"})):
+            with self.subTest(label), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(B.mf, "no_cores", lambda: None), \
+                    mock.patch.object(B.mf, "Profile", lambda d: self.fail("the run started")), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(B.main(["stage_b.py", "stage-b", "/data/profile/x", mode, "r1"]), 2)
+                self.assertIn("MF_BOOT_DIAG=1 is for a quick run", err.getvalue())
+
+    def test_the_scrub_removes_the_diagnostics_drive_folders(self):
+        removed = []
+        tree = {"/data/app": ["x"], "/data/app/x": ["golden", "fcdiag1", "fcdiag2", "fcsrc1", "fcdiagx"],
+                "/data/pg": []}
+        result = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(B, "run", lambda cmd, **k: result), \
+                mock.patch.object(B, "remove_tree", removed.append), \
+                mock.patch.object(B.shutil, "rmtree", lambda *a, **k: None), \
+                mock.patch.object(B.os.path, "isdir", lambda p: p in tree), \
+                mock.patch.object(B.os, "listdir", lambda p: tree[p]), \
+                mock.patch.object(B.mf, "scrub", lambda keep=None: 0), \
+                mock.patch.object(B.mf.Server, "pids", staticmethod(lambda: [])), \
+                mock.patch.object(B, "netns_list", lambda: []), \
+                mock.patch.object(B, "processes", lambda: []), \
+                mock.patch.object(B.appdata, "running", lambda: collections.Counter(containers=0)):
+            self.assertEqual(B.scrub(), 0)
+        self.assertEqual(removed, ["/data/app/x/fcdiag1", "/data/app/x/fcdiag2", "/data/app/x/fcsrc1"])
+
+
+class FakeVM:
+    """A started microVM as BootDiagnosticRun counts it: one Firecracker process."""
+
+    def __init__(self, test):
+        self.test, self.pid = test, None
+
+    def start(self, *args):
+        self.test.events.append(("start", args))
+        self.test.running += 1
+        self.pid = 4242
+
+    def alive(self):
+        return self.pid is not None
+
+
+class FakeSampler:
+    def __init__(self):
+        self.steal, self.mem = [3, 5], [8800, 8900]
+
+    def start(self):
+        return self
+
+    def stop(self):
+        pass
+
+
 class DatabaseConditions(test_stage.Machine):
     """Stage B's clusters are made as database-fork makes its own (README.md, Database
     conditions); stage A's are proved unchanged in test_stage.py."""
@@ -4607,38 +4940,60 @@ class DatabaseConditions(test_stage.Machine):
         self.assertEqual(settle, ["VACUUM (FREEZE, ANALYZE)", "CHECKPOINT"])
 
 
+def diag_summary_samples():
+    """The boot diagnostic's samples as BootDiag writes them: its plan, a boot that was
+    ready, one that was not and one whose huge pages could not be reserved."""
+    where = {"rep": 1, "server": "fc_both", "mem_mib": 3108, "vcpus": 2}
+    return [{"kind": "diag_plan", "boots": 10, "arms": 5, "repeats": 2, "cap_s": 180, "order": "3 1 5 2 4 4 1 2 3 5"},
+            {"kind": "diag_boot", "boot": 1, "arm": 3, "huge_pages": 0, **where,
+             **B.diag_facts(DIAG_CONSOLE, 4200.5, None, [3, 5], [9000, 8800], 9100, (10, 0, []), (90, 2, ["S", "R"]))},
+            {"kind": "diag_boot", "boot": 2, "arm": 3, "huge_pages": 0, **where,
+             **B.diag_facts(DIAG_CONSOLE, -1, B.ready_facts(attempts=9, waited_ms=180000))},
+            {"kind": "diag_boot", "boot": 3, "arm": 5, "huge_pages": 1, **where,
+             **B.diag_facts(wait={"vm_running": 0}, huge_needed=1554, huge_reserved=900, huge_size_kib=2048,
+                            boot_error=B.BOOT_ERRORS["huge_pages_short"])}]
+
+
+def diag_checks():
+    return [{"check": cid, "ok": i % 2 == 0, "boot": 1, "alive": 0} for i, cid in enumerate(B.CHECK_IDS_DIAG)]
+
+
 class Vocabulary(unittest.TestCase):
-    VARIANTS = (("every kind of sample", summary_samples, stage_b_checks, "full"),
-                ("no samples and no checks", list, list, "quick"))
+    # (what the variant holds, the summary writer, its samples, its checks, its arguments)
+    VARIANTS = (("every kind of sample", B.summary_b, summary_samples, stage_b_checks, ("full",)),
+                ("no samples and no checks", B.summary_b, list, list, ("quick",)),
+                ("every boot of the diagnostic", B.summary_diag, diag_summary_samples, diag_checks, ()),
+                ("a diagnostic with no samples and no checks", B.summary_diag, list, list, ()))
 
     def test_every_sentence_of_the_summary_is_in_the_vocabulary(self):
         root = tempfile.mkdtemp(prefix="mf-stage-b-summary.")
         self.addCleanup(shutil.rmtree, root)
-        for i, (_, samples, checks, mode) in enumerate(self.VARIANTS):
+        for i, (_, write, samples, checks, args) in enumerate(self.VARIANTS):
             with open(os.path.join(root, f"summary-{i}.md"), "w") as f:
-                f.write(B.summary_b(samples(), checks(), mode))
+                f.write(write(samples(), checks(), *args))
         rc, out = vocab_files(root)
         self.assertEqual(rc, 0, out)
 
-    def test_the_variants_run_every_line_of_the_summary_writer(self):
-        code = B.summary_b.__code__
-        codes = set(code_objects(code))
-        hit = set()
+    def test_the_variants_run_every_line_of_the_summary_writers(self):
+        for writer in (B.summary_b, B.summary_diag):
+            code = writer.__code__
+            codes = set(code_objects(code))
+            hit = set()
 
-        def tracer(frame, event, arg):
-            if frame.f_code not in codes:
-                return None
-            if event == "line":
-                hit.add(frame.f_lineno)
-            return tracer
-        old = sys.gettrace()
-        sys.settrace(tracer)
-        try:
-            for _, samples, checks, mode in self.VARIANTS:
-                B.summary_b(samples(), checks(), mode)
-        finally:
-            sys.settrace(old)
-        self.assertEqual(sorted(code_lines(code) - hit), [], "lines of summary_b no variant runs")
+            def tracer(frame, event, arg):
+                if frame.f_code not in codes:
+                    return None
+                if event == "line":
+                    hit.add(frame.f_lineno)
+                return tracer
+            old = sys.gettrace()
+            sys.settrace(tracer)
+            try:
+                for _, write, samples, checks, args in self.VARIANTS:
+                    write(samples(), checks(), *args)
+            finally:
+                sys.settrace(old)
+            self.assertEqual(sorted(code_lines(code) - hit), [], f"lines of {writer.__name__} no variant runs")
 
     def test_every_fixed_string_stage_b_writes_is_in_the_vocabulary(self):
         lits = stage_b_literals()

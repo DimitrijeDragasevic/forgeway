@@ -6,7 +6,7 @@
 # against a fresh copy and against the recording alone. Stage D: the session's pages
 # under each browser mode.
 #
-#   ./run.sh [--stage a|b|c|d] [--quick] [--servers LIST] [--profile DIR]
+#   ./run.sh [--stage a|b|c|d] [--quick] [--servers LIST] [--boot-diag] [--profile DIR]
 #
 # --stage picks the stage (default a); stage A runs in the VM mf-real-app, stage B in
 # mf-real-app-b, stages C and D in mf-real-app-cd. --profile names a profile directory
@@ -14,7 +14,10 @@
 # of every loop a full run repeats; without it, stage B repeats every timing 5 times and
 # runs 20 pairs of its sameness check. --servers, for a quick run of stage B only, limits
 # it to the server methods listed (comma-separated from cold, criu, fc, fc_both), so that
-# a quick run can be split in two steps; a full run always makes every pair. See
+# a quick run can be split in two steps; a full run always makes every pair.
+# --boot-diag, for stage B only and without --servers, makes the run a quick run of
+# stage B's boot diagnostic in place of its measurement (README.md, Stage B's boot
+# diagnostic); an accepted one stays in its private folder, never in results/. See
 # README.md.
 #
 # Each run has an id and a private folder: <notes_dir>/<run id> for a profile that
@@ -42,7 +45,8 @@ MODE=full
 STAGE=a
 PROFILE=$SLICE/sample/profile
 SERVERS=''
-USAGE="usage: $0 [--stage a|b|c|d] [--quick] [--servers LIST] [--profile DIR]"
+BOOT_DIAG=''
+USAGE="usage: $0 [--stage a|b|c|d] [--quick] [--servers LIST] [--boot-diag] [--profile DIR]"
 
 while (($#)); do
   case $1 in
@@ -50,6 +54,7 @@ while (($#)); do
     --profile) PROFILE=${2:?--profile needs a directory}; shift ;;
     --stage) STAGE=${2:?--stage needs a, b, c or d}; shift ;;
     --servers) SERVERS=${2:?--servers needs a list}; shift ;;
+    --boot-diag) BOOT_DIAG=1 ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
   shift
@@ -76,12 +81,18 @@ if [[ -n $SERVERS ]]; then
   [[ $SERVERS =~ ^(cold|criu|fc|fc_both)(,(cold|criu|fc|fc_both))*$ ]] \
     || die "--servers lists cold, criu, fc or fc_both, separated by commas"
 fi
+# The boot diagnostic is never a measured run: always quick, always every microVM arm.
+if [[ -n $BOOT_DIAG ]]; then
+  [[ $STAGE == b && -z $SERVERS ]] || die "--boot-diag is for stage B only, without --servers"
+  MODE=quick
+fi
 
 # Keep the Mac from idle-sleeping while the run lasts; a sleep pauses the VM.
 if [[ -z ${MF_CAFFEINATED:-} ]]; then
   again=(--stage "$STAGE" --profile "$PROFILE")
   [[ $MODE != quick ]] || again+=(--quick)
   [[ -z $SERVERS ]] || again+=(--servers "$SERVERS")
+  [[ -z $BOOT_DIAG ]] || again+=(--boot-diag)
   MF_CAFFEINATED=1 exec caffeinate -i "$0" "${again[@]}"
 fi
 
@@ -128,6 +139,7 @@ if [[ -n $FAULT ]]; then
   [[ $FAULT == route_open || ($STAGE == b && $FAULT =~ ^(copy_left|copy_route_open|microvm_left)$) ]] \
     || die "unknown fault"
   [[ $NAME == sample ]] || die "faults run with the sample only"
+  [[ -z $BOOT_DIAG ]] || die "faults do not run with --boot-diag"
 fi
 RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 [[ $RUN_NAME =~ ^[0-9a-z-]+$ ]] || die "the run id must be lower-case letters, digits and dashes"
@@ -598,7 +610,7 @@ if [[ $STAGE == b ]]; then
   # The stage's own faults go in through its environment; route_open is the harness's.
   sfault=$FAULT; [[ $sfault != route_open ]] || sfault=''
   vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
-    -E "MF_FAULT=$sfault" -E "MF_SERVERS=$SERVERS" -E "MF_NEON_KEY=$NEON_KEY" bash -c "python3 -I /opt/mf/stage_b.py stage-b $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+    -E "MF_FAULT=$sfault" -E "MF_SERVERS=$SERVERS" -E "MF_BOOT_DIAG=$BOOT_DIAG" -E "MF_NEON_KEY=$NEON_KEY" bash -c "python3 -I /opt/mf/stage_b.py stage-b $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
 else
   if [[ $STAGE == a ]]; then STAGE_PY=/opt/mf/mf.py; else STAGE_PY=/opt/mf/stage_cd.py; fi
   vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
@@ -660,6 +672,7 @@ LOAD_END=$(host_load)
   if [[ $STAGE == b ]]; then
     echo "slice 1's code: commit $S1_COMMIT, sha256 over its guest files $S1_SHA"
     echo "server methods: ${SERVERS:-all}"
+    echo "boot diagnostic: $(if [[ -n $BOOT_DIAG ]]; then echo yes; else echo no; fi)"
     echo "VM memory: $VM_MEM; host memory free or inactive at start (vm_stat): $((HOST_FREE / 1000000)) MB, 14000 MB needed"
   fi
   echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
@@ -724,7 +737,9 @@ if [[ -n $reasons ]]; then
   exit 1
 fi
 echo "accepted" > "$PRIV/acceptance.txt"
-if [[ $MODE == full || -z $NOTES ]]; then
+if [[ -n $BOOT_DIAG ]]; then
+  say "accepted; a boot diagnostic stays in its private folder"
+elif [[ $MODE == full || -z $NOTES ]]; then
   if [[ $STAGE == a ]]; then REL=results/$NAME/$MODE; else REL=results/$NAME/stage-$STAGE/$MODE; fi
   DEST=$SLICE/$REL
   rm -rf "$DEST"; mkdir -p "$DEST"

@@ -471,11 +471,12 @@ case $cmd in
         echo "${a[n-2]} ${a[n-1]}" > "$st/install-args"   # the commit and fresh|reuse
         echo "10:00:00 install done" > "$(map "$outfile")" ;;
       mf-stage-*)
-        # Stage B's fault and server methods, as the unit's environment gives them; and
-        # slice 1's code, which stage B needs in the VM.
+        # Stage B's fault, server methods and boot diagnostic, as the unit's environment
+        # gives them; and slice 1's code, which stage B needs in the VM.
         for a in "$@"; do
           [[ $a != MF_FAULT=* ]] || echo "${a#MF_FAULT=}" > "$st/stage-fault"
           [[ $a != MF_SERVERS=* ]] || echo "${a#MF_SERVERS=}" > "$st/stage-servers"
+          [[ $a != MF_BOOT_DIAG=* ]] || echo "${a#MF_BOOT_DIAG=}" > "$st/stage-boot-diag"
           [[ $a != MF_NEON_KEY=* ]] || echo "${a#MF_NEON_KEY=}" > "$st/stage-neon-key"
         done
         [[ $unit != mf-stage-b-* || -s $VMD/opt/mf/s1/bench.py ]] \

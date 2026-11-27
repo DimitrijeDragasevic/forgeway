@@ -326,9 +326,23 @@ result "$(! grep -qE '^limactl (disk )?create ' "$FAKE/calls.log" && echo 1 || e
 fullrun stage-a-copy-fault MF_FAULT=copy_left; refused stage-a-copy-fault "unknown fault"
 fullrun stage-b-servers FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --quick --servers criu,fc_both
 result "$([[ $RC == 0 && $(cat "$FAKE/state/stage-servers" 2>/dev/null) == criu,fc_both \
-  && $(grep -c '^server methods: criu,fc_both$' "$S/results/sample/stage-b/quick/host.txt" 2>/dev/null) == 1 ]] \
+  && $(grep -c '^server methods: criu,fc_both$' "$S/results/sample/stage-b/quick/host.txt" 2>/dev/null) == 1 \
+  && $(grep -c '^boot diagnostic: no$' "$S/results/sample/stage-b/quick/host.txt" 2>/dev/null) == 1 \
+  && -z $(cat "$FAKE/state/stage-boot-diag" 2>/dev/null) ]] \
   && echo 1 || echo 0)" "stage-b-servers: a quick run's server methods reach the stage and host.txt"
 rm -rf "$S/results/sample/stage-b"
+# The boot diagnostic: a quick run (--quick implied) that reaches the stage through the
+# caffeinated run.sh, recorded in host.txt, and never copied to results/.
+fullrun stage-b-boot-diag FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --boot-diag
+result "$([[ $RC == 0 && $TERM_OUT == *"accepted; a boot diagnostic stays in its private folder"* \
+  && $(cat "$FAKE/state/stage-boot-diag" 2>/dev/null) == 1 && $(cat "$PRIVATE/out/checks.txt") == "PASS run_completed mode=quick" \
+  && $(grep -c '^boot diagnostic: yes$' "$PRIVATE/out/host.txt" 2>/dev/null) == 1 \
+  && $(grep -c '^run: quick, ' "$PRIVATE/out/host.txt" 2>/dev/null) == 1 && ! -e $S/results/sample/stage-b ]] \
+  && echo 1 || echo 0)" "stage-b-boot-diag: a boot diagnostic runs quick, reaches the stage and host.txt, and stays out of results/"
+fullrun boot-diag-stage-a -- --boot-diag; refused boot-diag-stage-a "--boot-diag is for stage B only, without --servers"
+fullrun boot-diag-servers -- --stage b --quick --servers fc --boot-diag
+refused boot-diag-servers "--boot-diag is for stage B only, without --servers"
+fullrun boot-diag-fault MF_FAULT=copy_left -- --stage b --boot-diag; refused boot-diag-fault "faults do not run with --boot-diag"
 fullrun servers-full -- --stage b --servers fc; refused servers-full "--servers is for a quick run of stage B only"
 fullrun servers-stage-a -- --quick --servers fc; refused servers-stage-a "--servers is for a quick run of stage B only"
 fullrun servers-bad -- --stage b --quick --servers fc,other

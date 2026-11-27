@@ -8,6 +8,9 @@ Runs as root inside mf-real-app-b.
   stage_b.py scrub                               remove what stage B started, then what
                                                  mf.py scrub removes
 
+With MF_BOOT_DIAG=1, a quick stage-b runs the boot diagnostic (BootDiag) in place of the
+measurement: microVM sources booted one at a time, with no forks.
+
 The source is stage A's prepared database (a writable snapshot of its golden copy) and
 the application built from it, signed in once before any copy is made. Each copy runs
 in a network namespace of its own that has loopback only, so that it answers on the
@@ -45,14 +48,17 @@ import http.client
 import json
 import os
 import pwd
+import random
 import re
 import select
 import shutil
 import signal
 import socket
+import statistics
 import struct
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -135,6 +141,18 @@ FC_BOOT_ARGS = "console=ttyS0 reboot=k panic=1 init=/sbin/mf-fc-boot"
 FC_DRIVES = {"fc": ("rootfs.ext4", "cfg.ext4", "app.ext4"), "fc_both": ("rootfs.ext4", "cfg.ext4", "app.ext4", "pg.ext4")}
 FC_READY_S = 300             # from a microVM source's start to its ready page
 API_CONNECT_S = 2.0          # how long a call of a running Firecracker's API tries to connect
+# The boot diagnostic (BootDiag; README.md, Stage B's boot diagnostic): microVM sources
+# booted one at a time with no forks, each arm (server, memory MiB, on 2 MiB huge pages)
+# DIAG_REPEATS times in a shuffled order, each waiting DIAG_READY_S at most for its
+# ready page while this VM is read every DIAG_SAMPLE_S.
+DIAG_ARMS = (("fc_both", 1024, 0), ("fc_both", 2048, 0), ("fc_both", 3108, 0), ("fc", 3108, 0),
+             ("fc_both", 3108, 1))
+DIAG_REPEATS = 2
+DIAG_READY_S = 180
+DIAG_SAMPLE_S = 2.0
+HUGE_PAGE_KIB = 2048         # Firecracker's huge_pages "2M"
+PHASES_DIAG = ("start", "build", "dump", "restore", "golden", "source", "bootdiag", "end")
+CHECK_IDS_DIAG = CHECK_IDS_B + ("diag_kvm", "diag_one_microvm")
 # Slice 1's Neon stack as setup-neon.sh sets it up for PostgreSQL 16, with its storage on
 # the data disk; the images are the ones setup-neon.sh pulls.
 NEON_DIR = "/opt/mf-neon"
@@ -380,15 +398,18 @@ def fc_machine(server, buffers_bytes=0, data_bytes=0, cpus=None):
     return vcpus, FC_MEM_MIB + mib(buffers_bytes) + mib(data_bytes)
 
 
-def fc_config(server, vcpus, mem_mib):
+def fc_config(server, vcpus, mem_mib, huge_pages=False):
     """A microVM source's Firecracker configuration: drives by paths relative to its
     folder (Firecracker's working directory), so that a copy restored in its own folder
-    opens its own; the link tap0 of its namespace; vcpus and mem_mib (fc_machine)."""
+    opens its own; the link tap0 of its namespace; vcpus and mem_mib (fc_machine). With
+    huge_pages (the boot diagnostic's arm only), the guest's memory is on 2 MiB huge
+    pages, which must be reserved in this VM first (huge_pool)."""
     drives = [{"drive_id": name.split(".")[0], "path_on_host": name, "is_root_device": name == "rootfs.ext4",
                "is_read_only": name == "cfg.ext4"} for name in FC_DRIVES[server]]
+    machine = {"vcpu_count": vcpus, "mem_size_mib": mem_mib, **({"huge_pages": "2M"} if huge_pages else {})}
     return {"boot-source": {"kernel_image_path": FC_KERNEL, "boot_args": FC_BOOT_ARGS},
             "drives": drives,
-            "machine-config": {"vcpu_count": vcpus, "mem_size_mib": mem_mib},
+            "machine-config": machine,
             "network-interfaces": [{"iface_id": "eth0", "guest_mac": "06:00:ac:10:00:02", "host_dev_name": "tap0"}]}
 
 
@@ -686,6 +707,150 @@ def read_console(console):
         return text, round((time.time() - os.stat(console).st_mtime) * 1000)
     except OSError:
         return "", -1
+
+
+# ---------------------------------------------------------------- the boot diagnostic's records
+
+def diag_plan(rng, arms=DIAG_ARMS, repeats=DIAG_REPEATS):
+    """The boot diagnostic's boots as (arm index, repeat from 1): each arm repeats times,
+    in an order rng shuffles, so that no arm always boots first, or after the same one."""
+    plan = [(a, r) for a in range(len(arms)) for r in range(1, repeats + 1)]
+    rng.shuffle(plan)
+    return plan
+
+
+STAMPED = re.compile(r"^\[ *(\d+\.\d+)\] (.*)$")
+# (key, what the guest kernel's line says, whether the first or the last such line counts)
+MILESTONES = (("smp_ms", re.compile(r"smp: Brought up "), "first"),
+              ("clocksource_ms", re.compile(r"clocksource: Switched to clocksource "), "first"),
+              ("init_ms", re.compile(r"Run \S+ as init process"), "first"),
+              ("last_mount_ms", re.compile(r"EXT4-fs \(vd[b-z]\): mounted "), "last"))
+KERNEL_MEMORY = re.compile(r"Memory: (\d+)K/(\d+)K available")
+
+
+def boot_milestones(text):
+    """A microVM's boot as its guest kernel stamps it on the console: the guest's ms to its
+    first "smp: Brought up" line (its CPUs started), its first clocksource switch, its
+    first "as init process" line and its last ext4 mount of a drive other than the root
+    (the configuration's, the application's or the database's), each -1 when absent; how
+    many such mounts it reported (guest_mounts); and the memory its kernel reports
+    available and in all (KiB, -1 when absent)."""
+    out = {key: -1 for key, _, _ in MILESTONES}
+    out.update(guest_mounts=0, guest_mem_available_kib=-1, guest_mem_total_kib=-1)
+    for line in (text or "").splitlines():
+        m = STAMPED.match(line.strip("\r"))
+        if not m:
+            continue
+        ms, rest = round(float(m.group(1)) * 1000), m.group(2)
+        for key, pattern, which in MILESTONES:
+            if pattern.search(rest) and (which == "last" or out[key] < 0):
+                out[key] = ms
+                if key == "last_mount_ms":
+                    out["guest_mounts"] += 1
+        mem = KERNEL_MEMORY.search(rest)
+        if mem and out["guest_mem_total_kib"] < 0:
+            out["guest_mem_available_kib"], out["guest_mem_total_kib"] = int(mem.group(1)), int(mem.group(2))
+    return out
+
+
+def median_or_unread(values):
+    """The lower median of values, or -1 with none."""
+    return statistics.median_low(values) if values else -1
+
+
+def guest_steal(text):
+    """The guest's steal ticks on a microVM's console, one count per procstate line
+    (fc-init.sh's loop, every 2 s, in a quick run): their median (-1 with none) and how
+    many lines had one."""
+    steal = []
+    for line in (text or "").splitlines():
+        got = procstate.parse_state_line(line)
+        if got is not None and got["cpu_steal"] >= 0:
+            steal.append(got["cpu_steal"])
+    return {"guest_steal_median": median_or_unread(steal), "guest_steal_lines": len(steal)}
+
+
+class VmSampler:
+    """This VM while a boot of the diagnostic waits, read every DIAG_SAMPLE_S by a thread
+    of its own: the steal ticks the machine under it took from all its CPUs since the
+    read before (steal), and its available memory in MiB (mem)."""
+
+    def __init__(self, every=DIAG_SAMPLE_S, proc="/proc"):
+        self.every, self.proc = every, proc
+        self.steal, self.mem = [], []
+        self.before = None
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+
+    def read(self):
+        now = procstate.read_cpu(f"{self.proc}/stat")
+        got = procstate.cpu_counts(now, self.before)["cpu_steal"]
+        if got >= 0:
+            self.steal.append(got)
+        self.before = now
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            self.mem.append(meminfo_available(f"{self.proc}/meminfo") // 2**20)
+
+    def loop(self):
+        while not self.done.wait(self.every):
+            self.read()
+
+    def start(self):
+        self.before = procstate.read_cpu(f"{self.proc}/stat")
+        self.thread.start()
+        return self
+
+    def stop(self):
+        self.done.set()
+        if self.thread.is_alive():
+            self.thread.join()
+
+
+def meminfo_value(key, path="/proc/meminfo"):
+    """key's number in path (/proc/meminfo's form), or -1 when it has none."""
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        with open(path) as f:
+            for line in f:
+                name, _, rest = line.partition(":")
+                if name == key:
+                    return int(rest.split()[0])
+    return -1
+
+
+def huge_pool(pages, proc="/proc"):
+    """Sets this VM's pool of huge pages of the default size to pages, compacting its
+    memory first when pages is more than none, and returns how many the pool then holds
+    (-1 unread). The kernel gives fewer than asked when it cannot find them."""
+    if pages:
+        with contextlib.suppress(OSError), open(f"{proc}/sys/vm/compact_memory", "w") as f:
+            f.write("1")
+    with contextlib.suppress(OSError), open(f"{proc}/sys/vm/nr_hugepages", "w") as f:
+        f.write(str(pages))
+    return meminfo_value("HugePages_Total", f"{proc}/meminfo")
+
+
+# Why a boot of the diagnostic did not start: 1 its huge pages could not be reserved,
+# 2 a step up to Firecracker's start failed (the private notes have its traceback).
+BOOT_ERRORS = {"huge_pages_short": 1, "start_failed": 2}
+
+
+def diag_facts(text="", ready_ms=-1, wait=None, steal=(), mem=(), mem_start=-1, fc_first=None, fc_last=None,
+               huge_needed=0, huge_reserved=0, huge_size_kib=-1, boot_error=0):
+    """One boot of the diagnostic as numbers only, every key always there (-1 for what
+    was not read): whether it booted (boot_error 0) or why not (BOOT_ERRORS); whether the
+    ready page answered within DIAG_READY_S and how many ms after the start; how the wait
+    went (ready_facts); the console's milestones (boot_milestones) and guest steal
+    (guest_steal); this VM's steal median and reads over the boot and its available
+    memory at the start and at its lowest (VmSampler); Firecracker's ticks and major
+    faults over the boot and its threads by state at its end (fc_counts); and for a boot
+    on huge pages, the pages it needs, those the pool held and their size in KiB."""
+    return {"booted": int(boot_error == 0), "boot_error": boot_error,
+            "ready": int(ready_ms >= 0), "ready_ms": ready_ms, **ready_facts(**(wait or {})),
+            **boot_milestones(text), **guest_steal(text),
+            "vm_steal_median": median_or_unread(list(steal)), "vm_steal_reads": len(steal),
+            "vm_memavailable_start_mib": mem_start, "vm_memavailable_low_mib": min(mem) if mem else -1,
+            **fc_counts(fc_first, fc_last),
+            "huge_needed": huge_needed, "huge_reserved": huge_reserved, "huge_size_kib": huge_size_kib}
 
 
 def guest_state(console, pid=None, again_s=GUEST_AGAIN_S, proc="/proc"):
@@ -1862,30 +2027,32 @@ class StageB(mf.StageA):
         """A microVM source's configuration drive files, its diagnostics by the run's mode."""
         return fc_cfg_files(self.prof, self.sec, server, app_root, DIAGNOSTICS[self.mode])
 
-    def start_microvm_source(self, src):
-        """Builds the microVM's drives, boots it, waits for its ready page and signs in.
-        Returns whether the session passed. A Neon source's database answers at
-        src.db_port and is reached through src.pg."""
-        server, app_root, pg_root = src.server, self.prof.app_root, self.prof.pg_root
-        key = source_key(src)
+    def open_source_ns(self, src):
+        """src's namespace, with the link to its microVM; aborts the run unless its route
+        out is closed (source_route_closed)."""
         netns("create", src.ns, "tap")
         r = netns("check", src.ns, "tap", check=False)
         with open(f"{self.private}/net-{src.ns}-source.txt", "w") as f:
             f.write(r.stdout + (r.stderr or ""))
         ok, facts = copy_route_facts(r.stdout, r.returncode, taps=1)
-        if not self.check("source_route_closed", ok, server=server, **key, **facts):
+        if not self.check("source_route_closed", ok, server=src.server, **source_key(src), **facts):
             raise Abort()
-        remove_tree(src.dir)
-        os.makedirs(src.dir, mode=0o700)
-        run(["cp", "--reflink=always", FC_ROOTFS, f"{src.dir}/rootfs.ext4"])
+
+    def build_source_drives(self, server, folder):
+        """server's microVM drives (FC_DRIVES) in folder: a reflink of the root
+        filesystem, the application from a snapshot of its golden copy, fc_both's database
+        (make_pg_drive) and the configuration drive. Returns the database's data
+        directory's bytes (0 for fc)."""
+        app_root = self.prof.app_root
+        run(["cp", "--reflink=always", FC_ROOTFS, f"{folder}/rootfs.ext4"])
         stage = f"{app_root}/fcstage"
         remove_tree(stage)
         os.makedirs(stage, mode=0o700)
         try:
             mf.btrfs_snapshot(f"{app_root}/golden", f"{stage}/live")
-            make_ext4(f"{stage}/live", f"{src.dir}/app.ext4", 256)
+            make_ext4(f"{stage}/live", f"{folder}/app.ext4", 256)
             remove_tree(f"{stage}/live")
-            data_bytes = self.make_pg_drive(f"{src.dir}/pg.ext4") if server == "fc_both" else 0
+            data_bytes = self.make_pg_drive(f"{folder}/pg.ext4") if server == "fc_both" else 0
             cfg = f"{stage}/cfg"
             os.makedirs(cfg)
             shutil.copy(f"{HERE}/fc-init.sh", f"{cfg}/init.sh")
@@ -1895,18 +2062,36 @@ class StageB(mf.StageA):
             for name, text in self.cfg_drive_files(server, app_root).items():
                 with open(f"{cfg}/{name}", "w") as f:
                     f.write(text)
-            make_ext4(cfg, f"{src.dir}/cfg.ext4", 16)
+            make_ext4(cfg, f"{folder}/cfg.ext4", 16)
         finally:
             remove_tree(f"{stage}/live")
             shutil.rmtree(stage, ignore_errors=True)
-        vcpus, mem_mib = fc_machine(server, self.local_buffers if server == "fc_both" else 0, data_bytes)
+        return data_bytes
+
+    def source_vm(self, src, config, console):
+        """src's microVM, not yet started: config as its vm.json, its forwarders (fc's to
+        the database at src.db_port, and the application's inside the namespace) and its
+        MicroVM, whose console is console."""
         with open(f"{src.dir}/vm.json", "w") as f:
-            json.dump(fc_config(server, vcpus, mem_mib), f)
-        if server == "fc":
+            json.dump(config, f)
+        if src.server == "fc":
             src.fwds.append(self.start_forwarder(src.ns, f"{FC_HOST}:{mf.PGPORT}", str(src.db_port)))
         src.fwds.append(self.start_forwarder(src.ns, f"127.0.0.1:{mf.APP_PORT}", f"{FC_GUEST}:{FC_RELAY_PORT}",
                                              inside=True))
-        src.vm = MicroVM(src.ns, src.dir, f"{FC_RUN}/{src.ns}.sock", f"{self.private}/fc-{src.ns}.log")
+        src.vm = MicroVM(src.ns, src.dir, f"{FC_RUN}/{src.ns}.sock", console)
+
+    def start_microvm_source(self, src):
+        """Builds the microVM's drives, boots it, waits for its ready page and signs in.
+        Returns whether the session passed. A Neon source's database answers at
+        src.db_port and is reached through src.pg."""
+        server = src.server
+        key = source_key(src)
+        self.open_source_ns(src)
+        remove_tree(src.dir)
+        os.makedirs(src.dir, mode=0o700)
+        data_bytes = self.build_source_drives(server, src.dir)
+        vcpus, mem_mib = fc_machine(server, self.local_buffers if server == "fc_both" else 0, data_bytes)
+        self.source_vm(src, fc_config(server, vcpus, mem_mib), f"{self.private}/fc-{src.ns}.log")
         pg = src.pg or (self.src_db if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
         t0 = time.monotonic()
         src.vm.start("--config-file", "vm.json")
@@ -3065,6 +3250,155 @@ def summary_b(samples, checks, mode):
     return "\n".join(out) + "\n"
 
 
+# ---------------------------------------------------------------- the boot diagnostic
+
+class BootDiag(StageB):
+    """The boot diagnostic (README.md, Stage B's boot diagnostic), never a measured run:
+    stage B's phases up to the process source, then microVM sources booted one at a
+    time, with no forks and no sign-in, each arm of DIAG_ARMS DIAG_REPEATS times in a
+    shuffled order (diag_plan). Each boot waits DIAG_READY_S at most for its ready page
+    and is stopped before the next starts; its record (diag_boot) is numbers only. It
+    runs as a quick run, so that the microVMs write their procstate lines."""
+    PHASES = PHASES_DIAG
+    CHECK_IDS = CHECK_IDS_DIAG
+
+    def __init__(self, prof, run_name, rng=None):
+        super().__init__(prof, "quick", run_name, servers=FC_SERVERS)
+        self.rng = rng or random.SystemRandom()
+
+    def phase_list(self):
+        return (("build", self.phase_build), ("dump", self.phase_dump), ("restore", self.phase_restore),
+                ("golden", self.phase_golden), ("source", self.phase_source), ("bootdiag", self.phase_bootdiag))
+
+    def summary(self):
+        return summary_diag(self.samples, self.checks)
+
+    def phase_bootdiag(self):
+        if not self.check("diag_kvm", os.path.exists("/dev/kvm")):
+            raise Abort()
+        os.makedirs(FC_RUN, mode=0o700, exist_ok=True)
+        masters = {}
+        try:
+            # Each server's drives are built once; every boot starts from reflinks of them,
+            # so that no boot finds what an earlier one wrote.
+            for server in FC_SERVERS:
+                if any(arm[0] == server for arm in DIAG_ARMS):
+                    d = masters[server] = f"{self.prof.app_root}/fcdiag{FC_SERVERS.index(server) + 1}"
+                    remove_tree(d)
+                    os.makedirs(d, mode=0o700)
+                    self.build_source_drives(server, d)
+            plan = diag_plan(self.rng)
+            self.sample("diag_plan", boots=len(plan), arms=len(DIAG_ARMS), repeats=DIAG_REPEATS, cap_s=DIAG_READY_S,
+                        order=" ".join(str(arm + 1) for arm, _ in plan))
+            for n, (arm, rep) in enumerate(plan, start=1):
+                self.diag_boot(n, arm, rep, masters)
+        finally:
+            for d in masters.values():
+                remove_tree(d)
+
+    def diag_boot(self, n, arm, rep, masters):
+        """Boot n of the plan: arm (an index of DIAG_ARMS) for its repeat rep, from reflinks
+        of masters' drives, recorded as diag_boot. One whose huge pages cannot be
+        reserved, or whose start fails, is recorded unbooted and the plan goes on."""
+        server, mem_mib, huge = DIAG_ARMS[arm]
+        alive = sum(1 for _, comm, _ in processes() if comm == "firecracker")
+        if not self.check("diag_one_microvm", alive == 0, boot=n, alive=alive):
+            raise Abort()
+        where = {"boot": n, "arm": arm + 1, "rep": rep, "server": server, "mem_mib": mem_mib, "huge_pages": huge}
+        unbooted = {"wait": {"vm_running": 0}}
+        pool = {}
+        if huge:
+            size = meminfo_value("Hugepagesize")
+            need = mem_mib * 1024 // HUGE_PAGE_KIB
+            got = huge_pool(need) if size == HUGE_PAGE_KIB else 0
+            pool = {"huge_needed": need, "huge_reserved": got, "huge_size_kib": size}
+            if got < need:
+                huge_pool(0)
+                self.sample("diag_boot", **where, vcpus=0,
+                            **diag_facts(**unbooted, **pool, boot_error=BOOT_ERRORS["huge_pages_short"]))
+                return
+        k = FC_SERVERS.index(server) + 1
+        src = self.sources[server] = Source(server, f"mfbs{k}")
+        src.dir = f"{self.prof.app_root}/fcsrc{k}"
+        console = f"{self.private}/fc-diag{n}.log"
+        vcpus = fc_machine(server)[0]
+        sampler, started = VmSampler(), False
+        mem_start, ready_ms, wait, fc_first, fc_last = -1, -1, None, None, None
+        try:
+            self.open_source_ns(src)
+            remove_tree(src.dir)
+            os.makedirs(src.dir, mode=0o700)
+            for name in FC_DRIVES[server]:
+                run(["cp", "--reflink=always", f"{masters[server]}/{name}", f"{src.dir}/{name}"])
+            self.source_vm(src, fc_config(server, vcpus, mem_mib, huge_pages=huge), console)
+            mem_start = meminfo_available() // 2**20
+            sampler.start()
+            t0 = time.monotonic()
+            src.vm.start("--config-file", "vm.json")
+            started = True
+            fc_first = self.fc_snapshot(src.vm)
+            try:
+                with in_netns(src.ns):
+                    ready_ms = round((self.wait_ready_at(src.vm, t0 + DIAG_READY_S) - t0) * 1000, 1)
+            except NotReady as e:
+                wait = e.wait
+            fc_last = self.fc_snapshot(src.vm)
+        except Abort:
+            raise
+        except Exception:  # noqa: BLE001
+            note(traceback.format_exc())
+        finally:
+            sampler.stop()
+            self.stop_source(self.sources.pop(server))
+            if huge:
+                huge_pool(0)
+        if not started:
+            self.sample("diag_boot", **where, vcpus=vcpus,
+                        **diag_facts(**unbooted, **pool, boot_error=BOOT_ERRORS["start_failed"]))
+            return
+        text, _ = read_console(console)
+        self.sample("diag_boot", **where, vcpus=vcpus,
+                    **diag_facts(text, ready_ms, wait, sampler.steal, sampler.mem, mem_start, fc_first, fc_last, **pool))
+
+    @staticmethod
+    def fc_snapshot(vm):
+        """fc_read of vm's Firecracker, or None when it cannot be read."""
+        try:
+            return fc_read(vm.pid) if vm.pid else None
+        except (OSError, IndexError, ValueError):
+            return None
+
+
+def summary_diag(samples, checks):
+    """The boot diagnostic's summary: its plan, one row per boot in the order they ran
+    and the checks."""
+    plan = [s for s in samples if s["kind"] == "diag_plan"]
+    boots = [s for s in samples if s["kind"] == "diag_boot"]
+    failed = [c for c in checks if not c["ok"]]
+    out = ["# Stage B boot diagnostic (quick run)", "",
+           "MicroVM sources booted one at a time, with no forks and no sign-in, each stopped before the next "
+           "starts. The guest's times run from its kernel's first stamped line; the ready time from Firecracker's "
+           "start. Steal: ticks taken by the machine underneath, the guest's per procstate line and this VM's per "
+           "read. Not a measured run: none of it goes to results.", "",
+           f"Checks: {len(checks) - len(failed)} of {len(checks)} pass.", ""]
+    for s in plan:
+        out += [f"Plan: {s['boots']} boots, {s['arms']} arms each {s['repeats']} times in the order of arms "
+                f"{s['order']}, each waited for at most {s['cap_s']} s.", ""]
+    out += ["| boot | arm | server | memory (MiB) | huge pages | booted | ready | ready (ms) | smp (ms) | "
+            "clocksource (ms) | init (ms) | last mount (ms) | guest steal (median) | VM steal (median) | "
+            "VM available memory at its lowest (MiB) |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for s in boots:
+        out.append(f"| {s['boot']} | {s['arm']} | {s['server']} | {s['mem_mib']} | {s['huge_pages']} | {s['booted']} | "
+                   f"{s['ready']} | {s['ready_ms']} | {s['smp_ms']} | {s['clocksource_ms']} | {s['init_ms']} | "
+                   f"{s['last_mount_ms']} | {s['guest_steal_median']} | {s['vm_steal_median']} | "
+                   f"{s['vm_memavailable_low_mib']} |")
+    out += ["", "## Checks", ""] + [f"- {'PASS' if c['ok'] else 'FAIL'} {c['check']} "
+                                    + " ".join(f"{k}={v}" for k, v in c.items() if k not in ("check", "ok"))
+                                    for c in checks]
+    return "\n".join(out) + "\n"
+
+
 # ---------------------------------------------------------------- scrub and main
 
 def scrub(keep_run=None):
@@ -3082,7 +3416,7 @@ def scrub(keep_run=None):
         for name in os.listdir(root) if os.path.isdir(root) else []:
             d = os.path.join(root, name)
             for e in os.listdir(d) if os.path.isdir(d) else []:
-                if re.fullmatch(r"copy\d+|bsrc|nlive|fcsrc\d+|fcstage", e):
+                if re.fullmatch(r"copy\d+|bsrc|nlive|fcsrc\d+|fcdiag\d+|fcstage", e):
                     remove_tree(os.path.join(d, e))
     shutil.rmtree(COPY_SOCK, ignore_errors=True)
     shutil.rmtree(CRIU_IMG, ignore_errors=True)
@@ -3114,6 +3448,10 @@ def main(argv):
         if servers is not None and (not set(servers) <= set(SERVERS) or argv[3] != "quick"):
             print("stage-b: MF_SERVERS lists server methods, for a quick run only", file=sys.stderr)
             return 2
+        diag = os.environ.get("MF_BOOT_DIAG", "")
+        if diag not in ("", "1") or (diag and (argv[3] != "quick" or servers is not None or fault)):
+            print("stage-b: MF_BOOT_DIAG=1 is for a quick run with neither MF_SERVERS nor MF_FAULT", file=sys.stderr)
+            return 2
         prof = mf.Profile(argv[2])
         out, private = prof.run_dirs(argv[4])
         os.makedirs(out, exist_ok=True)
@@ -3124,6 +3462,8 @@ def main(argv):
         os.chmod(private, 0o770)
         os.chmod(os.path.dirname(private), 0o711)
         os.chmod("/data/private", 0o711)
+        if diag:
+            return BootDiag(prof, argv[4]).run()
         return StageB(prof, argv[3], argv[4], fault, servers).run()
     print(__doc__, file=sys.stderr)
     return 2
