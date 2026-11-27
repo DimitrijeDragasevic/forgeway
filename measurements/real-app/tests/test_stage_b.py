@@ -2847,7 +2847,7 @@ class Sessions(unittest.TestCase):
             def __init__(cl, base_url, timeout=None):
                 cl.cookies, cl.origin = {}, base_url
 
-            def request(cl, method, path, body=None, headers=None):
+            def request(cl, method, path, body=None, headers=None, deadline=None):
                 clock.t += 0.1
                 sent.append(dict(cl.cookies))
                 a = answers.pop(0) if len(answers) > 1 else answers[0]
@@ -3299,6 +3299,181 @@ class Faults(unittest.TestCase):
         self.assertEqual([p.running for p in st.procs.values()], [False, False])
 
 
+# ---------------------------------------------------------------- the deadline of a timed wait
+
+TRICKLED = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+
+
+def timed_wait_requests(tree):
+    """(function, call) for each request made in a timed wait: a function named wait_*."""
+    return [(f.name, c) for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name.startswith("wait_")
+            for c in calls(f, "request")]
+
+
+def undeadlined_waits(tree):
+    """The timed waits in tree with a request that does not pass deadline=."""
+    return [name for name, c in timed_wait_requests(tree) if not any(k.arg == "deadline" for k in c.keywords)]
+
+
+@contextlib.contextmanager
+def loopback_server(how, gap=0.05):
+    """A server on loopback whose every connection reads the request, then is "silent"
+    (never answers) or "trickles" a whole 200 answer (TRICKLED), one byte each gap
+    seconds; yields its base URL."""
+    ls = socket.socket()
+    ls.bind(("127.0.0.1", 0))
+    ls.listen(8)
+    ls.settimeout(0.05)
+    stop, served = threading.Event(), []
+
+    def serve(c):
+        try:
+            c.recv(65536)
+            if how == "silent":
+                stop.wait()
+            for b in TRICKLED:
+                if stop.is_set():
+                    break
+                c.sendall(bytes([b]))
+                time.sleep(gap)
+        except OSError:
+            pass
+        finally:
+            c.close()
+
+    def accept():
+        while not stop.is_set():
+            try:
+                c, _ = ls.accept()
+            except socket.timeout:
+                continue
+            t = threading.Thread(target=serve, args=(c,), daemon=True)
+            t.start()
+            served.append(t)
+    acceptor = threading.Thread(target=accept, daemon=True)
+    acceptor.start()
+    try:
+        yield f"http://127.0.0.1:{ls.getsockname()[1]}"
+    finally:
+        stop.set()
+        acceptor.join()
+        ls.close()
+        for t in served:
+            t.join()
+
+
+class TimedWaitDeadline(unittest.TestCase):
+    """A timed wait (a microVM source's ready page, a copy's signed-in page) ends by its
+    deadline whatever the server does, and an answer after the deadline is not in time.
+    Each socket operation alone was bounded by REQUEST_S (104 s), so a silent server, a
+    stalled connection or an answer trickled out held the wait up to 104 s past its
+    deadline, and an answer that came after it counted as ready or as the page. REQUEST_S
+    is 2 s here, far over the windows, so a wait bounded by it alone fails the bound."""
+
+    WINDOW_S = 0.4
+    SLACK_S = 0.4    # the bound: the deadline plus this
+
+    def setUp(self):
+        for target, name, value in ((B, "REQUEST_S", 2.0), (B, "note", lambda msg: None)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def ready(self, url):
+        """wait_ready_at against url: (what it returned or raised, seconds past the deadline)."""
+        st = B.StageB.__new__(B.StageB)
+        st.prof = types.SimpleNamespace(p={"ready_path": "/ready"})
+        deadline = self.deadline = time.monotonic() + self.WINDOW_S
+        with mock.patch.object(B.mf, "BASE_URL", url):
+            try:
+                got = st.wait_ready_at(types.SimpleNamespace(alive=lambda: True), deadline)
+            except B.NotReady as e:
+                got = e
+        return got, time.monotonic() - deadline
+
+    def page(self, url):
+        """wait_page against url: (its result, the failed session it recorded or None,
+        seconds past the deadline)."""
+        st = B.StageB.__new__(B.StageB)
+        st.ws_path, st.ws_step, st.ws_index = (lambda: "/w"), {"path": "/w"}, 1
+        st.ws_ok = lambda status, body: status == 200
+        st.sign_in = mock.Mock(side_effect=AssertionError("a sign-in after a window with no page"))
+        st.copy_state = lambda c: {"server_running": 1}
+        failed = []
+        st.session_failed = lambda during, where, e, state: failed.append(e.facts)
+        c = B.Copy("cold", "dump", 1, 1)
+        c.server = types.SimpleNamespace(alive=lambda: True)
+        src = B.Source("process")
+        src.cookies = {"s": "1"}
+        deadline = self.deadline = time.monotonic() + self.WINDOW_S
+        with mock.patch.object(B.mf, "BASE_URL", url):
+            res = st.wait_page(c, deadline, src)
+        return res, (failed or [None])[0], time.monotonic() - deadline
+
+    def assertNotReadyInTime(self, got, past):
+        self.assertIsInstance(got, B.NotReady)
+        self.assertEqual(str(got), "the microVM was not ready in time")
+        self.assertEqual((got.wait["answered"], got.wait["last_error"]), (0, 1))
+        self.assertLess(past, self.SLACK_S)
+
+    def assertNoPageInTime(self, res, failed, past):
+        self.assertEqual(res, {"answered": False, "not_ok": 0})
+        self.assertEqual((failed["error"], failed["answered"]), (1, 0))
+        self.assertLess(past, self.SLACK_S)
+
+    def test_a_silent_server_ends_the_wait_at_its_deadline(self):
+        with loopback_server("silent") as url:
+            self.assertNotReadyInTime(*self.ready(url))
+            self.assertNoPageInTime(*self.page(url))
+
+    def test_a_connection_that_stalls_ends_the_wait_at_its_deadline(self):
+        given = []
+
+        def stalled(address, timeout=None, source_address=None, **k):
+            given.append(timeout)
+            time.sleep(timeout)
+            raise socket.timeout("timed out")
+        with mock.patch.object(socket, "create_connection", stalled):
+            self.assertNotReadyInTime(*self.ready("http://127.0.0.1:9"))
+            self.assertNoPageInTime(*self.page("http://127.0.0.1:9"))
+        self.assertTrue(given)
+        self.assertLessEqual(max(given), self.WINDOW_S)
+
+    def test_an_answer_trickled_out_past_the_deadline_is_not_in_time(self):
+        self.assertGreater(len(TRICKLED) * 0.05, self.WINDOW_S + self.SLACK_S)   # it would end past the bound
+        with loopback_server("trickle") as url:
+            self.assertNotReadyInTime(*self.ready(url))
+            self.assertNoPageInTime(*self.page(url))
+
+    def test_a_whole_answer_that_comes_after_the_deadline_is_not_in_time(self):
+        test = self
+
+        class Late:
+            """A client whose answer, 200, is complete just after the wait's deadline."""
+            cookies = {}
+
+            def request(cl, method, path, body=None, headers=None, deadline=None):
+                time.sleep(max(0.0, test.deadline - time.monotonic()) + 0.01)
+                return 200, [], b"", 1.0
+        with mock.patch.object(B, "http_client", Late):
+            self.assertNotReadyInTime(*self.ready("http://127.0.0.1:9"))
+            self.assertNoPageInTime(*self.page("http://127.0.0.1:9"))
+
+    def test_every_request_of_a_timed_wait_passes_its_deadline(self):
+        self.assertEqual(undeadlined_waits(ast.parse(SRC)), [])
+        self.assertGreaterEqual(len(timed_wait_requests(ast.parse(SRC))), 2)
+        bad = "def wait_x(self, deadline):\n    client.request('GET', '/r')\n"
+        self.assertEqual(undeadlined_waits(ast.parse(bad)), ["wait_x"])
+
+    def test_a_server_that_answers_in_time_is_ready_and_gives_the_page(self):
+        with loopback_server("trickle", gap=0.0) as url:
+            got, past = self.ready(url)
+            self.assertIsInstance(got, float)
+            self.assertLess(past, 0)
+            res, failed, past = self.page(url)
+            self.assertEqual((res["answered"], res["kept"], failed), (True, 1, None))
+
+
 # ---------------------------------------------------------------- a session whose request fails
 
 STATE_LINE = "mfstate " + " ".join(f"{k}={i}" for i, k in enumerate(procstate.STATE_KEYS))
@@ -3427,18 +3602,19 @@ class FailedSessions(unittest.TestCase):
 
         class FakeClient:
             """Answers each request with the next of test.answers (the last one again once
-            they run out): a status, "hang" (no answer for the client's timeout) or "reset";
+            they run out): a status, "hang" (no answer for the client's timeout, or
+            until the request's deadline if that is sooner) or "reset";
             a callable answer is called for one of these."""
 
             def __init__(cl, base_url, timeout=300.0):
                 cl.cookies, cl.origin, cl.timeout = {}, base_url, timeout
                 test.timeouts.append(timeout)
 
-            def request(cl, method, path, body=None, headers=None):
+            def request(cl, method, path, body=None, headers=None, deadline=None):
                 a = test.answers.pop(0) if len(test.answers) > 1 else test.answers[0]
                 a = a() if callable(a) else a
                 if a == "hang":
-                    test.clock.t += cl.timeout
+                    test.clock.t += cl.timeout if deadline is None else min(cl.timeout, max(0, deadline - test.clock.t))
                     raise socket.timeout("timed out")
                 if a == "reset":
                     raise ConnectionResetError("reset by peer")
@@ -3594,7 +3770,7 @@ class FailedSessions(unittest.TestCase):
         deadline = self.clock.t + 0.25
         self.answers = [lambda: 401 if self.clock.t < deadline else "hang"]
         res = st.wait_page(c, deadline, st.sources["process"])
-        self.assertEqual(res, {"answered": False, "not_ok": 3})
+        self.assertEqual(res, {"answered": False, "not_ok": 2})   # the third 401 comes after the deadline
         failure = self.only(st, "session_failure")
         self.assertEqual((failure["during"], failure["copy"], failure["step"], failure["error"]),
                          (B.DURING["page"], 1, "A", 1))
@@ -3994,7 +4170,7 @@ class FailureState(unittest.TestCase):
         given = iter(answers)
         last = [None]
 
-        def request(method, path):
+        def request(method, path, deadline=None):
             last[0] = next(given, last[0])
             if isinstance(last[0], BaseException):
                 raise last[0]

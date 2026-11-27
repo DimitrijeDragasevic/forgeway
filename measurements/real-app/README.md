@@ -1755,7 +1755,10 @@ the restore of the dump, the golden copy and the prepare hook. Then:
 
 Each socket operation of stage B's HTTP requests (the connection, the send and each
 read) ends after 104 s (`REQUEST_S`, [Bounds](#bounds)), so a request answered slowly but without a pause
-that long can take longer; each call to the Firecracker API ends after 60 s. A request
+that long can take longer. The timed waits, a microVM source's ready page (`FC_READY_S`) and a
+copy's signed-in page (the 120 s deadline), also cap each operation at the time left to their
+deadline, so no request of theirs runs past it, and an answer that completes after the deadline
+is not in time (error 1): never ready, never the page. Each call to the Firecracker API ends after 60 s. A request
 that fails (an operation that gets no answer in time, or a broken connection) fails
 that session only: the source's sign-in, a copy's page, the write or the source's steps.
 Stage B records it as in [What a copy reports](#what-a-copy-reports) and goes on.
@@ -2352,7 +2355,13 @@ removed; a copy's page and a source's sign-in that hang are recorded; a copy tha
 answers no request of its page's window (hanging, refusing, or its server stopped) is a
 failed session with its state; a write test's sign-in answered with wrong statuses is
 recorded with the copy's state; and a static test fails any client made without
-`REQUEST_S` (shown to catch one). `FailureState` proves procstate's counts (the
+`REQUEST_S` (shown to catch one). `TimedWaitDeadline` runs the ready wait and a copy's
+page wait against loopback servers that stay silent or trickle a whole answer out past
+the deadline, a connection that stalls and a client whose answer completes just after
+the deadline: each wait ends by its deadline and none counts as ready or as the page,
+while a server that answers in time is ready and gives it; a static test fails a
+request of a timed wait (`wait_*`) made without its deadline (shown to catch one).
+`FailureState` proves procstate's counts (the
 processes' ticks from a stand-in `/proc` tree, the processes that spent ticks between
 two reads, only the application's own sockets toward the database with their
 retransmissions and timers, the CPUs' iowait and steal between two reads), the

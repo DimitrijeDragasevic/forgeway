@@ -2167,7 +2167,8 @@ class StageB(mf.StageA):
 
     def wait_ready_at(self, vm, deadline):
         """The ready page through the namespace the calling thread is in, while vm runs;
-        NotReady when vm ends first or the deadline passes."""
+        NotReady when vm ends first or the deadline passes. Every request ends by the
+        deadline, and an answer that comes after it is not in time, never ready."""
         client = http_client()
         t0 = time.monotonic()
         wait = ready_facts()
@@ -2180,7 +2181,10 @@ class StageB(mf.StageA):
                 raise not_ready("the microVM ended before it was ready", 0)
             wait["attempts"] += 1
             try:
-                status, _, _, _ = client.request("GET", self.prof.p["ready_path"])
+                status, _, _, _ = client.request("GET", self.prof.p["ready_path"], deadline=deadline)
+                if time.monotonic() >= deadline:   # an answer after the deadline is not in time
+                    wait["last_error"] = 1
+                    break
                 if status == 200:
                     return time.monotonic()
                 wait["answered"] += 1
@@ -2904,7 +2908,8 @@ class StageB(mf.StageA):
         page's time. A copy that answered no request, or whose server stopped, is recorded
         as a failed session at the page's step (error: the last request's, 0 for none;
         waited_ms: the window; answered: the requests answered with another page) with
-        the copy's state."""
+        the copy's state. Every request of the window ends by the deadline, and an
+        answer that comes after it is not in time (error 1), never the page."""
         path, accept = self.ws_path(), self.ws_step.get("accept", "*/*")
         client = http_client()
         first, not_ok, error, t_start = None, 0, 0, time.monotonic()
@@ -2912,12 +2917,15 @@ class StageB(mf.StageA):
         while time.monotonic() < deadline and c.server.alive():
             client.cookies = dict(src.cookies)
             try:
-                status, _, body, _ = client.request("GET", path, headers={"Accept": accept})
+                status, _, body, _ = client.request("GET", path, headers={"Accept": accept}, deadline=deadline)
             except REQUEST_ERRORS as e:
                 error = request_error(e)
                 time.sleep(0.005)
                 continue
             t = time.monotonic()
+            if t >= deadline:   # an answer after the deadline is not in time
+                error = 1
+                break
             first = first or t
             if self.ws_ok(status, body):
                 return {"answered": True, "t": t, "first": first, "not_ok": not_ok, "kept": 1}
