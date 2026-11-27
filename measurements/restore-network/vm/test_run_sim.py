@@ -274,7 +274,10 @@ sys.exit(rc)
 
 @unittest.skipUnless(IN_GIT, "needs a git checkout: run.sh copies and hashes the tracked files")
 class RunSim(unittest.TestCase):
+    locale = {}  # extra environment of run.sh, set by a test that needs a locale
+
     def setUp(self):
+        self.locale = {}
         self.tmp = Path(tempfile.mkdtemp(prefix="mf-run-sim."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         # The repository holds the slice and, beside it, lib/, as the real one does.
@@ -306,7 +309,7 @@ class RunSim(unittest.TestCase):
 
     def env(self, **scenario):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
-               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C"}
+               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C"} | self.locale
         return env | {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
 
     def run_sh(self, *args, **scenario):
@@ -430,6 +433,17 @@ class RunSim(unittest.TestCase):
                 self.assert_rejected(rc, f"[run] the output contains {what}, in:\n")
                 listed = self.out.split(f"contains {what}, in:\n", 1)[1].split("[run]", 1)[0]
                 self.assertEqual(sorted(listed.splitlines()), ["  criu-logs/dump-default-1.log", "  samples.jsonl"])
+
+    def test_a_line_with_an_invalid_utf8_byte_before_the_name_is_still_checked_in_a_utf8_locale(self):
+        # BSD grep in a UTF-8 locale finds nothing after an invalid byte (a cp1252 e-acute); run.sh must not depend on it.
+        user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+        for leak, what in [(f'{{"e":"caf\udce9"}} {user}', "the local user name"),
+                           ('{"e":"caf\udce9"} in Tokyo', "the host's time zone city")]:
+            with self.subTest(what=what):
+                self.setUp()
+                self.locale = {"LC_ALL": "en_US.UTF-8"}
+                rc = self.run_sh(leak=leak, zone="Asia/Tokyo")
+                self.assert_rejected(rc, f"[run] the output contains {what}, in:\n")
 
     def test_a_city_with_an_underscore_is_found_written_with_a_space_or_an_underscore(self):
         for zone, leak in [("America/New_York", "in new york at noon"), ("America/New_York", "tz_new_york.log"),

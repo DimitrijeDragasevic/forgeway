@@ -359,11 +359,15 @@ limactl copy -r "$VM:$GUEST_OUT/criu-logs" "$STAGE/" || { echo "[run] criu-logs/
 # VM's user after the host's, and that user's home, /home/<user>.guest), the
 # host or its time zone, a path on the host or under a home directory, nor
 # carry the battery's id. Only the names of the files that match are printed,
-# never the match.
+# never the match. The greps run under LC_ALL=C: BSD grep in a UTF-8 locale
+# finds no match on a line after an invalid UTF-8 byte (a cp1252 "\xe9" in a
+# log), and every pattern here is ASCII. Under C, [[:alnum:]] in word() is ASCII
+# only, so a city next to a non-ASCII letter counts as a whole word: stricter,
+# never weaker.
 leak() { # WHAT GREP-ARGS...
   local what=$1 files r=0
   shift
-  files=$(grep -rl "$@" "$STAGE") || r=$?
+  files=$(LC_ALL=C grep -rl "$@" "$STAGE") || r=$?
   ((r != 1)) || return 0
   if ((r != 0)); then
     echo "[run] the output could not be checked for $what (grep exited $r)" >&2
@@ -387,7 +391,7 @@ fi
 # without a city part (UTC, Etc/...) is checked whole.
 word() { # TEXT: an ERE that matches TEXT only between non-alphanumerics or the ends of a line
   local t
-  t=$(sed 's/[].+*?^$(){}|[\\]/\\&/g' <<<"$1")
+  t=$(LC_ALL=C sed 's/[].+*?^$(){}|[\\]/\\&/g' <<<"$1")
   printf '(^|[^[:alnum:]])%s($|[^[:alnum:]])' "$t"
 }
 tz=$(readlink /etc/localtime 2>/dev/null) || tz=''
