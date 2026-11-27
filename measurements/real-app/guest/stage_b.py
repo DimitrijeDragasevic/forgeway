@@ -125,12 +125,12 @@ FC_GUEST = "172.16.0.2"      # the microVM's end
 FC_RELAY_PORT = 3080         # where the microVM's relay to its application listens
 # The application's microVM (fc). fc_both holds the application and its database in one
 # microVM: fc's memory plus what the database gets in the process arm, its shared buffers
-# and its data directory in the page cache, and fc's vCPUs plus the database's (it runs
-# unbounded on this VM's CPUs there), capped at this VM's CPUs (fc_machine; README.md,
-# Stage B's sizes).
+# and its data directory in the page cache. Each gets FC_VCPUS, and never more than this
+# VM's CPUs less FC_FREE_CPUS: a microVM given all 4 of the VM's CPUs did not answer
+# its ready page in 300 s (fc_machine; README.md, Stage B's sizes).
 FC_MEM_MIB = 768
 FC_VCPUS = 2
-FC_BOTH_VCPUS = 4
+FC_FREE_CPUS = 2
 FC_BOOT_ARGS = "console=ttyS0 reboot=k panic=1 init=/sbin/mf-fc-boot"
 FC_DRIVES = {"fc": ("rootfs.ext4", "cfg.ext4", "app.ext4"), "fc_both": ("rootfs.ext4", "cfg.ext4", "app.ext4", "pg.ext4")}
 FC_READY_S = 300             # from a microVM source's start to its ready page
@@ -369,15 +369,15 @@ def server_failure(server, step):
 
 
 def fc_machine(server, buffers_bytes=0, data_bytes=0, cpus=None):
-    """(vCPUs, memory MiB) of a microVM source of server: fc's FC_VCPUS and FC_MEM_MIB;
-    fc_both's FC_BOTH_VCPUS capped at cpus (this VM's), and FC_MEM_MIB plus the process
-    arm's database: its shared buffers (buffers_bytes) and its data directory
-    (data_bytes), each rounded up to a MiB."""
+    """(vCPUs, memory MiB) of a microVM source of server. Either server gets FC_VCPUS,
+    capped so that FC_FREE_CPUS of cpus (this VM's) stay free, and at least 1. fc gets
+    FC_MEM_MIB; fc_both gets FC_MEM_MIB plus the process arm's database: its shared
+    buffers (buffers_bytes) and its data directory (data_bytes), each rounded up to a MiB."""
+    vcpus = max(1, min(FC_VCPUS, (cpus or os.cpu_count() or 1) - FC_FREE_CPUS))
     if server == "fc":
-        return FC_VCPUS, FC_MEM_MIB
+        return vcpus, FC_MEM_MIB
     mib = (lambda n: -(-n // 2**20))
-    return (min(FC_BOTH_VCPUS, cpus or os.cpu_count() or 1),
-            FC_MEM_MIB + mib(buffers_bytes) + mib(data_bytes))
+    return vcpus, FC_MEM_MIB + mib(buffers_bytes) + mib(data_bytes)
 
 
 def fc_config(server, vcpus, mem_mib):
@@ -390,6 +390,20 @@ def fc_config(server, vcpus, mem_mib):
             "drives": drives,
             "machine-config": {"vcpu_count": vcpus, "mem_size_mib": mem_mib},
             "network-interfaces": [{"iface_id": "eth0", "guest_mac": "06:00:ac:10:00:02", "host_dev_name": "tap0"}]}
+
+
+def fork_groups(pairs):
+    """pairs in the groups the forks phase runs them in, as (microVM server, pairs): one
+    group per microVM server among them, in FC_SERVERS order, so that one microVM source
+    runs at a time; the other servers' pairs go first in the first group, or make the one
+    group (None, pairs) when no microVM server is among them. Each group's rounds run
+    before the next group's start (README.md, Stage B's sizes)."""
+    pairs = list(pairs)
+    rest = [p for p in pairs if p[0] not in FC_SERVERS]
+    vms = [s for s in FC_SERVERS if any(sv == s for sv, _ in pairs)]
+    if not vms:
+        return [(None, rest)] if rest else []
+    return [(s, (rest if k == 0 else []) + [p for p in pairs if p[0] == s]) for k, s in enumerate(vms)]
 
 
 def rotated(methods, rep):
@@ -1545,6 +1559,7 @@ class StageB(mf.StageA):
         self.fault = fault
         self.fault_route_done = self.fault_left_done = self.fault_vm_done = False
         self.pairs = tuple(p for p in PAIRS if servers is None or p[0] in servers)
+        self.t_start = time.monotonic()   # fork_group's times count from here
         self.live = []
         self.sources = {}
         self.bench = None
@@ -1790,37 +1805,48 @@ class StageB(mf.StageA):
                     memavailable_mib=meminfo_available() // 2**20)
 
     def phase_microvms(self):
-        """The microVM sources the pairs need, each booted in a namespace of its own and
-        signed in; without /dev/kvm, their pairs are reported as unavailable."""
+        """The first fork group's microVM source (fork_groups), booted in a namespace of
+        its own and signed in; the forks phase boots the next one once this one is
+        stopped. Without /dev/kvm, every microVM server's pairs are reported as
+        unavailable."""
         servers = [s for s in FC_SERVERS if any(sv == s for sv, _ in self.pairs)]
         if not servers:
             return
         if not os.path.exists("/dev/kvm"):
             self.drop_server(servers, *NO_KVM)
             return
-        # The Neon phase boots its own fc source.
-        servers = [s for s in servers if any(sv == s and m != NEON for sv, m in self.pairs)]
         os.makedirs(FC_RUN, mode=0o700, exist_ok=True)
-        for k, server in enumerate(servers, start=1):
-            src = self.sources[server] = Source(server, f"mfbs{k}")
-            src.dir = f"{self.prof.app_root}/fcsrc{k}"
-            try:
-                ok = self.start_microvm_source(src)
-            except Abort:
-                raise
-            except Exception:  # noqa: BLE001
-                note(traceback.format_exc())
-                ok = False
-            if not self.check("microvm_source_ready", ok, server=server):
-                self.stop_source(src)
-                del self.sources[server]
-                self.drop_server([server], "the microVM source did not answer signed in", FC_SOURCE_COMMAND,
-                                 neon=False)
+        # The Neon phase boots its own fc source.
+        groups = fork_groups([p for p in self.pairs if p[1] != NEON])
+        if groups and groups[0][0] is not None:
+            self.boot_microvm_source(groups[0][0])
         # The fc source signed in on the process source's database: the fingerprint the
-        # copies are compared with is taken after it.
+        # copies are compared with is taken after it. fc_both's source has a database of
+        # its own.
         self.source_fp = self.sources["process"].fp = fingerprint(self.src_db)
         if "fc" in self.sources:
             self.sources["fc"].fp = self.source_fp
+
+    def boot_microvm_source(self, server):
+        """server's microVM source, booted and signed in (start_microvm_source); one that
+        does not answer signed in is stopped and its pairs, Neon's apart, are reported as
+        unavailable. Returns whether it runs."""
+        k = FC_SERVERS.index(server) + 1
+        src = self.sources[server] = Source(server, f"mfbs{k}")
+        src.dir = f"{self.prof.app_root}/fcsrc{k}"
+        try:
+            ok = self.start_microvm_source(src)
+        except Abort:
+            raise
+        except Exception:  # noqa: BLE001
+            note(traceback.format_exc())
+            ok = False
+        if not self.check("microvm_source_ready", ok, server=server):
+            self.stop_source(src)
+            del self.sources[server]
+            self.drop_server([server], "the microVM source did not answer signed in", FC_SOURCE_COMMAND,
+                             neon=False)
+        return bool(ok)
 
     def drop_server(self, servers, reason, command, neon=True):
         """The pairs of servers (with neon, their Neon pairs too) reported as unavailable."""
@@ -2105,7 +2131,16 @@ class StageB(mf.StageA):
         os.makedirs(COPY_SOCK, exist_ok=True)
         os.makedirs(CRIU_IMG, mode=0o700, exist_ok=True)
         try:
-            self.fork_pairs([p for p in self.pairs if p[1] != NEON])
+            for k, (server, pairs) in enumerate(fork_groups([p for p in self.pairs if p[1] != NEON]), start=1):
+                if server is not None and server not in self.sources:
+                    # One microVM source at a time: the group before's is stopped first.
+                    self.stop_sources()
+                    self.boot_microvm_source(server)
+                t0 = time.monotonic()
+                pairs = [p for p in pairs if p in self.pairs]   # not dropped since
+                self.fork_pairs(pairs)
+                self.sample("fork_group", group=k, server=server or "none", pairs=len(pairs),
+                            start_s=round(t0 - self.t_start, 1), end_s=round(time.monotonic() - self.t_start, 1))
         finally:
             self.remove_copies()
             self.bench.driver.close()
@@ -2912,7 +2947,15 @@ def summary_b(samples, checks, mode):
     for s in by["neon_golden"]:
         out.append(f"- The source's database was loaded into Neon in {s['load_ms']:.0f} ms, with {s['restore_errors']} "
                    "pg_restore error lines.")
-    if by["source"] or by["boot"] or by["ready_failure"] or by["neon_golden"]:
+    for s in by["fork_group"]:
+        out.append(f"- Fork group {s['group']}, "
+                   + (f"with the {s['server']} source microVM" if s["server"] != "none" else "with no source microVM")
+                   + f": {s['pairs']} pair{'' if s['pairs'] == 1 else 's'}, their copies from {s['start_s']:.1f} s to "
+                   f"{s['end_s']:.1f} s after the stage's start.")
+    if len(by["fork_group"]) > 1:
+        out.append("- Each fork group's copies are made after the group before's, not between them, so a comparison "
+                   "of pairs in two groups includes whatever changed between their times.")
+    if by["source"] or by["boot"] or by["ready_failure"] or by["neon_golden"] or by["fork_group"]:
         out.append("")
 
     def pairs(rows):

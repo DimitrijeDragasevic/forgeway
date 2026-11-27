@@ -89,7 +89,8 @@ command -v limactl >/dev/null || die "limactl not found"
 command -v jq >/dev/null || die "jq not found"
 POWER_START=$(power_state)
 [[ $POWER_START == ac ]] || die "refusing to run: not on AC power"
-# Stage B's VM gets 12 GiB, and a full run's peak in it is about 9.8 GiB; vz does not hand
+LOAD_START=$(host_load)
+# Stage B's VM gets 12 GiB, and a full run's peak in it is about 9.0 GiB; vz does not hand
 # a guest's pages back to the host, so the run starts only with 14 GB of the host's memory
 # free or inactive (README.md, Stage B's sizes). host.txt records the value.
 VM_MEM=''
@@ -637,6 +638,7 @@ else
   n_sleep=unknown SLEPT=unknown
 fi
 POWER_END=$(power_state)
+LOAD_END=$(host_load)
 {
   echo "host: $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) CPUs, $(($(sysctl -n hw.memsize) / 1073741824)) GiB"
   echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)); limactl $(limactl --version | grep -oE '[0-9]+(\.[0-9]+)+' | sed -n 1p)"
@@ -661,6 +663,7 @@ POWER_END=$(power_state)
   fi
   echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
   echo "power: $POWER_START at start, $POWER_END at end"
+  echo "host load averages (1, 5 and 15 minutes): $LOAD_START at start, $LOAD_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"
   echo "machine samples: $(judge_samples "$SAMPLES" "$VM")"
   echo "machine samples (host local time; the slices' machines by name, others counted):"

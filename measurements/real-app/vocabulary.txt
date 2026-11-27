@@ -44,6 +44,7 @@ attempts
 autovacuum
 available
 averaged
+averages
 backends
 bash
 battery
@@ -275,6 +276,7 @@ given
 golden
 grep
 group
+groups
 growth
 guard
 guest
@@ -810,6 +812,7 @@ was
 watch
 way
 what
+whatever
 when
 where
 whether

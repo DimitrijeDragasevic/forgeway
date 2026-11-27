@@ -844,7 +844,8 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
   version;
 - `host.txt`: the host, the run's times, the commit, the uncommitted-file counts at
   start and end, a hash over this directory's tracked files except `results/` and
-  this README, one over the profile's files, power at both ends, sleep entries, and
+  this README, one over the profile's files, power at both ends, the host's 1, 5 and
+  15 minute load averages at both ends (`sysctl vm.loadavg`, or `unreadable`), sleep entries, and
   the machine samples (this slice's machines by name, others as a count); for stages
   C and D also the stage and hashes over slice 3's tools and slice 4's harness as
   copied into the VM; for stage B also the census helper's SHA-256 and its report on
@@ -1000,7 +1001,10 @@ rejected full run's files as it wrote them (they passed the leak and vocabulary
 checks), with `REASON.txt`, written by hand, which the vocabulary check does not
 cover. The first full run, at 82a4142 on 2026-11-27, failed 2 of its 2100 checks: the
 fc_both source microVM did not answer its ready page within 300 s, and one fc copy on
-Neon could not reach its Firecracker's API socket for the snapshot load.
+Neon could not reach its Firecracker's API socket for the snapshot load. Two quick
+runs after it found `fc_both`'s source on 4 vCPUs never ready, with `fc`'s source beside
+it or alone; microVMs now get 2 vCPUs and run one source at a time (see
+[Stage B's sizes](#stage-bs-sizes), "Why 2 vCPUs, not 4").
 
 ## The leak check
 
@@ -1193,6 +1197,8 @@ private list was filled.
     without it, a `NOT RUN` line;
   - the slice hash: a change to this README or to `results/` leaves it, a change to
     `run.sh` moves it;
+  - the host's load averages for `host.txt`: the three of `sysctl vm.loadavg`, and
+    `unreadable` for any other text;
   - a word outside the vocabulary in results (the vocabulary check fails), and on
     the terminal (the line is withheld);
 - with `--vm`, quick runs of the sample, each with one fault:
@@ -1358,7 +1364,8 @@ outside one. Its scenarios:
   the run's commit; a second full run on the running VM, which installs again in its
   own window; a quick run that reuses the install; a profile outside the slice, with
   a dump and a source archive, whose last message names the commit check; a quick
-  run whose install is not current, which installs;
+  run whose install is not current, which installs; the first one's `host.txt`
+  records the host's three load averages at the start and the end;
 - the data disk: a disk Lima does not list is created; one it lists is used, not
   created again, though the listing writes on after it (a reader that stopped at the
   disk would have killed the listing); a failed listing is refused before the disk or
@@ -1754,7 +1761,9 @@ of `COMMANDS` in `stage_b.py`; any other is withheld.
 
 A quick run makes 1 round of 2 copies per pair; a full run makes 5 rounds of up to 3
 copies per pair, the pairs' order rotated by one each round, so every timing has at
-least 5 repetitions.
+least 5 repetitions. The rounds run in fork groups, one per source microVM, and
+`fc_both`'s pair makes all its rounds after the other pairs (see
+[Firecracker](#firecracker), "One source microVM at a time").
 
 ### Database conditions
 
@@ -1795,24 +1804,40 @@ method and not a starved setup.
   with the process arm's server's, in MiB (`neon_mib`, `local_mib`); a difference fails
   it, and that source's pairs are reported among the methods that made no copy.
 - **`fc`'s microVM** (the application only): 2 vCPUs and 768 MiB (`FC_VCPUS`,
-  `FC_MEM_MIB` in `guest/stage_b.py`), the sizes the stage was built with.
+  `FC_MEM_MIB` in `guest/stage_b.py`), the sizes the stage was built with. No microVM
+  gets more vCPUs than the VM's CPUs less 2 (`FC_FREE_CPUS`, `fc_machine`), and each
+  gets at least 1: on the VM's 4 CPUs, 2.
 - **`fc_both`'s microVM** holds the application and its database, so it gets `fc`'s
   memory plus what the database gets in the process arm: 768 MiB, plus the process
   arm's `shared_buffers` (128 MiB), plus the golden data directory's size, which the
   process arm's database has in the VM's page cache. The last two are read at run time,
   and the microVM source's sample records the vCPUs, the memory and the data
   directory's MiB (`vcpus`, `mem_mib`, `data_mib`). With the real profile's data
-  directory, about 1166 MiB, that is about 2063 MiB. Its vCPUs are `fc`'s 2 plus the
-  database's, which runs unbounded on the VM's 4 CPUs in the process arm: 4
-  (`FC_BOTH_VCPUS`), capped at the VM's CPU count, because a microVM gets no more
-  CPU time from vCPUs than its host has CPUs.
-- **The VM.** 12 GiB, from the worst case of a full run. Outside `fc_both`, the VM
-  holds about 1.7 GiB: its system (about 250 MiB), the process source's database
-  (230 MiB) and application (255 MiB), the harness (100 MiB), Docker (100 MiB) and
-  `fc`'s source microVM (768 MiB). A full run keeps up to 4 microVMs of `fc_both`'s
-  size at once (its source and the copies of a repetition), about 2.02 GiB each:
-  1.7 + 4 × 2.02 = 9.8 GiB, and 12 GiB leaves about 2 GiB of that free. A quick run's
-  worst case is 7.8 GiB. Stage A ran at 8 GiB and its results stay as they are; stage
+  directory, about 1166 MiB, that is about 2063 MiB. Its vCPUs are `fc`'s 2, so the
+  database it holds runs on fewer CPUs than in the process arm, where it shares the
+  VM's 4 unbounded.
+- **Why 2 vCPUs, not 4.** `fc_both` was first given 4 vCPUs, `fc`'s 2 plus the
+  database's, capped at the VM's 4 CPUs. Its source microVM then never answered its
+  ready page in 300 s, in the real profile's first full run and in both quick runs
+  after it. Quick run 1 (`fc` and `fc_both`): `fc`'s source, on 2 vCPUs, was ready in
+  53 s, and `fc_both`'s never was; the VM's steal was 100 to 1954 ticks per 2 s line.
+  Quick run 2 (`fc_both` alone): 1511 tries in 300489 ms, none answered; the
+  application used about 0.7 of a CPU and never opened a database connection; the
+  console's 2 s loop wrote 27 lines in about 300 s, one every 11 s; the Firecracker
+  threads used about 3.6 of the VM's 4 CPUs, the VM's load was 3.9 and its available
+  memory 10701 MiB; steal was 12 to 183 ticks per line; the host's load was 2.3 to 3.3
+  on 14 CPUs, on AC power. The cause we infer, and have not proven, is that a microVM
+  whose vCPUs equal the VM's CPUs leaves none for the VM itself (its kernel, the
+  Firecracker threads that serve the microVM's drives and network, and the harness),
+  so the microVM's own guest stalls. Hence the 2 CPUs left free.
+- **The VM.** 12 GiB, from the worst case of a full run. Besides the microVMs, the VM
+  holds about 0.95 GiB: its system (about 250 MiB), the process source's database
+  (230 MiB) and application (255 MiB), the harness (100 MiB) and Docker (100 MiB).
+  One source microVM runs at a time (see [Firecracker](#firecracker), "The microVM
+  sources"), so `fc`'s (768 MiB) is stopped before `fc_both`'s starts. A full run keeps up to 4
+  microVMs of `fc_both`'s size at once (its source and the copies of a repetition),
+  about 2.02 GiB each: 0.95 + 4 × 2.02 = 9.0 GiB, and 12 GiB leaves about 3 GiB of
+  that free. A quick run's worst case is 7.0 GiB. Stage A ran at 8 GiB and its results stay as they are; stage
   B's VM differs only because `fc_both` was given these sizes. The host must have
   14 GB free or inactive at the start (12 GiB and a reserve), because a vz VM does not
   hand the pages its guest has used back to the host; `run.sh` refuses below that.
@@ -1878,7 +1903,7 @@ once, as one snapshot of a microVM that runs both.
   microVM gets a reflink of it to write to.
 - **The microVM sources.** The process source of the other pairs stays the source of
   `cold` and `criu`; `fc` and `fc_both` each fork a source of their own, booted once per
-  run in a namespace of its own (`mfbsN`, made like a copy's, with `tap0`;
+  run in a namespace of its own (`mfbs1` for `fc`, `mfbs2` for `fc_both`, made like a copy's, with `tap0`;
   `source_route_closed`), with the vCPUs and memory of [Stage B's sizes](#stage-bs-sizes),
   which its copies' snapshots keep. Its drives, in order: the root filesystem, a read-only
   configuration drive (the application's environment and the server's command, which is
@@ -1899,6 +1924,22 @@ once, as one snapshot of a microVM that runs both.
   (`microvm_source_ready`; the time from its start to the ready page is reported as
   `boot`). A source that does not answer signed in is dropped: its pairs are reported
   among the methods that made no copy, with the reason.
+- **One source microVM at a time, in fork groups.** The two microVM sources never run
+  together (`fork_groups` in `guest/stage_b.py`). The forks phase runs its pairs in
+  groups: the first holds the `cold` and `criu` pairs and `fc`'s, with `fc`'s source;
+  then `fc`'s source is stopped and `fc_both`'s booted, and the second group holds
+  `fc_both`'s pair. Without `fc` (dropped, or not in `--servers`), the other pairs join
+  `fc_both`'s group. A group makes all its rounds, the pairs' order rotated within it,
+  before the next group starts, so
+  `fc_both`'s copies are all made after every other pair's, not interleaved with them:
+  a comparison of `fc_both` with the other pairs includes whatever changed over the
+  run's time between the two groups (the host's load, the VM's page cache, the data
+  disk's use). Each group's sample (`fork_group`) records its microVM server, its pair
+  count and the seconds from the stage's start to its rounds' start, after its source
+  was booted, and to their end (`start_s`, `end_s`), so the gap between the groups is
+  seen; and `summary.md` gives each group's times and, with two groups,
+  states this. `fc_both` first ran beside `fc`'s source, and in quick run 1 never
+  answered (see [Stage B's sizes](#stage-bs-sizes)).
 - **The copy.** Firecracker's API pauses the source, writes a Full snapshot (its state
   and memory files) into the copy's folder, `cp --reflink=always` copies the source's
   drives there, and the source is resumed. The copy's database is then made (`fc`), and
@@ -1992,7 +2033,8 @@ dropped. A CRIU copy adds what [CRIU](#criu) lists, a microVM copy what
 no database time of its own. Per source (`source`) the tables and held connections, its
 database's fingerprint time and the sizes and available memory of [Stage B's
 sizes](#stage-bs-sizes), per
-microVM source (`boot`) its time to the ready page, and once per run Neon's load
+microVM source (`boot`) its time to the ready page, per fork group (`fork_group`) its
+times as [Firecracker](#firecracker) says, and once per run Neon's load
 (`neon_golden`) and the run's sign-ins (`sign_ins`). Every source, the ones that fail
 their sign-in included, records its sign-in in numbers and step letters only, never a
 body, header, name or value. Before it signs in (`source_rows`), its database against
@@ -2199,7 +2241,12 @@ forwarder's rename for a CRIU copy only, and a failed dump or restore reported w
 a page wait. For Firecracker it proves the microVM's configuration (drives by relative
 paths in order, the configuration drive read-only, vCPUs and memory, `tap0`),
 `fc_both`'s size (`fc`'s memory plus the process arm's shared buffers and data
-directory, each rounded up to a MiB, and 4 vCPUs capped at the VM's), the data
+directory, each rounded up to a MiB), every microVM's vCPUs (2, never more than the
+VM's CPUs less 2, at least 1), one source microVM at a time with the machine stubbed
+(`fc`'s stopped before `fc_both`'s boots, each pair forked with only its own source's
+microVM up, `fc_both`'s pair after the others, the other pairs joining `fc_both`'s
+group when `fc`'s source does not answer), the fork groups' samples and their lines in
+`summary.md`, the data
 directory's size by blocks and entries, the reflink and
 own-drives rules (a full copy, a drive deleted or outside the copy's folder, one
 missing or extra), the connections read in a microVM's namespace, the failure reasons,

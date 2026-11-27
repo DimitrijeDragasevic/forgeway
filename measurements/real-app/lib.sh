@@ -108,6 +108,14 @@ power_state() {
   case $p in *"'AC Power'"*) echo ac ;; *"'Battery Power'"*) echo battery ;; *) echo unknown ;; esac
 }
 
+# The host's 1, 5 and 15 minute load averages as "N N N", from sysctl vm.loadavg's
+# "{ N N N }"; "unreadable" when sysctl fails or prints anything else (load_averages).
+host_load() { load_averages "$(sysctl -n vm.loadavg 2>/dev/null || true)"; }
+load_averages() {
+  local re='^\{ ([0-9]+\.[0-9]+) ([0-9]+\.[0-9]+) ([0-9]+\.[0-9]+) \}$'
+  if [[ $1 =~ $re ]]; then echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"; else echo unreadable; fi
+}
+
 # The host's free and inactive memory in bytes, from vm_stat's page size and its two
 # page counts; nothing when vm_stat fails or lacks one of them. Never fails, so that
 # run.sh under set -e and pipefail states the refusal instead of ending silently.

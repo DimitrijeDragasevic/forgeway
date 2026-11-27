@@ -723,7 +723,85 @@ class NeonRules(unittest.TestCase):
         st = B.StageB.__new__(B.StageB)
         st.pairs, st.samples, st.checks = tuple(pairs), [], []
         st.n = {"reps": 2, "copies": 2}
+        st.t_start = time.monotonic()
         return st
+
+    def microvm_stage(self, fail=()):
+        """phase_microvms then phase_forks over B.PAIRS with the machine stubbed: a microVM
+        source's start, stop and fork record which microVM sources run (st.events); the
+        servers in fail do not answer signed in."""
+        st = self.stage()
+        root = tempfile.mkdtemp(prefix="mf-stage-b-groups.")
+        self.addCleanup(shutil.rmtree, root)
+        st.prof, st.private, st.sec, st.live = types.SimpleNamespace(pg_root=root, app_root=root), root, {"db_password": "pw"}, []
+        st.sources, st.events = {"process": B.Source("process")}, []
+
+        def running():
+            return sorted(n for n in st.sources if n in B.FC_SERVERS)
+
+        def start(src):
+            st.events.append(("start", src.server, [n for n in running() if n != src.server]))   # the others up
+            return src.server not in fail
+
+        def stop(src):
+            st.events.append(("stop", src.server))
+        st.start_microvm_source, st.stop_source = start, stop
+        st.fork_method = lambda server, method, rep: st.events.append(("fork", server, running()))
+        bench = types.SimpleNamespace(src=None, driver=types.SimpleNamespace(close=lambda: st.events.append(("close",))))
+        exists = os.path.exists
+        with mock.patch.object(B, "make_bench", lambda *a: (types.SimpleNamespace(Target=lambda *a: None), bench)), \
+                mock.patch.object(B, "COPY_SOCK", os.path.join(root, "s")), \
+                mock.patch.object(B, "CRIU_IMG", os.path.join(root, "i")), \
+                mock.patch.object(B, "FC_RUN", os.path.join(root, "fc")), \
+                mock.patch.object(B, "fingerprint", lambda db: {"t": 1}), \
+                mock.patch.object(B.os.path, "exists", lambda p: p == "/dev/kvm" or exists(p)):
+            st.phase_microvms()
+            st.phase_forks()
+        return st
+
+    def test_one_microVM_source_runs_at_a_time_and_fc_both_s_pairs_come_after_the_others(self):
+        # fc's and fc_both's sources up together starved fc_both's guest (the real
+        # profile's quick run 1): fc's source stops before fc_both's starts, and each
+        # pair forks with its own source's microVM as the only one running. The Neon
+        # pairs are left to their phase, and the bench's driver is closed.
+        st = self.microvm_stage()
+        self.assertEqual(st.events[-2:], [("close",), ("stop", "fc_both")])
+        starts = [e for e in st.events if e[0] == "start"]
+        self.assertEqual(starts, [("start", "fc", []), ("start", "fc_both", [])])
+        self.assertLess(st.events.index(("stop", "fc")), st.events.index(("start", "fc_both", [])))
+        forks = [e for e in st.events if e[0] == "fork"]
+        self.assertEqual(sorted((sv, tuple(vms)) for _, sv, vms in forks),
+                         sorted((sv, ("fc_both",) if sv == "fc_both" else ("fc",))
+                                for sv, m in B.PAIRS if m != B.NEON for _ in range(2)))
+        last_other = max(k for k, e in enumerate(forks) if e[1] != "fc_both")
+        self.assertTrue(all(e[1] == "fc_both" for e in forks[last_other + 1:]))
+        groups = [s for s in st.samples if s["kind"] == "fork_group"]
+        self.assertEqual([(g["group"], g["server"], g["pairs"]) for g in groups],
+                         [(1, "fc", len([p for p in B.PAIRS if p[0] != "fc_both" and p[1] != B.NEON])), (2, "fc_both", 1)])
+        self.assertTrue(groups[0]["start_s"] <= groups[0]["end_s"] <= groups[1]["start_s"] <= groups[1]["end_s"])
+
+    def test_a_first_groups_microVM_that_does_not_answer_leaves_its_pairs_and_the_rest_go_with_the_next(self):
+        st = self.microvm_stage(fail=("fc",))
+        self.assertNotIn("fc", [e[1] for e in st.events if e[0] == "fork"])
+        self.assertEqual({e[1]: tuple(e[2]) for e in st.events if e[0] == "fork"},
+                         {"cold": ("fc_both",), "criu": ("fc_both",), "fc_both": ("fc_both",)})
+        self.assertEqual([(g["group"], g["server"]) for g in st.samples if g["kind"] == "fork_group"], [(1, "fc_both")])
+        self.assertEqual([c["ok"] for c in st.checks if c["check"] == "microvm_source_ready"], [False, True])
+
+    def test_fork_groups_put_the_other_servers_first_and_need_no_microVM(self):
+        cold, fc_both = ("cold", "snap"), ("fc_both", B.IN_VM)
+        self.assertEqual(B.fork_groups([fc_both, cold]), [("fc_both", [cold, fc_both])])
+        self.assertEqual(B.fork_groups([cold]), [(None, [cold])])
+        self.assertEqual(B.fork_groups([]), [])
+
+    def test_the_summary_gives_each_fork_groups_times_and_warns_of_drift_across_groups(self):
+        g = [{"kind": "fork_group", "group": 1, "server": "fc", "pairs": 18, "start_s": 812.0, "end_s": 4410.3},
+             {"kind": "fork_group", "group": 2, "server": "fc_both", "pairs": 1, "start_s": 4480.0, "end_s": 4700.0}]
+        text = B.summary_b(g, [], "full")
+        self.assertIn("- Fork group 1, with the fc source microVM: 18 pairs, their copies from 812.0 s to 4410.3 s", text)
+        self.assertIn("- Fork group 2, with the fc_both source microVM: 1 pair, their copies from 4480.0 s to 4700.0 s", text)
+        self.assertIn("includes whatever changed between their times", text)
+        self.assertNotIn("whatever changed", B.summary_b(g[:1], [], "full"))
 
     def test_a_server_that_did_not_start_drops_its_neon_pairs_only_when_asked(self):
         st = self.stage()
@@ -755,24 +833,6 @@ class NeonRules(unittest.TestCase):
                 self.assertEqual(st.pairs, tuple(p for p in B.PAIRS if p[1] != B.NEON))
                 self.assertEqual([(s["server"], s["method"], s["reason"], s["command"]) for s in st.samples],
                                  [(sv, B.NEON, B.NEON_SETUP, command) for sv in B.NEON_SERVERS])
-
-    def test_the_source_servers_forks_leave_the_neon_pairs_to_their_phase(self):
-        st = self.stage()
-        root = tempfile.mkdtemp(prefix="mf-stage-b-forks.")
-        self.addCleanup(shutil.rmtree, root)
-        st.prof, st.private, st.sec, st.live = types.SimpleNamespace(pg_root=root), root, {"db_password": "pw"}, []
-        done = []
-        st.fork_method = lambda server, method, rep: done.append((server, method))
-        st.stop_sources = lambda: None
-        closed = []
-        bench = types.SimpleNamespace(src=None, driver=types.SimpleNamespace(close=lambda: closed.append(1)))
-        C = types.SimpleNamespace(Target=lambda *a: None)
-        with mock.patch.object(B, "make_bench", lambda *a: (C, bench)), \
-                mock.patch.object(B, "COPY_SOCK", os.path.join(root, "s")), \
-                mock.patch.object(B, "CRIU_IMG", os.path.join(root, "i")):
-            st.phase_forks()
-        self.assertEqual(sorted(done), sorted([p for p in B.PAIRS if p[1] != B.NEON] * 2))
-        self.assertEqual(closed, [1])
 
     def neon_stage(self, fail=None, kvm=True, source_fails=()):
         """phase_neon with slice 1's stack, the golden load and the sources stubbed."""
@@ -1349,10 +1409,21 @@ class MicroVMRules(unittest.TestCase):
         # fc: the application's microVM alone, whatever the database's size.
         self.assertEqual(B.fc_machine("fc", 128 * 2**20, 5 * 2**30, cpus=8), (2, 768))
         # fc_both: 768 + the shared buffers + the data directory, each rounded up to a
-        # MiB; 2 + the database's vCPUs (all 4 of the VM's), capped at the VM's.
-        self.assertEqual(B.fc_machine("fc_both", 128 * 2**20, 1166 * 2**20 + 1, cpus=4), (4, 768 + 128 + 1167))
-        self.assertEqual(B.fc_machine("fc_both", 128 * 2**20, 0, cpus=2), (2, 896))
-        self.assertEqual(B.fc_machine("fc_both", 128 * 2**20, 0, cpus=16)[0], 4)
+        # MiB, on fc's 2 vCPUs.
+        self.assertEqual(B.fc_machine("fc_both", 128 * 2**20, 1166 * 2**20 + 1, cpus=4), (2, 768 + 128 + 1167))
+        self.assertEqual(B.fc_machine("fc_both", 128 * 2**20, 0, cpus=16)[0], 2)
+
+    def test_a_microVM_source_leaves_two_of_the_VMs_CPUs_free(self):
+        # fc_both on all 4 of the VM's CPUs never answered its ready page in 300 s (the
+        # real profile's quick runs 1 and 2): no microVM takes more than the VM's CPUs
+        # less 2, and each gets at least 1.
+        for server in B.FC_SERVERS:
+            for cpus in range(1, 17):
+                with self.subTest(server=server, cpus=cpus):
+                    vcpus = B.fc_machine(server, 128 * 2**20, 2**30, cpus=cpus)[0]
+                    self.assertEqual(vcpus, max(1, min(2, cpus - 2)))
+                    if cpus > 2:
+                        self.assertGreaterEqual(cpus - vcpus, 2)
 
     def test_a_tree_size_counts_each_file_rounded_up_to_a_block_and_every_entry(self):
         root = tempfile.mkdtemp(prefix="mf-tree.")
@@ -3396,7 +3467,7 @@ class FailedSessions(unittest.TestCase):
         st.creds, st.ws_index, st.ws_step, st.login_tables = {}, 2, {"path": "/w", "workspace": True}, LOGIN
         st.fault, st.fault_left_done = "", False
         st.golden_fp = st.pre_seed_fp = {}
-        st.n = {"reps": 1, "copies": 2}
+        st.n, st.t_start = {"reps": 1, "copies": 2}, time.monotonic()
         st.sources = {}
         for name, ns in (("process", None), ("fc", "mfbs1"), ("fc_both", "mfbs2")):
             src = st.sources[name] = B.Source(name, ns)
@@ -4343,6 +4414,8 @@ def summary_samples():
                {"kind": "neon_golden", "load_ms": 4000.0, "restore_errors": 1},
                {"kind": "ready_failure", "server": "fc_both",
                 **B.ready_facts(attempts=40, answered=3, last_status=503, waited_ms=300012)}]
+            + [{"kind": "fork_group", "group": k, "server": sv, "pairs": n, "start_s": t, "end_s": t + 90.0}
+               for k, sv, n, t in ((1, "fc", 18, 800.0), (2, "fc_both", 1, 900.0), (1, "none", 2, 0.0))]
             + [{"kind": "unavailable", "server": sv, "method": B.NEON, "rep": 0, "copy": 0, "sqlstate": "none",
                 "reason": reason, "command": command}
                for sv, (reason, command) in (("cold", (B.NEON_SETUP, B.neon_setup_command(None))),

@@ -113,6 +113,10 @@ result "$([[ $(grep -cE '^(lsof|ps) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/v
 result "$([[ $(grep -cE '^vm_stat|\.memory' "$FAKE/calls.log") == 0 && $(cat "$FAKE/state/vm-memory") == 8589934592 ]] \
   && ! grep -q 'memory' "$S/results/sample/full/host.txt" && echo 1 || echo 0)" \
   "created: stage A reads no host memory and keeps lima.yaml's 8 GiB"
+avg='[0-9]+\.[0-9]+ [0-9]+\.[0-9]+ [0-9]+\.[0-9]+'
+result "$([[ $(grep -cE "^host load averages \(1, 5 and 15 minutes\): $avg at start, $avg at end$" \
+  "$S/results/sample/full/host.txt") == 1 ]] && echo 1 || echo 0)" \
+  "created: host.txt records the host's three load averages at the start and at the end"
 windows=$(cat "$S/results/sample/full/route-windows.txt" 2>/dev/null)
 result "$([[ $windows == *"setup: window destinations 2"* && $windows == *"install: window destinations 2"* ]] && echo 1 || echo 0)" \
   "created: the setup and install windows are counted in route-windows.txt"

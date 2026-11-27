@@ -737,6 +737,11 @@ echo b >> "$ph/s/README.md"; echo b >> "$ph/s/results/x"; h1=$(SLICE=$ph/s slice
 echo b >> "$ph/s/run.sh"; h2=$(SLICE=$ph/s slice_hash)
 result "$([[ -n $h0 && $h0 == "$h1" ]] && echo 1 || echo 0)" "slice hash: a change to README.md or results/ leaves it"
 result "$([[ $h1 != "$h2" ]] && echo 1 || echo 0)" "slice hash: a change to run.sh moves it"
+# host.txt's load line: sysctl vm.loadavg's three averages, and nothing else.
+result "$([[ $(load_averages '{ 3.11 4.07 12.50 }') == '3.11 4.07 12.50' && $(load_averages '') == unreadable \
+  && $(load_averages '{ 3.11 4.07 }') == unreadable && $(load_averages '{ 3.11 4.07 4.08 } x') == unreadable \
+  && $(load_averages 'sysctl: unknown oid') == unreadable && $(host_load) =~ ^[0-9.]+\ [0-9.]+\ [0-9.]+$ ]] && echo 1 || echo 0)" \
+  "host load: the three averages of sysctl vm.loadavg, unreadable for any other text, and read from this host"
 
 # ------------------------------------------------------------------ vocabulary
 mkdir "$WORK/res"
