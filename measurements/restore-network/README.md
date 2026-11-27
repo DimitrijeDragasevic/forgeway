@@ -4,7 +4,68 @@
 
 ## Results
 
-Not yet run. The results table is written from `results/summary.md` after the final full run.
+Full run of 2026-11-27. Timings in ms, median [minimum–maximum] (n). Every window runs from just before the restore command to the first 200 from `GET /state`. Every figure is from `results/summary.md` (the same values, unrounded, in `results/summary.json`) unless another file is named.
+
+**Restores with their network** (`results/summary.md`, "Restores with their network"):
+
+| part | series cold | series pool | single cold | single pool |
+|---|---|---|---|---|
+| restore command start to first answer | 274.31 [215.98–347.74] (50) | 253.25 [183.70–403.06] (50) | 273.36 [253.27–300.26] (5) | 224.51 [219.55–272.72] (5) |
+| network: setup steps (cold) or claim (pool) | 24.79 [18.96–34.88] (50) | 0.01 [0.01–0.05] (50) | 22.31 [20.42–25.80] (5) | 0.01 [0.01–0.02] (5) |
+| command start to Firecracker start | 25.71 [19.97–36.29] (50) | 0.95 [0.79–1.42] (50) | 23.15 [21.36–26.63] (5) | 0.99 [0.83–1.05] (5) |
+| Firecracker start to API socket | 1.62 [0.76–3.97] (50) | 1.59 [1.34–2.09] (50) | 1.35 [0.71–1.95] (5) | 1.54 [1.52–1.58] (5) |
+| snapshot load | 4.33 [2.96–9.38] (50) | 3.93 [2.77–6.69] (50) | 4.49 [2.74–7.16] (5) | 3.44 [3.10–4.52] (5) |
+| snapshot loaded to first answer | 241.44 [189.44–317.42] (50) | 246.54 [178.01–395.58] (50) | 241.30 [221.54–272.89] (5) | 218.43 [213.75–265.68] (5) |
+| first copy of a series | 294.00 [256.40–347.09] (5) | 264.80 [244.51–403.06] (5) | – | – |
+| last (10th) copy of a series | 284.62 [253.88–322.42] (5) | 265.03 [237.55–273.31] (5) | – | – |
+| failed copies | 0 | 0 | 0 | 0 |
+
+- The cold network setup costs a median 24.79 ms in a series and 22.31 ms for a single copy, and a pool claim costs 0.01 ms. Setting up a pool entry, done before the window, takes 20.07 [15.53–28.30] (55), and a copy's teardown, outside every window, takes 13.28 [7.78–21.65] (129).
+- The whole window is about 250 ms, and about 240 ms of it runs from the loaded snapshot to the first answer, in both modes.
+- In a series the medians differ by 21.06 ms (274.31 against 253.25), close to the setup cost.
+- For single copies the medians differ by 48.85 ms (273.36 against 224.51). About 23 ms of that difference lies after the snapshot load (241.30 against 218.43), not in the network. These single-copy rows have n = 5 each.
+- Of the 14 cold steps (`results/summary.md`, "Cold setup steps", n = 55 each), making the namespace (2.42) and adding the veth pair (2.09) are the largest medians. Every other step's median lies between 1.08 and 1.73.
+- Ten copies alive at once did not slow the last copy: its median is 284.62 cold and 265.03 pool, against 294.00 and 264.80 for the first. The copies alive at the end were 10 in every series of both modes (`results/summary.json`, `copies_alive_at_last`).
+
+**Held database connection** (`results/summary.md`, "Held database connection"; 5 calls each):
+
+| case | outcome | restore total | call |
+|---|---|---|---|
+| database outside, no retry (*stale*) | reset x5 | 269.08 [203.76–336.37] | 6.43 [5.31–9.70] |
+| database outside, client retry | remedy_ok x5 | 211.18 [193.33–271.36] | 35.28 [31.33–56.37] |
+| database inside the snapshot (*cosnap*) | ok x5 | 207.49 [207.35–293.01] | 39.17 [24.87–77.33] |
+
+- A restored guest's connection to a forked database on the same address is reset on its first use, in every one of the 5 calls.
+- One retry that redials fixes it: the answer is the snapshot's value plus 1, and nothing was applied twice.
+- A database inside the microVM comes back with its connection and answers correctly.
+- Two dbin copies alive at once each counted from the snapshot, so each has its own database ("Two dbin copies alive at once: each copy counted from the snapshot.").
+
+**MPTCP under CRIU** (`results/summary.md`, "MPTCP under CRIU"; 5 checkpoints each):
+
+| variant | listener protocol | outcome | dump |
+|---|---|---|---|
+| default (Go 1.26.8, `go 1.24` module) | 262 (MPTCP) x5 | dump_failed x5 | 7.96 [7.38–21.12] |
+| `GODEBUG=multipathtcp=0` | 6 (TCP) x5 | works x5 | 10.96 [10.09–12.62] |
+
+- CRIU 4.2 cannot checkpoint a Go service whose listener is MPTCP. The dump fails with `Error (criu/sk-inet.c:137): inet: Unsupported proto 262` (`results/criu-logs/dump-default-1.log`, line 812), and CRIU itself suggests `GODEBUG=multipathtcp=0` on the next line.
+- With that setting the listener is TCP, and every checkpoint and restore worked, with the counter brought back.
+
+**Checks** (`results/summary.md`, "Checks"; also printed last in the run's log): 0 failed checks, 0 missing readings, 0 failed copies, 0 lost pins.
+
+**Limits as the results show them.**
+- The "dump error" lines that `results/summary.md` lists under MPTCP are mostly CRIU's mount-listing lines, which contain the mount option `errors=remount-ro`, not errors. In each dump log the failure is the `Error (...)` lines.
+- The summary gives the outcome of the `multipathtcp=0` restores (*works*) but no restore time for them.
+- The single-restore rows have n = 5, so their medians move with one slow copy.
+
+**Run conditions** (`results/versions.txt` unless another file is named):
+- Host: Mac16,5, Apple M4 Max, 14 CPUs, 36 GiB, macOS 26.6.2 (25G83), Lima 2.3.0.
+- VM: Ubuntu 26.04.1 LTS, kernel 7.0.0-38-generic, 4 CPUs, Go 1.26.8, Firecracker v1.18.0, CRIU 4.2, iptables 1.8.11 (nf_tables), `net.mptcp.enabled` 1.
+- Measurement ran 2026-11-27 01:36:09 to 01:41:23, host local time (UTC+1; the VM's `date` reads 00:36:10Z at the start).
+- Source commit `b1ed27d68e72d107cc4b2e64d78dd0233c5d0f48`, with 0 uncommitted changes, and source hash `13b5cd9c43bd101c1d5f9965cd6c1badf5a23ba327c3be1ff19e107bf3fb057a`. The census helper's hash is `389e3222da4c5444027526b700436f2aa0fc48f3b1e152bfaffef98abe03cfdd`.
+- The host was on AC power at the start and at the end (100%, charged). `pmset -g log` shows no host sleep during the measurement.
+- Lima machines: no other `mf-*` machine was Running at the start, at the end, or in any of the 11 samples taken every 30 s from 01:36:09 to 01:41:14 or the end sample at 01:41:23 (`results/lima-machines-during-run.txt`). There were two Lima machines not named `mf-*`, neither Running.
+- Census of the host's virtual machines: 13 samples, 0 failed, 01:36:01 to 01:41:23. Three other VMs were running from before the start and none started during the run. Together they used at most 0.104 core and a mean of 0.097 core over 323 s, against a limit of 0.25 core. Verdict: pass.
+- The run's driver noted, outside `results/`, swap used of 20560.19 MiB of 21504 MiB at the start and 20528.19 MiB at the end, and 22 power samples (every 15 s), all on AC.
 
 ## Method
 
