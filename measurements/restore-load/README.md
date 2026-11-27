@@ -4,7 +4,60 @@
 
 ## Results
 
-Not yet run. The results table is written from `results/summary.md` after the final full run.
+The results are in `results/summary.md`, with `results/summary.json` and the raw `results/samples.jsonl` and `results/load.jsonl` they are computed from. They come from one full run of `run.sh` on 2026-11-27, measuring from 08:51:13 to 09:37:42 host local time. `results/versions.txt` records:
+
+- the commit, d29bd69 (`d29bd69b4afee66a56a688955e530930a88474a8`), with no uncommitted changes under this directory or in the census helper;
+- the source hash, `213d35f9f7520fc9fb52ac8d4882972ebc2286207f914de949e0d6030fdedb5f`;
+- the host: an Apple M4 Max with 36 GiB and 14 cores (10 performance, 4 efficiency), on mains power at start and end, with no sleep during the measurement;
+- the software versions.
+
+The run ended with 0 failed checks, 0 failed copies, 0 slow copies, 0 off-target load readings, 0 missing readings and 0 lost pins (`summary.md`, *Checks*). It made 600 copies: 50 per step, in 5 series of 10.
+
+**What ran beside it.**
+
+- `results/lima-machines-during-run.txt` shows no Lima machine running other than this run's own: `mf-restore-load` and the load VMs `mf-restore-load-1` to `-3`.
+- The census in `versions.txt` counted three other Virtualization.framework VMs, all started days before the run. Together they used at most 0.122 core and 0.107 core on average over 2,798 s, against the limit of 0.25. No VM appeared during the run, and the verdict was *pass*.
+
+**Host load average.** These figures are not in `results/`. They come from the coordinator's host-load sampler, in its scratch directory: `sysctl vm.loadavg` every 15 s, 186 samples, for the time the run held the machine.
+
+| Load average | Min | Median | Max |
+|---|---|---|---|
+| 1-minute | 3.22 | 5.27 | 18.88 |
+| 5-minute | 4.27 | 4.88 | 9.60 |
+
+They include the run's own load: the VMs' vCPU threads, among them up to 12 busy load workers in the beside arm. The 1-minute maximum of 18.88 is also the highest *host 1-minute load average after series* of the beside arm's `cpu-12` step in `summary.md`. They are therefore not a measure of other work on the host; the census figures above are.
+
+Every figure below is copied from `summary.md`. Times are median [minimum–maximum] (n).
+
+**Load in the restore VM** (`summary.md`, *Load in the restore VM*). The vCPU wait is the guest's run-queue wait up to the first answer.
+
+| Step | Achieved load | First answer, ms | vCPU wait, ms | Copies with a vCPU wait over 10 ms | over 100 ms |
+|---|---|---|---|---|---|
+| `none` | 0.01 [0.00–0.01] (5) vCPUs | 203.59 [141.88–321.97] (50) | 0.16 [0.01–0.74] (50) | 0 (0%) | 0 (0%) |
+| `cpu-1` | 1.00 [1.00–1.00] (5) vCPUs | 194.73 [128.80–297.63] (50) | 0.42 [0.03–2.30] (50) | 0 (0%) | 0 (0%) |
+| `cpu-2` | 2.00 [2.00–2.00] (5) vCPUs | 208.39 [148.26–278.79] (50) | 2.03 [0.36–16.68] (50) | 1 (2%) | 0 (0%) |
+| `cpu-3` | 2.97 [2.97–2.98] (5) vCPUs | 244.52 [165.35–326.55] (50) | 15.68 [6.62–35.84] (50) | 44 (88%) | 0 (0%) |
+| `cpu-4` | 3.72 [3.72–3.73] (5) vCPUs | 452.74 [269.32–546.21] (50) | 211.28 [72.14–268.12] (50) | 50 (100%) | 47 (94%) |
+| `mem-40` | 47.79 [47.51–48.04] (5) % | 201.66 [176.41–306.28] (50) | 0.12 [0.00–1.10] (50) | 0 (0%) | 0 (0%) |
+| `mem-60` | 65.49 [64.91–65.54] (5) % | 208.19 [154.12–260.52] (50) | 0.11 [0.00–0.92] (50) | 0 (0%) | 0 (0%) |
+| `mem-80` | 82.28 [81.48–82.52] (5) % | 201.31 [135.45–386.79] (50) | 0.10 [0.00–0.55] (50) | 0 (0%) | 0 (0%) |
+
+**Load in VMs beside the restore VM** (`summary.md`, *Load in VMs beside the restore VM*). The achieved demand is the load VMs' busy vCPUs. The *host cores the load's work came to* is the work rate against each load VM's calibration. The *host cores busy* figure comes from `top`.
+
+| Step | Achieved demand, vCPUs | Host cores the load's work came to | Host cores busy | First answer, ms | vCPU wait, ms | Copies with a vCPU wait over 1 ms |
+|---|---|---|---|---|---|---|
+| `none` | 0.01 [0.01–0.05] (5) | 0.00 [0.00–0.00] (5) | 2.66 [2.56–3.03] (5) | 210.63 [143.42–267.39] (50) | 0.07 [0.00–0.54] (50) | 0 (0%) |
+| `cpu-4` | 4.00 [4.00–4.00] (5) | 3.54 [3.48–3.57] (5) | 6.47 [6.42–6.75] (5) | 198.34 [157.35–267.57] (50) | 0.09 [0.00–1.05] (50) | 1 (2%) |
+| `cpu-8` | 8.00 [8.00–8.01] (5) | 6.38 [6.33–6.43] (5) | 10.52 [10.50–10.75] (5) | 265.29 [152.46–332.96] (50) | 0.23 [0.02–2.91] (50) | 1 (2%) |
+| `cpu-12` | 11.79 [11.76–11.82] (5) | 7.47 [7.21–7.58] (5) | 13.85 [13.84–13.88] (5) | 337.58 [193.74–539.20] (50) | 0.84 [0.06–8.68] (50) | 23 (46%) |
+
+No copy in the beside arm had a vCPU wait over 10 ms.
+
+From `summary.md`'s *Load VM calibration* and *Notes*:
+
+- **Calibration.** The load VMs' calibrations drifted 0.6% to 1.0% between the start and the end of the beside arm.
+- **Demand against the host's cores.** The beside arm's largest measured demand was 12.17 busy vCPUs, at `cpu-12` repeat 2: the load VMs' 11.82 plus the restore VM's 0.35. Over that series `top` showed the host's CPUs 99% busy, about 13.8 of its 14 cores. This is within the host's cores but above its 10 performance cores.
+- **`mem-80` and the page cache.** In each of the 5 `mem-80` series, a snapshot file was under 99% in the page cache before the series, between 0.0% and 29.4%. As the method states for a memory step, this is noted, not failed.
 
 ## Method
 
