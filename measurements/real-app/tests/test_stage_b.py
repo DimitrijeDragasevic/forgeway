@@ -607,7 +607,7 @@ class Sweep(unittest.TestCase):
     def test_without_docker_the_sweep_passes(self):
         self.assertEqual(self.sweep()[0], 0)
 
-    def scrub(self, swept=True, containers=0, argv=None, sweep_exit=None):
+    def scrub(self, swept=True, containers=0, argv=None, sweep_exit=None, pids=staticmethod(lambda: [])):
         exit_code = sweep_exit if sweep_exit is not None else 0 if swept else 1
         result = types.SimpleNamespace(returncode=exit_code, stdout="", stderr="")
         self.kept = []
@@ -616,7 +616,7 @@ class Sweep(unittest.TestCase):
                 mock.patch.object(B.shutil, "rmtree", lambda *a, **k: None), \
                 mock.patch.object(B.os.path, "isdir", lambda path: False), \
                 mock.patch.object(B.mf, "scrub", lambda keep=None: self.kept.append(keep) or 0), \
-                mock.patch.object(B.mf.Server, "pids", staticmethod(lambda: [])), \
+                mock.patch.object(B.mf.Server, "pids", pids), \
                 mock.patch.object(B, "netns_list", lambda: []), \
                 mock.patch.object(B, "processes", lambda: []), \
                 mock.patch.object(B.appdata, "running",
@@ -628,6 +628,17 @@ class Sweep(unittest.TestCase):
         self.assertEqual(self.scrub(), 0)
         self.assertEqual(self.scrub(containers=1), 1)
         self.assertEqual(self.scrub(swept=False), 1)
+
+    def test_the_scrub_passes_on_a_vm_without_the_application_user(self):
+        # A fresh VM's first scrub runs before setup.sh makes mfapp: no user, so no process
+        # of it, not a KeyError (2026-11-25: the scrub crashed there). The real pids() runs,
+        # over a /proc of one process that is not the user's.
+        def no_user(name):
+            raise KeyError(name)
+        with mock.patch.object(B.mf.pwd, "getpwnam", no_user), \
+                mock.patch.object(B.mf.os, "listdir", lambda path: ["1", "self"]), \
+                mock.patch.object(B.mf.os, "stat", lambda path: types.SimpleNamespace(st_uid=0)):
+            self.assertEqual(self.scrub(pids=B.mf.Server.pids), 0)
 
     def test_docker_that_did_not_start_fails_the_scrub_and_says_so(self):
         # The sweep's own message goes to the private log; the terminal gets this line.
@@ -1113,6 +1124,27 @@ class NoUring(unittest.TestCase):
         for argv in (["nouring.py", "--report", "mfapp"], ["nouring.py", "--report", "mfapp", "x"]):
             with self.subTest(argv), mock.patch("sys.stderr", new_callable=io.StringIO):
                 self.assertEqual(nouring.main(argv), 2)
+
+    def test_without_the_user_no_process_counts_as_its_own(self):
+        # A user that does not exist is no KeyError: the report command, stage B's
+        # leftovers and its source checks count no process as that user's.
+        def no_user(name):
+            raise KeyError(name)
+        root = self.fake_proc({1: ("0", []), 5: ("2", [], "1000 1000 1000 1000", 1)})
+        real_report = nouring.report
+        with mock.patch.object(nouring.pwd, "getpwnam", no_user), \
+                mock.patch.object(nouring, "tree", lambda pid: [5]), \
+                mock.patch.object(nouring, "report", lambda pids, uid: real_report(pids, uid, proc=root)), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(nouring.main(["nouring.py", "--report", "mfapp", "5"]), 0)
+        self.assertIn(" user=0 ", out.getvalue())
+        self.assertIn(" other=1", out.getvalue())
+        with mock.patch.object(B.pwd, "getpwnam", no_user):
+            uid = B.app_uid()
+        self.assertIsNone(uid)
+        procs = [("python3", 1000, 7, 3, "server"), ("postgres", 1000, 8, 3, "postgres")]
+        left = B.leftovers([], [], 0, procs, 8, uid, 3)
+        self.assertEqual((left["outside_root_namespace"], left["app_processes_not_source"]), (0, 0))
 
     def test_a_source_passes_only_with_every_process_filtered_and_no_io_uring(self):
         good = {"processes": 3, "filtered": 3, "io_uring": 0, "disabled": "0"}

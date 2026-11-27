@@ -707,8 +707,12 @@ class Server:
 
     @staticmethod
     def pids():
-        """Every process of the application's user: the server and whatever it started."""
-        uid = pwd.getpwnam("mfapp").pw_uid
+        """Every process of the application's user: the server and whatever it started.
+        Empty where the user does not exist yet (a VM before setup.sh makes it)."""
+        try:
+            uid = pwd.getpwnam("mfapp").pw_uid
+        except KeyError:
+            return []
         out = []
         for d in os.listdir("/proc"):
             if d.isdigit():

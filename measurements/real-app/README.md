@@ -1479,7 +1479,11 @@ runs, with these differences:
   or a container is still listed after it; the scrub fails with it, and on
   any namespace, database, application, microVM or forwarder process or container left
   (a container list that cannot be read counts as one). `net.sh close` runs `sweep-b.sh` too, and `net.sh
-  open` refuses while any of it is left (see [The VM and its route out](#the-vm-and-its-route-out));
+  open` refuses while any of it is left (see [The VM and its route out](#the-vm-and-its-route-out)).
+  On a VM where the application's user does not exist yet (a new VM's first scrub runs
+  before `setup.sh` makes it), the scrub and the source checks count no process as that
+  user's instead of failing. Only an offline test proves this: the runs reuse
+  `mf-real-app-b`, where the user exists, so no quick run goes through that path;
 - every machine sample also takes a census of the host's virtual machines (below).
 
 ### The census of the host's virtual machines

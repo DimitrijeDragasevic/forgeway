@@ -126,7 +126,11 @@ def tree(pid, proc="/proc"):
 
 def main(argv):
     if len(argv) == 4 and argv[1] == "--report" and argv[3].isdigit():
-        print(report_line(report(tree(int(argv[3])), pwd.getpwnam(argv[2]).pw_uid)), flush=True)
+        try:
+            uid = pwd.getpwnam(argv[2]).pw_uid
+        except KeyError:
+            uid = None  # no such user: no process runs as it
+        print(report_line(report(tree(int(argv[3])), uid)), flush=True)
         return 0
     if len(argv) < 2 or argv[1].startswith("--"):
         print(__doc__, file=sys.stderr)

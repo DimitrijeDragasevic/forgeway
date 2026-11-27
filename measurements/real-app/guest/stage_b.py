@@ -878,7 +878,12 @@ def app_user(facts):
 
 
 def app_uid():
-    return pwd.getpwnam(APP_USER).pw_uid
+    """The application user's ID; None where the user does not exist, so that no process
+    counts as the user's."""
+    try:
+        return pwd.getpwnam(APP_USER).pw_uid
+    except KeyError:
+        return None
 
 
 def parse_io_uring_report(text):
