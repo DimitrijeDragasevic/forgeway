@@ -1,0 +1,23 @@
+2026-11-27T01:36:06.317983+01:00 lima-mf-restore-network systemd[1]: Starting chrony.service - chrony, an NTP client/server...
+2026-11-27T01:36:06.458507+01:00 lima-mf-restore-network chronyd[1153]: chronyd version 4.8 starting (+CMDMON +REFCLOCK +RTC +PRIVDROP +SCFILTER +SIGND +NTS +SECHASH +IPV6 -DEBUG)
+2026-11-27T01:36:06.461551+01:00 lima-mf-restore-network chronyd[1153]: Loaded 0 symmetric keys
+2026-11-27T01:36:06.463059+01:00 lima-mf-restore-network chronyd[1153]: Using leap second list /usr/share/zoneinfo/leap-seconds.list
+2026-11-27T01:36:06.463937+01:00 lima-mf-restore-network systemd[1]: Started chrony.service - chrony, an NTP client/server.
+2026-11-27T01:36:06.463251+01:00 lima-mf-restore-network chronyd[1153]: Frequency 0.000 +/- 1000000.000 ppm read from /var/lib/chrony/chrony.drift
+2026-11-27T01:36:06.463704+01:00 lima-mf-restore-network chronyd[1153]: Loaded seccomp filter (level 1)
+2026-11-27T01:36:06.464298+01:00 lima-mf-restore-network chronyd[1153]: Added pool 1.ntp.ubuntu.com
+2026-11-27T01:36:06.464313+01:00 lima-mf-restore-network chronyd[1153]: Added pool 2.ntp.ubuntu.com
+2026-11-27T01:36:06.464321+01:00 lima-mf-restore-network chronyd[1153]: Added pool 3.ntp.ubuntu.com
+2026-11-27T01:36:06.464330+01:00 lima-mf-restore-network chronyd[1153]: Added pool 4.ntp.ubuntu.com
+2026-11-27T01:36:06.464337+01:00 lima-mf-restore-network chronyd[1153]: Added pool ntp-bootstrap.ubuntu.com
+2026-11-27T01:36:12.048973+01:00 lima-mf-restore-network chronyd[1153]: Selected source 185.125.190.123 (2.ntp.ubuntu.com)
+2026-11-27T01:36:12.049047+01:00 lima-mf-restore-network chronyd[1153]: System clock TAI offset set to 37 seconds
+2026-11-27T01:36:13.325866+01:00 lima-mf-restore-network chronyd[1153]: Detected falseticker 91.189.91.113 (4.ntp.ubuntu.com)
+2026-11-27T01:36:13.518840+01:00 lima-mf-restore-network chronyd[1153]: Detected falseticker 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-27T01:37:17.171682+01:00 lima-mf-restore-network chronyd[1153]: Selected source 185.125.190.122 (1.ntp.ubuntu.com)
+2026-11-27T01:36:06.356698+01:00 lima-mf-restore-network lima-guestagent[1046]: time="2026-11-27T01:36:06+01:00" level=info msg="event tick: 3s"
+2026-11-27T01:36:06.365929+01:00 lima-mf-restore-network lima-guestagent[1046]: time="2026-11-27T01:36:06+01:00" level=info msg="using eBPF ticker with tracepoints: [syscalls:sys_exit_bind]"
+2026-11-27T01:36:06.365929+01:00 lima-mf-restore-network lima-guestagent[1046]: time="2026-11-27T01:36:06+01:00" level=info msg="serving the guest agent on vsock port: 2222 (host CID only)"
+2026-11-27T01:36:06.365929+01:00 lima-mf-restore-network lima-guestagent[1046]: time="2026-11-27T01:36:06+01:00" level=info msg="Monitoring kubernetes services"
+2026-11-27T01:36:12.674372+01:00 lima-mf-restore-network lima-guestagent[1046]: time="2026-11-27T01:36:12+01:00" level=info msg="SyncTime: system time synchronized with host (drift was 356.258945ms)"
+2026-11-27T01:36:22.674125+01:00 lima-mf-restore-network lima-guestagent[1046]: time="2026-11-27T01:36:22+01:00" level=info msg="SyncTime: system time synchronized with host (drift was -239.877278ms)"

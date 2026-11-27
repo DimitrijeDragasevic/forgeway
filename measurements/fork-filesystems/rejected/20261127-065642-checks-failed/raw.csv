@@ -1,0 +1,1442 @@
+subject,method,experiment,rep,k,metric,value,unit,note
+pgbench-1gb,-,setup,-,,autovacuum,off,setting,in the golden copy and every cluster made from it
+pgbench-1gb,-,setup,-,,db_bytes,1074323983,bytes,
+pgbench-1gb,-,setup,-,,tables,5,count,user tables including pgbench_* and fork_marker
+pgbench-1gb,-,setup,-,,data_checksums,on,setting,
+pgbench-1gb,-,setup,-,,server_version,180007,version,
+pgbench-1gb,-,setup,-,,max_wal_size_bytes,2147483648,bytes,the checkpoint trigger's (check.py)
+pgbench-1gb,-,setup,-,,checkpoint_completion_target,0.9,setting,the checkpoint trigger's (check.py)
+pgbench-1gb,-,setup,-,,wal_segment_size_bytes,16777216,bytes,the checkpoint trigger's (check.py)
+pgbench-1gb,-,setup,-,,golden_build_s,4.3,s,
+pgbench-1gb,-,setup,-,,write_xacts_per_client,30000,count,"pgbench -t 30000, 4 clients"
+pgbench-1gb,-,setup,-,,write_xacts_total,120000,count,transactions of every write test
+pgbench-1gb,harness,harness,1,,time_to_answer_ms,1.409,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,2,,time_to_answer_ms,1.164,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,3,,time_to_answer_ms,1.159,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,4,,time_to_answer_ms,1.168,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,5,,time_to_answer_ms,1.203,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,6,,time_to_answer_ms,1.010,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,7,,time_to_answer_ms,1.193,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,8,,time_to_answer_ms,1.022,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,9,,time_to_answer_ms,1.000,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,10,,time_to_answer_ms,0.986,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,11,,time_to_answer_ms,1.011,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,12,,time_to_answer_ms,0.956,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,13,,time_to_answer_ms,1.202,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,14,,time_to_answer_ms,1.011,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,15,,time_to_answer_ms,1.025,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,16,,time_to_answer_ms,1.191,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,17,,time_to_answer_ms,1.150,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,18,,time_to_answer_ms,1.212,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,19,,time_to_answer_ms,0.977,ms,first-answer poll against the source
+pgbench-1gb,harness,harness,20,,time_to_answer_ms,1.041,ms,first-answer poll against the source
+pgbench-1gb,xfs_source,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,control,1,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,1,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,idle_ckpt,1,,write_tps,5986.366649,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_source,idle_ckpt,1,,write_elapsed_s,20.1,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_source,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_source,idle_ckpt,1,,wal_writes_bytes,796417608,bytes,LSN advance during the write test
+pgbench-1gb,xfs_source,idle_ckpt,1,,settle_freed_u1_bytes,16744448,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,1,,alloc_after_writes_bytes,16531456,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,1,,df_after_writes_bytes,16531456,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,1,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,1,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_fork,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,control,1,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,1,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,idle_ckpt,1,,time_to_answer_ms,82.237,ms,
+pgbench-1gb,xfs_fork,idle_ckpt,1,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,xfs_fork,idle_ckpt,1,,consistent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,1,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,1,,alloc_at_fork_bytes,1146880,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,1,,df_at_fork_bytes,1146880,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,1,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,1,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,1,,excl_at_fork_bytes,401408,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,control,1,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,xfs_fork,idle_ckpt,1,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,xfs_fork,idle_ckpt,1,,independent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,1,,write_tps,5280.605897,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_fork,idle_ckpt,1,,write_elapsed_s,22.7,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_fork,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_fork,idle_ckpt,1,,wal_writes_bytes,797482736,bytes,LSN advance during the write test
+pgbench-1gb,xfs_fork,idle_ckpt,1,,settle_freed_u1_bytes,328105984,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,1,,excl_after_writes_bytes,772022272,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,idle_ckpt,1,,alloc_after_writes_bytes,774795264,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,1,,df_after_writes_bytes,774385664,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,1,,walfs_alloc_after_writes_bytes,797528064,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,1,,walfs_df_after_writes_bytes,797528064,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,1,,settle_freed_u2_bytes,315768832,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,1,,alloc_freed_on_drop_bytes,774787072,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,1,,df_freed_on_drop_bytes,774377472,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,1,,walfs_alloc_freed_on_drop_bytes,797528064,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,1,,walfs_df_freed_on_drop_bytes,797528064,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,1,,left_after_drop_bytes,8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,xfs_fork,idle_ckpt,1,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,control,1,,alloc_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,1,,zfsused_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,1,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,write_tps,4205.930783,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,write_elapsed_s,28.5,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,wal_writes_bytes,797907936,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,alloc_after_writes_bytes,18030592,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,zfsused_after_writes_bytes,18030592,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,1,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,control,1,,alloc_control_bytes,-110592,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,1,,zfsused_control_bytes,-110592,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,1,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,time_to_answer_ms,66.095,ms,
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,consistent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,alloc_at_fork_bytes,208896,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,zfsused_at_fork_bytes,77824,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,walfs_alloc_at_fork_bytes,12288,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,walfs_df_at_fork_bytes,12288,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,excl_at_fork_bytes,577536,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,clone_written_at_fork_bytes,577536,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,snap_used_at_fork_bytes,94208,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,control,1,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,independent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,write_tps,2007.394371,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,write_elapsed_s,59.8,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,wal_writes_bytes,796783272,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,excl_after_writes_bytes,782512128,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,clone_written_after_writes_bytes,782512128,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,snap_used_after_writes_bytes,102400,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,alloc_after_writes_bytes,783921152,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,zfsused_after_writes_bytes,783908864,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,walfs_alloc_after_writes_bytes,796790784,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,walfs_df_after_writes_bytes,796790784,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,alloc_freed_on_drop_bytes,784928768,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,zfsused_freed_on_drop_bytes,784797696,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,walfs_alloc_freed_on_drop_bytes,796790784,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,walfs_df_freed_on_drop_bytes,796790784,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,left_after_drop_bytes,-1007616,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs8k_fork,idle_ckpt,1,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,control,1,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,1,,zfsused_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,1,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,write_tps,3987.123717,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,write_elapsed_s,30.1,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,wal_writes_bytes,797187952,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,alloc_after_writes_bytes,17100800,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,zfsused_after_writes_bytes,17100800,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,1,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,control,1,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,1,,zfsused_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,1,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,time_to_answer_ms,62.454,ms,
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,consistent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,alloc_at_fork_bytes,1118208,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,zfsused_at_fork_bytes,987136,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,excl_at_fork_bytes,753664,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,clone_written_at_fork_bytes,753664,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,snap_used_at_fork_bytes,86016,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,control,1,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,independent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,write_tps,3397.651730,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,write_elapsed_s,35.3,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,wal_writes_bytes,796982968,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,excl_after_writes_bytes,1084907520,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,clone_written_after_writes_bytes,1084907520,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,snap_used_after_writes_bytes,102400,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,alloc_after_writes_bytes,1085509632,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,zfsused_after_writes_bytes,1085497344,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,walfs_alloc_after_writes_bytes,797028352,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,walfs_df_after_writes_bytes,797028352,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,alloc_freed_on_drop_bytes,1085386752,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,zfsused_freed_on_drop_bytes,1085255680,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,walfs_alloc_freed_on_drop_bytes,797028352,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,walfs_df_freed_on_drop_bytes,797028352,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,left_after_drop_bytes,122880,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs128k_fork,idle_ckpt,1,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,control,1,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,1,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,1,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,write_tps,7843.173139,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,write_elapsed_s,15.3,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,wal_writes_bytes,796381080,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,alloc_after_writes_bytes,789479424,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,data_after_writes_bytes,774782976,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,meta_after_writes_bytes,14696448,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,1,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,control,1,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,1,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,1,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,time_to_answer_ms,39.819,ms,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,consistent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,alloc_at_fork_bytes,598016,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,meta_at_fork_bytes,196608,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,control,1,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,independent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,write_tps,3371.546441,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,write_elapsed_s,35.6,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,wal_writes_bytes,795516408,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,excl_after_writes_bytes,770236416,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,alloc_after_writes_bytes,788701184,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,data_after_writes_bytes,773906432,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,meta_after_writes_bytes,14794752,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,walfs_alloc_after_writes_bytes,795561984,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,walfs_df_after_writes_bytes,795561984,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,alloc_freed_on_drop_bytes,788676608,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,data_freed_on_drop_bytes,773898240,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,meta_freed_on_drop_bytes,14778368,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,walfs_alloc_freed_on_drop_bytes,795561984,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,walfs_df_freed_on_drop_bytes,795561984,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,left_after_drop_bytes,24576,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,1,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,control,1,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,1,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,1,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,write_tps,7373.188077,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,write_elapsed_s,16.3,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,wal_writes_bytes,795618440,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,alloc_after_writes_bytes,786407424,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,data_after_writes_bytes,771776512,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,meta_after_writes_bytes,14630912,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,1,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,control,1,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,1,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,1,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,1,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,1,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,time_to_answer_ms,264.193,ms,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,consistent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,alloc_at_fork_bytes,1024000,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,meta_at_fork_bytes,622592,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,control,1,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,independent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,write_tps,3162.289404,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,write_elapsed_s,38.0,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,wal_writes_bytes,796167360,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,excl_after_writes_bytes,770981888,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,alloc_after_writes_bytes,790372352,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,data_after_writes_bytes,775315456,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,meta_after_writes_bytes,15056896,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,walfs_alloc_after_writes_bytes,796209152,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,walfs_df_after_writes_bytes,796209152,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,alloc_freed_on_drop_bytes,790331392,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,data_freed_on_drop_bytes,775307264,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,meta_freed_on_drop_bytes,15024128,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,walfs_alloc_freed_on_drop_bytes,796209152,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,walfs_df_freed_on_drop_bytes,796209152,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,left_after_drop_bytes,40960,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,1,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,xfs_fork,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,control,2,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,2,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,idle_ckpt,2,,time_to_answer_ms,82.181,ms,
+pgbench-1gb,xfs_fork,idle_ckpt,2,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,xfs_fork,idle_ckpt,2,,consistent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,2,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,2,,alloc_at_fork_bytes,1146880,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,2,,df_at_fork_bytes,1146880,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,2,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,2,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,2,,excl_at_fork_bytes,401408,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,control,2,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,xfs_fork,idle_ckpt,2,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,xfs_fork,idle_ckpt,2,,independent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,2,,write_tps,4192.060510,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_fork,idle_ckpt,2,,write_elapsed_s,28.6,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_fork,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_fork,idle_ckpt,2,,wal_writes_bytes,797225176,bytes,LSN advance during the write test
+pgbench-1gb,xfs_fork,idle_ckpt,2,,settle_freed_u1_bytes,328294400,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,2,,excl_after_writes_bytes,771858432,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,idle_ckpt,2,,alloc_after_writes_bytes,774660096,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,2,,df_after_writes_bytes,774234112,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,2,,walfs_alloc_after_writes_bytes,797265920,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,2,,walfs_df_after_writes_bytes,797265920,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,2,,settle_freed_u2_bytes,351301632,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,2,,alloc_freed_on_drop_bytes,774651904,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,2,,df_freed_on_drop_bytes,774225920,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,2,,walfs_alloc_freed_on_drop_bytes,797265920,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,2,,walfs_df_freed_on_drop_bytes,797265920,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,2,,left_after_drop_bytes,8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,xfs_fork,idle_ckpt,2,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,control,2,,alloc_control_bytes,24576,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,2,,zfsused_control_bytes,24576,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,2,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,write_tps,5309.265137,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,write_elapsed_s,22.6,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,wal_writes_bytes,797018656,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,alloc_after_writes_bytes,17952768,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,zfsused_after_writes_bytes,17952768,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,2,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,control,2,,alloc_control_bytes,24576,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,2,,zfsused_control_bytes,24576,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,2,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,time_to_answer_ms,65.205,ms,
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,consistent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,alloc_at_fork_bytes,946176,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,zfsused_at_fork_bytes,815104,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,excl_at_fork_bytes,577536,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,clone_written_at_fork_bytes,577536,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,snap_used_at_fork_bytes,102400,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,control,2,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,independent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,write_tps,3543.069045,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,write_elapsed_s,33.9,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,wal_writes_bytes,795971512,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,excl_after_writes_bytes,781504512,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,clone_written_after_writes_bytes,781504512,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,snap_used_after_writes_bytes,110592,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,alloc_after_writes_bytes,784080896,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,zfsused_after_writes_bytes,784068608,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,walfs_alloc_after_writes_bytes,796012544,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,walfs_df_after_writes_bytes,796012544,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,alloc_freed_on_drop_bytes,783970304,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,zfsused_freed_on_drop_bytes,783839232,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,walfs_alloc_freed_on_drop_bytes,796012544,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,walfs_df_freed_on_drop_bytes,796012544,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,left_after_drop_bytes,110592,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs8k_fork,idle_ckpt,2,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,control,2,,alloc_control_bytes,-589824,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,2,,zfsused_control_bytes,-589824,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,2,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,write_tps,7526.321900,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,write_elapsed_s,16.0,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,wal_writes_bytes,795738952,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,alloc_after_writes_bytes,15814656,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,zfsused_after_writes_bytes,15814656,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,2,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,control,2,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,2,,zfsused_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,2,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,time_to_answer_ms,56.382,ms,
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,consistent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,alloc_at_fork_bytes,1142784,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,zfsused_at_fork_bytes,1011712,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,excl_at_fork_bytes,770048,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,clone_written_at_fork_bytes,770048,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,snap_used_at_fork_bytes,94208,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,control,2,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,independent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,write_tps,3928.002207,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,write_elapsed_s,30.6,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,wal_writes_bytes,797753688,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,excl_after_writes_bytes,1084825600,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,clone_written_after_writes_bytes,1084825600,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,snap_used_after_writes_bytes,126976,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,alloc_after_writes_bytes,1085378560,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,zfsused_after_writes_bytes,1085366272,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,walfs_alloc_after_writes_bytes,797798400,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,walfs_df_after_writes_bytes,797798400,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,alloc_freed_on_drop_bytes,1085341696,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,zfsused_freed_on_drop_bytes,1085210624,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,walfs_alloc_freed_on_drop_bytes,797798400,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,walfs_df_freed_on_drop_bytes,797798400,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,left_after_drop_bytes,36864,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs128k_fork,idle_ckpt,2,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,control,2,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,2,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,2,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,write_tps,7999.760007,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,write_elapsed_s,15.0,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,wal_writes_bytes,797204688,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,alloc_after_writes_bytes,789929984,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,data_after_writes_bytes,775102464,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,meta_after_writes_bytes,14827520,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,2,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,control,2,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,2,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,2,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,time_to_answer_ms,50.044,ms,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,consistent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,alloc_at_fork_bytes,630784,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,meta_at_fork_bytes,229376,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,walfs_alloc_at_fork_bytes,12288,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,walfs_df_at_fork_bytes,12288,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,control,2,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,independent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,write_tps,3227.731551,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,write_elapsed_s,37.2,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,wal_writes_bytes,796930472,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,excl_after_writes_bytes,771571712,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,alloc_after_writes_bytes,790167552,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,data_after_writes_bytes,775389184,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,meta_after_writes_bytes,14778368,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,walfs_alloc_after_writes_bytes,796938240,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,walfs_df_after_writes_bytes,796938240,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,alloc_freed_on_drop_bytes,790192128,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,data_freed_on_drop_bytes,775380992,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,meta_freed_on_drop_bytes,14811136,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,walfs_alloc_freed_on_drop_bytes,796938240,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,walfs_df_freed_on_drop_bytes,796938240,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,left_after_drop_bytes,-24576,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,2,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,control,2,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,2,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,2,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,write_tps,4590.801228,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,write_elapsed_s,26.1,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,wal_writes_bytes,797045024,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,alloc_after_writes_bytes,788447232,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,data_after_writes_bytes,773439488,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,meta_after_writes_bytes,15007744,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,2,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,control,2,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,2,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,2,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,time_to_answer_ms,295.164,ms,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,consistent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,alloc_at_fork_bytes,1073152,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,meta_at_fork_bytes,671744,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,control,2,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,independent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,write_tps,3750.984633,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,write_elapsed_s,32.0,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,wal_writes_bytes,797344552,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,excl_after_writes_bytes,772071424,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,alloc_after_writes_bytes,791453696,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,data_after_writes_bytes,776331264,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,meta_after_writes_bytes,15122432,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,walfs_alloc_after_writes_bytes,797388800,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,walfs_df_after_writes_bytes,797388800,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,alloc_freed_on_drop_bytes,791445504,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,data_freed_on_drop_bytes,776323072,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,meta_freed_on_drop_bytes,15122432,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,walfs_alloc_freed_on_drop_bytes,797388800,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,walfs_df_freed_on_drop_bytes,797388800,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,left_after_drop_bytes,8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,2,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,xfs_source,idle_ckpt,2,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,2,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,control,2,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,2,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,2,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,2,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,idle_ckpt,2,,write_tps,3298.519929,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_source,idle_ckpt,2,,write_elapsed_s,36.4,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_source,idle_ckpt,2,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_source,idle_ckpt,2,,wal_writes_bytes,797041936,bytes,LSN advance during the write test
+pgbench-1gb,xfs_source,idle_ckpt,2,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,2,,alloc_after_writes_bytes,16547840,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,2,,df_after_writes_bytes,16547840,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,2,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,2,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,control,3,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,3,,zfsused_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,3,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,write_tps,4013.390141,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,write_elapsed_s,29.9,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,wal_writes_bytes,795794880,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,alloc_after_writes_bytes,17850368,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,zfsused_after_writes_bytes,17850368,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,3,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,control,3,,alloc_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,3,,zfsused_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,3,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,time_to_answer_ms,59.568,ms,
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,consistent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,alloc_at_fork_bytes,913408,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,zfsused_at_fork_bytes,782336,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,excl_at_fork_bytes,577536,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,clone_written_at_fork_bytes,577536,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,snap_used_at_fork_bytes,94208,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,control,3,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,independent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,write_tps,4430.146066,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,write_elapsed_s,27.1,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,wal_writes_bytes,796980912,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,excl_after_writes_bytes,782462976,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,clone_written_after_writes_bytes,782462976,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,snap_used_after_writes_bytes,118784,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,alloc_after_writes_bytes,785084416,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,zfsused_after_writes_bytes,785072128,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,walfs_alloc_after_writes_bytes,797020160,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,walfs_df_after_writes_bytes,797020160,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,alloc_freed_on_drop_bytes,784850944,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,zfsused_freed_on_drop_bytes,784719872,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,walfs_alloc_freed_on_drop_bytes,797020160,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,walfs_df_freed_on_drop_bytes,797020160,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,left_after_drop_bytes,233472,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs8k_fork,idle_ckpt,3,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,control,3,,alloc_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,3,,zfsused_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,3,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,write_tps,4987.756305,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,write_elapsed_s,24.1,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,wal_writes_bytes,797037296,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,alloc_after_writes_bytes,15618048,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,zfsused_after_writes_bytes,15618048,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,3,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,control,3,,alloc_control_bytes,8192,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,3,,zfsused_control_bytes,8192,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,3,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,time_to_answer_ms,57.628,ms,
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,consistent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,alloc_at_fork_bytes,1097728,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,zfsused_at_fork_bytes,966656,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,excl_at_fork_bytes,761856,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,clone_written_at_fork_bytes,761856,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,snap_used_at_fork_bytes,102400,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,control,3,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,independent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,write_tps,3487.561843,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,write_elapsed_s,34.4,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,wal_writes_bytes,796963432,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,excl_after_writes_bytes,1084833792,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,clone_written_after_writes_bytes,1084833792,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,snap_used_after_writes_bytes,126976,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,alloc_after_writes_bytes,1085329408,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,zfsused_after_writes_bytes,1085317120,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,walfs_alloc_after_writes_bytes,797003776,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,walfs_df_after_writes_bytes,797003776,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,alloc_freed_on_drop_bytes,1085345792,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,zfsused_freed_on_drop_bytes,1085214720,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,walfs_alloc_freed_on_drop_bytes,797003776,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,walfs_df_freed_on_drop_bytes,797003776,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,left_after_drop_bytes,-16384,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs128k_fork,idle_ckpt,3,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,control,3,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,3,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,3,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,write_tps,6861.269028,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,write_elapsed_s,17.5,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,wal_writes_bytes,797399792,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,alloc_after_writes_bytes,788586496,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,data_after_writes_bytes,774397952,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,meta_after_writes_bytes,14188544,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,3,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,control,3,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,3,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,3,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,time_to_answer_ms,35.622,ms,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,consistent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,alloc_at_fork_bytes,598016,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,meta_at_fork_bytes,196608,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,control,3,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,independent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,write_tps,3842.455852,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,write_elapsed_s,31.2,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,wal_writes_bytes,796040432,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,excl_after_writes_bytes,770777088,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,alloc_after_writes_bytes,789667840,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,data_after_writes_bytes,774889472,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,meta_after_writes_bytes,14778368,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,walfs_alloc_after_writes_bytes,796086272,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,walfs_df_after_writes_bytes,796086272,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,alloc_freed_on_drop_bytes,789659648,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,data_freed_on_drop_bytes,774881280,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,meta_freed_on_drop_bytes,14778368,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,walfs_alloc_freed_on_drop_bytes,796086272,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,walfs_df_freed_on_drop_bytes,796086272,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,left_after_drop_bytes,8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,3,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,control,3,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,3,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,3,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,write_tps,5233.398678,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,write_elapsed_s,22.9,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,wal_writes_bytes,797512728,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,alloc_after_writes_bytes,790020096,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,data_after_writes_bytes,775487488,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,meta_after_writes_bytes,14532608,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,3,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,control,3,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,3,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,3,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,time_to_answer_ms,311.431,ms,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,consistent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,alloc_at_fork_bytes,1073152,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,meta_at_fork_bytes,671744,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,walfs_alloc_at_fork_bytes,12288,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,walfs_df_at_fork_bytes,12288,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,control,3,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,independent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,write_tps,3111.123417,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,write_elapsed_s,38.6,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,wal_writes_bytes,796356768,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,excl_after_writes_bytes,771080192,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,alloc_after_writes_bytes,789364736,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,data_after_writes_bytes,773996544,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,meta_after_writes_bytes,15368192,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,walfs_alloc_after_writes_bytes,796364800,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,walfs_df_after_writes_bytes,796364800,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,alloc_freed_on_drop_bytes,789291008,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,data_freed_on_drop_bytes,773988352,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,meta_freed_on_drop_bytes,15302656,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,walfs_alloc_freed_on_drop_bytes,796364800,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,walfs_df_freed_on_drop_bytes,796364800,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,left_after_drop_bytes,73728,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,3,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,xfs_source,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,control,3,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,3,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,idle_ckpt,3,,write_tps,5350.735113,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_source,idle_ckpt,3,,write_elapsed_s,22.4,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_source,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_source,idle_ckpt,3,,wal_writes_bytes,796216120,bytes,LSN advance during the write test
+pgbench-1gb,xfs_source,idle_ckpt,3,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,3,,alloc_after_writes_bytes,16531456,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,3,,df_after_writes_bytes,16531456,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,3,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,3,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_fork,idle_ckpt,3,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,3,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,control,3,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,3,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,3,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,3,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,idle_ckpt,3,,time_to_answer_ms,85.821,ms,
+pgbench-1gb,xfs_fork,idle_ckpt,3,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,xfs_fork,idle_ckpt,3,,consistent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,3,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,3,,alloc_at_fork_bytes,1146880,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,3,,df_at_fork_bytes,1146880,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,3,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,3,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,3,,excl_at_fork_bytes,401408,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,control,3,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,xfs_fork,idle_ckpt,3,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,xfs_fork,idle_ckpt,3,,independent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,3,,write_tps,2808.175300,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_fork,idle_ckpt,3,,write_elapsed_s,42.7,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_fork,idle_ckpt,3,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_fork,idle_ckpt,3,,wal_writes_bytes,795663136,bytes,LSN advance during the write test
+pgbench-1gb,xfs_fork,idle_ckpt,3,,settle_freed_u1_bytes,329682944,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,3,,excl_after_writes_bytes,770408448,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,idle_ckpt,3,,alloc_after_writes_bytes,773197824,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,3,,df_after_writes_bytes,772775936,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,3,,walfs_alloc_after_writes_bytes,795709440,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,3,,walfs_df_after_writes_bytes,795709440,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,3,,settle_freed_u2_bytes,324005888,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,3,,alloc_freed_on_drop_bytes,773189632,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,3,,df_freed_on_drop_bytes,772767744,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,3,,walfs_alloc_freed_on_drop_bytes,795709440,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,3,,walfs_df_freed_on_drop_bytes,795709440,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,3,,left_after_drop_bytes,8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,xfs_fork,idle_ckpt,3,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,control,4,,alloc_control_bytes,20480,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,4,,zfsused_control_bytes,20480,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,4,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,time_to_answer_ms,60.866,ms,
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,consistent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,alloc_at_fork_bytes,905216,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,zfsused_at_fork_bytes,774144,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,excl_at_fork_bytes,577536,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,clone_written_at_fork_bytes,577536,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,snap_used_at_fork_bytes,94208,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,control,4,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,independent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,write_tps,3484.366287,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,write_elapsed_s,34.4,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,wal_writes_bytes,796643952,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,excl_after_writes_bytes,782143488,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,clone_written_after_writes_bytes,782143488,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,snap_used_after_writes_bytes,110592,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,alloc_after_writes_bytes,784711680,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,zfsused_after_writes_bytes,784699392,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,walfs_alloc_after_writes_bytes,796684288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,walfs_df_after_writes_bytes,796684288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,alloc_freed_on_drop_bytes,784580608,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,zfsused_freed_on_drop_bytes,784449536,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,walfs_alloc_freed_on_drop_bytes,796684288,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,walfs_df_freed_on_drop_bytes,796684288,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,left_after_drop_bytes,131072,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs8k_fork,idle_ckpt,4,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,control,4,,alloc_control_bytes,-49152,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,4,,zfsused_control_bytes,-49152,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,4,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,write_tps,4203.071836,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,write_elapsed_s,28.6,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,wal_writes_bytes,794033152,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,alloc_after_writes_bytes,16384000,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,zfsused_after_writes_bytes,16384000,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,4,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,control,4,,alloc_control_bytes,8192,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,4,,zfsused_control_bytes,8192,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,4,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,time_to_answer_ms,58.830,ms,
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,consistent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,alloc_at_fork_bytes,1138688,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,zfsused_at_fork_bytes,1007616,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,walfs_alloc_at_fork_bytes,12288,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,walfs_df_at_fork_bytes,12288,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,excl_at_fork_bytes,770048,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,clone_written_at_fork_bytes,770048,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,snap_used_at_fork_bytes,94208,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,control,4,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,independent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,write_tps,3185.025285,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,write_elapsed_s,37.7,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,wal_writes_bytes,796937088,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,excl_after_writes_bytes,1084940288,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,clone_written_after_writes_bytes,1084940288,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,snap_used_after_writes_bytes,110592,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,alloc_after_writes_bytes,1085411328,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,zfsused_after_writes_bytes,1085399040,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,walfs_alloc_after_writes_bytes,796946432,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,walfs_df_after_writes_bytes,796946432,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,alloc_freed_on_drop_bytes,1085435904,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,zfsused_freed_on_drop_bytes,1085304832,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,walfs_alloc_freed_on_drop_bytes,796946432,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,walfs_df_freed_on_drop_bytes,796946432,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,left_after_drop_bytes,-24576,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs128k_fork,idle_ckpt,4,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,control,4,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,4,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,4,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,write_tps,6898.340535,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,write_elapsed_s,17.4,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,wal_writes_bytes,797466112,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,alloc_after_writes_bytes,790118400,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,data_after_writes_bytes,775307264,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,meta_after_writes_bytes,14811136,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,4,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,control,4,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,4,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,4,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,time_to_answer_ms,38.180,ms,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,consistent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,alloc_at_fork_bytes,598016,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,meta_at_fork_bytes,196608,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,control,4,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,independent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,write_tps,3985.292676,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,write_elapsed_s,30.1,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,wal_writes_bytes,795738840,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,excl_after_writes_bytes,770564096,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,alloc_after_writes_bytes,789225472,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,data_after_writes_bytes,774610944,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,meta_after_writes_bytes,14614528,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,walfs_alloc_after_writes_bytes,795783168,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,walfs_df_after_writes_bytes,795783168,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,alloc_freed_on_drop_bytes,789217280,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,data_freed_on_drop_bytes,774602752,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,meta_freed_on_drop_bytes,14614528,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,walfs_alloc_freed_on_drop_bytes,795783168,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,walfs_df_freed_on_drop_bytes,795783168,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,left_after_drop_bytes,8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,4,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,control,4,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,4,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,4,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,write_tps,6791.854122,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,write_elapsed_s,17.7,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,wal_writes_bytes,796059712,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,alloc_after_writes_bytes,788332544,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,data_after_writes_bytes,773980160,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,meta_after_writes_bytes,14352384,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,4,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,control,4,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,4,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,4,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,time_to_answer_ms,284.004,ms,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,consistent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,alloc_at_fork_bytes,1024000,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,meta_at_fork_bytes,622592,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,control,4,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,independent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,write_tps,2620.486474,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,write_elapsed_s,45.8,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,wal_writes_bytes,795596080,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,excl_after_writes_bytes,770408448,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,alloc_after_writes_bytes,790102016,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,data_after_writes_bytes,775159808,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,meta_after_writes_bytes,14942208,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,walfs_alloc_after_writes_bytes,795635712,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,walfs_df_after_writes_bytes,795635712,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,alloc_freed_on_drop_bytes,790110208,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,data_freed_on_drop_bytes,775151616,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,meta_freed_on_drop_bytes,14958592,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,walfs_alloc_freed_on_drop_bytes,795635712,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,walfs_df_freed_on_drop_bytes,795635712,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,left_after_drop_bytes,-8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,4,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,xfs_source,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,control,4,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,4,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,idle_ckpt,4,,write_tps,4360.778864,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_source,idle_ckpt,4,,write_elapsed_s,27.5,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_source,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_source,idle_ckpt,4,,wal_writes_bytes,797228840,bytes,LSN advance during the write test
+pgbench-1gb,xfs_source,idle_ckpt,4,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,4,,alloc_after_writes_bytes,16539648,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,4,,df_after_writes_bytes,16539648,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,4,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,4,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_fork,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,control,4,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,4,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,idle_ckpt,4,,time_to_answer_ms,86.810,ms,
+pgbench-1gb,xfs_fork,idle_ckpt,4,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,xfs_fork,idle_ckpt,4,,consistent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,4,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,4,,alloc_at_fork_bytes,1114112,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,4,,df_at_fork_bytes,1114112,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,4,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,4,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,4,,excl_at_fork_bytes,401408,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,control,4,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,xfs_fork,idle_ckpt,4,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,xfs_fork,idle_ckpt,4,,independent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,4,,write_tps,2688.360903,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_fork,idle_ckpt,4,,write_elapsed_s,44.6,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_fork,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_fork,idle_ckpt,4,,wal_writes_bytes,795562328,bytes,LSN advance during the write test
+pgbench-1gb,xfs_fork,idle_ckpt,4,,settle_freed_u1_bytes,329756672,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,4,,excl_after_writes_bytes,770375680,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,idle_ckpt,4,,alloc_after_writes_bytes,773124096,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,4,,df_after_writes_bytes,772706304,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,4,,walfs_alloc_after_writes_bytes,795602944,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,4,,walfs_df_after_writes_bytes,795602944,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,4,,settle_freed_u2_bytes,285278208,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,4,,alloc_freed_on_drop_bytes,773115904,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,4,,df_freed_on_drop_bytes,772698112,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,4,,walfs_alloc_freed_on_drop_bytes,795602944,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,4,,walfs_df_freed_on_drop_bytes,795602944,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,4,,left_after_drop_bytes,8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,xfs_fork,idle_ckpt,4,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,control,4,,alloc_control_bytes,-12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,4,,zfsused_control_bytes,-12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,4,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,4,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,4,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,write_tps,4971.092682,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,write_elapsed_s,24.1,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,wal_writes_bytes,794671720,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,alloc_after_writes_bytes,17838080,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,zfsused_after_writes_bytes,17838080,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,4,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,control,5,,alloc_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,5,,zfsused_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,5,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,write_tps,4364.782635,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,write_elapsed_s,27.5,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,wal_writes_bytes,796918040,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,alloc_after_writes_bytes,15052800,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,zfsused_after_writes_bytes,15052800,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_source,idle_ckpt,5,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,control,5,,alloc_control_bytes,32768,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,5,,zfsused_control_bytes,32768,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,5,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,time_to_answer_ms,62.102,ms,
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,consistent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,alloc_at_fork_bytes,1187840,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,zfsused_at_fork_bytes,1056768,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,excl_at_fork_bytes,778240,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,clone_written_at_fork_bytes,778240,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,snap_used_at_fork_bytes,110592,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,control,5,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,independent,1,flag,
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,write_tps,3757.429965,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,write_elapsed_s,31.9,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,wal_writes_bytes,795785112,bytes,LSN advance during the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,excl_after_writes_bytes,1084923904,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,clone_written_after_writes_bytes,1084923904,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,snap_used_after_writes_bytes,126976,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,alloc_after_writes_bytes,1085607936,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,zfsused_after_writes_bytes,1085595648,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,walfs_alloc_after_writes_bytes,795832320,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,walfs_df_after_writes_bytes,795832320,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,alloc_freed_on_drop_bytes,1085440000,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,zfsused_freed_on_drop_bytes,1085308928,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,walfs_alloc_freed_on_drop_bytes,795832320,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,walfs_df_freed_on_drop_bytes,795832320,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,left_after_drop_bytes,167936,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs128k_fork,idle_ckpt,5,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,control,5,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,5,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,5,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,write_tps,6473.040058,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,write_elapsed_s,18.5,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,wal_writes_bytes,795281856,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,alloc_after_writes_bytes,785842176,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,data_after_writes_bytes,771162112,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,meta_after_writes_bytes,14680064,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_source,idle_ckpt,5,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,control,5,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,5,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,5,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,time_to_answer_ms,33.961,ms,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,consistent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,alloc_at_fork_bytes,581632,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,meta_at_fork_bytes,180224,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,walfs_alloc_at_fork_bytes,12288,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,walfs_df_at_fork_bytes,12288,bytes,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,control,5,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,independent,1,flag,
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,write_tps,3974.142243,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,write_elapsed_s,30.2,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,wal_writes_bytes,796060280,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,excl_after_writes_bytes,770809856,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,alloc_after_writes_bytes,788824064,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,data_after_writes_bytes,774275072,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,meta_after_writes_bytes,14548992,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,walfs_alloc_after_writes_bytes,796069888,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,walfs_df_after_writes_bytes,796069888,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,alloc_freed_on_drop_bytes,788799488,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,data_freed_on_drop_bytes,774266880,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,meta_freed_on_drop_bytes,14532608,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,walfs_alloc_freed_on_drop_bytes,796069888,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,walfs_df_freed_on_drop_bytes,796069888,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,left_after_drop_bytes,24576,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_snap_fork,idle_ckpt,5,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,control,5,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,5,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,5,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,write_tps,5032.655644,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,write_elapsed_s,23.9,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,wal_writes_bytes,796218032,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,alloc_after_writes_bytes,786989056,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,data_after_writes_bytes,772505600,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,meta_after_writes_bytes,14483456,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_source,idle_ckpt,5,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,control,5,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,5,,data_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,5,,meta_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,time_to_answer_ms,309.676,ms,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,consistent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,alloc_at_fork_bytes,1024000,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,data_at_fork_bytes,401408,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,meta_at_fork_bytes,622592,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,excl_at_fork_bytes,401408,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,control,5,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,independent,1,flag,
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,write_tps,3089.928507,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,write_elapsed_s,38.8,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,wal_writes_bytes,796713728,bytes,LSN advance during the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,excl_after_writes_bytes,771416064,bytes,"btrfs filesystem du: the fork's data files' exclusive bytes, WAL excluded"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,alloc_after_writes_bytes,790028288,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,data_after_writes_bytes,774873088,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,meta_after_writes_bytes,15155200,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,walfs_alloc_after_writes_bytes,796758016,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,walfs_df_after_writes_bytes,796758016,bytes,growth from before the fork to after the write test
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,alloc_freed_on_drop_bytes,790036480,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,data_freed_on_drop_bytes,774864896,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,meta_freed_on_drop_bytes,15171584,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,walfs_alloc_freed_on_drop_bytes,796758016,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,walfs_df_freed_on_drop_bytes,796758016,bytes,allocation released by dropping the fork
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,left_after_drop_bytes,-8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,btrfs_reflink_fork,idle_ckpt,5,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,xfs_source,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,control,5,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,5,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_source,idle_ckpt,5,,write_tps,5400.154363,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_source,idle_ckpt,5,,write_elapsed_s,22.2,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_source,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_source,idle_ckpt,5,,wal_writes_bytes,796460128,bytes,LSN advance during the write test
+pgbench-1gb,xfs_source,idle_ckpt,5,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_source,idle_ckpt,5,,alloc_after_writes_bytes,16531456,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,5,,df_after_writes_bytes,16531456,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,5,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_source,idle_ckpt,5,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,xfs_fork,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,control,5,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,5,,df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,xfs_fork,idle_ckpt,5,,time_to_answer_ms,80.979,ms,
+pgbench-1gb,xfs_fork,idle_ckpt,5,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,xfs_fork,idle_ckpt,5,,consistent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,5,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,5,,alloc_at_fork_bytes,1146880,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,5,,df_at_fork_bytes,1146880,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,5,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,5,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,xfs_fork,idle_ckpt,5,,excl_at_fork_bytes,401408,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,control,5,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,xfs_fork,idle_ckpt,5,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,xfs_fork,idle_ckpt,5,,independent,1,flag,
+pgbench-1gb,xfs_fork,idle_ckpt,5,,write_tps,3190.094205,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,xfs_fork,idle_ckpt,5,,write_elapsed_s,37.6,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,xfs_fork,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,xfs_fork,idle_ckpt,5,,wal_writes_bytes,796807600,bytes,LSN advance during the write test
+pgbench-1gb,xfs_fork,idle_ckpt,5,,settle_freed_u1_bytes,316026880,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,5,,excl_after_writes_bytes,771522560,bytes,"filefrag -v: the fork's data files' extents without the shared flag, WAL excluded"
+pgbench-1gb,xfs_fork,idle_ckpt,5,,alloc_after_writes_bytes,774356992,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,5,,df_after_writes_bytes,773922816,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,5,,walfs_alloc_after_writes_bytes,796848128,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,5,,walfs_df_after_writes_bytes,796848128,bytes,growth from before the fork to after the write test
+pgbench-1gb,xfs_fork,idle_ckpt,5,,settle_freed_u2_bytes,362475520,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,xfs_fork,idle_ckpt,5,,alloc_freed_on_drop_bytes,774348800,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,5,,df_freed_on_drop_bytes,773914624,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,5,,walfs_alloc_freed_on_drop_bytes,796848128,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,5,,walfs_df_freed_on_drop_bytes,796848128,bytes,allocation released by dropping the fork
+pgbench-1gb,xfs_fork,idle_ckpt,5,,left_after_drop_bytes,8192,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,xfs_fork,idle_ckpt,5,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,control,5,,alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,5,,zfsused_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,5,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,write_tps,3796.728953,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,write_elapsed_s,31.6,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,wal_writes_bytes,798273888,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,alloc_after_writes_bytes,18010112,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,zfsused_after_writes_bytes,18010112,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,pool_other_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,walfs_alloc_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_source,idle_ckpt,5,,walfs_df_after_writes_bytes,0,bytes,growth of a database that was never forked
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,settle_freed_u0_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,settle_freed_u0b_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,control,5,,alloc_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,5,,zfsused_control_bytes,12288,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,5,,pool_other_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,5,,walfs_alloc_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,control,5,,walfs_df_control_bytes,0,bytes,two readings with nothing in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,time_to_answer_ms,63.264,ms,
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,wal_at_fork_bytes,120,bytes,LSN advance on both servers
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,consistent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,settle_freed_at_fork_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,alloc_at_fork_bytes,909312,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,zfsused_at_fork_bytes,778240,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,pool_other_at_fork_bytes,131072,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,walfs_alloc_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,walfs_df_at_fork_bytes,45056,bytes,
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,excl_at_fork_bytes,577536,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,clone_written_at_fork_bytes,577536,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,snap_used_at_fork_bytes,102400,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,control,5,,control_excl_bytes,0,bytes,the fork's exclusive bytes read twice with a settle in between
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,complete,1,flag,row count of every table equals the parent's
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,independent,1,flag,
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,write_tps,3205.255080,tps,pgbench -n -c 4 -j 4 -t 30000
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,write_elapsed_s,37.4,s,"pgbench -n -c 4 -j 4 -t 30000, wall clock"
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,write_xacts,120000,count,"transactions of the write test, all clients"
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,wal_writes_bytes,795853632,bytes,LSN advance during the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,settle_freed_u1_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,excl_after_writes_bytes,781414400,bytes,the clone's used: blocks only the clone references
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,clone_written_after_writes_bytes,781414400,bytes,the clone's written: bytes written to it since its origin snapshot
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,snap_used_after_writes_bytes,118784,bytes,the origin snapshot's used: the source's blocks only the snapshot still references
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,alloc_after_writes_bytes,784011264,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,zfsused_after_writes_bytes,783998976,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,pool_other_after_writes_bytes,12288,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,walfs_alloc_after_writes_bytes,795897856,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,walfs_df_after_writes_bytes,795897856,bytes,growth from before the fork to after the write test
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,settle_freed_u2_bytes,0,bytes,"freed by the first settle of the accepted try (XFS: everything freed while prealloc -s ran, the dropped preallocations and deferred inode frees; ZFS, Btrfs: 0)"
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,alloc_freed_on_drop_bytes,783863808,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,zfsused_freed_on_drop_bytes,783732736,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,pool_other_freed_on_drop_bytes,131072,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,walfs_alloc_freed_on_drop_bytes,795897856,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,walfs_df_freed_on_drop_bytes,795897856,bytes,allocation released by dropping the fork
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,left_after_drop_bytes,147456,bytes,allocated after the drop less before the fork: what the source's own writes (checkpoints) left
+pgbench-1gb,zfs8k_fork,idle_ckpt,5,,fork_files_left,0,count,"the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop"

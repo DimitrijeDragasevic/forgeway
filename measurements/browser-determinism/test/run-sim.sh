@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage (on the host, by hand, from a clean checkout; needs bash and git, not the machine): test/run-sim.sh
+# Usage (on the host, by hand, from a clean checkout; needs bash, git and python3, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
 # slice in a temporary directory, with stand-ins for limactl, pmset and caffeinate: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
@@ -86,6 +86,7 @@ EOF
 chmod +x "$W/mvfail/mv"
 
 fails=0
+name=no-early-exit-pipes; if python3 -I "$SLICE/test/pipe_guard.py" >"$W/$name.out" 2>&1; then tail -1 "$W/$name.out"; else echo "FAILED: $name"; cat "$W/$name.out"; fails=$((fails+1)); fi
 # case <name> <expected exit> <setup function> <run.sh arg> [VAR=value ...]; then checks given as further commands
 setup_repo() { # a committed copy of the slice in $H
   H=$W/$1; mkdir -p "$H"; cp -R "$SLICE/run.sh" "$SLICE/site" "$SLICE/harness" "$SLICE/test" "$SLICE/vm" "$H/"
@@ -94,7 +95,7 @@ setup_repo() { # a committed copy of the slice in $H
 }
 run() { # name expected-exit arg env...
   local name=$1 want=$2 arg=$3; shift 3
-  (cd "$H"; env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash ./run.sh $arg < /dev/null) > "$W/$name.out" 2>&1
+  (cd "$H" || exit 1; env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash ./run.sh $arg < /dev/null) > "$W/$name.out" 2>&1
   # stdin closed: the stand-in limactl shell reads its stdin to the end, as the real one does, and an inherited open
   # stdin (a background shell's) would never end
   got=$?
@@ -111,7 +112,7 @@ expect '[ "$(cat $H/.quick-results/table.md)" = new ] && clean && [ "$(cat $F/st
 expect '! grep -q "id=" $H/.quick-results/host-power.txt && grep -q "AC Power" $H/.quick-results/host-power.txt && grep -q "^[0-9:]* running: " $H/.quick-results/host-power.txt'
 name=full-accepted-replaces; setup_repo $name; old_results; run $name 0 ""
 expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh: none" $H/results/source.txt'
-name=step-failed; setup_repo $name; old_results; run $name 3 "" STUB_STATUS=1
+name='step-failed'; setup_repo $name; old_results; run $name 3 "" STUB_STATUS=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = step-failed ] && clean && [ "$(cat $F/state)" = Stopped ]'
 name=checks-failed; setup_repo $name; old_results; run $name 3 "" STUB_CHECKS=fail
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = checks-failed ]'
@@ -129,7 +130,7 @@ expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = not-alone ]'
 # another machine Running in a middle sample only, gone again before the end listing
 name=not-alone-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=others-briefly BD_TEST_SAMPLE_S=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = not-alone ] && [ ! -e $F/others ]'
-expect 'p=$(ls -d $H/.rejected/*)/host-power.txt; grep -q "^[0-9:]* running: .*mf-other" $p && ! sed -n "/^machines at end/,/^machines running/p" $p | grep -q mf-other'
+expect 'p=$(ls -d $H/.rejected/*)/host-power.txt; grep -q "^[0-9:]* running: .*mf-other" $p && ! grep -q mf-other <<<"$(sed -n "/^machines at end/,/^machines running/p" $p)"'
 # the test-only interval with a real limactl: refused before anything is touched
 name=test-variable-refused-with-real-limactl; setup_repo $name; old_results; run $name 2 --quick STUB_REAL_VERSION=1 BD_TEST_SAMPLE_S=1
 expect '! vm_started && [ ! -e $H/.staging ] && [ ! -e $H/.quick-results ] && grep -q "BD_TEST_SAMPLE_S is set but limactl is not the stand-in" $W/$name.out'
@@ -139,10 +140,10 @@ name=interrupted; setup_repo $name; old_results; run $name 143 "" STUB_DURING=te
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = interrupted ] && clean && [ "$(cat $F/state)" = Stopped ]'
 # signals sent to run.sh alone, from outside, during a measure step of 20 s. run.sh is started by its full path, so
 # any process of it (the sampler is a subshell of run.sh) is found by that path.
-# INT is set back to its default first: a command started with & by a shell without job control has INT ignored, and
-# bash cannot trap a signal that was ignored when it started.
+# INT and HUP are set back to their default first: a command started with & by a shell without job control has INT
+# ignored, a test run under nohup has HUP ignored, and bash cannot trap a signal that was ignored when it started.
 start_bg() { # env...
-  (cd "$H"; exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
+  (cd "$H" || exit 1; exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{HUP} = "DEFAULT"; exec @ARGV' env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
   BG=$!; for i in $(seq 100); do [ -s "$F/measure-pid" ] && [ -s "$F/runsh-pid" ] && return; sleep 0.1; done
   echo "  FAILED: $name: the measure step did not start"; fails=$((fails+1))
 }
@@ -189,7 +190,7 @@ pkill -CONT -f "$W/"; pkill -f "$H/run.sh"; kill "$(cat $F/measure-pid)" 2>/dev/
 # the run ends normally; and INT ends a run there at once. script gives the run a terminal of its own.
 pty_run() { # stty-setting env...
   local setting=$1; shift
-  (cd "$H"; exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' script -q /dev/null /bin/bash -c "stty $setting; exec env PATH='$W/bin:$PATH' STUB='$F' STUB_HERE='$H' $* /bin/bash '$H/run.sh' --quick") < /dev/null > "$W/$name.out" 2>&1 &
+  (cd "$H" || exit 1; exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' script -q /dev/null /bin/bash -c "stty $setting; exec env PATH='$W/bin:$PATH' STUB='$F' STUB_HERE='$H' $* /bin/bash '$H/run.sh' --quick") < /dev/null > "$W/$name.out" 2>&1 &
   BG=$!
 }
 name=tostop-terminal-run-ends; setup_repo $name; pty_run tostop
@@ -230,7 +231,7 @@ name=repeat-other-sources; setup_repo $name; old_results; echo "sources hash (x)
 expect 'grep -q "sources differ" $W/$name.out && ! vm_started'
 name=repeat-accepted; setup_repo $name; run full-first 0 ""; rm -f $F/calls; run $name 0 --repeat
 expect '[ "$(cat $H/results/repeat/table.md)" = new ] && [ -f $H/results/summary.json ] && [ -f $H/results/source.txt ] && [ "$(cat $F/compare)" = compared ] && clean'
-expect 'tar -tf $F/first.tar | grep -q "har/recordings.json" && tar -tf $F/first.tar | grep -qx "har-hash.json" && tar -tf $F/first.tar | grep -qx "tryout.json" && grep -q "measure.sh full first/har" $F/calls'
+expect 'l=$(tar -tf $F/first.tar); grep -q "har/recordings.json" <<<"$l" && grep -qx "har-hash.json" <<<"$l" && grep -qx "tryout.json" <<<"$l" && grep -q "measure.sh full first/har" $F/calls'
 expect 'grep -q -- "compare.js --first first --repeat res/full --out res/full/comparison.md" $F/compare-args'
 name=full-replaces-repeat; run $name 0 ""
 expect '[ ! -e $H/results/repeat ] && [ "$(cat $H/results/table.md)" = new ]'
@@ -252,7 +253,7 @@ expect '[ -e $H/.staging ] && [ "$(cat $H/results/table.md)" = old ] && grep -q 
 # start finishes it
 for step in 2 3; do
   name=accept-move-fails-at-step-$step; setup_repo $name; old_results
-  (cd "$H"; env PATH="$W/mvfail:$W/bin:$PATH" STUB="$F" STUB_HERE="$H" STUB_MV_FAIL=$step bash ./run.sh < /dev/null) > "$W/$name.out" 2>&1; got=$?
+  (cd "$H" || exit 1; env PATH="$W/mvfail:$W/bin:$PATH" STUB="$F" STUB_HERE="$H" STUB_MV_FAIL=$step bash ./run.sh < /dev/null) > "$W/$name.out" 2>&1; got=$?
   if [ "$got" = 6 ]; then echo "ok: $name exit 6"; else echo "FAILED: $name exit $got, wanted 6"; tail -5 "$W/$name.out"; fails=$((fails+1)); fi
   expect 'grep -q "the acceptance did not finish; nothing was deleted" $W/$name.out && [ "$(cat $H/.staging/table.md)" = new ] && [ "$(cat $H/results/table.md $H/.replaced/table.md 2>/dev/null)" = old ] && [ -e $H/.accepting ]'
   rm -f $F/calls; run $name-then-recovered 6 ""
@@ -261,7 +262,7 @@ done
 # the journal cannot be renamed into place: the acceptance never began, the destination is unchanged, the output is
 # kept as rejected, and no journal is left for the next start to act on
 name=journal-write-fails; setup_repo $name; old_results
-(cd "$H"; env PATH="$W/mvfail:$W/bin:$PATH" STUB="$F" STUB_HERE="$H" STUB_MV_FAIL=journal bash ./run.sh < /dev/null) > "$W/$name.out" 2>&1; got=$?
+(cd "$H" || exit 1; env PATH="$W/mvfail:$W/bin:$PATH" STUB="$F" STUB_HERE="$H" STUB_MV_FAIL=journal bash ./run.sh < /dev/null) > "$W/$name.out" 2>&1; got=$?
 if [ "$got" = 6 ]; then echo "ok: $name exit 6"; else echo "FAILED: $name exit $got, wanted 6"; tail -5 "$W/$name.out"; fails=$((fails+1)); fi
 expect '[ "$(cat $H/results/table.md)" = old ] && clean && [ ! -e $H/.accepting.tmp ] && [ "$(rejected)" = journal-failed ] && grep -q "RUN NOT ACCEPTED (journal-failed)" $W/$name.out && ! grep -q "run again to finish" $W/$name.out'
 name=all-four-present; setup_repo $name; old_results; mkdir $H/.staging $H/.replaced; echo results > $H/.accepting; run $name 6 ""
@@ -273,7 +274,7 @@ for v in RUNS MODES CONC; do
 done
 # sources: a file git ignores is neither hashed nor sent, so it does not block a repeat; a committed change to run.sh does
 name=repeat-ignores-ignored-file; setup_repo $name; run full-first-$name 0 ""; echo x > $H/harness/scratch.tmp; echo harness/scratch.tmp >> $H/.git/info/exclude; rm -f $F/sync.tar; run $name 0 --repeat
-expect '[ "$(cat $H/results/repeat/table.md)" = new ] && tar -tf $F/sync.tar | grep -q "harness/lib.js" && ! tar -tf $F/sync.tar | grep -q scratch.tmp'
+expect '[ "$(cat $H/results/repeat/table.md)" = new ] && l=$(tar -tf $F/sync.tar) && grep -q "harness/lib.js" <<<"$l" && ! grep -q scratch.tmp <<<"$l"'
 name=repeat-run-sh-changed; setup_repo $name; run full-first-$name 0 ""; echo "# x" >> $H/run.sh; (cd $H && git -c user.name=t -c user.email=t@t commit -qam y); rm -f $F/calls; run $name 2 --repeat
 expect 'grep -q "sources differ" $W/$name.out && ! vm_started'
 name=repeat-needs-recordings; setup_repo $name; old_results; rm -rf $H/results/har; run $name 2 --repeat

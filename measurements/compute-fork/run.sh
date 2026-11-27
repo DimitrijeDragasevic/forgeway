@@ -60,7 +60,7 @@ esac
 command -v limactl >/dev/null || { echo "limactl not found: install Lima first" >&2; exit 1; }
 # A Mac on battery that has idle-slept keeps returning to sleep even while
 # caffeinate is held, so a full run starts only on mains power.
-power_start=$(pmset -g batt | head -1)
+power_start=$(pmset -g batt | head -1)  # pipe-ok: pmset writes its two lines (106 bytes) in one write, before head reads
 if [[ -z $QUICK && $power_start != *"'AC Power'"* ]]; then
   echo "[run] a full run needs mains power; pmset says: $power_start" >&2
   exit 1
@@ -226,7 +226,7 @@ fi
   echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
   echo "host Lima: $(limactl --version)"
   echo "host power at start: $power_start"
-  echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"
+  echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"  # pipe-ok: pmset writes its two lines (106 bytes) in one write, before head reads
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
   echo "uncommitted changes under measurements/compute-fork at start: $src_dirty"
@@ -266,13 +266,15 @@ for d in pcap console; do
   limactl copy -r "$VM:$GUEST_OUT/$d" "$STAGE/" || { echo "[run] $d/ is missing in the VM" >&2; rc=1; }
 done
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's) nor carry the battery's id.
-if grep -rqiF "$(id -un)" "$STAGE"; then
+# VM's user after the host's) nor carry the battery's id. The greps run in the C
+# locale: the host's grep finds no match after a byte that is not UTF-8 in a
+# UTF-8 locale, and every pattern is ASCII.
+if LC_ALL=C grep -rqiF "$(id -un)" "$STAGE"; then
   echo "[run] the output contains the local user name:" >&2
-  grep -rliF "$(id -un)" "$STAGE" >&2
+  LC_ALL=C grep -rliF "$(id -un)" "$STAGE" >&2
   rc=1
 fi
-if grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
+if LC_ALL=C grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
   echo "[run] the output contains the battery's id" >&2
   rc=1
 fi

@@ -1,0 +1,71 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/mf-protocol",
+  "crates/mf-gate",
+  "crates/mf-fork",
+  "crates/mf-replay",
+  "crates/mf-browser",
+  "crates/mf-forge-mcp",
+  "crates/mf-incident",
+  "crates/mf-control",
+  "crates/mf-ui",
+  "crates/mf-cloud",
+  "crates/mf-runner",
+  "crates/mf-agent",
+  "crates/mf-worker",
+  "crates/mf-drift",
+  "crates/mf-rollout",
+  "crates/mf-cli",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.80"
+
+[workspace.dependencies]
+mf-protocol = { path = "crates/mf-protocol" }
+mf-gate = { path = "crates/mf-gate" }
+mf-fork = { path = "crates/mf-fork" }
+mf-replay = { path = "crates/mf-replay" }
+mf-browser = { path = "crates/mf-browser" }
+mf-forge-mcp = { path = "crates/mf-forge-mcp" }
+mf-incident = { path = "crates/mf-incident" }
+mf-control = { path = "crates/mf-control" }
+mf-ui = { path = "crates/mf-ui" }
+mf-cloud = { path = "crates/mf-cloud" }
+mf-runner = { path = "crates/mf-runner" }
+mf-agent = { path = "crates/mf-agent" }
+mf-worker = { path = "crates/mf-worker" }
+mf-drift = { path = "crates/mf-drift" }
+mf-rollout = { path = "crates/mf-rollout" }
+
+anyhow = "1"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "server", "http1"] }
+rand = "0.8"
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+regex = "1"
+rusqlite = "0.32"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process", "fs", "signal"] }
+tokio-tungstenite = "0.26"
+toml = "0.8"

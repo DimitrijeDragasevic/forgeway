@@ -47,7 +47,7 @@ if [ -n "$FAKE" ]; then
   DEST="$FAKE/$(basename "$DEST")"
 else
   vms=$(limactl list -q 2>/dev/null || true)
-  if ! printf '%s\n' "$vms" | grep -qx "$VM"; then
+  if ! grep -qx "$VM" <<<"$vms"; then
     limactl create --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 \
       --mount-none --plain --tty=false template://ubuntu-26.04
   fi
@@ -59,7 +59,9 @@ else
 fi
 
 START=$(date '+%Y-%m-%d %H:%M:%S')
-BATT_START=$(pmset -g batt 2>/dev/null || true)
+# The battery's id is a hardware serial: it is dropped before anything is written.
+batt() { pmset -g batt 2>/dev/null | sed -E 's/\(id=[0-9]+\)/(id removed)/'; }
+BATT_START=$(batt || true)
 # Which machines run beside this one: the record shows whether the run was alone.
 VMS_START=$(limactl list 2>/dev/null || true)
 
@@ -113,7 +115,7 @@ slept=
   echo "lima: $(limactl --version 2>/dev/null)"
   echo "run start $START"; echo "run end   $END"
   echo "power at start:"; echo "$BATT_START"
-  echo "power at end:"; pmset -g batt 2>/dev/null || true
+  echo "power at end:"; batt || true
   echo "limactl list at start:"; echo "$VMS_START"
   echo "limactl list at end:"; limactl list 2>/dev/null || true
   echo "host sleep entries between start and end (pmset -g log):"

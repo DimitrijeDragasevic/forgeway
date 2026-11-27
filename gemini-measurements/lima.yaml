@@ -1,0 +1,16 @@
+# Dedicated Lima VM for Gemini's clean-room Makefast measurements ("gm-bench").
+# Plain SSH-only mode (no Lima guest agent stepping the guest clock), no host mounts,
+# and nested virtualization enabled on Apple M4 Max so /dev/kvm is exposed for Firecracker.
+plain: true
+base:
+- template:_images/ubuntu-26.04
+vmType: vz
+arch: aarch64
+cpus: 4
+memory: 6GiB
+disk: 45GiB
+nestedVirtualization: true
+mounts: []
+containerd:
+  system: false
+  user: false

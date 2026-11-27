@@ -1,0 +1,81 @@
+host: Mac16,5, Apple M4 Max, 14 CPUs, 36 GiB
+host OS: macOS 26.6.2 (25G83)
+host Lima: limactl version 2.3.0
+host power at start: Now drawing from 'AC Power'
+host power at end: Now drawing from 'AC Power' (100%; charged; 0:00 remaining present: true)
+measurement ran: 2026-11-27 01:36:09 to 2026-11-27 01:41:23 (host local time)
+source commit: b1ed27d68e72d107cc4b2e64d78dd0233c5d0f48
+uncommitted changes under measurements/restore-network and in measurements/lib/vm-census.sh at start: 0
+source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): 13b5cd9c43bd101c1d5f9965cd6c1badf5a23ba327c3be1ff19e107bf3fb057a
+census helper measurements/lib/vm-census.sh (not in the source hash): SHA-256 389e3222da4c5444027526b700436f2aa0fc48f3b1e152bfaffef98abe03cfdd
+host Sleep entries in pmset -g log during the measurement: none
+Lima machines at start:
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+Lima machines at end:
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-network Running vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+virtual machines on the host (Virtualization.framework processes; read-only census by the measurements lib vm-census.sh):
+  limit for the other VMs together: 0.25 core, averaged over each sample interval of at least 10 s
+  samples: 13 (0 failed), 2026-11-27 01:36:01 to 2026-11-27 01:41:23
+  at the start: other VM 1 started 2026-11-13 14:33:54, other VM 2 started 2026-11-13 15:51:38, other VM 3 started 2026-11-18 13:15:44
+  new since the start (not the own VM): none
+  other VMs together: highest 0.104 core (01:38:11..01:38:42), mean 0.097 core over 323 s
+  per interval: core = CPU seconds per second, RSS in MiB at the interval end
+    01:36:01..01:36:40  39.2 s: others together 0.094 core; other VM 1 0.007 core 382 MiB; other VM 2 0.008 core 364 MiB; other VM 3 0.079 core 1866 MiB
+    01:36:40..01:37:10  30.5 s: others together 0.095 core; other VM 1 0.008 core 385 MiB; other VM 2 0.008 core 364 MiB; other VM 3 0.080 core 1870 MiB; mf-restore-network 0.590 core 4334 MiB
+    01:37:10..01:37:41  30.5 s: others together 0.096 core; other VM 1 0.007 core 385 MiB; other VM 2 0.008 core 364 MiB; other VM 3 0.081 core 1874 MiB; mf-restore-network 0.335 core 4363 MiB
+    01:37:41..01:38:11  30.5 s: others together 0.099 core; other VM 1 0.008 core 385 MiB; other VM 2 0.007 core 364 MiB; other VM 3 0.084 core 1877 MiB; mf-restore-network 0.345 core 4388 MiB
+    01:38:11..01:38:42  30.5 s: others together 0.104 core; other VM 1 0.007 core 385 MiB; other VM 2 0.008 core 364 MiB; other VM 3 0.089 core 1881 MiB; mf-restore-network 0.400 core 4396 MiB
+    01:38:42..01:39:12  30.5 s: others together 0.097 core; other VM 1 0.007 core 386 MiB; other VM 2 0.007 core 364 MiB; other VM 3 0.084 core 1885 MiB; mf-restore-network 0.380 core 4397 MiB
+    01:39:12..01:39:43  30.5 s: others together 0.095 core; other VM 1 0.006 core 386 MiB; other VM 2 0.007 core 365 MiB; other VM 3 0.082 core 1891 MiB; mf-restore-network 0.391 core 4399 MiB
+    01:39:43..01:40:13  30.5 s: others together 0.095 core; other VM 1 0.007 core 386 MiB; other VM 2 0.006 core 372 MiB; other VM 3 0.083 core 1894 MiB; mf-restore-network 0.439 core 4401 MiB
+    01:40:13..01:40:44  30.5 s: others together 0.096 core; other VM 1 0.006 core 386 MiB; other VM 2 0.007 core 373 MiB; other VM 3 0.083 core 1898 MiB; mf-restore-network 0.460 core 4900 MiB
+    01:40:44..01:41:23  39.6 s: others together 0.103 core; other VM 1 0.007 core 386 MiB; other VM 2 0.006 core 373 MiB; other VM 3 0.090 core 1902 MiB; mf-restore-network 0.770 core 5434 MiB
+  census verdict: pass
+date: 2026-11-27T00:36:10Z
+os: Ubuntu 26.04.1 LTS
+kernel: 7.0.0-38-generic
+cpus: 4
+memtotal_kb: 3988832
+dev_kvm: crw-rw---- 1 root kvm 10, 232 Nov 27 01:36 /dev/kvm
+kvm_boot (journalctl -k -b):
+  CPU: All CPU(s) started at EL2
+  kvm [1]: nv: 570 coarse grained trap handlers
+  kvm [1]: nv: 664 fine grained trap handlers
+  kvm [1]: IPA Size Limit: 40 bits
+  kvm [1]: GICv3: no GICV resource entry
+  kvm [1]: disabling GICv2 emulation
+  kvm [1]: GIC system register CPU interface enabled
+  kvm [1]: vgic interrupt IRQ9
+  kvm [1]: Hyp nVHE mode initialized successfully
+go: go version go1.26.8 linux/arm64
+firecracker: Firecracker v1.18.0
+firecracker_tgz_sha256: 2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2
+guest_kernel: http://spec.ccfc.min.s3.amazonaws.com/firecracker-ci/v1.15/aarch64/vmlinux-6.1.155 sha256=e3544b10603acbf3db492cb52e000d22ba202cb4b63b9add027565683e11c591
+guest_rootfs: http://spec.ccfc.min.s3.amazonaws.com/firecracker-ci/v1.15/aarch64/ubuntu-24.04.squashfs sha256=0efb6a3ff2982baa6ca7e3d940966516ba7ddd2df5deb3e6c2161d369a15d608
+criu: Version: 4.2 
+criu_check: Looks good.
+iptables: iptables v1.8.11 (nf_tables)
+iproute2: ip utility, iproute2-6.19.0, libbpf 1.6.3
+net.mptcp.enabled: 1

@@ -1,0 +1,26 @@
+[package]
+name = "mf-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mf-protocol.workspace = true
+mf-control.workspace = true
+mf-fork.workspace = true
+mf-replay.workspace = true
+mf-gate.workspace = true
+mf-forge-mcp.workspace = true
+mf-incident.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

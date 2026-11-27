@@ -1,0 +1,7 @@
+.quick-results/
+.staging/
+.rejected/
+.replaced/
+.accepting
+.accepting.tmp
+.DS_Store

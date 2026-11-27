@@ -1,0 +1,862 @@
+2026-11-26 00:34:16.944 UTC [2552] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 00:34:16.944 UTC [2552] LOG:  listening on IPv4 address "127.0.0.1", port 5542
+2026-11-26 00:34:16.948 UTC [2552] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5542"
+2026-11-26 00:34:16.956 UTC [2558] LOG:  database system was interrupted; last known up at 2026-11-26 00:34:16 UTC
+2026-11-26 00:34:16.957 UTC [2559] FATAL:  the database system is starting up
+2026-11-26 00:34:16.959 UTC [2560] FATAL:  the database system is starting up
+2026-11-26 00:34:16.962 UTC [2561] FATAL:  the database system is starting up
+2026-11-26 00:34:16.964 UTC [2562] FATAL:  the database system is starting up
+2026-11-26 00:34:16.966 UTC [2563] FATAL:  the database system is starting up
+2026-11-26 00:34:16.969 UTC [2564] FATAL:  the database system is starting up
+2026-11-26 00:34:16.972 UTC [2565] FATAL:  the database system is starting up
+2026-11-26 00:34:16.974 UTC [2566] FATAL:  the database system is starting up
+2026-11-26 00:34:16.975 UTC [2558] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-26 00:34:16.976 UTC [2567] FATAL:  the database system is starting up
+2026-11-26 00:34:16.978 UTC [2568] FATAL:  the database system is starting up
+2026-11-26 00:34:16.978 UTC [2558] LOG:  redo starts at 0/35EAE208
+2026-11-26 00:34:16.978 UTC [2558] LOG:  invalid record length at 0/35EAE2D8: expected at least 24, got 0
+2026-11-26 00:34:16.978 UTC [2558] LOG:  redo done at 0/35EAE260 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-26 00:34:16.981 UTC [2569] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:16.981 UTC [2569] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:16.983 UTC [2570] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:16.983 UTC [2570] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:16.986 UTC [2571] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:16.986 UTC [2571] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:16.988 UTC [2572] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:16.988 UTC [2572] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:16.989 UTC [2556] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-26 00:34:16.990 UTC [2573] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:16.990 UTC [2573] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:16.992 UTC [2574] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:16.992 UTC [2574] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:16.994 UTC [2575] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:16.994 UTC [2575] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:16.997 UTC [2576] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:16.997 UTC [2576] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:16.999 UTC [2577] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:16.999 UTC [2577] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:17.002 UTC [2578] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:17.002 UTC [2578] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:17.004 UTC [2579] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:17.004 UTC [2579] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:17.006 UTC [2580] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:17.006 UTC [2580] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:17.008 UTC [2581] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:17.008 UTC [2581] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:17.010 UTC [2582] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:17.010 UTC [2582] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:17.013 UTC [2556] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.007 s, total=0.027 s; sync files=2, longest=0.004 s, average=0.004 s; distance=0 kB, estimate=0 kB; lsn=0/35EAE2D8, redo lsn=0/35EAE2D8
+2026-11-26 00:34:17.013 UTC [2583] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:17.013 UTC [2583] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:17.015 UTC [2584] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:17.015 UTC [2584] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:17.017 UTC [2585] FATAL:  the database system is not yet accepting connections
+2026-11-26 00:34:17.017 UTC [2585] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 00:34:17.017 UTC [2552] LOG:  database system is ready to accept connections
+2026-11-26 00:34:17.057 UTC [2556] LOG:  checkpoint starting: immediate force wait
+2026-11-26 00:34:17.079 UTC [2556] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.022 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/35EAE3A8, redo lsn=0/35EAE350
+2026-11-26 00:34:30.106 UTC [2556] LOG:  checkpoint starting: immediate force wait
+2026-11-26 00:34:30.468 UTC [2556] LOG:  checkpoint complete: wrote 11462 buffers (35.0%), wrote 4 SLRU buffers; 0 WAL file(s) added, 6 removed, 0 recycled; write=0.215 s, sync=0.104 s, total=0.362 s; sync files=15, longest=0.052 s, average=0.007 s; distance=89666 kB, estimate=89666 kB; lsn=0/3B63EF20, redo lsn=0/3B63EEC8
+2026-11-26 00:34:30.540 UTC [2552] LOG:  received fast shutdown request
+2026-11-26 00:34:30.546 UTC [2552] LOG:  aborting any active transactions
+2026-11-26 00:34:30.547 UTC [2552] LOG:  background worker "logical replication launcher" (PID 2588) exited with exit code 1
+2026-11-26 00:34:30.548 UTC [2556] LOG:  shutting down
+2026-11-26 00:34:30.550 UTC [2556] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 00:34:30.570 UTC [2556] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.023 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=80700 kB; lsn=0/3B63EF98, redo lsn=0/3B63EF98
+2026-11-26 00:34:30.594 UTC [2552] LOG:  database system is shut down
+2026-11-26 01:31:34.524 UTC [2323] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 01:31:34.526 UTC [2323] LOG:  listening on IPv4 address "127.0.0.1", port 5542
+2026-11-26 01:31:34.527 UTC [2323] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5542"
+2026-11-26 01:31:34.536 UTC [2329] LOG:  database system was interrupted; last known up at 2026-11-26 01:31:21 UTC
+2026-11-26 01:31:34.536 UTC [2330] FATAL:  the database system is starting up
+2026-11-26 01:31:34.538 UTC [2331] FATAL:  the database system is starting up
+2026-11-26 01:31:34.540 UTC [2332] FATAL:  the database system is starting up
+2026-11-26 01:31:34.542 UTC [2333] FATAL:  the database system is starting up
+2026-11-26 01:31:34.544 UTC [2334] FATAL:  the database system is starting up
+2026-11-26 01:31:34.546 UTC [2335] FATAL:  the database system is starting up
+2026-11-26 01:31:34.548 UTC [2336] FATAL:  the database system is starting up
+2026-11-26 01:31:34.551 UTC [2337] FATAL:  the database system is starting up
+2026-11-26 01:31:34.553 UTC [2338] FATAL:  the database system is starting up
+2026-11-26 01:31:34.555 UTC [2329] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-26 01:31:34.556 UTC [2339] FATAL:  the database system is starting up
+2026-11-26 01:31:34.558 UTC [2340] FATAL:  the database system is starting up
+2026-11-26 01:31:34.558 UTC [2329] LOG:  redo starts at 0/35EAE210
+2026-11-26 01:31:34.558 UTC [2329] LOG:  invalid record length at 0/35EAE2E0: expected at least 24, got 0
+2026-11-26 01:31:34.558 UTC [2329] LOG:  redo done at 0/35EAE268 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-26 01:31:34.560 UTC [2341] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.560 UTC [2341] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.562 UTC [2342] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.562 UTC [2342] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.564 UTC [2343] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.564 UTC [2343] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.566 UTC [2327] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-26 01:31:34.566 UTC [2344] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.566 UTC [2344] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.567 UTC [2345] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.567 UTC [2345] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.569 UTC [2346] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.569 UTC [2346] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.571 UTC [2347] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.571 UTC [2347] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.574 UTC [2348] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.574 UTC [2348] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.575 UTC [2349] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.575 UTC [2349] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.577 UTC [2350] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.577 UTC [2350] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.579 UTC [2351] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.579 UTC [2351] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.581 UTC [2327] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.005 s, total=0.017 s; sync files=2, longest=0.005 s, average=0.003 s; distance=0 kB, estimate=0 kB; lsn=0/35EAE2E0, redo lsn=0/35EAE2E0
+2026-11-26 01:31:34.581 UTC [2352] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.581 UTC [2352] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.583 UTC [2353] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:31:34.583 UTC [2353] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:31:34.583 UTC [2323] LOG:  database system is ready to accept connections
+2026-11-26 01:31:34.614 UTC [2327] LOG:  checkpoint starting: immediate force wait
+2026-11-26 01:31:34.625 UTC [2327] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.000 s, total=0.012 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/35EAE3B0, redo lsn=0/35EAE358
+2026-11-26 01:31:47.061 UTC [2327] LOG:  checkpoint starting: immediate force wait
+2026-11-26 01:31:47.446 UTC [2327] LOG:  checkpoint complete: wrote 15969 buffers (48.7%), wrote 5 SLRU buffers; 0 WAL file(s) added, 8 removed, 0 recycled; write=0.242 s, sync=0.106 s, total=0.385 s; sync files=15, longest=0.063 s, average=0.007 s; distance=125196 kB, estimate=125196 kB; lsn=0/3D8F15F0, redo lsn=0/3D8F1598
+2026-11-26 01:31:47.491 UTC [2323] LOG:  received fast shutdown request
+2026-11-26 01:31:47.492 UTC [2323] LOG:  aborting any active transactions
+2026-11-26 01:31:47.494 UTC [2323] LOG:  background worker "logical replication launcher" (PID 2356) exited with exit code 1
+2026-11-26 01:31:47.494 UTC [2327] LOG:  shutting down
+2026-11-26 01:31:47.495 UTC [2327] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 01:31:47.505 UTC [2327] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.012 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=112676 kB; lsn=0/3D8F1668, redo lsn=0/3D8F1668
+2026-11-26 01:31:47.518 UTC [2323] LOG:  database system is shut down
+2026-11-26 01:47:29.180 UTC [9176] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 01:47:29.181 UTC [9176] LOG:  listening on IPv4 address "127.0.0.1", port 5542
+2026-11-26 01:47:29.182 UTC [9176] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5542"
+2026-11-26 01:47:29.184 UTC [9182] LOG:  database system was interrupted; last known up at 2026-11-26 01:47:13 UTC
+2026-11-26 01:47:29.185 UTC [9183] FATAL:  the database system is starting up
+2026-11-26 01:47:29.186 UTC [9184] FATAL:  the database system is starting up
+2026-11-26 01:47:29.188 UTC [9185] FATAL:  the database system is starting up
+2026-11-26 01:47:29.190 UTC [9186] FATAL:  the database system is starting up
+2026-11-26 01:47:29.192 UTC [9187] FATAL:  the database system is starting up
+2026-11-26 01:47:29.192 UTC [9182] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-26 01:47:29.193 UTC [9182] LOG:  redo starts at 0/1A2935E0
+2026-11-26 01:47:29.193 UTC [9182] LOG:  invalid record length at 0/1A2936B0: expected at least 24, got 0
+2026-11-26 01:47:29.193 UTC [9182] LOG:  redo done at 0/1A293638 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-26 01:47:29.193 UTC [9188] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:47:29.193 UTC [9188] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:47:29.195 UTC [9189] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:47:29.195 UTC [9189] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:47:29.196 UTC [9180] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-26 01:47:29.197 UTC [9190] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:47:29.197 UTC [9190] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:47:29.199 UTC [9191] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:47:29.199 UTC [9191] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:47:29.200 UTC [9192] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:47:29.200 UTC [9192] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:47:29.202 UTC [9193] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:47:29.202 UTC [9193] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:47:29.202 UTC [9180] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.002 s, total=0.008 s; sync files=2, longest=0.001 s, average=0.001 s; distance=0 kB, estimate=0 kB; lsn=0/1A2936B0, redo lsn=0/1A2936B0
+2026-11-26 01:47:29.203 UTC [9176] LOG:  database system is ready to accept connections
+2026-11-26 01:47:29.220 UTC [9180] LOG:  checkpoint starting: immediate force wait
+2026-11-26 01:47:29.225 UTC [9180] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.000 s, total=0.006 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/1A293780, redo lsn=0/1A293728
+2026-11-26 01:47:41.373 UTC [9180] LOG:  checkpoint starting: immediate force wait
+2026-11-26 01:47:41.588 UTC [9180] LOG:  checkpoint complete: wrote 14488 buffers (44.2%), wrote 7 SLRU buffers; 0 WAL file(s) added, 7 removed, 0 recycled; write=0.118 s, sync=0.058 s, total=0.216 s; sync files=15, longest=0.049 s, average=0.004 s; distance=117227 kB, estimate=117227 kB; lsn=0/2150E5D8, redo lsn=0/2150E580
+2026-11-26 01:47:41.645 UTC [9176] LOG:  received fast shutdown request
+2026-11-26 01:47:41.647 UTC [9176] LOG:  aborting any active transactions
+2026-11-26 01:47:41.648 UTC [9176] LOG:  background worker "logical replication launcher" (PID 9196) exited with exit code 1
+2026-11-26 01:47:41.648 UTC [9180] LOG:  shutting down
+2026-11-26 01:47:41.649 UTC [9180] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 01:47:41.652 UTC [9180] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=105504 kB; lsn=0/2150E650, redo lsn=0/2150E650
+2026-11-26 01:47:41.662 UTC [9176] LOG:  database system is shut down
+2026-11-26 01:57:22.144 UTC [11748] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 01:57:22.145 UTC [11748] LOG:  listening on IPv4 address "127.0.0.1", port 5542
+2026-11-26 01:57:22.146 UTC [11748] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5542"
+2026-11-26 01:57:22.151 UTC [11754] LOG:  database system was interrupted; last known up at 2026-11-26 01:57:22 UTC
+2026-11-26 01:57:22.151 UTC [11755] FATAL:  the database system is starting up
+2026-11-26 01:57:22.153 UTC [11756] FATAL:  the database system is starting up
+2026-11-26 01:57:22.155 UTC [11757] FATAL:  the database system is starting up
+2026-11-26 01:57:22.156 UTC [11758] FATAL:  the database system is starting up
+2026-11-26 01:57:22.158 UTC [11759] FATAL:  the database system is starting up
+2026-11-26 01:57:22.160 UTC [11760] FATAL:  the database system is starting up
+2026-11-26 01:57:22.162 UTC [11761] FATAL:  the database system is starting up
+2026-11-26 01:57:22.164 UTC [11762] FATAL:  the database system is starting up
+2026-11-26 01:57:22.166 UTC [11763] FATAL:  the database system is starting up
+2026-11-26 01:57:22.168 UTC [11764] FATAL:  the database system is starting up
+2026-11-26 01:57:22.170 UTC [11765] FATAL:  the database system is starting up
+2026-11-26 01:57:22.172 UTC [11766] FATAL:  the database system is starting up
+2026-11-26 01:57:22.173 UTC [11767] FATAL:  the database system is starting up
+2026-11-26 01:57:22.176 UTC [11768] FATAL:  the database system is starting up
+2026-11-26 01:57:22.177 UTC [11769] FATAL:  the database system is starting up
+2026-11-26 01:57:22.179 UTC [11770] FATAL:  the database system is starting up
+2026-11-26 01:57:22.181 UTC [11771] FATAL:  the database system is starting up
+2026-11-26 01:57:22.183 UTC [11772] FATAL:  the database system is starting up
+2026-11-26 01:57:22.185 UTC [11773] FATAL:  the database system is starting up
+2026-11-26 01:57:22.186 UTC [11774] FATAL:  the database system is starting up
+2026-11-26 01:57:22.188 UTC [11775] FATAL:  the database system is starting up
+2026-11-26 01:57:22.190 UTC [11776] FATAL:  the database system is starting up
+2026-11-26 01:57:22.192 UTC [11777] FATAL:  the database system is starting up
+2026-11-26 01:57:22.194 UTC [11778] FATAL:  the database system is starting up
+2026-11-26 01:57:22.196 UTC [11779] FATAL:  the database system is starting up
+2026-11-26 01:57:22.199 UTC [11780] FATAL:  the database system is starting up
+2026-11-26 01:57:22.201 UTC [11781] FATAL:  the database system is starting up
+2026-11-26 01:57:22.203 UTC [11782] FATAL:  the database system is starting up
+2026-11-26 01:57:22.205 UTC [11783] FATAL:  the database system is starting up
+2026-11-26 01:57:22.206 UTC [11784] FATAL:  the database system is starting up
+2026-11-26 01:57:22.208 UTC [11785] FATAL:  the database system is starting up
+2026-11-26 01:57:22.210 UTC [11786] FATAL:  the database system is starting up
+2026-11-26 01:57:22.212 UTC [11787] FATAL:  the database system is starting up
+2026-11-26 01:57:22.214 UTC [11788] FATAL:  the database system is starting up
+2026-11-26 01:57:22.216 UTC [11789] FATAL:  the database system is starting up
+2026-11-26 01:57:22.218 UTC [11790] FATAL:  the database system is starting up
+2026-11-26 01:57:22.219 UTC [11791] FATAL:  the database system is starting up
+2026-11-26 01:57:22.221 UTC [11792] FATAL:  the database system is starting up
+2026-11-26 01:57:22.223 UTC [11793] FATAL:  the database system is starting up
+2026-11-26 01:57:22.225 UTC [11794] FATAL:  the database system is starting up
+2026-11-26 01:57:22.227 UTC [11795] FATAL:  the database system is starting up
+2026-11-26 01:57:22.228 UTC [11796] FATAL:  the database system is starting up
+2026-11-26 01:57:22.230 UTC [11797] FATAL:  the database system is starting up
+2026-11-26 01:57:22.232 UTC [11798] FATAL:  the database system is starting up
+2026-11-26 01:57:22.234 UTC [11799] FATAL:  the database system is starting up
+2026-11-26 01:57:22.235 UTC [11800] FATAL:  the database system is starting up
+2026-11-26 01:57:22.237 UTC [11801] FATAL:  the database system is starting up
+2026-11-26 01:57:22.239 UTC [11802] FATAL:  the database system is starting up
+2026-11-26 01:57:22.241 UTC [11803] FATAL:  the database system is starting up
+2026-11-26 01:57:22.243 UTC [11804] FATAL:  the database system is starting up
+2026-11-26 01:57:22.245 UTC [11805] FATAL:  the database system is starting up
+2026-11-26 01:57:22.246 UTC [11806] FATAL:  the database system is starting up
+2026-11-26 01:57:22.248 UTC [11807] FATAL:  the database system is starting up
+2026-11-26 01:57:22.250 UTC [11808] FATAL:  the database system is starting up
+2026-11-26 01:57:22.252 UTC [11809] FATAL:  the database system is starting up
+2026-11-26 01:57:22.254 UTC [11810] FATAL:  the database system is starting up
+2026-11-26 01:57:22.255 UTC [11811] FATAL:  the database system is starting up
+2026-11-26 01:57:22.257 UTC [11812] FATAL:  the database system is starting up
+2026-11-26 01:57:22.259 UTC [11813] FATAL:  the database system is starting up
+2026-11-26 01:57:22.261 UTC [11814] FATAL:  the database system is starting up
+2026-11-26 01:57:22.263 UTC [11815] FATAL:  the database system is starting up
+2026-11-26 01:57:22.264 UTC [11816] FATAL:  the database system is starting up
+2026-11-26 01:57:22.266 UTC [11817] FATAL:  the database system is starting up
+2026-11-26 01:57:22.268 UTC [11818] FATAL:  the database system is starting up
+2026-11-26 01:57:22.270 UTC [11819] FATAL:  the database system is starting up
+2026-11-26 01:57:22.271 UTC [11820] FATAL:  the database system is starting up
+2026-11-26 01:57:22.273 UTC [11821] FATAL:  the database system is starting up
+2026-11-26 01:57:22.275 UTC [11822] FATAL:  the database system is starting up
+2026-11-26 01:57:22.277 UTC [11823] FATAL:  the database system is starting up
+2026-11-26 01:57:22.279 UTC [11824] FATAL:  the database system is starting up
+2026-11-26 01:57:22.280 UTC [11825] FATAL:  the database system is starting up
+2026-11-26 01:57:22.282 UTC [11826] FATAL:  the database system is starting up
+2026-11-26 01:57:22.284 UTC [11827] FATAL:  the database system is starting up
+2026-11-26 01:57:22.286 UTC [11828] FATAL:  the database system is starting up
+2026-11-26 01:57:22.288 UTC [11829] FATAL:  the database system is starting up
+2026-11-26 01:57:22.289 UTC [11830] FATAL:  the database system is starting up
+2026-11-26 01:57:22.291 UTC [11831] FATAL:  the database system is starting up
+2026-11-26 01:57:22.293 UTC [11832] FATAL:  the database system is starting up
+2026-11-26 01:57:22.295 UTC [11833] FATAL:  the database system is starting up
+2026-11-26 01:57:22.297 UTC [11834] FATAL:  the database system is starting up
+2026-11-26 01:57:22.298 UTC [11835] FATAL:  the database system is starting up
+2026-11-26 01:57:22.300 UTC [11836] FATAL:  the database system is starting up
+2026-11-26 01:57:22.302 UTC [11837] FATAL:  the database system is starting up
+2026-11-26 01:57:22.303 UTC [11838] FATAL:  the database system is starting up
+2026-11-26 01:57:22.305 UTC [11839] FATAL:  the database system is starting up
+2026-11-26 01:57:22.307 UTC [11840] FATAL:  the database system is starting up
+2026-11-26 01:57:22.309 UTC [11841] FATAL:  the database system is starting up
+2026-11-26 01:57:22.311 UTC [11842] FATAL:  the database system is starting up
+2026-11-26 01:57:22.313 UTC [11843] FATAL:  the database system is starting up
+2026-11-26 01:57:22.315 UTC [11844] FATAL:  the database system is starting up
+2026-11-26 01:57:22.316 UTC [11754] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-26 01:57:22.317 UTC [11845] FATAL:  the database system is starting up
+2026-11-26 01:57:22.319 UTC [11846] FATAL:  the database system is starting up
+2026-11-26 01:57:22.319 UTC [11754] LOG:  redo starts at 0/36000028
+2026-11-26 01:57:22.319 UTC [11754] LOG:  invalid record length at 0/360000F8: expected at least 24, got 0
+2026-11-26 01:57:22.319 UTC [11754] LOG:  redo done at 0/36000080 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-26 01:57:22.320 UTC [11847] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.320 UTC [11847] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.322 UTC [11848] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.322 UTC [11848] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.324 UTC [11849] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.324 UTC [11849] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.324 UTC [11752] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-26 01:57:22.326 UTC [11850] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.326 UTC [11850] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.327 UTC [11851] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.327 UTC [11851] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.329 UTC [11852] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.329 UTC [11852] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.331 UTC [11853] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.331 UTC [11853] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.333 UTC [11854] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.333 UTC [11854] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.335 UTC [11855] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.335 UTC [11855] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.336 UTC [11856] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.336 UTC [11856] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.338 UTC [11857] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.338 UTC [11857] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.340 UTC [11858] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.340 UTC [11858] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.342 UTC [11859] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.342 UTC [11859] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.343 UTC [11752] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.008 s, total=0.024 s; sync files=2, longest=0.005 s, average=0.004 s; distance=0 kB, estimate=0 kB; lsn=0/360000F8, redo lsn=0/360000F8
+2026-11-26 01:57:22.344 UTC [11860] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.344 UTC [11860] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.346 UTC [11861] FATAL:  the database system is not yet accepting connections
+2026-11-26 01:57:22.346 UTC [11861] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 01:57:22.347 UTC [11748] LOG:  database system is ready to accept connections
+2026-11-26 01:57:22.375 UTC [11752] LOG:  checkpoint starting: immediate force wait
+2026-11-26 01:57:22.385 UTC [11752] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.011 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/360001C8, redo lsn=0/36000170
+2026-11-26 01:57:34.724 UTC [11752] LOG:  checkpoint starting: immediate force wait
+2026-11-26 01:57:36.293 UTC [11752] LOG:  checkpoint complete: wrote 22254 buffers (67.9%), wrote 7 SLRU buffers; 0 WAL file(s) added, 10 removed, 0 recycled; write=0.398 s, sync=1.159 s, total=1.569 s; sync files=15, longest=1.157 s, average=0.078 s; distance=175064 kB, estimate=175064 kB; lsn=0/40AF6538, redo lsn=0/40AF64E0
+2026-11-26 01:57:36.324 UTC [11748] LOG:  received fast shutdown request
+2026-11-26 01:57:36.327 UTC [11748] LOG:  aborting any active transactions
+2026-11-26 01:57:36.328 UTC [11748] LOG:  background worker "logical replication launcher" (PID 11864) exited with exit code 1
+2026-11-26 01:57:36.328 UTC [11752] LOG:  shutting down
+2026-11-26 01:57:36.329 UTC [11752] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 01:57:36.331 UTC [11752] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=157558 kB; lsn=0/40AF65B0, redo lsn=0/40AF65B0
+2026-11-26 01:57:36.343 UTC [11748] LOG:  database system is shut down
+2026-11-26 02:07:22.053 UTC [23621] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:07:22.054 UTC [23621] LOG:  listening on IPv4 address "127.0.0.1", port 5542
+2026-11-26 02:07:22.054 UTC [23621] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5542"
+2026-11-26 02:07:22.057 UTC [23627] LOG:  database system was interrupted; last known up at 2026-11-26 02:07:21 UTC
+2026-11-26 02:07:22.057 UTC [23628] FATAL:  the database system is starting up
+2026-11-26 02:07:22.060 UTC [23629] FATAL:  the database system is starting up
+2026-11-26 02:07:22.062 UTC [23630] FATAL:  the database system is starting up
+2026-11-26 02:07:22.064 UTC [23631] FATAL:  the database system is starting up
+2026-11-26 02:07:22.066 UTC [23632] FATAL:  the database system is starting up
+2026-11-26 02:07:22.068 UTC [23633] FATAL:  the database system is starting up
+2026-11-26 02:07:22.070 UTC [23634] FATAL:  the database system is starting up
+2026-11-26 02:07:22.072 UTC [23635] FATAL:  the database system is starting up
+2026-11-26 02:07:22.074 UTC [23636] FATAL:  the database system is starting up
+2026-11-26 02:07:22.076 UTC [23637] FATAL:  the database system is starting up
+2026-11-26 02:07:22.078 UTC [23638] FATAL:  the database system is starting up
+2026-11-26 02:07:22.079 UTC [23639] FATAL:  the database system is starting up
+2026-11-26 02:07:22.081 UTC [23640] FATAL:  the database system is starting up
+2026-11-26 02:07:22.083 UTC [23641] FATAL:  the database system is starting up
+2026-11-26 02:07:22.085 UTC [23642] FATAL:  the database system is starting up
+2026-11-26 02:07:22.087 UTC [23643] FATAL:  the database system is starting up
+2026-11-26 02:07:22.088 UTC [23644] FATAL:  the database system is starting up
+2026-11-26 02:07:22.090 UTC [23645] FATAL:  the database system is starting up
+2026-11-26 02:07:22.092 UTC [23646] FATAL:  the database system is starting up
+2026-11-26 02:07:22.094 UTC [23647] FATAL:  the database system is starting up
+2026-11-26 02:07:22.096 UTC [23648] FATAL:  the database system is starting up
+2026-11-26 02:07:22.098 UTC [23649] FATAL:  the database system is starting up
+2026-11-26 02:07:22.100 UTC [23650] FATAL:  the database system is starting up
+2026-11-26 02:07:22.102 UTC [23651] FATAL:  the database system is starting up
+2026-11-26 02:07:22.103 UTC [23652] FATAL:  the database system is starting up
+2026-11-26 02:07:22.105 UTC [23653] FATAL:  the database system is starting up
+2026-11-26 02:07:22.107 UTC [23654] FATAL:  the database system is starting up
+2026-11-26 02:07:22.109 UTC [23655] FATAL:  the database system is starting up
+2026-11-26 02:07:22.111 UTC [23656] FATAL:  the database system is starting up
+2026-11-26 02:07:22.112 UTC [23657] FATAL:  the database system is starting up
+2026-11-26 02:07:22.114 UTC [23658] FATAL:  the database system is starting up
+2026-11-26 02:07:22.117 UTC [23659] FATAL:  the database system is starting up
+2026-11-26 02:07:22.122 UTC [23660] FATAL:  the database system is starting up
+2026-11-26 02:07:22.123 UTC [23661] FATAL:  the database system is starting up
+2026-11-26 02:07:22.125 UTC [23662] FATAL:  the database system is starting up
+2026-11-26 02:07:22.127 UTC [23663] FATAL:  the database system is starting up
+2026-11-26 02:07:22.129 UTC [23664] FATAL:  the database system is starting up
+2026-11-26 02:07:22.131 UTC [23665] FATAL:  the database system is starting up
+2026-11-26 02:07:22.132 UTC [23666] FATAL:  the database system is starting up
+2026-11-26 02:07:22.135 UTC [23667] FATAL:  the database system is starting up
+2026-11-26 02:07:22.136 UTC [23668] FATAL:  the database system is starting up
+2026-11-26 02:07:22.138 UTC [23669] FATAL:  the database system is starting up
+2026-11-26 02:07:22.140 UTC [23670] FATAL:  the database system is starting up
+2026-11-26 02:07:22.142 UTC [23671] FATAL:  the database system is starting up
+2026-11-26 02:07:22.144 UTC [23672] FATAL:  the database system is starting up
+2026-11-26 02:07:22.145 UTC [23673] FATAL:  the database system is starting up
+2026-11-26 02:07:22.147 UTC [23674] FATAL:  the database system is starting up
+2026-11-26 02:07:22.149 UTC [23675] FATAL:  the database system is starting up
+2026-11-26 02:07:22.151 UTC [23676] FATAL:  the database system is starting up
+2026-11-26 02:07:22.153 UTC [23677] FATAL:  the database system is starting up
+2026-11-26 02:07:22.154 UTC [23678] FATAL:  the database system is starting up
+2026-11-26 02:07:22.156 UTC [23679] FATAL:  the database system is starting up
+2026-11-26 02:07:22.158 UTC [23680] FATAL:  the database system is starting up
+2026-11-26 02:07:22.160 UTC [23681] FATAL:  the database system is starting up
+2026-11-26 02:07:22.161 UTC [23682] FATAL:  the database system is starting up
+2026-11-26 02:07:22.163 UTC [23683] FATAL:  the database system is starting up
+2026-11-26 02:07:22.165 UTC [23684] FATAL:  the database system is starting up
+2026-11-26 02:07:22.167 UTC [23685] FATAL:  the database system is starting up
+2026-11-26 02:07:22.168 UTC [23686] FATAL:  the database system is starting up
+2026-11-26 02:07:22.170 UTC [23687] FATAL:  the database system is starting up
+2026-11-26 02:07:22.172 UTC [23688] FATAL:  the database system is starting up
+2026-11-26 02:07:22.174 UTC [23689] FATAL:  the database system is starting up
+2026-11-26 02:07:22.175 UTC [23690] FATAL:  the database system is starting up
+2026-11-26 02:07:22.178 UTC [23691] FATAL:  the database system is starting up
+2026-11-26 02:07:22.179 UTC [23692] FATAL:  the database system is starting up
+2026-11-26 02:07:22.181 UTC [23693] FATAL:  the database system is starting up
+2026-11-26 02:07:22.183 UTC [23694] FATAL:  the database system is starting up
+2026-11-26 02:07:22.185 UTC [23695] FATAL:  the database system is starting up
+2026-11-26 02:07:22.186 UTC [23696] FATAL:  the database system is starting up
+2026-11-26 02:07:22.188 UTC [23697] FATAL:  the database system is starting up
+2026-11-26 02:07:22.190 UTC [23698] FATAL:  the database system is starting up
+2026-11-26 02:07:22.192 UTC [23699] FATAL:  the database system is starting up
+2026-11-26 02:07:22.193 UTC [23700] FATAL:  the database system is starting up
+2026-11-26 02:07:22.195 UTC [23701] FATAL:  the database system is starting up
+2026-11-26 02:07:22.197 UTC [23702] FATAL:  the database system is starting up
+2026-11-26 02:07:22.199 UTC [23703] FATAL:  the database system is starting up
+2026-11-26 02:07:22.200 UTC [23704] FATAL:  the database system is starting up
+2026-11-26 02:07:22.202 UTC [23705] FATAL:  the database system is starting up
+2026-11-26 02:07:22.204 UTC [23706] FATAL:  the database system is starting up
+2026-11-26 02:07:22.206 UTC [23707] FATAL:  the database system is starting up
+2026-11-26 02:07:22.206 UTC [23627] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-26 02:07:22.208 UTC [23708] FATAL:  the database system is starting up
+2026-11-26 02:07:22.209 UTC [23627] LOG:  redo starts at 0/1B000028
+2026-11-26 02:07:22.209 UTC [23627] LOG:  invalid record length at 0/1B0000F8: expected at least 24, got 0
+2026-11-26 02:07:22.209 UTC [23627] LOG:  redo done at 0/1B000080 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-26 02:07:22.209 UTC [23709] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:07:22.209 UTC [23709] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:07:22.211 UTC [23710] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:07:22.211 UTC [23710] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:07:22.212 UTC [23625] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-26 02:07:22.213 UTC [23711] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:07:22.213 UTC [23711] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:07:22.214 UTC [23712] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:07:22.214 UTC [23712] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:07:22.216 UTC [23713] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:07:22.216 UTC [23713] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:07:22.217 UTC [23625] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.002 s, total=0.008 s; sync files=2, longest=0.001 s, average=0.001 s; distance=0 kB, estimate=0 kB; lsn=0/1B0000F8, redo lsn=0/1B0000F8
+2026-11-26 02:07:22.218 UTC [23621] LOG:  database system is ready to accept connections
+2026-11-26 02:07:22.218 UTC [23714] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:07:22.218 UTC [23714] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:07:22.232 UTC [23625] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:07:22.236 UTC [23625] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/1B0001C8, redo lsn=0/1B000170
+2026-11-26 02:07:34.380 UTC [23625] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:07:34.739 UTC [23625] LOG:  checkpoint complete: wrote 13471 buffers (41.1%), wrote 7 SLRU buffers; 0 WAL file(s) added, 6 removed, 0 recycled; write=0.166 s, sync=0.183 s, total=0.360 s; sync files=15, longest=0.180 s, average=0.013 s; distance=108585 kB, estimate=108585 kB; lsn=0/21A0A938, redo lsn=0/21A0A8E0
+2026-11-26 02:07:34.773 UTC [23621] LOG:  received fast shutdown request
+2026-11-26 02:07:34.774 UTC [23621] LOG:  aborting any active transactions
+2026-11-26 02:07:34.775 UTC [23621] LOG:  background worker "logical replication launcher" (PID 23717) exited with exit code 1
+2026-11-26 02:07:34.775 UTC [23625] LOG:  shutting down
+2026-11-26 02:07:34.776 UTC [23625] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:07:34.778 UTC [23625] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=97727 kB; lsn=0/21A0A9B0, redo lsn=0/21A0A9B0
+2026-11-26 02:07:34.789 UTC [23621] LOG:  database system is shut down
+2026-11-26 02:19:16.214 GMT [2225] LOG:  skipping missing configuration file "/mnt/gm-btrfs/fork_fs_snapshot_0/postgresql.auto.conf"
+2026-11-26 02:19:16.226 UTC [2225] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:19:16.226 UTC [2225] LOG:  listening on IPv4 address "127.0.0.1", port 5542
+2026-11-26 02:19:16.229 UTC [2225] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5542"
+2026-11-26 02:19:16.233 UTC [2231] LOG:  database system was interrupted; last known up at 2026-11-26 02:19:00 UTC
+2026-11-26 02:19:16.233 UTC [2232] FATAL:  the database system is starting up
+2026-11-26 02:19:16.235 UTC [2233] FATAL:  the database system is starting up
+2026-11-26 02:19:16.237 UTC [2234] FATAL:  the database system is starting up
+2026-11-26 02:19:16.239 UTC [2235] FATAL:  the database system is starting up
+2026-11-26 02:19:16.241 UTC [2236] FATAL:  the database system is starting up
+2026-11-26 02:19:16.242 UTC [2231] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-26 02:19:16.243 UTC [2237] FATAL:  the database system is starting up
+2026-11-26 02:19:16.245 UTC [2231] LOG:  redo starts at 0/35EAE2E0
+2026-11-26 02:19:16.245 UTC [2231] LOG:  invalid record length at 0/35EAE3B0: expected at least 24, got 0
+2026-11-26 02:19:16.245 UTC [2231] LOG:  redo done at 0/35EAE338 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-26 02:19:16.245 UTC [2238] FATAL:  the database system is starting up
+2026-11-26 02:19:16.247 UTC [2239] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.247 UTC [2239] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.249 UTC [2240] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.249 UTC [2240] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.251 UTC [2241] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.251 UTC [2241] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.252 UTC [2229] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-26 02:19:16.253 UTC [2242] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.253 UTC [2242] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.255 UTC [2243] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.255 UTC [2243] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.257 UTC [2244] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.257 UTC [2244] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.259 UTC [2245] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.259 UTC [2245] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.261 UTC [2246] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.261 UTC [2246] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.262 UTC [2247] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.262 UTC [2247] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.265 UTC [2248] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.265 UTC [2248] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.267 UTC [2249] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.267 UTC [2249] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.269 UTC [2250] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.269 UTC [2250] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.271 UTC [2251] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.271 UTC [2251] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.273 UTC [2252] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.273 UTC [2252] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.274 UTC [2229] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.006 s, total=0.026 s; sync files=2, longest=0.003 s, average=0.003 s; distance=0 kB, estimate=0 kB; lsn=0/35EAE3B0, redo lsn=0/35EAE3B0
+2026-11-26 02:19:16.275 UTC [2253] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.275 UTC [2253] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.277 UTC [2254] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:19:16.277 UTC [2254] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:19:16.277 UTC [2225] LOG:  database system is ready to accept connections
+2026-11-26 02:19:16.300 UTC [2229] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:19:16.308 UTC [2229] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.009 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/35EAE480, redo lsn=0/35EAE428
+2026-11-26 02:19:29.177 UTC [2229] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:19:29.526 UTC [2229] LOG:  checkpoint complete: wrote 16225 buffers (49.5%), wrote 5 SLRU buffers; 0 WAL file(s) added, 0 removed, 8 recycled; write=0.191 s, sync=0.118 s, total=0.350 s; sync files=15, longest=0.073 s, average=0.008 s; distance=127243 kB, estimate=127243 kB; lsn=0/3DAF13C0, redo lsn=0/3DAF1368
+2026-11-26 02:19:29.582 UTC [2225] LOG:  received fast shutdown request
+2026-11-26 02:19:29.585 UTC [2225] LOG:  aborting any active transactions
+2026-11-26 02:19:29.586 UTC [2225] LOG:  background worker "logical replication launcher" (PID 2257) exited with exit code 1
+2026-11-26 02:19:29.586 UTC [2229] LOG:  shutting down
+2026-11-26 02:19:29.593 UTC [2229] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:19:29.608 UTC [2229] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.022 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=114519 kB; lsn=0/3DAF1438, redo lsn=0/3DAF1438
+2026-11-26 02:19:29.627 UTC [2225] LOG:  database system is shut down
+2026-11-26 02:36:05.411 GMT [9196] LOG:  skipping missing configuration file "/mnt/gm-btrfs/fork_fs_snapshot_0/postgresql.auto.conf"
+2026-11-26 02:36:05.419 UTC [9196] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:36:05.419 UTC [9196] LOG:  listening on IPv4 address "127.0.0.1", port 5542
+2026-11-26 02:36:05.420 UTC [9196] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5542"
+2026-11-26 02:36:05.423 UTC [9202] LOG:  database system was interrupted; last known up at 2026-11-26 02:35:50 UTC
+2026-11-26 02:36:05.423 UTC [9203] FATAL:  the database system is starting up
+2026-11-26 02:36:05.425 UTC [9204] FATAL:  the database system is starting up
+2026-11-26 02:36:05.427 UTC [9205] FATAL:  the database system is starting up
+2026-11-26 02:36:05.428 UTC [9206] FATAL:  the database system is starting up
+2026-11-26 02:36:05.430 UTC [9207] FATAL:  the database system is starting up
+2026-11-26 02:36:05.431 UTC [9202] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-26 02:36:05.432 UTC [9208] FATAL:  the database system is starting up
+2026-11-26 02:36:05.433 UTC [9202] LOG:  redo starts at 0/1A293670
+2026-11-26 02:36:05.433 UTC [9202] LOG:  invalid record length at 0/1A293740: expected at least 24, got 0
+2026-11-26 02:36:05.433 UTC [9202] LOG:  redo done at 0/1A2936C8 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-26 02:36:05.434 UTC [9209] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:36:05.434 UTC [9209] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:36:05.435 UTC [9200] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-26 02:36:05.436 UTC [9210] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:36:05.436 UTC [9210] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:36:05.438 UTC [9211] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:36:05.438 UTC [9211] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:36:05.440 UTC [9212] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:36:05.440 UTC [9212] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:36:05.441 UTC [9213] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:36:05.441 UTC [9213] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:36:05.442 UTC [9200] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.004 s, total=0.008 s; sync files=2, longest=0.003 s, average=0.002 s; distance=0 kB, estimate=0 kB; lsn=0/1A293740, redo lsn=0/1A293740
+2026-11-26 02:36:05.443 UTC [9214] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:36:05.443 UTC [9214] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:36:05.444 UTC [9196] LOG:  database system is ready to accept connections
+2026-11-26 02:36:05.470 UTC [9200] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:36:05.476 UTC [9200] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.000 s, total=0.006 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/1A293810, redo lsn=0/1A2937B8
+2026-11-26 02:36:17.679 UTC [9200] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:36:17.929 UTC [9200] LOG:  checkpoint complete: wrote 15543 buffers (47.4%), wrote 8 SLRU buffers; 0 WAL file(s) added, 0 removed, 7 recycled; write=0.111 s, sync=0.128 s, total=0.250 s; sync files=15, longest=0.113 s, average=0.009 s; distance=126170 kB, estimate=126170 kB; lsn=0/21DCA080, redo lsn=0/21DCA028
+2026-11-26 02:36:17.962 UTC [9196] LOG:  received fast shutdown request
+2026-11-26 02:36:17.964 UTC [9196] LOG:  aborting any active transactions
+2026-11-26 02:36:17.966 UTC [9196] LOG:  background worker "logical replication launcher" (PID 9217) exited with exit code 1
+2026-11-26 02:36:17.966 UTC [9200] LOG:  shutting down
+2026-11-26 02:36:17.967 UTC [9200] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:36:17.970 UTC [9200] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.005 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=113553 kB; lsn=0/21DCA0F8, redo lsn=0/21DCA0F8
+2026-11-26 02:36:17.985 UTC [9196] LOG:  database system is shut down
+2026-11-26 02:45:59.882 GMT [11246] LOG:  skipping missing configuration file "/mnt/gm-xfs/fork_fs_snapshot_0/postgresql.auto.conf"
+2026-11-26 02:45:59.892 UTC [11246] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:45:59.892 UTC [11246] LOG:  listening on IPv4 address "127.0.0.1", port 5542
+2026-11-26 02:45:59.893 UTC [11246] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5542"
+2026-11-26 02:45:59.896 UTC [11252] LOG:  database system was interrupted; last known up at 2026-11-26 02:45:59 UTC
+2026-11-26 02:45:59.896 UTC [11253] FATAL:  the database system is starting up
+2026-11-26 02:45:59.898 UTC [11254] FATAL:  the database system is starting up
+2026-11-26 02:45:59.900 UTC [11255] FATAL:  the database system is starting up
+2026-11-26 02:45:59.902 UTC [11256] FATAL:  the database system is starting up
+2026-11-26 02:45:59.904 UTC [11257] FATAL:  the database system is starting up
+2026-11-26 02:45:59.906 UTC [11258] FATAL:  the database system is starting up
+2026-11-26 02:45:59.908 UTC [11259] FATAL:  the database system is starting up
+2026-11-26 02:45:59.911 UTC [11260] FATAL:  the database system is starting up
+2026-11-26 02:45:59.913 UTC [11261] FATAL:  the database system is starting up
+2026-11-26 02:45:59.916 UTC [11262] FATAL:  the database system is starting up
+2026-11-26 02:45:59.918 UTC [11263] FATAL:  the database system is starting up
+2026-11-26 02:45:59.921 UTC [11264] FATAL:  the database system is starting up
+2026-11-26 02:45:59.923 UTC [11265] FATAL:  the database system is starting up
+2026-11-26 02:45:59.925 UTC [11266] FATAL:  the database system is starting up
+2026-11-26 02:45:59.927 UTC [11267] FATAL:  the database system is starting up
+2026-11-26 02:45:59.929 UTC [11268] FATAL:  the database system is starting up
+2026-11-26 02:45:59.932 UTC [11269] FATAL:  the database system is starting up
+2026-11-26 02:45:59.935 UTC [11270] FATAL:  the database system is starting up
+2026-11-26 02:45:59.937 UTC [11271] FATAL:  the database system is starting up
+2026-11-26 02:45:59.939 UTC [11272] FATAL:  the database system is starting up
+2026-11-26 02:45:59.941 UTC [11273] FATAL:  the database system is starting up
+2026-11-26 02:45:59.943 UTC [11274] FATAL:  the database system is starting up
+2026-11-26 02:45:59.945 UTC [11275] FATAL:  the database system is starting up
+2026-11-26 02:45:59.947 UTC [11276] FATAL:  the database system is starting up
+2026-11-26 02:45:59.949 UTC [11277] FATAL:  the database system is starting up
+2026-11-26 02:45:59.951 UTC [11278] FATAL:  the database system is starting up
+2026-11-26 02:45:59.953 UTC [11279] FATAL:  the database system is starting up
+2026-11-26 02:45:59.956 UTC [11280] FATAL:  the database system is starting up
+2026-11-26 02:45:59.958 UTC [11281] FATAL:  the database system is starting up
+2026-11-26 02:45:59.961 UTC [11282] FATAL:  the database system is starting up
+2026-11-26 02:45:59.963 UTC [11283] FATAL:  the database system is starting up
+2026-11-26 02:45:59.965 UTC [11284] FATAL:  the database system is starting up
+2026-11-26 02:45:59.967 UTC [11285] FATAL:  the database system is starting up
+2026-11-26 02:45:59.969 UTC [11286] FATAL:  the database system is starting up
+2026-11-26 02:45:59.971 UTC [11287] FATAL:  the database system is starting up
+2026-11-26 02:45:59.973 UTC [11288] FATAL:  the database system is starting up
+2026-11-26 02:45:59.975 UTC [11289] FATAL:  the database system is starting up
+2026-11-26 02:45:59.978 UTC [11290] FATAL:  the database system is starting up
+2026-11-26 02:45:59.980 UTC [11291] FATAL:  the database system is starting up
+2026-11-26 02:45:59.982 UTC [11292] FATAL:  the database system is starting up
+2026-11-26 02:45:59.985 UTC [11293] FATAL:  the database system is starting up
+2026-11-26 02:45:59.991 UTC [11294] FATAL:  the database system is starting up
+2026-11-26 02:45:59.993 UTC [11295] FATAL:  the database system is starting up
+2026-11-26 02:45:59.995 UTC [11296] FATAL:  the database system is starting up
+2026-11-26 02:45:59.997 UTC [11297] FATAL:  the database system is starting up
+2026-11-26 02:45:59.999 UTC [11298] FATAL:  the database system is starting up
+2026-11-26 02:46:00.001 UTC [11299] FATAL:  the database system is starting up
+2026-11-26 02:46:00.003 UTC [11300] FATAL:  the database system is starting up
+2026-11-26 02:46:00.005 UTC [11301] FATAL:  the database system is starting up
+2026-11-26 02:46:00.007 UTC [11302] FATAL:  the database system is starting up
+2026-11-26 02:46:00.009 UTC [11303] FATAL:  the database system is starting up
+2026-11-26 02:46:00.011 UTC [11304] FATAL:  the database system is starting up
+2026-11-26 02:46:00.013 UTC [11305] FATAL:  the database system is starting up
+2026-11-26 02:46:00.014 UTC [11306] FATAL:  the database system is starting up
+2026-11-26 02:46:00.016 UTC [11307] FATAL:  the database system is starting up
+2026-11-26 02:46:00.019 UTC [11308] FATAL:  the database system is starting up
+2026-11-26 02:46:00.021 UTC [11309] FATAL:  the database system is starting up
+2026-11-26 02:46:00.023 UTC [11310] FATAL:  the database system is starting up
+2026-11-26 02:46:00.024 UTC [11311] FATAL:  the database system is starting up
+2026-11-26 02:46:00.027 UTC [11312] FATAL:  the database system is starting up
+2026-11-26 02:46:00.029 UTC [11313] FATAL:  the database system is starting up
+2026-11-26 02:46:00.031 UTC [11314] FATAL:  the database system is starting up
+2026-11-26 02:46:00.032 UTC [11315] FATAL:  the database system is starting up
+2026-11-26 02:46:00.035 UTC [11316] FATAL:  the database system is starting up
+2026-11-26 02:46:00.037 UTC [11317] FATAL:  the database system is starting up
+2026-11-26 02:46:00.039 UTC [11318] FATAL:  the database system is starting up
+2026-11-26 02:46:00.040 UTC [11319] FATAL:  the database system is starting up
+2026-11-26 02:46:00.043 UTC [11320] FATAL:  the database system is starting up
+2026-11-26 02:46:00.044 UTC [11321] FATAL:  the database system is starting up
+2026-11-26 02:46:00.046 UTC [11322] FATAL:  the database system is starting up
+2026-11-26 02:46:00.048 UTC [11323] FATAL:  the database system is starting up
+2026-11-26 02:46:00.050 UTC [11324] FATAL:  the database system is starting up
+2026-11-26 02:46:00.052 UTC [11325] FATAL:  the database system is starting up
+2026-11-26 02:46:00.054 UTC [11326] FATAL:  the database system is starting up
+2026-11-26 02:46:00.056 UTC [11327] FATAL:  the database system is starting up
+2026-11-26 02:46:00.058 UTC [11328] FATAL:  the database system is starting up
+2026-11-26 02:46:00.060 UTC [11329] FATAL:  the database system is starting up
+2026-11-26 02:46:00.061 UTC [11330] FATAL:  the database system is starting up
+2026-11-26 02:46:00.063 UTC [11331] FATAL:  the database system is starting up
+2026-11-26 02:46:00.066 UTC [11332] FATAL:  the database system is starting up
+2026-11-26 02:46:00.068 UTC [11333] FATAL:  the database system is starting up
+2026-11-26 02:46:00.070 UTC [11334] FATAL:  the database system is starting up
+2026-11-26 02:46:00.072 UTC [11335] FATAL:  the database system is starting up
+2026-11-26 02:46:00.074 UTC [11336] FATAL:  the database system is starting up
+2026-11-26 02:46:00.075 UTC [11337] FATAL:  the database system is starting up
+2026-11-26 02:46:00.078 UTC [11338] FATAL:  the database system is starting up
+2026-11-26 02:46:00.079 UTC [11339] FATAL:  the database system is starting up
+2026-11-26 02:46:00.081 UTC [11340] FATAL:  the database system is starting up
+2026-11-26 02:46:00.083 UTC [11341] FATAL:  the database system is starting up
+2026-11-26 02:46:00.084 UTC [11252] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-26 02:46:00.085 UTC [11342] FATAL:  the database system is starting up
+2026-11-26 02:46:00.086 UTC [11252] LOG:  redo starts at 0/36000028
+2026-11-26 02:46:00.086 UTC [11252] LOG:  invalid record length at 0/360000F8: expected at least 24, got 0
+2026-11-26 02:46:00.086 UTC [11252] LOG:  redo done at 0/36000080 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-26 02:46:00.087 UTC [11343] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:46:00.087 UTC [11343] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:46:00.088 UTC [11250] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-26 02:46:00.093 UTC [11250] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.002 s, total=0.006 s; sync files=2, longest=0.001 s, average=0.001 s; distance=0 kB, estimate=0 kB; lsn=0/360000F8, redo lsn=0/360000F8
+2026-11-26 02:46:00.094 UTC [11246] LOG:  database system is ready to accept connections
+2026-11-26 02:46:00.121 UTC [11250] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:46:00.124 UTC [11250] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/360001C8, redo lsn=0/36000170
+2026-11-26 02:46:12.614 UTC [11250] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:46:13.920 UTC [11250] LOG:  checkpoint complete: wrote 32273 buffers (98.5%), wrote 20 SLRU buffers; 0 WAL file(s) added, 0 removed, 23 recycled; write=0.482 s, sync=0.806 s, total=1.306 s; sync files=15, longest=0.739 s, average=0.054 s; distance=389207 kB, estimate=389207 kB; lsn=0/4DC16048, redo lsn=0/4DC15FD8
+2026-11-26 02:46:13.926 UTC [11246] LOG:  received fast shutdown request
+2026-11-26 02:46:13.927 UTC [11246] LOG:  aborting any active transactions
+2026-11-26 02:46:13.928 UTC [11246] LOG:  background worker "logical replication launcher" (PID 11346) exited with exit code 1
+2026-11-26 02:46:13.928 UTC [11250] LOG:  shutting down
+2026-11-26 02:46:13.929 UTC [11250] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:46:13.931 UTC [11250] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=350286 kB; lsn=0/4DC160C0, redo lsn=0/4DC160C0
+2026-11-26 02:46:13.946 UTC [11246] LOG:  database system is shut down
+2026-11-26 02:55:53.796 GMT [21866] LOG:  skipping missing configuration file "/mnt/gm-xfs/fork_fs_snapshot_0/postgresql.auto.conf"
+2026-11-26 02:55:53.825 UTC [21866] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:55:53.825 UTC [21866] LOG:  listening on IPv4 address "127.0.0.1", port 5542
+2026-11-26 02:55:53.827 UTC [21866] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5542"
+2026-11-26 02:55:53.832 UTC [21872] LOG:  database system was interrupted; last known up at 2026-11-26 02:55:53 UTC
+2026-11-26 02:55:53.832 UTC [21873] FATAL:  the database system is starting up
+2026-11-26 02:55:53.834 UTC [21874] FATAL:  the database system is starting up
+2026-11-26 02:55:53.836 UTC [21875] FATAL:  the database system is starting up
+2026-11-26 02:55:53.838 UTC [21876] FATAL:  the database system is starting up
+2026-11-26 02:55:53.840 UTC [21877] FATAL:  the database system is starting up
+2026-11-26 02:55:53.842 UTC [21878] FATAL:  the database system is starting up
+2026-11-26 02:55:53.844 UTC [21879] FATAL:  the database system is starting up
+2026-11-26 02:55:53.846 UTC [21880] FATAL:  the database system is starting up
+2026-11-26 02:55:53.847 UTC [21881] FATAL:  the database system is starting up
+2026-11-26 02:55:53.849 UTC [21882] FATAL:  the database system is starting up
+2026-11-26 02:55:53.851 UTC [21883] FATAL:  the database system is starting up
+2026-11-26 02:55:53.853 UTC [21884] FATAL:  the database system is starting up
+2026-11-26 02:55:53.855 UTC [21885] FATAL:  the database system is starting up
+2026-11-26 02:55:53.857 UTC [21886] FATAL:  the database system is starting up
+2026-11-26 02:55:53.858 UTC [21887] FATAL:  the database system is starting up
+2026-11-26 02:55:53.860 UTC [21888] FATAL:  the database system is starting up
+2026-11-26 02:55:53.862 UTC [21889] FATAL:  the database system is starting up
+2026-11-26 02:55:53.863 UTC [21890] FATAL:  the database system is starting up
+2026-11-26 02:55:53.865 UTC [21891] FATAL:  the database system is starting up
+2026-11-26 02:55:53.867 UTC [21892] FATAL:  the database system is starting up
+2026-11-26 02:55:53.869 UTC [21893] FATAL:  the database system is starting up
+2026-11-26 02:55:53.871 UTC [21894] FATAL:  the database system is starting up
+2026-11-26 02:55:53.872 UTC [21895] FATAL:  the database system is starting up
+2026-11-26 02:55:53.874 UTC [21896] FATAL:  the database system is starting up
+2026-11-26 02:55:53.876 UTC [21897] FATAL:  the database system is starting up
+2026-11-26 02:55:53.878 UTC [21898] FATAL:  the database system is starting up
+2026-11-26 02:55:53.880 UTC [21899] FATAL:  the database system is starting up
+2026-11-26 02:55:53.882 UTC [21900] FATAL:  the database system is starting up
+2026-11-26 02:55:53.883 UTC [21901] FATAL:  the database system is starting up
+2026-11-26 02:55:53.885 UTC [21902] FATAL:  the database system is starting up
+2026-11-26 02:55:53.887 UTC [21903] FATAL:  the database system is starting up
+2026-11-26 02:55:53.888 UTC [21904] FATAL:  the database system is starting up
+2026-11-26 02:55:53.890 UTC [21905] FATAL:  the database system is starting up
+2026-11-26 02:55:53.892 UTC [21906] FATAL:  the database system is starting up
+2026-11-26 02:55:53.894 UTC [21907] FATAL:  the database system is starting up
+2026-11-26 02:55:53.896 UTC [21908] FATAL:  the database system is starting up
+2026-11-26 02:55:53.897 UTC [21909] FATAL:  the database system is starting up
+2026-11-26 02:55:53.899 UTC [21910] FATAL:  the database system is starting up
+2026-11-26 02:55:53.901 UTC [21911] FATAL:  the database system is starting up
+2026-11-26 02:55:53.903 UTC [21912] FATAL:  the database system is starting up
+2026-11-26 02:55:53.904 UTC [21913] FATAL:  the database system is starting up
+2026-11-26 02:55:53.906 UTC [21914] FATAL:  the database system is starting up
+2026-11-26 02:55:53.908 UTC [21915] FATAL:  the database system is starting up
+2026-11-26 02:55:53.910 UTC [21916] FATAL:  the database system is starting up
+2026-11-26 02:55:53.911 UTC [21917] FATAL:  the database system is starting up
+2026-11-26 02:55:53.913 UTC [21918] FATAL:  the database system is starting up
+2026-11-26 02:55:53.915 UTC [21919] FATAL:  the database system is starting up
+2026-11-26 02:55:53.916 UTC [21920] FATAL:  the database system is starting up
+2026-11-26 02:55:53.918 UTC [21921] FATAL:  the database system is starting up
+2026-11-26 02:55:53.920 UTC [21922] FATAL:  the database system is starting up
+2026-11-26 02:55:53.922 UTC [21923] FATAL:  the database system is starting up
+2026-11-26 02:55:53.924 UTC [21924] FATAL:  the database system is starting up
+2026-11-26 02:55:53.925 UTC [21925] FATAL:  the database system is starting up
+2026-11-26 02:55:53.927 UTC [21926] FATAL:  the database system is starting up
+2026-11-26 02:55:53.929 UTC [21927] FATAL:  the database system is starting up
+2026-11-26 02:55:53.931 UTC [21928] FATAL:  the database system is starting up
+2026-11-26 02:55:53.933 UTC [21929] FATAL:  the database system is starting up
+2026-11-26 02:55:53.935 UTC [21930] FATAL:  the database system is starting up
+2026-11-26 02:55:53.937 UTC [21931] FATAL:  the database system is starting up
+2026-11-26 02:55:53.939 UTC [21932] FATAL:  the database system is starting up
+2026-11-26 02:55:53.940 UTC [21933] FATAL:  the database system is starting up
+2026-11-26 02:55:53.942 UTC [21934] FATAL:  the database system is starting up
+2026-11-26 02:55:53.944 UTC [21935] FATAL:  the database system is starting up
+2026-11-26 02:55:53.946 UTC [21936] FATAL:  the database system is starting up
+2026-11-26 02:55:53.947 UTC [21937] FATAL:  the database system is starting up
+2026-11-26 02:55:53.949 UTC [21938] FATAL:  the database system is starting up
+2026-11-26 02:55:53.951 UTC [21939] FATAL:  the database system is starting up
+2026-11-26 02:55:53.953 UTC [21872] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-26 02:55:53.953 UTC [21940] FATAL:  the database system is starting up
+2026-11-26 02:55:53.955 UTC [21941] FATAL:  the database system is starting up
+2026-11-26 02:55:53.957 UTC [21942] FATAL:  the database system is starting up
+2026-11-26 02:55:53.958 UTC [21943] FATAL:  the database system is starting up
+2026-11-26 02:55:53.960 UTC [21944] FATAL:  the database system is starting up
+2026-11-26 02:55:53.962 UTC [21945] FATAL:  the database system is starting up
+2026-11-26 02:55:53.964 UTC [21872] LOG:  redo starts at 0/1B000028
+2026-11-26 02:55:53.964 UTC [21872] LOG:  invalid record length at 0/1B0000F8: expected at least 24, got 0
+2026-11-26 02:55:53.964 UTC [21872] LOG:  redo done at 0/1B000080 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-26 02:55:53.964 UTC [21946] FATAL:  the database system is starting up
+2026-11-26 02:55:53.966 UTC [21947] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.966 UTC [21947] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.968 UTC [21948] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.968 UTC [21948] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.970 UTC [21949] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.970 UTC [21949] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.972 UTC [21950] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.972 UTC [21950] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.974 UTC [21951] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.974 UTC [21951] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.976 UTC [21952] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.976 UTC [21952] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.978 UTC [21953] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.978 UTC [21953] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.980 UTC [21870] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-26 02:55:53.980 UTC [21954] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.980 UTC [21954] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.982 UTC [21955] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.982 UTC [21955] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.984 UTC [21956] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.984 UTC [21956] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.986 UTC [21957] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.986 UTC [21957] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.988 UTC [21958] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.988 UTC [21958] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.990 UTC [21959] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.990 UTC [21959] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.992 UTC [21960] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.992 UTC [21960] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.993 UTC [21961] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.993 UTC [21961] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.995 UTC [21962] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.995 UTC [21962] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.997 UTC [21963] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.997 UTC [21963] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:53.999 UTC [21964] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:53.999 UTC [21964] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.001 UTC [21965] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.001 UTC [21965] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.003 UTC [21966] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.003 UTC [21966] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.004 UTC [21967] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.004 UTC [21967] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.006 UTC [21968] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.006 UTC [21968] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.008 UTC [21969] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.008 UTC [21969] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.010 UTC [21970] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.010 UTC [21970] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.012 UTC [21971] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.012 UTC [21971] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.014 UTC [21972] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.014 UTC [21972] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.015 UTC [21973] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.015 UTC [21973] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.017 UTC [21974] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.017 UTC [21974] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.019 UTC [21975] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.019 UTC [21975] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.021 UTC [21976] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.021 UTC [21976] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.023 UTC [21977] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.023 UTC [21977] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.025 UTC [21978] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.025 UTC [21978] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.027 UTC [21979] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.027 UTC [21979] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.028 UTC [21980] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.028 UTC [21980] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.030 UTC [21981] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.030 UTC [21981] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.032 UTC [21982] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.032 UTC [21982] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.034 UTC [21983] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.034 UTC [21983] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.036 UTC [21984] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.036 UTC [21984] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.038 UTC [21985] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.038 UTC [21985] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.040 UTC [21986] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.040 UTC [21986] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.042 UTC [21987] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.042 UTC [21987] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.044 UTC [21988] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.044 UTC [21988] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.046 UTC [21989] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.046 UTC [21989] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.048 UTC [21990] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.048 UTC [21990] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.050 UTC [21991] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.050 UTC [21991] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.052 UTC [21992] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.052 UTC [21992] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.054 UTC [21993] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.054 UTC [21993] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.056 UTC [21994] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.056 UTC [21994] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.058 UTC [21995] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.058 UTC [21995] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.059 UTC [21996] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.059 UTC [21996] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.062 UTC [21997] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.062 UTC [21997] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.064 UTC [21998] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.064 UTC [21998] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.066 UTC [21999] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.066 UTC [21999] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.068 UTC [21870] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.040 s, total=0.104 s; sync files=2, longest=0.024 s, average=0.020 s; distance=0 kB, estimate=0 kB; lsn=0/1B0000F8, redo lsn=0/1B0000F8
+2026-11-26 02:55:54.068 UTC [22000] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.068 UTC [22000] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.070 UTC [22001] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.070 UTC [22001] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.072 UTC [22002] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.072 UTC [22002] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.074 UTC [22003] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.074 UTC [22003] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.076 UTC [22004] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.076 UTC [22004] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.078 UTC [22005] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.078 UTC [22005] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.080 UTC [22006] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.080 UTC [22006] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.082 UTC [22007] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.082 UTC [22007] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.084 UTC [22008] FATAL:  the database system is not yet accepting connections
+2026-11-26 02:55:54.084 UTC [22008] DETAIL:  Consistent recovery state has not been yet reached.
+2026-11-26 02:55:54.084 UTC [21866] LOG:  database system is ready to accept connections
+2026-11-26 02:55:54.168 UTC [21870] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:55:54.212 UTC [21870] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.044 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/1B0001C8, redo lsn=0/1B000170
+2026-11-26 02:56:06.373 UTC [21870] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:56:09.543 UTC [21870] LOG:  checkpoint complete: wrote 20229 buffers (61.7%), wrote 13 SLRU buffers; 0 WAL file(s) added, 0 removed, 10 recycled; write=0.148 s, sync=3.016 s, total=3.170 s; sync files=15, longest=3.013 s, average=0.202 s; distance=166919 kB, estimate=166919 kB; lsn=0/25301F40, redo lsn=0/25301EB0
+2026-11-26 02:56:09.547 UTC [21866] LOG:  received fast shutdown request
+2026-11-26 02:56:09.548 UTC [21866] LOG:  aborting any active transactions
+2026-11-26 02:56:09.548 UTC [21866] LOG:  background worker "logical replication launcher" (PID 22011) exited with exit code 1
+2026-11-26 02:56:09.549 UTC [21870] LOG:  shutting down
+2026-11-26 02:56:09.550 UTC [21870] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:56:09.554 UTC [21870] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.000 s, total=0.006 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=150227 kB; lsn=0/25301FB8, redo lsn=0/25301FB8
+2026-11-26 02:56:09.565 UTC [21866] LOG:  database system is shut down

@@ -1,0 +1,15 @@
+# Lima VM for the restore-network measurement (created by run.sh as "mf-restore-network").
+base:
+- template:_images/ubuntu-26.04
+vmType: vz
+arch: aarch64
+cpus: 4
+memory: 4GiB
+disk: 30GiB
+# Exposes EL2 to the guest so that /dev/kvm can exist inside it (Apple M3 or later, macOS 15 or later).
+nestedVirtualization: true
+# No host directories: scripts and results move with `limactl copy`.
+mounts: []
+containerd:
+  system: false
+  user: false

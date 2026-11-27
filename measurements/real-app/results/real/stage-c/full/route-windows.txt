@@ -1,0 +1,1 @@
+install: window destinations 10

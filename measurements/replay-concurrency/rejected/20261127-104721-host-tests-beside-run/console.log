@@ -1,0 +1,8 @@
+09:47:28 startup plain: 4 recordings, 100 replays
+09:47:34 startup observed: 4 recordings, 100 replays
+09:47:41 startup locked: 4 recordings, 100 replays
+09:48:18 load keyed-c1: 2 recordings, 50 replays
+09:48:56 load global-c16: 2 recordings, 50 replays
+09:49:35 load keyed-c16: 2 recordings, 50 replays
+09:50:13 load keyed-c16-system: 2 recordings, 50 replays
+09:50:13 all checks passed

@@ -1,0 +1,396 @@
+//! Single-comment idempotent GitHub PR proof renderer and Check-Run builder.
+
+use std::fmt::Write as _;
+
+use mf_protocol::{
+    ApprovalMode, BrowserProofReport, GateAction, GateDecision, IacBlastRadiusReport,
+    ProofBundleInput, RiskLevel, SignedAuditReceipt, SqlMigrationLintReport, TriForkProofReport,
+};
+use serde_json::{json, Value};
+
+/// Hidden HTML marker placed at the very start of every Makefast PR comment so
+/// subsequent pushes update the single summary comment in place.
+pub const PROOF_COMMENT_MARKER: &str = "<!-- makefast-proof-comment:v1 -->";
+
+const GITHUB_CHECK_TEXT_MAX_BYTES: usize = 65_535;
+
+/// Action plan for creating or updating the single Makefast PR summary comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommentUpsertPlan {
+    Create { body: String },
+    Update { comment_id: u64, body: String },
+}
+
+/// Renders a deterministic, idempotent GitHub-Flavored Markdown proof summary
+/// starting with [`PROOF_COMMENT_MARKER`].
+pub fn render_pr_proof_comment(
+    input: &ProofBundleInput,
+    decision: &GateDecision,
+    receipt: Option<&SignedAuditReceipt>,
+) -> String {
+    let mut md = String::with_capacity(2048);
+    let badge = verdict_badge(decision);
+    let mode = approval_mode_label(decision.effective_mode);
+    let risk = risk_level_label(decision.computed_risk);
+    let action = gate_action_label(decision.action);
+
+    let _ = writeln!(md, "{PROOF_COMMENT_MARKER}");
+    let _ = writeln!(md, "## Makefast Proof Bundle — **[{badge}]**\n");
+
+    let pr_label = match input.pr_number {
+        Some(pr) => format!(" (PR #{pr})"),
+        None => String::new(),
+    };
+    let _ = writeln!(
+        md,
+        "**Repo:** `{repo}`{pr_label} | **Commits:** `{base}..{cand}` | **Mode:** `{mode}` | **Risk:** `{risk}` | **Action:** `{action}`\n",
+        repo = input.repo,
+        base = input.base_commit,
+        cand = input.candidate_commit,
+    );
+
+    let _ = writeln!(md, "| Subsystem | Status | Proof Summary |");
+    let _ = writeln!(md, "| :--- | :--- | :--- |");
+
+    let (tf_status, tf_summary) = format_tri_fork_row(input.tri_fork.as_ref());
+    let _ = writeln!(md, "| **Tri-Fork Replay** | `{tf_status}` | {tf_summary} |");
+
+    let (br_status, br_summary) = format_browser_row(input.browser.as_ref());
+    let _ = writeln!(
+        md,
+        "| **Deterministic Browser** | `{br_status}` | {br_summary} |"
+    );
+
+    let (iac_status, iac_summary) = format_iac_row(input.iac.as_ref());
+    let _ = writeln!(
+        md,
+        "| **IaC Blast Radius** | `{iac_status}` | {iac_summary} |"
+    );
+
+    let (sql_status, sql_summary) = format_sql_lint_row(input.sql_lint.as_ref());
+    let _ = writeln!(
+        md,
+        "| **SQL Migration Lint** | `{sql_status}` | {sql_summary} |"
+    );
+
+    if !input.external_signals.is_empty() {
+        let all_passed = input.external_signals.iter().all(|s| s.passed);
+        let status = if all_passed { "PASS" } else { "FAIL" };
+        let sources: Vec<String> = input
+            .external_signals
+            .iter()
+            .map(|s| {
+                let state = if s.passed { "ok" } else { "fail" };
+                format!("`{}` ({state})", s.source)
+            })
+            .collect();
+        let _ = writeln!(
+            md,
+            "| **External Signals** | `{status}` | {} |",
+            sources.join(", ")
+        );
+    }
+
+    let _ = writeln!(md, "\n### Gate Reasons");
+    if decision.reasons.is_empty() {
+        let _ = writeln!(md, "- All configured checks and policy gates satisfied.");
+    } else {
+        for reason in &decision.reasons {
+            let _ = writeln!(md, "- {reason}");
+        }
+    }
+
+    let _ = writeln!(md, "\n### Signed DSSE Audit Receipt");
+    match receipt {
+        Some(r) => {
+            let controls = if r.compliance_controls.is_empty() {
+                "`SOC2-CC8.1`, `ISO27001-A.8.32`".to_string()
+            } else {
+                r.compliance_controls
+                    .iter()
+                    .map(|c| format!("`{c}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let key_ids = if r.envelope.signatures.is_empty() {
+                "unsigned".to_string()
+            } else {
+                r.envelope
+                    .signatures
+                    .iter()
+                    .map(|s| format!("`{}`", s.keyid))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(md, "- **Receipt ID (`receipt_id`):** `{}`", r.receipt_id);
+            let _ = writeln!(
+                md,
+                "- **Statement SHA-256 (`statement_sha256`):** `{}`",
+                r.statement_sha256
+            );
+            let _ = writeln!(md, "- **Compliance Controls:** {controls}");
+            let _ = writeln!(
+                md,
+                "- **DSSE Envelope:** `{}` (key(s): {key_ids})",
+                r.envelope.payload_type
+            );
+        }
+        None => {
+            let _ = writeln!(
+                md,
+                "- _No signed receipt attached (target controls: `SOC2-CC8.1`, `ISO27001-A.8.32`)._"
+            );
+        }
+    }
+
+    md
+}
+
+/// Scans existing PR comments `(comment_id, body)` for [`PROOF_COMMENT_MARKER`].
+/// Updates the first matching comment in place if present, or creates a new one.
+pub fn plan_pr_comment_upsert(
+    existing_comments: &[(u64, String)],
+    rendered_body: &str,
+) -> CommentUpsertPlan {
+    for (comment_id, existing_body) in existing_comments {
+        if existing_body.contains(PROOF_COMMENT_MARKER) {
+            return CommentUpsertPlan::Update {
+                comment_id: *comment_id,
+                body: rendered_body.to_string(),
+            };
+        }
+    }
+    CommentUpsertPlan::Create {
+        body: rendered_body.to_string(),
+    }
+}
+
+/// Builds a GitHub REST API Check-Run JSON payload (`POST /repos/{owner}/{repo}/check-runs`).
+pub fn build_check_run_payload(
+    input: &ProofBundleInput,
+    decision: &GateDecision,
+    rendered_body: &str,
+) -> Value {
+    let conclusion = match decision.action {
+        GateAction::ShadowReportOnly => "neutral",
+        GateAction::BlockedFailedChecks | GateAction::BlockedSelfApproval => "failure",
+        GateAction::AutoMergeAllowed => "success",
+        GateAction::AwaitHumanApproval | GateAction::ProposeOnly => {
+            if decision.checks_passed {
+                "success"
+            } else {
+                "failure"
+            }
+        }
+    };
+
+    let risk = risk_level_label(decision.computed_risk);
+    let title = match decision.action {
+        GateAction::ShadowReportOnly => {
+            format!("SHADOW: calibration proof recorded (risk: {risk})")
+        }
+        GateAction::AutoMergeAllowed => {
+            format!("PASS: all proof checks passed — auto-merge allowed (risk: {risk})")
+        }
+        GateAction::AwaitHumanApproval => {
+            if decision.checks_passed {
+                format!("AWAITING HUMAN APPROVAL: proof passed (risk: {risk})")
+            } else {
+                format!("BLOCKED: proof checks failed (risk: {risk})")
+            }
+        }
+        GateAction::ProposeOnly => {
+            if decision.checks_passed {
+                format!("PASS (propose-only): proof checks passed (risk: {risk})")
+            } else {
+                format!("BLOCKED (propose-only): proof checks failed (risk: {risk})")
+            }
+        }
+        GateAction::BlockedFailedChecks => {
+            format!("BLOCKED: proof checks failed (risk: {risk})")
+        }
+        GateAction::BlockedSelfApproval => {
+            format!("BLOCKED: distinct human approver required (risk: {risk})")
+        }
+    };
+
+    let capped_body = truncate_utf8_bytes(rendered_body, GITHUB_CHECK_TEXT_MAX_BYTES);
+
+    json!({
+        "name": "makefast/proof",
+        "head_sha": input.candidate_commit,
+        "status": "completed",
+        "conclusion": conclusion,
+        "output": {
+            "title": title,
+            "summary": capped_body,
+            "text": capped_body,
+        }
+    })
+}
+
+fn verdict_badge(decision: &GateDecision) -> &'static str {
+    match decision.action {
+        GateAction::AutoMergeAllowed => "PASS",
+        GateAction::ProposeOnly => {
+            if decision.checks_passed {
+                "PASS"
+            } else {
+                "BLOCKED"
+            }
+        }
+        GateAction::ShadowReportOnly => "SHADOW",
+        GateAction::AwaitHumanApproval => "AWAITING HUMAN APPROVAL",
+        GateAction::BlockedFailedChecks | GateAction::BlockedSelfApproval => "BLOCKED",
+    }
+}
+
+fn approval_mode_label(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::Shadow => "shadow",
+        ApprovalMode::Ask => "ask",
+        ApprovalMode::Auto => "auto",
+        ApprovalMode::Propose => "propose",
+    }
+}
+
+fn risk_level_label(risk: RiskLevel) -> &'static str {
+    match risk {
+        RiskLevel::Low => "low",
+        RiskLevel::Medium => "medium",
+        RiskLevel::High => "high",
+        RiskLevel::Critical => "critical",
+    }
+}
+
+fn gate_action_label(action: GateAction) -> &'static str {
+    match action {
+        GateAction::ShadowReportOnly => "shadow_report_only",
+        GateAction::ProposeOnly => "propose_only",
+        GateAction::AwaitHumanApproval => "await_human_approval",
+        GateAction::AutoMergeAllowed => "auto_merge_allowed",
+        GateAction::BlockedFailedChecks => "blocked_failed_checks",
+        GateAction::BlockedSelfApproval => "blocked_self_approval",
+    }
+}
+
+fn format_tri_fork_row(report: Option<&TriForkProofReport>) -> (&'static str, String) {
+    let Some(tf) = report else {
+        return ("SKIPPED", "not executed".to_string());
+    };
+    let status = if tf.passed { "PASS" } else { "FAIL" };
+    let lock_part = match &tf.db_lock_proof {
+        Some(lock) => format!(
+            "`pg_locks` max `ACCESS EXCLUSIVE` `{}ms` (limit `{}ms`, blocked `{}`)",
+            lock.max_access_exclusive_ms, lock.max_allowed_lock_ms, lock.blocked_queries_observed
+        ),
+        None => "`pg_locks` max `ACCESS EXCLUSIVE`: `n/a`".to_string(),
+    };
+    let noise_part = if tf.auto_masked_noise_paths.is_empty() {
+        "auto-masked noise: `none`".to_string()
+    } else {
+        let joined = tf
+            .auto_masked_noise_paths
+            .iter()
+            .map(|p| format!("`{p}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("auto-masked noise: {joined}")
+    };
+
+    let summary = format!(
+        "`{}/{}` identical, `{}` deltas (`{}` breaking), 5xx `{} -> {}`, SQL queries `{} -> {}`, {}, {}",
+        tf.identical_count,
+        tf.total_exchanges,
+        tf.deltas.len(),
+        tf.breaking_deltas,
+        tf.base_5xx_count,
+        tf.candidate_5xx_count,
+        tf.base_sql_queries,
+        tf.candidate_sql_queries,
+        lock_part,
+        noise_part,
+    );
+    (status, summary)
+}
+
+fn format_browser_row(report: Option<&BrowserProofReport>) -> (&'static str, String) {
+    let Some(br) = report else {
+        return ("SKIPPED", "not executed".to_string());
+    };
+    let status = if br.passed { "PASS" } else { "FAIL" };
+    let summary = format!(
+        "`{}/{}` pixel-identical, `true_regressions`: `{}`, `flakes_quarantined`: `{}` (viewport `{}x{}`, seed `0x{:x}`)",
+        br.pixel_identical_routes,
+        br.routes_checked,
+        br.true_regressions,
+        br.flakes_quarantined,
+        br.viewport.0,
+        br.viewport.1,
+        br.seed,
+    );
+    (status, summary)
+}
+
+fn format_iac_row(report: Option<&IacBlastRadiusReport>) -> (&'static str, String) {
+    let Some(iac) = report else {
+        return ("SKIPPED", "not executed".to_string());
+    };
+    let status = if iac.passed_policy { "PASS" } else { "FAIL" };
+    let usd = format_usd_delta(iac.estimated_monthly_delta_usd);
+    let summary = format!(
+        "engine `{}`: create `{}`, update `{}`, replace `{}`, delete `{}`, monthly delta `{usd}` (risk floor: `{}`)",
+        iac.engine,
+        iac.actions.create,
+        iac.actions.update,
+        iac.actions.replace,
+        iac.actions.delete,
+        risk_level_label(iac.risk_floor),
+    );
+    (status, summary)
+}
+
+fn format_sql_lint_row(report: Option<&SqlMigrationLintReport>) -> (&'static str, String) {
+    let Some(sql) = report else {
+        return ("SKIPPED", "not executed".to_string());
+    };
+    let status = if sql.passed { "PASS" } else { "FAIL" };
+    let findings_detail = if sql.findings.is_empty() {
+        String::new()
+    } else {
+        let rules = sql
+            .findings
+            .iter()
+            .map(|f| format!("`{}`", f.rule_id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" [{rules}]")
+    };
+    let summary = format!(
+        "`{}` files, `{}` statements, `{}` findings{findings_detail} (risk floor: `{}`)",
+        sql.files_checked,
+        sql.statements_checked,
+        sql.findings.len(),
+        risk_level_label(sql.risk_floor),
+    );
+    (status, summary)
+}
+
+fn format_usd_delta(delta: f64) -> String {
+    if delta >= 0.0 {
+        format!("+${delta:.2}/mo")
+    } else {
+        format!("-${:.2}/mo", delta.abs())
+    }
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}

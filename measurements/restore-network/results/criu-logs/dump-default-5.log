@@ -1,0 +1,822 @@
+(00.000000) CRIU run id = 394dacd4-bbb7-4af0-83ba-2d2e1b6849c0
+(00.000012) Version: 4.2 (gitid 0)
+(00.000014) Running on lima-mf-restore-network Linux 7.0.0-38-generic #38-Ubuntu SMP PREEMPT_DYNAMIC Fri Sep  4 09:28:02 UTC 2026 aarch64
+(00.000020) Loaded kdat cache from /run/criu.kdat
+(00.000030) Hugetlb size 0 Mb is supported but cannot get dev's number
+(00.000036) Hugetlb size 2 Mb is supported but cannot get dev's number
+(00.000039) Hugetlb size 32 Mb is supported but cannot get dev's number
+(00.000041) Hugetlb size 1024 Mb is supported but cannot get dev's number
+(00.000486) ========================================
+(00.000503) Dumping processes (pid: 16165 comm: svc)
+(00.000504) ========================================
+(00.000506) rlimit: RLIMIT_NOFILE unlimited for self
+(00.000509) Running pre-dump scripts
+(00.000522) irmap: Searching irmap cache in work dir
+(00.000525) No irmap-cache image
+(00.000527) irmap: Searching irmap cache in parent
+(00.000529) No parent images directory provided
+(00.000529) irmap: No irmap cache
+(00.000598) cg-prop: Parsing controller "cpu"
+(00.000599) cg-prop: 	Strategy "replace"
+(00.000600) cg-prop: 	Property "cpu.shares"
+(00.000600) cg-prop: 	Property "cpu.cfs_period_us"
+(00.000600) cg-prop: 	Property "cpu.cfs_quota_us"
+(00.000612) cg-prop: 	Property "cpu.rt_period_us"
+(00.000612) cg-prop: 	Property "cpu.rt_runtime_us"
+(00.000612) cg-prop: Parsing controller "memory"
+(00.000613) cg-prop: 	Strategy "replace"
+(00.000613) cg-prop: 	Property "memory.limit_in_bytes"
+(00.000614) cg-prop: 	Property "memory.memsw.limit_in_bytes"
+(00.000614) cg-prop: 	Property "memory.swappiness"
+(00.000614) cg-prop: 	Property "memory.soft_limit_in_bytes"
+(00.000615) cg-prop: 	Property "memory.move_charge_at_immigrate"
+(00.000615) cg-prop: 	Property "memory.oom_control"
+(00.000615) cg-prop: 	Property "memory.use_hierarchy"
+(00.000616) cg-prop: 	Property "memory.kmem.limit_in_bytes"
+(00.000616) cg-prop: 	Property "memory.kmem.tcp.limit_in_bytes"
+(00.000617) cg-prop: Parsing controller "cpuset"
+(00.000618) cg-prop: 	Strategy "replace"
+(00.000618) cg-prop: 	Property "cpuset.cpus"
+(00.000619) cg-prop: 	Property "cpuset.mems"
+(00.000619) cg-prop: 	Property "cpuset.memory_migrate"
+(00.000619) cg-prop: 	Property "cpuset.cpu_exclusive"
+(00.000620) cg-prop: 	Property "cpuset.mem_exclusive"
+(00.000620) cg-prop: 	Property "cpuset.mem_hardwall"
+(00.000620) cg-prop: 	Property "cpuset.memory_spread_page"
+(00.000621) cg-prop: 	Property "cpuset.memory_spread_slab"
+(00.000621) cg-prop: 	Property "cpuset.sched_load_balance"
+(00.000622) cg-prop: 	Property "cpuset.sched_relax_domain_level"
+(00.000622) cg-prop: Parsing controller "blkio"
+(00.000622) cg-prop: 	Strategy "replace"
+(00.000623) cg-prop: 	Property "blkio.weight"
+(00.000623) cg-prop: Parsing controller "freezer"
+(00.000623) cg-prop: 	Strategy "replace"
+(00.000624) cg-prop: Parsing controller "perf_event"
+(00.000624) cg-prop: 	Strategy "replace"
+(00.000625) cg-prop: Parsing controller "net_cls"
+(00.000625) cg-prop: 	Strategy "replace"
+(00.000625) cg-prop: 	Property "net_cls.classid"
+(00.000626) cg-prop: Parsing controller "net_prio"
+(00.000627) cg-prop: 	Strategy "replace"
+(00.000628) cg-prop: 	Property "net_prio.ifpriomap"
+(00.000628) cg-prop: Parsing controller "pids"
+(00.000628) cg-prop: 	Strategy "replace"
+(00.000629) cg-prop: 	Property "pids.max"
+(00.000629) cg-prop: Parsing controller "devices"
+(00.000629) cg-prop: 	Strategy "replace"
+(00.000630) cg-prop: 	Property "devices.list"
+(00.000641) Preparing image inventory (version 1)
+(00.000656) Add pid ns 1 pid 16191
+(00.000662) Add net ns 2 pid 16191
+(00.000666) Add ipc ns 3 pid 16191
+(00.000670) Add uts ns 4 pid 16191
+(00.000674) Add time ns 5 pid 16191
+(00.000679) Add mnt ns 6 pid 16191
+(00.000682) Add user ns 7 pid 16191
+(00.000685) Add cgroup ns 8 pid 16191
+(00.000686) cg: Dumping cgroups for thread 16191
+(00.000693) cg:  `- New css ID 1
+(00.000693) cg:     `- [] -> [/user.slice/user-501.slice/session-4.scope] [0]
+(00.000694) cg: Set 1 is criu one
+(00.000703) Detected cgroup V1 freezer
+(00.000808) Seized task 16165, state 1
+(00.000818) seccomp: Collected tid_real 16165 mode 0
+(00.000839) 	Seizing 16165's 16167 thread
+(00.000897) seccomp: Collected tid_real 16167 mode 0
+(00.000898) 	Seizing 16165's 16168 thread
+(00.000947) seccomp: Collected tid_real 16168 mode 0
+(00.000948) 	Seizing 16165's 16169 thread
+(00.000989) seccomp: Collected tid_real 16169 mode 0
+(00.000990) 	Seizing 16165's 16170 thread
+(00.001058) seccomp: Collected tid_real 16170 mode 0
+(00.001072) Collected (3 attempts, 0 in_progress)
+(00.001088) Collected (4 attempts, 0 in_progress)
+(00.001091) Collected 16165 in 1 state
+(00.001137) net: Lock network
+(00.001164) 	type tmpfs source tmpfs mnt_id 36 s_dev 0x1f / @ ./run flags 0x1100006 options size=797768k,nr_inodes=819200,mode=755,inode64
+(00.001167) 	type ext4 source /dev/vda1 mnt_id 50 s_dev 0xfd00001 / @ ./ flags 0x300000 options discard,errors=remount-ro,commit=30
+(00.001170) 	type devtmpfs source devtmpfs mnt_id 43 s_dev 0x7 / @ ./dev flags 0x1100002 options size=1670948k,nr_inodes=417737,mode=755,inode64
+(00.001172) 	type tmpfs source tmpfs mnt_id 44 s_dev 0x1d / @ ./dev/shm flags 0x1100006 options inode64,usrquota
+(00.001174) 	type devpts source devpts mnt_id 45 s_dev 0x1e / @ ./dev/pts flags 0x30000a options gid=5,mode=600,ptmxmode=000
+(00.001179) 	type sysfs source sysfs mnt_id 46 s_dev 0x1c / @ ./sys flags 0x30000e options 
+(00.001180) 	type securityfs source securityfs mnt_id 48 s_dev 0x8 / @ ./sys/kernel/security flags 0x30000e options 
+(00.001182) 	type cgroup2 source cgroup2 mnt_id 49 s_dev 0x20 / @ ./sys/fs/cgroup flags 0x30000e options nsdelegate,memory_recursiveprot,memory_hugetlb_accounting
+(00.001185) 	type pstore source none mnt_id 51 s_dev 0x21 / @ ./sys/fs/pstore flags 0x30000e options 
+(00.001187) 	type efivarfs source efivarfs mnt_id 52 s_dev 0x22 / @ ./sys/firmware/efi/efivars flags 0x30000e options 
+(00.001198) 	type bpf source bpf mnt_id 53 s_dev 0x23 / @ ./sys/fs/bpf flags 0x30000e options mode=700
+(00.001200) 	type configfs source configfs mnt_id 54 s_dev 0x18 / @ ./sys/kernel/config flags 0x30000e options 
+(00.001201) 	type proc source proc mnt_id 55 s_dev 0x1b / @ ./proc flags 0x30000e options 
+(00.001203) 	type autofs source systemd-1 mnt_id 30 s_dev 0x24 / @ ./proc/sys/fs/binfmt_misc flags 0x300000 options fd=35,pgrp=1,timeout=0,minproto=5,maxproto=5,direct,pipe_ino=9028
+(00.001206) 	type hugetlbfs source hugetlbfs mnt_id 31 s_dev 0x25 / @ ./dev/hugepages flags 0x300006 options pagesize=2M
+(00.001207) 	type tracefs source tracefs mnt_id 32 s_dev 0xe / @ ./sys/kernel/tracing flags 0x30000e options 
+(00.001208) 	skipping fs mounted at /sys/kernel/tracing
+(00.001210) 	type mqueue source mqueue mnt_id 33 s_dev 0x1a / @ ./dev/mqueue flags 0x30000e options 
+(00.001212) 	type debugfs source debugfs mnt_id 35 s_dev 0x9 / @ ./sys/kernel/debug flags 0x30000e options 
+(00.001213) 	type tmpfs source tmpfs mnt_id 37 s_dev 0x26 / @ ./tmp flags 0x1100006 options nr_inodes=1048576,inode64,usrquota
+(00.001226) 	type tmpfs source none mnt_id 34 s_dev 0x27 / @ ./run/credentials/systemd-journald.service flags 0x30000e options size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+(00.001227) 	type fusectl source fusectl mnt_id 38 s_dev 0x28 / @ ./sys/fs/fuse/connections flags 0x30000e options 
+(00.001229) 	type tmpfs source none mnt_id 40 s_dev 0x2a / @ ./run/credentials/systemd-resolved.service flags 0x30000e options size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+(00.001231) 	type ext4 source /dev/vda13 mnt_id 42 s_dev 0xfd0000d / @ ./boot flags 0x300000 options 
+(00.001233) 	type vfat source /dev/vda15 mnt_id 57 s_dev 0xfd0000f / @ ./boot/efi flags 0x300000 options fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro
+(00.001234) 	type binfmt_misc source binfmt_misc mnt_id 63 s_dev 0x2f / @ ./proc/sys/fs/binfmt_misc flags 0x30000e options 
+(00.001236) 	type tmpfs source none mnt_id 60 s_dev 0x2e / @ ./run/credentials/systemd-networkd.service flags 0x30000e options size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+(00.001238) 	type tmpfs source tmpfs mnt_id 123 s_dev 0x37 / @ ./run/user/501 flags 0x300006 options size=398880k,nr_inodes=99720,mode=700,uid=501,gid=1000,inode64
+(00.001248) 	type iso9660 source /dev/vdb mnt_id 132 s_dev 0xfd00010 / @ ./mnt/lima-cidata flags 0x300001 options nojoliet,overriderockperm,check=s,map=n,blocksize=2048,uid=0,dmode=700,fmode=700,iocharset=utf8
+(00.001250) 	type tmpfs source none mnt_id 401 s_dev 0x3b / @ ./run/credentials/serial-getty@hvc0.service flags 0x30000e options size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+(00.001251) 	type tmpfs source none mnt_id 402 s_dev 0x3c / @ ./run/credentials/getty@tty1.service flags 0x30000e options size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+(00.001253) 	type tmpfs source none mnt_id 206 s_dev 0x3a / @ ./run/credentials/sshd@4-4-3:22-2:2745874166.service flags 0x30000e options size=1024k,nr_inodes=1024,mode=700,inode64,noswap
+(00.001255) 	type tmpfs source tmpfs mnt_id 419 s_dev 0x1f /netns @ ./run/netns flags 0x1100006 options size=797768k,nr_inodes=819200,mode=755,inode64
+(00.001256) 	type nsfs source nsfs mnt_id 428 s_dev 0x5 net:[4026532399] @ ./run/netns/mf0 flags 0x1100000 options 
+(00.001258) 	type nsfs source nsfs mnt_id 429 s_dev 0x5 net:[4026532399] @ ./run/netns/mf0 flags 0x1100000 options 
+(00.001259) mnt: Building mountpoints tree
+(00.001260) mnt: 	Building plain mount tree
+(00.001260) mnt: 		Working on 429->36
+(00.001261) mnt: 		Working on 428->419
+(00.001261) mnt: 		Working on 419->36
+(00.001262) mnt: 		Working on 206->36
+(00.001262) mnt: 		Working on 402->36
+(00.001262) mnt: 		Working on 401->36
+(00.001263) mnt: 		Working on 132->50
+(00.001263) mnt: 		Working on 123->36
+(00.001263) mnt: 		Working on 60->36
+(00.001264) mnt: 		Working on 63->30
+(00.001264) mnt: 		Working on 57->42
+(00.001265) mnt: 		Working on 42->50
+(00.001265) mnt: 		Working on 40->36
+(00.001265) mnt: 		Working on 38->46
+(00.001266) mnt: 		Working on 34->36
+(00.001266) mnt: 		Working on 37->50
+(00.001266) mnt: 		Working on 35->46
+(00.001267) mnt: 		Working on 33->43
+(00.001267) mnt: 		Working on 31->43
+(00.001268) mnt: 		Working on 30->55
+(00.001268) mnt: 		Working on 55->50
+(00.001268) mnt: 		Working on 54->46
+(00.001269) mnt: 		Working on 53->46
+(00.001269) mnt: 		Working on 52->46
+(00.001269) mnt: 		Working on 51->46
+(00.001270) mnt: 		Working on 49->46
+(00.001270) mnt: 		Working on 48->46
+(00.001270) mnt: 		Working on 46->50
+(00.001271) mnt: 		Working on 45->43
+(00.001271) mnt: 		Working on 44->43
+(00.001271) mnt: 		Working on 43->50
+(00.001272) mnt: 		Working on 50->1
+(00.001272) mnt: 		Working on 36->50
+(00.001273) mnt: 	Resorting children of 50 in mount order
+(00.001275) mnt: 	Resorting children of 132 in mount order
+(00.001276) mnt: 	Resorting children of 42 in mount order
+(00.001276) mnt: 	Resorting children of 57 in mount order
+(00.001276) mnt: 	Resorting children of 37 in mount order
+(00.001277) mnt: 	Resorting children of 55 in mount order
+(00.001277) mnt: 	Resorting children of 30 in mount order
+(00.001277) mnt: 	Resorting children of 63 in mount order
+(00.001278) mnt: 	Resorting children of 46 in mount order
+(00.001278) mnt: 	Resorting children of 38 in mount order
+(00.001279) mnt: 	Resorting children of 52 in mount order
+(00.001279) mnt: 	Resorting children of 35 in mount order
+(00.001279) mnt: 	Resorting children of 54 in mount order
+(00.001280) mnt: 	Resorting children of 53 in mount order
+(00.001280) mnt: 	Resorting children of 51 in mount order
+(00.001280) mnt: 	Resorting children of 49 in mount order
+(00.001281) mnt: 	Resorting children of 48 in mount order
+(00.001281) mnt: 	Resorting children of 43 in mount order
+(00.001281) mnt: 	Resorting children of 33 in mount order
+(00.001282) mnt: 	Resorting children of 31 in mount order
+(00.001282) mnt: 	Resorting children of 45 in mount order
+(00.001282) mnt: 	Resorting children of 44 in mount order
+(00.001283) mnt: 	Resorting children of 36 in mount order
+(00.001284) mnt: 	Resorting children of 429 in mount order
+(00.001284) mnt: 	Resorting children of 206 in mount order
+(00.001284) mnt: 	Resorting children of 402 in mount order
+(00.001284) mnt: 	Resorting children of 401 in mount order
+(00.001286) mnt: 	Resorting children of 123 in mount order
+(00.001286) mnt: 	Resorting children of 60 in mount order
+(00.001286) mnt: 	Resorting children of 40 in mount order
+(00.001287) mnt: 	Resorting children of 34 in mount order
+(00.001287) mnt: 	Resorting children of 419 in mount order
+(00.001287) mnt: 	Resorting children of 428 in mount order
+(00.001287) mnt: Done:
+(00.001288) mnt: [./](50->1)
+(00.001289) mnt:  [./mnt/lima-cidata](132->50)
+(00.001289) mnt:  <--
+(00.001290) mnt:  [./boot](42->50)
+(00.001290) mnt:   [./boot/efi](57->42)
+(00.001290) mnt:   <--
+(00.001291) mnt:  <--
+(00.001291) mnt:  [./tmp](37->50)
+(00.001291) mnt:  <--
+(00.001292) mnt:  [./proc](55->50)
+(00.001292) mnt:   [./proc/sys/fs/binfmt_misc](30->55)
+(00.001292) mnt:    [./proc/sys/fs/binfmt_misc](63->30)
+(00.001293) mnt:    <--
+(00.001293) mnt:   <--
+(00.001293) mnt:  <--
+(00.001294) mnt:  [./sys](46->50)
+(00.001294) mnt:   [./sys/fs/fuse/connections](38->46)
+(00.001294) mnt:   <--
+(00.001295) mnt:   [./sys/firmware/efi/efivars](52->46)
+(00.001295) mnt:   <--
+(00.001295) mnt:   [./sys/kernel/debug](35->46)
+(00.001296) mnt:   <--
+(00.001296) mnt:   [./sys/kernel/config](54->46)
+(00.001296) mnt:   <--
+(00.001297) mnt:   [./sys/fs/bpf](53->46)
+(00.001297) mnt:   <--
+(00.001297) mnt:   [./sys/fs/pstore](51->46)
+(00.001298) mnt:   <--
+(00.001298) mnt:   [./sys/fs/cgroup](49->46)
+(00.001298) mnt:   <--
+(00.001299) mnt:   [./sys/kernel/security](48->46)
+(00.001299) mnt:   <--
+(00.001299) mnt:  <--
+(00.001300) mnt:  [./dev](43->50)
+(00.001300) mnt:   [./dev/mqueue](33->43)
+(00.001300) mnt:   <--
+(00.001301) mnt:   [./dev/hugepages](31->43)
+(00.001301) mnt:   <--
+(00.001301) mnt:   [./dev/pts](45->43)
+(00.001302) mnt:   <--
+(00.001302) mnt:   [./dev/shm](44->43)
+(00.001302) mnt:   <--
+(00.001303) mnt:  <--
+(00.001303) mnt:  [./run](36->50)
+(00.001303) mnt:   [./run/netns/mf0](429->36)
+(00.001304) mnt:   <--
+(00.001304) mnt:   [./run/credentials/sshd@4-4-3:22-2:2745874166.service](206->36)
+(00.001304) mnt:   <--
+(00.001305) mnt:   [./run/credentials/getty@tty1.service](402->36)
+(00.001305) mnt:   <--
+(00.001305) mnt:   [./run/credentials/serial-getty@hvc0.service](401->36)
+(00.001306) mnt:   <--
+(00.001306) mnt:   [./run/user/501](123->36)
+(00.001306) mnt:   <--
+(00.001307) mnt:   [./run/credentials/systemd-networkd.service](60->36)
+(00.001307) mnt:   <--
+(00.001307) mnt:   [./run/credentials/systemd-resolved.service](40->36)
+(00.001308) mnt:   <--
+(00.001308) mnt:   [./run/credentials/systemd-journald.service](34->36)
+(00.001309) mnt:   <--
+(00.001309) mnt:   [./run/netns](419->36)
+(00.001309) mnt:    [./run/netns/mf0](428->419)
+(00.001310) mnt:    <--
+(00.001310) mnt:   <--
+(00.001310) mnt:  <--
+(00.001311) mnt: <--
+(00.001312) mnt: 	The mount 428 is bind for 429 (@./run/netns/mf0 -> @./run/netns/mf0)
+(00.001313) mnt: 	The mount  36 is bind for 419 (@./run -> @./run/netns)
+(00.001316) net: Collecting netns 2/16191
+(00.001386) unix: 	Collected: ino 9007 peer_ino 9008 family    1 type    2 state  1 name null
+(00.001387) unix: 	Collected: ino 16375 peer_ino 394 family    1 type    2 state  1 name null
+(00.001389) unix: 	Collected: ino 19500 peer_ino 18177 family    1 type    1 state  1 name /run/dbus/system_bus_socket
+(00.001391) unix: 	Collected: ino 20912 peer_ino 0 family    1 type    1 state  1 name null
+(00.001393) unix: 	Collected: ino 17240 peer_ino 17239 family    1 type    2 state  1 name null
+(00.001394) unix: 	Collected: ino 17234 peer_ino 0 family    1 type    2 state  7 name /run/user/501/systemd/notify
+(00.001395) unix: 	Collected: ino 17041 peer_ino 18561 family    1 type    1 state  1 name null
+(00.001395) unix: 	Collected: ino 17241 peer_ino 0 family    1 type    1 state 10 name /run/user/501/systemd/private
+(00.001396) unix: 	Collected: ino 17244 peer_ino 0 family    1 type    1 state 10 name /run/user/501/systemd/io.systemd.Manager
+(00.001396) unix: 	Collected: ino 17258 peer_ino 0 family    1 type    1 state 10 name /run/user/501/bus
+(00.001398) unix: 	Collected: ino 16862 peer_ino 16864 family    1 type    1 state  1 name null
+(00.001401) unix: 	Collected: ino 9185 peer_ino 0 family    1 type    1 state 10 name /run/multipathd.socket
+(00.001403) unix: 	Collected: ino 18494 peer_ino 18486 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001404) unix: 	Collected: ino 17259 peer_ino 0 family    1 type    1 state 10 name /run/user/501/gnupg/S.dirmngr
+(00.001405) unix: 	Collected: ino 17260 peer_ino 0 family    1 type    1 state 10 name /run/user/501/gnupg/S.gpg-agent.browser
+(00.001406) unix: 	Collected: ino 9789 peer_ino 10695 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001407) unix: 	Collected: ino 17261 peer_ino 0 family    1 type    1 state 10 name /run/user/501/gnupg/S.gpg-agent.extra
+(00.001407) unix: 	Collected: ino 17262 peer_ino 0 family    1 type    1 state 10 name /run/user/501/gnupg/S.gpg-agent.ssh
+(00.001409) unix: 	Collected: ino 20272 peer_ino 20273 family    1 type    1 state  1 name null
+(00.001410) unix: 	Collected: ino 17263 peer_ino 0 family    1 type    1 state 10 name /run/user/501/gnupg/S.gpg-agent
+(00.001410) unix: 	Collected: ino 17223 peer_ino 394 family    1 type    2 state  1 name null
+(00.001411) unix: 	Collected: ino 16262 peer_ino 18484 family    1 type    1 state  1 name null
+(00.001411) unix: 	Collected: ino 17276 peer_ino 0 family    1 type    1 state 10 name /run/user/501/gnupg/S.keyboxd
+(00.001412) unix: 	Collected: ino 17277 peer_ino 0 family    1 type    1 state 10 name /run/user/501/pk-debconf-socket
+(00.001412) unix: 	Collected: ino 17278 peer_ino 0 family    1 type    1 state 10 name /run/user/501/snapd-session-agent.socket
+(00.001413) unix: 	Collected: ino 19498 peer_ino 19499 family    1 type    1 state  1 name null
+(00.001413) unix: 	Collected: ino 17279 peer_ino 0 family    1 type    1 state 10 name /run/user/501/openssh_agent
+(00.001414) unix: 	Collected: ino 18495 peer_ino 18496 family    1 type    1 state  1 name null
+(00.001414) unix: 	Collected: ino 17285 peer_ino 0 family    1 type    1 state 10 name /run/user/501/systemd/io.systemd.AskPassword
+(00.001415) unix: 	Collected: ino 18181 peer_ino 18180 family    1 type    1 state  1 name null
+(00.001415) unix: 	Collected: ino 9834 peer_ino 9845 family    1 type    1 state  1 name null
+(00.001416) unix: 	Collected: ino 16770 peer_ino 16771 family    1 type    2 state  1 name null
+(00.001419) unix: 	Collected: ino 375 peer_ino 0 family    1 type    2 state  1 name /run/systemd/notify
+(00.001422) unix: 	Collected: ino 18565 peer_ino 17981 family    1 type    1 state  1 name /run/dbus/system_bus_socket
+(00.001422) unix: 	Collected: ino 16771 peer_ino 16770 family    1 type    2 state  1 name null
+(00.001423) unix: 	Collected: ino 383 peer_ino 0 family    1 type    1 state 10 name /run/systemd/userdb/io.systemd.DynamicUser
+(00.001423) unix: 	Collected: ino 19474 peer_ino 395 family    1 type    2 state  1 name null
+(00.001424) unix: 	Collected: ino 384 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.ManagedOOM
+(00.001424) unix: 	Collected: ino 20273 peer_ino 20272 family    1 type    1 state  1 name null
+(00.001425) unix: 	Collected: ino 385 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.Manager
+(00.001425) unix: 	Collected: ino 20271 peer_ino 20270 family    1 type    1 state  1 name null
+(00.001426) unix: 	Collected: ino 394 peer_ino 0 family    1 type    2 state  1 name /run/systemd/journal/dev-log
+(00.001426) unix: 	Collected: ino 17100 peer_ino 17099 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001427) unix: 	Collected: ino 9008 peer_ino 9007 family    1 type    2 state  1 name null
+(00.001430) unix: 	Collected: ino 395 peer_ino 0 family    1 type    2 state  1 name /run/systemd/journal/socket
+(00.001430) unix: 	Collected: ino 17237 peer_ino 17238 family    1 type    2 state  1 name null
+(00.001431) unix: 	Collected: ino 396 peer_ino 0 family    1 type    1 state 10 name /run/systemd/journal/stdout
+(00.001431) unix: 	Collected: ino 16220 peer_ino 394 family    1 type    2 state  1 name null
+(00.001432) unix: 	Collected: ino 18559 peer_ino 17699 family    1 type    1 state  1 name /run/dbus/system_bus_socket
+(00.001433) unix: 	Collected: ino 17183 peer_ino 18646 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001434) unix: 	Collected: ino 20925 peer_ino 394 family    1 type    2 state  1 name null
+(00.001434) unix: 	Collected: ino 18179 peer_ino 18178 family    1 type    1 state  1 name /run/dbus/system_bus_socket
+(00.001435) unix: 	Collected: ino 17236 peer_ino 17235 family    1 type    2 state  1 name null
+(00.001436) unix: 	Collected: ino 12076 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.sysext
+(00.001437) unix: 	Collected: ino 18496 peer_ino 18495 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001437) unix: 	Collected: ino 16864 peer_ino 16862 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001439) unix: 	Collected: ino 17179 peer_ino 0 family    1 type    2 state  1 name /run/chrony/chronyd.sock
+(00.001439) unix: 	Collected: ino 378 peer_ino 379 family    1 type    2 state  1 name null
+(00.001440) unix: 	Collected: ino 18485 peer_ino 18492 family    1 type    1 state  1 name null
+(00.001440) unix: 	Collected: ino 18556 peer_ino 18557 family    1 type    1 state  1 name null
+(00.001441) unix: 	Collected: ino 18562 peer_ino 17965 family    1 type    1 state  1 name /run/dbus/system_bus_socket
+(00.001442) unix: 	Collected: ino 15224 peer_ino 395 family    1 type    2 state  1 name null
+(00.001443) unix: 	Collected: ino 16772 peer_ino 16773 family    1 type    2 state  1 name null
+(00.001443) unix: 	Collected: ino 17243 peer_ino 17242 family    1 type    1 state  1 name /run/dbus/system_bus_socket
+(00.001445) unix: 	Collected: ino 17817 peer_ino 17816 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001446) unix: 	Collected: ino 9711 peer_ino 375 family    1 type    2 state  1 name null
+(00.001446) unix: 	Collected: ino 16918 peer_ino 16916 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001447) unix: 	Collected: ino 17238 peer_ino 17237 family    1 type    2 state  1 name null
+(00.001447) unix: 	Collected: ino 18180 peer_ino 18181 family    1 type    1 state  1 name null
+(00.001448) unix: 	Collected: ino 18484 peer_ino 16262 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001448) unix: 	Collected: ino 18138 peer_ino 18139 family    1 type    1 state  1 name null
+(00.001449) unix: 	Collected: ino 16931 peer_ino 16930 family    1 type    2 state  1 name null
+(00.001450) unix: 	Collected: ino 9845 peer_ino 9834 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001451) unix: 	Collected: ino 18492 peer_ino 18485 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001451) unix: 	Collected: ino 17218 peer_ino 17219 family    1 type    1 state  1 name null
+(00.001452) unix: 	Collected: ino 20268 peer_ino 394 family    1 type    2 state  1 name null
+(00.001452) unix: 	Collected: ino 18177 peer_ino 19500 family    1 type    1 state  1 name null
+(00.001453) unix: 	Collected: ino 18658 peer_ino 18659 family    1 type    1 state  1 name null
+(00.001454) unix: 	Collected: ino 18557 peer_ino 18556 family    1 type    1 state  1 name null
+(00.001454) unix: 	Collected: ino 17646 peer_ino 16095 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001455) unix: 	Collected: ino 379 peer_ino 378 family    1 type    2 state  1 name null
+(00.001455) unix: 	Collected: ino 18486 peer_ino 18494 family    1 type    1 state  1 name null
+(00.001456) unix: 	Collected: ino 9844 peer_ino 10734 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001456) unix: 	Collected: ino 15212 peer_ino 0 family    1 type    1 state 10 name /run/systemd/resolve.hook/io.systemd.Network
+(00.001457) unix: 	Collected: ino 20968 peer_ino 20969 family    1 type    1 state  1 name null
+(00.001457) unix: 	Collected: ino 18659 peer_ino 18658 family    1 type    1 state  1 name /run/systemd/resolve.hook/io.systemd.Network
+(00.001458) unix: 	Collected: ino 17180 peer_ino 17181 family    1 type    5 state  1 name null
+(00.001459) unix: 	Collected: ino 20270 peer_ino 20271 family    1 type    1 state  1 name null
+(00.001459) unix: 	Collected: ino 18555 peer_ino 394 family    1 type    2 state  1 name null
+(00.001460) unix: 	Collected: ino 20969 peer_ino 20968 family    1 type    1 state  1 name null
+(00.001460) unix: 	Collected: ino 17872 peer_ino 18437 family    1 type    1 state  1 name null
+(00.001461) unix: 	Collected: ino 17219 peer_ino 17218 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001461) unix: 	Collected: ino 18437 peer_ino 17872 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001462) unix: 	Collected: ino 17161 peer_ino 394 family    1 type    2 state  1 name null
+(00.001462) unix: 	Collected: ino 17239 peer_ino 17240 family    1 type    2 state  1 name null
+(00.001463) unix: 	Collected: ino 18560 peer_ino 16829 family    1 type    1 state  1 name /run/dbus/system_bus_socket
+(00.001463) unix: 	Collected: ino 91729 peer_ino 0 family    1 type    5 state  7 name null
+(00.001464) unix: 	Collected: ino 17099 peer_ino 17100 family    1 type    1 state  1 name null
+(00.001464) unix: 	Collected: ino 377 peer_ino 376 family    1 type    2 state  1 name null
+(00.001465) unix: 	Collected: ino 18561 peer_ino 17041 family    1 type    1 state  1 name /run/dbus/system_bus_socket
+(00.001466) unix: 	Collected: ino 19499 peer_ino 19498 family    1 type    1 state  1 name null
+(00.001466) unix: 	Collected: ino 17816 peer_ino 17817 family    1 type    1 state  1 name null
+(00.001467) unix: 	Collected: ino 16916 peer_ino 16918 family    1 type    1 state  1 name null
+(00.001467) unix: 	Collected: ino 16350 peer_ino 16353 family    1 type    1 state  1 name null
+(00.001468) unix: 	Collected: ino 16773 peer_ino 16772 family    1 type    2 state  1 name null
+(00.001468) unix: 	Collected: ino 9009 peer_ino 0 family    1 type    1 state 10 name /run/systemd/private
+(00.001469) unix: 	Collected: ino 9010 peer_ino 0 family    1 type    1 state 10 name /run/systemd/userdb/io.systemd.DynamicUser
+(00.001469) unix: 	Collected: ino 9011 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.ManagedOOM
+(00.001470) unix: 	Collected: ino 18139 peer_ino 18138 family    1 type    1 state  1 name /run/dbus/system_bus_socket
+(00.001470) unix: 	Collected: ino 16095 peer_ino 17646 family    1 type    1 state  1 name null
+(00.001471) unix: 	Collected: ino 9012 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.Manager
+(00.001471) unix: 	Collected: ino 18101 peer_ino 394 family    1 type    2 state  1 name null
+(00.001472) unix: 	Collected: ino 9031 peer_ino 0 family    1 type    1 state 10 name /run/lvm/lvmpolld.socket
+(00.001473) unix: 	Collected: ino 9032 peer_ino 0 family    1 type    2 state  7 name /run/systemd/journal/syslog
+(00.001473) unix: 	Collected: ino 16930 peer_ino 16931 family    1 type    2 state  1 name null
+(00.001474) unix: 	Collected: ino 9033 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.AskPassword
+(00.001474) unix: 	Collected: ino 9034 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.Credentials
+(00.001475) unix: 	Collected: ino 18646 peer_ino 17183 family    1 type    1 state  1 name null
+(00.001475) unix: 	Collected: ino 9035 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.FactoryReset
+(00.001476) unix: 	Collected: ino 16171 peer_ino 0 family    1 type    1 state 10 name /run/dbus/system_bus_socket
+(00.001478) unix: 	Collected: ino 9036 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.MuteConsole
+(00.001479) unix: 	Collected: ino 17948 peer_ino 395 family    1 type    2 state  1 name null
+(00.001479) unix: 	Collected: ino 16173 peer_ino 0 family    1 type    1 state 10 name /run/lxd-installer.socket
+(00.001481) unix: 	Collected: ino 10695 peer_ino 9789 family    1 type    1 state  1 name null
+(00.001482) unix: 	Collected: ino 9037 peer_ino 0 family    1 type    1 state 10 name /run/systemd/netif/io.systemd.Network
+(00.001482) unix: 	Collected: ino 16174 peer_ino 0 family    1 type    1 state 10 name /run/polkit/agent-helper.socket
+(00.001483) unix: 	Collected: ino 9039 peer_ino 0 family    1 type    1 state 10 name /run/systemd/resolve/io.systemd.Resolve.Monitor
+(00.001484) unix: 	Collected: ino 16175 peer_ino 0 family    1 type    1 state 10 name /run/snapd.socket
+(00.001484) unix: 	Collected: ino 9040 peer_ino 0 family    1 type    1 state 10 name /run/systemd/resolve/io.systemd.Resolve
+(00.001485) unix: 	Collected: ino 16176 peer_ino 0 family    1 type    1 state 10 name /run/snapd-snap.socket
+(00.001486) unix: 	Collected: ino 9041 peer_ino 0 family    1 type    5 state 10 name /run/udev/control
+(00.001486) unix: 	Collected: ino 9042 peer_ino 0 family    1 type    1 state 10 name /run/udev/io.systemd.Udev
+(00.001487) unix: 	Collected: ino 16182 peer_ino 0 family    1 type    1 state 10 name /run/ssh-unix-local/socket
+(00.001487) unix: 	Collected: ino 18178 peer_ino 18179 family    1 type    1 state  1 name null
+(00.001488) unix: 	Collected: ino 10756 peer_ino 395 family    1 type    2 state  1 name null
+(00.001488) unix: 	Collected: ino 16184 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.Hostname
+(00.001488) unix: 	Collected: ino 9207 peer_ino 395 family    1 type    2 state  1 name null
+(00.001489) unix: 	Collected: ino 16185 peer_ino 0 family    1 type    1 state 10 name /run/systemd/io.systemd.Login
+(00.001491) unix: 	Collected: ino 16186 peer_ino 0 family    1 type    1 state 10 name /run/uuidd/request
+(00.001492) unix: 	Collected: ino 10734 peer_ino 9844 family    1 type    1 state  1 name null
+(00.001492) unix: 	Collected: ino 17235 peer_ino 17236 family    1 type    2 state  1 name null
+(00.001493) unix: 	Collected: ino 17181 peer_ino 17180 family    1 type    5 state  1 name null
+(00.001493) unix: 	Collected: ino 9709 peer_ino 0 family    1 type    1 state 10 name /run/systemd/journal/io.systemd.journal
+(00.001494) unix: 	Collected: ino 376 peer_ino 377 family    1 type    2 state  1 name null
+(00.001494) unix: 	Collected: ino 16353 peer_ino 16350 family    1 type    1 state  1 name /run/systemd/journal/stdout
+(00.001495) unix: 	Collected: ino 9723 peer_ino 395 family    1 type    2 state  1 name null
+(00.001495) unix: 	Collected: ino 16829 peer_ino 18560 family    1 type    1 state  1 name 
+(00.001496) unix: 	Collected: ino 9184 peer_ino 0 family    1 type    1 state 10 name 
+(00.001496) unix: 	Collected: ino 17242 peer_ino 17243 family    1 type    1 state  1 name 
+(00.001497) unix: 	Collected: ino 17965 peer_ino 18562 family    1 type    1 state  1 name 
+(00.001497) unix: 	Collected: ino 17981 peer_ino 18565 family    1 type    1 state  1 name 
+(00.001498) unix: 	Collected: ino 16172 peer_ino 0 family    1 type    1 state 10 name 
+(00.001498) unix: 	Collected: ino 9212 peer_ino 0 family    1 type    2 state  7 name 
+(00.001499) unix: 	Collected: ino 17699 peer_ino 18559 family    1 type    1 state  1 name 
+(00.001676) inet: 	Collected: ino   0x4528 family AF_INET    type SOCK_STREAM    port       22 state TCP_LISTEN       src_addr 0.0.0.0
+(00.001677) inet: 	Collected: ino   0x2693 family AF_INET    type SOCK_STREAM    port       53 state TCP_LISTEN       src_addr 127.0.0.53
+(00.001679) inet: 	Collected: ino  0x15faa family AF_INET    type SOCK_STREAM    port    18080 state TCP_LISTEN       src_addr 127.0.0.1
+(00.001680) inet: 	Collected: ino   0x2695 family AF_INET    type SOCK_STREAM    port       53 state TCP_LISTEN       src_addr 127.0.0.54
+(00.001680) Can't check shutdown state of inet socket
+(00.001681) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    33038 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001681) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    33052 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001682) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    33064 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001682) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35170 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001684) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35254 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001684) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35262 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001684) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35272 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001685) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35276 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001685) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35278 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001686) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35284 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001686) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35296 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001687) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35310 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001687) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35326 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001688) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35330 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001688) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35332 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001689) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35342 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001689) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35358 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001690) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35374 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001690) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35404 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001690) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35418 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001691) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35434 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001691) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35450 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001692) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35460 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001692) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35476 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001693) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    35486 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001693) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37198 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001694) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37206 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001694) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37222 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001695) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37228 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001695) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37244 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001695) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37248 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001696) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37264 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001697) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37268 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001697) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37274 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001699) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37276 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001699) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    37288 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001699) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    38526 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001700) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    38538 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001700) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    38552 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001701) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    38556 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001701) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    38562 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001702) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    38572 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001702) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    38582 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001703) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    38598 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001703) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    38608 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001704) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39346 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001704) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39406 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001704) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39418 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001705) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39434 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001705) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39448 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001706) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39454 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001706) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39460 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001707) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39470 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001707) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39478 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001708) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39490 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001708) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39496 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001709) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39502 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001709) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    39508 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001710) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40654 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001710) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40658 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001711) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40666 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001712) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40682 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001712) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40698 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001713) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40714 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001714) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40724 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001714) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40736 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001715) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40744 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001715) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    40746 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001715) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44306 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001716) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44318 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001716) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44320 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001717) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44330 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001717) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44334 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001718) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44342 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001718) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44354 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001719) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44360 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001719) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44368 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001720) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44370 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001720) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44380 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001721) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44388 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001721) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44396 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001722) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44400 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001722) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44410 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001722) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44426 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001723) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44454 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001723) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44464 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001724) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44466 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001724) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44470 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001725) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44472 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001726) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44474 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001726) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44476 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001727) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44486 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001727) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44488 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001728) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    44500 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001729) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    45426 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001729) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    45440 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001730) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    45446 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001730) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    45922 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001731) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    45936 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001731) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46178 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001732) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46186 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001732) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46190 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001733) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46202 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001733) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46218 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001733) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46226 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001734) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46236 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001734) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46250 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001735) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46266 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001735) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46270 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001736) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46284 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001736) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46290 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001737) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46298 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001737) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46302 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001737) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46312 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001738) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46314 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001738) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46316 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001739) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46332 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001739) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46342 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001740) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46346 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001741) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46358 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001741) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46366 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001742) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46376 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001742) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46386 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001743) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46394 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001744) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46400 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001744) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46882 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001745) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46894 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001745) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46910 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001746) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    46928 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001746) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    47810 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001747) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    47818 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001747) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    47830 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001747) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    47834 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001748) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    47840 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001748) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    47850 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001749) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    47856 state TCP_FIN_WAIT2    src_addr 10.210.1.1
+(00.001749) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34558 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001750) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34598 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001750) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34612 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001751) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34616 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001751) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34640 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001752) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34650 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001752) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34652 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001752) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34662 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001753) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34676 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001753) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34692 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001756) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34702 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001756) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34712 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001757) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34720 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001757) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34736 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001758) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34738 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001758) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34752 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001759) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34762 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001760) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34772 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001760) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34786 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001760) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34798 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001761) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34814 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001761) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34830 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001762) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34832 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001762) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34840 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001763) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34848 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001763) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34850 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001764) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34862 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001764) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34868 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001765) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34874 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001766) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34880 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001767) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34886 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001767) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34888 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001768) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34904 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001768) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34910 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001769) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34926 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001769) inet: 	Collected: ino        0 family AF_INET    type SOCK_STREAM    port    34936 state TCP_FIN_WAIT2    src_addr 10.210.10.1
+(00.001778) inet: 	Collected: ino   0x2686 family AF_INET    type SOCK_DGRAM     port     5353 state TCP_CLOSE        src_addr 0.0.0.0
+(00.001779) inet: 	Collected: ino   0x2694 family AF_INET    type SOCK_DGRAM     port       53 state TCP_CLOSE        src_addr 127.0.0.54
+(00.001779) inet: 	Collected: ino   0x2692 family AF_INET    type SOCK_DGRAM     port       53 state TCP_CLOSE        src_addr 127.0.0.53
+(00.001780) inet: 	Collected: ino   0x3b8a family AF_INET    type SOCK_DGRAM     port       68 state TCP_CLOSE        src_addr 192.168.5.15
+(00.001781) inet: 	Collected: ino   0x4319 family AF_INET    type SOCK_DGRAM     port      323 state TCP_CLOSE        src_addr 127.0.0.1
+(00.001930) inet: 	Collected: ino   0x452a family AF_INET6   type SOCK_STREAM    port       22 state TCP_LISTEN       src_addr ::
+(00.001934) inet: 	Collected: ino   0x268d family AF_INET6   type SOCK_DGRAM     port     5353 state TCP_CLOSE        src_addr ::
+(00.001934) inet: 	Collected: ino   0x431a family AF_INET6   type SOCK_DGRAM     port      323 state TCP_CLOSE        src_addr ::1
+(00.001940) inet: 	Collected: ino   0x41a2 family AF_INET6   type SOCK_RAW       port       58 state TCP_CLOSE        src_addr ::
+(00.001945) packet: Collect packet sock 16796 35020
+(00.001946) packet: 	Got 3 mreqs
+(00.001964) netlink: Collect netlink sock 0x410
+(00.001965) netlink: Collect netlink sock 0x234e
+(00.001966) netlink: Collect netlink sock 0x1515a
+(00.001966) netlink: Collect netlink sock 0x14fa3
+(00.001967) netlink: Collect netlink sock 0x2685
+(00.001967) netlink: Collect netlink sock 0x2685
+(00.001968) netlink: Collect netlink sock 0x234e
+(00.001968) netlink: Collect netlink sock 0x16650
+(00.001969) netlink: Collect netlink sock 0xe66
+(00.001970) netlink: Collect netlink sock 0x4255
+(00.001971) netlink: Collect netlink sock 0x2025
+(00.001971) netlink: Collect netlink sock 0x416
+(00.001971) netlink: Collect netlink sock 0x233a
+(00.001972) netlink: Collect netlink sock 0xa5
+(00.001972) netlink: Collect netlink sock 0x3
+(00.001973) netlink: Collect netlink sock 0x417e
+(00.001973) netlink: Collect netlink sock 0x3b7f
+(00.001973) netlink: Collect netlink sock 0x433c
+(00.001974) netlink: Collect netlink sock 0x4629
+(00.001974) netlink: Collect netlink sock 0x14640
+(00.001974) netlink: Collect netlink sock 0x1463c
+(00.001975) netlink: Collect netlink sock 0x150b0
+(00.001975) netlink: Collect netlink sock 0x232e
+(00.001975) netlink: Collect netlink sock 0x14641
+(00.001976) netlink: Collect netlink sock 0x48ed
+(00.001976) netlink: Collect netlink sock 0x4628
+(00.001977) netlink: Collect netlink sock 0x2dc4
+(00.001978) netlink: Collect netlink sock 0x190
+(00.001978) netlink: Collect netlink sock 0x14646
+(00.001979) netlink: Collect netlink sock 0x14647
+(00.001979) netlink: Collect netlink sock 0x4c5c
+(00.001980) netlink: Collect netlink sock 0x462a
+(00.001982) netlink: Collect netlink sock 0x48fa
+(00.001982) netlink: Collect netlink sock 0x462b
+(00.001982) netlink: Collect netlink sock 0x1463d
+(00.001983) netlink: Collect netlink sock 0x462c
+(00.001983) netlink: Collect netlink sock 0x14645
+(00.001984) netlink: Collect netlink sock 0x4181
+(00.001984) netlink: Collect netlink sock 0x41c
+(00.001985) netlink: Collect netlink sock 0x4c5c
+(00.001985) netlink: Collect netlink sock 0x48fa
+(00.001986) netlink: Collect netlink sock 0x48ed
+(00.001986) netlink: Collect netlink sock 0x433c
+(00.001987) netlink: Collect netlink sock 0x462c
+(00.001987) netlink: Collect netlink sock 0x462b
+(00.001987) netlink: Collect netlink sock 0x462a
+(00.001988) netlink: Collect netlink sock 0x4629
+(00.001988) netlink: Collect netlink sock 0x4628
+(00.001988) netlink: Collect netlink sock 0x4181
+(00.001989) netlink: Collect netlink sock 0x2dc4
+(00.001989) netlink: Collect netlink sock 0x232e
+(00.001989) netlink: Collect netlink sock 0x190
+(00.001992) netlink: Collect netlink sock 0x3b7e
+(00.001992) netlink: Collect netlink sock 0x411
+(00.001992) netlink: Collect netlink sock 0x3b7e
+(00.001993) netlink: Collect netlink sock 0x6
+(00.001997) Collecting pidns 1/16191
+(00.002011) No parent images directory provided
+(00.002054) rmrf: removing .criu.temp-aa-policy.iepPmm
+(00.002072) ========================================
+(00.002076) Dumping task (pid: 16165 comm: svc)
+(00.002076) ========================================
+(00.002076) Obtaining task stat ... 
+(00.002085) 
+(00.002086) Collecting mappings (pid: 16165)
+(00.002086) ----------------------------------------
+(00.002141) Handling VMA with the following smaps entry: 00010000-00251000 r-xp 00000000 fd:01 262184                             /var/lib/mf-restore-network/bin/svc
+(00.002147) Found regular file mapping, OK
+(00.002163) Dumping path for -3 fd via self 12 [/var/lib/mf-restore-network/bin/svc]
+(00.002189) Handling VMA with the following smaps entry: 00260000-00515000 r--p 00250000 fd:01 262184                             /var/lib/mf-restore-network/bin/svc
+(00.002192) vma 260000 borrows vfi from previous 10000
+(00.002193) Handling VMA with the following smaps entry: 00520000-0056b000 rw-p 00510000 fd:01 262184                             /var/lib/mf-restore-network/bin/svc
+(00.002195) vma 520000 borrows vfi from previous 260000
+(00.002197) Handling VMA with the following smaps entry: 0056b000-025b3000 rw-p 00000000 00:00 0 
+(00.002200) Handling VMA with the following smaps entry: 4bddac000000-4bddaf800000 ---p 00000000 00:00 0 
+(00.002203) Handling VMA with the following smaps entry: 4bddaf800000-4bddb0000000 rw-p 00000000 00:00 0 
+(00.002220) Handling VMA with the following smaps entry: fb721b6ae000-fb721b8ee000 rw-p 00000000 00:00 0 
+(00.002222) Handling VMA with the following smaps entry: fb721b8ee000-fb721b9ee000 rw-p 00000000 00:00 0 
+(00.002225) Handling VMA with the following smaps entry: fb721b9ee000-fb721ba00000 rw-p 00000000 00:00 0 
+(00.002227) Handling VMA with the following smaps entry: fb721ba00000-fb721da00000 rw-p 00000000 00:00 0 
+(00.002229) Handling VMA with the following smaps entry: fb721da00000-fb72271bb000 ---p 00000000 00:00 0 
+(00.002231) Handling VMA with the following smaps entry: fb72271bb000-fb72271bc000 rw-p 00000000 00:00 0 
+(00.002241) Handling VMA with the following smaps entry: fb72271bc000-fb72471bb000 ---p 00000000 00:00 0 
+(00.002242) Handling VMA with the following smaps entry: fb72471bb000-fb72471bc000 rw-p 00000000 00:00 0 
+(00.002244) Handling VMA with the following smaps entry: fb72471bc000-fb725ecf7000 ---p 00000000 00:00 0 
+(00.002246) Handling VMA with the following smaps entry: fb725ecf7000-fb725ecf8000 rw-p 00000000 00:00 0 
+(00.002248) Handling VMA with the following smaps entry: fb725ecf8000-fb7261c5e000 ---p 00000000 00:00 0 
+(00.002257) Handling VMA with the following smaps entry: fb7261c5e000-fb7261c5f000 rw-p 00000000 00:00 0 
+(00.002259) Handling VMA with the following smaps entry: fb7261c5f000-fb7262200000 ---p 00000000 00:00 0 
+(00.002261) Handling VMA with the following smaps entry: fb726220e000-fb726220f000 rw-p 00000000 00:00 0 
+(00.002263) Handling VMA with the following smaps entry: fb726220f000-fb726225a000 ---p 00000000 00:00 0 
+(00.002265) Handling VMA with the following smaps entry: fb726225a000-fb726225b000 rw-p 00000000 00:00 0 
+(00.002267) Handling VMA with the following smaps entry: fb726225b000-fb726230f000 ---p 00000000 00:00 0 
+(00.002317) Handling VMA with the following smaps entry: fb726230f000-fb726236f000 rw-p 00000000 00:00 0 
+(00.002320) Handling VMA with the following smaps entry: fb726236f000-fb7262373000 r--p 00000000 00:00 0                          [vvar]
+(00.002322) Handling VMA with the following smaps entry: fb7262373000-fb7262375000 r-xp 00000000 00:00 0                          [vdso]
+(00.002324) Handling VMA with the following smaps entry: ffffde4a4000-ffffde4c5000 rw-p 00000000 00:00 0                          [stack]
+(00.002355) Collected, longest area occupies 131071 pages
+(00.002356) 0x10000-0x251000 (2308K) prot 0x5 flags 0x2 fdflags 0 st 0x41 off 0 reg fp  shmid: 0x1
+(00.002357) 0x260000-0x515000 (2772K) prot 0x1 flags 0x2 fdflags 0 st 0x41 off 0x250000 reg fp  shmid: 0x1
+(00.002358) 0x520000-0x56b000 (300K) prot 0x3 flags 0x2 fdflags 0 st 0x41 off 0x510000 reg fp  shmid: 0x1
+(00.002359) 0x56b000-0x25b3000 (33056K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002359) 0x4bddac000000-0x4bddaf800000 (57344K) prot 0 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002360) 0x4bddaf800000-0x4bddb0000000 (8192K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002360) 0xfb721b6ae000-0xfb721b8ee000 (2304K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002361) 0xfb721b8ee000-0xfb721b9ee000 (1024K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002361) 0xfb721b9ee000-0xfb721ba00000 (72K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002362) 0xfb721ba00000-0xfb721da00000 (32768K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002362) 0xfb721da00000-0xfb72271bb000 (155372K) prot 0 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002363) 0xfb72271bb000-0xfb72271bc000 (4K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002363) 0xfb72271bc000-0xfb72471bb000 (524284K) prot 0 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002364) 0xfb72471bb000-0xfb72471bc000 (4K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002364) 0xfb72471bc000-0xfb725ecf7000 (388332K) prot 0 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002365) 0xfb725ecf7000-0xfb725ecf8000 (4K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002366) 0xfb725ecf8000-0xfb7261c5e000 (48536K) prot 0 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002366) 0xfb7261c5e000-0xfb7261c5f000 (4K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002367) 0xfb7261c5f000-0xfb7262200000 (5764K) prot 0 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002367) 0xfb726220e000-0xfb726220f000 (4K) prot 0x3 flags 0x4028 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002368) 0xfb726220f000-0xfb726225a000 (300K) prot 0 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002368) 0xfb726225a000-0xfb726225b000 (4K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002369) 0xfb726225b000-0xfb726230f000 (720K) prot 0 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002369) 0xfb726230f000-0xfb726236f000 (384K) prot 0x3 flags 0x22 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002370) 0xfb726236f000-0xfb7262373000 (16K) prot 0x1 flags 0x22 fdflags 0 st 0x1201 off 0 reg vvar ap  shmid: 0
+(00.002371) 0xfb7262373000-0xfb7262375000 (8K) prot 0x5 flags 0x22 fdflags 0 st 0x209 off 0 reg vdso ap  shmid: 0
+(00.002371) 0xffffde4a4000-0xffffde4c5000 (132K) prot 0x3 flags 0x122 fdflags 0 st 0x201 off 0 reg ap  shmid: 0
+(00.002372) ----------------------------------------
+(00.002372) 
+(00.002372) Collecting fds (pid: 16165)
+(00.002373) ----------------------------------------
+(00.002387) Found 6 file descriptors
+(00.002387) ----------------------------------------
+(00.002391) Dump private signals of 16165
+(00.002393) Dump private signals of 16167
+(00.002394) Dump private signals of 16168
+(00.002395) Dump private signals of 16169
+(00.002396) Dump private signals of 16170
+(00.002396) Dump shared signals of 16165
+(00.002397) Dump rseq of 16165: ptr = 0x0 sign = 0x0
+(00.002398) Dump rseq of 16167: ptr = 0x0 sign = 0x0
+(00.002399) Dump rseq of 16168: ptr = 0x0 sign = 0x0
+(00.002399) Dump rseq of 16169: ptr = 0x0 sign = 0x0
+(00.002400) Dump rseq of 16170: ptr = 0x0 sign = 0x0
+(00.002405) Parasite syscall_ip at 0x10000
+(00.002610) Set up parasite blob using memfd
+(00.002613) Putting parasite blob into 0xe2bdb08fe000->0xfb721b1cc000
+(00.002681) Dumping GP/FPU registers for 16165
+(00.002685) 16165: Dumping address authentication keys
+(00.002688) 16165: Dumping generic authentication keys
+(00.002692) Putting tsock into pid 16165
+(00.002816) Wait for parasite being daemonized...
+(00.002818) Wait for ack 2 on daemon socket
+pie: 16165: Running daemon thread leader
+pie: 16165: __sent ack msg: 2 2 0
+pie: 16165: Daemon waits for command
+(00.002893) Fetched ack: 2 2 0
+(00.002897) Parasite 16165 has been switched to daemon mode
+(00.002898) vdso: vDSO hint is reliable - omit checking
+(00.002907) Sent msg to daemon 74 0 0
+(00.002908) Wait for ack 74 on daemon socket
+pie: 16165: __fetched msg: 74 0 0
+pie: 16165: __sent ack msg: 74 74 0
+pie: 16165: Daemon waits for command
+(00.002946) Fetched ack: 74 74 0
+(00.002954) Sent msg to daemon 70 0 0
+(00.002955) Wait for ack 70 on daemon socket
+pie: 16165: __fetched msg: 70 0 0
+pie: 16165: __sent ack msg: 70 70 0
+pie: 16165: Daemon waits for command
+(00.002984) Fetched ack: 70 70 0
+(00.002985) sid=16165 pgid=16165 pid=16165
+(00.002999) 
+(00.002999) Dumping opened files (pid: 16165)
+(00.003000) ----------------------------------------
+(00.003006) Sent msg to daemon 71 0 0
+pie: 16165: __fetched msg: 71 0 0
+pie: 16165: __sent ack msg: 71 71 0
+pie: 16165: Daemon waits for command
+(00.003044) Wait for ack 71 on daemon socket
+(00.003045) Fetched ack: 71 71 0
+(00.003062) 16165 fdinfo 0: pos:                0 flags:           400000/0
+(00.003074) Dumping path for 0 fd via self 12 [/dev/null]
+(00.003087) 16165 fdinfo 1: pos:                0 flags:           400001/0
+(00.003093) Dumping path for 1 fd via self 15 [/dev/null]
+(00.003126) 16165 fdinfo 2: pos:                0 flags:           400001/0
+(00.003136) 16165 fdinfo 3: pos:                0 flags:                2/0x1
+(00.003149) epoll: find_tfd_bsearch: pid 16165 efd 3 tfd 5 toff 0
+(00.003152) epoll: find_tfd_bsearch (kcmp-yes): bsearch match pid 16165 efd 3 tfd 5 toff 0
+(00.003153) epoll: find_tfd_bsearch: pid 16165 efd 3 tfd 4 toff 0
+(00.003154) epoll: find_tfd_bsearch (kcmp-yes): bsearch match pid 16165 efd 3 tfd 4 toff 0
+(00.003154) epoll: Dumping eventpoll: id 0x000004 flags 0x02
+(00.003156) epoll: Dumping: eventpoll-tfd: id 0x000004 tfd        5 events 0x8000201d data 0x7db90db9e6000002
+(00.003156) epoll: Dumping: eventpoll-tfd: id 0x000004 tfd        4 events 0x000019 data 0x00000000592cd0
+(00.003163) 16165 fdinfo 4: pos:                0 flags:             4002/0x1
+(00.003170) eventfd: Dumping : id 0x000005 flags 0x802 counter 0000000000000000
+(00.003176) 16165 fdinfo 5: pos:                0 flags:             4002/0x1
+(00.003180) Error (criu/sk-inet.c:137): inet: Unsupported proto 262 for socket 15faa
+(00.003180) Error (criu/sk-inet.c:139): inet: For Go programs, consider using "GODEBUG=multipathtcp=0" to disable MPTCP
+(00.003182) ----------------------------------------
+(00.003192) Error (criu/cr-dump.c:1698): Dump files (pid: 16165) failed with -1
+(00.003199) Waiting for 16165 to trap
+(00.003233) Daemon 16165 exited trapping
+(00.003235) Sent msg to daemon 3 0 0
+pie: 16165: __fetched msg: 3 0 0
+pie: 16165: 16165: new_sp=0xfb721b6a40c0 ip 0x9384c
+(00.003318) 16165 was trapped
+(00.003394) 16165 was trapped
+(00.003397) 16165 (native) is going to execute the syscall 139, required is 139
+(00.003444) 16165 was stopped
+(00.003569) net: Unlock network
+(00.003572) Unfreezing tasks into 1
+(00.003573) 	Unseizing 16165 into 1
+(00.003602) Error (criu/cr-dump.c:2128): Dumping FAILED.

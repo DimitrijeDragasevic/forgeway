@@ -1,0 +1,168 @@
+host: Apple M4 Max, 14 CPUs, 36 GiB
+host OS: macOS 26.6.2 (Darwin 25.6.0)
+lima: limactl version 2.3.0
+machine shape (cpus, memory and disk in bytes, VM type, arch, plain, disks): 4 4294967296 21474836480 vz aarch64 true mf-fork-filesystems-xfs,mf-fork-filesystems-wal,mf-fork-filesystems-zfs,mf-fork-filesystems-btrfs,
+data disks (role, Lima disk, GiB):
+  xfs mf-fork-filesystems-xfs 24
+  wal mf-fork-filesystems-wal 16
+  zfs mf-fork-filesystems-zfs 40
+  btrfs mf-fork-filesystems-btrfs 32
+run start 2026-11-27 09:47:09
+run end   2026-11-27 10:14:04
+source commit: 8381058e60a3c6ac10cb7ed2a4041b4bc3516339
+uncommitted changes under fork-filesystems/ and in ../lib/vm-census.sh at start: 0
+source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): d7138db1786a17c20129ac1d6620284edeb4ef6b7de4979a0561294626e34e6e
+census helper ../lib/vm-census.sh (not in the source hash): SHA-256 389e3222da4c5444027526b700436f2aa0fc48f3b1e152bfaffef98abe03cfdd
+guest hash before the bench: d7138db1786a17c20129ac1d6620284edeb4ef6b7de4979a0561294626e34e6e
+guest hash after the bench:  d7138db1786a17c20129ac1d6620284edeb4ef6b7de4979a0561294626e34e6e
+power at start:
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id removed)	100%; charged; 0:00 remaining present: true
+power at end:
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id removed)	100%; charged; 0:00 remaining present: true
+Lima machines at start:
+mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+mf-fork-filesystems Running vz aarch64 cpus=4 memory=4294967296
+mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+mf-restore-load Stopped vz aarch64 cpus=4 memory=4294967296
+mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-load-2 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-load-3 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+other Lima machines (not named mf-*): 2, of which 0 Running
+Lima machines at end:
+mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+mf-fork-filesystems Running vz aarch64 cpus=4 memory=4294967296
+mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+mf-restore-load Stopped vz aarch64 cpus=4 memory=4294967296
+mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-load-2 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-load-3 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+other Lima machines (not named mf-*): 2, of which 0 Running
+virtual machines on the host (Virtualization.framework processes; read-only census by the measurements lib vm-census.sh):
+  limit for the other VMs together: 0.25 core, averaged over each sample interval of at least 10 s
+  samples: 105 (0 failed), 2026-11-27 09:47:01 to 2026-11-27 10:14:04
+  at the start: other VM 1 started 2026-11-13 14:33:54, other VM 2 started 2026-11-13 15:51:38, other VM 3 started 2026-11-18 13:15:44
+  new since the start (not the own VM): none
+  other VMs together: highest 0.126 core (09:57:21..09:57:36), mean 0.103 core over 1623 s
+  per interval: core = CPU seconds per second, RSS in MiB at the interval end
+    09:47:01..09:47:25  24.1 s: others together 0.107 core; other VM 1 0.009 core 524 MiB; other VM 2 0.010 core 442 MiB; other VM 3 0.089 core 2171 MiB
+    09:47:25..09:47:41  15.6 s: others together 0.085 core; other VM 1 0.007 core 524 MiB; other VM 2 0.008 core 442 MiB; other VM 3 0.070 core 2171 MiB; mf-fork-filesystems 1.635 core 7896 MiB
+    09:47:41..09:47:56  15.6 s: others together 0.106 core; other VM 1 0.010 core 523 MiB; other VM 2 0.007 core 409 MiB; other VM 3 0.090 core 2128 MiB; mf-fork-filesystems 2.417 core 7896 MiB
+    09:47:56..09:48:12  15.8 s: others together 0.105 core; other VM 1 0.008 core 522 MiB; other VM 2 0.007 core 409 MiB; other VM 3 0.091 core 2116 MiB; mf-fork-filesystems 1.284 core 7885 MiB
+    09:48:12..09:48:28  15.6 s: others together 0.092 core; other VM 1 0.009 core 522 MiB; other VM 2 0.008 core 410 MiB; other VM 3 0.074 core 2116 MiB; mf-fork-filesystems 0.810 core 7885 MiB
+    09:48:28..09:48:43  15.6 s: others together 0.107 core; other VM 1 0.009 core 522 MiB; other VM 2 0.009 core 411 MiB; other VM 3 0.089 core 2117 MiB; mf-fork-filesystems 0.853 core 7885 MiB
+    09:48:43..09:48:59  15.5 s: others together 0.091 core; other VM 1 0.007 core 523 MiB; other VM 2 0.008 core 411 MiB; other VM 3 0.076 core 2117 MiB; mf-fork-filesystems 1.515 core 7888 MiB
+    09:48:59..09:49:15  15.7 s: others together 0.111 core; other VM 1 0.009 core 523 MiB; other VM 2 0.010 core 411 MiB; other VM 3 0.093 core 2119 MiB; mf-fork-filesystems 2.614 core 7888 MiB
+    09:49:15..09:49:30  15.6 s: others together 0.084 core; other VM 1 0.006 core 523 MiB; other VM 2 0.007 core 411 MiB; other VM 3 0.071 core 2119 MiB; mf-fork-filesystems 1.575 core 7892 MiB
+    09:49:30..09:49:46  15.6 s: others together 0.104 core; other VM 1 0.008 core 523 MiB; other VM 2 0.010 core 439 MiB; other VM 3 0.086 core 2120 MiB; mf-fork-filesystems 1.674 core 7892 MiB
+    09:49:46..09:50:02  15.6 s: others together 0.108 core; other VM 1 0.011 core 523 MiB; other VM 2 0.009 core 439 MiB; other VM 3 0.088 core 2120 MiB; mf-fork-filesystems 1.979 core 7895 MiB
+    09:50:02..09:50:17  15.9 s: others together 0.094 core; other VM 1 0.008 core 523 MiB; other VM 2 0.009 core 439 MiB; other VM 3 0.077 core 2121 MiB; mf-fork-filesystems 1.509 core 7818 MiB
+    09:50:17..09:50:33  15.7 s: others together 0.108 core; other VM 1 0.009 core 523 MiB; other VM 2 0.008 core 439 MiB; other VM 3 0.091 core 2122 MiB; mf-fork-filesystems 1.811 core 7832 MiB
+    09:50:33..09:50:49  15.6 s: others together 0.093 core; other VM 1 0.010 core 523 MiB; other VM 2 0.010 core 439 MiB; other VM 3 0.074 core 2122 MiB; mf-fork-filesystems 1.919 core 7813 MiB
+    09:50:49..09:51:04  15.7 s: others together 0.111 core; other VM 1 0.008 core 523 MiB; other VM 2 0.010 core 439 MiB; other VM 3 0.093 core 2122 MiB; mf-fork-filesystems 2.830 core 7815 MiB
+    09:51:04..09:51:20  15.7 s: others together 0.094 core; other VM 1 0.008 core 522 MiB; other VM 2 0.008 core 439 MiB; other VM 3 0.079 core 2110 MiB; mf-fork-filesystems 1.480 core 7750 MiB
+    09:51:20..09:51:36  15.7 s: others together 0.107 core; other VM 1 0.008 core 522 MiB; other VM 2 0.009 core 439 MiB; other VM 3 0.090 core 2110 MiB; mf-fork-filesystems 1.617 core 7750 MiB
+    09:51:36..09:51:51  15.5 s: others together 0.105 core; other VM 1 0.008 core 522 MiB; other VM 2 0.008 core 439 MiB; other VM 3 0.089 core 2111 MiB; mf-fork-filesystems 2.005 core 7754 MiB
+    09:51:51..09:52:07  15.7 s: others together 0.097 core; other VM 1 0.009 core 425 MiB; other VM 2 0.010 core 350 MiB; other VM 3 0.078 core 2081 MiB; mf-fork-filesystems 2.188 core 7755 MiB
+    09:52:07..09:52:23  15.6 s: others together 0.105 core; other VM 1 0.008 core 434 MiB; other VM 2 0.008 core 360 MiB; other VM 3 0.088 core 2082 MiB; mf-fork-filesystems 1.185 core 7755 MiB
+    09:52:23..09:52:38  15.5 s: others together 0.093 core; other VM 1 0.009 core 435 MiB; other VM 2 0.008 core 360 MiB; other VM 3 0.076 core 2084 MiB; mf-fork-filesystems 1.557 core 7755 MiB
+    09:52:38..09:52:54  15.5 s: others together 0.109 core; other VM 1 0.008 core 422 MiB; other VM 2 0.008 core 349 MiB; other VM 3 0.093 core 2060 MiB; mf-fork-filesystems 1.503 core 7755 MiB
+    09:52:54..09:53:09  15.7 s: others together 0.089 core; other VM 1 0.008 core 422 MiB; other VM 2 0.008 core 349 MiB; other VM 3 0.073 core 2061 MiB; mf-fork-filesystems 1.320 core 7755 MiB
+    09:53:09..09:53:25  15.6 s: others together 0.106 core; other VM 1 0.008 core 421 MiB; other VM 2 0.008 core 348 MiB; other VM 3 0.089 core 1997 MiB; mf-fork-filesystems 1.720 core 7755 MiB
+    09:53:25..09:53:41  15.7 s: others together 0.093 core; other VM 1 0.009 core 423 MiB; other VM 2 0.009 core 347 MiB; other VM 3 0.075 core 1961 MiB; mf-fork-filesystems 2.355 core 7758 MiB
+    09:53:41..09:53:56  15.6 s: others together 0.114 core; other VM 1 0.008 core 423 MiB; other VM 2 0.009 core 347 MiB; other VM 3 0.096 core 1965 MiB; mf-fork-filesystems 2.009 core 7759 MiB
+    09:53:56..09:54:12  15.7 s: others together 0.105 core; other VM 1 0.008 core 423 MiB; other VM 2 0.006 core 347 MiB; other VM 3 0.091 core 1969 MiB; mf-fork-filesystems 1.599 core 7759 MiB
+    09:54:12..09:54:27  15.5 s: others together 0.093 core; other VM 1 0.010 core 404 MiB; other VM 2 0.008 core 329 MiB; other VM 3 0.075 core 1943 MiB; mf-fork-filesystems 1.770 core 7765 MiB
+    09:54:27..09:54:43  15.7 s: others together 0.109 core; other VM 1 0.009 core 363 MiB; other VM 2 0.008 core 319 MiB; other VM 3 0.091 core 1855 MiB; mf-fork-filesystems 2.588 core 7765 MiB
+    09:54:43..09:54:59  15.7 s: others together 0.092 core; other VM 1 0.010 core 363 MiB; other VM 2 0.008 core 319 MiB; other VM 3 0.075 core 1858 MiB; mf-fork-filesystems 1.347 core 7768 MiB
+    09:54:59..09:55:15  15.8 s: others together 0.105 core; other VM 1 0.006 core 349 MiB; other VM 2 0.007 core 302 MiB; other VM 3 0.091 core 1845 MiB; mf-fork-filesystems 1.536 core 7768 MiB
+    09:55:15..09:55:30  15.8 s: others together 0.090 core; other VM 1 0.009 core 348 MiB; other VM 2 0.008 core 301 MiB; other VM 3 0.074 core 1836 MiB; mf-fork-filesystems 1.880 core 7772 MiB
+    09:55:30..09:55:46  15.8 s: others together 0.110 core; other VM 1 0.008 core 250 MiB; other VM 2 0.010 core 266 MiB; other VM 3 0.092 core 1786 MiB; mf-fork-filesystems 2.518 core 7774 MiB
+    09:55:46..09:56:02  16.0 s: others together 0.113 core; other VM 1 0.011 core 251 MiB; other VM 2 0.008 core 266 MiB; other VM 3 0.094 core 1789 MiB; mf-fork-filesystems 1.361 core 7775 MiB
+    09:56:02..09:56:18  15.5 s: others together 0.092 core; other VM 1 0.006 core 251 MiB; other VM 2 0.009 core 269 MiB; other VM 3 0.077 core 1794 MiB; mf-fork-filesystems 1.657 core 7775 MiB
+    09:56:18..09:56:33  15.6 s: others together 0.116 core; other VM 1 0.009 core 250 MiB; other VM 2 0.008 core 267 MiB; other VM 3 0.099 core 1787 MiB; mf-fork-filesystems 1.382 core 7776 MiB
+    09:56:33..09:56:49  16.0 s: others together 0.094 core; other VM 1 0.009 core 250 MiB; other VM 2 0.009 core 268 MiB; other VM 3 0.076 core 1790 MiB; mf-fork-filesystems 2.302 core 7776 MiB
+    09:56:49..09:57:05  15.7 s: others together 0.105 core; other VM 1 0.007 core 249 MiB; other VM 2 0.009 core 256 MiB; other VM 3 0.089 core 1788 MiB; mf-fork-filesystems 1.296 core 7776 MiB
+    09:57:05..09:57:21  15.5 s: others together 0.097 core; other VM 1 0.008 core 249 MiB; other VM 2 0.010 core 257 MiB; other VM 3 0.078 core 1791 MiB; mf-fork-filesystems 2.127 core 7776 MiB
+    09:57:21..09:57:36  15.5 s: others together 0.126 core; other VM 1 0.014 core 348 MiB; other VM 2 0.015 core 337 MiB; other VM 3 0.097 core 1817 MiB; mf-fork-filesystems 2.051 core 7776 MiB
+    09:57:36..09:57:52  16.0 s: others together 0.110 core; other VM 1 0.010 core 348 MiB; other VM 2 0.009 core 337 MiB; other VM 3 0.091 core 1805 MiB; mf-fork-filesystems 1.663 core 7776 MiB
+    09:57:52..09:58:08  15.6 s: others together 0.100 core; other VM 1 0.011 core 348 MiB; other VM 2 0.010 core 337 MiB; other VM 3 0.079 core 1800 MiB; mf-fork-filesystems 1.991 core 7777 MiB
+    09:58:08..09:58:23  15.6 s: others together 0.110 core; other VM 1 0.008 core 349 MiB; other VM 2 0.008 core 337 MiB; other VM 3 0.093 core 1805 MiB; mf-fork-filesystems 2.115 core 7778 MiB
+    09:58:23..09:58:39  15.7 s: others together 0.094 core; other VM 1 0.010 core 349 MiB; other VM 2 0.008 core 338 MiB; other VM 3 0.077 core 1807 MiB; mf-fork-filesystems 1.944 core 7778 MiB
+    09:58:39..09:58:54  15.5 s: others together 0.109 core; other VM 1 0.009 core 350 MiB; other VM 2 0.010 core 338 MiB; other VM 3 0.091 core 1811 MiB; mf-fork-filesystems 2.093 core 7778 MiB
+    09:58:54..09:59:11  16.2 s: others together 0.094 core; other VM 1 0.010 core 350 MiB; other VM 2 0.008 core 337 MiB; other VM 3 0.076 core 1802 MiB; mf-fork-filesystems 2.105 core 7778 MiB
+    09:59:11..09:59:27  15.9 s: others together 0.108 core; other VM 1 0.008 core 350 MiB; other VM 2 0.009 core 337 MiB; other VM 3 0.090 core 1805 MiB; mf-fork-filesystems 1.124 core 7779 MiB
+    09:59:27..09:59:42  15.7 s: others together 0.109 core; other VM 1 0.009 core 350 MiB; other VM 2 0.009 core 337 MiB; other VM 3 0.092 core 1808 MiB; mf-fork-filesystems 1.662 core 7779 MiB
+    09:59:42..09:59:58  15.7 s: others together 0.097 core; other VM 1 0.013 core 350 MiB; other VM 2 0.010 core 337 MiB; other VM 3 0.075 core 1810 MiB; mf-fork-filesystems 1.507 core 7780 MiB
+    09:59:58..10:00:14  15.8 s: others together 0.114 core; other VM 1 0.008 core 350 MiB; other VM 2 0.008 core 337 MiB; other VM 3 0.098 core 1813 MiB; mf-fork-filesystems 1.457 core 7780 MiB
+    10:00:14..10:00:29  15.6 s: others together 0.098 core; other VM 1 0.009 core 350 MiB; other VM 2 0.010 core 334 MiB; other VM 3 0.079 core 1791 MiB; mf-fork-filesystems 1.936 core 7780 MiB
+    10:00:29..10:00:45  15.8 s: others together 0.107 core; other VM 1 0.009 core 350 MiB; other VM 2 0.009 core 335 MiB; other VM 3 0.088 core 1794 MiB; mf-fork-filesystems 1.742 core 7780 MiB
+    10:00:45..10:01:01  15.5 s: others together 0.106 core; other VM 1 0.009 core 350 MiB; other VM 2 0.008 core 335 MiB; other VM 3 0.089 core 1798 MiB; mf-fork-filesystems 1.231 core 7780 MiB
+    10:01:01..10:01:16  15.6 s: others together 0.110 core; other VM 1 0.008 core 346 MiB; other VM 2 0.009 core 322 MiB; other VM 3 0.094 core 1742 MiB; mf-fork-filesystems 2.299 core 7780 MiB
+    10:01:16..10:01:32  15.6 s: others together 0.111 core; other VM 1 0.010 core 346 MiB; other VM 2 0.007 core 322 MiB; other VM 3 0.094 core 1747 MiB; mf-fork-filesystems 1.595 core 7781 MiB
+    10:01:32..10:01:47  15.6 s: others together 0.093 core; other VM 1 0.007 core 346 MiB; other VM 2 0.008 core 322 MiB; other VM 3 0.077 core 1754 MiB; mf-fork-filesystems 1.684 core 7781 MiB
+    10:01:47..10:02:03  15.6 s: others together 0.110 core; other VM 1 0.011 core 343 MiB; other VM 2 0.009 core 316 MiB; other VM 3 0.090 core 1734 MiB; mf-fork-filesystems 1.410 core 7781 MiB
+    10:02:03..10:02:19  15.6 s: others together 0.093 core; other VM 1 0.008 core 344 MiB; other VM 2 0.010 core 316 MiB; other VM 3 0.075 core 1739 MiB; mf-fork-filesystems 2.020 core 7780 MiB
+    10:02:19..10:02:34  15.5 s: others together 0.112 core; other VM 1 0.008 core 323 MiB; other VM 2 0.009 core 280 MiB; other VM 3 0.095 core 1716 MiB; mf-fork-filesystems 1.535 core 7780 MiB
+    10:02:34..10:02:50  16.0 s: others together 0.094 core; other VM 1 0.009 core 325 MiB; other VM 2 0.010 core 296 MiB; other VM 3 0.074 core 1731 MiB; mf-fork-filesystems 1.497 core 7780 MiB
+    10:02:50..10:03:06  15.5 s: others together 0.113 core; other VM 1 0.008 core 326 MiB; other VM 2 0.008 core 296 MiB; other VM 3 0.096 core 1739 MiB; mf-fork-filesystems 2.124 core 7780 MiB
+    10:03:06..10:03:21  15.6 s: others together 0.104 core; other VM 1 0.008 core 327 MiB; other VM 2 0.007 core 296 MiB; other VM 3 0.089 core 1743 MiB; mf-fork-filesystems 1.485 core 7780 MiB
+    10:03:21..10:03:37  15.5 s: others together 0.097 core; other VM 1 0.008 core 327 MiB; other VM 2 0.012 core 311 MiB; other VM 3 0.077 core 1748 MiB; mf-fork-filesystems 2.281 core 7780 MiB
+    10:03:37..10:03:53  15.7 s: others together 0.109 core; other VM 1 0.009 core 260 MiB; other VM 2 0.008 core 311 MiB; other VM 3 0.092 core 1763 MiB; mf-fork-filesystems 1.985 core 7781 MiB
+    10:03:53..10:04:08  15.9 s: others together 0.104 core; other VM 1 0.013 core 344 MiB; other VM 2 0.011 core 311 MiB; other VM 3 0.080 core 1763 MiB; mf-fork-filesystems 1.236 core 7781 MiB
+    10:04:08..10:04:24  15.6 s: others together 0.106 core; other VM 1 0.008 core 345 MiB; other VM 2 0.008 core 311 MiB; other VM 3 0.090 core 1769 MiB; mf-fork-filesystems 1.282 core 7781 MiB
+    10:04:24..10:04:44  19.8 s: others together 0.103 core; other VM 1 0.007 core 344 MiB; other VM 2 0.008 core 306 MiB; other VM 3 0.088 core 1752 MiB; mf-fork-filesystems 1.219 core 7781 MiB
+    10:04:44..10:05:00  15.9 s: others together 0.092 core; other VM 1 0.009 core 344 MiB; other VM 2 0.007 core 306 MiB; other VM 3 0.075 core 1755 MiB; mf-fork-filesystems 1.116 core 7781 MiB
+    10:05:00..10:05:16  15.8 s: others together 0.110 core; other VM 1 0.007 core 344 MiB; other VM 2 0.010 core 306 MiB; other VM 3 0.093 core 1759 MiB; mf-fork-filesystems 2.431 core 7781 MiB
+    10:05:16..10:05:35  19.1 s: others together 0.106 core; other VM 1 0.008 core 344 MiB; other VM 2 0.009 core 306 MiB; other VM 3 0.089 core 1764 MiB; mf-fork-filesystems 1.572 core 7734 MiB
+    10:05:35..10:05:50  15.7 s: others together 0.088 core; other VM 1 0.009 core 344 MiB; other VM 2 0.008 core 306 MiB; other VM 3 0.071 core 1770 MiB; mf-fork-filesystems 1.726 core 7734 MiB
+    10:05:50..10:06:09  18.8 s: others together 0.113 core; other VM 1 0.011 core 345 MiB; other VM 2 0.009 core 306 MiB; other VM 3 0.093 core 1777 MiB; mf-fork-filesystems 1.525 core 7722 MiB
+    10:06:09..10:06:25  15.9 s: others together 0.107 core; other VM 1 0.008 core 345 MiB; other VM 2 0.009 core 306 MiB; other VM 3 0.090 core 1781 MiB; mf-fork-filesystems 1.502 core 7722 MiB
+    10:06:25..10:06:41  15.5 s: others together 0.091 core; other VM 1 0.007 core 345 MiB; other VM 2 0.007 core 307 MiB; other VM 3 0.077 core 1784 MiB; mf-fork-filesystems 1.550 core 7722 MiB
+    10:06:41..10:06:56  15.7 s: others together 0.106 core; other VM 1 0.008 core 345 MiB; other VM 2 0.010 core 307 MiB; other VM 3 0.089 core 1787 MiB; mf-fork-filesystems 2.189 core 7700 MiB
+    10:06:56..10:07:12  15.7 s: others together 0.111 core; other VM 1 0.009 core 345 MiB; other VM 2 0.008 core 307 MiB; other VM 3 0.094 core 1789 MiB; mf-fork-filesystems 2.176 core 7643 MiB
+    10:07:12..10:07:28  15.6 s: others together 0.095 core; other VM 1 0.009 core 345 MiB; other VM 2 0.010 core 309 MiB; other VM 3 0.077 core 1790 MiB; mf-fork-filesystems 1.558 core 7666 MiB
+    10:07:28..10:07:44  16.1 s: others together 0.104 core; other VM 1 0.007 core 345 MiB; other VM 2 0.009 core 336 MiB; other VM 3 0.088 core 1794 MiB; mf-fork-filesystems 1.098 core 7666 MiB
+    10:07:44..10:07:59  15.6 s: others together 0.094 core; other VM 1 0.012 core 345 MiB; other VM 2 0.009 core 336 MiB; other VM 3 0.073 core 1797 MiB; mf-fork-filesystems 1.722 core 7666 MiB
+    10:07:59..10:08:15  15.9 s: others together 0.113 core; other VM 1 0.008 core 345 MiB; other VM 2 0.010 core 336 MiB; other VM 3 0.094 core 1802 MiB; mf-fork-filesystems 1.017 core 7677 MiB
+    10:08:15..10:08:31  15.8 s: others together 0.092 core; other VM 1 0.009 core 345 MiB; other VM 2 0.008 core 336 MiB; other VM 3 0.075 core 1805 MiB; mf-fork-filesystems 2.298 core 7677 MiB
+    10:08:31..10:08:46  15.6 s: others together 0.106 core; other VM 1 0.007 core 345 MiB; other VM 2 0.010 core 337 MiB; other VM 3 0.089 core 1809 MiB; mf-fork-filesystems 2.097 core 7685 MiB
+    10:08:46..10:09:02  15.7 s: others together 0.111 core; other VM 1 0.011 core 380 MiB; other VM 2 0.008 core 337 MiB; other VM 3 0.092 core 1812 MiB; mf-fork-filesystems 1.257 core 7681 MiB
+    10:09:02..10:09:18  16.0 s: others together 0.097 core; other VM 1 0.009 core 380 MiB; other VM 2 0.009 core 337 MiB; other VM 3 0.078 core 1814 MiB; mf-fork-filesystems 1.709 core 7686 MiB
+    10:09:18..10:09:34  15.7 s: others together 0.111 core; other VM 1 0.009 core 380 MiB; other VM 2 0.008 core 337 MiB; other VM 3 0.094 core 1817 MiB; mf-fork-filesystems 1.088 core 7687 MiB
+    10:09:34..10:09:49  15.6 s: others together 0.102 core; other VM 1 0.009 core 380 MiB; other VM 2 0.013 core 342 MiB; other VM 3 0.080 core 1820 MiB; mf-fork-filesystems 1.459 core 7649 MiB
+    10:09:49..10:10:05  15.6 s: others together 0.111 core; other VM 1 0.010 core 380 MiB; other VM 2 0.008 core 342 MiB; other VM 3 0.093 core 1822 MiB; mf-fork-filesystems 1.677 core 7650 MiB
+    10:10:05..10:10:24  19.0 s: others together 0.112 core; other VM 1 0.010 core 380 MiB; other VM 2 0.008 core 342 MiB; other VM 3 0.094 core 1823 MiB; mf-fork-filesystems 1.790 core 7633 MiB
+    10:10:24..10:10:40  16.0 s: others together 0.098 core; other VM 1 0.011 core 380 MiB; other VM 2 0.009 core 342 MiB; other VM 3 0.078 core 1828 MiB; mf-fork-filesystems 1.369 core 7633 MiB
+    10:10:40..10:10:56  15.5 s: others together 0.115 core; other VM 1 0.008 core 380 MiB; other VM 2 0.010 core 343 MiB; other VM 3 0.097 core 1831 MiB; mf-fork-filesystems 1.644 core 7635 MiB
+    10:10:56..10:11:11  15.6 s: others together 0.095 core; other VM 1 0.009 core 381 MiB; other VM 2 0.008 core 343 MiB; other VM 3 0.077 core 1833 MiB; mf-fork-filesystems 1.311 core 7636 MiB
+    10:11:11..10:11:27  15.7 s: others together 0.111 core; other VM 1 0.008 core 381 MiB; other VM 2 0.010 core 343 MiB; other VM 3 0.093 core 1836 MiB; mf-fork-filesystems 2.101 core 7637 MiB
+    10:11:27..10:11:42  15.6 s: others together 0.106 core; other VM 1 0.008 core 381 MiB; other VM 2 0.008 core 343 MiB; other VM 3 0.090 core 1838 MiB; mf-fork-filesystems 1.887 core 7640 MiB
+    10:11:42..10:11:58  15.5 s: others together 0.099 core; other VM 1 0.012 core 414 MiB; other VM 2 0.010 core 343 MiB; other VM 3 0.076 core 1840 MiB; mf-fork-filesystems 1.304 core 7640 MiB
+    10:11:58..10:12:13  15.6 s: others together 0.112 core; other VM 1 0.008 core 412 MiB; other VM 2 0.008 core 341 MiB; other VM 3 0.096 core 1836 MiB; mf-fork-filesystems 2.563 core 7641 MiB
+    10:12:13..10:12:29  15.7 s: others together 0.097 core; other VM 1 0.011 core 398 MiB; other VM 2 0.009 core 325 MiB; other VM 3 0.077 core 1794 MiB; mf-fork-filesystems 1.480 core 7638 MiB
+    10:12:29..10:12:45  15.8 s: others together 0.123 core; other VM 1 0.013 core 417 MiB; other VM 2 0.014 core 357 MiB; other VM 3 0.096 core 1801 MiB; mf-fork-filesystems 1.992 core 7638 MiB
+    10:12:45..10:13:01  15.6 s: others together 0.094 core; other VM 1 0.008 core 413 MiB; other VM 2 0.008 core 330 MiB; other VM 3 0.078 core 1774 MiB; mf-fork-filesystems 1.140 core 7638 MiB
+    10:13:01..10:13:16  15.7 s: others together 0.121 core; other VM 1 0.009 core 400 MiB; other VM 2 0.010 core 317 MiB; other VM 3 0.103 core 1749 MiB; mf-fork-filesystems 2.273 core 7638 MiB
+    10:13:16..10:13:32  15.8 s: others together 0.115 core; other VM 1 0.010 core 400 MiB; other VM 2 0.010 core 317 MiB; other VM 3 0.096 core 1752 MiB; mf-fork-filesystems 1.764 core 7640 MiB
+    10:13:32..10:13:48  15.7 s: others together 0.092 core; other VM 1 0.008 core 400 MiB; other VM 2 0.008 core 318 MiB; other VM 3 0.075 core 1755 MiB; mf-fork-filesystems 1.836 core 7640 MiB
+    10:13:48..10:14:04  16.4 s: others together 0.107 core; other VM 1 0.010 core 401 MiB; other VM 2 0.009 core 318 MiB; other VM 3 0.088 core 1759 MiB; mf-fork-filesystems 1.903 core 7646 MiB
+  census verdict: pass
+host sleep entries between start and end (pmset -g log): none

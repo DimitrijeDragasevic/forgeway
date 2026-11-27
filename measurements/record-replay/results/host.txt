@@ -5,10 +5,10 @@ run start 2026-11-24 14:10:32
 run end   2026-11-24 14:28:44
 power at start:
 Now drawing from 'AC Power'
- -InternalBattery-0 (id=22282339)	58%; charging; 1:32 remaining present: true
+ -InternalBattery-0 (id removed)	58%; charging; 1:32 remaining present: true
 power at end:
 Now drawing from 'AC Power'
- -InternalBattery-0 (id=22282339)	75%; charging; 1:04 remaining present: true
+ -InternalBattery-0 (id removed)	75%; charging; 1:04 remaining present: true
 limactl list at start:
 NAME                      STATUS     SSH                VMTYPE    ARCH       CPUS    MEMORY    DISK     DIR
 mf-browser-determinism    Stopped    127.0.0.1:52238    vz        aarch64    4       4GiB      30GiB    ~/.lima/mf-browser-determinism

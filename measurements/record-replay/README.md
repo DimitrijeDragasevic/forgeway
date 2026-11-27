@@ -129,7 +129,13 @@ runs the host side of `run.sh` without a VM, through `RR_TEST_*` variables;
 proves exit 3 for a host sleep inside the run, exit 4 for a bench past its
 limit with its processes gone, exit 3 rather than 4 when both happen, each
 with the output left in staging, and exit 2 before any VM is touched; the two
-first against a control that differs only in that condition and exits 0.
+first against a control that differs only in that condition and exits 0. It also runs `test/pipe_guard.py`,
+which fails on any shell pipeline in this slice's `.sh` files whose last stage
+stops reading early (`| grep -q`, `| grep -m`, `| head`, `| sed q`, `| awk exit`,
+`| read`): under `pipefail` such a pipeline fails with status 141 when the writer
+is still writing after a match. The safe form is `out=$(cmd) && grep -q pat <<<"$out"`; a
+line that is safe on purpose carries `# pipe-ok: <reason>`. It reads only `.sh`
+files, so shell inside other files is not covered.
 
 ## Results
 
@@ -137,12 +143,15 @@ One full run, 2026-11-24 14:10-14:28 host time, on an Apple M4 Max (14 cores,
 36 GiB, macOS 26.6.2, Lima 2.3.0) on mains power, with no host sleep in between
 (`results/host.txt`). No other measurement VM was running at its start or end
 (`limactl list` in `results/host.txt`); other activity on the host was not
-controlled. It was made from the tree committed as cae4746. That `run.sh`
+controlled. Two Colima VMs and Docker Desktop's VM, started days before the run and not
+restarted, were also running; the run's check covered only `mf-*` machines, and
+their load was not recorded. It was made from the tree committed as cae4746. That `run.sh`
 copied the bench's pid file into the output; `results/bench.pid` was deleted
-by hand after the run. The later commits change only where `run.sh` writes the
-pid file, comments, and the owner recorded in
+by hand after the run. Later commits changed no measured behaviour. Among what they
+changed are where `run.sh` writes the pid file, comments, the pipe handling and shellcheck warnings in `run.sh` and `vm/provision.sh` (`3c03136` and `3a5a024`, which also added `test/pipe_guard.py`), and the owner recorded in
 `results/examples/recordings-control-c1.tar.gz`, which was repacked with owner
-0 and no names, every file's content, mode and time unchanged. Raw data:
+0 and no names, every file's content, mode and time unchanged. `git log cae4746..HEAD -- measurements/record-replay`
+lists every commit since the final. Raw data:
 `results/runs.jsonl` (one line per run, 1,278 runs, each
 with its start and end time), condensed in `results/summary.json` and
 `results/summary.md`. The table is `results/summary.md` verbatim:

@@ -1,0 +1,1040 @@
+{
+ "startup": {
+  "locked": {
+   "recordings": 40,
+   "recordings_differing": 35,
+   "recordings_differing_wilson95": [
+    0.7389,
+    0.9454
+   ],
+   "replays": 1000,
+   "differing_replays": 102,
+   "differing_connections": 1263,
+   "labels": {
+    "identical": 898,
+    "thread": 0,
+    "draws": 102,
+    "mixed": 0,
+    "unattributed": 0,
+    "unobserved": 0
+   },
+   "connections": {
+    "order-differs P:m-same P:state-differs S:m-same S:state-differs": 1263,
+    "order-same P:m-same P:state-differs S:m-same S:state-differs": 328,
+    "order-same P:m-same P:state-same S:m-same S:state-same": 14409
+   },
+   "per_recording": {
+    "startup-locked-rec0": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-locked-rec1": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-locked-rec10": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-locked-rec11": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-locked-rec12": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-locked-rec13": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-locked-rec14": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-locked-rec15": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-locked-rec16": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec17": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec18": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-locked-rec19": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-locked-rec2": {
+     "replays": 25,
+     "differing": 6
+    },
+    "startup-locked-rec20": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec21": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-locked-rec22": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec23": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec24": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-locked-rec25": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-locked-rec26": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-locked-rec27": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-locked-rec28": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec29": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec3": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-locked-rec30": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec31": {
+     "replays": 25,
+     "differing": 5
+    },
+    "startup-locked-rec32": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-locked-rec33": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-locked-rec34": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec35": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec36": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-locked-rec37": {
+     "replays": 25,
+     "differing": 21
+    },
+    "startup-locked-rec38": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-locked-rec39": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-locked-rec4": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec5": {
+     "replays": 25,
+     "differing": 5
+    },
+    "startup-locked-rec6": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec7": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-locked-rec8": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-locked-rec9": {
+     "replays": 25,
+     "differing": 1
+    }
+   },
+   "parameter_orders": 5,
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "observed": {
+   "recordings": 40,
+   "recordings_differing": 37,
+   "recordings_differing_wilson95": [
+    0.8014,
+    0.9742
+   ],
+   "replays": 1000,
+   "differing_replays": 168,
+   "differing_connections": 2052,
+   "labels": {
+    "identical": 832,
+    "thread": 5,
+    "draws": 163,
+    "mixed": 0,
+    "unattributed": 0,
+    "unobserved": 0
+   },
+   "connections": {
+    "order-differs P:m-differs P:state-differs S:m-differs S:state-differs": 49,
+    "order-differs P:m-same P:state-differs S:m-same S:state-differs": 2000,
+    "order-differs P:m-same P:state-same S:m-differs S:state-differs": 3,
+    "order-same P:m-differs P:state-differs S:m-differs S:state-differs": 26,
+    "order-same P:m-same P:state-differs S:m-differs S:state-differs": 1,
+    "order-same P:m-same P:state-differs S:m-same S:state-differs": 608,
+    "order-same P:m-same P:state-same S:m-same S:state-same": 13313
+   },
+   "per_recording": {
+    "startup-observed-rec0": {
+     "replays": 25,
+     "differing": 24
+    },
+    "startup-observed-rec1": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-observed-rec10": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-observed-rec11": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-observed-rec12": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-observed-rec13": {
+     "replays": 25,
+     "differing": 5
+    },
+    "startup-observed-rec14": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-observed-rec15": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-observed-rec16": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-observed-rec17": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-observed-rec18": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-observed-rec19": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-observed-rec2": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-observed-rec20": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-observed-rec21": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-observed-rec22": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-observed-rec23": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-observed-rec24": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-observed-rec25": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-observed-rec26": {
+     "replays": 25,
+     "differing": 22
+    },
+    "startup-observed-rec27": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-observed-rec28": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-observed-rec29": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-observed-rec3": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-observed-rec30": {
+     "replays": 25,
+     "differing": 6
+    },
+    "startup-observed-rec31": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-observed-rec32": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-observed-rec33": {
+     "replays": 25,
+     "differing": 5
+    },
+    "startup-observed-rec34": {
+     "replays": 25,
+     "differing": 6
+    },
+    "startup-observed-rec35": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-observed-rec36": {
+     "replays": 25,
+     "differing": 5
+    },
+    "startup-observed-rec37": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-observed-rec38": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-observed-rec39": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-observed-rec4": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-observed-rec5": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-observed-rec6": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-observed-rec7": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-observed-rec8": {
+     "replays": 25,
+     "differing": 25
+    },
+    "startup-observed-rec9": {
+     "replays": 25,
+     "differing": 1
+    }
+   },
+   "parameter_orders": 5,
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "plain": {
+   "recordings": 40,
+   "recordings_differing": 38,
+   "recordings_differing_wilson95": [
+    0.835,
+    0.9862
+   ],
+   "replays": 1000,
+   "differing_replays": 208,
+   "differing_connections": 2481,
+   "labels": {
+    "identical": 792,
+    "thread": 0,
+    "draws": 0,
+    "mixed": 0,
+    "unattributed": 0,
+    "unobserved": 208
+   },
+   "connections": {},
+   "per_recording": {
+    "startup-plain-rec0": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-plain-rec1": {
+     "replays": 25,
+     "differing": 6
+    },
+    "startup-plain-rec10": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-plain-rec11": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-plain-rec12": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-plain-rec13": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec14": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-plain-rec15": {
+     "replays": 25,
+     "differing": 6
+    },
+    "startup-plain-rec16": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec17": {
+     "replays": 25,
+     "differing": 6
+    },
+    "startup-plain-rec18": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-plain-rec19": {
+     "replays": 25,
+     "differing": 25
+    },
+    "startup-plain-rec2": {
+     "replays": 25,
+     "differing": 5
+    },
+    "startup-plain-rec20": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-plain-rec21": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec22": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec23": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-plain-rec24": {
+     "replays": 25,
+     "differing": 23
+    },
+    "startup-plain-rec25": {
+     "replays": 25,
+     "differing": 0
+    },
+    "startup-plain-rec26": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-plain-rec27": {
+     "replays": 25,
+     "differing": 5
+    },
+    "startup-plain-rec28": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec29": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-plain-rec3": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-plain-rec30": {
+     "replays": 25,
+     "differing": 25
+    },
+    "startup-plain-rec31": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec32": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-plain-rec33": {
+     "replays": 25,
+     "differing": 23
+    },
+    "startup-plain-rec34": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec35": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-plain-rec36": {
+     "replays": 25,
+     "differing": 3
+    },
+    "startup-plain-rec37": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec38": {
+     "replays": 25,
+     "differing": 21
+    },
+    "startup-plain-rec39": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec4": {
+     "replays": 25,
+     "differing": 1
+    },
+    "startup-plain-rec5": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-plain-rec6": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec7": {
+     "replays": 25,
+     "differing": 4
+    },
+    "startup-plain-rec8": {
+     "replays": 25,
+     "differing": 2
+    },
+    "startup-plain-rec9": {
+     "replays": 25,
+     "differing": 2
+    }
+   },
+   "parameter_orders": 5,
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ "load": {
+  "global-c16": {
+   "replays": 50,
+   "identical": 0,
+   "differing_requests": [
+    996,
+    998,
+    999
+   ],
+   "status_differs": 0,
+   "creates": 35600,
+   "creates_same_except_seq": 45,
+   "create_fields": {
+    "seq": {
+     "same": 534,
+     "changed": 0,
+     "moved": 35066,
+     "new": 0
+    },
+    "order_id": {
+     "same": 544,
+     "changed": 0,
+     "moved": 35056,
+     "new": 0
+    },
+    "customer": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "item": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "qty": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "warehouse": {
+     "same": 7564,
+     "changed": 28036,
+     "moved": 0,
+     "new": 0
+    },
+    "quote_id": {
+     "same": 738,
+     "changed": 0,
+     "moved": 34862,
+     "new": 0
+    },
+    "unit_cents": {
+     "same": 779,
+     "changed": 0,
+     "moved": 34821,
+     "new": 0
+    },
+    "total_cents": {
+     "same": 779,
+     "changed": 0,
+     "moved": 13948,
+     "new": 20873
+    },
+    "created_at": {
+     "same": 252,
+     "changed": 0,
+     "moved": 14607,
+     "new": 20741
+    },
+    "quoted_at": {
+     "same": 738,
+     "changed": 0,
+     "moved": 34862,
+     "new": 0
+    }
+   },
+   "recent_differs": 9869,
+   "stats_differs": 4449,
+   "db_identical": 0,
+   "db_identical_except_seq": 0,
+   "in_flight": [
+    16,
+    16,
+    16
+   ],
+   "service_in_flight": [
+    16,
+    16,
+    16
+   ],
+   "keyed_reads": [
+    0,
+    0,
+    0
+   ],
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "keyed-c1": {
+   "replays": 50,
+   "identical": 50,
+   "differing_requests": [
+    0,
+    0,
+    0
+   ],
+   "status_differs": 0,
+   "creates": 35600,
+   "creates_same_except_seq": 35600,
+   "create_fields": {
+    "seq": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "order_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "customer": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "item": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "qty": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "warehouse": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quote_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "unit_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "total_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "created_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quoted_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    }
+   },
+   "recent_differs": 0,
+   "stats_differs": 0,
+   "db_identical": 50,
+   "db_identical_except_seq": 50,
+   "in_flight": [
+    1,
+    1,
+    1
+   ],
+   "service_in_flight": [
+    1,
+    1,
+    1
+   ],
+   "keyed_reads": [
+    2424,
+    2424,
+    2424
+   ],
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "keyed-c16": {
+   "replays": 50,
+   "identical": 0,
+   "differing_requests": [
+    989,
+    996,
+    999
+   ],
+   "status_differs": 0,
+   "creates": 35600,
+   "creates_same_except_seq": 7659,
+   "create_fields": {
+    "seq": {
+     "same": 506,
+     "changed": 0,
+     "moved": 35094,
+     "new": 0
+    },
+    "order_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "customer": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "item": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "qty": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "warehouse": {
+     "same": 7659,
+     "changed": 27941,
+     "moved": 0,
+     "new": 0
+    },
+    "quote_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "unit_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "total_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "created_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quoted_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    }
+   },
+   "recent_differs": 9863,
+   "stats_differs": 4450,
+   "db_identical": 0,
+   "db_identical_except_seq": 0,
+   "in_flight": [
+    16,
+    16,
+    16
+   ],
+   "service_in_flight": [
+    16,
+    16,
+    16
+   ],
+   "keyed_reads": [
+    2424,
+    2424,
+    2424
+   ],
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  },
+  "keyed-c16-system": {
+   "replays": 50,
+   "identical": 0,
+   "differing_requests": [
+    979,
+    987,
+    997
+   ],
+   "status_differs": 0,
+   "creates": 35600,
+   "creates_same_except_seq": 35600,
+   "create_fields": {
+    "seq": {
+     "same": 553,
+     "changed": 0,
+     "moved": 35047,
+     "new": 0
+    },
+    "order_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "customer": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "item": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "qty": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "warehouse": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quote_id": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "unit_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "total_cents": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "created_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    },
+    "quoted_at": {
+     "same": 35600,
+     "changed": 0,
+     "moved": 0,
+     "new": 0
+    }
+   },
+   "recent_differs": 9873,
+   "stats_differs": 4450,
+   "db_identical": 0,
+   "db_identical_except_seq": 50,
+   "in_flight": [
+    16,
+    16,
+    16
+   ],
+   "service_in_flight": [
+    16,
+    16,
+    16
+   ],
+   "keyed_reads": [
+    3515,
+    3559,
+    3559
+   ],
+   "unread_wall": [
+    0,
+    0,
+    0
+   ],
+   "unread_random": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ "parameters": {
+  "startup_recs": 40,
+  "startup_replays": 25,
+  "load_recs": 2,
+  "load_replays": 25,
+  "load_n": 1000
+ }
+}

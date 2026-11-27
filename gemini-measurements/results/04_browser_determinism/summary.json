@@ -1,0 +1,1097 @@
+{
+  "meta": {
+    "slice": "04_browser_determinism",
+    "quick": false,
+    "runs_per_cell": 50,
+    "total_runs": 1750,
+    "duration_sec": 208.07
+  },
+  "checks_failed": 0,
+  "table": [
+    {
+      "page": "race",
+      "mode": "M1_live",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "console": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "race",
+      "mode": "M2_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      },
+      "dom": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      },
+      "requests": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      },
+      "console": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      },
+      "all_four": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      }
+    },
+    {
+      "page": "race",
+      "mode": "M3_ordered",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "race",
+      "mode": "M4_injected",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "race",
+      "mode": "M5_vtime_frames",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "race",
+      "mode": "M6_full",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "race",
+      "mode": "M6_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      },
+      "dom": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      },
+      "requests": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      },
+      "console": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      },
+      "all_four": {
+        "match_run0": 46,
+        "largest_group": 46,
+        "distinct": 5
+      }
+    },
+    {
+      "page": "random",
+      "mode": "M1_live",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "random",
+      "mode": "M2_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "random",
+      "mode": "M3_ordered",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "random",
+      "mode": "M4_injected",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "random",
+      "mode": "M5_vtime_frames",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "random",
+      "mode": "M6_full",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "random",
+      "mode": "M6_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "spa",
+      "mode": "M1_live",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "spa",
+      "mode": "M2_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "spa",
+      "mode": "M3_ordered",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "spa",
+      "mode": "M4_injected",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "spa",
+      "mode": "M5_vtime_frames",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "spa",
+      "mode": "M6_full",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "spa",
+      "mode": "M6_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "static",
+      "mode": "M1_live",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "static",
+      "mode": "M2_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "static",
+      "mode": "M3_ordered",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "static",
+      "mode": "M4_injected",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "static",
+      "mode": "M5_vtime_frames",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "static",
+      "mode": "M6_full",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "static",
+      "mode": "M6_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      }
+    },
+    {
+      "page": "timers",
+      "mode": "M1_live",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "timers",
+      "mode": "M2_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "timers",
+      "mode": "M3_ordered",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "dom": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 1,
+        "distinct": 50
+      }
+    },
+    {
+      "page": "timers",
+      "mode": "M4_injected",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 5,
+        "largest_group": 11,
+        "distinct": 10
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 5,
+        "largest_group": 11,
+        "distinct": 10
+      }
+    },
+    {
+      "page": "timers",
+      "mode": "M5_vtime_frames",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 3,
+        "distinct": 43
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 3,
+        "distinct": 43
+      }
+    },
+    {
+      "page": "timers",
+      "mode": "M6_full",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 2,
+        "distinct": 43
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 2,
+        "distinct": 43
+      }
+    },
+    {
+      "page": "timers",
+      "mode": "M6_har",
+      "runs": 50,
+      "failed": 0,
+      "screenshot": {
+        "match_run0": 1,
+        "largest_group": 2,
+        "distinct": 48
+      },
+      "dom": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "requests": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "console": {
+        "match_run0": 50,
+        "largest_group": 50,
+        "distinct": 1
+      },
+      "all_four": {
+        "match_run0": 1,
+        "largest_group": 2,
+        "distinct": 48
+      }
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+host: Apple M4 Max, 14 CPUs, 36 GiB
+host OS: macOS 26.6.2 (Darwin 25.6.0)
+lima: limactl version 2.3.0
+run start 2026-11-27 10:51:11
+run end   2026-11-27 10:54:20
+source commit: 68db5710bba6c1b9de8a761961b63da42f35d85a
+uncommitted changes under replay-concurrency/ and in ../lib/vm-census.sh at start: 0
+source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): 8f16e3a89fed45ce983427c6b692b4be4acaf90dd4ef0bb56213e4e9a50db381
+census helper ../lib/vm-census.sh (not in the source hash): SHA-256 389e3222da4c5444027526b700436f2aa0fc48f3b1e152bfaffef98abe03cfdd
+guest hash before the bench: 8f16e3a89fed45ce983427c6b692b4be4acaf90dd4ef0bb56213e4e9a50db381
+guest hash after the bench:  8f16e3a89fed45ce983427c6b692b4be4acaf90dd4ef0bb56213e4e9a50db381
+power at start:
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id removed)	100%; charged; 0:00 remaining present: true
+power at end:
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id removed)	100%; charged; 0:00 remaining present: true
+Lima machines at start:
+mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+mf-real-app-b Stopped vz aarch64 cpus=4 memory=12884901888
+mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+mf-replay-concurrency Running vz aarch64 cpus=4 memory=4294967296
+mf-restore-load Stopped vz aarch64 cpus=4 memory=4294967296
+mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-load-2 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-load-3 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+other Lima machines (not named mf-*): 2, of which 0 Running
+Lima machines at end:
+mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+mf-real-app-b Stopped vz aarch64 cpus=4 memory=12884901888
+mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+mf-replay-concurrency Running vz aarch64 cpus=4 memory=4294967296
+mf-restore-load Stopped vz aarch64 cpus=4 memory=4294967296
+mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-load-2 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-load-3 Stopped vz aarch64 cpus=4 memory=1073741824
+mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+other Lima machines (not named mf-*): 2, of which 0 Running
+virtual machines on the host (Virtualization.framework processes; read-only census by the measurements lib vm-census.sh):
+  limit for the other VMs together: 0.25 core, averaged over each sample interval of at least 10 s
+  samples: 15 (0 failed), 2026-11-27 10:51:02 to 2026-11-27 10:54:20
+  at the start: other VM 1 started 2026-11-13 14:33:54, other VM 2 started 2026-11-13 15:51:38, other VM 3 started 2026-11-18 13:15:44
+  new since the start (not the own VM): none
+  other VMs together: highest 0.114 core (10:52:30..10:52:46), mean 0.104 core over 198 s
+  per interval: core = CPU seconds per second, RSS in MiB at the interval end
+    10:51:02..10:51:12  10.2 s: others together 0.112 core; other VM 1 0.011 core 506 MiB; other VM 2 0.010 core 369 MiB; other VM 3 0.092 core 1961 MiB
+    10:51:12..10:51:28  15.5 s: others together 0.090 core; other VM 1 0.009 core 506 MiB; other VM 2 0.008 core 369 MiB; other VM 3 0.073 core 1962 MiB; mf-replay-concurrency 1.048 core 1752 MiB
+    10:51:28..10:51:43  15.6 s: others together 0.107 core; other VM 1 0.009 core 506 MiB; other VM 2 0.009 core 369 MiB; other VM 3 0.089 core 1962 MiB; mf-replay-concurrency 1.119 core 1816 MiB
+    10:51:43..10:51:59  15.6 s: others together 0.092 core; other VM 1 0.010 core 506 MiB; other VM 2 0.010 core 369 MiB; other VM 3 0.072 core 1963 MiB; mf-replay-concurrency 1.117 core 1913 MiB
+    10:51:59..10:52:14  15.6 s: others together 0.112 core; other VM 1 0.008 core 506 MiB; other VM 2 0.010 core 369 MiB; other VM 3 0.094 core 1964 MiB; mf-replay-concurrency 1.245 core 1999 MiB
+    10:52:14..10:52:30  15.6 s: others together 0.093 core; other VM 1 0.008 core 506 MiB; other VM 2 0.008 core 369 MiB; other VM 3 0.077 core 1965 MiB; mf-replay-concurrency 1.275 core 2073 MiB
+    10:52:30..10:52:46  15.5 s: others together 0.114 core; other VM 1 0.010 core 507 MiB; other VM 2 0.010 core 370 MiB; other VM 3 0.093 core 1965 MiB; mf-replay-concurrency 1.308 core 2118 MiB
+    10:52:46..10:53:01  15.6 s: others together 0.097 core; other VM 1 0.009 core 507 MiB; other VM 2 0.010 core 370 MiB; other VM 3 0.078 core 1967 MiB; mf-replay-concurrency 1.328 core 2186 MiB
+    10:53:01..10:53:17  15.6 s: others together 0.111 core; other VM 1 0.009 core 507 MiB; other VM 2 0.010 core 370 MiB; other VM 3 0.092 core 1967 MiB; mf-replay-concurrency 1.289 core 2222 MiB
+    10:53:17..10:53:32  15.5 s: others together 0.108 core; other VM 1 0.009 core 507 MiB; other VM 2 0.008 core 370 MiB; other VM 3 0.091 core 1968 MiB; mf-replay-concurrency 1.317 core 2301 MiB
+    10:53:32..10:53:48  15.6 s: others together 0.099 core; other VM 1 0.011 core 507 MiB; other VM 2 0.011 core 370 MiB; other VM 3 0.077 core 1969 MiB; mf-replay-concurrency 1.346 core 2341 MiB
+    10:53:48..10:54:03  15.5 s: others together 0.109 core; other VM 1 0.010 core 507 MiB; other VM 2 0.008 core 370 MiB; other VM 3 0.091 core 1969 MiB; mf-replay-concurrency 1.351 core 2400 MiB
+    10:54:03..10:54:20  16.3 s: others together 0.111 core; other VM 1 0.012 core 507 MiB; other VM 2 0.013 core 370 MiB; other VM 3 0.086 core 1970 MiB; mf-replay-concurrency 0.101 core 2402 MiB
+  census verdict: pass
+host sleep entries between start and end (pmset -g log): none
