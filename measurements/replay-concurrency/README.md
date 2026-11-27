@@ -337,7 +337,9 @@ that sample behind.
 - The hash check before the bench (exit 5 before anything runs) is exercised
   only in the VM; `test/exits.sh` covers the check after the bench.
 - A user name or zone name inside an archive inside an archive (exit 6 opens
-  one level).
+  one level), or encoded: the recordings keep database and downstream messages
+  in base64, which exit 6 does not decode. That PostgreSQL reports its zone as
+  UTC rests on `bench.py`'s refusal to start otherwise.
 - Setting the guest and PostgreSQL to UTC is exercised only in the VM; the
   offline tests cover the check `bench.py` makes of it.
 - Whether a reconnect within a load run succeeds while its four-tuple is in
