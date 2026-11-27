@@ -4,6 +4,7 @@ aborted
 above
 absent
 ac
+active
 add
 added
 address
@@ -21,6 +22,7 @@ an
 analyzes
 and
 anew
+another
 answer
 answered
 answers
@@ -113,6 +115,7 @@ compose
 compute
 computes
 config
+connected
 connection
 connections
 console
@@ -218,6 +221,7 @@ extensions
 fail
 failed
 failing
+failure
 false
 fault
 fc
@@ -553,6 +557,7 @@ reps
 request
 requested
 requests
+reset
 resident
 resolver
 resource
@@ -667,6 +672,8 @@ succeeded
 such
 sum
 summed
+syn
+system
 systemctl
 table
 tables
@@ -709,6 +716,7 @@ toward
 track
 tracked
 traffic
+transaction
 tree
 trees
 tried
@@ -761,6 +769,8 @@ visits
 vm
 vms
 wait
+waited
+waiting
 wal
 wall
 warm

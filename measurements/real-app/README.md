@@ -1636,10 +1636,17 @@ the restore of the dump, the golden copy and the prepare hook. Then:
 6. **A write.** With two copies up, the session runs once more through the first. The
    tables it changed must be among the tables logging in writes, at least one must
    change, and none of them may change in the source or in the second copy
-   (`write_isolated`).
+   (`write_isolated`). A sign-in whose request fails fails the check
+   (`sign_in_failed` 1, with the error's number) and the phase goes on to the next pair.
 7. **The source still serves.** After each method's copies, the profile's steps run
    against the source with its kept cookies, with no sign-in, and every step must pass
-   (`source_still_serves`).
+   (`source_still_serves`). A request that fails fails the check, and the copies are
+   still removed.
+
+Every HTTP request of stage B ends after 30 s with no answer (`REQUEST_S`), the
+Firecracker API's after 60 s. A request that gets no answer in time, or a broken one,
+fails that session only: the source's sign-in, a copy's page, the write or the source's
+steps. Stage B records it as in [What a copy reports](#what-a-copy-reports) and goes on.
 8. **Cleanup.** Every copy is removed before the next pair: its application server, its forwarder,
    its database or second database server, its microVM, the processes left in its namespace,
    its files, its CRIU images and its namespace. Then nothing may be left: no copy namespace, file tree,
@@ -1737,7 +1744,8 @@ once, as one snapshot of a microVM that runs both.
   init, and `guest/nsfwd.py`), the application's
   built files, and for `fc_both` a snapshot of the golden data directory. Its init
   mounts them, starts PostgreSQL (`fc_both`), relays the microVM's port 3080 to the
-  application and starts the server. A forwarder in the source's
+  application and starts the server; every 2 s it writes one console line of counts
+  (`guest/procstate.py`, read when a session through the microVM fails). A forwarder in the source's
   namespace makes the application answer on the source's address there; for `fc`,
   another one leads the microVM's database connections to the process source's
   server. The source then signs in with the profile's session, like the process
@@ -1841,9 +1849,37 @@ rows, and identical to golden over every column and without the date and time co
 (`read` 0 when the database could not be read). After it, per step (`sign_in_step`):
 the letter, the status and the expected one, whether the step counts items
 (`count_expected`), whether the count matched (`count_matched`, 1 for a step that
-counts none) and whether a capture failed. `summary.md` gives the medians with minimum and maximum per
-pair of server and database method, the server forks' capture, pause and restore,
-the pairs that did not make a copy, and the write tests.
+counts none), whether a capture failed, the step's milliseconds (`ms`, -1 when not
+known) and, for a copy's sign-in, what it was for (`during`: 2 the page, 3 the write).
+
+A session whose request fails (no answer in 30 s, refused, reset, or not HTTP) records,
+with its server, method, repetition and copy where it has them, and `during` (1 the
+source's sign-in, 2 a copy's page, 3 the write, 4 the source's steps):
+
+- `session_failure`: the failed step's letter, `error` (1 no answer in time, 2 refused,
+  3 reset or closed by the peer, 4 another OS error, 5 an answer that is not HTTP), the
+  milliseconds it waited (`waited_ms`) and the steps answered before it (`answered`);
+- `session_answer`, per step answered before it: the letter, the status and the
+  milliseconds;
+- `failure_state`, how the server stood just after, each part ended after 5 s
+  (`PROBE_S`) and recorded as unread (`..._read` 0, counts -1) when it cannot be read:
+  whether its server runs (`server_running`); in its namespace, the application user's
+  processes by state (`namespace_app_running`, `_sleeping`, `_disk_wait`, `_zombie`, `_other`) and the TCP
+  sockets toward the database's port by state, the application's side
+  (`namespace_to_db_ESTABLISHED`, `_SYN_SENT`, `_CLOSE_WAIT`, `_other`) and the
+  database's or a forwarder's side (`namespace_at_db_...`); for a microVM, the same
+  counts from its console's last line (`guest_...`) and how many lines it wrote
+  (`guest_lines`); a fresh connection to the database from that namespace
+  (`probe_connected`, `probe_answered` for an answer to PostgreSQL's SSL request,
+  `probe_ms`, `probe_error` numbered as `error`); and the database's client backends
+  (`db_backends`, `db_active`, `db_idle`, `db_idle_in_transaction`,
+  `db_active_waiting`) with the sessions its server accepted for it (`db_sessions`).
+
+A copy's page whose sign-in is answered but wrong records `failure_state` too. Each
+`isolation` sample has `sign_in_failed`. `summary.md` gives the medians with minimum and
+maximum per pair of server and database method, the server forks' capture, pause and
+restore, the pairs that did not make a copy, the write tests (with the failed sign-ins),
+and the sessions whose request failed (step, error and wait).
 
 ### Its tests
 
@@ -1888,7 +1924,15 @@ run a no-op, a file with autovacuum on refused), the source each server forks,
 from its folder, the fork outside every namespace, the forwarders to the compute's
 port, the copy's database and its reported bytes), a failed fork, the removal of a
 Neon copy and the stop of a Neon source (its own server only), and the leftover counts
-of a copy's compute and branch. The fixed-string vocabulary test also takes the command
+of a copy's compute and branch. For failed sessions (`FailedSessions`) it runs each
+phase with a client that gets no answer or a reset: a write test whose sign-in hangs
+fails `write_isolated` with the copy's state and the forks phase goes on to `fc_both`
+and `neon`; a reset at the source's steps fails `source_still_serves` and the pair is
+removed; a copy's page and a source's sign-in that hang are recorded; and a static test
+fails any client made without `REQUEST_S` (shown to catch one). `FailureState` proves
+procstate's counts, the console's line, the database's activity read and unread, the
+queries' 5 s bound, and the fresh connection against local listeners that answer, hang,
+close or refuse. The fixed-string vocabulary test also takes the command
 of each step of `setup-neon.sh` (what a failed setup reports) and every line
 `net.sh check` prints, the Docker probes included, which run only once the Neon setup
 has built its compute image, and the keys of every set of facts given to a stage B

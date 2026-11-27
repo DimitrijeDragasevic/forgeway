@@ -49,6 +49,7 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -60,6 +61,7 @@ import appdata  # noqa: E402
 import mf  # noqa: E402
 import nouring  # noqa: E402
 import nsfwd  # noqa: E402
+import procstate  # noqa: E402
 import session_http  # noqa: E402
 from mf import Abort, fingerprint, fmt, note, run, say, stats, table_in  # noqa: E402
 
@@ -74,6 +76,8 @@ DEADLINE_S = 120             # from the fork command to the signed-in page
 # that it stays under SIGN_IN_LIMIT, which the run's check reads.
 SIGN_IN_LIMIT = (3, 60.0)
 SIGN_IN_BUDGET = (2, 65.0)
+REQUEST_S = 30               # every HTTP request of stage B: one with no answer in it has failed
+PROBE_S = 5                  # at a failed session, the fresh connection to the database and each query
 APP_USER = "mfapp"           # the application's user, as mf.as_app_user runs it
 MODES_B = {"quick": {"builds": 1, "restores": 2, "reps": 1, "copies": 2},
            "full": {"builds": 1, "restores": 2, "reps": 5, "copies": 3}}
@@ -366,16 +370,182 @@ def rotated(methods, rep):
 
 def step_record(rec):
     """One sign-in step as numbers and its letter only (never a body, header, name or
-    value): the letter, the status and the expected one, whether the step counts items,
-    whether the count matched (1 when it counts none), and whether a capture failed."""
+    value): the letter, the status and the expected one, its time in whole milliseconds
+    (-1 for a step that was not requested), whether the step counts items, whether the
+    count matched (1 when it counts none), and whether a capture failed."""
     def number(v):
         return v if isinstance(v, int) and not isinstance(v, bool) else -1
     step = rec.get("step")
+    ms = rec.get("ms")
     counted = rec.get("expect_items") is not None
     return {"step": step if isinstance(step, str) and re.fullmatch("[A-Z]", step) else None,
             "status": number(rec.get("status")), "expect_status": number(rec.get("expect_status")),
+            "ms": round(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) else -1,
             "count_expected": int(counted), "count_matched": int(not counted or rec.get("items") == rec["expect_items"]),
             "capture_failed": int(bool(rec.get("capture_failed")))}
+
+
+REQUEST_ERRORS = (OSError, http.client.HTTPException)
+# What a session was doing when it failed (`during` in its records).
+DURING = {"source": 1, "page": 2, "write": 3, "steps": 4}
+
+
+def request_error(exc):
+    """How a request failed, as a number: 1 no answer in time, 2 refused, 3 reset or
+    closed by the peer, 4 any other OS error, 5 an answer that is not HTTP."""
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return 1
+    if isinstance(exc, ConnectionRefusedError):
+        return 2
+    if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return 3     # http.client.RemoteDisconnected among them
+    return 4 if isinstance(exc, OSError) else 5
+
+
+def http_client():
+    """The client of every request stage B makes to an application."""
+    return session_http.Client(mf.BASE_URL, timeout=REQUEST_S)
+
+
+class SessionFailed(Exception):
+    """A request of a session got no answer, or a broken one: facts (the step's letter,
+    request_error's number, the milliseconds the step waited, the steps answered before
+    it) and answers, (letter, status, milliseconds) of each of those steps."""
+
+    def __init__(self, facts, answers):
+        super().__init__("a session's request failed")
+        self.facts, self.answers = facts, answers
+
+
+class Traced:
+    """A client as run_session uses it, which keeps each answered step's letter, status
+    and time, and the step under way: between is run_session's. The cookies are the
+    client's."""
+
+    def __init__(self, client):
+        self.client, self.letter, self.t0, self.answers = client, None, None, []
+
+    @property
+    def origin(self):
+        return self.client.origin
+
+    @property
+    def cookies(self):
+        return self.client.cookies
+
+    @cookies.setter
+    def cookies(self, value):
+        self.client.cookies = value
+
+    def between(self, letter, phase):
+        if phase == "before":
+            self.letter, self.t0 = letter, time.monotonic()
+
+    def request(self, method, path, body=None, headers=None):
+        r = self.client.request(method, path, body, headers)
+        self.answers.append((self.letter, r[0], round(r[3])))
+        return r
+
+    def failed(self, exc):
+        """The SessionFailed of exc, raised by the step under way."""
+        waited = round((time.monotonic() - self.t0) * 1000) if self.t0 is not None else -1
+        return SessionFailed({"step": self.letter or "A", "error": request_error(exc), "waited_ms": waited,
+                              "answered": len(self.answers)}, list(self.answers))
+
+
+def running(server):
+    """Whether a server runs: one of stage B's by its alive(), a source's mf.Server by its
+    process."""
+    if server is None:
+        return False
+    if hasattr(server, "alive"):
+        return bool(server.alive())
+    proc = getattr(server, "proc", None)
+    return proc is not None and proc.poll() is None
+
+
+def probe_host(server):
+    """Where a server kind's database answers from its namespace: in fc_both's microVM,
+    at the namespace's end of fc's link, or on loopback."""
+    return FC_GUEST if server == "fc_both" else FC_HOST if server == "fc" else "127.0.0.1"
+
+
+def probe_db(host, port=mf.PGPORT, wait_s=PROBE_S):
+    """A fresh connection to a database's address from the calling thread's namespace,
+    within wait_s: whether it connected, whether the server answered PostgreSQL's SSL
+    request (one byte, N or S), the milliseconds to that answer (-1 without one) and
+    request_error's number for a failure (0 for none)."""
+    out = {"probe_connected": 0, "probe_answered": 0, "probe_ms": -1, "probe_error": 0}
+    t0 = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=wait_s) as s:
+            out["probe_connected"] = 1
+            s.settimeout(max(0.1, wait_s - (time.monotonic() - t0)))
+            s.sendall(struct.pack("!ii", 8, 80877103))
+            answer = s.recv(1)
+    except REQUEST_ERRORS as e:
+        out["probe_error"] = request_error(e)
+        return out
+    if answer in (b"N", b"S"):
+        out.update(probe_answered=1, probe_ms=round((time.monotonic() - t0) * 1000))
+    else:
+        out["probe_error"] = 3 if not answer else 5
+    return out
+
+
+DB_ACTIVITY = ("db_backends", "db_active", "db_idle", "db_idle_in_transaction", "db_active_waiting", "db_sessions")
+
+
+def db_activity(pg):
+    """The client backends on pg's database as counts (all, active, idle, idle in a
+    transaction, active and waiting) and the sessions its server accepted for it since its
+    statistics began (pg_stat_database); db_read is 0 when it could not be read."""
+    out = {"db_read": 0, **{k: -1 for k in DB_ACTIVITY}}
+    db = getattr(pg, "db", mf.DB)
+    try:
+        rows = pg.rows("SELECT count(*), count(*) FILTER (WHERE state = 'active'), count(*) FILTER (WHERE state = 'idle'), "
+                       "count(*) FILTER (WHERE state LIKE 'idle in transaction%'), "
+                       "count(*) FILTER (WHERE state = 'active' AND wait_event IS NOT NULL), "
+                       f"(SELECT coalesce(sum(sessions), -1) FROM pg_stat_database WHERE datname = '{db}') "
+                       f"FROM pg_stat_activity WHERE datname = '{db}' AND backend_type = 'client backend'",
+                       db="postgres")
+        values = [int(v) for v in rows[0]]
+    except Exception:  # noqa: BLE001 - a record of what could be read, never the run's verdict
+        return out
+    if len(values) != len(DB_ACTIVITY):
+        return out
+    return {"db_read": 1, **dict(zip(DB_ACTIVITY, values))}
+
+
+def bounded(pg):
+    """pg's database as failure_state reads it, each query ended after PROBE_S: the
+    source's server (mf.Pg) through its socket."""
+    if isinstance(pg, PgAt):
+        return PgAt(pg.sock, pg.db, pg.ns, timeout=PROBE_S)
+    if isinstance(pg, NeonPg):
+        return NeonPg(pg.port, pg.db, timeout=PROBE_S)
+    return PgAt(mf.SOCK, mf.DB, timeout=PROBE_S)
+
+
+def state_counts(text, prefix):
+    """procstate's last line in text as {prefix + key: count}, with prefix + "read" 1, or
+    every count -1 and read 0 when text holds none."""
+    got = procstate.parse_state_line(text or "")
+    return {f"{prefix}read": int(got is not None),
+            **{f"{prefix}{k}": (got[k] if got else -1) for k in procstate.STATE_KEYS}}
+
+
+def guest_state(console):
+    """What a microVM's console says of its guest since its Firecracker began it:
+    its last procstate line (guest_...) and how many it wrote, which a guest that no
+    longer runs stops writing."""
+    try:
+        with open(console, errors="replace") as f:
+            text = f.read()
+    except OSError:
+        text = ""
+    return {**state_counts(text, "guest_"),
+            "guest_lines": sum(1 for line in text.splitlines() if line.startswith(procstate.PREFIX + " "))}
 
 
 def row_counts(pg):
@@ -736,17 +906,30 @@ class Source:
         self.fwds = []
 
 
+def psql_env(timeout, **extra):
+    """psql's environment; with a timeout, its connection and each statement end after it."""
+    env = dict(os.environ, **extra)
+    if timeout:
+        env.update(PGCONNECT_TIMEOUT=str(int(timeout)), PGOPTIONS=f"-c statement_timeout={int(timeout * 1000)}")
+    return env
+
+
+def psql_limit(timeout):
+    """How long psql may run with a timeout: its connection's and its statement's."""
+    return 2 * timeout + 2 if timeout else None
+
+
 class NeonPg:
     """psql over TCP as Neon's administrator to a compute's port: enough for mf.fingerprint
     and for counting connections."""
 
-    def __init__(self, port, db):
-        self.port, self.db = port, db
+    def __init__(self, port, db, timeout=None):
+        self.port, self.db, self.timeout = port, db, timeout
 
     def rows(self, sql, db=None):
         r = run([f"{mf.PGBIN}/psql", "-h", "127.0.0.1", "-p", str(self.port), "-U", NEON_USER, "-d", db or self.db,
                  "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], capture=True, input=sql, check=False,
-                env=dict(os.environ, PGPASSWORD=NEON_USER))
+                env=psql_env(self.timeout, PGPASSWORD=NEON_USER), timeout=psql_limit(self.timeout))
         if r.returncode != 0:
             note("psql failed: " + (r.stderr or "")[-1000:])
             raise RuntimeError("psql failed")
@@ -758,13 +941,14 @@ class PgAt:
     microVM's server from its namespace ns: enough for mf.fingerprint and for counting
     connections."""
 
-    def __init__(self, sock, db, ns=None):
-        self.sock, self.db, self.ns = sock, db, ns
+    def __init__(self, sock, db, ns=None, timeout=None):
+        self.sock, self.db, self.ns, self.timeout = sock, db, ns, timeout
 
     def rows(self, sql, db=None):
         pre = ["ip", "netns", "exec", self.ns] if self.ns else []
         r = run([*pre, "runuser", "-u", "postgres", "--", f"{mf.PGBIN}/psql", "-h", self.sock, "-p", str(mf.PGPORT),
-                 "-d", db or self.db, "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], capture=True, input=sql, check=False)
+                 "-d", db or self.db, "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], capture=True, input=sql, check=False,
+                env=psql_env(self.timeout), timeout=psql_limit(self.timeout))
         if r.returncode != 0:
             note("psql failed: " + (r.stderr or "")[-1000:])
             raise RuntimeError("psql failed")
@@ -1133,7 +1317,8 @@ class StageB(mf.StageA):
         """The profile's session, login first, once the run's sign-ins allow one more
         (SIGN_IN_BUDGET). Every sign-in of stage B, at a source or through a copy, comes
         here; each counts from when it ended, failed or not, which is never before the
-        application saw it."""
+        application saw it. Every request waits REQUEST_S at most (a client given is used
+        as it is); a request that fails raises SessionFailed."""
         most, window = SIGN_IN_BUDGET
         while True:
             now = time.monotonic()
@@ -1141,10 +1326,63 @@ class StageB(mf.StageA):
             if len(recent) < most:
                 break
             time.sleep(window - (now - recent[-most]) + 0.05)
+        traced = Traced(client or http_client())
         try:
-            return session_http.run_session(self.prof.p, mf.BASE_URL, self.creds, client=client)
+            return session_http.run_session(self.prof.p, mf.BASE_URL, self.creds, between=traced.between,
+                                            client=traced)
+        except REQUEST_ERRORS as e:
+            raise traced.failed(e) from e
         finally:
             self.sign_ins.append(time.monotonic())
+
+    def session_failed(self, during, where, failure, state):
+        """The records of a failed session (SessionFailed), in numbers and step letters
+        only: the failure (session_failure), each step answered before it
+        (session_answer) and the state failure_state read (failure_state)."""
+        self.sample("session_failure", **where, during=DURING[during], **failure.facts)
+        for letter, status, ms in failure.answers:
+            self.sample("session_answer", **where, during=DURING[during], step=letter, status=status, ms=ms)
+        self.sample("failure_state", **where, during=DURING[during], **state)
+        say(f"a session failed at step {failure.facts['step']} (error {failure.facts['error']}, "
+            f"{failure.facts['waited_ms']} ms)")
+
+    def failure_state(self, ns, server, pg, alive, console=None):
+        """How a server that failed a session stands, as counts and states only: whether
+        its server runs; in its namespace ns (None: the machine's own), its application's
+        processes by state and the sockets toward the database's port by state
+        (procstate.py, namespace_...); a microVM's guest as its console shows it
+        (guest_...); its database's backends and accepted sessions (db_activity); and a
+        fresh connection to the database from ns (probe_db, at probe_host). Each part is
+        bounded by PROBE_S, and one that cannot be read is recorded as unread."""
+        out = {"server_running": int(bool(alive))}
+        with in_netns(ns or ROOT_NS):
+            try:
+                r = run([sys.executable, "-I", f"{HERE}/procstate.py", "--once", APP_USER, str(mf.PGPORT)],
+                        capture=True, check=False, timeout=2 * PROBE_S)
+                text = r.stdout
+            except Exception:  # noqa: BLE001 - a record of what could be read
+                text = ""
+            out.update(state_counts(text, "namespace_"))
+            out.update(probe_db(probe_host(server)))
+        if console:
+            out.update(guest_state(console))
+        with in_netns(ROOT_NS):
+            out.update(db_activity(bounded(pg) if pg is not None else None))
+        return out
+
+    def copy_state(self, c):
+        """failure_state of copy c."""
+        try:
+            pg = copy_pg(c)
+        except Exception:  # noqa: BLE001
+            pg = None
+        console = c.server.console if isinstance(c.server, MicroVM) else None
+        return self.failure_state(c.ns, c.server_method, pg, running(c.server), console)
+
+    def source_state(self, src):
+        """failure_state of source src."""
+        return self.failure_state(src.ns, src.server, src.pg, running(src.vm or src.srv),
+                                  src.vm.console if src.vm else None)
 
     def seed(self):
         """Stage A's seed, with the database's fingerprint from before it kept, so that each
@@ -1152,17 +1390,29 @@ class StageB(mf.StageA):
         self.pre_seed_fp = fingerprint(self.pg)
         return super().seed()
 
-    def source_sign_in(self, where, server, key, pg, client, ns=None):
+    def source_sign_in(self, where, server, key, pg, client, ns=None, srv=None, console=None):
         """A source's sign-in through client (in network namespace ns, if given), with two
         records of numbers and letters only: before it, how the source's database pg
         compares with golden (source_rows); after it, each step's letter, status, expected
-        status and whether its count matched (sign_in_step). Returns session_ok's verdict."""
+        status, time and whether its count matched (sign_in_step). A sign-in that fails, by
+        a request (session_failure) or by its steps, adds failure_state's record of the
+        source's server srv (console: a microVM's). Returns session_ok's verdict, False for
+        a failed request."""
         self.sample("source_rows", server=server, **key, **source_rows(pg, self.golden_fp, self.pre_seed_fp))
-        with in_netns(ns) if ns else contextlib.nullcontext():
-            recs = self.sign_in(client)
+        rec_key = {"server": server, **key}
+        try:
+            with in_netns(ns) if ns else contextlib.nullcontext():
+                recs = self.sign_in(client)
+        except SessionFailed as e:
+            self.session_failed("source", rec_key, e, self.failure_state(ns, server, pg, running(srv), console))
+            return self.check("session_steps", False, **where, steps=e.facts["answered"] + 1, failing=1)
         for r in recs:
-            self.sample("sign_in_step", server=server, **key, **step_record(r))
-        return self.session_ok(where, recs)
+            self.sample("sign_in_step", **rec_key, during=DURING["source"], **step_record(r))
+        ok = self.session_ok(where, recs)
+        if not ok:
+            self.sample("failure_state", **rec_key, during=DURING["source"],
+                        **self.failure_state(ns, server, pg, running(srv), console))
+        return ok
 
     def keep_session(self, src, client):
         """After src signed in through client: src keeps the client's cookies, and each
@@ -1220,8 +1470,8 @@ class StageB(mf.StageA):
         srv.start()
         srv.init_pid()
         srv.wait_ready(self.prof.p["ready_path"])
-        client = session_http.Client(mf.BASE_URL)
-        if not self.source_sign_in({"source": 1}, "process", {}, self.pg, client):
+        client = http_client()
+        if not self.source_sign_in({"source": 1}, "process", {}, self.pg, client, srv=srv):
             raise Abort()
         report = nouring.report(srv.pids(), app_uid())
         ok, facts = app_user(report)
@@ -1310,6 +1560,7 @@ class StageB(mf.StageA):
             shutil.copy(f"{HERE}/fc-init.sh", f"{cfg}/init.sh")
             shutil.copy(f"{HERE}/nsfwd.py", f"{cfg}/nsfwd.py")
             shutil.copy(f"{HERE}/nouring.py", f"{cfg}/nouring.py")
+            shutil.copy(f"{HERE}/procstate.py", f"{cfg}/procstate.py")
             for name, text in fc_cfg_files(self.prof, self.sec, server, app_root).items():
                 with open(f"{cfg}/{name}", "w") as f:
                     f.write(text)
@@ -1329,9 +1580,10 @@ class StageB(mf.StageA):
         with in_netns(src.ns):
             t_ready = self.wait_ready_at(src.vm, t0 + FC_READY_S)
             self.sample("boot", server=server, **key, ready_ms=round((t_ready - t0) * 1000, 1))
-        client = session_http.Client(mf.BASE_URL)
+        client = http_client()
         pg = src.pg or (self.pg if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
-        if not self.source_sign_in({"source": server, **key}, server, key, pg, client, ns=src.ns):
+        if not self.source_sign_in({"source": server, **key}, server, key, pg, client, ns=src.ns, srv=src.vm,
+                                   console=src.vm.console):
             return False
         report = self.console_report(src.vm)
         ok, facts = app_user(report)
@@ -1381,7 +1633,7 @@ class StageB(mf.StageA):
 
     def wait_ready_at(self, vm, deadline):
         """The ready page through the namespace the calling thread is in, while vm runs."""
-        client = session_http.Client(mf.BASE_URL, timeout=30)
+        client = http_client()
         while time.monotonic() < deadline:
             if not vm.alive():
                 raise RuntimeError("the microVM ended before it was ready")
@@ -1476,7 +1728,7 @@ class StageB(mf.StageA):
         """A request for the signed-in page at the source with its kept cookies, so that its
         pool holds connections at the fork. Returns whether the page came, that is, whether
         the source still keeps the session; the cookies it sets are kept."""
-        client = session_http.Client(mf.BASE_URL, timeout=30)
+        client = http_client()
         client.cookies = dict(src.cookies)
         try:
             with self.at(src):
@@ -1660,8 +1912,9 @@ class StageB(mf.StageA):
             srv.start()
             srv.init_pid()
             srv.wait_ready(self.prof.p["ready_path"])
-        client = session_http.Client(mf.BASE_URL)
-        if not self.source_sign_in({"source": "process", **key}, "process", key, src.pg, client, ns=src.ns):
+        client = http_client()
+        if not self.source_sign_in({"source": "process", **key}, "process", key, src.pg, client, ns=src.ns,
+                                   srv=srv):
             return False
         report = nouring.report(srv.pids(), app_uid())
         for cid, rule in (("source_app_user", app_user), ("source_io_uring_off", io_uring_off)):
@@ -1688,15 +1941,7 @@ class StageB(mf.StageA):
                 answered.append(c)
             if len(answered) >= 2:
                 self.write_test(src, answered[0], answered[1])
-            # The session's steps on the kept cookies: no sign-in, which could end them.
-            client = session_http.Client(mf.BASE_URL, timeout=30)
-            client.cookies = dict(src.cookies)
-            with self.at(src):
-                recs = session_http.run_session(self.prof.p, mf.BASE_URL, self.creds, client=client, login=False)
-            src.cookies = dict(client.cookies)
-            bad = sum(1 for r in recs if not page_ok(r["status"], r["items"], r["expect_status"], r["expect_items"]))
-            self.check("source_still_serves", bad == 0, server=server, method=method, rep=rep, steps=len(recs),
-                       failing=bad)
+            self.source_still_serves(src, {"server": server, "method": method, "rep": rep})
         finally:
             for c in reversed(list(self.live)):
                 if (self.fault == "copy_left" and not self.fault_left_done and method in CLUSTER_METHODS
@@ -1709,6 +1954,26 @@ class StageB(mf.StageA):
         state = self.cleanup_state()
         if not self.check("copies_cleaned", cleaned(state), server=server, method=method, rep=rep, **state):
             raise Abort()
+
+    def source_still_serves(self, src, where):
+        """The session's steps at the source on its kept cookies, with no sign-in, which
+        could end them; a request that fails fails the check and is recorded, and the
+        pair goes on to its cleanup."""
+        traced = Traced(http_client())
+        traced.cookies = dict(src.cookies)
+        try:
+            with self.at(src):
+                recs = session_http.run_session(self.prof.p, mf.BASE_URL, self.creds, between=traced.between,
+                                                client=traced, login=False)
+        except REQUEST_ERRORS as e:
+            failure = traced.failed(e)
+            self.session_failed("steps", where, failure, self.source_state(src))
+            self.check("source_still_serves", False, **where, steps=failure.facts["answered"] + 1, failing=1)
+            return
+        src.cookies = dict(traced.cookies)
+        bad = sum(1 for r in recs if not page_ok(r["status"], r["items"], r["expect_status"], r["expect_items"]))
+        if not self.check("source_still_serves", bad == 0, **where, steps=len(recs), failing=bad):
+            self.sample("failure_state", **where, during=DURING["steps"], **self.source_state(src))
 
     def make_copy(self, server, method, rep, k):
         """One copy, timed from the fork command to the signed-in page. Returns the copy
@@ -2032,7 +2297,7 @@ class StageB(mf.StageA):
         the run's sign-ins, to tell whether it serves the page at all, and it has no
         page's time."""
         path, accept = self.ws_path(), self.ws_step.get("accept", "*/*")
-        client = session_http.Client(mf.BASE_URL, timeout=30)
+        client = http_client()
         first, not_ok = None, 0
         while time.monotonic() < deadline and c.server.alive():
             client.cookies = dict(src.cookies)
@@ -2049,13 +2314,19 @@ class StageB(mf.StageA):
             time.sleep(0.005)
         if first is None or not c.server.alive():
             return {"answered": False, "not_ok": not_ok}
+        where = {"server": c.server_method, "method": c.method, "rep": c.rep, "copy": c.k}
         try:
-            ws = self.sign_in()[self.ws_index]
-        except (OSError, http.client.HTTPException):
-            note(traceback.format_exc())
+            recs = self.sign_in()
+        except SessionFailed as e:
+            self.session_failed("page", where, e, self.copy_state(c))
             return {"answered": False, "not_ok": not_ok}
-        return {"answered": page_ok(ws["status"], ws["items"], ws["expect_status"], ws["expect_items"]),
-                "first": first, "not_ok": not_ok, "kept": 0}
+        for r in recs:
+            self.sample("sign_in_step", **where, during=DURING["page"], **step_record(r))
+        ws = recs[self.ws_index]
+        answered = page_ok(ws["status"], ws["items"], ws["expect_status"], ws["expect_items"])
+        if not answered:
+            self.sample("failure_state", **where, during=DURING["page"], **self.copy_state(c))
+        return {"answered": answered, "first": first, "not_ok": not_ok, "kept": 0}
 
     def start_forwarder(self, ns, listen, connect, rename=None, inside=False):
         """nsfwd.py: listening in namespace ns and connecting from the root namespace, or,
@@ -2083,15 +2354,26 @@ class StageB(mf.StageA):
         return [int(r[0]) for r in self.pg.rows(f"SELECT pid FROM pg_stat_activity WHERE datname = '{db}'", db="postgres")]
 
     def write_test(self, src, c1, c2):
+        """A sign-in through c1, which writes, then where it wrote (write_isolated). A
+        sign-in whose request fails fails the check with sign_in_failed=1 and is recorded
+        with c1's state (session_failed); the pair goes on."""
+        where = {"server": c1.server_method, "method": c1.method, "rep": c1.rep}
         src_before = fingerprint(src.pg)
-        with in_netns(c1.ns):
-            self.sign_in()   # logging in is the write
+        try:
+            with in_netns(c1.ns):
+                recs = self.sign_in()   # logging in is the write
+        except SessionFailed as e:
+            self.session_failed("write", {**where, "copy": c1.k}, e, self.copy_state(c1))
+            self.check("write_isolated", False, **where, sign_in_failed=1, error=e.facts["error"])
+            self.sample("isolation", **where, isolated=0, sign_in_failed=1)
+            return
+        for r in recs:
+            self.sample("sign_in_step", **where, copy=c1.k, during=DURING["write"], **step_record(r))
         time.sleep(0.3)
         ok, facts = isolation(c1.fp, fingerprint(c1.pg), src_before, fingerprint(src.pg), c2.fp,
                               fingerprint(c2.pg), self.login_tables)
-        where = {"server": c1.server_method, "method": c1.method, "rep": c1.rep}
         self.check("write_isolated", ok, **where, **facts)
-        self.sample("isolation", **where, isolated=int(ok), **facts)
+        self.sample("isolation", **where, isolated=int(ok), sign_in_failed=0, **facts)
 
     def remove_copy(self, c):
         keep = None
@@ -2264,10 +2546,23 @@ def summary_b(samples, checks, mode):
     out += ["", "## A write through one copy", "",
             "A login through the first copy, then the tables it changed are compared in the source and in the "
             "second copy.", "",
-            "| server | database | write tests | isolated | tables written in the copy (median) |", "|---|---|---|---|---|"]
+            "| server | database | write tests | isolated | sign-in failed | tables written in the copy (median) |",
+            "|---|---|---|---|---|---|"]
     for sv, m, rows in pairs(iso):
-        st = stats([s["tables_written"] for s in rows])
-        out.append(f"| {sv} | {m} | {len(rows)} | {sum(s['isolated'] for s in rows)} | {st['median']} |")
+        st = stats([s.get("tables_written") for s in rows])
+        out.append(f"| {sv} | {m} | {len(rows)} | {sum(s['isolated'] for s in rows)} | "
+                   f"{sum(s.get('sign_in_failed', 0) for s in rows)} | {st['median'] if st else 'none'} |")
+    failed = by["session_failure"]
+    if failed:
+        during = {v: k for k, v in DURING.items()}
+        out += ["", "## Sessions whose request failed", "",
+                "`during`: source (a source's sign-in), page (a copy's sign-in after its window), write (the write "
+                "test), steps (the source's steps after a pair). `error`: 1 no answer in "
+                f"{REQUEST_S} s, 2 refused, 3 reset or closed, 4 another error of the system, 5 not HTTP.", "",
+                "| server | database | during | step | error | waited (ms) |", "|---|---|---|---|---|---|"]
+        for s in failed:
+            out.append(f"| {s['server']} | {s.get('method', 'none')} | {during.get(s['during'], s['during'])} | "
+                       f"{s['step']} | {s['error']} | {s['waited_ms']} |")
     ends = by["copy_end"]
     if ends:
         out += ["", f"Packets dropped in the copies' namespaces, all copies: {sum(max(s['dropped_packets'], 0) for s in ends)}; "
