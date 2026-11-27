@@ -23,7 +23,7 @@ mkdir -p "$ROOT" && cd "$ROOT"
 if [ ! -d node_modules/playwright ] || [ "$(node -p "require('playwright/package.json').version")" != "$PW_VERSION" ] || [ ! -d node_modules/pngjs ] || [ ! -d node_modules/@fontsource/inter ]; then
   npm i --save-exact playwright@$PW_VERSION pngjs@$PNGJS_VERSION $FONT_PKG >/dev/null 2>&1
 fi
-if ! ls "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null | grep -q headless_shell || ! ls "$PLAYWRIGHT_BROWSERS_PATH" | grep -q '^chromium-'; then
+if ! grep -q headless_shell <<<"$(ls "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null)" || ! grep -q '^chromium-' <<<"$(ls "$PLAYWRIGHT_BROWSERS_PATH")"; then
   sudo env PATH="$PATH" npx playwright install-deps chromium >/dev/null 2>&1
   npx playwright install chromium chromium-headless-shell >/dev/null 2>&1
 fi

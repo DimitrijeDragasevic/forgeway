@@ -59,7 +59,7 @@ finish_accept() {
   rm -rf "$OLD" || return 1
   rm -f "$JOURNAL" || return 1
 }
-keep_rejected() { mkdir -p "$HERE/.rejected"; local kept="$HERE/.rejected/$(date '+%Y%m%d-%H%M%S')-$1"; mv "$STAGE" "$kept"; echo "$kept"; }
+keep_rejected() { mkdir -p "$HERE/.rejected"; local kept; kept="$HERE/.rejected/$(date '+%Y%m%d-%H%M%S')-$1"; mv "$STAGE" "$kept"; echo "$kept"; }
 
 # --- state left by an interrupted run: checked before anything is deleted and before the machine starts. A journal
 # still under its temporary name was never in force: the acceptance had not begun.
@@ -104,7 +104,7 @@ fi
 # --- power
 batt=$(pmset -g batt)
 if grep -q "'Battery Power'" <<<"$batt"; then
-  pct=$(grep -Eo '[0-9]+%' <<<"$batt" | head -1 | tr -d %)
+  pct=$(grep -Eo '[0-9]+%' <<<"$batt" | head -1 | tr -d %)  # pipe-ok: one match at most, so grep writes once and finishes
   [ "${pct:-0}" -gt 50 ] || refuse 4 "on battery power at ${pct:-?}%"
 fi
 # A full run starts only on mains power: a Mac on battery that has idle-slept keeps returning to sleep.
@@ -119,10 +119,10 @@ if others=$(others_running); then
 elif [ "$MODE" = full ]; then refuse 5 "could not list the machines (limactl list failed)"; fi
 
 # --- the run. From here on, an exit before the verdict keeps the output in .rejected/<time>-interrupted.
-power() { pmset -g batt | head -2 | sed 's/ (id=[0-9]*)//'; }
+power() { pmset -g batt | head -2 | sed 's/ (id=[0-9]*)//'; }  # pipe-ok: pmset prints two lines, head -2 reads them all
 START_TS=$(date '+%Y-%m-%d %H:%M:%S'); START_BATT=$(power); START_VMS=$(limactl list || echo "(limactl list failed)")
 mkdir -p "$STAGE"
-SAMPLER= STARTED_VM= MEASURE=
+SAMPLER='' STARTED_VM='' MEASURE=''
 cleanup() {
   [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true
   # the measure step runs in a process group of its own: end all of it, and wait until it has ended
@@ -221,7 +221,7 @@ if [ "$status" -ne 0 ]; then
   elif grep -qs '^CHECK FAILED' "$STAGE/checks.txt" "$STAGE/controls-checks.txt"; then reasons+=(checks-failed); else reasons+=(step-failed); fi
 fi
 [ "$copied" -eq 0 ] || reasons+=(copy-failed)
-awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt" | grep -q . && reasons+=(host-slept)
+grep -q . <<<"$(awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt")" && reasons+=(host-slept)
 if [ "$MODE" = full ]; then
   seen=$(awk -v me="$VM" '{for (i = 3; i <= NF; i++) if ($i ~ /^mf-/ && $i != me) print $i}' "$STAGE/.samples" | sort -u | paste -sd' ' -)
   [ -z "$seen$others_end" ] || reasons+=(not-alone)
