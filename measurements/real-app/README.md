@@ -1324,6 +1324,10 @@ outside one. Its scenarios:
   two samples, ends that sample or sleep instead of waiting for it, and no process of
   the sampler is left once `run.sh` has exited; a cleanup scrub that hangs is ended at the cleanup's time limit, and the VM
   is still stopped;
+- the sampler at the end of a stage B run: a stage that ends while a census sample is
+  in progress waits for it, and the run is accepted with one census sample per machine
+  sample, plus the one taken before the sampler starts; a census sample still running 30 s after the end is ended
+  and recorded as failed, and the full run is rejected (`census_failed`);
 - cleanup not complete, each stated on the terminal and in `cleanup.log` with exit 3:
   the hung scrub above; a scrub that fails after an accepted run, which stays
   accepted, and after a rejected run, whose rejection is still written and printed; a
@@ -1500,6 +1504,11 @@ in [../lib/README.md](../lib/README.md#vm-censussh-the-virtualizationframework-m
   helper exits non-zero without its own failed line (killed, or aborted before it
   printed), a failed line in its format is appended (`sample aborted, exit N`), so the
   sample counts as failed instead of the intervals either side of it being joined.
+  At the end of a run that went to the end, the sampler finishes the pair it is in (the
+  machine sample and its census sample) before it stops (`end_sampler` in `run.sh`), so
+  each machine sample has its census sample. A pair still running 30 s
+  (`SAMPLE_PAIR_S`) after the end is ended, and a failed line (`sample aborted after 30
+  s`) stands for its census sample.
 - `host.txt` gets the helper's SHA-256 and its report (`vm-census.sh report`), which
   names the run's own VM and writes every other only as "other VM 1", "other VM 2"
   and so on, with no process ID, path or name.

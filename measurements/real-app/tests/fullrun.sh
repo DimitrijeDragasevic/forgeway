@@ -331,6 +331,32 @@ fullrun stage-b-census-ended FAKE_CENSUS=ended MF_S1_REPO="$S1R" -- --stage b
 result "$([[ $RC == 0 && $TERM_OUT == *"accepted;"* \
   && $(grep -c '^  other VM 2 ended between ' "$S/results/sample/stage-b/full/host.txt") == 1 ]] && echo 1 || echo 0)" \
   "stage-b-census-ended: another VM that ends during the run is reported, and neither stops nor rejects it"
+# The end of a run lets the sampler finish the pair in progress. A stage that ends while a
+# census sample takes 10 s: the run waits for that sample, so there is one census sample
+# per machine sample, plus the one taken before the sampler starts, as on a host loaded enough to slow the census
+# (where the end once cut the pair after its machine sample). A pair that hangs past
+# SAMPLE_PAIR_S (here a ps of 60 s) is ended; a failed census sample stands for it, and
+# the full run is rejected. Whatever is left of either is ended, so that it does not
+# outlive the test.
+census_pairs() {  # 1 when each census line is ok and there is one per machine sample, plus the one before them
+  local oks
+  oks=$(grep -c '^census [0-9.]* [0-9-]* [0-9:]* ok$' "$PRIVATE/vm-census.txt" 2>/dev/null)
+  [[ $oks -ge 3 && $oks == $(($(grep -c . "$PRIVATE/machine-samples.txt") + 1)) \
+    && $(grep -c '^census ' "$PRIVATE/vm-census.txt") == "$oks" ]] && echo 1 || echo 0
+}
+end_left() { local p; for p in $(cat "$FAKE/state/run-pids" 2>/dev/null); do kill -KILL "$p" 2>/dev/null || true; done; }
+rm -rf "$S/results/sample/stage-b"
+fullrun stage-b-census-slow-end FAKE_CENSUS=slow_end MF_S1_REPO="$S1R" -- --stage b
+end_left
+result "$([[ $RC == 0 && $TERM_OUT == *"accepted;"* && -e $FAKE/state/slow-done && $(census_pairs) == 1 ]] && echo 1 || echo 0)" \
+  "stage-b-census-slow-end: a run that ends during a census sample waits for it; one census sample per machine sample"
+rm -rf "$S/results/sample/stage-b"
+fullrun stage-b-census-hung-end FAKE_CENSUS=hung_end MF_S1_REPO="$S1R" -- --stage b
+end_left
+rejected stage-b-census-hung-end census_failed
+result "$([[ $(grep -c '^census [0-9]* [0-9-]* [0-9:]* failed sample aborted after 30 s$' "$PRIVATE/vm-census.txt") == 1 \
+  && ! -e $FAKE/state/slow-done && $(cat "$PRIVATE/acceptance.txt") == $'rejected:\n  census_failed' ]] && echo 1 || echo 0)" \
+  "stage-b-census-hung-end: a census sample still running 30 s after the end is ended and recorded as failed, the only reason"
 rm -rf "$S/results/sample/stage-b"
 fullrun stage-b-census-quick FAKE_CENSUS=busy FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --quick
 result "$([[ $RC == 0 && $(grep -c '^  census verdict: reject (other-vm-cpu)$' "$S/results/sample/stage-b/quick/host.txt") == 1 ]] \

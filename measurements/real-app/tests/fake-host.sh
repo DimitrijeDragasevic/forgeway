@@ -44,7 +44,10 @@
 #                   caller's go to state/run-pids, as do the sampler's sleeps; one that
 #                   ran its 10 s leaves state/slow-done; on a TERM it takes 1 s more to
 #                   end), and the interrupt waits until such a sample is in progress; slow_sleep: the same with the sampler's
-#                   sleep between two samples taking 10 s
+#                   sleep between two samples taking 10 s; slow_end: the sample in
+#                   progress when run.sh reads the stage's exit file ends 5 s after that
+#                   read (run.sh sees the stage end only once that sample has started);
+#                   hung_end: the same, 60 s after
 #   FAKE_CLEANUP    scrub_fail: a scrub after the stage fails; stop_hang: stopping the VM
 #                   hangs for 60 s and leaves it running; unit_stop_fail: stopping the
 #                   stage unit fails while it still runs (a stage unit that has ended
@@ -109,6 +112,10 @@ case $me in
       fi
       rm -f "$st/interrupt"; kill -TERM "$PPID"
     fi
+    # slow_end and hung_end: the stage is seen to end only once a slow sample is in progress.
+    if [[ $1 == 10 && ${FAKE_CENSUS:-} == *_end ]]; then
+      for _ in $(seq 1 200); do [[ -e $st/slow-now ]] && break; /bin/sleep 0.05; done
+    fi
     if [[ $1 == 30 && ${FAKE_CENSUS:-} == slow* ]]; then   # the sampler's sleep
       echo "$$" >> "$st/run-pids"
       if [[ $FAKE_CENSUS == slow_sleep && -e $st/stage-time ]]; then
@@ -147,6 +154,20 @@ case $me in
       /bin/sleep 10 & echo "$$ $! $PPID" >> "$st/run-pids"
       trap 'exec >/dev/null 2>&1; /bin/sleep 1; exit 143' TERM
       touch "$st/slow-now"; wait $!; touch "$st/slow-done"; rm -f "$st/slow-now"
+    fi
+    # The sample in progress when the stage ends (*_end): it starts before run.sh reads the
+    # stage's exit file and ends 5 s (slow_end) or 60 s (hung_end) after, so the end of the
+    # run finds it running whatever the host's speed. A TERM ends it as slow's does.
+    if [[ ${FAKE_CENSUS:-} == *_end && -e $st/stage-time && ! -e $st/exit-read ]]; then
+      trap 'exec >/dev/null 2>&1; /bin/sleep 1; exit 143' TERM
+      touch "$st/slow-now"
+      for _ in $(seq 1 600); do
+        [[ ! -e $st/exit-read ]] || break
+        /bin/sleep 0.1 & wait $!
+      done
+      if [[ $FAKE_CENSUS == hung_end ]]; then /bin/sleep 60 & else /bin/sleep 5 & fi
+      echo "$$ $! $PPID" >> "$st/run-pids"
+      wait $!; touch "$st/slow-done"; rm -f "$st/slow-now"
     fi
     n=$(($(cat "$st/ps-calls" 2>/dev/null || echo 0) + 1)); echo "$n" > "$st/ps-calls"
     vmx=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
@@ -273,6 +294,7 @@ case $cmd in
     [[ ${FAKE_CLEANUP:-} != fetch_fail || $cmd != test || $1 != -d ]] || exit 2
     [[ ${FAKE_CLEANUP:-} != rm_fail || $cmd != rm || ${*: -1} != /var/lib/mf/run/* ]] || exit 1
     args=(); for a in "$@"; do args+=("$(map "$a")"); done
+    [[ $cmd != cat || ${*: -1} != /var/lib/mf/run/*/exit ]] || touch "$st/exit-read"   # for FAKE_CENSUS=*_end
     "$cmd" "${args[@]}" ;;
   tar)
     dir='' x=0

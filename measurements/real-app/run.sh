@@ -184,6 +184,39 @@ end_group() {
   done
   wait "$1" 2>/dev/null || true
 }
+# The sampler: a machine sample and, for stage B, a census sample every 30 s. A TERM to
+# its shell alone ends it after the pair in progress, never between the two samples: bash
+# runs the trap once the command in progress has ended, and the trap ends the sleep
+# between two pairs at once. (A TERM to the whole group, end_group's, ends the sample in
+# progress too.)
+sampler() {
+  local stop=0 s=''
+  trap 'stop=1; [[ -z $s ]] || kill "$s" 2>/dev/null || true' TERM
+  while ((!stop)); do
+    machine_sample; census_sample
+    ((!stop)) || break
+    sleep 30 & s=$!
+    ((!stop)) || kill "$s" 2>/dev/null || true
+    wait "$s" 2>/dev/null || true
+  done
+}
+# end_sampler PID: the end of a run that went to the end. The sampler finishes the pair in
+# progress, so that each machine sample has its census sample; a pair still unfinished
+# after SAMPLE_PAIR_S is hung, and end_group ends it, with a failed census sample in its
+# place, which rejects a full run. end_group also ends what is left of the group.
+SAMPLE_PAIR_S=30
+end_sampler() {
+  kill -TERM "$1" 2>/dev/null || true
+  local until=$((SECONDS + SAMPLE_PAIR_S))
+  while kill -0 "$1" 2>/dev/null && ((SECONDS < until)); do sleep 0.1; done
+  if kill -0 "$1" 2>/dev/null; then
+    end_group "$1"
+    [[ -z $CENSUS ]] \
+      || echo "census $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') failed sample aborted after $SAMPLE_PAIR_S s" >> "$CENSUS"
+  else
+    end_group "$1"
+  fi
+}
 # LIMIT is set during the cleanup only.
 LIMIT=''
 vm() {
@@ -366,11 +399,12 @@ if [[ $status != Running ]]; then
 fi
 # Which machines run, every 30 s from here to the end of the run, and for stage B the
 # census with each sample. The sampler runs in a process group of its own (set -m), so
-# that end_group can end it together with the sample in progress; job control gives a
-# background job no /dev/null input of its own, hence the redirection, and its stderr
-# (the shell's notice of a command ended by the signal) goes to the private folder.
+# that the cleanup's end_group can end it together with the sample in progress, and the
+# end of the run (end_sampler) can end what is left after its last pair; job control
+# gives a background job no /dev/null input of its own, hence the redirection, and its
+# stderr (the shell's notice of a command ended by the signal) goes to the private folder.
 set -m
-(while :; do machine_sample; census_sample; sleep 30; done) < /dev/null > "$PRIV/machine-samples.txt" 2>>"$PRIV/sampler.log" &
+sampler < /dev/null > "$PRIV/machine-samples.txt" 2>>"$PRIV/sampler.log" &
 SAMPLER=$!
 set +m
 
@@ -544,7 +578,7 @@ UNIT=''
 say "stage $STAGE_UC exited $STAGE_RC"
 fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
-end_group "$SAMPLER"
+end_sampler "$SAMPLER"
 SAMPLER=''
 machine_sample >> "$PRIV/machine-samples.txt"
 census_sample
