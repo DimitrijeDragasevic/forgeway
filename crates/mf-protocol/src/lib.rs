@@ -1,0 +1,988 @@
+//! Shared configuration (`makefast.toml`), wire contracts, and cross-subsystem
+//! domain models for the Makefast workspace.
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtocolError {
+    #[error("invalid makefast.toml: {0}")]
+    InvalidConfig(String),
+    #[error("serialization error: {0}")]
+    Serialization(String),
+    #[error("operation failed: {0}")]
+    Operation(String),
+}
+
+// ---------------------------------------------------------------------------
+// 1. Project Configuration (`makefast.toml`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudProvider {
+    Aws,
+    Gcp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalMode {
+    /// Runs all proof checks and posts evidence without gating merge (calibration mode).
+    Shadow,
+    /// Opens/checks the PR and waits for a distinct human approver.
+    #[default]
+    Ask,
+    /// Merges automatically when every check passes and risk is Low.
+    Auto,
+    /// Reports intended changes without opening or merging anything automatically.
+    Propose,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageBackendPreference {
+    #[default]
+    Auto,
+    Btrfs,
+    Zfs,
+    Apfs,
+    XfsReflink,
+    Copy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MakefastConfig {
+    pub project: ProjectConfig,
+    #[serde(default)]
+    pub approval: ApprovalConfig,
+    #[serde(default)]
+    pub fork: ForkPolicyConfig,
+    #[serde(default)]
+    pub database: Option<DatabaseSpec>,
+    #[serde(default)]
+    pub services: Vec<ServiceSpec>,
+    #[serde(default)]
+    pub replay: ReplayPolicyConfig,
+    #[serde(default)]
+    pub browser: BrowserPolicyConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectConfig {
+    pub name: String,
+    #[serde(default = "default_branch_name")]
+    pub default_branch: String,
+    #[serde(default)]
+    pub cloud: Option<CloudProvider>,
+}
+
+fn default_branch_name() -> String {
+    "main".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalConfig {
+    #[serde(default)]
+    pub mode: ApprovalMode,
+    #[serde(default = "default_true")]
+    pub require_distinct_approver: bool,
+    #[serde(default)]
+    pub overrides: BTreeMap<String, ApprovalMode>,
+}
+
+impl Default for ApprovalConfig {
+    fn default() -> Self {
+        Self {
+            mode: ApprovalMode::Ask,
+            require_distinct_approver: true,
+            overrides: BTreeMap::new(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForkPolicyConfig {
+    #[serde(default)]
+    pub backend: StorageBackendPreference,
+    #[serde(default)]
+    pub golden_parent_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub mask_pii: bool,
+    #[serde(default = "default_max_lock_ms")]
+    pub max_lock_ms: u64,
+}
+
+impl Default for ForkPolicyConfig {
+    fn default() -> Self {
+        Self {
+            backend: StorageBackendPreference::Auto,
+            golden_parent_path: None,
+            mask_pii: true,
+            max_lock_ms: default_max_lock_ms(),
+        }
+    }
+}
+
+fn default_max_lock_ms() -> u64 {
+    250
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseSpec {
+    #[serde(default = "default_db_engine")]
+    pub engine: String,
+    #[serde(default = "default_pg_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub data_dir: Option<String>,
+    #[serde(default)]
+    pub migrations_dir: Option<String>,
+}
+
+fn default_db_engine() -> String {
+    "postgres".to_string()
+}
+
+fn default_pg_port() -> u16 {
+    5432
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceSpec {
+    pub name: String,
+    pub command: String,
+    pub port: u16,
+    #[serde(default = "default_health_path")]
+    pub health_path: String,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+fn default_health_path() -> String {
+    "/healthz".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayPolicyConfig {
+    #[serde(default = "default_max_added_queries")]
+    pub max_added_queries_per_req: i64,
+    #[serde(default = "default_true")]
+    pub fail_on_5xx_increase: bool,
+    #[serde(default = "default_true")]
+    pub fail_on_schema_break: bool,
+    #[serde(default)]
+    pub ignore_headers: Vec<String>,
+}
+
+impl Default for ReplayPolicyConfig {
+    fn default() -> Self {
+        Self {
+            max_added_queries_per_req: default_max_added_queries(),
+            fail_on_5xx_increase: true,
+            fail_on_schema_break: true,
+            ignore_headers: vec!["date".to_string(), "x-request-id".to_string()],
+        }
+    }
+}
+
+fn default_max_added_queries() -> i64 {
+    2
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserPolicyConfig {
+    #[serde(default)]
+    pub binary_path: Option<String>,
+    #[serde(default = "default_viewport_w")]
+    pub viewport_width: u32,
+    #[serde(default = "default_viewport_h")]
+    pub viewport_height: u32,
+    #[serde(default = "default_seed")]
+    pub seed: u64,
+    #[serde(default)]
+    pub max_pixel_diff: u64,
+    #[serde(default)]
+    pub routes: Vec<String>,
+}
+
+impl Default for BrowserPolicyConfig {
+    fn default() -> Self {
+        Self {
+            binary_path: None,
+            viewport_width: default_viewport_w(),
+            viewport_height: default_viewport_h(),
+            seed: default_seed(),
+            max_pixel_diff: 0,
+            routes: vec!["/".to_string()],
+        }
+    }
+}
+
+fn default_viewport_w() -> u32 {
+    1280
+}
+fn default_viewport_h() -> u32 {
+    720
+}
+fn default_seed() -> u64 {
+    0x4d41_4b45_4641_5354
+}
+
+impl MakefastConfig {
+    pub fn from_toml_str(raw: &str) -> Result<Self, ProtocolError> {
+        let cfg: Self =
+            toml::from_str(raw).map_err(|e| ProtocolError::InvalidConfig(e.to_string()))?;
+        if cfg.project.name.trim().is_empty() {
+            return Err(ProtocolError::InvalidConfig(
+                "project.name must not be empty".to_string(),
+            ));
+        }
+        Ok(cfg)
+    }
+
+    pub fn to_toml_pretty(&self) -> Result<String, ProtocolError> {
+        toml::to_string_pretty(self).map_err(|e| ProtocolError::Serialization(e.to_string()))
+    }
+
+    pub fn resolve_approval_mode(
+        &self,
+        category: Option<&str>,
+        environment: Option<&str>,
+    ) -> ApprovalMode {
+        if let Some(env_name) = environment {
+            if let Some(mode) = self.approval.overrides.get(env_name) {
+                return *mode;
+            }
+        }
+        if let Some(cat) = category {
+            if let Some(mode) = self.approval.overrides.get(cat) {
+                return *mode;
+            }
+        }
+        self.approval.mode
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Subsystem: CoW Fork & Shadow-Masked Golden Parent (`mf-fork`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageBackendKind {
+    Btrfs,
+    Zfs,
+    ApfsClone,
+    XfsReflink,
+    HardlinkCopy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForkSpec {
+    pub fork_id: String,
+    pub source_dir: String,
+    pub target_root: String,
+    pub backend: StorageBackendPreference,
+    pub mask_pii: bool,
+    pub mask_salt: String,
+    pub virtual_time_offset_sec: i64,
+    pub db_port: Option<u16>,
+    pub egress_stub_endpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MaskingReport {
+    pub files_scanned: usize,
+    pub fields_masked: usize,
+    pub secrets_scrubbed: usize,
+    pub seeded_accounts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForkHandle {
+    pub fork_id: String,
+    pub created_at_utc: String,
+    pub source_dir: String,
+    pub fork_dir: String,
+    pub backend_used: StorageBackendKind,
+    pub duration_ms: u64,
+    pub physical_delta_bytes: u64,
+    pub logical_bytes: u64,
+    pub db_port: Option<u16>,
+    pub virtual_time_offset_sec: i64,
+    pub network_sealed: bool,
+    pub egress_stub_endpoint: Option<String>,
+    pub masking: Option<MaskingReport>,
+}
+
+// ---------------------------------------------------------------------------
+// 3. Subsystem: L7 Record/Replay & Tri-Fork Proof (`mf-replay`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HttpMessage {
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body_utf8: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboundCall {
+    pub target_origin: String,
+    pub method: String,
+    pub path_and_query: String,
+    pub request_body_sha256: String,
+    pub status: u16,
+    pub response_headers: BTreeMap<String, String>,
+    pub response_body_utf8: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordedExchange {
+    pub exchange_id: String,
+    pub recorded_at_utc: String,
+    pub inbound_request: HttpMessage,
+    pub recorded_response: HttpMessage,
+    #[serde(default)]
+    pub outbound_calls: Vec<OutboundCall>,
+    #[serde(default)]
+    pub sql_query_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayCorpus {
+    pub corpus_id: String,
+    pub created_at_utc: String,
+    pub pii_scrubbed: bool,
+    pub exchanges: Vec<RecordedExchange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BehavioralDiffKind {
+    StatusChanged,
+    JsonFieldAdded,
+    JsonFieldRemoved,
+    JsonTypeChanged,
+    JsonValueChanged,
+    BodyTextChanged,
+    SqlQueryRegression,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EndpointDelta {
+    pub exchange_id: String,
+    pub method: String,
+    pub path: String,
+    pub base_status: u16,
+    pub candidate_status: u16,
+    pub kind: BehavioralDiffKind,
+    pub json_path: String,
+    pub base_summary: String,
+    pub candidate_summary: String,
+    pub is_breaking: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DbLockProof {
+    pub migration_files_applied: usize,
+    pub max_access_exclusive_ms: u64,
+    pub max_allowed_lock_ms: u64,
+    pub blocked_queries_observed: u64,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TriForkProofReport {
+    pub total_exchanges: usize,
+    pub identical_count: usize,
+    pub auto_masked_noise_paths: Vec<String>,
+    pub deltas: Vec<EndpointDelta>,
+    pub breaking_deltas: usize,
+    pub base_5xx_count: usize,
+    pub candidate_5xx_count: usize,
+    pub base_sql_queries: u64,
+    pub candidate_sql_queries: u64,
+    pub db_lock_proof: Option<DbLockProof>,
+    pub passed: bool,
+}
+
+// ---------------------------------------------------------------------------
+// 4. Subsystem: Deterministic Browser Harness & DeFlaker (`mf-browser`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlakeVerdict {
+    DeterministicPass,
+    TrueCandidateRegression,
+    PreExistingBaseFlake,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserRouteProof {
+    pub route: String,
+    pub base_dom_sha256: String,
+    pub candidate_dom_sha256: String,
+    pub base_png_sha256: String,
+    pub candidate_png_sha256: String,
+    pub diff_pixels: u64,
+    pub console_errors_added: usize,
+    pub unmatched_network_requests: usize,
+    pub verdict: FlakeVerdict,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserProofReport {
+    pub seed: u64,
+    pub viewport: (u32, u32),
+    pub routes_checked: usize,
+    pub pixel_identical_routes: usize,
+    pub true_regressions: usize,
+    pub flakes_quarantined: usize,
+    pub route_proofs: Vec<BrowserRouteProof>,
+    pub passed: bool,
+}
+
+// ---------------------------------------------------------------------------
+// 5. Subsystem: IaC Plan, SQL Lint, Asymmetric Risk Gate & DSSE (`mf-gate`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RiskLevel {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceActionCounts {
+    pub create: usize,
+    pub update: usize,
+    pub replace: usize,
+    pub delete: usize,
+    pub no_op: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IacBlastRadiusReport {
+    pub engine: String,
+    pub actions: ResourceActionCounts,
+    pub destructive_resources: Vec<String>,
+    pub iam_or_network_changes: Vec<String>,
+    pub estimated_monthly_delta_usd: f64,
+    pub risk_floor: RiskLevel,
+    pub passed_policy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SqlLintFinding {
+    pub file: String,
+    pub statement_index: usize,
+    pub rule_id: String,
+    pub severity: RiskLevel,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SqlMigrationLintReport {
+    pub files_checked: usize,
+    pub statements_checked: usize,
+    pub findings: Vec<SqlLintFinding>,
+    pub risk_floor: RiskLevel,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalCheckSignal {
+    pub source: String,
+    pub passed: bool,
+    pub raised_risk: Option<RiskLevel>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateAction {
+    ShadowReportOnly,
+    ProposeOnly,
+    AwaitHumanApproval,
+    AutoMergeAllowed,
+    BlockedFailedChecks,
+    BlockedSelfApproval,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProofBundleInput {
+    pub repo: String,
+    pub pr_number: Option<u64>,
+    pub base_commit: String,
+    pub candidate_commit: String,
+    #[serde(default)]
+    pub change_category: Option<String>,
+    #[serde(default)]
+    pub environment: Option<String>,
+    pub triggering_actor: String,
+    #[serde(default)]
+    pub approving_actor: Option<String>,
+    #[serde(default)]
+    pub tri_fork: Option<TriForkProofReport>,
+    #[serde(default)]
+    pub browser: Option<BrowserProofReport>,
+    #[serde(default)]
+    pub iac: Option<IacBlastRadiusReport>,
+    #[serde(default)]
+    pub sql_lint: Option<SqlMigrationLintReport>,
+    #[serde(default)]
+    pub external_signals: Vec<ExternalCheckSignal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GateDecision {
+    pub effective_mode: ApprovalMode,
+    pub computed_risk: RiskLevel,
+    pub checks_passed: bool,
+    pub distinct_approver_satisfied: bool,
+    pub action: GateAction,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DsseSignature {
+    pub keyid: String,
+    pub sig_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DsseEnvelope {
+    pub payload_type: String,
+    pub payload_base64: String,
+    pub signatures: Vec<DsseSignature>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignedAuditReceipt {
+    pub receipt_id: String,
+    pub created_at_utc: String,
+    pub statement_sha256: String,
+    pub compliance_controls: Vec<String>,
+    pub decision: GateDecision,
+    pub envelope: DsseEnvelope,
+}
+
+// ---------------------------------------------------------------------------
+// 6. Subsystem: State Store, PR Proof Adapter & MCP Operations (`mf-forge-mcp`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProofRunSummary {
+    pub run_id: String,
+    pub created_at_utc: String,
+    pub repo: String,
+    pub pr_number: Option<u64>,
+    pub candidate_commit: String,
+    pub decision: GateDecision,
+    pub receipt_id: Option<String>,
+}
+
+/// Service interface bridging the unified orchestrator (`mf-cli`) and the
+/// stateless MCP server (`mf-forge-mcp`).
+pub trait MakefastOperations: Send + Sync {
+    fn fork_create(&self, spec: ForkSpec) -> Result<ForkHandle, ProtocolError>;
+    fn fork_list(&self) -> Result<Vec<ForkHandle>, ProtocolError>;
+    fn fork_destroy(&self, fork_id: &str) -> Result<bool, ProtocolError>;
+    fn plan_score(&self, raw_plan_json: &str) -> Result<IacBlastRadiusReport, ProtocolError>;
+    fn prove_evaluate(
+        &self,
+        bundle: ProofBundleInput,
+    ) -> Result<(GateDecision, SignedAuditReceipt, String), ProtocolError>;
+    fn receipt_verify(
+        &self,
+        receipt: &SignedAuditReceipt,
+        public_key_hex: &str,
+    ) -> Result<bool, ProtocolError>;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Phase 2 Contracts: Incidents, Control Plane, UI Snapshot & Cloud IaC
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertSource {
+    PagerDuty,
+    Datadog,
+    OpenTelemetry,
+    Generic,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncidentAlert {
+    pub incident_id: String,
+    pub source: AlertSource,
+    pub service: String,
+    pub title: String,
+    pub triggered_at_utc: String,
+    #[serde(default)]
+    pub failing_route: Option<String>,
+    #[serde(default)]
+    pub error_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoldenSnapshotEntry {
+    pub snapshot_id: String,
+    pub created_at_utc: String,
+    pub path: String,
+    pub commit_sha: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncidentReproStatus {
+    Pending,
+    Reproduced,
+    NotReproduced,
+    FixProven,
+    FixFailed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncidentReport {
+    pub incident_id: String,
+    pub alert: IncidentAlert,
+    #[serde(default)]
+    pub selected_snapshot_id: Option<String>,
+    #[serde(default)]
+    pub repro_fork_id: Option<String>,
+    pub status: IncidentReproStatus,
+    #[serde(default)]
+    pub failing_exchange_ids: Vec<String>,
+    pub before_5xx_count: usize,
+    #[serde(default)]
+    pub after_5xx_count: Option<usize>,
+    #[serde(default)]
+    pub proven_fix_commit: Option<String>,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
+    #[serde(default)]
+    pub pr_title: Option<String>,
+    #[serde(default)]
+    pub pr_body_markdown: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    PrProof,
+    MergeGroupProof,
+    IncidentRepro,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlJob {
+    pub job_id: String,
+    pub kind: JobKind,
+    pub status: JobStatus,
+    pub repo: String,
+    #[serde(default)]
+    pub pr_number: Option<u64>,
+    pub commit_sha: String,
+    pub payload_json: String,
+    #[serde(default)]
+    pub worker_id: Option<String>,
+    pub created_at_utc: String,
+    pub updated_at_utc: String,
+    pub attempts: u32,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlEvent {
+    pub seq: u64,
+    pub timestamp_utc: String,
+    pub event_type: String,
+    pub summary: String,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardSnapshot {
+    pub project_name: String,
+    pub approval_mode: ApprovalMode,
+    #[serde(default)]
+    pub cloud: Option<CloudProvider>,
+    pub public_key_hex: String,
+    #[serde(default)]
+    pub active_forks: Vec<ForkHandle>,
+    #[serde(default)]
+    pub recent_runs: Vec<ProofRunSummary>,
+    #[serde(default)]
+    pub recent_receipts: Vec<SignedAuditReceipt>,
+    #[serde(default)]
+    pub recent_incidents: Vec<IncidentReport>,
+    #[serde(default)]
+    pub queued_jobs: Vec<ControlJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedFile {
+    pub relative_path: String,
+    pub content: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudGenerationPlan {
+    pub provider: CloudProvider,
+    pub project_name: String,
+    pub region: String,
+    pub include_managed_k8s: bool,
+    pub include_flux_gitops: bool,
+    pub estimated_base_monthly_usd: f64,
+    pub files: Vec<GeneratedFile>,
+}
+
+// ---------------------------------------------------------------------------
+// 8. Phase 3 Contracts: Workflow Runner, Agent Harness, VPC Worker,
+//    Brownfield Drift/Policy & Progressive Rollouts/FinOps
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowStepResult {
+    pub step_index: usize,
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub outcome: String,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub snapshot_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowJobRunReport {
+    pub run_id: String,
+    pub workflow_name: String,
+    pub job_id: String,
+    pub commit_sha: String,
+    #[serde(default)]
+    pub resumed_from_step: Option<usize>,
+    pub passed: bool,
+    pub steps: Vec<WorkflowStepResult>,
+    #[serde(default)]
+    pub slsa_provenance_dsse: Option<DsseEnvelope>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSandboxBackend {
+    MacosSeatbelt,
+    LinuxBubblewrap,
+    MicroVm,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OtelGenAiSpan {
+    pub trace_id: String,
+    pub span_id: String,
+    pub gen_ai_system: String,
+    pub request_model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub quarantine_nonce: String,
+    pub injection_attempts_stripped: usize,
+    pub pii_redacted_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentProposalReceipt {
+    pub session_id: String,
+    pub base_commit: String,
+    pub proposed_branch: String,
+    pub pr_title: String,
+    pub pr_body: String,
+    pub sandbox_backend: AgentSandboxBackend,
+    pub network_denied: bool,
+    pub cloud_write_blocked: bool,
+    pub genai_spans: Vec<OtelGenAiSpan>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriftKind {
+    UnmanagedInCloud,
+    ModifiedInCloud,
+    MissingFromCloud,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftFinding {
+    pub resource_type: String,
+    pub resource_id: String,
+    pub address: String,
+    pub kind: DriftKind,
+    #[serde(default)]
+    pub changed_attributes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftAndImportReport {
+    pub provider: CloudProvider,
+    pub scanned_resources: usize,
+    pub findings: Vec<DriftFinding>,
+    pub generated_import_hcl: String,
+    pub zero_diff_ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StackComponentEntry {
+    pub layer: String,
+    pub name: String,
+    pub version: String,
+    pub spdx_license: String,
+    pub oci_digest: String,
+    #[serde(default)]
+    pub replaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanaryDecisionKind {
+    Promote,
+    Hold,
+    Rollback,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanarySloEvaluation {
+    pub service: String,
+    pub step_weight_pct: u8,
+    pub baseline_error_rate: f64,
+    pub canary_error_rate: f64,
+    pub baseline_p99_ms: f64,
+    pub canary_p99_ms: f64,
+    pub decision: CanaryDecisionKind,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeQueueEntryStatus {
+    Queued,
+    Speculating,
+    ReadyToMerge,
+    EvictedRegression,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeQueueItem {
+    pub pr_number: u64,
+    pub commit_sha: String,
+    pub author: String,
+    pub status: MergeQueueEntryStatus,
+    #[serde(default)]
+    pub eviction_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FocusCostSummary {
+    pub total_billed_usd: f64,
+    pub total_effective_usd: f64,
+    pub by_provider_usd: BTreeMap<String, f64>,
+    pub by_service_usd: BTreeMap<String, f64>,
+    pub records_ingested: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerExecutionOutcome {
+    pub job_id: String,
+    pub worker_id: String,
+    pub envelope_verified: bool,
+    pub succeeded: bool,
+    #[serde(default)]
+    pub decision: Option<GateDecision>,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
+    pub detail: String,
+}
+
+// ---------------------------------------------------------------------------
+// 9. Deterministic Hashing & Time Helpers
+// ---------------------------------------------------------------------------
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+pub fn now_utc_rfc3339() -> String {
+    Utc::now().to_rfc3339()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_makefast_toml_and_resolves_overrides() {
+        let raw = r#"
+[project]
+name = "checkout-platform"
+cloud = "aws"
+
+[approval]
+mode = "ask"
+
+[approval.overrides]
+dependencies = "auto"
+staging = "auto"
+production = "ask"
+"#;
+        let cfg = MakefastConfig::from_toml_str(raw).expect("valid config");
+        assert_eq!(cfg.project.name, "checkout-platform");
+        assert_eq!(cfg.project.default_branch, "main");
+        assert!(cfg.approval.require_distinct_approver);
+        assert_eq!(
+            cfg.resolve_approval_mode(Some("dependencies"), None),
+            ApprovalMode::Auto
+        );
+        assert_eq!(
+            cfg.resolve_approval_mode(Some("dependencies"), Some("production")),
+            ApprovalMode::Ask
+        );
+        assert_eq!(cfg.resolve_approval_mode(None, None), ApprovalMode::Ask);
+    }
+}

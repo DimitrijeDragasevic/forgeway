@@ -1,0 +1,10 @@
+Superseded full run of 2026-11-27, 10:51:11 to 10:54:20 host time (UTC+01:00), at commit 68db571.
+The files beside this one are the run's output exactly as run.sh wrote it into results/; they were moved here unchanged.
+console.log's times are the guest's, in UTC.
+
+The run was accepted: the bench exited 0, every check passed, and the census passed. It is superseded, not
+rejected. Its Job 1 made 4 recordings per arm and ran the arms one after another, in blocks of about 7 s. Each
+arm's count of differing replays then mostly showed whether one of its 4 recordings caught a startup whose order
+its replays seldom repeat. The rejected run at the same commit, in ../../rejected/, gave other counts, so neither
+run measures a rate per arm. The bench now makes 40 recordings per arm, with the arms interleaved, and reads the
+rate per recording; the next full run's output is results/.

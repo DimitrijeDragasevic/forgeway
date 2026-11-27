@@ -8,6 +8,7 @@ import base64
 import itertools
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -267,6 +268,107 @@ class Startup(unittest.TestCase):
             self.assertTrue(any(want in f for f in failures), (bad, failures))
 
 
+class Schedule(unittest.TestCase):
+    def test_startup_arms_interleave_in_every_round_with_the_first_arm_rotating(self):
+        arms = ["plain", "observed", "locked"]
+        nrec, nrep = 4, 3
+        sched = A.startup_schedule(arms, nrec, nrep)
+        names = [s[3] for s in sched]
+        self.assertEqual(len(names), len(set(names)))
+        for arm in arms:
+            self.assertEqual(sum(1 for s in sched if s[:2] == (arm, "record")), nrec)
+            self.assertEqual(sum(1 for s in sched if s[:2] == (arm, "replay")), nrec * nrep)
+        # Round i's arm order: the first arm moves on by one every round.
+        orders = [["plain", "observed", "locked"], ["observed", "locked", "plain"],
+                  ["locked", "plain", "observed"], ["plain", "observed", "locked"]]
+        size = len(arms) * (1 + nrep)
+        self.assertEqual(len(sched), nrec * size)
+        for i in range(nrec):
+            block = sched[i * size:(i + 1) * size]
+            # Round i: recording i of every arm, then its replays, the arms taking turns.
+            self.assertEqual([(s[0], s[2]) for s in block], [(a, f"startup-{a}-rec{i}") for a in orders[i]]
+                             * (1 + nrep))
+            self.assertEqual([s[1] for s in block], ["record"] * len(arms) + ["replay"] * (len(arms) * nrep))
+            self.assertEqual([s[3] for s in block[:len(arms)]], [s[2] for s in block[:len(arms)]])
+
+
+class Wilson(unittest.TestCase):
+    def test_wilson_95_interval_on_known_cases(self):
+        lo, hi = A.wilson(5, 10)
+        self.assertAlmostEqual(lo, 0.2366, places=4)
+        self.assertAlmostEqual(hi, 0.7634, places=4)
+        lo, hi = A.wilson(0, 40)  # upper bound z^2 / (n + z^2)
+        self.assertEqual(lo, 0.0)
+        self.assertAlmostEqual(hi, 1.96 ** 2 / (40 + 1.96 ** 2), places=4)
+        lo, hi = A.wilson(40, 40)
+        self.assertAlmostEqual(lo, 1 - 1.96 ** 2 / (40 + 1.96 ** 2), places=4)
+        self.assertEqual(hi, 1.0)
+        self.assertIsNone(A.wilson(0, 0))
+
+
+class GuestGuard(unittest.TestCase):
+    """The guest's own upgrades restarted PostgreSQL under the final of 2026-11-27 (rejected/20261127-133915-*)."""
+
+    UNITS = ["apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service"]
+
+    def test_provision_accepts_only_every_upgrade_unit_reported_masked(self):
+        self.assertEqual(A.unmasked_units(self.UNITS, "masked\nmasked\nmasked\n"), [])
+        self.assertEqual(A.unmasked_units(self.UNITS, "masked\nenabled\nmasked\n"),
+                         ["apt-daily-upgrade.timer (enabled)"])
+        # masked-runtime goes at the next boot; a missing line is not a masked unit.
+        self.assertEqual(A.unmasked_units(self.UNITS, "masked-runtime\nmasked\n"),
+                         ["apt-daily.timer (masked-runtime)", "unattended-upgrades.service (no state)"])
+        self.assertEqual(A.unmasked_units(self.UNITS, ""), [f"{u} (no state)" for u in self.UNITS])
+
+    def test_an_unattended_upgrade_that_installed_less_than_it_planned_is_reported_partial(self):
+        uu_log = "\n".join([
+            "2026-11-20 06:10:01,100 INFO Starting unattended upgrades script",
+            "2026-11-20 06:10:09,200 INFO Packages that will be upgraded: tzdata",
+            "2026-11-26 06:10:01,100 INFO Starting unattended upgrades script",
+            "2026-11-26 06:10:02,100 INFO No packages found that can be upgraded unattended and no pending auto-removals",
+            "2026-11-27 12:45:17,429 INFO Starting unattended upgrades script",
+            "2026-11-27 12:45:38,396 INFO Packages that will be upgraded: apt krb5-locales libk5crypto3 perl",
+            "2026-11-27 12:45:38,396 INFO Writing dpkg log to /var/log/unattended-upgrades/unattended-upgrades-dpkg.log",
+            "",
+        ])
+        history = "\n".join([
+            "", "Start-Date: 2026-11-20  06:10:20", "Commandline: /usr/bin/unattended-upgrade",
+            "Upgrade: tzdata:all (2026a-1, 2026b-1)", "End-Date: 2026-11-20  06:10:21",
+            # An upgrade the user asked for is not the unattended one's.
+            "", "Start-Date: 2026-11-27  12:30:00", "Commandline: apt-get install -y perl",
+            "Requested-By: someone (1000)", "Upgrade: perl:arm64 (5.40.1-7ubuntu0.3, 5.40.1-7ubuntu0.4)",
+            "End-Date: 2026-11-27  12:30:01",
+            "", "Start-Date: 2026-11-27  12:46:00", "Commandline: /usr/bin/unattended-upgrade",
+            "Upgrade: krb5-locales:arm64 (1.22.1-2ubuntu4.1, 1.22.1-2ubuntu4.3), "
+            "libk5crypto3:arm64 (1.22.1-2ubuntu4.1, 1.22.1-2ubuntu4.3)",
+            "End-Date: 2026-11-27  12:46:00", "",
+        ])
+        self.assertEqual(A.unattended_upgrades(uu_log, history),
+                         [("2026-11-20 06:10:01", 1, 1), ("2026-11-27 12:45:17", 4, 2)])
+        self.assertEqual(A.unattended_upgrades("", ""), [])
+
+    def test_an_apt_or_dpkg_process_at_the_start_is_a_reason_not_to_start(self):
+        self.assertEqual(A.package_jobs(""), [])
+        self.assertEqual(A.package_jobs("\n"), [])
+        reasons = A.package_jobs("812 unattended-upgr\n901 dpkg\n")
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("unattended-upgr, dpkg", reasons[0])
+
+    def test_each_change_of_the_guest_under_the_bench_has_its_own_reason(self):
+        start = {"boot_id": "b1", "postmaster_start": "t1", "dpkg_status_sha": "s1"}
+        self.assertEqual(A.guest_changes(start, dict(start)), [])
+        for field, want in [("boot_id", "rebooted"), ("postmaster_start", "PostgreSQL restarted"),
+                            ("dpkg_status_sha", "packages changed")]:
+            end = dict(start, **{field: "other"})
+            reasons = A.guest_changes(start, end)
+            self.assertEqual(len(reasons), 1, (field, reasons))
+            self.assertIn(want, reasons[0])
+        # PostgreSQL not answering at the end counts as a restart.
+        self.assertIn("PostgreSQL restarted", A.guest_changes(start, dict(start, postmaster_start=None))[0])
+        # The final of 2026-11-27: restarted PostgreSQL and changed packages, same boot.
+        self.assertEqual(len(A.guest_changes(start, dict(start, postmaster_start="t2", dpkg_status_sha="s2"))), 2)
+
+
 class Load(unittest.TestCase):
     def test_max_in_flight_counts_touching_requests_once(self):
         self.assertEqual(A.max_in_flight([(0, 10), (10, 20), (20, 30)]), 1)
@@ -409,6 +511,43 @@ class Evaluate(unittest.TestCase):
         self.assertEqual((s["parameter_orders"], s["unread_wall"]), (2, [1, 3, 3]))
         self.assertEqual((summary["load"]["keyed-c16"]["identical"], summary["load"]["keyed-c16"]["service_in_flight"]),
                          (1, [16, 16, 16]))
+
+    def test_the_rate_counts_recordings_with_a_differing_replay_not_replays(self):
+        def differing(name, rec):
+            run = startup_run(name, rec=rec)
+            run["payloads"] = list(run["payloads"])
+            run["payloads"][2] = startup_payload(ORDER_2)
+            run["obs"][2] = obs(2, run["payloads"][2], m=4)
+            return run
+        runs = [startup_run(f"rec{i}", mode="record", rec=f"rec{i}") for i in range(3)]
+        runs += [differing("rep0", "rec0"), differing("rep1", "rec0"), differing("rep2", "rec0"),
+                 startup_run("rep3", rec="rec1"), startup_run("rep4", rec="rec1"),
+                 differing("rep5", "rec2"), startup_run("rep6", rec="rec2")]
+        summary, failures = A.evaluate(runs)
+        self.assertEqual(failures, [])
+        s = summary["startup"]["observed"]
+        self.assertEqual((s["replays"], s["differing_replays"]), (7, 4))
+        self.assertEqual((s["recordings"], s["recordings_differing"], s["recordings_differing_wilson95"]),
+                         (3, 2, A.wilson(2, 3)))
+
+    def test_summary_regenerates_from_the_compressed_runs_file(self):
+        runs = self.runs()
+        with tempfile.TemporaryDirectory() as d:
+            gz = []
+            for k in ("a", "b"):
+                path = os.path.join(d, k, "runs.jsonl")
+                os.mkdir(os.path.dirname(path))
+                with open(path, "w") as f:
+                    f.writelines(json.dumps(r) + "\n" for r in runs)
+                os.utime(path, (1000000000 if k == "a" else 1700000000,) * 2)
+                subprocess.run(A.GZIP_RUNS + [path], check=True)
+                with open(path + ".gz", "rb") as f:
+                    gz.append(f.read())
+            # The same lines, written at other times: the same bytes.
+            self.assertEqual(gz[0], gz[1])
+            read = A.read_runs(os.path.join(d, "a", "runs.jsonl.gz"))
+        self.assertEqual(read, runs)
+        self.assertEqual(A.evaluate(read), A.evaluate(runs))
 
     def test_each_bad_case_reaches_the_failures(self):
         ctl = self.runs()[4]["ctl"]

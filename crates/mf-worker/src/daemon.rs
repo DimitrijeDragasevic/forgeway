@@ -1,0 +1,640 @@
+//! Cryptographically verified VPC Cluster Agent daemon (`ClusterAgentWorker`).
+//!
+//! Claims `SignedJobEnvelope`s over outbound HTTP/1.1, enforces pinned Ed25519
+//! control-plane signature verification **before** inspecting or executing job
+//! payloads, orchestrates ephemeral CoW forks, live Tri-Fork replay, IaC blast-radius
+//! scoring, asymmetric gate evaluation, and DSSE receipt signing, and tears down
+//! temporary forks on completion.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use mf_control::verify_job_envelope;
+use mf_forge_mcp::StateStore;
+use mf_fork::ForkManager;
+use mf_gate::{evaluate_gate, score_plan_json, sign_receipt, ReceiptSigner};
+use mf_incident::{reproduce_and_prove_incident, IncidentReproRequest, IncidentStore};
+use mf_protocol::{
+    now_utc_rfc3339, sha256_hex, ControlJob, ForkHandle, ForkSpec, IncidentReproStatus, JobKind,
+    MakefastConfig, ProofBundleInput, ProofRunSummary, ReplayCorpus, WorkerExecutionOutcome,
+};
+use mf_replay::run_trifork_proof_live;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tokio::sync::watch;
+
+use crate::client::ControlPlaneClient;
+use crate::WorkerError;
+
+static FORK_NONCE: AtomicU64 = AtomicU64::new(1);
+
+/// Runtime configuration for [`ClusterAgentWorker`].
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WorkerConfig {
+    pub worker_id: String,
+    pub control_plane_origin: String,
+    pub agent_bearer_token: String,
+    pub pinned_control_plane_pubkey_hex: String,
+    pub work_root: PathBuf,
+    pub makefast_config: MakefastConfig,
+}
+
+impl std::fmt::Debug for WorkerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerConfig")
+            .field("worker_id", &self.worker_id)
+            .field("control_plane_origin", &self.control_plane_origin)
+            .field("agent_bearer_token", &"[REDACTED]")
+            .field(
+                "pinned_control_plane_pubkey_hex",
+                &self.pinned_control_plane_pubkey_hex,
+            )
+            .field("work_root", &self.work_root)
+            .field("project", &self.makefast_config.project.name)
+            .finish()
+    }
+}
+
+/// Optional execution inputs embedded inside `ControlJob.payload_json`.
+///
+/// All fields default to `None` so raw GitHub App webhook payloads (`pull_request`,
+/// `merge_group`) deserialize cleanly alongside rich live-proof job payloads.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExecutableJobPayload {
+    #[serde(default)]
+    pub golden_source_dir: Option<String>,
+    #[serde(default)]
+    pub corpus: Option<ReplayCorpus>,
+    #[serde(default)]
+    pub base_a_origin: Option<String>,
+    #[serde(default)]
+    pub base_b_origin: Option<String>,
+    #[serde(default)]
+    pub candidate_origin: Option<String>,
+    #[serde(default)]
+    pub iac_plan_json: Option<String>,
+    #[serde(default)]
+    pub triggering_actor: Option<String>,
+    #[serde(default)]
+    pub approving_actor: Option<String>,
+}
+
+/// Outbound-only VPC cluster worker daemon verifying Ed25519 job envelopes and
+/// executing isolated multi-fork proofs.
+pub struct ClusterAgentWorker {
+    cfg: WorkerConfig,
+    client: ControlPlaneClient,
+    signer: ReceiptSigner,
+    state_store: Arc<StateStore>,
+    fork_manager: ForkManager,
+    forks_root: PathBuf,
+}
+
+impl std::fmt::Debug for ClusterAgentWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClusterAgentWorker")
+            .field("cfg", &self.cfg)
+            .field("receipt_public_key_hex", &self.signer.public_key_hex())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClusterAgentWorker {
+    /// Initializes a [`ClusterAgentWorker`] pinned to `cfg.pinned_control_plane_pubkey_hex`,
+    /// preparing `<work_root>/forks` for isolated CoW execution.
+    pub fn new(
+        cfg: WorkerConfig,
+        signer: ReceiptSigner,
+        state_store: Arc<StateStore>,
+    ) -> Result<Self, WorkerError> {
+        if cfg.worker_id.trim().is_empty() {
+            return Err(WorkerError::InvalidConfig(
+                "worker_id must not be empty".to_string(),
+            ));
+        }
+
+        validate_ed25519_pubkey_hex(&cfg.pinned_control_plane_pubkey_hex)?;
+
+        let client = ControlPlaneClient::new(&cfg.control_plane_origin, &cfg.agent_bearer_token)?;
+        let forks_root = cfg.work_root.join("forks");
+        fs::create_dir_all(&forks_root)?;
+        let fork_manager = ForkManager::new(cfg.work_root.join("fork-meta"))?;
+
+        Ok(Self {
+            cfg,
+            client,
+            signer,
+            state_store,
+            fork_manager,
+            forks_root,
+        })
+    }
+
+    /// Borrows the worker's [`WorkerConfig`].
+    pub fn config(&self) -> &WorkerConfig {
+        &self.cfg
+    }
+
+    /// Borrows the outbound [`ControlPlaneClient`].
+    pub fn client(&self) -> &ControlPlaneClient {
+        &self.client
+    }
+
+    /// Borrows the worker's Ed25519 DSSE [`ReceiptSigner`].
+    pub fn signer(&self) -> &ReceiptSigner {
+        &self.signer
+    }
+
+    /// Returns the hex-encoded Ed25519 verifying key for DSSE receipts signed by this worker.
+    pub fn receipt_public_key_hex(&self) -> String {
+        self.signer.public_key_hex()
+    }
+
+    /// Borrows the [`StateStore`] where proof runs and signed DSSE receipts are persisted.
+    pub fn state_store(&self) -> &Arc<StateStore> {
+        &self.state_store
+    }
+
+    /// Borrows the worker's [`ForkManager`].
+    pub fn fork_manager(&self) -> &ForkManager {
+        &self.fork_manager
+    }
+
+    /// Polls the control plane once, verifies the Ed25519 envelope signature against the
+    /// pinned public key, and executes the proof job when authentic.
+    pub async fn poll_and_execute_once(
+        &self,
+    ) -> Result<Option<WorkerExecutionOutcome>, WorkerError> {
+        let Some(envelope) = self.client.claim_signed_job(&self.cfg.worker_id).await? else {
+            return Ok(None);
+        };
+
+        // CRITICAL SECURITY CHECK: Verify Ed25519 signature over canonical ControlJob + key_id
+        // + issued_at_utc BEFORE parsing payload_json, touching disk forks, or executing proofs.
+        let verified = verify_job_envelope(&envelope, &self.cfg.pinned_control_plane_pubkey_hex)?;
+        if !verified {
+            return Ok(Some(WorkerExecutionOutcome {
+                job_id: envelope.job.job_id,
+                worker_id: self.cfg.worker_id.clone(),
+                envelope_verified: false,
+                succeeded: false,
+                decision: None,
+                receipt_id: None,
+                detail: format!(
+                    "rejected untrusted SignedJobEnvelope (key_id `{}`): Ed25519 signature verification failed against pinned control-plane public key",
+                    envelope.key_id
+                ),
+            }));
+        }
+
+        let job = envelope.job;
+        let raw_value: Value = if job.payload_json.trim().is_empty() {
+            Value::Object(Map::new())
+        } else {
+            serde_json::from_str(&job.payload_json)?
+        };
+
+        if job.kind == JobKind::IncidentRepro
+            && raw_value.get("alert").is_some()
+            && raw_value.get("broken_origin").is_some()
+        {
+            return self.execute_incident_repro_job(&job, raw_value).await;
+        }
+
+        let payload: ExecutableJobPayload = serde_json::from_value(raw_value.clone())?;
+        let mut created_fork_ids: Vec<String> = Vec::new();
+
+        let execution_result = async {
+            // 1. Optional CoW fork creation under `<work_root>/forks`
+            if let Some(source_dir) = payload
+                .golden_source_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let has_trifork_targets = payload.corpus.is_some()
+                    && non_empty_opt(payload.base_a_origin.as_deref()).is_some()
+                    && non_empty_opt(payload.base_b_origin.as_deref()).is_some()
+                    && non_empty_opt(payload.candidate_origin.as_deref()).is_some();
+
+                let lanes: &[&str] = if has_trifork_targets {
+                    &["base-a", "base-b", "candidate"]
+                } else {
+                    &["candidate"]
+                };
+
+                let handles = self
+                    .create_ephemeral_forks(&job.job_id, source_dir, lanes)
+                    .await?;
+                for handle in handles {
+                    created_fork_ids.push(handle.fork_id);
+                }
+            }
+
+            // 2. Optional live Tri-Fork L7 HTTP differential proof
+            let tri_fork_report = if let (
+                Some(ref corpus),
+                Some(base_a),
+                Some(base_b),
+                Some(candidate),
+            ) = (
+                &payload.corpus,
+                non_empty_opt(payload.base_a_origin.as_deref()),
+                non_empty_opt(payload.base_b_origin.as_deref()),
+                non_empty_opt(payload.candidate_origin.as_deref()),
+            ) {
+                Some(
+                    run_trifork_proof_live(
+                        corpus,
+                        base_a,
+                        base_b,
+                        candidate,
+                        &self.cfg.makefast_config.replay,
+                        None,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+
+            // 3. Optional OpenTofu / Terraform plan.json blast-radius scoring
+            let iac_report = if let Some(raw_plan) = non_empty_opt(payload.iac_plan_json.as_deref())
+            {
+                Some(score_plan_json(raw_plan, None)?)
+            } else {
+                None
+            };
+
+            // 4. Asymmetric gate evaluation + Ed25519 DSSE attestation
+            let base_commit = extract_base_commit(
+                &raw_value,
+                &self.cfg.makefast_config.project.default_branch,
+            );
+            let triggering_actor = payload
+                .triggering_actor
+                .as_deref()
+                .and_then(|s| non_empty_opt(Some(s)))
+                .map(str::to_owned)
+                .or_else(|| extract_webhook_actor(&raw_value))
+                .unwrap_or_else(|| "mf-worker".to_string());
+            let approving_actor = payload
+                .approving_actor
+                .as_deref()
+                .and_then(|s| non_empty_opt(Some(s)))
+                .map(str::to_owned);
+            let change_category = raw_value
+                .get("change_category")
+                .and_then(Value::as_str)
+                .and_then(|s| non_empty_opt(Some(s)))
+                .map(str::to_owned);
+            let environment = raw_value
+                .get("environment")
+                .and_then(Value::as_str)
+                .and_then(|s| non_empty_opt(Some(s)))
+                .map(str::to_owned);
+
+            let bundle = ProofBundleInput {
+                repo: job.repo.clone(),
+                pr_number: job.pr_number,
+                base_commit,
+                candidate_commit: job.commit_sha.clone(),
+                change_category,
+                environment,
+                triggering_actor,
+                approving_actor,
+                tri_fork: tri_fork_report,
+                browser: None,
+                iac: iac_report,
+                sql_lint: None,
+                external_signals: Vec::new(),
+            };
+
+            let decision = evaluate_gate(&self.cfg.makefast_config, &bundle);
+            let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
+
+            self.persist_run_and_receipt(&job, &decision, &receipt).await?;
+
+            let completed = self
+                .client
+                .complete_job(&job.job_id, &self.cfg.worker_id)
+                .await?;
+
+            let fork_count = created_fork_ids.len();
+            let detail = format!(
+                "verified {:?} job `{}` (forks_created_and_cleaned={}, action={:?}, risk={:?}, receipt=`{}`, completed={})",
+                job.kind,
+                job.job_id,
+                fork_count,
+                decision.action,
+                decision.computed_risk,
+                receipt.receipt_id,
+                completed
+            );
+
+            Ok::<WorkerExecutionOutcome, WorkerError>(WorkerExecutionOutcome {
+                job_id: job.job_id.clone(),
+                worker_id: self.cfg.worker_id.clone(),
+                envelope_verified: true,
+                succeeded: completed,
+                decision: Some(decision),
+                receipt_id: Some(receipt.receipt_id),
+                detail,
+            })
+        }
+        .await;
+
+        self.cleanup_ephemeral_forks(&created_fork_ids).await;
+
+        execution_result.map(Some)
+    }
+
+    /// Runs the outbound poll-and-execute loop until `shutdown` signals `true` (or closes),
+    /// returning the total number of claimed job envelopes processed.
+    pub async fn run_daemon_loop(
+        &self,
+        poll_interval: Duration,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> Result<usize, WorkerError> {
+        let effective_interval = poll_interval.max(Duration::from_millis(1));
+        let mut processed = 0usize;
+
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+
+            match self.poll_and_execute_once().await? {
+                Some(_outcome) => {
+                    processed += 1;
+                    tokio::task::yield_now().await;
+                }
+                None => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(effective_interval) => {}
+                        changed = shutdown.changed() => {
+                            if changed.is_err() || *shutdown.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(processed)
+    }
+
+    async fn execute_incident_repro_job(
+        &self,
+        job: &ControlJob,
+        raw_value: Value,
+    ) -> Result<Option<WorkerExecutionOutcome>, WorkerError> {
+        let mut req: IncidentReproRequest = serde_json::from_value(raw_value)?;
+        req.fork_target_root = self.forks_root.clone();
+        if req.repo.trim().is_empty() {
+            req.repo = job.repo.clone();
+        }
+
+        let incident_store = IncidentStore::open_in_memory()?;
+        let (report, maybe_receipt) = reproduce_and_prove_incident(
+            &self.fork_manager,
+            &incident_store,
+            &self.signer,
+            &self.cfg.makefast_config,
+            req,
+        )
+        .await?;
+
+        if let Some(ref fork_id) = report.repro_fork_id {
+            self.cleanup_ephemeral_forks(std::slice::from_ref(fork_id))
+                .await;
+        }
+
+        let (decision, receipt) = match maybe_receipt {
+            Some(rcpt) => (rcpt.decision.clone(), rcpt),
+            None => {
+                let bundle = ProofBundleInput {
+                    repo: job.repo.clone(),
+                    pr_number: job.pr_number,
+                    base_commit: self.cfg.makefast_config.project.default_branch.clone(),
+                    candidate_commit: job.commit_sha.clone(),
+                    change_category: Some("incident_repro".to_string()),
+                    environment: None,
+                    triggering_actor: "mf-worker".to_string(),
+                    approving_actor: None,
+                    tri_fork: None,
+                    browser: None,
+                    iac: None,
+                    sql_lint: None,
+                    external_signals: Vec::new(),
+                };
+                let mut dec = evaluate_gate(&self.cfg.makefast_config, &bundle);
+                dec.checks_passed = report.status == IncidentReproStatus::FixProven;
+                let rcpt = sign_receipt(&self.signer, &bundle, dec.clone())?;
+                (dec, rcpt)
+            }
+        };
+
+        self.persist_run_and_receipt(job, &decision, &receipt)
+            .await?;
+        let completed = self
+            .client
+            .complete_job(&job.job_id, &self.cfg.worker_id)
+            .await?;
+
+        Ok(Some(WorkerExecutionOutcome {
+            job_id: job.job_id.clone(),
+            worker_id: self.cfg.worker_id.clone(),
+            envelope_verified: true,
+            succeeded: completed,
+            decision: Some(decision),
+            receipt_id: Some(receipt.receipt_id.clone()),
+            detail: format!(
+                "incident `{}` processed with status {:?} (receipt=`{}`)",
+                report.incident_id, report.status, receipt.receipt_id
+            ),
+        }))
+    }
+
+    async fn create_ephemeral_forks(
+        &self,
+        job_id: &str,
+        source_dir: &str,
+        lanes: &[&str],
+    ) -> Result<Vec<ForkHandle>, WorkerError> {
+        let fork_mgr = self.fork_manager.clone();
+        let store = Arc::clone(&self.state_store);
+        let target_root = self.forks_root.to_string_lossy().into_owned();
+        let backend = self.cfg.makefast_config.fork.backend;
+        let mask_pii = self.cfg.makefast_config.fork.mask_pii;
+        let db_port = self.cfg.makefast_config.database.as_ref().map(|d| d.port);
+        let worker_id = self.cfg.worker_id.clone();
+        let sanitized_job = sanitize_fork_token(job_id);
+        let source_owned = source_dir.to_string();
+        let lane_names: Vec<String> = lanes.iter().map(|s| (*s).to_string()).collect();
+
+        tokio::task::spawn_blocking(move || -> Result<Vec<ForkHandle>, WorkerError> {
+            let mut created: Vec<ForkHandle> = Vec::with_capacity(lane_names.len());
+            for lane in lane_names {
+                let nonce = FORK_NONCE.fetch_add(1, Ordering::Relaxed);
+                let fork_id = build_safe_fork_id(&sanitized_job, &lane, nonce);
+                let spec = ForkSpec {
+                    fork_id,
+                    source_dir: source_owned.clone(),
+                    target_root: target_root.clone(),
+                    backend,
+                    mask_pii,
+                    mask_salt: format!("mf-worker-{worker_id}-{sanitized_job}-{lane}"),
+                    virtual_time_offset_sec: 0,
+                    db_port,
+                    egress_stub_endpoint: None,
+                };
+                match fork_mgr.create_fork(&spec) {
+                    Ok(handle) => {
+                        if let Err(err) = store.upsert_fork(&handle) {
+                            let _ = fork_mgr.destroy_fork(&handle.fork_id);
+                            for prev in &created {
+                                let _ = fork_mgr.destroy_fork(&prev.fork_id);
+                                let _ = store.remove_fork(&prev.fork_id);
+                            }
+                            return Err(WorkerError::StateStore(err));
+                        }
+                        created.push(handle);
+                    }
+                    Err(err) => {
+                        for prev in &created {
+                            let _ = fork_mgr.destroy_fork(&prev.fork_id);
+                            let _ = store.remove_fork(&prev.fork_id);
+                        }
+                        return Err(WorkerError::Fork(err));
+                    }
+                }
+            }
+            Ok(created)
+        })
+        .await
+        .map_err(|e| WorkerError::TaskJoin(e.to_string()))?
+    }
+
+    async fn cleanup_ephemeral_forks(&self, fork_ids: &[String]) {
+        if fork_ids.is_empty() {
+            return;
+        }
+        let fork_mgr = self.fork_manager.clone();
+        let store = Arc::clone(&self.state_store);
+        let ids: Vec<String> = fork_ids.to_vec();
+
+        let _ = tokio::task::spawn_blocking(move || {
+            for fork_id in ids {
+                let _ = fork_mgr.destroy_fork(&fork_id);
+                let _ = store.remove_fork(&fork_id);
+            }
+        })
+        .await;
+    }
+
+    async fn persist_run_and_receipt(
+        &self,
+        job: &ControlJob,
+        decision: &mf_protocol::GateDecision,
+        receipt: &mf_protocol::SignedAuditReceipt,
+    ) -> Result<(), WorkerError> {
+        let store = Arc::clone(&self.state_store);
+        let receipt_clone = receipt.clone();
+        let run_seed = format!(
+            "{}:{}:{}:{}:{}",
+            job.job_id,
+            job.repo,
+            job.pr_number.unwrap_or(0),
+            job.commit_sha,
+            receipt.receipt_id
+        );
+        let run_id = format!("run-{}", &sha256_hex(run_seed.as_bytes())[..12]);
+        let summary = ProofRunSummary {
+            run_id,
+            created_at_utc: now_utc_rfc3339(),
+            repo: job.repo.clone(),
+            pr_number: job.pr_number,
+            candidate_commit: job.commit_sha.clone(),
+            decision: decision.clone(),
+            receipt_id: Some(receipt.receipt_id.clone()),
+        };
+
+        tokio::task::spawn_blocking(move || -> Result<(), WorkerError> {
+            store.save_receipt(&receipt_clone)?;
+            store.record_proof_run(&summary)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| WorkerError::TaskJoin(e.to_string()))?
+    }
+}
+
+fn validate_ed25519_pubkey_hex(raw: &str) -> Result<(), WorkerError> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(WorkerError::InvalidConfig(
+            "pinned_control_plane_pubkey_hex must be 64 hexadecimal characters (32-byte Ed25519 key)"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn non_empty_opt(opt: Option<&str>) -> Option<&str> {
+    opt.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn extract_base_commit(raw_value: &Value, fallback: &str) -> String {
+    raw_value
+        .pointer("/base_commit")
+        .or_else(|| raw_value.pointer("/pull_request/base/sha"))
+        .or_else(|| raw_value.pointer("/merge_group/base_sha"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+fn extract_webhook_actor(raw_value: &Value) -> Option<String> {
+    raw_value
+        .pointer("/sender/login")
+        .or_else(|| raw_value.pointer("/pull_request/user/login"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn sanitize_fork_token(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "job".to_string()
+    } else if trimmed.len() > 48 {
+        trimmed[..48].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn build_safe_fork_id(sanitized_job: &str, lane: &str, nonce: u64) -> String {
+    let raw = format!("wk-{sanitized_job}-{lane}-{nonce}");
+    if raw.len() > 120 {
+        raw[..120].to_string()
+    } else {
+        raw
+    }
+}

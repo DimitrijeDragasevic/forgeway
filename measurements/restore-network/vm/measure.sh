@@ -373,7 +373,7 @@ mptcp_rep() {
   criu dump -t "$pid" -D "$dir" -o dump.log -v4 >/dev/null 2>&1 || drc=$?
   dms=$(ms_since "$t0")
   cp "$dir/dump.log" "$OUT/criu-logs/dump-$v-$r.log" 2>/dev/null || true
-  derr=$(grep -E 'Error|error' "$dir/dump.log" 2>/dev/null | jq -Rsc 'split("\n") | map(select(length > 0))') ||
+  derr=$(criu_errors "$dir/dump.log" | jq -Rsc 'split("\n") | map(select(length > 0))') ||
     derr='[]'
   if ((drc == 0)); then
     # criu dump kills the service; it stays this shell's zombie, holding its
@@ -387,7 +387,7 @@ mptcp_rep() {
     # what the restored listener is now.
     rss=$(ss_mptcp)
     cp "$dir/restore.log" "$OUT/criu-logs/restore-$v-$r.log" 2>/dev/null || true
-    rerr=$(grep -E 'Error|error' "$dir/restore.log" 2>/dev/null | jq -Rsc 'split("\n") | map(select(length > 0))') ||
+    rerr=$(criu_errors "$dir/restore.log" | jq -Rsc 'split("\n") | map(select(length > 0))') ||
       rerr='[]'
     rpid=$(cat "$dir/restore.pid" 2>/dev/null) && pid_gone "$rpid"
   fi

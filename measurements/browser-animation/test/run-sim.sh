@@ -2,17 +2,18 @@
 # Usage (on the host, by hand, from a clean checkout; needs bash and git, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
 # slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, for the ps and lsof
-# that the census of the host's virtual machines reads, and for the id, scutil and readlink of the leak check: an accepted run replaces its
+# that the census of the host's virtual machines reads and its clock (perl), and for the id, scutil and readlink of the leak check: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
 # sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once,
 # leaving no process of it (a census sample in progress included), and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
 # by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
-# Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit or on a failed
-# census sample, refuses one whose first census sample fails, and only records in a quick run; an output that names
-# the host user, the host, or the host's time zone or its city, or holds a home path, is rejected, as is a run whose
-# leak check could not run, and the UTC a run writes is not taken for a place. Exits 1 if any scenario
-# fails.
+# Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit, on a failed
+# census sample or on samples further apart than allowed (not counting the machine's start), refuses one whose first
+# census sample fails, and only records in a quick run; a full run whose sampler died is rejected; an output that names
+# the host user, the host, or the host's time zone or its city, or holds a home path, is rejected, in a text file that
+# holds a NUL or after a byte that is not valid UTF-8 too, as is a run whose leak check could not run, and neither the
+# UTC a run writes nor a PNG image's bytes are taken for a leak. Exits 1 if any scenario fails.
 unset BA_TEST_SAMPLE_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
 LIMIT=$(bash "$SLICE/../lib/vm-census.sh" limit)
@@ -35,7 +36,7 @@ case "$1" in
       *"{{.Status}}"*) cat $F/state ;;
       *) echo "4 CPUs, 4294967296 bytes memory" ;;
     esac ;;
-  start) echo Running > $F/state ;;
+  start) [ -z "${STUB_LATE_START:-}" ] || echo 100 > $F/clock-ahead; echo Running > $F/state ;;  # STUB_LATE_START: the census clock is 100 s on after the start
   stop) echo Stopped > $F/state ;;
   shell)
     case "$*" in
@@ -55,11 +56,19 @@ case "$1" in
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
           long-slow-census) touch $F/psslow; echo $$ > $F/measure-pid; exec sleep 20 ;;  # the same, census samples of 3 s
+          pause) sleep 5 ;;  # a measure step of 5 s, in which the sampler takes more than one sample
+          sampler-dies) # KILL the sampler: the child of run.sh that leads a process group of its own, not this step's
+            for i in $(seq 50); do [ -s $F/runsh-pid ] && break; sleep 0.1; done  # written by the stand-in caffeinate
+            m=$(/bin/ps -o pgid= -p $$ | tr -d " ")
+            for g in $(/bin/ps -A -o pid=,ppid=,pgid= | awk -v r="$(cat $F/runsh-pid)" -v m="$m" '$2 == r && $1 == $3 && $3 != m {print $3}'); do
+              kill -KILL -- "-$g"; echo "$g" >> $F/sampler-killed
+            done; sleep 1 ;;
         esac
         mkdir -p $F/out; echo new > $F/out/table.md; echo '{}' > $F/out/summary.json
         # STUB_LEAK=N: an output that holds a leak pattern of run.sh (the stand-in id, scutil and readlink give 1, 2
         # and 5): 1 in other case, 4 in a nested file, 5 as the zone name (5), the city in other case (6) and the city
-        # with spaces (7); 8 the time zone lines a run writes, which name no place
+        # with spaces (7); 8 the versions.txt that vm/measure.sh writes; 9 the user in a text file that also
+        # holds a NUL; 10 a PNG image whose bytes spell the user; 11 the user after a byte that is not valid UTF-8
         case "${STUB_LEAK:-}" in
           1) echo "browser: /x/SimUser.guest/pw" > $F/out/versions.txt ;;
           2) echo "built on sim-host" > $F/out/versions.txt ;;
@@ -68,7 +77,26 @@ case "$1" in
           5) echo "system timezone: Sim_Area/Sim_City" > $F/out/versions.txt ;;
           6) echo "near SIM_CITY" > $F/out/versions.txt ;;
           7) echo "<p>Sim City</p>" > $F/out/examples.html ;;
-          8) echo "cpus: 4  memory_mb: 3904  system time zone: UTC offset +0100 (the zone's name is not recorded; every browser context sets UTC)" > $F/out/versions.txt ;;
+          8) # the versions.txt that the real vm/measure.sh writes, run in a stand-in VM whose time zone is the host's
+            # (STUB_ZONE, as readlink gives it below), readable where an Ubuntu VM keeps it: /etc/timezone, the link
+            # /etc/localtime and timedatectl. The commands it would run in the VM are functions here, which win over
+            # any command of the path it sets; node, pkill and the server do nothing, and no test or browser runs.
+            V=$F/vm-home; rm -rf $V; mkdir -p $V/ba/vm $V/ba/test; cp "$STUB_HERE/vm/measure.sh" $V/ba/vm/
+            echo 'exit 0' > $V/ba/vm/server.sh; echo 'echo "failures: 0"' > $V/ba/test/offline.sh
+            export STUB_VM_ZONE=${STUB_ZONE:-Sim_Area/Sim_City} PRETTY_NAME="Ubuntu 24.04.5 LTS"  # no /etc/os-release here
+            uname() { case "$*" in -s) echo Linux ;; *) echo "Linux 6.8.0 aarch64" ;; esac; }
+            node() { case "${1:-}" in -v) echo v22.11.0 ;; -p) echo stand-in ;; esac; }
+            pkill() { :; }; nproc() { echo 4; }; free() { echo "Mem: 3904 1 1"; }
+            cat() { if [ "$*" = /etc/timezone ]; then echo "$STUB_VM_ZONE"; else command cat "$@"; fi; }
+            readlink() { if [ "$*" = /etc/localtime ]; then echo "/usr/share/zoneinfo/$STUB_VM_ZONE"; else command readlink "$@"; fi; }
+            timedatectl() { echo "$STUB_VM_ZONE"; }
+            export -f uname node pkill nproc free cat readlink timedatectl
+            a="$*"; read -r m h <<<"${a##*vm/measure.sh }"
+            (cd $V/ba && HOME=$V bash vm/measure.sh "$m" "$h") > $F/vm-measure.out 2>&1
+            command cat $V/ba/res/"$m"/versions.txt > $F/out/versions.txt ;;
+          9) printf '{"error":"x\\u0000"}\0\n{"browser":"/x/SimUser.guest/pw"}\n' > $F/out/runs.jsonl ;;
+          10) mkdir -p $F/out/examples/a; printf '\211PNG\r\n\032\n\0\0\0\rIHDR\0\0\3\40SimUser\0' > $F/out/examples/a/g1.png ;;
+          11) printf '{"error":"caf\351"} {"browser":"/x/SimUser.guest/pw"}\n' > $F/out/runs.jsonl ;;
         esac
         case "${STUB_CHECKS:-ok}" in
           fail) echo "CHECK FAILED: x" > $F/out/checks.txt; exit 1 ;;
@@ -103,6 +131,9 @@ if [ -e $STUB/psdie ]; then  # kill the census helper itself (its outermost proc
   while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && c=$(/bin/ps -o command= -p "$pp") && grep -q vm-census.sh <<<"$c"; do p=$pp; done
   kill -KILL "$p"; exit 1
 fi
+# STUB_LATE_AFTER_FIRST: the census clock is 100 s on after the first census sample taken while the machine runs, the
+# sampler's first (the helper reads its clock before ps)
+[ -z "${STUB_LATE_AFTER_FIRST:-}" ] || [ "$(cat $STUB/state)" != Running ] || echo 100 > $STUB/clock-ahead
 if [ -e $STUB/psslow ]; then  # a census sample that takes 3 s: this process and its sleep are recorded in slow-pids
   sleep 3 & echo "$$ $!" >> $STUB/slow-pids; wait $!
 fi
@@ -142,6 +173,15 @@ cat > "$W/bin/readlink" <<'EOF'
 [ "$*" = /etc/localtime ] || exec /usr/bin/readlink "$@"
 [ "${STUB_ZONE:-}" != none ] || exit 1
 echo "/var/db/timezone/zoneinfo/${STUB_ZONE:-Sim_Area/Sim_City}"
+EOF
+# perl, for the census helper's clock (its one perl call): the real time, or that many seconds on once a scenario
+# has written $STUB/clock-ahead, so a gap between census samples is made without waiting it out. Any other call: the
+# real perl.
+cat > "$W/bin/perl" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == '-MTime::HiRes=time -e printf "%.3f\n", time' ]] || exec /usr/bin/perl "$@"
+a=0; [ ! -e $STUB/clock-ahead ] || a=$(cat $STUB/clock-ahead)
+exec /usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f\n", time + $ARGV[0]' "$a"
 EOF
 cat > "$W/bin/caffeinate" <<'EOF'
 #!/usr/bin/env bash
@@ -215,13 +255,26 @@ for n in 1 2 3 4 5 6 7; do
   expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && ! grep -qiE "simuser|sim-host|/Users/x|/home/x|sim.city|sim_area" $W/$name.out'
 done
 expect 'grep -q "^leak: versions.txt holds pattern 3$" $W/leak-pattern-3.out && grep -q "^leak: examples/a/dom.html holds pattern 4$" $W/leak-pattern-4.out'
+# a text file that holds a NUL is still searched: grep -I would take it for binary and skip it
+name=leak-in-a-file-with-a-nul; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=9
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && grep -q "^leak: runs.jsonl holds pattern 1$" $W/$name.out'
+# the same after a byte that is not valid UTF-8, under a UTF-8 locale: a search by characters would find no match
+name=leak-after-an-invalid-utf8-byte; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=11 LC_ALL=en_US.UTF-8
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && grep -q "^leak: runs.jsonl holds pattern 1$" $W/$name.out'
+# boundary pin: a run must still accept a PNG image whose bytes spell a pattern, now that text files holding a NUL are
+# searched (grep -a). grep -I skipped it before; this fails if the 8-byte PNG signature skip in run.sh's leak check
+# is removed or no longer matches.
+name=png-image-still-not-searched; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=10
+expect '[ "$(cat $H/results/table.md)" = new ] && [ -e $H/results/examples/a/g1.png ]'
 # the zone name and its city both hit versions.txt: one line
 expect '[ "$(grep -c "^leak: " $W/leak-pattern-5.out)" = 1 ] && grep -q "^leak: versions.txt holds pattern 5$" $W/leak-pattern-5.out && grep -q "^leak: examples.html holds pattern 5$" $W/leak-pattern-7.out'
-# the time zone line a run writes, under a zone with a place and under Etc/UTC, whose name is in it: accepted
+# the versions.txt vm/measure.sh writes in a VM whose zone is the host's, a zone with a place and Etc/UTC: accepted, so
+# it names no zone with a place. The line with the VM's CPUs, which holds the time zone, must be there: a stand-in VM
+# that wrote no versions.txt would show nothing.
 name=zone-offset-only; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=8
-expect '[ "$(cat $H/results/table.md)" = new ]'
+expect '[ "$(cat $H/results/table.md)" = new ] && grep -q "^cpus: 4 " $H/results/versions.txt'
 name=zone-without-a-place; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=8 STUB_ZONE=Etc/UTC
-expect '[ "$(cat $H/results/table.md)" = new ]'
+expect '[ "$(cat $H/results/table.md)" = new ] && grep -q "^cpus: 4 " $H/results/versions.txt'
 name=zone-unreadable; setup_repo $name; old_results; run $name 3 "" STUB_ZONE=none
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak-check-failed ] && grep -q "pattern 5 could not be read" $W/$name.out'
 name=leak-in-a-quick-run; setup_repo $name; run $name 3 --quick STUB_LEAK=2
@@ -247,10 +300,10 @@ name=interrupted; setup_repo $name; old_results; run $name 143 "" STUB_DURING=te
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = interrupted ] && clean && [ "$(cat $F/state)" = Stopped ]'
 # signals sent to run.sh alone, from outside, during a measure step of 20 s. run.sh is started by its full path, so
 # any process of it (the sampler is a subshell of run.sh) is found by that path.
-# INT is set back to its default first: a command started with & by a shell without job control has INT ignored, and
-# bash cannot trap a signal that was ignored when it started.
+# INT and HUP are set back to their default first: a command started with & by a shell without job control has INT
+# ignored, a test run under nohup has HUP ignored, and bash cannot trap a signal that was ignored when it started.
 start_bg() { # env...
-  (cd "$H" || exit; exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
+  (cd "$H" || exit; exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{HUP} = "DEFAULT"; exec @ARGV' env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
   BG=$!; for i in $(seq 100); do [ -s "$F/measure-pid" ] && [ -s "$F/runsh-pid" ] && return; sleep 0.1; done
   echo "  FAILED: $name: the measure step did not start"; fails=$((fails+1))
 }
@@ -412,6 +465,19 @@ expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = census-faile
 # that the judge would skip and bridge
 name=census-helper-killed-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=ps-dies-briefly BA_TEST_SAMPLE_S=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = census-failed ] && grep -q "failed sample at [0-9:]* (sample aborted, exit 137)" $H/.rejected/*/host-power.txt'
+# census samples further apart than the 45 s allowed: samples every 1 s, and the census clock 100 s on after the
+# sampler's first, so that only the first interval counted, from the sampler's first sample to its second, is over the
+# bound: rejected, so that interval counts
+name=census-gap-over-the-bound; setup_repo $name; old_results; run $name 3 "" STUB_LATE_AFTER_FIRST=1 STUB_DURING=pause BA_TEST_SAMPLE_S=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = sample-gap ] && [ "$(grep -c "^sample-gap: " $W/$name.out)" = 1 ] && grep -Eq "^sample-gap: [0-9]+\.[0-9] s between the census samples of [0-9:]+ and [0-9:]+, over 45 s$" $W/$name.out'
+# boundary pin: a run must still accept the 100 s on the census clock from the baseline sample to the sampler's first,
+# across the machine's start, which is not a gap; samples every 1 s. Before the gap check there was nothing to reject;
+# this fails if the check also counts the interval from the baseline (n > 2 lowered to n > 1 in run.sh).
+name=census-gap-across-the-start-still-accepted; setup_repo $name; old_results; run $name 0 "" STUB_LATE_START=1 STUB_DURING=pause BA_TEST_SAMPLE_S=1
+expect '[ "$(cat $H/results/table.md)" = new ] && vm_started && [ "$(cat $F/clock-ahead)" = 100 ]'
+# the sampler killed during the measure step: it is gone at the end, so it sampled nothing since; rejected
+name=sampler-died; setup_repo $name; old_results; run $name 3 "" STUB_DURING=sampler-dies
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = sampler-died ] && [ "$(wc -l < $F/sampler-killed)" -eq 1 ]'
 # the first census sample fails: a full run refuses before the machine starts; a quick run goes on and records it
 name=census-fails-at-start; setup_repo $name; old_results; touch $F/psfail; run $name 5 ""
 expect '! vm_started && clean && [ ! -e $H/.rejected ] && grep -q "could not take the census of the virtual machines (ps failed)" $W/$name.out'

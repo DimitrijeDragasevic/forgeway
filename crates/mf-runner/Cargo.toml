@@ -1,0 +1,27 @@
+[package]
+name = "mf-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mf-protocol.workspace = true
+mf-fork.workspace = true
+mf-gate.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

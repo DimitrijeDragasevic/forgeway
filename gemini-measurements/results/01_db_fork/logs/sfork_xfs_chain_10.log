@@ -1,0 +1,35 @@
+2026-11-26 02:05:33.847 UTC [19940] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:05:33.847 UTC [19940] LOG:  listening on IPv4 address "127.0.0.1", port 5610
+2026-11-26 02:05:33.848 UTC [19940] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5610"
+2026-11-26 02:05:33.851 UTC [19946] LOG:  database system was shut down at 2026-11-26 02:05:33 UTC
+2026-11-26 02:05:33.851 UTC [19947] FATAL:  the database system is starting up
+2026-11-26 02:05:33.853 UTC [19948] FATAL:  the database system is starting up
+2026-11-26 02:05:33.853 UTC [19940] LOG:  database system is ready to accept connections
+2026-11-26 02:05:33.867 UTC [19944] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:05:33.874 UTC [19944] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.003 s, total=0.008 s; sync files=2, longest=0.002 s, average=0.002 s; distance=0 kB, estimate=0 kB; lsn=0/35EAEF38, redo lsn=0/35EAEEE0
+2026-11-26 02:05:33.875 UTC [19940] LOG:  received fast shutdown request
+2026-11-26 02:05:33.876 UTC [19940] LOG:  aborting any active transactions
+2026-11-26 02:05:33.877 UTC [19940] LOG:  background worker "logical replication launcher" (PID 19951) exited with exit code 1
+2026-11-26 02:05:33.877 UTC [19944] LOG:  shutting down
+2026-11-26 02:05:33.879 UTC [19944] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:05:33.882 UTC [19944] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.005 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/35EAEFB0, redo lsn=0/35EAEFB0
+2026-11-26 02:05:33.887 UTC [19940] LOG:  database system is shut down
+2026-11-26 02:54:19.624 GMT [20168] LOG:  skipping missing configuration file "/mnt/gm-xfs/sfork_10/postgresql.auto.conf"
+2026-11-26 02:54:19.640 UTC [20168] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:54:19.640 UTC [20168] LOG:  listening on IPv4 address "127.0.0.1", port 5610
+2026-11-26 02:54:19.641 UTC [20168] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5610"
+2026-11-26 02:54:19.645 UTC [20174] LOG:  database system was shut down at 2026-11-26 02:54:19 UTC
+2026-11-26 02:54:19.645 UTC [20175] FATAL:  the database system is starting up
+2026-11-26 02:54:19.647 UTC [20176] FATAL:  the database system is starting up
+2026-11-26 02:54:19.649 UTC [20177] FATAL:  the database system is starting up
+2026-11-26 02:54:19.651 UTC [20178] FATAL:  the database system is starting up
+2026-11-26 02:54:19.651 UTC [20168] LOG:  database system is ready to accept connections
+2026-11-26 02:54:19.662 UTC [20172] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:54:19.671 UTC [20172] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.003 s, total=0.010 s; sync files=2, longest=0.002 s, average=0.002 s; distance=0 kB, estimate=0 kB; lsn=0/35EAF008, redo lsn=0/35EAEFB0
+2026-11-26 02:54:19.672 UTC [20168] LOG:  received fast shutdown request
+2026-11-26 02:54:19.673 UTC [20168] LOG:  aborting any active transactions
+2026-11-26 02:54:19.674 UTC [20168] LOG:  background worker "logical replication launcher" (PID 20181) exited with exit code 1
+2026-11-26 02:54:19.674 UTC [20172] LOG:  shutting down
+2026-11-26 02:54:19.675 UTC [20172] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:54:19.681 UTC [20172] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.007 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/35EAF080, redo lsn=0/35EAF080
+2026-11-26 02:54:19.685 UTC [20168] LOG:  database system is shut down

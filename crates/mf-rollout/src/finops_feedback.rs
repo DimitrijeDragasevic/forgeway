@@ -1,0 +1,401 @@
+//! Incident/Rollback-to-PR Attribution (`ReleaseFeedbackStore`) & FinOps FOCUS 1.2
+//! Cross-Cloud Cost Layer (`ingest_focus_1_2_csv`).
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use mf_protocol::{now_utc_rfc3339, FocusCostSummary, RiskLevel};
+use rusqlite::{params, Connection};
+
+use crate::error::RolloutError;
+
+/// SQLite WAL-backed store attributing production incidents and rollbacks to the PRs and
+/// source files that introduced them, raising the asymmetric risk floor on future PRs
+/// touching historical incident hotspots.
+pub struct ReleaseFeedbackStore {
+    conn: Mutex<Connection>,
+}
+
+impl std::fmt::Debug for ReleaseFeedbackStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReleaseFeedbackStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReleaseFeedbackStore {
+    /// Opens (or creates) a SQLite WAL-backed release feedback store at `path`.
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, RolloutError> {
+        let path_ref = path.as_ref();
+        if let Some(parent) = path_ref.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(path_ref)?;
+        Self::from_connection(conn)
+    }
+
+    /// Opens an ephemeral in-memory SQLite release feedback store.
+    pub fn open_in_memory() -> Result<Self, RolloutError> {
+        let conn = Connection::open_in_memory()?;
+        Self::from_connection(conn)
+    }
+
+    fn from_connection(conn: Connection) -> Result<Self, RolloutError> {
+        conn.busy_timeout(Duration::from_millis(5_000))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA foreign_keys=ON;
+
+             CREATE TABLE IF NOT EXISTS release_incidents (
+                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                 incident_id     TEXT NOT NULL,
+                 pr_number       INTEGER NOT NULL,
+                 commit_sha      TEXT NOT NULL,
+                 recorded_at_utc TEXT NOT NULL,
+                 UNIQUE(incident_id, pr_number)
+             );
+
+             CREATE TABLE IF NOT EXISTS release_incident_files (
+                 incident_row_id INTEGER NOT NULL REFERENCES release_incidents(id) ON DELETE CASCADE,
+                 file_path       TEXT NOT NULL,
+                 UNIQUE(incident_row_id, file_path)
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_release_incident_files_path
+                 ON release_incident_files(file_path);",
+        )?;
+
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, RolloutError> {
+        self.conn
+            .lock()
+            .map_err(|e| RolloutError::LockPoisoned(e.to_string()))
+    }
+
+    /// Returns the active SQLite `journal_mode`.
+    pub fn journal_mode(&self) -> Result<String, RolloutError> {
+        let conn = self.lock_conn()?;
+        let mode: String = conn.query_row("PRAGMA journal_mode;", [], |row| row.get(0))?;
+        Ok(mode.to_ascii_lowercase())
+    }
+
+    /// Records a production incident or canary rollback linked to `pr_number`, `commit_sha`,
+    /// and the `touched_files` changed by that PR.
+    pub fn record_release_incident(
+        &self,
+        pr_number: u64,
+        commit_sha: &str,
+        incident_id: &str,
+        touched_files: &[String],
+    ) -> Result<(), RolloutError> {
+        if pr_number == 0 {
+            return Err(RolloutError::InvalidInput(
+                "pr_number must be greater than 0".to_string(),
+            ));
+        }
+        let sha_trimmed = commit_sha.trim();
+        if sha_trimmed.is_empty() {
+            return Err(RolloutError::InvalidInput(
+                "commit_sha must not be empty".to_string(),
+            ));
+        }
+        let inc_trimmed = incident_id.trim();
+        if inc_trimmed.is_empty() {
+            return Err(RolloutError::InvalidInput(
+                "incident_id must not be empty".to_string(),
+            ));
+        }
+
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let now = now_utc_rfc3339();
+
+        tx.execute(
+            "INSERT INTO release_incidents (incident_id, pr_number, commit_sha, recorded_at_utc)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(incident_id, pr_number) DO UPDATE SET
+                 commit_sha = excluded.commit_sha,
+                 recorded_at_utc = excluded.recorded_at_utc",
+            params![inc_trimmed, pr_number as i64, sha_trimmed, now],
+        )?;
+
+        let row_id: i64 = tx.query_row(
+            "SELECT id FROM release_incidents WHERE incident_id = ?1 AND pr_number = ?2",
+            params![inc_trimmed, pr_number as i64],
+            |row| row.get(0),
+        )?;
+
+        for raw_file in touched_files {
+            let norm = normalize_file_path(raw_file);
+            if !norm.is_empty() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO release_incident_files (incident_row_id, file_path)
+                     VALUES (?1, ?2)",
+                    params![row_id, norm],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Computes the historical [`RiskLevel`] floor and sorted culprit PR numbers for
+    /// `candidate_files`:
+    /// - `>= 2` prior incidents on overlapping files -> [`RiskLevel::High`]
+    /// - `1` prior incident on overlapping files -> [`RiskLevel::Medium`]
+    /// - `0` prior incidents -> [`RiskLevel::Low`]
+    pub fn historical_risk_floor_for_files(
+        &self,
+        candidate_files: &[String],
+    ) -> Result<(RiskLevel, Vec<u64>), RolloutError> {
+        let normalized: BTreeSet<String> = candidate_files
+            .iter()
+            .map(|f| normalize_file_path(f))
+            .filter(|f| !f.is_empty())
+            .collect();
+
+        if normalized.is_empty() {
+            return Ok((RiskLevel::Low, Vec::new()));
+        }
+
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT ri.id, ri.pr_number
+             FROM release_incidents ri
+             INNER JOIN release_incident_files rif ON rif.incident_row_id = ri.id
+             WHERE rif.file_path = ?1",
+        )?;
+
+        let mut matched_incident_ids: BTreeSet<i64> = BTreeSet::new();
+        let mut matched_prs: BTreeSet<u64> = BTreeSet::new();
+
+        for path in &normalized {
+            let rows = stmt.query_map(params![path], |row| {
+                let inc_id: i64 = row.get(0)?;
+                let pr_num: i64 = row.get(1)?;
+                Ok((inc_id, pr_num as u64))
+            })?;
+            for row in rows {
+                let (inc_id, pr_num) = row?;
+                matched_incident_ids.insert(inc_id);
+                matched_prs.insert(pr_num);
+            }
+        }
+
+        let risk = match matched_incident_ids.len() {
+            0 => RiskLevel::Low,
+            1 => RiskLevel::Medium,
+            _ => RiskLevel::High,
+        };
+
+        Ok((risk, matched_prs.into_iter().collect()))
+    }
+}
+
+fn normalize_file_path(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Parses a **FinOps FOCUS 1.2** CSV billing export (RFC 4180 quoted fields supported;
+/// columns `ProviderName`, `ServiceName`, `BilledCost`, `EffectiveCost`, `ResourceId`,
+/// `RegionId`) across AWS and GCP into a unified [`FocusCostSummary`].
+pub fn ingest_focus_1_2_csv(csv_text: &str) -> Result<FocusCostSummary, RolloutError> {
+    let trimmed_bom = csv_text.strip_prefix('\u{feff}').unwrap_or(csv_text);
+    let rows = parse_rfc4180_csv(trimmed_bom)?;
+    if rows.is_empty() {
+        return Err(RolloutError::CsvParse(
+            "FOCUS 1.2 CSV is empty (missing header row)".to_string(),
+        ));
+    }
+
+    let header = &rows[0];
+    let provider_idx = find_column_idx(header, "ProviderName")?;
+    let service_idx = find_column_idx(header, "ServiceName")?;
+    let billed_idx = find_column_idx(header, "BilledCost")?;
+    let effective_idx = find_column_idx(header, "EffectiveCost")?;
+    let resource_idx = find_column_idx(header, "ResourceId")?;
+    let region_idx = find_column_idx(header, "RegionId")?;
+    let max_required_idx = *[
+        provider_idx,
+        service_idx,
+        billed_idx,
+        effective_idx,
+        resource_idx,
+        region_idx,
+    ]
+    .iter()
+    .max()
+    .unwrap_or(&0);
+
+    let mut summary = FocusCostSummary::default();
+
+    for (line_idx, row) in rows.iter().enumerate().skip(1) {
+        if row.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
+        if row.len() <= max_required_idx {
+            return Err(RolloutError::CsvParse(format!(
+                "row {} has {} columns, expected at least {}",
+                line_idx + 1,
+                row.len(),
+                max_required_idx + 1
+            )));
+        }
+
+        let provider = row[provider_idx].trim();
+        let service = row[service_idx].trim();
+        let _resource_id = row[resource_idx].trim();
+        let _region_id = row[region_idx].trim();
+
+        if provider.is_empty() {
+            return Err(RolloutError::CsvParse(format!(
+                "row {} has empty ProviderName",
+                line_idx + 1
+            )));
+        }
+        if service.is_empty() {
+            return Err(RolloutError::CsvParse(format!(
+                "row {} has empty ServiceName",
+                line_idx + 1
+            )));
+        }
+
+        let billed: f64 = row[billed_idx].trim().parse().map_err(|e| {
+            RolloutError::CsvParse(format!(
+                "row {} invalid BilledCost '{}': {e}",
+                line_idx + 1,
+                row[billed_idx]
+            ))
+        })?;
+        let effective: f64 = row[effective_idx].trim().parse().map_err(|e| {
+            RolloutError::CsvParse(format!(
+                "row {} invalid EffectiveCost '{}': {e}",
+                line_idx + 1,
+                row[effective_idx]
+            ))
+        })?;
+
+        if !billed.is_finite() || !effective.is_finite() {
+            return Err(RolloutError::CsvParse(format!(
+                "row {} contains non-finite cost value",
+                line_idx + 1
+            )));
+        }
+
+        summary.total_billed_usd += billed;
+        summary.total_effective_usd += effective;
+        *summary
+            .by_provider_usd
+            .entry(provider.to_string())
+            .or_insert(0.0) += effective;
+        *summary
+            .by_service_usd
+            .entry(service.to_string())
+            .or_insert(0.0) += effective;
+        summary.records_ingested += 1;
+    }
+
+    Ok(summary)
+}
+
+fn find_column_idx(header: &[String], col_name: &str) -> Result<usize, RolloutError> {
+    header
+        .iter()
+        .position(|h| h.trim().eq_ignore_ascii_case(col_name))
+        .ok_or_else(|| {
+            RolloutError::CsvParse(format!("missing required FOCUS 1.2 column '{col_name}'"))
+        })
+}
+
+fn parse_rfc4180_csv(text: &str) -> Result<Vec<Vec<String>>, RolloutError> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut current_row: Vec<String> = Vec::new();
+    let mut current_field = String::new();
+    let mut in_quotes = false;
+    let mut field_had_quotes = false;
+
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    let _ = chars.next();
+                    current_field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                current_field.push(ch);
+            }
+        } else {
+            match ch {
+                '"' if current_field.trim().is_empty() && !field_had_quotes => {
+                    current_field.clear();
+                    in_quotes = true;
+                    field_had_quotes = true;
+                }
+                '"' => {
+                    return Err(RolloutError::CsvParse(
+                        "unexpected quote inside unquoted CSV field".to_string(),
+                    ));
+                }
+                ',' => {
+                    current_row.push(std::mem::take(&mut current_field));
+                    field_had_quotes = false;
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        let _ = chars.next();
+                    }
+                    current_row.push(std::mem::take(&mut current_field));
+                    field_had_quotes = false;
+                    if !(current_row.len() == 1 && current_row[0].is_empty() && rows.is_empty()) {
+                        rows.push(std::mem::take(&mut current_row));
+                    } else {
+                        current_row.clear();
+                    }
+                }
+                '\n' => {
+                    current_row.push(std::mem::take(&mut current_field));
+                    field_had_quotes = false;
+                    if !(current_row.len() == 1 && current_row[0].is_empty() && rows.is_empty()) {
+                        rows.push(std::mem::take(&mut current_row));
+                    } else {
+                        current_row.clear();
+                    }
+                }
+                other => {
+                    current_field.push(other);
+                }
+            }
+        }
+    }
+
+    if in_quotes {
+        return Err(RolloutError::CsvParse(
+            "unterminated quoted field in FOCUS 1.2 CSV".to_string(),
+        ));
+    }
+
+    if !current_field.is_empty() || !current_row.is_empty() || field_had_quotes {
+        current_row.push(current_field);
+        rows.push(current_row);
+    }
+
+    Ok(rows)
+}

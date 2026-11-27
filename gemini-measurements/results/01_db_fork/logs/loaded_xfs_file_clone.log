@@ -1,0 +1,35 @@
+2026-11-26 02:05:39.037 UTC [20551] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:05:39.037 UTC [20551] LOG:  listening on IPv4 address "127.0.0.1", port 5541
+2026-11-26 02:05:39.039 UTC [20551] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5541"
+2026-11-26 02:05:39.043 UTC [20557] LOG:  database system was shut down at 2026-11-26 01:55:51 UTC
+2026-11-26 02:05:39.048 UTC [20551] LOG:  database system is ready to accept connections
+2026-11-26 02:05:39.381 UTC [20555] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:05:39.386 UTC [20555] LOG:  checkpoint complete: wrote 1 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.002 s, total=0.005 s; sync files=3, longest=0.001 s, average=0.001 s; distance=7 kB, estimate=7 kB; lsn=0/35EAE198, redo lsn=0/35EAE140
+2026-11-26 02:05:46.900 UTC [20574] ERROR:  source database "bench" is being accessed by other users
+2026-11-26 02:05:46.900 UTC [20574] DETAIL:  There are 4 other sessions using the database.
+2026-11-26 02:05:46.900 UTC [20574] STATEMENT:  CREATE DATABASE bench_live TEMPLATE bench STRATEGY FILE_COPY
+2026-11-26 02:05:51.404 UTC [20551] LOG:  received fast shutdown request
+2026-11-26 02:05:51.405 UTC [20551] LOG:  aborting any active transactions
+2026-11-26 02:05:51.406 UTC [20551] LOG:  background worker "logical replication launcher" (PID 20560) exited with exit code 1
+2026-11-26 02:05:51.407 UTC [20555] LOG:  shutting down
+2026-11-26 02:05:51.408 UTC [20555] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:05:52.149 UTC [20555] LOG:  checkpoint complete: wrote 30762 buffers (93.9%), wrote 11 SLRU buffers; 0 WAL file(s) added, 15 removed, 0 recycled; write=0.244 s, sync=0.484 s, total=0.743 s; sync files=15, longest=0.472 s, average=0.033 s; distance=243140 kB, estimate=243140 kB; lsn=0/44C1F4D8, redo lsn=0/44C1F4D8
+2026-11-26 02:05:52.168 UTC [20551] LOG:  database system is shut down
+2026-11-26 02:54:23.978 GMT [20497] LOG:  skipping missing configuration file "/mnt/gm-xfs/loaded_xfs_file_clone/postgresql.auto.conf"
+2026-11-26 02:54:23.994 UTC [20497] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:54:23.994 UTC [20497] LOG:  listening on IPv4 address "127.0.0.1", port 5541
+2026-11-26 02:54:23.995 UTC [20497] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5541"
+2026-11-26 02:54:23.999 UTC [20503] LOG:  database system was shut down at 2026-11-26 02:44:32 UTC
+2026-11-26 02:54:24.002 UTC [20497] LOG:  database system is ready to accept connections
+2026-11-26 02:54:24.346 UTC [20501] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:54:24.352 UTC [20501] LOG:  checkpoint complete: wrote 1 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.002 s, total=0.006 s; sync files=3, longest=0.001 s, average=0.001 s; distance=7 kB, estimate=7 kB; lsn=0/35EAE268, redo lsn=0/35EAE210
+2026-11-26 02:54:31.880 UTC [20520] ERROR:  source database "bench" is being accessed by other users
+2026-11-26 02:54:31.880 UTC [20520] DETAIL:  There are 4 other sessions using the database.
+2026-11-26 02:54:31.880 UTC [20520] STATEMENT:  CREATE DATABASE bench_live TEMPLATE bench STRATEGY FILE_COPY
+2026-11-26 02:54:36.380 UTC [20497] LOG:  received fast shutdown request
+2026-11-26 02:54:36.381 UTC [20497] LOG:  aborting any active transactions
+2026-11-26 02:54:36.381 UTC [20497] LOG:  background worker "logical replication launcher" (PID 20506) exited with exit code 1
+2026-11-26 02:54:36.381 UTC [20501] LOG:  shutting down
+2026-11-26 02:54:36.383 UTC [20501] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:54:36.940 UTC [20501] LOG:  checkpoint complete: wrote 25806 buffers (78.8%), wrote 9 SLRU buffers; 0 WAL file(s) added, 0 removed, 13 recycled; write=0.124 s, sync=0.423 s, total=0.559 s; sync files=15, longest=0.416 s, average=0.029 s; distance=203453 kB, estimate=203453 kB; lsn=0/4255D878, redo lsn=0/4255D878
+2026-11-26 02:54:36.955 UTC [20497] LOG:  database system is shut down

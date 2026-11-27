@@ -1,0 +1,13 @@
+guest_os: Ubuntu 26.04.1 LTS
+kernel: Linux 7.0.0-38-generic unknown
+kvm: crw-rw-rw- 1 root kvm 10, 232 Nov 26 02:16 /dev/kvm
+postgres: postgres (PostgreSQL) 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)
+btrfs: btrfs-progs v6.17.1
+xfs: mkfs.xfs version 6.18.0
+podman: podman version 5.7.0
+crun: crun version 1.21
+criu: Version: 4.2
+firecracker: Firecracker v1.18.0
+go: go version go1.26.8 linux/arm64
+python: Python 3.14.4
+node: v22.22.1

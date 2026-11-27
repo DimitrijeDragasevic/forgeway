@@ -1,0 +1,79 @@
+//! Phase 3 Subsystem 1: GitHub Actions workflow parser & complete `${{ }}`
+//! expression evaluator, CoW step-snapshot runner, local OIDC/cache stand-in
+//! server, and SLSA v1.0 provenance attestation generator.
+
+mod crypto;
+pub mod executor;
+pub mod expr;
+pub mod slsa;
+pub mod standin;
+pub mod workflow;
+
+pub use executor::*;
+pub use expr::*;
+pub use slsa::*;
+pub use standin::*;
+pub use workflow::*;
+
+/// Errors returned by the `mf-runner` workflow parser, expression evaluator,
+/// local Actions stand-in server, job executor, and SLSA provenance verifier.
+#[derive(Debug, thiserror::Error)]
+pub enum RunnerError {
+    #[error("expression syntax error: {0}")]
+    ExpressionSyntax(String),
+
+    #[error("expression evaluation error: {0}")]
+    ExpressionEval(String),
+
+    #[error("workflow parse error: {0}")]
+    WorkflowParse(String),
+
+    #[error("workflow DAG error: {0}")]
+    WorkflowDag(String),
+
+    #[error("unknown workflow job `{0}`")]
+    UnknownJob(String),
+
+    #[error("invalid resume step {step} for job `{job_id}` (total steps: {total_steps})")]
+    InvalidResumeStep {
+        job_id: String,
+        step: usize,
+        total_steps: usize,
+    },
+
+    #[error("missing step snapshot directory `{0}`")]
+    MissingSnapshot(String),
+
+    #[error("actions stand-in server error: {0}")]
+    StandinServer(String),
+
+    #[error("cryptographic error: {0}")]
+    Crypto(String),
+
+    #[error("invalid hex encoding: {0}")]
+    InvalidHex(String),
+
+    #[error("invalid base64 encoding: {0}")]
+    InvalidBase64(String),
+
+    #[error("fork/snapshot error: {0}")]
+    Fork(#[from] mf_fork::ForkError),
+
+    #[error("gate error: {0}")]
+    Gate(#[from] mf_gate::GateError),
+
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("JSON serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+impl From<RunnerError> for mf_protocol::ProtocolError {
+    fn from(err: RunnerError) -> Self {
+        match err {
+            RunnerError::Json(e) => mf_protocol::ProtocolError::Serialization(e.to_string()),
+            other => mf_protocol::ProtocolError::Operation(other.to_string()),
+        }
+    }
+}

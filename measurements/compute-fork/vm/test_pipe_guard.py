@@ -14,8 +14,8 @@ grep/egrep/fgrep with -q, -m, -l, -L (before or after the pattern) or --quiet, -
 
 The scan is textual and knows nothing of `set` options, so it also flags scripts without pipefail. It reads only the
 files git tracks as *.sh in the slice; shell inside other files (a command string in a .py, .js or .yaml, a README
-snippet) is not scanned. The file is an identical copy in each slice that has it, not a shared file, because a slice
-is copied, synced and hashed on its own and may not reach outside its directory; the floor is per slice.
+snippet) is not scanned. Each slice that has this guard holds its own copy of the same check, not a shared file, because a
+slice is copied, synced and hashed on its own and may not reach outside its directory; only the floor (MIN_FILES) is per slice.
 """
 import re
 import subprocess

@@ -1,8 +1,47 @@
-09:51:17 startup plain: 4 recordings, 100 replays
-09:51:24 startup observed: 4 recordings, 100 replays
-09:51:31 startup locked: 4 recordings, 100 replays
-09:52:07 load keyed-c1: 2 recordings, 50 replays
-09:52:47 load global-c16: 2 recordings, 50 replays
-09:53:26 load keyed-c16: 2 recordings, 50 replays
-09:54:05 load keyed-c16-system: 2 recordings, 50 replays
-09:54:05 all checks passed
+13:38:02 guest at start: {"boot_id": "0efffa3f-4847-4a1f-bb20-84a7e4095a50", "postmaster_start": "2026-11-27 13:37:56.540732+00:00", "dpkg_status_sha": "ddd01f2cfc99bebf6709178efc8628e13547932e7ceaf43e0b52590f4039f0e5"}
+13:38:06 startup round 1 of 40: 3 recordings, 75 replays
+13:38:10 startup round 2 of 40: 3 recordings, 75 replays
+13:38:15 startup round 3 of 40: 3 recordings, 75 replays
+13:38:21 startup round 4 of 40: 3 recordings, 75 replays
+13:38:28 startup round 5 of 40: 3 recordings, 75 replays
+13:38:35 startup round 6 of 40: 3 recordings, 75 replays
+13:38:42 startup round 7 of 40: 3 recordings, 75 replays
+13:38:49 startup round 8 of 40: 3 recordings, 75 replays
+13:38:57 startup round 9 of 40: 3 recordings, 75 replays
+13:39:05 startup round 10 of 40: 3 recordings, 75 replays
+13:39:12 startup round 11 of 40: 3 recordings, 75 replays
+13:39:20 startup round 12 of 40: 3 recordings, 75 replays
+13:39:29 startup round 13 of 40: 3 recordings, 75 replays
+13:39:36 startup round 14 of 40: 3 recordings, 75 replays
+13:39:44 startup round 15 of 40: 3 recordings, 75 replays
+13:39:53 startup round 16 of 40: 3 recordings, 75 replays
+13:40:01 startup round 17 of 40: 3 recordings, 75 replays
+13:40:08 startup round 18 of 40: 3 recordings, 75 replays
+13:40:16 startup round 19 of 40: 3 recordings, 75 replays
+13:40:25 startup round 20 of 40: 3 recordings, 75 replays
+13:40:33 startup round 21 of 40: 3 recordings, 75 replays
+13:40:41 startup round 22 of 40: 3 recordings, 75 replays
+13:40:49 startup round 23 of 40: 3 recordings, 75 replays
+13:40:57 startup round 24 of 40: 3 recordings, 75 replays
+13:41:05 startup round 25 of 40: 3 recordings, 75 replays
+13:41:12 startup round 26 of 40: 3 recordings, 75 replays
+13:41:21 startup round 27 of 40: 3 recordings, 75 replays
+13:41:29 startup round 28 of 40: 3 recordings, 75 replays
+13:41:37 startup round 29 of 40: 3 recordings, 75 replays
+13:41:45 startup round 30 of 40: 3 recordings, 75 replays
+13:41:53 startup round 31 of 40: 3 recordings, 75 replays
+13:42:01 startup round 32 of 40: 3 recordings, 75 replays
+13:42:09 startup round 33 of 40: 3 recordings, 75 replays
+13:42:18 startup round 34 of 40: 3 recordings, 75 replays
+13:42:26 startup round 35 of 40: 3 recordings, 75 replays
+13:42:34 startup round 36 of 40: 3 recordings, 75 replays
+13:42:42 startup round 37 of 40: 3 recordings, 75 replays
+13:42:50 startup round 38 of 40: 3 recordings, 75 replays
+13:42:58 startup round 39 of 40: 3 recordings, 75 replays
+13:43:06 startup round 40 of 40: 3 recordings, 75 replays
+13:43:47 load keyed-c1: 2 recordings, 50 replays
+13:44:25 load global-c16: 2 recordings, 50 replays
+13:45:04 load keyed-c16: 2 recordings, 50 replays
+13:45:43 load keyed-c16-system: 2 recordings, 50 replays
+13:45:43 guest at end: {"boot_id": "0efffa3f-4847-4a1f-bb20-84a7e4095a50", "postmaster_start": "2026-11-27 13:37:56.540732+00:00", "dpkg_status_sha": "ddd01f2cfc99bebf6709178efc8628e13547932e7ceaf43e0b52590f4039f0e5"}
+13:45:43 all checks passed

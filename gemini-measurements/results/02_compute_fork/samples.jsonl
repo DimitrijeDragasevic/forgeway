@@ -1,0 +1,91 @@
+{"kind": "snapshot", "engine": "podman_criu", "build": "go", "create_ms": 993.77, "bytes": 212211200}
+{"kind": "snapshot", "engine": "firecracker", "build": "go", "create_ms": 321.62, "bytes": 536877208}
+{"kind": "latency", "build": "go", "method": "podman_cold_warmcache", "rep": 0, "first_resp_ms": 220.996, "rehash_ms": 74.375, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_warm", "rep": 0, "first_resp_ms": 269.142, "rehash_ms": 110.618, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_dropped", "rep": 0, "first_resp_ms": 327.768, "rehash_ms": 73.771, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_cold_boot", "rep": 0, "first_resp_ms": 7011.246, "rehash_ms": 2725.874, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_unpinned", "rep": 0, "first_resp_ms": 334.797, "rehash_ms": 598.921, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_pinned", "rep": 0, "first_resp_ms": 171.63, "rehash_ms": 473.527, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_dropped_pinned", "rep": 0, "first_resp_ms": 373.935, "rehash_ms": 536.698, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_e2e_with_netns_pinned", "rep": 0, "first_resp_ms": 1307.958, "rehash_ms": 513.951, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_cold_warmcache", "rep": 1, "first_resp_ms": 257.863, "rehash_ms": 73.734, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_warm", "rep": 1, "first_resp_ms": 358.624, "rehash_ms": 81.855, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_dropped", "rep": 1, "first_resp_ms": 223.512, "rehash_ms": 74.017, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_cold_boot", "rep": 1, "first_resp_ms": 7877.975, "rehash_ms": 3224.574, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_unpinned", "rep": 1, "first_resp_ms": 227.642, "rehash_ms": 533.613, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_pinned", "rep": 1, "first_resp_ms": 224.259, "rehash_ms": 468.157, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_dropped_pinned", "rep": 1, "first_resp_ms": 247.553, "rehash_ms": 484.632, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_e2e_with_netns_pinned", "rep": 1, "first_resp_ms": 1298.687, "rehash_ms": 531.604, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_cold_warmcache", "rep": 2, "first_resp_ms": 243.676, "rehash_ms": 74.628, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_warm", "rep": 2, "first_resp_ms": 246.992, "rehash_ms": 75.482, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_dropped", "rep": 2, "first_resp_ms": 211.932, "rehash_ms": 73.034, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_cold_boot", "rep": 2, "first_resp_ms": 13015.242, "rehash_ms": 7676.783, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_unpinned", "rep": 2, "first_resp_ms": 282.64, "rehash_ms": 522.872, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_pinned", "rep": 2, "first_resp_ms": 218.724, "rehash_ms": 534.531, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_dropped_pinned", "rep": 2, "first_resp_ms": 301.332, "rehash_ms": 607.662, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_e2e_with_netns_pinned", "rep": 2, "first_resp_ms": 1351.447, "rehash_ms": 519.437, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_cold_warmcache", "rep": 3, "first_resp_ms": 269.202, "rehash_ms": 72.531, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_warm", "rep": 3, "first_resp_ms": 276.511, "rehash_ms": 75.283, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_dropped", "rep": 3, "first_resp_ms": 222.344, "rehash_ms": 78.31, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_cold_boot", "rep": 3, "first_resp_ms": 9517.346, "rehash_ms": 2631.757, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_unpinned", "rep": 3, "first_resp_ms": 275.703, "rehash_ms": 517.392, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_pinned", "rep": 3, "first_resp_ms": 211.15, "rehash_ms": 525.173, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_dropped_pinned", "rep": 3, "first_resp_ms": 193.94, "rehash_ms": 523.142, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_e2e_with_netns_pinned", "rep": 3, "first_resp_ms": 1318.493, "rehash_ms": 525.384, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_cold_warmcache", "rep": 4, "first_resp_ms": 230.334, "rehash_ms": 75.908, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_warm", "rep": 4, "first_resp_ms": 204.109, "rehash_ms": 76.536, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "podman_criu_dropped", "rep": 4, "first_resp_ms": 206.05, "rehash_ms": 74.646, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_cold_boot", "rep": 4, "first_resp_ms": 11667.318, "rehash_ms": 4450.696, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_unpinned", "rep": 4, "first_resp_ms": 244.523, "rehash_ms": 524.406, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_prewarmed_pinned", "rep": 4, "first_resp_ms": 162.013, "rehash_ms": 483.486, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_dropped_pinned", "rep": 4, "first_resp_ms": 229.194, "rehash_ms": 524.682, "state_ok": true}
+{"kind": "latency", "build": "go", "method": "fc_restore_e2e_with_netns_pinned", "rep": 4, "first_resp_ms": 1303.388, "rehash_ms": 528.871, "state_ok": true}
+{"kind": "scaling", "engine": "firecracker", "build": "go", "arp_mode": "unpinned", "copies": 30, "median_ms": 913.9, "max_ms": 1495.01, "slow_ge_1000ms": 12, "total_pss_mib_at_k": {"1": 227.16, "5": 248.82, "10": 274.97, "30": 392.82}, "dirty_64mib_added_pss_per_copy_mib": null, "independent_ok": true, "mem_avail_before_mib": 5444.4}
+{"kind": "scaling", "engine": "firecracker", "build": "go", "arp_mode": "pinned", "copies": 30, "median_ms": 850.82, "max_ms": 3778.23, "slow_ge_1000ms": 14, "total_pss_mib_at_k": {"1": 225.73, "5": 247.01, "10": 270.38, "30": 385.67}, "dirty_64mib_added_pss_per_copy_mib": 64.06, "independent_ok": true, "mem_avail_before_mib": 5444.4}
+{"kind": "scaling", "engine": "podman_criu", "build": "go", "arp_mode": "bridge", "copies": 10, "median_ms": 299.61, "max_ms": 447.5, "slow_ge_1000ms": 0, "total_pss_mib_at_k": {"1": 207.38, "5": 1020.79, "10": 2037.12}}
+{"kind": "snapshot", "engine": "podman_criu", "build": "py", "create_ms": 943.13, "bytes": 219649024}
+{"kind": "snapshot", "engine": "firecracker", "build": "py", "create_ms": 409.38, "bytes": 536877208}
+{"kind": "latency", "build": "py", "method": "podman_cold_warmcache", "rep": 0, "first_resp_ms": 240.217, "rehash_ms": 73.168, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_warm", "rep": 0, "first_resp_ms": 289.057, "rehash_ms": 74.857, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_dropped", "rep": 0, "first_resp_ms": 410.894, "rehash_ms": 74.286, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_cold_boot", "rep": 0, "first_resp_ms": 14402.437, "rehash_ms": 1704.054, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_unpinned", "rep": 0, "first_resp_ms": 916.672, "rehash_ms": 553.822, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_pinned", "rep": 0, "first_resp_ms": 871.985, "rehash_ms": 1077.501, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_dropped_pinned", "rep": 0, "first_resp_ms": 1030.675, "rehash_ms": 1228.135, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_e2e_with_netns_pinned", "rep": 0, "first_resp_ms": 2015.184, "rehash_ms": 1808.509, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_cold_warmcache", "rep": 1, "first_resp_ms": 316.701, "rehash_ms": 73.818, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_warm", "rep": 1, "first_resp_ms": 360.832, "rehash_ms": 76.596, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_dropped", "rep": 1, "first_resp_ms": 449.089, "rehash_ms": 73.115, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_cold_boot", "rep": 1, "first_resp_ms": 19097.121, "rehash_ms": 1990.754, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_unpinned", "rep": 1, "first_resp_ms": 848.542, "rehash_ms": 1681.096, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_pinned", "rep": 1, "first_resp_ms": 846.838, "rehash_ms": 835.676, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_dropped_pinned", "rep": 1, "first_resp_ms": 864.262, "rehash_ms": 1423.481, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_e2e_with_netns_pinned", "rep": 1, "first_resp_ms": 2011.705, "rehash_ms": 1647.637, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_cold_warmcache", "rep": 2, "first_resp_ms": 261.034, "rehash_ms": 67.971, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_warm", "rep": 2, "first_resp_ms": 375.126, "rehash_ms": 71.898, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_dropped", "rep": 2, "first_resp_ms": 381.223, "rehash_ms": 73.192, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_cold_boot", "rep": 2, "first_resp_ms": 17052.061, "rehash_ms": 2778.741, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_unpinned", "rep": 2, "first_resp_ms": 879.726, "rehash_ms": 1096.802, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_pinned", "rep": 2, "first_resp_ms": 839.979, "rehash_ms": 1375.991, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_dropped_pinned", "rep": 2, "first_resp_ms": 918.515, "rehash_ms": 809.555, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_e2e_with_netns_pinned", "rep": 2, "first_resp_ms": 2136.934, "rehash_ms": 1896.631, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_cold_warmcache", "rep": 3, "first_resp_ms": 288.504, "rehash_ms": 74.139, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_warm", "rep": 3, "first_resp_ms": 313.19, "rehash_ms": 66.287, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_dropped", "rep": 3, "first_resp_ms": 224.064, "rehash_ms": 64.297, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_cold_boot", "rep": 3, "first_resp_ms": 16213.651, "rehash_ms": 2529.66, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_unpinned", "rep": 3, "first_resp_ms": 892.259, "rehash_ms": 1496.762, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_pinned", "rep": 3, "first_resp_ms": 756.334, "rehash_ms": 1259.599, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_dropped_pinned", "rep": 3, "first_resp_ms": 960.175, "rehash_ms": 1292.829, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_e2e_with_netns_pinned", "rep": 3, "first_resp_ms": 2099.902, "rehash_ms": 1443.93, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_cold_warmcache", "rep": 4, "first_resp_ms": 325.651, "rehash_ms": 69.93, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_warm", "rep": 4, "first_resp_ms": 309.503, "rehash_ms": 71.634, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "podman_criu_dropped", "rep": 4, "first_resp_ms": 262.733, "rehash_ms": 68.724, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_cold_boot", "rep": 4, "first_resp_ms": 9776.014, "rehash_ms": 455.684, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_unpinned", "rep": 4, "first_resp_ms": 822.835, "rehash_ms": 1083.089, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_prewarmed_pinned", "rep": 4, "first_resp_ms": 905.34, "rehash_ms": 1189.722, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_dropped_pinned", "rep": 4, "first_resp_ms": 841.713, "rehash_ms": 1535.3, "state_ok": true}
+{"kind": "latency", "build": "py", "method": "fc_restore_e2e_with_netns_pinned", "rep": 4, "first_resp_ms": 1777.491, "rehash_ms": 1772.823, "state_ok": true}
+{"kind": "scaling", "engine": "firecracker", "build": "py", "arp_mode": "unpinned", "copies": 30, "median_ms": 3892.2, "max_ms": 38416.31, "slow_ge_1000ms": 27, "total_pss_mib_at_k": {"1": 239.25, "5": 269.44, "10": 309.33, "30": 458.72}, "dirty_64mib_added_pss_per_copy_mib": null, "independent_ok": true, "mem_avail_before_mib": 5419.6}
+{"kind": "scaling", "engine": "firecracker", "build": "py", "arp_mode": "pinned", "copies": 30, "median_ms": 7126.53, "max_ms": 55808.26, "slow_ge_1000ms": 28, "total_pss_mib_at_k": {"1": 239.3, "5": 269.44, "10": 311.69, "30": 484.43}, "dirty_64mib_added_pss_per_copy_mib": 64.12, "independent_ok": true, "mem_avail_before_mib": 5419.6}
+{"kind": "scaling", "engine": "podman_criu", "build": "py", "arp_mode": "bridge", "copies": 10, "median_ms": 298.24, "max_ms": 515.98, "slow_ge_1000ms": 0, "total_pss_mib_at_k": {"1": 217.15, "5": 1060.82, "10": 2114.89}}
+{"kind": "socket_test", "before_snapshot": {"err": "w=<nil> r=<nil>", "read_ok": true, "reply": "PONG-src\n", "write_ok": true}, "after_restore_against_fresh_forked_db_server": {"err": "w=<nil> r=read tcp 172.16.0.2:42584->172.16.0.1:15432: read: connection reset by peer", "read_ok": false, "reply": "", "write_ok": true}, "finding": "Established TCP sockets in guest memory send RST/timeout against a newly forked server on the same IP unless co-snapshotted inside the same microVM or reconnected on ECONNRESET."}

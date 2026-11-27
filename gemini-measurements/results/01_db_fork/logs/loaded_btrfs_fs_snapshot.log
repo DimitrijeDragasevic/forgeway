@@ -1,0 +1,43 @@
+2026-11-26 00:45:35.249 UTC [9298] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 00:45:35.250 UTC [9298] LOG:  listening on IPv4 address "127.0.0.1", port 5541
+2026-11-26 00:45:35.251 UTC [9298] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5541"
+2026-11-26 00:45:35.257 UTC [9304] LOG:  database system was shut down at 2026-11-26 00:32:26 UTC
+2026-11-26 00:45:35.263 UTC [9298] LOG:  database system is ready to accept connections
+2026-11-26 00:45:35.718 UTC [9302] LOG:  checkpoint starting: immediate force wait
+2026-11-26 00:45:35.738 UTC [9302] LOG:  checkpoint complete: wrote 1 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.004 s, sync=0.007 s, total=0.020 s; sync files=3, longest=0.004 s, average=0.003 s; distance=7 kB, estimate=7 kB; lsn=0/35EAE190, redo lsn=0/35EAE138
+2026-11-26 00:45:48.082 UTC [9298] LOG:  received fast shutdown request
+2026-11-26 00:45:48.088 UTC [9298] LOG:  aborting any active transactions
+2026-11-26 00:45:48.089 UTC [9298] LOG:  background worker "logical replication launcher" (PID 9307) exited with exit code 1
+2026-11-26 00:45:48.089 UTC [9302] LOG:  shutting down
+2026-11-26 00:45:48.091 UTC [9302] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 00:45:48.311 UTC [9302] LOG:  checkpoint complete: wrote 10652 buffers (32.5%), wrote 4 SLRU buffers; 0 WAL file(s) added, 6 removed, 0 recycled; write=0.116 s, sync=0.072 s, total=0.222 s; sync files=15, longest=0.042 s, average=0.005 s; distance=83286 kB, estimate=83286 kB; lsn=0/3B0039C8, redo lsn=0/3B0039C8
+2026-11-26 00:45:48.333 UTC [9298] LOG:  database system is shut down
+2026-11-26 01:45:38.488 UTC [8487] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 01:45:38.491 UTC [8487] LOG:  listening on IPv4 address "127.0.0.1", port 5541
+2026-11-26 01:45:38.495 UTC [8487] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5541"
+2026-11-26 01:45:38.503 UTC [8493] LOG:  database system was shut down at 2026-11-26 01:29:11 UTC
+2026-11-26 01:45:38.513 UTC [8487] LOG:  database system is ready to accept connections
+2026-11-26 01:45:38.880 UTC [8491] LOG:  checkpoint starting: immediate force wait
+2026-11-26 01:45:38.907 UTC [8491] LOG:  checkpoint complete: wrote 1 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.004 s, sync=0.011 s, total=0.028 s; sync files=3, longest=0.005 s, average=0.004 s; distance=7 kB, estimate=7 kB; lsn=0/35EAE198, redo lsn=0/35EAE140
+2026-11-26 01:45:51.120 UTC [8487] LOG:  received fast shutdown request
+2026-11-26 01:45:51.121 UTC [8487] LOG:  aborting any active transactions
+2026-11-26 01:45:51.122 UTC [8487] LOG:  background worker "logical replication launcher" (PID 8496) exited with exit code 1
+2026-11-26 01:45:51.122 UTC [8491] LOG:  shutting down
+2026-11-26 01:45:51.127 UTC [8491] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 01:45:51.385 UTC [8491] LOG:  checkpoint complete: wrote 11334 buffers (34.6%), wrote 4 SLRU buffers; 0 WAL file(s) added, 6 removed, 0 recycled; write=0.114 s, sync=0.104 s, total=0.263 s; sync files=15, longest=0.068 s, average=0.007 s; distance=88633 kB, estimate=88633 kB; lsn=0/3B53C690, redo lsn=0/3B53C690
+2026-11-26 01:45:51.407 UTC [8487] LOG:  database system is shut down
+2026-11-26 02:34:20.174 GMT [8543] LOG:  skipping missing configuration file "/mnt/gm-btrfs/loaded_btrfs_fs_snapshot/postgresql.auto.conf"
+2026-11-26 02:34:20.189 UTC [8543] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:34:20.189 UTC [8543] LOG:  listening on IPv4 address "127.0.0.1", port 5541
+2026-11-26 02:34:20.190 UTC [8543] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5541"
+2026-11-26 02:34:20.196 UTC [8549] LOG:  database system was shut down at 2026-11-26 02:16:53 UTC
+2026-11-26 02:34:20.203 UTC [8543] LOG:  database system is ready to accept connections
+2026-11-26 02:34:20.583 UTC [8547] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:34:20.622 UTC [8547] LOG:  checkpoint complete: wrote 1 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.007 s, sync=0.016 s, total=0.040 s; sync files=3, longest=0.008 s, average=0.006 s; distance=7 kB, estimate=7 kB; lsn=0/35EAE268, redo lsn=0/35EAE210
+2026-11-26 02:34:32.818 UTC [8543] LOG:  received fast shutdown request
+2026-11-26 02:34:32.819 UTC [8543] LOG:  aborting any active transactions
+2026-11-26 02:34:32.821 UTC [8543] LOG:  background worker "logical replication launcher" (PID 8552) exited with exit code 1
+2026-11-26 02:34:32.821 UTC [8547] LOG:  shutting down
+2026-11-26 02:34:32.827 UTC [8547] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:34:33.017 UTC [8547] LOG:  checkpoint complete: wrote 7201 buffers (22.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 4 recycled; write=0.090 s, sync=0.066 s, total=0.197 s; sync files=15, longest=0.033 s, average=0.005 s; distance=56252 kB, estimate=56252 kB; lsn=0/3959D4A0, redo lsn=0/3959D4A0
+2026-11-26 02:34:33.036 UTC [8543] LOG:  database system is shut down

@@ -1,0 +1,47 @@
+[package]
+name = "mf-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mf_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "makefast"
+path = "src/main.rs"
+
+[dependencies]
+mf-protocol.workspace = true
+mf-gate.workspace = true
+mf-fork.workspace = true
+mf-replay.workspace = true
+mf-browser.workspace = true
+mf-forge-mcp.workspace = true
+mf-incident.workspace = true
+mf-control.workspace = true
+mf-ui.workspace = true
+mf-cloud.workspace = true
+mf-runner.workspace = true
+mf-agent.workspace = true
+mf-worker.workspace = true
+mf-drift.workspace = true
+mf-rollout.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+hex.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tempfile.workspace = true
+tokio-tungstenite.workspace = true

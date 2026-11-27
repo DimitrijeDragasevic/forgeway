@@ -21,6 +21,20 @@ def bash(script, state="/nonexistent"):
 
 
 class Lib(unittest.TestCase):
+    def test_criu_errors_skips_the_errors_mount_option_and_keeps_every_error_line(self):
+        # The final's dumps that worked listed this mount line as their only "error".
+        mount = "(00.001423) \ttype ext4 source /dev/vda1 mnt_id 50 / @ ./ flags 0x300000 options discard,errors=remount-ro,commit=30"
+        real = ["(00.016421) Error (criu/cr-dump.c:2128): Dumping FAILED.", "(00.004) error: socket", "(00.005) 2 errors: x",
+                "(00.006) saw errors", "(00.007) strerror"]
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "x.log"
+            log.write_text(mount + "\n(00.002) Warn (criu/a.c:1): fine\n")
+            self.assertEqual(bash(f'criu_errors "{log}" || echo none'), "none\n")
+            log.write_text(mount + "\n" + "\n".join(real) + "\n")
+            self.assertEqual(bash(f'criu_errors "{log}"').splitlines(), real)
+            log.write_text(f"{mount},Error\n")
+            self.assertEqual(len(bash(f'criu_errors "{log}"').splitlines()), 1)
+
     def test_the_setup_steps_are_the_ones_checks_require_in_order(self):
         names = tuple(line.split()[0] for line in bash("net_steps 7").splitlines())
         self.assertEqual(names, checks.REQUIRED_STEPS)

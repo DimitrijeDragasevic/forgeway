@@ -14,6 +14,8 @@ The results are in `results/summary.md`, with `results/summary.json` and the raw
 
 The run used the harness and the census helper `../lib/vm-census.sh` as they are at d29bd69, which are the versions those two hashes record.
 
+The results come from the harness at the final's commit `d29bd69`, whose sources hash `results/versions.txt` records as `213d35f9…db5f`. Later commits changed no measured behaviour. Among them, `ff68310` changed only how `run.sh` starts the machine sampler and the step's `top` watcher (through `perl`, so that a TERM ignored when `run.sh` started does not stop them from being ended), and, in `vm/test_run_sim.py`, added the test of that and its `term_ignored` parameter and fixed the spacing in `rc = int(`; `454f8cf` changed only the locale the privacy scan's greps run in (`LC_ALL=C`, so the scan finds the user name or the battery's id after a byte that is not UTF-8), and added its test and a `lang` parameter and `errors="replace"` to `vm/test_run_sim.py`'s `run_sh`; others edited only `results/` and this README. `git log d29bd69..HEAD -- measurements/restore-load` lists every commit since the final. The current sources hash therefore differs from the recorded one.
+
 The run ended with 0 failed checks, 0 failed copies, 0 slow copies, 0 off-target load readings, 0 missing readings and 0 lost pins (`summary.md`, *Checks*). It made 600 copies: 50 per step, in 5 series of 10.
 
 Every duration is a difference of the guest's `CLOCK_MONOTONIC` readings (`src/mftool/mono_linux.go:12`, `vm/checks.py:336`). The wall-clock step of −102.4 ms that `samples.jsonl` records for in-VM `cpu-4`, repeat 1, copy 6 (`clock_offset_change_ms`) therefore does not affect the figures. That step came near chrony's change of source at 08:56:39 in `timesync-journal.txt`.
@@ -208,7 +210,7 @@ A full run takes about 12 to 13.5 minutes longer than the steps alone, for the r
 - It copies the tracked files of this directory, except `results/` and this README, into each VM, and checks a SHA-256 over them inside it.
 - It runs `vm/setup.sh`, `vm/versions.sh`, `vm/measure.sh`, `vm/load.py` and `vm/summarize.py`, and holds the Mac awake with `caffeinate -i`.
 
-**Which machines it stops.** An `EXIT` trap stops every load that is still running, then every VM this run started, and only those. It does this on success, on a failed step, and on an interrupt (`INT`, `TERM`, `HUP`). Once the cleanup has begun it ignores those signals, so a second interrupt cannot cut it short. A signal that was already ignored when `run.sh` started cannot be trapped, so it does not end the run: `INT` for a run started with `&` from a script, `HUP` for one started under `nohup`. Send such a run `TERM`. A VM that was already running when the run began is never stopped. The load VMs are left in place, stopped, and are not deleted.
+**Which machines it stops.** An `EXIT` trap stops every load that is still running, then every VM this run started, and only those. It does this on success, on a failed step, and on an interrupt (`INT`, `TERM`, `HUP`). Once the cleanup has begun it ignores those signals, so a second interrupt cannot cut it short. A signal that was already ignored when `run.sh` started cannot be trapped, so it does not end the run: `INT` for a run started with `&` from a script, `HUP` for one started under `nohup`. Send such a run `TERM`. The machine sampler and the step's `top` watcher are started with `TERM` at its default even then, so that ending them works however `run.sh` was started. A VM that was already running when the run began is never stopped. The load VMs are left in place, stopped, and are not deleted.
 
 To delete them and their disks, the owner runs:
 
@@ -251,7 +253,7 @@ It takes a sample:
 - `measure.sh` or `summarize.py` exits non-zero (a failed check);
 - `pmset -g log` shows a host sleep, or cannot be read;
 - an output is missing;
-- the output names the local user or the battery.
+- the output names the local user or the battery (the scan runs in the C locale, so a byte that is not UTF-8 before the name does not hide it).
 
 A full run is also rejected when any of the following happens; a quick run only notes it:
 
@@ -289,7 +291,7 @@ To recompute the summary and the plots without measuring again, run `python3 vm/
 - `load.py` on a made-up `/proc`, and the residency check's decisions on made-up page counts and file owners;
 - the step-order shuffle: consecutive seeds give unrelated orders;
 - `lib.sh`;
-- `run.sh` under stand-ins for Lima, the `ps` and `lsof` the census reads and its clock (`perl`), `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, the census's verdicts, when it samples and the gaps between its samples, and which machines and loads are stopped, including on a second interrupt during the cleanup. The simulation starts `run.sh` with `INT`, `TERM` and `HUP` at their defaults, so its interrupts land however the suite itself was started.
+- `run.sh` under stand-ins for Lima, the `ps` and `lsof` the census reads and its clock (`perl`), `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, the census's verdicts, when it samples and the gaps between its samples, and which machines and loads are stopped, including on a second interrupt during the cleanup, and that a run started with `TERM` ignored still ends its machine sampler and `top` watcher. The simulation starts `run.sh` with `INT`, `TERM` and `HUP` at their defaults, so its interrupts land however the suite itself was started; the two tests of the ignored `TERM`, one for the sampler and one for the watcher, start it with `TERM` ignored.
 
 It also runs the census helper's tests (`../lib/test-vm-census.sh`). When Go is installed, it also runs `gofmt`, `go vet` and `go test` of the two Go modules, including the probe's reading at the first answer. It starts no VM, Firecracker or load.
 

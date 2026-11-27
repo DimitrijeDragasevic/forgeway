@@ -6,6 +6,29 @@ SRC=~/rc/code/src
 BIN=~/rc/bin
 mkdir -p "$BIN"
 
+# The guest's own upgrades, off. Ubuntu's apt-daily-upgrade timer fired under
+# the final of 2026-11-27: its unattended upgrade had needrestart restart
+# PostgreSQL mid-run, and the VM's stop cut the upgrade short. The timers and
+# the upgrade service are stopped and masked, dpkg --configure -a finishes an
+# upgrade left unconfigured (noted in ~/rc/provision-notes.txt, which
+# versions.txt shows), and provision fails unless systemctl reports every unit
+# masked and dpkg --audit lists nothing. bench.py guards the run itself.
+UNITS=()
+while IFS= read -r u; do UNITS+=("$u"); done < <(python3 -I ~/rc/code/vm/analysis.py --upgrade-units)
+[ "${#UNITS[@]}" -gt 0 ] || { echo "no upgrade units from vm/analysis.py" >&2; exit 1; }
+sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service
+sudo systemctl stop unattended-upgrades.service
+sudo systemctl mask "${UNITS[@]}" 2>/dev/null
+audit=$(sudo dpkg --audit || true)
+sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null
+if [ -n "$audit" ]; then
+  echo "$(date -u '+%Y-%m-%d %H:%M:%S') UTC: provision.sh ran dpkg --configure -a; dpkg --audit had listed: $(awk '/^ [^ ]/ {printf "%s ", $1}' <<<"$audit")" >> ~/rc/provision-notes.txt
+fi
+states=$(systemctl is-enabled "${UNITS[@]}" || true)
+python3 -I ~/rc/code/vm/analysis.py --check-masked <<<"$states"
+left=$(sudo dpkg --audit || true)
+[ -z "$left" ] || { echo "dpkg --audit still lists packages after dpkg --configure -a" >&2; exit 1; }
+
 if ! command -v pg_ctlcluster >/dev/null || ! command -v go >/dev/null || ! python3 -c 'import psycopg2' 2>/dev/null; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get update -q
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \

@@ -6,13 +6,14 @@ Job 1 (startup): which source each differing Go startup replay comes from.
 Job 2 (load): what a replay of the Python build gives with 16 requests in
 flight, with the control's log kept per load client.
 
-A run is a dict, one line of runs.jsonl; bench.py fills it from the run's
+A run is a dict, one line of runs.jsonl.gz (read_runs); bench.py fills it from the run's
 files with the parse functions here, and evaluate() checks and summarizes
 all of them. The fields each check reads are named in its docstring.
 """
 
 import base64
 import collections
+import gzip
 import hashlib
 import json
 import os
@@ -49,6 +50,79 @@ def zone_problems(localtime_target, pg_timezone):
     if pg_timezone not in UTC_ZONES:
         problems.append("PostgreSQL's timezone is not UTC")
     return problems
+
+
+# The guest's own package upgrades. Ubuntu's apt-daily-upgrade timer fired
+# under the final of 2026-11-27 and needrestart restarted PostgreSQL mid-run;
+# vm/provision.sh masks these units and bench.py guards against the class.
+UPGRADE_UNITS = ("apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service")
+# pgrep's pattern for a package job at the start (process names, cut at 15 characters as the kernel keeps them).
+PACKAGE_JOB_PATTERN = "^(apt|apt-get|dpkg|unattended-upgr|apt.systemd.dai)$"
+
+
+def unmasked_units(units, is_enabled_out):
+    """The units that `systemctl is-enabled UNITS` (one state per line, in the units' order) does not report as
+    masked, each with its state; [] when every one is masked. vm/provision.sh fails on any."""
+    states = is_enabled_out.split("\n")
+    out = []
+    for i, unit in enumerate(units):
+        state = states[i].strip() if i < len(states) else ""
+        if state != "masked":
+            out.append(f"{unit} ({state or 'no state'})")
+    return out
+
+
+def unattended_upgrades(uu_log, apt_history):
+    """Each unattended upgrade that planned packages, as (start, planned, installed): uu_log is
+    /var/log/unattended-upgrades/unattended-upgrades.log, apt_history /var/log/apt/history.log, and installed
+    counts the planned packages that unattended-upgrade's own entries in apt's history installed or upgraded
+    between this start and the next. installed < planned is an upgrade cut short, as the VM's stop did to the
+    one under the final of 2026-11-27; bench.py writes these into versions.txt."""
+    runs = []  # [start, planned names]
+    for line in uu_log.splitlines():
+        stamp = " ".join(line.split()[:2]).split(",")[0]
+        if "INFO Starting unattended upgrades script" in line:
+            runs.append([stamp, set()])
+        elif "INFO Packages that will be upgraded:" in line and runs:
+            runs[-1][1] = set(line.partition("upgraded:")[2].split())
+    done = []  # (start date, names) of unattended-upgrade's entries in apt's history
+    for block in apt_history.split("\n\n"):
+        fields = dict(line.partition(": ")[::2] for line in block.strip().splitlines() if ": " in line)
+        if fields.get("Commandline", "").endswith("unattended-upgrade") and "Start-Date" in fields:
+            names = set()
+            for key in ("Upgrade", "Install"):
+                for entry in fields.get(key, "").split("), "):
+                    if entry.strip():
+                        names.add(entry.split()[0].split(":")[0])
+            done.append((" ".join(fields["Start-Date"].split()), names))
+    out = []
+    for i, (start, planned) in enumerate(runs):
+        if not planned:
+            continue
+        end = runs[i + 1][0] if i + 1 < len(runs) else "9999"
+        installed = set().union(*[n for t, n in done if start <= t < end]) & planned
+        out.append((start, len(planned), len(installed)))
+    return out
+
+
+def package_jobs(pgrep_out):
+    """Why the bench may not start, as far as package jobs go: [] when `pgrep -l PACKAGE_JOB_PATTERN` printed
+    nothing. An upgrade running beside the bench takes CPU from it even when it restarts nothing."""
+    names = [line.split()[-1] for line in pgrep_out.splitlines() if line.strip()]
+    return [f"an apt or dpkg process was running at the start: {', '.join(names)}"] if names else []
+
+
+def guest_changes(start, end):
+    """What changed in the guest under the bench, one reason per change: start and end are bench.guest_state()'s
+    dicts (boot_id, postmaster_start, which is None when PostgreSQL does not answer, and dpkg_status_sha)."""
+    reasons = []
+    if start["boot_id"] != end["boot_id"]:
+        reasons.append("the guest rebooted during the run")
+    if start["postmaster_start"] != end["postmaster_start"]:
+        reasons.append("PostgreSQL restarted during the run (or does not answer at its end)")
+    if start["dpkg_status_sha"] != end["dpkg_status_sha"]:
+        reasons.append("the guest's packages changed during the run")
+    return reasons
 
 
 def dir_sha(path):
@@ -509,6 +583,47 @@ def check_sanity_identical(run):
     return None
 
 
+# ---------------------------------------------------------------- runs file
+
+# How bench.py compresses runs.jsonl: no file name and no time in the header,
+# so the same lines always give the same bytes.
+GZIP_RUNS = ["gzip", "-n", "-9"]
+
+
+def read_runs(path):
+    """The runs of a runs.jsonl.gz, in the order the bench made them."""
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return [json.loads(line) for line in f]
+
+
+# ---------------------------------------------------------------- schedule
+
+def startup_schedule(arms, nrec, nrep):
+    """Job 1's runs in the order the bench makes them, as (arm, mode, rec, name).
+
+    Round i makes recording i of every arm, then replays each nrep times, the
+    arms taking turns run by run; the first arm moves on by one every round.
+    So no arm runs in a stretch of time of its own, and none always first."""
+    out = []
+    for i in range(nrec):
+        k = i % len(arms)
+        order = arms[k:] + arms[:k]
+        out += [(arm, "record", f"startup-{arm}-rec{i}", f"startup-{arm}-rec{i}") for arm in order]
+        for j in range(nrep):
+            out += [(arm, "replay", f"startup-{arm}-rec{i}", f"startup-{arm}-rep{i * nrep + j}") for arm in order]
+    return out
+
+
+def wilson(k, n, z=1.96):
+    """The Wilson score interval (95% with z = 1.96) for k successes in n trials, or None for n = 0."""
+    if n == 0:
+        return None
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * (p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5 / (1 + z * z / n)
+    return [round(max(0.0, centre - half), 4), round(min(1.0, centre + half), 4)]
+
+
 # ---------------------------------------------------------------- evaluate
 
 def _range(xs):
@@ -573,7 +688,13 @@ def evaluate(runs):
         arm_reps = [r for r in runs if r["job"] == "startup" and r["arm"] == arm and r["mode"] == "replay"]
         tally, tfail = tally_attribution(attributions)
         failures.extend(tfail)
+        # The rate is read per recording: whether any replay of a recording
+        # differs. Replays of one recording are not independent trials.
+        rec_differing = sum(1 for v in per_rec.values() if v[1])
         summary["startup"][arm] = {
+            "recordings": len(per_rec),
+            "recordings_differing": rec_differing,
+            "recordings_differing_wilson95": wilson(rec_differing, len(per_rec)),
             "replays": len(attributions),
             "differing_replays": sum(1 for _, at in attributions if at["differing"]),
             "differing_connections": sum(len(at["differing"]) for _, at in attributions),
@@ -611,3 +732,22 @@ def evaluate(runs):
             "unread_random": _range([(r.get("unread") or {}).get("random", 0) for r in reps]),
         }
     return summary, failures
+
+
+if __name__ == "__main__":
+    # python3 -I vm/analysis.py runs.jsonl.gz: the summary evaluate() gives,
+    # as bench.py writes it to summary.json less its "parameters".
+    # vm/provision.sh: --upgrade-units prints UPGRADE_UNITS, one per line;
+    # --check-masked reads `systemctl is-enabled` of them on stdin and exits 1,
+    # naming each, if one is not masked.
+    import sys
+    if sys.argv[1] == "--upgrade-units":
+        print("\n".join(UPGRADE_UNITS))
+        sys.exit(0)
+    if sys.argv[1] == "--check-masked":
+        bad = unmasked_units(UPGRADE_UNITS, sys.stdin.read())
+        if bad:
+            print("not masked: " + ", ".join(bad), file=sys.stderr)
+        sys.exit(1 if bad else 0)
+    json.dump(evaluate(read_runs(sys.argv[1]))[0], sys.stdout, indent=1)
+    print()

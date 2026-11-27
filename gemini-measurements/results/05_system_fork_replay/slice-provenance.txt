@@ -1,0 +1,5 @@
+vm: gm-bench-2
+window: 2026-11-26 02:29:06 .. 2026-11-26 02:30:08
+sleep_entries: none
+host_load_start_end: { 6.05 6.61 6.84 } -> { 5.50 6.38 6.74 }
+lima_vms_snapshot: gm-bench:Running gm-bench-2:Running mf-browser-determinism:Stopped mf-compute-fork:Stopped mf-database-fork:Running mf-real-app:Stopped mf-real-app-b:Stopped mf-real-app-cd:Stopped mf-record-replay:Stopped

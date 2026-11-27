@@ -23,10 +23,11 @@
 # a host sleep (or a sleep log that cannot be read), a failed measure.sh,
 # or a failed check in summarize.py (a copy that did not answer, or a missing
 # reading, is counted, not a failure). It is also rejected when an output file
-# is missing or the output names the local user or the battery. A rejected run
-# leaves the output directory as it was, prints where its output stays, and
-# exits 1. A quick run notes the machine and census findings instead of
-# rejecting on them.
+# is missing, or when the output names the local user, the host, the host's
+# time zone (whole, or its city as a whole word), a path under /Users/ or
+# /home/, or the battery. A rejected run leaves the output directory as it
+# was, prints where its output stays, and exits 1. A quick run notes the
+# machine and census findings instead of rejecting on them.
 set -euo pipefail
 # A sleeping Mac pauses the VM, and every timing taken across the pause is
 # wrong, so the run holds the host awake (caffeinate is part of macOS). The
@@ -53,7 +54,8 @@ esac
 command -v limactl >/dev/null || { echo "limactl not found: install Lima first" >&2; exit 1; }
 # A Mac on battery that has idle-slept keeps returning to sleep even while
 # caffeinate is held, so a full run starts only on mains power.
-power_start=$(pmset -g batt | head -1)
+batt_start=$(pmset -g batt)
+power_start=${batt_start%%$'\n'*}
 if [[ -z $QUICK && $power_start != *"'AC Power'"* ]]; then
   echo "[run] a full run needs mains power; pmset says: $power_start" >&2
   exit 1
@@ -306,12 +308,13 @@ if [[ -n $slept ]]; then
   echo "$slept" >&2
   rc=1
 fi
+batt_end=$(pmset -g batt) || batt_end=''
 {
   echo "host: $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) CPUs, $(($(sysctl -n hw.memsize) / 1073741824)) GiB"
   echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
   echo "host Lima: $(limactl --version)"
   echo "host power at start: $power_start"
-  echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"
+  echo "host power at end: ${batt_end%%$'\n'*} ($(sed -n 2p <<<"$batt_end" | cut -f2))"
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
   echo "uncommitted changes under measurements/restore-network and in measurements/lib/vm-census.sh at start: $src_dirty"
@@ -356,11 +359,15 @@ limactl copy -r "$VM:$GUEST_OUT/criu-logs" "$STAGE/" || { echo "[run] criu-logs/
 # VM's user after the host's, and that user's home, /home/<user>.guest), the
 # host or its time zone, a path on the host or under a home directory, nor
 # carry the battery's id. Only the names of the files that match are printed,
-# never the match.
+# never the match. The greps run under LC_ALL=C: BSD grep in a UTF-8 locale
+# finds no match on a line after an invalid UTF-8 byte (a cp1252 "\xe9" in a
+# log), and every pattern here is ASCII. Under C, [[:alnum:]] in word() is ASCII
+# only, so a city next to a non-ASCII letter counts as a whole word: stricter,
+# never weaker.
 leak() { # WHAT GREP-ARGS...
   local what=$1 files r=0
   shift
-  files=$(grep -rl "$@" "$STAGE") || r=$?
+  files=$(LC_ALL=C grep -rl "$@" "$STAGE") || r=$?
   ((r != 1)) || return 0
   if ((r != 0)); then
     echo "[run] the output could not be checked for $what (grep exited $r)" >&2
@@ -377,16 +384,23 @@ else
   echo "[run] the host's LocalHostName could not be read, so the output was not checked for it" >&2
   rc=1
 fi
-# The host's time zone, whole and as its city part alone (a city written with
-# "_" is also looked for with a space); the output may give a zone only as a
-# UTC offset. A zone without a city part (UTC, Etc/...) is checked whole.
+# The host's time zone, whole and as its city part alone, which must stand as a
+# whole word (not next to a letter or digit, so "Tokyo" is found in "in
+# Tokyo." but not in "Tokyoites"); a city written with "_" is also looked
+# for with a space. The output may give a zone only as a UTC offset. A zone
+# without a city part (UTC, Etc/...) is checked whole.
+word() { # TEXT: an ERE that matches TEXT only between non-alphanumerics or the ends of a line
+  local t
+  t=$(LC_ALL=C sed 's/[].+*?^$(){}|[\\]/\\&/g' <<<"$1")
+  printf '(^|[^[:alnum:]])%s($|[^[:alnum:]])' "$t"
+}
 tz=$(readlink /etc/localtime 2>/dev/null) || tz=''
 tz=${tz##*zoneinfo/}
 if [[ -n $tz && $tz != /* ]]; then
   leak "the host's time zone" -iF -- "$tz"
   city=${tz##*/}
   if [[ $city != "$tz" && $tz != Etc/* ]]; then
-    leak "the host's time zone city" -iF -e "$city" -e "${city//_/ }"
+    leak "the host's time zone city" -iE -e "$(word "$city")" -e "$(word "${city//_/ }")"
   fi
 else
   echo "[run] the host's time zone could not be read, so the output was not checked for it" >&2

@@ -340,9 +340,11 @@ if { [ "$status" != 0 ] && [ "$status" != 1 ]; } || [ ! -f "$STAGE/summary.json"
 fi
 # The output is committed, so it must not name the local user (Lima names the
 # VM's user after the host's). The bench writes no archives, so a search of
-# every file is the whole check.
+# every file is the whole check. The grep runs in the C locale: in a UTF-8
+# locale the host's grep (BSD) finds no match on a line after a byte that is
+# not valid UTF-8. The name is ASCII, and under C, -i ignores ASCII case.
 user=$(id -un)
-named=$(cd "$STAGE" && grep -rliF -- "$user" . || true)
+named=$(cd "$STAGE" && LC_ALL=C grep -rliF -- "$user" . || true)
 if [ -n "$named" ]; then
   echo "the output names the local user; $KEPT:" $named >&2
   exit 6

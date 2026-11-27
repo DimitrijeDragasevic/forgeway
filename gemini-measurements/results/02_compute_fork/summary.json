@@ -1,0 +1,328 @@
+{
+  "meta": {
+    "slice": "02_compute_fork",
+    "quick": false,
+    "reps": 5,
+    "scale_max": 30,
+    "duration_sec": 1374.68
+  },
+  "checks_failed": 0,
+  "latency_table": [
+    {
+      "build": "go",
+      "method": "fc_cold_boot",
+      "n": 5,
+      "median_ms": 9517.35,
+      "min_ms": 7011.25,
+      "max_ms": 13015.24,
+      "slow_ge_1000ms": 5,
+      "all_state_preserved": true
+    },
+    {
+      "build": "go",
+      "method": "fc_restore_dropped_pinned",
+      "n": 5,
+      "median_ms": 247.55,
+      "min_ms": 193.94,
+      "max_ms": 373.94,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "go",
+      "method": "fc_restore_e2e_with_netns_pinned",
+      "n": 5,
+      "median_ms": 1307.96,
+      "min_ms": 1298.69,
+      "max_ms": 1351.45,
+      "slow_ge_1000ms": 5,
+      "all_state_preserved": true
+    },
+    {
+      "build": "go",
+      "method": "fc_restore_prewarmed_pinned",
+      "n": 5,
+      "median_ms": 211.15,
+      "min_ms": 162.01,
+      "max_ms": 224.26,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "go",
+      "method": "fc_restore_prewarmed_unpinned",
+      "n": 5,
+      "median_ms": 275.7,
+      "min_ms": 227.64,
+      "max_ms": 334.8,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "go",
+      "method": "podman_cold_warmcache",
+      "n": 5,
+      "median_ms": 243.68,
+      "min_ms": 221.0,
+      "max_ms": 269.2,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "go",
+      "method": "podman_criu_dropped",
+      "n": 5,
+      "median_ms": 222.34,
+      "min_ms": 206.05,
+      "max_ms": 327.77,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "go",
+      "method": "podman_criu_warm",
+      "n": 5,
+      "median_ms": 269.14,
+      "min_ms": 204.11,
+      "max_ms": 358.62,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "py",
+      "method": "fc_cold_boot",
+      "n": 5,
+      "median_ms": 16213.65,
+      "min_ms": 9776.01,
+      "max_ms": 19097.12,
+      "slow_ge_1000ms": 5,
+      "all_state_preserved": true
+    },
+    {
+      "build": "py",
+      "method": "fc_restore_dropped_pinned",
+      "n": 5,
+      "median_ms": 918.51,
+      "min_ms": 841.71,
+      "max_ms": 1030.67,
+      "slow_ge_1000ms": 1,
+      "all_state_preserved": true
+    },
+    {
+      "build": "py",
+      "method": "fc_restore_e2e_with_netns_pinned",
+      "n": 5,
+      "median_ms": 2015.18,
+      "min_ms": 1777.49,
+      "max_ms": 2136.93,
+      "slow_ge_1000ms": 5,
+      "all_state_preserved": true
+    },
+    {
+      "build": "py",
+      "method": "fc_restore_prewarmed_pinned",
+      "n": 5,
+      "median_ms": 846.84,
+      "min_ms": 756.33,
+      "max_ms": 905.34,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "py",
+      "method": "fc_restore_prewarmed_unpinned",
+      "n": 5,
+      "median_ms": 879.73,
+      "min_ms": 822.84,
+      "max_ms": 916.67,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "py",
+      "method": "podman_cold_warmcache",
+      "n": 5,
+      "median_ms": 288.5,
+      "min_ms": 240.22,
+      "max_ms": 325.65,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "py",
+      "method": "podman_criu_dropped",
+      "n": 5,
+      "median_ms": 381.22,
+      "min_ms": 224.06,
+      "max_ms": 449.09,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    },
+    {
+      "build": "py",
+      "method": "podman_criu_warm",
+      "n": 5,
+      "median_ms": 313.19,
+      "min_ms": 289.06,
+      "max_ms": 375.13,
+      "slow_ge_1000ms": 0,
+      "all_state_preserved": true
+    }
+  ],
+  "snapshots": [
+    {
+      "kind": "snapshot",
+      "engine": "podman_criu",
+      "build": "go",
+      "create_ms": 993.77,
+      "bytes": 212211200
+    },
+    {
+      "kind": "snapshot",
+      "engine": "firecracker",
+      "build": "go",
+      "create_ms": 321.62,
+      "bytes": 536877208
+    },
+    {
+      "kind": "snapshot",
+      "engine": "podman_criu",
+      "build": "py",
+      "create_ms": 943.13,
+      "bytes": 219649024
+    },
+    {
+      "kind": "snapshot",
+      "engine": "firecracker",
+      "build": "py",
+      "create_ms": 409.38,
+      "bytes": 536877208
+    }
+  ],
+  "scaling_memory": [
+    {
+      "kind": "scaling",
+      "engine": "firecracker",
+      "build": "go",
+      "arp_mode": "unpinned",
+      "copies": 30,
+      "median_ms": 913.9,
+      "max_ms": 1495.01,
+      "slow_ge_1000ms": 12,
+      "total_pss_mib_at_k": {
+        "1": 227.16,
+        "5": 248.82,
+        "10": 274.97,
+        "30": 392.82
+      },
+      "dirty_64mib_added_pss_per_copy_mib": null,
+      "independent_ok": true,
+      "mem_avail_before_mib": 5444.4
+    },
+    {
+      "kind": "scaling",
+      "engine": "firecracker",
+      "build": "go",
+      "arp_mode": "pinned",
+      "copies": 30,
+      "median_ms": 850.82,
+      "max_ms": 3778.23,
+      "slow_ge_1000ms": 14,
+      "total_pss_mib_at_k": {
+        "1": 225.73,
+        "5": 247.01,
+        "10": 270.38,
+        "30": 385.67
+      },
+      "dirty_64mib_added_pss_per_copy_mib": 64.06,
+      "independent_ok": true,
+      "mem_avail_before_mib": 5444.4
+    },
+    {
+      "kind": "scaling",
+      "engine": "podman_criu",
+      "build": "go",
+      "arp_mode": "bridge",
+      "copies": 10,
+      "median_ms": 299.61,
+      "max_ms": 447.5,
+      "slow_ge_1000ms": 0,
+      "total_pss_mib_at_k": {
+        "1": 207.38,
+        "5": 1020.79,
+        "10": 2037.12
+      }
+    },
+    {
+      "kind": "scaling",
+      "engine": "firecracker",
+      "build": "py",
+      "arp_mode": "unpinned",
+      "copies": 30,
+      "median_ms": 3892.2,
+      "max_ms": 38416.31,
+      "slow_ge_1000ms": 27,
+      "total_pss_mib_at_k": {
+        "1": 239.25,
+        "5": 269.44,
+        "10": 309.33,
+        "30": 458.72
+      },
+      "dirty_64mib_added_pss_per_copy_mib": null,
+      "independent_ok": true,
+      "mem_avail_before_mib": 5419.6
+    },
+    {
+      "kind": "scaling",
+      "engine": "firecracker",
+      "build": "py",
+      "arp_mode": "pinned",
+      "copies": 30,
+      "median_ms": 7126.53,
+      "max_ms": 55808.26,
+      "slow_ge_1000ms": 28,
+      "total_pss_mib_at_k": {
+        "1": 239.3,
+        "5": 269.44,
+        "10": 311.69,
+        "30": 484.43
+      },
+      "dirty_64mib_added_pss_per_copy_mib": 64.12,
+      "independent_ok": true,
+      "mem_avail_before_mib": 5419.6
+    },
+    {
+      "kind": "scaling",
+      "engine": "podman_criu",
+      "build": "py",
+      "arp_mode": "bridge",
+      "copies": 10,
+      "median_ms": 298.24,
+      "max_ms": 515.98,
+      "slow_ge_1000ms": 0,
+      "total_pss_mib_at_k": {
+        "1": 217.15,
+        "5": 1060.82,
+        "10": 2114.89
+      }
+    }
+  ],
+  "socket_inheritance": [
+    {
+      "kind": "socket_test",
+      "before_snapshot": {
+        "err": "w=<nil> r=<nil>",
+        "read_ok": true,
+        "reply": "PONG-src\n",
+        "write_ok": true
+      },
+      "after_restore_against_fresh_forked_db_server": {
+        "err": "w=<nil> r=read tcp 172.16.0.2:42584->172.16.0.1:15432: read: connection reset by peer",
+        "read_ok": false,
+        "reply": "",
+        "write_ok": true
+      },
+      "finding": "Established TCP sockets in guest memory send RST/timeout against a newly forked server on the same IP unless co-snapshotted inside the same microVM or reconnected on ECONNRESET."
+    }
+  ]
+}
