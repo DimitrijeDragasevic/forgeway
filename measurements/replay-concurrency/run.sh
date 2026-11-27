@@ -274,12 +274,14 @@ fi
 # The output is committed, so it must not name the local user (Lima names the
 # VM's user after the host's) nor the host's time zone, whole or its city part
 # alone (Lima gives the guest the host's zone; a zone is recorded only as a UTC
-# offset). A host in UTC has no zone name to hide. Every .tar.gz, wherever it
-# is, is searched whole once decompressed: member headers (owner names, member
-# names) as well as contents. An archive that cannot be read counts as naming
-# them; an archive inside an archive is not opened (the bench writes none).
-# grep -c reads its whole input: grep -q would stop at the first match and
-# fail the decompressor with SIGPIPE, which pipefail would turn into "not found".
+# offset). A host in UTC has no zone name to hide. Every .gz, wherever it is,
+# is searched whole once decompressed: a .tar.gz with its member headers (owner
+# names, member names) as well as contents, any other .gz (runs.jsonl.gz) as
+# the file it holds. One that cannot be read (tar -tzf for a .tar.gz, gzip -t
+# for the rest) counts as naming them; an archive inside an archive is not
+# opened (the bench writes none). grep -c reads its whole input: grep -q would
+# stop at the first match and fail the decompressor with SIGPIPE, which
+# pipefail would turn into "not found".
 names=(-e "$(id -un)")
 zone=$(readlink /etc/localtime | sed 's|.*zoneinfo/||' || true)
 case "$zone" in
@@ -288,13 +290,18 @@ case "$zone" in
 esac
 named=$(cd "$STAGE" && grep -rliF "${names[@]}" . || true)
 while IFS= read -r -d '' t; do
-  if ! tar -tzf "$t" >/dev/null 2>&1; then
+  readable=1
+  case "$t" in
+    *.tar.gz) tar -tzf "$t" >/dev/null 2>&1 || readable= ;;
+    *) gzip -t "$t" 2>/dev/null || readable= ;;
+  esac
+  if [ -z "$readable" ]; then
     named="$named ./${t#"$STAGE"/} (unreadable)"
     continue
   fi
   n=$(gzip -dc "$t" | grep -caiF "${names[@]}" || true)
   [ "${n:-0}" = 0 ] || named="$named ./${t#"$STAGE"/}"
-done < <(find "$STAGE" -name '*.tar.gz' -print0)
+done < <(find "$STAGE" -name '*.gz' -print0)
 if [ -n "$named" ]; then
   echo "the output names the local user or the host's time zone; $KEPT:" $named >&2
   exit 6

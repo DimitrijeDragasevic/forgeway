@@ -445,11 +445,12 @@ finished (exit 7: it exited with a status other than 0 or 1, as `bench.py`
 does with 7 on an uncaught error, or left no `summary.json`, which it writes
 last), and nothing in it names the local user or the host's time zone, whole
 or its city part alone, in any case (exit 6; a zone is recorded only as a UTC
-offset, and a host in UTC has no zone name to look for; every `.tar.gz` in it,
-at any depth, is searched whole once decompressed, member headers (owner and
-member names) included, and one that cannot be read counts as naming them;
-`bench.py` writes its archive with no owner name. An archive inside an archive
-is not opened, and the bench writes none), and, in a full run, the census
+offset, and a host in UTC has no zone name to look for; every `.gz` in it,
+at any depth, is searched whole once decompressed, a `.tar.gz` with its member
+headers (owner and member names), and one that cannot be read (`tar -tzf`, or
+`gzip -t` for any other `.gz`) counts as naming them; `bench.py` writes its
+archive with no owner name. An archive inside an archive is not opened, and
+the bench writes none), and, in a full run, the census
 found no virtual machine that was not running at the start, no sample interval
 in which the other machines together passed its CPU limit, and no failed
 sample (exit 9; a quick run records the census and is not judged by it). When
