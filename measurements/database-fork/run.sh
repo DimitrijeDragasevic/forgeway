@@ -144,21 +144,29 @@ sample() { # one line in $SAMPLES: the other mf-* machines running now (or that 
   p=$(power_source); [ "$p" = "AC Power" ] || NOT_MAINS="${NOT_MAINS:-${p:-unreadable}}"
   echo "$(date '+%H:%M:%S') ${o:-none}; ${p:-power source unreadable}$1" >> "$SAMPLES"
 }
-private_hits() { # $1: a directory; prints "<file>: <pattern number>" for each private pattern in each text file in it
+private_hits() { # $1: a directory; prints "<file>: <pattern number>" for each private pattern in each file in it,
+  # "<file>: unreadable" for a file it cannot read, and "pattern N: could not be read" for a pattern it could not learn.
   # 1 the user name (host and guest), 2 the host's LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name,
-  # whole or its city part alone (a zone is recorded only as a UTC offset; a UTC zone names no place and is not scanned)
-  local zone city f n p
-  zone=$(readlink /etc/localtime 2>/dev/null); zone=${zone##*zoneinfo/}; city=${zone##*/}
-  case $city in UTC|UCT|GMT*|Universal|Zulu|"") zone=; city= ;; esac
-  (cd "$1" && find . -type f | LC_ALL=C sort) | while IFS= read -r f; do
+  # whole or its city part alone (a zone is recorded only as a UTC offset; a UTC zone names no place and is not scanned).
+  # Every file is read as text (grep -a) and without regard to case. The patterns are read once, before the file list:
+  # sh_vm (limactl shell) passes its stdin into the VM, so inside the loop it would take the rest of the list.
+  local hu gu hn zone city f n p
+  hu=$(id -un); gu=$(sh_vm id -un < /dev/null 2>/dev/null); hn=$(scutil --get LocalHostName 2>/dev/null)
+  zone=$(readlink /etc/localtime 2>/dev/null)
+  { [ -n "$hu" ] && [ -n "$gu" ]; } || echo "pattern 1: could not be read"
+  [ -n "$hn" ] || echo "pattern 2: could not be read"
+  [ -n "$zone" ] || echo "pattern 5: could not be read"
+  zone=${zone##*zoneinfo/}; city=${zone##*/}
+  case $city in UTC|UCT|GMT*|Universal|Zulu) zone=; city= ;; esac
+  while IFS= read -r f <&3; do
     f=${f#./}
-    grep -Iq . "$1/$f" 2>/dev/null || continue     # binary or empty
+    [ -r "$1/$f" ] || { echo "$f: unreadable"; continue; }
     n=1
-    for p in "$(id -un)|$(sh_vm id -un 2>/dev/null)" "$(scutil --get LocalHostName 2>/dev/null)" "/Users/" "/home/" "$zone|$city"; do
-      printf '%s\n' "$p" | tr '|' '\n' | grep . | grep -qFf - "$1/$f" && echo "$f: $n"
+    for p in "$hu|$gu" "$hn" "/Users/" "/home/" "$zone|$city"; do
+      printf '%s\n' "$p" | tr '|' '\n' | grep . | grep -qaiFf - "$1/$f" && echo "$f: $n"
       n=$((n + 1))
     done
-  done
+  done 3< <(cd "$1" && find . -type f | LC_ALL=C sort)
 }
 vm_list() { limactl list --format '{{.Name}} {{.Status}} cpus={{.CPUs}} memory={{.Memory}}'; }
 
@@ -260,7 +268,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   # no private pattern or battery id may leave this script in a result; matches are named by file and pattern only
   HITS=$(private_hits "$STAGE" | paste -sd ',' - | sed 's/,/, /g')
   echo "private-pattern scan of $NAME (1 user name, 2 host name, 3 /Users/, 4 /home/, 5 time zone name): ${HITS:-no match}"
-  [ -n "$HITS" ] && WHY="${WHY:+$WHY; }result files hold private patterns ($HITS)"
+  [ -n "$HITS" ] && WHY="${WHY:+$WHY; }the private-pattern scan found ($HITS)"
   BID=$(pmset -g batt | sed -n 's/.*(id=\([0-9]*\)).*/\1/p')
   [ -n "$BID" ] && grep -rqF -- "id=$BID" "$STAGE" && WHY="${WHY:+$WHY; }a result file contains the battery id"
   if [ -z "$WHY" ]; then

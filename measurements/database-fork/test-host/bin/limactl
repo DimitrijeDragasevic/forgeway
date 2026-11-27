@@ -33,7 +33,8 @@ case "${1:-}" in
   shell)
     shift 3   # shell VM --
     case "$*" in *postgresql/18*) exit 0 ;; esac
-    case "${1:-}" in pgrep) exit 1 ;; pkill) exit 0 ;; id) echo mfguest; exit 0 ;; esac
+    # limactl shell passes its stdin into the VM: the id stand-in reads it, as the real one would take it
+    case "${1:-}" in pgrep) exit 1 ;; pkill) exit 0 ;; id) [ -t 0 ] || cat > /dev/null; echo mfguest; exit 0 ;; esac
     if [ "${1:-}" = tar ] && [ "${2:-}" = -C ] && [ "${4:-}" = -cf ]; then
       case ${MF_STUB_COPY:-} in
         fail) echo "stub: copy failed" >&2; exit 1 ;;

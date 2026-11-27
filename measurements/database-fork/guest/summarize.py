@@ -136,8 +136,8 @@ def held_wal(rows):
 def oom_kills(rows):
     """The run's count of kernel oom-kills, and each kill with its time, process and the series it stopped, if any."""
     count = [r["value"] for r in rows if r["experiment"] == "run" and r["metric"] == "oom_kills"]
-    stopped = {r["value"]: f"stopped {NAMES.get(r['method'], r['method'])} {r['experiment'][len('series_'):]} rep {r['rep']} "
-                           f"in the verify of fork {r['k']}"
+    stopped = {r["value"]: f"stopped {NAMES.get(r['method'], r['method'])} {r['experiment'][len('series_'):]} rep {r['rep']}, "
+                           f"found at {r['note'].partition('found at ')[2] or 'fork ' + r['k']}"
                for r in rows if r["metric"] == "oom_kill" and r["experiment"].startswith("series_")}
     print(f"Kernel oom-kills in the guest during the run (journalctl -k): {count[0] if count else 'not recorded'}\n")
     for r in rows:
@@ -190,7 +190,7 @@ def main():
         if r["metric"] == "forks_made":
             made[key].append(int(r["value"]))
             stops[key].add(r["note"])
-        elif num(r["value"]) is not None and r["k"] and not r["metric"].startswith(HELD):
+        elif num(r["value"]) is not None and r["k"] and not r["metric"].startswith(HELD) and r["metric"] != "oom_kill":
             s[key][(r["metric"], int(r["k"]))].append(float(r["value"]))
             units[r["metric"]] = r["unit"]
     if made:

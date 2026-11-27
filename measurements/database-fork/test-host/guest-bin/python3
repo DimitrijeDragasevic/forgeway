@@ -1,9 +1,10 @@
 #!/bin/bash
 # Stand-in for the guest benchmark (python3 ~/mf/bench.py OUT SPEC [flags]) in test.sh's full-run proofs: records
 # its arguments (home directory as ~), runs MF_STUB_GUEST_S seconds and exits MF_STUB_GUEST_RC.
-# MF_STUB_PLANT=1 writes into the output, one file each: the host user name (p1.txt), its LocalHostName (p2.txt),
-# a /Users/ path (p3.txt), a /home/ path (p4.txt), the host's time zone (p5-zone.txt) and its city part alone
-# (p5-city.txt), and the battery line with its id (battery.txt). clock-steps.csv gets
+# MF_STUB_PLANT=1 writes into the output, one file each: the host user name (p1.txt), the guest's (p1-guest.txt, as
+# limactl's stand-in answers it), the host's LocalHostName in lower case (p2.txt), a /Users/ path after a NUL byte
+# (p3.txt), a /home/ path (p4.txt), the host's time zone (p5-zone.txt) and its city part alone (p5-city.txt), and the
+# battery line with its id (battery.txt). clock-steps.csv gets
 # MF_STUB_STEPS step lines (0 by default); MF_STUB_NO_CLOCK=1 leaves the file out. MF_STUB_OOM_KILLS=N writes a raw.csv
 # whose run records N kernel oom-kills (no raw.csv without it).
 set -u
@@ -12,7 +13,8 @@ mkdir -p "$OUT"
 for a in "${@:2}"; do case $a in "$HOME"*) a="~${a#"$HOME"}" ;; esac; echo "$a"; done > "$OUT/argv.txt"
 [ "${MF_STUB_PLANT:-0}" = 1 ] && {
   z=$(readlink /etc/localtime); z=${z##*zoneinfo/}
-  /usr/bin/id -un > "$OUT/p1.txt"; scutil --get LocalHostName > "$OUT/p2.txt"; echo "at /Users/x" > "$OUT/p3.txt"
+  /usr/bin/id -un > "$OUT/p1.txt"; echo mfguest > "$OUT/p1-guest.txt"
+  scutil --get LocalHostName | tr '[:upper:]' '[:lower:]' > "$OUT/p2.txt"; printf 'a\0b at /Users/x\n' > "$OUT/p3.txt"
   echo "at /home/x" > "$OUT/p4.txt"; echo "zone $z" > "$OUT/p5-zone.txt"; echo "in ${z##*/}" > "$OUT/p5-city.txt"
   pmset -g batt | sed -n 2p > "$OUT/battery.txt"; }
 [ "${MF_STUB_NO_CLOCK:-0}" = 1 ] || { echo "detected_at,step_us,unit"; for i in $(seq "${MF_STUB_STEPS:-0}"); do echo "2000-01-01T00:00:0${i},150000,loaded dump $i"; done; } > "$OUT/clock-steps.csv"

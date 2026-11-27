@@ -1,6 +1,7 @@
 """Shared pieces of the guest-side benchmark: clock, result records, PostgreSQL access, disk accounting
 and fork verification. Runs inside the VM. Standard library plus psycopg."""
 import csv
+import datetime
 import hashlib
 import os
 import re
@@ -708,9 +709,22 @@ def kernel_log(since):
 
 
 def oom_kills(since):
-    """The kernel's oom-kills since `since`: [(time, pid, process name)], oldest first."""
-    return [(line.split()[0], int(m.group(1)), m.group(2))
-            for line in kernel_log(since).splitlines() for m in [OOM_RE.search(line)] if m]
+    """The kernel's oom-kills since `since` (seconds since the epoch): [(time, pid, process name)], oldest first.
+    journalctl's --since takes whole seconds, so a kill earlier in that second is left out by its own time; a line
+    whose time cannot be read is kept, so that no kill is lost."""
+    kills = []
+    for line in kernel_log(since).splitlines():
+        m = OOM_RE.search(line)
+        if not m:
+            continue
+        t = line.split()[0]
+        try:
+            if datetime.datetime.fromisoformat(t).timestamp() < since:
+                continue
+        except ValueError:
+            pass
+        kills.append((t, int(m.group(1)), m.group(2)))
+    return kills
 
 
 # ---------------------------------------------------------------- pgbench

@@ -180,7 +180,8 @@ def kept_stops(rows):
 
 def oom_notes(rows):
     """One line per oom-kill of the run, with the series it stopped, if any."""
-    stopped = {r["value"]: f"{r['method']} {r['experiment']} rep {r['rep']} at the verify of fork {r['k']}"
+    stopped = {r["value"]: f"{r['method']} {r['experiment']} rep {r['rep']}, found at "
+                           f"{r['note'].partition('found at ')[2] or 'fork ' + r['k']}"
                for r in rows if r["metric"] == "oom_kill" and r["experiment"].startswith("series_")}
     return [f"the kernel killed process {r['value']} (oom-kill) at {r['note']}; "
             + (f"it stopped {stopped[r['value']]}" if r["value"] in stopped else "no series was stopped by it")
@@ -325,9 +326,12 @@ def selftest():
         "an oom-kill that stopped a series is a run condition, not a failure": mutated(
             setv({"metric": "oom_kills"}, 1), append(method="-", experiment="run", rep="-", metric="oom_kill", value="4242",
                                                      note="2026-11-27T01:00:00.000000+00:00 postgres"),
-            append(method="snap", experiment="series_fan_running", metric="oom_kill", value="4242", k="2"),
+            append(method="snap", experiment="series_fan_running", metric="oom_kill", value="4242", k="2",
+                   note="2026-11-27T01:00:00.000000+00:00 postgres: killed by the kernel (oom-kill), found at the verify "
+                        "of fork 2 with 3 forks running"),
             setv({"method": "snap", "experiment": "series_fan_running", "metric": "forks_made"},
-                 note="limit: memory: the kernel killed 1 process(es) (oom-kill) during the verify of fork 2")),
+                 note="limit: memory: the kernel killed 1 process(es) (oom-kill), found at the verify of fork 2 with 3 "
+                      "forks running")),
     }
     ok = True
     for name, rows in must_fail.items():
@@ -344,7 +348,7 @@ def selftest():
     ok &= good_note
     oom = oom_notes(must_pass["an oom-kill that stopped a series is a run condition, not a failure"])
     good_oom = oom == ["the kernel killed process 4242 (oom-kill) at 2026-11-27T01:00:00.000000+00:00 postgres; it stopped "
-                       "snap series_fan_running rep 1 at the verify of fork 2"]
+                       "snap series_fan_running rep 1, found at the verify of fork 2 with 3 forks running"]
     print(f"{'ok  ' if good_oom else 'MISS'} an oom-kill is printed as a note with the series it stopped: {oom}")
     ok &= good_oom
     outcomes = {   # (answered, fork made, error): outcome under load

@@ -77,16 +77,16 @@ class OomGuard:
 
     measure(f) runs the verify's reads of fork 1 and its source (row-count hash, object counts) right after fork 1 is
     made, with MemAvailable sampled before, every MEM_SAMPLE_S during and after each read; drop is the largest fall
-    from the value before. run(fn, k, n) runs a verify read; when one loses its server (psycopg.OperationalError),
-    the kernel log decides: with no oom-kill in it since the guard was made the error is raised again; with one,
-    every kill is recorded under the series (oom_kill, at fork k), and the source must still be the server it was
-    with its data (a connection held since the guard was made still answers, and its row-count hash equals the one
-    measure read) or the run stops (Stop). Otherwise the series stops there with `stop` as its note, and makes no
-    further verify or disk figure."""
+    from the value before. run(fn, what, k, n) runs such a read and then reads the kernel log; sweep(what, k, n) reads
+    it alone. Any oom-kill in it since the series began (`since`) stops the series: every kill is recorded under the
+    series (oom_kill, at fork k, with `what` it was found at), and the source must still be the server it was, with
+    its data (a connection held since the guard was made still answers, and its row-count hash equals the one
+    measure read), or the run stops (Stop). The series then makes no further verify or disk figure, with `stop` as
+    its note. A read that loses its server (psycopg.OperationalError) waits up to OOM_WAIT_S for a kill in the log;
+    with none the error is raised again."""
 
-    def __init__(self, b, src, method, exp, rep):
-        self.b, self.src, self.where = b, src, (method, exp, rep)
-        self.since = time.time()
+    def __init__(self, b, src, method, exp, rep, since):
+        self.b, self.src, self.where, self.since = b, src, (method, exp, rep), since
         self.held = src.server.conn()
         self.drop = self.want = self.stop = None
 
@@ -113,44 +113,53 @@ class OomGuard:
                    f"largest fall of MemAvailable while verifying fork 1 ({len(low)} samples, every {MEM_SAMPLE_S} s and "
                    f"after each read)", k=1)
 
-    def run(self, fn, k, n):
+    def run(self, fn, what, k, n):
+        """fn(), then the kernel log: True when fn's read was made, even if the log then stops the series (self.stop).
+        A read that lost its server was not made."""
         if self.stop is not None:
             return False
         try:
             fn()
-            return True
         except psycopg.OperationalError as e:
-            self.stop = self.oom_stop(e, k, n)
-            return False
-
-    def oom_stop(self, err, k, n):
-        end = mono_ns() + OOM_WAIT_S * 10**9
-        kills = C.oom_kills(self.since)
-        while not kills and mono_ns() < end:
-            time.sleep(1)
+            end = mono_ns() + OOM_WAIT_S * 10**9
             kills = C.oom_kills(self.since)
-        if not kills:
-            raise err
+            while not kills and mono_ns() < end:
+                time.sleep(1)
+                kills = C.oom_kills(self.since)
+            if not kills:
+                raise
+            self.stop = self.oom_stop(kills, f"{what} (a read there lost its server)", k)
+            return False
+        self.sweep(what, k, n)
+        return True
+
+    def sweep(self, what, k, n):
+        """The kernel log alone: self.stop is set when it holds an oom-kill since the series began."""
+        if self.stop is not None:
+            return
+        kills = C.oom_kills(self.since)
+        if kills:
+            self.stop = self.oom_stop(kills, what, k)
+
+    def oom_stop(self, kills, what, k):
         for t, pid, comm in kills:
-            self.b.rec(*self.where, "oom_kill", pid, "pid",
-                       f"{t} {comm}: killed by the kernel (oom-kill) during the verify of fork {k} with {n} forks running", k=k)
+            self.b.rec(*self.where, "oom_kill", pid, "pid", f"{t} {comm}: killed by the kernel (oom-kill), found at {what}", k=k)
         method, exp, rep = self.where
+        hit = f"the source was hit by the oom-kill found at {what} of {method} {exp} rep {rep}: "
         try:
             self.held.execute("SELECT 1")
         except psycopg.Error:
-            raise C.Stop(f"the source was hit by the oom-kill during the verify of fork {k} of {method} {exp} rep {rep}: "
-                         f"a connection held to it since fork 1 was lost (the server restarted)")
+            raise C.Stop(hit + "a connection held to it since fork 1 was lost (the server restarted)")
         try:
             h = C.rowcount_hash(self.src)
         except psycopg.Error:
-            raise C.Stop(f"the source was hit by the oom-kill during the verify of fork {k} of {method} {exp} rep {rep}: "
-                         f"it did not answer its row-count hash")
+            raise C.Stop(hit + "it did not answer its row-count hash")
         if self.want is not None and h != self.want:
-            raise C.Stop(f"the source was hit by the oom-kill during the verify of fork {k} of {method} {exp} rep {rep}: "
-                         f"its row-count hash differs from the one read while verifying fork 1")
-        return (f"limit: memory: the kernel killed {len(kills)} process(es) (oom-kill) during the verify of fork {k} with "
-                f"{n} forks running; the source answered with its row-count hash unchanged; no further verify or disk "
-                f"figure was made in this series")
+            raise C.Stop(hit + "its row-count hash differs from the one read while verifying fork 1")
+        answered = ("answered with its row-count hash unchanged" if self.want is not None else
+                    "answered its row-count hash (none was read before it to compare)")
+        return (f"limit: memory: the kernel killed {len(kills)} process(es) (oom-kill), found at {what}; the source "
+                f"{answered}; no further verify or disk figure was made in this series")
 
     def after(self, n):
         self.b.rec(*self.where, "mem_available_after_verify_bytes", C.mem_available(), "bytes",
@@ -849,25 +858,27 @@ class Bench:
                 + (f"{v} forks to verify with fork {k} x {drop} bytes, the largest fall of MemAvailable while verifying fork 1)"
                    if drop is not None else "none before fork 1)"))
 
-    def series_note(self, stop, n, guard):
-        """The note of a series' forks_made row: what stopped it, and, with every fork's server running, the verify pass
-        it was sized for (forks verified, the drop measured at fork 1, and the reserve, their product)."""
-        note = (guard.stop if guard and guard.stop else stop) or f"planned: all {self.p['series_max']} forks made"
+    def series_note(self, stop, n, guard, verified):
+        """The note of a series' forks_made row: what stopped it (an oom-kill first, then what ended the forking), and,
+        with every fork's server running, the verify pass it was sized for: the forks verified of those planned, and
+        the reserve, the planned count times the drop measured at fork 1."""
+        notes = [x for x in (guard.stop if guard else None, stop) if x]
+        note = "; forking had stopped on: ".join(notes) or f"planned: all {self.p['series_max']} forks made"
         if guard and guard.drop is not None:
             v = len(verify_ks(n))
-            note += (f"; verify pass: {v} forks verified, reserve {v * guard.drop} bytes ({v} x {guard.drop} bytes, the "
-                     f"largest fall of MemAvailable while verifying fork 1)")
+            note += (f"; verify pass: {verified} of {v} forks verified, reserve {v * guard.drop} bytes ({v} x "
+                     f"{guard.drop} bytes, the largest fall of MemAvailable while verifying fork 1)")
         return note
 
     verify_ks = staticmethod(verify_ks)     # for neon.py, which shares these series rules
 
-    def oom_guard(self, src, method, exp, rep):
-        return OomGuard(self, src, method, exp, rep)
+    def oom_guard(self, src, method, exp, rep, since):
+        return OomGuard(self, src, method, exp, rep, since)
 
     def series(self, method, mode, rep):
         exp = f"series_{mode}"
         self.prep()
-        forks, parent, parent_fork, stop, guard = [], self.srcT, None, None, None
+        forks, parent, parent_fork, stop, guard, verified, since = [], self.srcT, None, None, None, 0, time.time()
         try:
             for k in range(1, self.p["series_max"] + 1):
                 stop = self.limit(method, mode, k, guard.drop if guard else None)
@@ -885,8 +896,9 @@ class Bench:
                 self.rec(method, exp, rep, "time_to_answer_ms", ms(el), "ms", "", k=k)
                 forks.append(f)
                 if mode == "fan_running" and k == 1:
-                    guard = self.oom_guard(self.srcT, method, exp, rep)
-                    if not guard.run(lambda: guard.measure(f), 1, 1):
+                    guard = self.oom_guard(self.srcT, method, exp, rep, since)
+                    guard.run(lambda: guard.measure(f), "fork 1's verify reads, right after it was made", 1, 1)
+                    if guard.stop:
                         break
                 if mode == "fan_stopped":
                     self.stop_fork(f)
@@ -895,8 +907,12 @@ class Bench:
                         self.stop_fork(parent_fork)
                     parent, parent_fork = f.target, f
             n = len(forks)
+            if guard:
+                guard.sweep(f"the end of the forking, with {n} forks running", n, n)
             # second pass: verification, then disk, then reverse drop
             for k in verify_ks(n):
+                if guard and guard.stop:
+                    break
                 f = forks[k - 1]
                 p = forks[k - 2] if mode == "chain" and k > 1 else None
                 for x in (f, p):
@@ -905,15 +921,18 @@ class Bench:
                 check = lambda: self.verify(f, p.target if p else self.srcT, exp, rep, k=k)
                 if guard is None:
                     check()
-                elif not guard.run(check, k, n):
-                    break
+                    verified += 1
+                else:
+                    verified += guard.run(check, f"the verify of fork {k} with {n} forks running", k, n)
+                    if guard.stop:
+                        break
                 if mode != "fan_running":
                     for x in (f, p):
                         if x is not None and x.method in CLUSTER_METHODS and not (mode == "chain" and x is forks[-1]):
                             self.stop_fork(x)
             if guard and guard.stop is None:
                 guard.after(n)
-            self.rec(method, exp, rep, "forks_made", n, "forks", self.series_note(stop, n, guard), k=n)
+            self.rec(method, exp, rep, "forks_made", n, "forks", self.series_note(stop, n, guard, verified), k=n)
         finally:
             if guard:
                 guard.close()

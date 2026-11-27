@@ -105,7 +105,7 @@ full reject-sleep-log-unreadable 3 MF_STUB_LOG_FAIL=1 -- --sizes 1gb --no-dump &
 full reject-private-patterns-and-battery-id 3 MF_STUB_PLANT=1 -- --sizes 1gb --no-dump && {
   Z=$(readlink /etc/localtime); Z=${Z##*/}
   case $Z in UTC|UCT|GMT*|Universal|Zulu) P5= ;; *) P5=", p5-city.txt: 5, p5-zone.txt: 5" ;; esac   # a UTC host has no zone name to plant
-  has "REJECTED (result files hold private patterns (p1.txt: 1, p2.txt: 2, p3.txt: 3, p4.txt: 4$P5); a result file contains the battery id)"
+  has "REJECTED (the private-pattern scan found (p1-guest.txt: 1, p1.txt: 1, p2.txt: 2, p3.txt: 3, p4.txt: 4$P5); a result file contains the battery id)"
   ! grep -qF -- "$(id -un)" "$FP/$CASE.out" && ! grep -qF -- "$(scutil --get LocalHostName)" "$FP/$CASE.out" &&
     ok "$CASE: matches are named by file and pattern, not by their text" || bad "$CASE: a match's text is in the output"
   sentinel; }

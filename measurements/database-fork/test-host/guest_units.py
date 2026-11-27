@@ -4,12 +4,14 @@ the room checks and timings of a unit (bench.py) and the summary (summarize.py).
 Imports bench.py with a stand-in for psycopg; no server, disk or clock is touched."""
 import contextlib
 import csv
+import datetime
 import io
 import os
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 
 sys.modules["psycopg"] = types.ModuleType("psycopg")
@@ -803,24 +805,34 @@ class LostServer(Exception):
 
 bench.psycopg.OperationalError = bench.psycopg.Error = LostServer
 GB = 10**9
-OOM_LINE = ("2026-11-27T01:00:00.000000+00:00 vm kernel: Out of memory: Killed process 4242 (postgres) "
+
+
+def oom_line(pid=4242, at=None):
+    """A kernel log line of an oom-kill, at `at` (seconds since the epoch; now by default), as journalctl -o
+    short-iso-precise --utc writes it."""
+    t = datetime.datetime.fromtimestamp(time.time() if at is None else at, datetime.timezone.utc)
+    return (f"{t.isoformat(timespec='microseconds')} vm kernel: Out of memory: Killed process {pid} (postgres) "
             "total-vm:786032kB, anon-rss:25616kB, file-rss:0kB\n")
 
 
 class SeriesEnv:
-    """A snap series on stand-ins: forks that answer at once, verify reads that lose their server at fork `kill_at`
-    (in the verify pass, not in fork 1's measure), a kernel log, MemAvailable mem(forks made) with a fall to `dip`
-    for 0.35 s inside fork 1's first object count (so that only the sampling during a read sees it), and a source that
-    can restart (`src_restarted`) or answer another row-count hash after fork 1's measure (`src_hash`)."""
-    def __init__(self, series_max=3, mem=lambda n: 4 * GB, kill_at=None, kernel="", dip=None, src_restarted=False,
-                 src_hash="h"):
-        self.made, self.dropped, self.kernel_reads, self.measured, self.dipping = 0, [], 0, False, False
-        self.mem, self.kill_at, self.kernel, self.dip = mem, kill_at, kernel, dip
-        self.src_restarted, self.src_hash = src_restarted, src_hash
+    """A snap series on stand-ins: forks that answer at once; the kernel kills a process at fork `kill_at`'s verify
+    (in the verify pass), or inside fork 1's measure (kill_at=0), and the read loses its server unless `silent`; or
+    while fork `kill_making` is made, outside any read; the
+    kernel log then holds the kill (with oom=True), after any `early` lines; MemAvailable mem(forks made), with a fall
+    to `dip` inside fork 1's first object count until the 100 ms sampling has read it; the source can restart
+    (`src_restarted`) or answer another row-count hash after fork 1's measure (`src_hash`)."""
+    def __init__(self, series_max=3, mem=lambda n: 4 * GB, kill_at=None, silent=False, oom=True, early="", dip=None,
+                 src_restarted=False, src_hash="h", kill_making=None):
+        self.made, self.dropped, self.started, self.kernel_reads = 0, [], [], 0
+        self.measured = self.killed = self.dipping = False
+        self.sampled = threading.Event()
+        self.mem, self.kill_at, self.silent, self.oom, self.early, self.dip = mem, kill_at, silent, oom, early, dip
+        self.src_restarted, self.src_hash, self.kill_making = src_restarted, src_hash, kill_making
         env = self
         class Held:
             def execute(self, sql):
-                if env.src_restarted and env.measured:
+                if env.src_restarted and env.killed:
                     raise LostServer("terminating connection because of crash of another server process")
             def close(self):
                 pass
@@ -830,7 +842,8 @@ class SeriesEnv:
         b2.srcT = types.SimpleNamespace(name="source", db="bench", server=types.SimpleNamespace(conn=lambda *a: Held()))
         b2.prep = lambda *a, **k: None
         b2.fork = self.fork
-        b2.start_fork = b2.stop_fork = lambda f: None
+        b2.start_fork = lambda f: self.started.append(f.target.name)
+        b2.stop_fork = lambda f: None
         b2.drop = lambda f: self.dropped.append(f.target.name)
         b2.reading = lambda *a, **k: {"data": 0, "meta": 0, "held_meta_bound": 0}
         b2.rec_alloc = lambda *a, **k: None
@@ -839,30 +852,41 @@ class SeriesEnv:
 
     def fork(self, method, parent, name, parent_fork=None):
         self.made += 1
+        self.killed |= self.made == self.kill_making
         return bench.Fork(method, types.SimpleNamespace(name=name, db="bench", n=self.made), [name]), 10**6, None
 
     def mem_available(self):
-        return self.dip if self.dipping else self.mem(self.made)
+        if self.dipping and threading.current_thread() is not threading.main_thread():
+            self.sampled.set()
+            return self.dip
+        return self.mem(self.made)
+
+    def kill(self):
+        self.killed = True
+        if not self.silent:
+            raise LostServer("server closed the connection unexpectedly")
 
     def rowcount_hash(self, t):
         if t.name == "source":            # a restarted source has recovered by the time a new connection reads it
             return self.src_hash if self.measured else "h"
-        if t.n == self.kill_at and self.measured:
-            raise LostServer("server closed the connection unexpectedly")
+        if t.n == 1 and self.kill_at == 0 and not self.measured:
+            self.kill()
+        if t.n == self.kill_at and self.measured and not self.killed:
+            self.kill()
         return "h"
 
     def structure(self, t):
         if t.name != "source" and t.n == 1 and self.dip is not None and not self.measured:
             self.dipping = True
-            threading.Event().wait(0.35)
+            self.sampled.wait(5)      # until the sampling thread has read the fall
             self.dipping = False
         if t.name == "source":
-            self.measured = True        # fork 1's measure ends with the source's object counts; the verify pass follows
+            self.measured = True      # fork 1's measure ends with the source's object counts; the verify pass follows
         return "s"
 
     def kernel_log(self, since):
         self.kernel_reads += 1
-        return self.kernel
+        return self.early + (oom_line() if self.killed and self.oom else "")
 
     def run(self, mode="fan_running"):
         """The series with every stand-in in place; returns what it raised, or None."""
@@ -896,39 +920,90 @@ def note_of(rows):
     return rows[0]["note"] if rows else None
 
 
+NO_FIGURE = "; no further verify or disk figure was made in this series"
+ALL_DROPPED = ["s_snap_fan_running_1_3", "s_snap_fan_running_1_2", "s_snap_fan_running_1_1"]
+
 # (a) a verify read that loses its server, with an oom-kill in the kernel log: the series stops there, the run goes on
-e = SeriesEnv(series_max=3, kill_at=2, kernel="2026-11-27T00:59:59.000000+00:00 vm kernel: eth0: link up\n" + OOM_LINE)
+e = SeriesEnv(series_max=3, kill_at=2, early="2026-11-27T00:59:59.000000+00:00 vm kernel: eth0: link up\n")
 raised = e.run()
 kills, made = series_rows("oom_kill"), note_of(series_rows("forks_made"))
 report("a verify read that loses its server with an oom-kill in the kernel log stops the series and does not raise",
-       raised is None and made is not None and made.startswith("limit: memory: the kernel killed 1 process(es) (oom-kill) "
-                                                               "during the verify of fork 2 with 3 forks running"),
-       f"raised {raised!r}; forks_made note {made!r}")
+       raised is None and made == "limit: memory: the kernel killed 1 process(es) (oom-kill), found at the verify of fork 2 "
+       "with 3 forks running (a read there lost its server); the source answered with its row-count hash unchanged"
+       + NO_FIGURE + "; verify pass: 1 of 3 forks verified, reserve 0 bytes (3 x 0 bytes, the largest fall of MemAvailable "
+       "while verifying fork 1)", f"raised {raised!r}; forks_made note {made!r}")
 report("the oom-kill is recorded under the series at the fork being verified, with its pid",
        [(r["value"], r["k"]) for r in kills] == [("4242", "2")], [(r["value"], r["k"]) for r in kills])
 report("a series stopped by an oom-kill makes no further verify or disk figure and drops its forks, last first",
        not series_rows("excl_total_bytes") and [r["k"] for r in series_rows("complete")] == ["1"]
-       and e.dropped == ["s_snap_fan_running_1_3", "s_snap_fan_running_1_2", "s_snap_fan_running_1_1"],
+       and not series_rows("mem_available_after_verify_bytes") and e.dropped == ALL_DROPPED,
        f"excl rows {len(series_rows('excl_total_bytes'))}, complete at {[r['k'] for r in series_rows('complete')]}, "
        f"dropped {e.dropped}")
 
 # (b) the same with no oom-kill in the kernel log: the lost server fails the run, after the log was read
-e = SeriesEnv(series_max=3, kill_at=2, kernel="2026-11-27T00:59:59.000000+00:00 vm kernel: eth0: link up\n")
+e = SeriesEnv(series_max=3, kill_at=2, oom=False)
 raised = e.run()
 report("a verify read that loses its server with no oom-kill in the kernel log raises its error, the log read",
        isinstance(raised, LostServer) and e.kernel_reads >= 1, f"raised {raised!r}, kernel log read {e.kernel_reads} times")
 
+# a kill from before the series began does not excuse a lost server (the log is read from the series' start, by time)
+e = SeriesEnv(series_max=3, kill_at=2, oom=False, early=oom_line(4141, time.time() - 120))
+raised = e.run()
+report("an oom-kill from before the series began does not excuse a lost server in it",
+       isinstance(raised, LostServer) and not series_rows("oom_kill"), f"raised {raised!r}")
+
+# a kill that breaks no read (another process of a server, which restarted) is found in the log after the read
+e = SeriesEnv(series_max=3, kill_at=2, silent=True)
+raised = e.run()
+made = note_of(series_rows("forks_made"))
+report("an oom-kill that breaks no verify read is found in the kernel log after the read and stops the series",
+       raised is None and made is not None and made.startswith("limit: memory: the kernel killed 1 process(es) (oom-kill), "
+                                                               "found at the verify of fork 2 with 3 forks running; the source")
+       and "; verify pass: 2 of 3 forks verified" in made and not series_rows("excl_total_bytes") and e.dropped == ALL_DROPPED,
+       f"raised {raised!r}; forks_made note {made!r}; dropped {e.dropped}")
+
+# a kill outside any read, while the forks are made: found in the kernel log at the end of the forking
+e = SeriesEnv(series_max=3, kill_making=3)
+raised = e.run()
+made = note_of(series_rows("forks_made"))
+report("an oom-kill outside any read is found in the kernel log at the end of the forking and stops the series before "
+       "its verify pass starts a fork",
+       raised is None and made is not None and made.startswith(
+           "limit: memory: the kernel killed 1 process(es) (oom-kill), found at the end of the forking, with 3 forks running;")
+       and "; verify pass: 0 of 3 forks verified" in made and e.started == [] and e.dropped == ALL_DROPPED,
+       f"raised {raised!r}; note {made!r}; started {e.started}; dropped {e.dropped}")
+
+# a kill inside fork 1's measure: no source hash to compare yet, no fork restarted for a verify that will not run
+e = SeriesEnv(series_max=3, kill_at=0)
+raised = e.run()
+made = note_of(series_rows("forks_made"))
+report("an oom-kill inside fork 1's measure stops the series at fork 1, says that no source hash was there to compare, "
+       "and starts no fork for the verify pass",
+       raised is None and made is not None and made.startswith(
+           "limit: memory: the kernel killed 1 process(es) (oom-kill), found at fork 1's verify reads, right after it was "
+           "made (a read there lost its server); the source answered its row-count hash (none was read before it to "
+           "compare)" + NO_FIGURE) and [r["value"] for r in series_rows("forks_made")] == ["1"] and e.started == []
+       and e.dropped == ["s_snap_fan_running_1_1"], f"raised {raised!r}; note {made!r}; started {e.started}; dropped {e.dropped}")
+
+# a series whose forking stopped on its memory limit keeps that reason when a kill then stops its verify pass
+F = bench.MEM_FLOOR
+e = SeriesEnv(series_max=5, kill_at=2, mem=lambda n: 4 * GB if n < 2 else F - 1)
+raised = e.run()
+made = note_of(series_rows("forks_made"))
+report("a kill in the verify pass keeps what had stopped the forking in the note",
+       raised is None and made is not None and made.startswith("limit: memory: the kernel killed")
+       and f"; forking had stopped on: limit: memory: MemAvailable {F - 1} bytes" in made, repr(made))
+
 # (e) the source hit by the oom-kill stops the run: its held connection lost, or its row-count hash changed
 for why, env, want in (("its connection held since fork 1 is lost", dict(src_restarted=True), "a connection held to it since fork 1 was lost"),
                        ("its row-count hash changed", dict(src_hash="other"), "its row-count hash differs")):
-    e = SeriesEnv(series_max=3, kill_at=2, kernel=OOM_LINE, **env)
+    e = SeriesEnv(series_max=3, kill_at=2, **env)
     raised = e.run()
     report(f"an oom-kill that hit the source ({why}) stops the run",
-           isinstance(raised, C.Stop) and "the source was hit by the oom-kill during the verify of fork 2" in str(raised)
+           isinstance(raised, C.Stop) and "the source was hit by the oom-kill found at the verify of fork 2" in str(raised)
            and want in str(raised), repr(raised))
 
 # (c) the limit: fork k is refused exactly when MemAvailable < floor + the forks to verify with k forks x the drop
-F = bench.MEM_FLOOR
 lim = SeriesEnv().b
 saved_mem, saved_free = C.mem_available, C.fs_free
 C.fs_free = lambda: 10**13
@@ -951,8 +1026,8 @@ finally:
 report("the memory limit refuses fork k exactly when MemAvailable < floor + forks to verify x the drop, and names the "
        "reserve (only with every fork's server running)", good, got)
 
-# (d) a stand-in drop sequence: MemAvailable 3.0 GB less 0.1 GB per fork made, with a 0.35 s fall to 2.5 GB inside
-# fork 1's object count: D = 0.4 GB, seen only by the 100 ms sampling. Before fork 11 the pass would scan 4 forks:
+# (d) a stand-in drop sequence: MemAvailable 3.0 GB less 0.1 GB per fork made, with a fall to 2.5 GB inside fork 1's
+# object count that only the 100 ms sampling sees: D = 0.4 GB. Before fork 11 the pass would scan 4 forks:
 # 2.0 GB < 0.7 + 4 x 0.4 GB, so 10 forks are made (the floor alone would allow 24).
 e = SeriesEnv(series_max=30, mem=lambda n: 3_000_000_000 - 100_000_000 * n, dip=2_500_000_000)
 raised = e.run()
@@ -961,46 +1036,63 @@ after = series_rows("mem_available_after_verify_bytes")
 report("the series is sized for its verify pass: R = forks to scan x D, D the fall sampled while verifying fork 1",
        raised is None and [r["value"] for r in made] == ["10"] and [r["value"] for r in dropr] == ["400000000"]
        and "< 700000000 floor + 1600000000 verify reserve (4 forks to verify with fork 11 x 400000000 bytes" in made[0]["note"]
-       and made[0]["note"].endswith("; verify pass: 3 forks verified, reserve 1200000000 bytes (3 x 400000000 bytes, the "
-                                    "largest fall of MemAvailable while verifying fork 1)")
+       and made[0]["note"].endswith("; verify pass: 3 of 3 forks verified, reserve 1200000000 bytes (3 x 400000000 bytes, "
+                                    "the largest fall of MemAvailable while verifying fork 1)")
        and [(r["value"], r["k"]) for r in after] == [("2000000000", "10")],
        f"raised {raised!r}; forks_made {[(r['value'], r['note']) for r in made]}; drop {[r['value'] for r in dropr]}; "
        f"after {[(r['value'], r['k']) for r in after]}")
 
-# the run's count of kernel oom-kills (record_oom_kills): every kill, and a kernel log that cannot be read fails the run
+# the run's count of kernel oom-kills (record_oom_kills): every kill since the run began, and a kernel log that cannot
+# be read fails the run
 saved_log = C.kernel_log if hasattr(C, "kernel_log") else None
 try:
     fresh()
-    C.kernel_log = lambda since: OOM_LINE + OOM_LINE.replace("4242", "4343")
-    bench.record_oom_kills(lim, 0)
+    start = time.time()
+    C.kernel_log = lambda since: oom_line(4141, start - 0.5) + oom_line(4242) + oom_line(4343)
+    bench.record_oom_kills(lim, start)
     def failing(since):
         raise C.Stop("the kernel log could not be read (journalctl -k exit 1), so its oom-kills are not known")
     C.kernel_log = failing
-    bench.record_oom_kills(lim, 0)
+    bench.record_oom_kills(lim, start)
     got = [(r["metric"], r["value"]) for r in csv.DictReader(open(f"{d}/raw.csv")) if r["experiment"] == "run"]
 except Exception as ex:
     got = f"raised {type(ex).__name__}: {ex}"
 finally:
     if saved_log is not None:
         C.kernel_log = saved_log
-report("the run records each kernel oom-kill and their count, and fails when the kernel log cannot be read",
+report("the run records each kernel oom-kill since it began and their count, and fails when the kernel log cannot be read",
        got == [("oom_kill", "4242"), ("oom_kill", "4343"), ("oom_kills", "2"), ("failed", "1")], got)
 
-# summarize.py: the count, and each kill with the series it stopped
+# summarize.py: the count, each kill with the series it stopped, and no pid among the series' figures
 out = io.StringIO()
 try:
     with contextlib.redirect_stdout(out):
-        summarize.oom_kills([row("-", "run", "-", "oom_kills", 2), row("-", "run", "-", "oom_kill", 4242, "2026-11-27T01:00:00Z postgres"),
-                             row("-", "run", "-", "oom_kill", 4343, "2026-11-27T01:02:00Z postgres"),
-                             dict(row("snap", "series_fan_running", 1, "oom_kill", 4242), k="2")])
-    lines = out.getvalue().splitlines()
+        oom_rows = [row("-", "run", "-", "oom_kills", 2), row("-", "run", "-", "oom_kill", 4242, "2026-11-27T01:00:00Z postgres"),
+                    row("-", "run", "-", "oom_kill", 4343, "2026-11-27T01:02:00Z postgres"),
+                    dict(row("snap", "series_fan_running", 1, "oom_kill", 4242, "2026-11-27T01:00:00Z postgres: killed by "
+                             "the kernel (oom-kill), found at the verify of fork 2 with 3 forks running"), k="2"),
+                    dict(row("snap", "series_fan_running", 1, "forks_made", 3, "limit: memory: the kernel killed 1"), k="3")]
+        summarize.oom_kills(oom_rows)
+        mark = len(out.getvalue())
+        series_out = tempfile.mkdtemp()
+        with open(f"{series_out}/raw.csv", "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=C.Rec.FIELDS)
+            w.writeheader()
+            w.writerows(oom_rows)
+    lines = out.getvalue()[:mark].splitlines()
+    full, sys.argv = io.StringIO(), ["summarize.py", series_out]
+    with contextlib.redirect_stdout(full):
+        summarize.main()
+    full = full.getvalue()
+    pid_figure = "4242" in full.replace("process 4242 (postgres)", "") or "4,242" in full
 except Exception as ex:
-    lines = [f"raised {type(ex).__name__}: {ex}"]
-report("the summary counts the run's oom-kills and marks each with the series it stopped",
+    lines, pid_figure, full = [f"raised {type(ex).__name__}: {ex}"], None, ""
+report("the summary counts the run's oom-kills and marks each with the series it stopped, and prints no pid as a figure",
        lines[:3] == ["Kernel oom-kills in the guest during the run (journalctl -k): 2", "",
                      f"- 2026-11-27T01:00:00Z: process 4242 (postgres) killed; stopped {summarize.NAMES.get('snap', 'snap')} "
-                     "fan_running rep 1 in the verify of fork 2"]
-       and lines[3] == "- 2026-11-27T01:02:00Z: process 4343 (postgres) killed; no series stopped by it", lines)
+                     "fan_running rep 1, found at the verify of fork 2 with 3 forks running"]
+       and lines[3:4] == ["- 2026-11-27T01:02:00Z: process 4343 (postgres) killed; no series stopped by it"]
+       and pid_figure is False, (lines, pid_figure))
 
 # Bench on an empty data disk (clean_data_disk leaves nothing on it): it makes the subject's base folder, the parent
 # that `btrfs subvolume create` needs for the golden copy. HOME points at a temporary folder, so that the logs folder
