@@ -1,0 +1,27 @@
+probe public-v4-https as root: blocked
+probe public-v4-http as root: blocked
+probe public-v4-udp as root: blocked
+probe public-v6-tcp as root: no route in this machine
+probe private-v4-tcp as root: blocked
+probe gateway-tcp as root: blocked
+probe gateway-udp as root: blocked
+probe name-lookup as root: blocked
+probe public-v4-https as app: blocked
+probe public-v4-http as app: blocked
+probe public-v4-udp as app: blocked
+probe public-v6-tcp as app: no route in this machine
+probe private-v4-tcp as app: blocked
+probe gateway-tcp as app: blocked
+probe gateway-udp as app: blocked
+probe name-lookup as app: blocked
+probe container-bridge-tcp as root: blocked
+probe container-bridge-lookup as root: blocked
+probe container-mfprobe-tcp as root: blocked
+probe container-mfprobe-lookup as root: blocked
+control bridge-published-port: answered
+control container-to-container: answered
+control published-port: answered
+probe namespace-tcp as root: blocked
+probe namespace-lookup as root: blocked
+control namespace-forward: answered
+rule set: as written by close

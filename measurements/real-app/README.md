@@ -939,6 +939,15 @@ check's limit, are under [Stage D](#stage-d-the-pages-in-the-browser-modes),
 under "The browser's own icon requests" there. The route was closed at the start and
 at the end: each time 14 probes were blocked, 2 found no route, and none got through.
 
+### Stage B, real profile
+
+No full run has been accepted yet. `results/real/stage-b/rejected/<run>/` keeps a
+rejected full run's files as it wrote them (they passed the leak and vocabulary
+checks), with `REASON.txt`, written by hand, which the vocabulary check does not
+cover. The first full run, at 82a4142 on 2026-11-27, failed 2 of its 2100 checks: the
+fc_both source microVM did not answer its ready page within 300 s, and one fc copy on
+Neon could not reach its Firecracker's API socket for the snapshot load.
+
 ## The leak check
 
 `leak-check.sh` runs after every run, before results are accepted. Its names are

@@ -1,0 +1,23 @@
+The first full stage B run of the real profile, at 82a4142, 2026-11-27 11:13 to 13:15
+(UTC+01:00). run.sh exited 1, rejected for stage_failed only: 2 of its 2100 checks
+failed (checks.txt). The leak check and the vocabulary check passed. These are the
+files the run wrote to results, unchanged.
+
+1. microvm_source_ready server=fc_both. The fc_both source microVM (4 vCPUs) did not
+   answer its ready page within 300 s of its start, so none of its copies was made. Its
+   console shows a boot 4 to 5 times slower than in the quick run of the sample: its
+   drives were mounted 15 to 20 s after its start, and the application listened only
+   after about 153 s. It shows no line of memory running out, swap or a failed page
+   allocation, and its kernel had 2962 MiB available of 3108 MiB at its boot. The fc
+   source in the same run answered its ready page in 50734 ms, against 13355 ms in the
+   quick run of the sample.
+
+2. server_made server=fc method=neon rep=4 copy=3 step=restore exit=1. The copy's
+   Firecracker started and wrote the same first three console lines as a good restore,
+   but the connection to its API socket for the snapshot load was refused. The harness
+   connects as soon as the socket file exists, and the file exists before Firecracker
+   listens on it; this connection most likely came in between.
+
+The host's load over the run is in the host-load file of the slice's work folder, not
+in the tree: no other virtual machine ran, the power was AC throughout, and free plus
+inactive memory fell from 10.0 GiB to 5.6 GiB near fc_both's start.
