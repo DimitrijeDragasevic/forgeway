@@ -12,7 +12,7 @@ The results are in `results/summary.md`, with `results/summary.json` and the raw
 - the host: an Apple M4 Max with 36 GiB and 14 cores (10 performance, 4 efficiency), on mains power at start and end, with no sleep during the measurement;
 - the software versions.
 
-The run used the harness and the census helper `../lib/vm-census.sh` as they are at d29bd69, which are the versions those two hashes record. A later version of the helper merged from main is not the one the run used.
+The run used the harness and the census helper `../lib/vm-census.sh` as they are at d29bd69, which are the versions those two hashes record.
 
 The run ended with 0 failed checks, 0 failed copies, 0 slow copies, 0 off-target load readings, 0 missing readings and 0 lost pins (`summary.md`, *Checks*). It made 600 copies: 50 per step, in 5 series of 10.
 
