@@ -14,15 +14,15 @@
 # Exit status: the bench's (0, or 1 when a check of vm/analysis.py failed);
 # 2 refused before the VM is touched (a stray test variable, a full run off
 # mains power, with uncommitted changes, or whose first census of the host's
-# virtual machines failed); 3 the host slept during the run; 4 the bench passed
-# the time limit; 5 the code in the VM is not the code hashed on the host,
-# before or after the bench; 8 the output could not be copied out of the VM;
-# 7 the bench did not finish (an exit status other than 0 or 1, or no
-# summary.json); 6 the output names the local user; 9 (a full run only) the
-# census found a virtual machine new since the start, the other virtual
-# machines over its CPU limit, or a census sample that failed. When more than
-# one applies, the first in that order is given. With 3 to 9 the output is kept
-# in results*.incoming/, not results*/.
+# virtual machines failed; any run whose limactl list failed); 3 the host
+# slept during the run; 4 the bench passed the time limit; 5 the code in the
+# VM is not the code hashed on the host, before or after the bench; 8 the
+# output could not be copied out of the VM; 7 the bench did not finish (an
+# exit status other than 0 or 1, or no summary.json); 6 the output names the
+# local user or the host's time zone; 9 (a full run only) the census found a virtual machine new since
+# the start, the other virtual machines over its CPU limit, or a census sample
+# that failed. When more than one applies, the first in that order is given.
+# With 3 to 9 the output is kept in results*.incoming/, not results*/.
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 HERE=$(dirname "$SELF")
@@ -113,6 +113,8 @@ fi
 # Appends one census sample to CENSUS_SAMPLES, whole. A helper that exits non-zero without printing its own "failed"
 # line (killed, or aborted before it printed) leaves a blank or partial line that the judge would skip, joining the
 # intervals either side of it; a failed line in the helper's format is appended then, so the judge counts a failed sample.
+# Samples are taken in the foreground, never by a sampler in the background: with the EXIT trap above set, bash lets a
+# sample in progress finish before it exits on a signal, so no process of a sample outlives run.sh (test/exits.sh).
 census() {
   local c rc=0
   c=$("$CENSUS" sample "$VM" 2>&1) || rc=$?
@@ -122,14 +124,23 @@ census() {
   printf '%s\n' "$c" >> "$CENSUS_SAMPLES"
 }
 
+# Lima's machines, read whole before they are searched: grep -q on a pipe from
+# limactl stops at the first match, limactl can then die of SIGPIPE, and
+# pipefail would turn that into "not listed" and create a machine that exists.
+# A listing that fails cannot show whether the machine exists, so the run is
+# refused. In a test run (RC_TEST_VM) limactl is test/exits.sh's stand-in.
+if ! LIMA_VMS=$(limactl list -q 2>/dev/null); then
+  echo "refusing to run: limactl list failed, so it cannot show whether $VM exists" >&2
+  exit 2
+fi
+if ! grep -qx -- "$VM" <<<"$LIMA_VMS"; then
+  limactl create --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 \
+    --mount-none --plain --tty=false template://ubuntu-26.04
+fi
 if [ -n "$FAKE" ]; then
   in_vm() { HOME="$FAKE" bash -c "$1"; }
   DEST="$FAKE/$(basename "$DEST")"
 else
-  if ! limactl list -q 2>/dev/null | grep -qx "$VM"; then
-    limactl create --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 \
-      --mount-none --plain --tty=false template://ubuntu-26.04
-  fi
   if [ "$(limactl list --format '{{.Status}}' "$VM")" != Running ]; then
     limactl start --tty=false "$VM"
   fi
@@ -261,24 +272,31 @@ if { [ "$status" != 0 ] && [ "$status" != 1 ]; } || [ ! -f "$STAGE/summary.json"
   exit 7
 fi
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's). Every .tar.gz, wherever it is, is searched
-# whole once decompressed: member headers (owner names, member names) as well
-# as contents. An archive that cannot be read counts as naming the user; an
-# archive inside an archive is not opened (the bench writes none). grep -c
-# reads its whole input: grep -q would stop at the first match and fail the
-# decompressor with SIGPIPE, which pipefail would turn into "not found".
-user=$(id -un)
-named=$(cd "$STAGE" && grep -rliF -- "$user" . || true)
+# VM's user after the host's) nor the host's time zone, whole or its city part
+# alone (Lima gives the guest the host's zone; a zone is recorded only as a UTC
+# offset). A host in UTC has no zone name to hide. Every .tar.gz, wherever it
+# is, is searched whole once decompressed: member headers (owner names, member
+# names) as well as contents. An archive that cannot be read counts as naming
+# them; an archive inside an archive is not opened (the bench writes none).
+# grep -c reads its whole input: grep -q would stop at the first match and
+# fail the decompressor with SIGPIPE, which pipefail would turn into "not found".
+names=(-e "$(id -un)")
+zone=$(readlink /etc/localtime | sed 's|.*zoneinfo/||' || true)
+case "$zone" in
+  "" | UTC | Etc/UTC) ;;
+  *) names+=(-e "$zone" -e "${zone##*/}") ;;
+esac
+named=$(cd "$STAGE" && grep -rliF "${names[@]}" . || true)
 while IFS= read -r -d '' t; do
   if ! tar -tzf "$t" >/dev/null 2>&1; then
     named="$named ./${t#"$STAGE"/} (unreadable)"
     continue
   fi
-  n=$(gzip -dc "$t" | grep -caiF -- "$user" || true)
+  n=$(gzip -dc "$t" | grep -caiF "${names[@]}" || true)
   [ "${n:-0}" = 0 ] || named="$named ./${t#"$STAGE"/}"
 done < <(find "$STAGE" -name '*.tar.gz' -print0)
 if [ -n "$named" ]; then
-  echo "the output names the local user; $KEPT:" $named >&2
+  echo "the output names the local user or the host's time zone; $KEPT:" $named >&2
   exit 6
 fi
 # The census, last: what ran beside the bench. A quick run only records it.

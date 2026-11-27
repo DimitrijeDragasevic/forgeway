@@ -236,6 +236,177 @@ which no offline test runs (see the last section).
   replay has the real pricing service listening; every keyed-c1 replay is
   identical (responses and database), as slice 3's control was at one client.
 
+## Results
+
+The accepted figures come from one full run on 2026-11-27, from 10:51:11 to 10:54:20 host time, at commit
+68db571 (`results/host.txt`).
+- **Time zone.** `results/host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from the
+  coordinator's load sampler, whose timestamps carry it; that file is outside `results/`. `results/console.log`
+  gives the guest's times in UTC, an hour behind `results/host.txt`'s.
+- **Outcome.** The bench exited 0 (`results/exit-status`), and every check passed: `results/failures.json` is
+  empty, and `results/console.log` ends with "all checks passed".
+- **Sources.** Each figure is from `results/summary.json` unless another file is named. Where a figure is a
+  range, it is the `summary.json` triple: the lowest value, the middle one and the highest.
+
+The first full run, at the same commit four minutes earlier, was rejected: another measurement's test suites ran
+on the host during it (below, "Run conditions"). Its output is kept unchanged in
+`rejected/20261127-104721-host-tests-beside-run/`. Job 1 cites it beside the accepted run, because the two
+disagree. Its figures come from that directory's `summary.json` and `runs.jsonl`.
+
+### Job 1: where the Go startup differences come from
+
+Differing replays of 100, with the differing replays per recording (rec0 to rec3) in brackets:
+
+| arm | accepted run (`results/`) | rejected run (`rejected/…/`) |
+|---|---|---|
+| plain | 5 (0, 0, 2, 3) | 34 (1, 2, 6, 25) |
+| observed | 33 (24, 2, 1, 6) | 10 (5, 2, 2, 1) |
+| locked | 3 (2, 0, 1, 0) | 9 (3, 1, 3, 2) |
+
+Labels of the differing replays:
+
+| arm | accepted run | rejected run |
+|---|---|---|
+| plain | unobserved 5 | unobserved 34 |
+| observed | draws 32, thread 1 | draws 9, thread 1 |
+| locked | draws 3 | draws 9 |
+
+**The counts do not measure the arms.** They cluster by recording, not by arm:
+- In the accepted run, 24 of the observed arm's 33 come from rec0, and all 24 sent one and the same alternative
+  sequence of orders (`results/runs.jsonl`).
+- In the rejected run, 25 of the plain arm's 34 come from rec3, 22 of them with one alternative sequence.
+
+So an arm's count mostly shows whether one of its 4 recordings caught a startup whose order its replays seldom
+repeat. The arms also ran one after another, in blocks of about 7 s after the VM booted, so arm and time are
+confounded. Neither run measures the observer's or the lock's effect on the rate. Slice 3's rate moved as well:
+record-replay's README reports 5 of 100 differing in its accepted run and 50 in an earlier one.
+
+**What holds in both runs:**
+- **Every difference the observer saw has a source.** No replay of either run was labelled mixed or
+  unattributed. In each differing connection of the observed and locked arms, the M or the generator state
+  differs from the recording at P or at S, as Method's account says it must.
+- **Almost all are draws.** Every differing observed or locked replay but one per run is labelled draws: the same
+  M as recorded, with its generator at another position. The one in each run is an observed replay labelled
+  thread.
+  - In the accepted run's observed arm, 403 of the 416 differing connections were draws at both points.
+  - The other 13 had another M: 12 at both points, and 1 at S only. All 13 fall in the one replay labelled
+    thread, since no replay is mixed.
+- **The lock does not remove the differences.** With the connection loop held on one OS thread, 3 and 9 replays
+  still differed, all of them draws: one M, at another position of its stream.
+- **Each arm's replays sent their parameters in 5 distinct orders.** No replay left a clock value or random byte
+  of its log unread.
+- **Another draw does not always give another order.** In the accepted run, these connections kept the recorded
+  order although a state differed:
+
+  | arm | connections, M as recorded | connections, M differs |
+  |---|---|---|
+  | observed | 109 | 3 |
+  | locked | 11 | none |
+
+### Job 2: a log per load client, 16 requests in flight
+
+| arm | identical replays (of 50) | differing responses per replay (of 1,000) | creates identical but for `seq` (of 35,600) | databases identical but for `seq` (of 50) | most in flight, load tool / service |
+|---|---|---|---|---|---|
+| keyed-c1 | 50 | 0, 0, 0 | 35,600 | 50 (50 identical whole) | 1 / 1 |
+| global-c16 | 0 | 995, 998, 999 | 52 | 0 | 16 / 16 |
+| keyed-c16 | 0 | 991, 996, 999 | 7,562 | 0 | 16 / 16 |
+| keyed-c16-system | 0 | 977, 987, 995 | 35,600 | 50 | 16 / 16 |
+
+The rejected run agrees closely:
+- The identical replays and the databases identical but for `seq` match in every arm.
+- The creates identical but for `seq` were 32 in global-c16 and 7,464 in keyed-c16, against 52 and 7,562.
+- Its differing responses per replay lie within 976 to 999 in every arm at 16 in flight.
+
+No response's status differed from the recording in any arm. Each replay made 1,000 requests: 712 creates, 199
+recent-order reads and 89 totals reads (`requests_file` in `vm/bench.py`, seed 20261124).
+
+- **One global log at 16 in flight (global-c16)** hands recorded values to other requests. Across the 35,600
+  creates:
+
+  | field | creates in which it differs |
+  |---|---|
+  | `seq` | moved in 35,102 |
+  | `order_id` | moved in 35,085 |
+  | `quote_id` | moved in 34,851 |
+  | `quoted_at` | moved in 34,851 |
+  | `unit_cents` | moved in 34,812 |
+  | `total_cents` | new in 21,115, moved in 13,697 |
+  | `created_at` | new in 20,680, moved in 14,669 |
+  | `warehouse` | changed in 28,007 |
+
+  `customer`, `item` and `qty` were the same in all of them.
+- **A log per client (keyed-c16)** puts every field taken from the clock or from a read of random bytes back
+  where it was recorded.
+  `order_id`, `quote_id`, `unit_cents`, `total_cents`, `created_at` and `quoted_at` were the same in all 35,600
+  creates. Only two fields still differ:
+  - `seq` moved in 35,112;
+  - `warehouse` changed in 28,038. That is the value `random.choice` draws from the one Mersenne Twister every
+    thread shares, which the per-client log does not reach.
+- **With the warehouse from `random.SystemRandom` (keyed-c16-system):**
+  - Every create was identical but for `seq` (moved in 35,032).
+  - Every one of the 50 databases was identical to its recording as a set of rows without `seq`.
+  - Still, no replay was identical. Over the 50 replays these reads differed:
+    - 9,857 of the 9,950 recent-order reads;
+    - all 4,450 totals reads.
+
+    Both reads depend on the order in which the 16 clients' inserts reach the database. That this order causes
+    the differences is inferred from it; the comparison does not classify the cause.
+- **The keyed reads.** A load run made these reads under the client keys:
+  - keyed-c1 and keyed-c16: 2,424 each;
+  - keyed-c16-system: 3,533 to 3,537, which includes the `getrandom` reads that `SystemRandom` adds.
+
+### Run conditions
+
+- **Code.** `results/host.txt` records 0 uncommitted changes and the source hash `8f16e3a8…0db381`. The guest's
+  hash was the same before and after the bench.
+- **The quick run.** `results-quick/host.txt` (git-ignored) records commit cab0813 with 7 uncommitted changes.
+  - The run's files were committed after it as b2828cf.
+  - Its source hash and the guest's hash before and after were `8f16e3a8…0db381`, the same as the full runs'.
+  - cab0813 and b2828cf were later rewritten, with the same trees, as 035487a and 5e0aa95. The rewrite only
+    changed a merge commit's message.
+  - The one commit after that, 68db571, changed only this README.
+  - None of the quick run's figures is used here.
+- **Software** (`results/versions.txt`): Ubuntu 26.04.1, Linux 7.0.0-38, Go 1.26.8, Python 3.14.4, PostgreSQL 18.6.
+  The guest's UTC offset was +0000.
+- **Power and sleep** (`results/host.txt`): mains power at start and end, and no host sleep.
+- **Lima** (`results/host.txt`): no Lima machine other than this slice's was running at start or end.
+- **Census** (`results/host.txt`): the verdict was pass.
+  - 15 samples, none failed.
+  - 3 other virtual machines, all running at the start, and none new.
+  - The others together used at most 0.114 core (10:52:30 to 10:52:46), against the 0.25 core limit, and 0.104
+    core on average.
+  - The census helper the run used has SHA-256 `389e3222…`. Main's helper later gained a comma-separated list of
+    machines. `../lib/test-vm-census.sh` pins its single-machine samples, reasons and report, byte for byte, to
+    those of this helper as at commit 24646ee.
+- **Swap**, from two readings of `sysctl vm.swapusage`, just before and just after the run, kept in the scratch
+  directory outside `results/`: 25,333.94 MiB used of 26,624.00 MiB at both.
+- **Host load**, from the coordinator's 15 s sampler of the load average. Its samples are kept in the
+  coordinator's scratch directory outside `results/`.
+
+  | run | samples | 1-minute min | 1-minute median | 1-minute max |
+  |---|---|---|---|---|
+  | rejected (10:47:21 to 10:50:14) | 12 | 6.26 | 7.05 | 7.95 |
+  | accepted (10:51:11 to 10:54:20) | 13 | 5.27 | 5.93 | 7.42 |
+
+  - **The load predates both runs.** The first sample, 5 s into the rejected run, gives a 15-minute average of
+    6.81.
+  - **Other work ran during the accepted run.** From 10:52:12 to 10:52:57, the 1-minute average rose from 5.60
+    to 7.42. Over that time, the run's VM used a steady 1.25 to 1.33 cores (`results/host.txt`, census
+    intervals). That points to other host work during the global-c16 arm and the start of keyed-c16.
+  - **The repeat was not run on a quieter host.**
+  - These figures include the run's own load. Its VM used:
+    - 1.05 to 1.35 cores in each census interval while the bench ran;
+    - 0.10 core in the last interval, 10:54:03 to 10:54:20, after the bench had finished.
+  - The census counts only the other virtual machines. These results cannot split the rest of the host's work
+    from the run's own.
+- **The rejected run.** The first full run, at the same commit from 10:47:21 to 10:50:14, passed every check.
+  - It is kept unchanged in `rejected/20261127-104721-host-tests-beside-run/`, with its reason in `REASON.txt`.
+  - The reason: another measurement's offline test suites ran on the host from 10:47:12 to about 10:49:33. That
+    window is from the coordinator's report of those tests. It covers the run's three startup arms and its first
+    three load arms.
+  - Its Job 2 figures agree closely with the accepted run's, and its Job 1 counts differ (above).
+  - The accepted run is its repeat, made at once.
+
 ## How to run
 
 ```
@@ -248,58 +419,72 @@ measurements/replay-concurrency/test.sh          # offline tests, no VM, about a
 `vz`, 4 CPUs, 4 GiB, no mounts) on first use and reuses it after. It copies
 the tracked files of this directory except `results/` and `README.md` into
 `~/rc/code` over `limactl shell`, checks that the copies hash to the same
-SHA-256 as on the host, provisions and builds inside the VM
+SHA-256 as on the host (that source hash covers `rejected/` too, so any run
+after it was added has its own hash), provisions and builds inside the VM
 (`vm/provision.sh`), runs `vm/bench.py` detached there, checks the hash again,
 copies the output back and stops the VM. Nothing is installed on the host,
-which is kept awake with `caffeinate`.
+which is kept awake with `caffeinate`. Lima gives the guest the host's time
+zone, and PostgreSQL reports its zone to every client, which the recordings
+keep, so `vm/provision.sh` sets the guest and PostgreSQL to UTC on every run,
+and `bench.py` stops with exit 7 before any run if either is not UTC.
 
 A full run needs mains power, no uncommitted change in this directory or in
 the census helper `../lib/vm-census.sh`, and a first census sample of the
 host's virtual machines that succeeds, and is refused otherwise (exit 2, before
-the VM is touched). The census ([`../lib/README.md`](../lib/README.md)) covers
-the Virtualization.framework virtual machines on the host, Colima's and Docker
-Desktop's included: one sample before the VM starts, one when the bench starts,
-one at each 15 s poll and one at the end. The output lands
-in `results.incoming/` and replaces `results/` only if `pmset -g log` shows no
-host sleep during the run (exit 3), the bench finished within 2 hours (25
-minutes for `--quick`; past that its process group is stopped, exit 4), the
-code in the VM still hashes as on the host (exit 5), the output was copied out
-of the VM in full (exit 8), the bench finished (exit 7: it exited with a status
-other than 0 or 1, as `bench.py` does with 7 on an uncaught error, or left no
-`summary.json`, which it writes last), and nothing in it names the local user
-(exit 6; every `.tar.gz` in it, at any depth, is searched whole once
-decompressed, member headers (owner and member names) included, and one that
-cannot be read counts as naming the user; `bench.py` writes its archive with
-no owner name. An archive inside an archive is not
-opened, and the bench writes none), and, in a full run, the census found no
-virtual machine that was not running at the start, no sample interval in which
-the other machines together passed its CPU limit, and no failed sample (exit 9;
-a quick run records the census and is not judged by it). When more than one fails, the first in
-that order is the exit status. Otherwise the exit status is the bench's: 0, or
-1 when a check failed. "Uncommitted change" is what `git status` lists under
-this directory: changed and untracked files, not ignored ones.
+the VM is touched). Any run is refused the same way when `limactl list` fails,
+since it then cannot show whether the VM exists. The census
+([`../lib/README.md`](../lib/README.md)) covers the Virtualization.framework
+virtual machines on the host, Colima's and Docker Desktop's included: one
+sample before the VM starts, one when the bench starts, one at each 15 s poll
+and one at the end. The output lands in `results.incoming/` and replaces
+`results/` only if `pmset -g log` shows no host sleep during the run (exit 3),
+the bench finished within 2 hours (25 minutes for `--quick`; past that its
+process group is stopped, exit 4), the code in the VM still hashes as on the
+host (exit 5), the output was copied out of the VM in full (exit 8), the bench
+finished (exit 7: it exited with a status other than 0 or 1, as `bench.py`
+does with 7 on an uncaught error, or left no `summary.json`, which it writes
+last), and nothing in it names the local user or the host's time zone, whole
+or its city part alone, in any case (exit 6; a zone is recorded only as a UTC
+offset, and a host in UTC has no zone name to look for; every `.tar.gz` in it,
+at any depth, is searched whole once decompressed, member headers (owner and
+member names) included, and one that cannot be read counts as naming them;
+`bench.py` writes its archive with no owner name. An archive inside an archive
+is not opened, and the bench writes none), and, in a full run, the census
+found no virtual machine that was not running at the start, no sample interval
+in which the other machines together passed its CPU limit, and no failed
+sample (exit 9; a quick run records the census and is not judged by it). When
+more than one fails, the first in that order is the exit status. Otherwise the
+exit status is the bench's: 0, or 1 when a check failed. "Uncommitted change"
+is what `git status` lists under this directory: changed and untracked files,
+not ignored ones.
 
 Output, in `results/`:
 
 | file | what it holds |
 |---|---|
 | `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the census helper's hash, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
-| `versions.txt` | kernel, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, and the DWARF offsets the tracer used |
+| `versions.txt` | kernel, the guest's UTC offset, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, and the DWARF offsets the tracer used |
 | `runs.jsonl` | one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
 | `summary.json` | per arm: Job 1 the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
 | `failures.json` | the failed checks (empty when none) |
 | `recordings.tar.gz` | every recording |
 | `console.log`, `exit-status` | the bench's output and exit status |
 
-`test.sh` runs `vm/test_analysis.py`, `test/exits.sh` and the tests of the
-census helper `run.sh` uses (`../lib/test-vm-census.sh`). `test/exits.sh` runs the
+`test.sh` runs `vm/test_analysis.py`, `test/exits.sh`, `test/pipe-guard.sh`
+and the tests of the census helper `run.sh` uses (`../lib/test-vm-census.sh`).
+`test/pipe-guard.sh` fails if a shell script of the slice pipes a command into
+`grep -q`, which can end the writer with SIGPIPE and, under `pipefail`, fail
+the pipeline although the match was found. `test/exits.sh` runs the
 host side of `run.sh` without a VM, through `RC_TEST_*` variables, on a copy of
 this directory and `../lib` committed in a throwaway repository, with a
 stand-in `limactl` that only lists and stand-ins for the `ps` and `lsof` the
 census reads; `run.sh` refuses to start (exit 2) if any of the variables is
 set without `RC_TEST_VM`. It proves each exit status above against a control
-that differs only in that condition, and that an accepted full run's
-`host.txt` names the commit and the hash.
+that differs only in that condition, that an accepted full run's
+`host.txt` names the commit and the hash, that a VM which `limactl list`
+names before it dies of SIGPIPE is found, not created again, and that a run
+stopped by SIGTERM while a census sample is in progress leaves no process of
+that sample behind.
 
 ## What this does not cover
 
@@ -323,6 +508,11 @@ that differs only in that condition, and that an accepted full run's
   feed the checks stand-in values for them.
 - The hash check before the bench (exit 5 before anything runs) is exercised
   only in the VM; `test/exits.sh` covers the check after the bench.
-- A user name inside an archive inside an archive (exit 6 opens one level).
+- A user name or zone name inside an archive inside an archive (exit 6 opens
+  one level), or encoded: the recordings keep database and downstream messages
+  in base64, which exit 6 does not decode. That PostgreSQL reports its zone as
+  UTC rests on `bench.py`'s refusal to start otherwise.
+- Setting the guest and PostgreSQL to UTC is exercised only in the VM; the
+  offline tests cover the check `bench.py` makes of it.
 - Whether a reconnect within a load run succeeds while its four-tuple is in
   `TIME_WAIT`: the kernel decides, and a failure shows only as a load error.

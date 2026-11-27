@@ -14,8 +14,9 @@ Results of the measurement slices of [the plan](../docs/plans/fork-replay-measur
 | database-fork | not yet merged |
 | [browser-animation](browser-animation/README.md) | merged; one full run (2026-11-27); the commit question is unanswered |
 | [restore-network](restore-network/README.md) | merged; results in its README |
-| [replay-concurrency](replay-concurrency/README.md) | harness merged, not yet run |
-| [fork-filesystems](fork-filesystems/README.md) | harness merged, not yet run |
+| [replay-concurrency](replay-concurrency/README.md) | merged; results in its README (Job 1 to be rerun) |
+| [restore-load](restore-load/README.md) | merged; results in its README |
+| [fork-filesystems](fork-filesystems/README.md) | merged; results in its README |
 
 ## compute-fork
 

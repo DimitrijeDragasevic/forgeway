@@ -22,5 +22,6 @@ if ! test -x /usr/lib/postgresql/18/bin/postgres || ! python3 -c 'import psycopg
 fi
 # Nothing in the guest steps or slews its clock (plain mode runs no guest agent either).
 sudo timedatectl set-ntp false
-sudo python3 -I "$CODE/vm/filesystems.py" --conf "$CODE/vm/disks.conf" --owner "$(id -u):$(id -g)"
+# -B: root writes no __pycache__ into ~/ff/code, which the user's next run clears (test/root-bytecode.sh).
+sudo python3 -I -B "$CODE/vm/filesystems.py" --conf "$CODE/vm/disks.conf" --owner "$(id -u):$(id -g)"
 echo provisioned

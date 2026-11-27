@@ -1,0 +1,1493 @@
+sample 1795765873 2026-11-27 08:51:13 load averages { 3.81 4.71 5.20 }
+  host CPU busy: 18.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795765905 2026-11-27 08:51:45 load averages { 3.88 4.64 5.16 }
+  host CPU busy: 17.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795765937 2026-11-27 08:52:17 load averages { 4.29 4.65 5.14 }
+  host CPU busy: 37.4%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795765969 2026-11-27 08:52:49 load averages { 5.26 4.84 5.19 }
+  host CPU busy: 25.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766000 2026-11-27 08:53:20 load averages { 5.24 4.89 5.20 }
+  host CPU busy: 33.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766032 2026-11-27 08:53:52 load averages { 4.61 4.77 5.14 }
+  host CPU busy: 30.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766064 2026-11-27 08:54:24 load averages { 4.71 4.79 5.14 }
+  host CPU busy: 17.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766096 2026-11-27 08:54:56 load averages { 4.08 4.62 5.06 }
+  host CPU busy: 16.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766128 2026-11-27 08:55:28 load averages { 4.04 4.55 5.02 }
+  host CPU busy: 20.1%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766160 2026-11-27 08:56:00 load averages { 3.55 4.38 4.94 }
+  host CPU busy: 22.8%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766192 2026-11-27 08:56:32 load averages { 4.18 4.41 4.92 }
+  host CPU busy: 46.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766223 2026-11-27 08:57:03 load averages { 5.40 4.66 4.99 }
+  host CPU busy: 22.1%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766255 2026-11-27 08:57:35 load averages { 4.80 4.59 4.96 }
+  host CPU busy: 20.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766287 2026-11-27 08:58:07 load averages { 5.23 4.69 4.98 }
+  host CPU busy: 17.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766319 2026-11-27 08:58:39 load averages { 6.26 4.97 5.06 }
+  host CPU busy: 32.8%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766351 2026-11-27 08:59:11 load averages { 5.12 4.82 5.01 }
+  host CPU busy: 18.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766383 2026-11-27 08:59:43 load averages { 4.42 4.68 4.95 }
+  host CPU busy: 46.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766414 2026-11-27 09:00:14 load averages { 5.56 4.95 5.04 }
+  host CPU busy: 44.4%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766446 2026-11-27 09:00:46 load averages { 5.37 4.96 5.04 }
+  host CPU busy: 22.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766478 2026-11-27 09:01:18 load averages { 4.83 4.86 4.99 }
+  host CPU busy: 42.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766510 2026-11-27 09:01:50 load averages { 5.06 4.93 5.02 }
+  host CPU busy: 17.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766542 2026-11-27 09:02:22 load averages { 4.32 4.75 4.94 }
+  host CPU busy: 32.4%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766574 2026-11-27 09:02:54 load averages { 3.93 4.61 4.89 }
+  host CPU busy: 28.9%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766606 2026-11-27 09:03:26 load averages { 4.27 4.64 4.89 }
+  host CPU busy: 15.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766637 2026-11-27 09:03:57 load averages { 4.18 4.57 4.85 }
+  host CPU busy: 20.1%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766669 2026-11-27 09:04:29 load averages { 4.18 4.53 4.83 }
+  host CPU busy: 28.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766701 2026-11-27 09:05:01 load averages { 4.20 4.50 4.80 }
+  host CPU busy: 45.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766733 2026-11-27 09:05:33 load averages { 5.76 4.86 4.92 }
+  host CPU busy: 47.0%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766765 2026-11-27 09:06:05 load averages { 5.53 4.89 4.93 }
+  host CPU busy: 20.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766797 2026-11-27 09:06:37 load averages { 5.76 5.00 4.96 }
+  host CPU busy: 21.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766828 2026-11-27 09:07:08 load averages { 4.94 4.85 4.91 }
+  host CPU busy: 21.8%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766860 2026-11-27 09:07:40 load averages { 4.62 4.78 4.88 }
+  host CPU busy: 37.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766892 2026-11-27 09:08:12 load averages { 5.76 5.07 4.98 }
+  host CPU busy: 17.9%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766924 2026-11-27 09:08:44 load averages { 6.23 5.24 5.05 }
+  host CPU busy: 44.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766956 2026-11-27 09:09:16 load averages { 5.70 5.22 5.05 }
+  host CPU busy: 17.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795766988 2026-11-27 09:09:48 load averages { 5.22 5.17 5.04 }
+  host CPU busy: 15.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767020 2026-11-27 09:10:20 load averages { 4.13 4.92 4.95 }
+  host CPU busy: 37.4%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767051 2026-11-27 09:10:51 load averages { 4.40 4.92 4.95 }
+  host CPU busy: 32.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767083 2026-11-27 09:11:23 load averages { 4.12 4.79 4.90 }
+  host CPU busy: 18.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767115 2026-11-27 09:11:55 load averages { 3.82 4.65 4.84 }
+  host CPU busy: 22.4%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767147 2026-11-27 09:12:27 load averages { 5.08 4.91 4.93 }
+  host CPU busy: 15.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767179 2026-11-27 09:12:59 load averages { 4.16 4.71 4.86 }
+  host CPU busy: 20.4%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767211 2026-11-27 09:13:31 load averages { 4.99 4.84 4.89 }
+  host CPU busy: 45.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767242 2026-11-27 09:14:02 load averages { 4.45 4.73 4.86 }
+  host CPU busy: 16.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767274 2026-11-27 09:14:34 load averages { 3.97 4.59 4.80 }
+  host CPU busy: 15.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767306 2026-11-27 09:15:06 load averages { 3.81 4.50 4.76 }
+  host CPU busy: 14.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767338 2026-11-27 09:15:38 load averages { 4.11 4.50 4.75 }
+  host CPU busy: 19.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767370 2026-11-27 09:16:10 load averages { 3.46 4.31 4.67 }
+  host CPU busy: 18.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767402 2026-11-27 09:16:42 load averages { 4.25 4.41 4.69 }
+  host CPU busy: 23.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767434 2026-11-27 09:17:14 load averages { 4.84 4.52 4.72 }
+  host CPU busy: 43.9%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767465 2026-11-27 09:17:45 load averages { 5.27 4.66 4.76 }
+  host CPU busy: 21.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767497 2026-11-27 09:18:17 load averages { 5.47 4.76 4.79 }
+  host CPU busy: 38.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767529 2026-11-27 09:18:49 load averages { 5.27 4.81 4.81 }
+  host CPU busy: 29.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767561 2026-11-27 09:19:21 load averages { 4.97 4.78 4.80 }
+  host CPU busy: 24.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767592 2026-11-27 09:19:52 load averages { 5.32 4.89 4.83 }
+  host CPU busy: 38.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767624 2026-11-27 09:20:24 load averages { 4.72 4.79 4.80 }
+  host CPU busy: 30.4%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767656 2026-11-27 09:20:56 load averages { 4.75 4.78 4.79 }
+  host CPU busy: 28.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767688 2026-11-27 09:21:28 load averages { 4.56 4.74 4.78 }
+  host CPU busy: 18.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767721 2026-11-27 09:22:01 load averages { 10.34 6.04 5.24 }
+  host CPU busy: 98.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767753 2026-11-27 09:22:33 load averages { 15.30 7.85 5.94 }
+  host CPU busy: 43.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767785 2026-11-27 09:23:05 load averages { 11.28 7.69 5.95 }
+  host CPU busy: 17.1%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767817 2026-11-27 09:23:37 load averages { 9.43 7.54 5.96 }
+  host CPU busy: 76.5%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767849 2026-11-27 09:24:09 load averages { 8.81 7.64 6.06 }
+  host CPU busy: 16.0%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767881 2026-11-27 09:24:41 load averages { 7.10 7.32 6.00 }
+  host CPU busy: 17.7%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767913 2026-11-27 09:25:13 load averages { 8.32 7.58 6.14 }
+  host CPU busy: 75.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767945 2026-11-27 09:25:45 load averages { 8.61 7.69 6.23 }
+  host CPU busy: 98.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795767977 2026-11-27 09:26:17 load averages { 14.73 9.25 6.84 }
+  host CPU busy: 15.0%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768009 2026-11-27 09:26:49 load averages { 10.78 8.84 6.79 }
+  host CPU busy: 45.9%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768042 2026-11-27 09:27:22 load averages { 8.15 8.41 6.70 }
+  host CPU busy: 99.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768075 2026-11-27 09:27:55 load averages { 11.77 9.25 7.08 }
+  host CPU busy: 99.1%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768107 2026-11-27 09:28:27 load averages { 9.87 9.10 7.10 }
+  host CPU busy: 26.0%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768138 2026-11-27 09:28:58 load averages { 7.79 8.65 7.00 }
+  host CPU busy: 51.8%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768170 2026-11-27 09:29:30 load averages { 6.95 8.36 6.97 }
+  host CPU busy: 17.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768202 2026-11-27 09:30:02 load averages { 8.51 8.59 7.09 }
+  host CPU busy: 76.4%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768235 2026-11-27 09:30:35 load averages { 8.36 8.57 7.15 }
+  host CPU busy: 80.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768267 2026-11-27 09:31:07 load averages { 9.54 8.85 7.30 }
+  host CPU busy: 16.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768298 2026-11-27 09:31:38 load averages { 6.63 8.21 7.12 }
+  host CPU busy: 19.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768331 2026-11-27 09:32:11 load averages { 7.37 8.15 7.14 }
+  host CPU busy: 99.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768363 2026-11-27 09:32:43 load averages { 9.32 8.58 7.33 }
+  host CPU busy: 15.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768395 2026-11-27 09:33:15 load averages { 8.57 8.43 7.32 }
+  host CPU busy: 44.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768427 2026-11-27 09:33:47 load averages { 7.53 8.18 7.27 }
+  host CPU busy: 72.6%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768459 2026-11-27 09:34:19 load averages { 9.00 8.47 7.40 }
+  host CPU busy: 15.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768491 2026-11-27 09:34:51 load averages { 8.19 8.32 7.39 }
+  host CPU busy: 48.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768524 2026-11-27 09:35:24 load averages { 7.60 8.20 7.38 }
+  host CPU busy: 98.2%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768556 2026-11-27 09:35:56 load averages { 11.25 9.04 7.72 }
+  host CPU busy: 100.0%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768588 2026-11-27 09:36:28 load averages { 8.07 8.49 7.56 }
+  host CPU busy: 16.4%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768620 2026-11-27 09:37:00 load averages { 6.00 7.91 7.39 }
+  host CPU busy: 23.3%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+sample 1795768652 2026-11-27 09:37:32 load averages { 4.84 7.44 7.23 }
+  host CPU busy: 20.8%
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Running vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running
+end 1795768662 2026-11-27 09:37:42 (end of the measurement)
+  mf-browser-animation Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-browser-determinism Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-compute-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-database-fork Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-real-app Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-b Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-real-app-cd Stopped vz aarch64 cpus=4 memory=8589934592
+  mf-record-replay Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load Running vz aarch64 cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-2 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-load-3 Stopped vz aarch64 cpus=4 memory=1073741824
+  mf-restore-network Stopped vz aarch64 cpus=4 memory=4294967296
+  other Lima machines (not named mf-*): 2, of which 0 Running

@@ -64,6 +64,18 @@ class Shared(unittest.TestCase):
             os.rename(os.path.join(d, "a"), os.path.join(d, "b"))
             self.assertEqual(len({h1, h2, A.dir_sha(d)}), 3)
 
+    def test_bench_refuses_a_guest_or_database_zone_other_than_utc(self):
+        utc = "/usr/share/zoneinfo/Etc/UTC"
+        self.assertEqual(A.zone_problems(utc, "Etc/UTC"), [])
+        self.assertEqual(A.zone_problems("../usr/share/zoneinfo/UTC", "UTC"), [])
+        other = "/usr/share/zoneinfo/Europe/Paris"
+        self.assertEqual(len(A.zone_problems(other, "UTC")), 1)
+        self.assertEqual(len(A.zone_problems(utc, "Europe/Paris")), 1)
+        self.assertEqual(len(A.zone_problems(other, "Europe/Paris")), 2)
+        self.assertEqual(len(A.zone_problems("", "")), 2)  # no /etc/localtime link is not UTC either
+        for reason in A.zone_problems(other, "Europe/Paris"):
+            self.assertNotIn("Paris", reason)  # the reason, printed to the log, never names the zone
+
     def test_replay_against_a_changed_recording_fails(self):
         self.assertIsNone(A.check_recording_unchanged(startup_run("r")))
         self.assertIn("rec_sha_before", A.check_recording_unchanged(startup_run("r", rec_sha_before="other")))

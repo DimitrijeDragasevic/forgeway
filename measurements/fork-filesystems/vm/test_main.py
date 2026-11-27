@@ -225,6 +225,9 @@ class World:
 
     def zfs(self, a):
         m = self.mnt["zfs"]
+        if a[1] == "list" and a[2:] == ["-Hp", "-o", "name,used", "-d", "1", "-t", "filesystem", FS.POOL]:
+            kids = [n for n in self.datasets if "@" not in n]
+            return ok(f"{FS.POOL}\t{self.alloc('zfs') - 3 * MIB}\n" + "".join(f"{n}\t8192\n" for n in kids))
         if a[1] == "list":
             names = [FS.POOL] + list(self.datasets)
             if "-t" not in a:
@@ -263,8 +266,6 @@ class World:
         if a[1] == "get":
             assert a[2:5] == ["-Hp", "-o", "property,value"], a
             props, ds = a[5].split(","), a[6]
-            if ds == FS.POOL:
-                return ok(f"used\t{self.alloc('zfs') - 3 * MIB}\n")
             assert ds in self.datasets, (ds, self.datasets)
             vals = {"recordsize": self.datasets[ds], "used": 0 if "@" in ds else 8192, "written": 8192}
             return ok("".join(f"{p}\t{vals[p]}\n" for p in props))

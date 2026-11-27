@@ -1,0 +1,1334 @@
+{
+  "calibration": {
+    "mf-restore-load-1": {
+      "drift": 0.008503653883852318,
+      "rate": 2910.0592235022173
+    },
+    "mf-restore-load-2": {
+      "drift": 0.01046491313653151,
+      "rate": 2918.249538834776
+    },
+    "mf-restore-load-3": {
+      "drift": 0.006122444413386716,
+      "rate": 2906.373559382716
+    }
+  },
+  "counts": {
+    "failed_checks": 0,
+    "failed_copies": 0,
+    "lost_pins": 0,
+    "missing_readings": 0,
+    "off_target": 0,
+    "slow_copies": 0
+  },
+  "failed_checks": [],
+  "failed_copies": [],
+  "lost_pins": [],
+  "missing_readings": [],
+  "notes": [
+    "step arm=invm step=mem-80 rep=1: /var/lib/mf-restore-load/snap.vmstate was 0.0% in the page cache before the series, under 99% (the memory load evicts it)",
+    "step arm=invm step=mem-80 rep=2: /var/lib/mf-restore-load/snap.mem was 13.7% in the page cache before the series, under 99% (the memory load evicts it)",
+    "step arm=invm step=mem-80 rep=3: /var/lib/mf-restore-load/snap.mem was 26.9% in the page cache before the series, under 99% (the memory load evicts it)",
+    "step arm=invm step=mem-80 rep=4: /var/lib/mf-restore-load/snap.mem was 29.4% in the page cache before the series, under 99% (the memory load evicts it)",
+    "step arm=invm step=mem-80 rep=5: /var/lib/mf-restore-load/snap.mem was 28.1% in the page cache before the series, under 99% (the memory load evicts it)",
+    "the beside arm's largest measured demand was 12.17 busy vCPUs (the load VMs' 11.82 plus the restore VM's 0.35, step cpu-12 rep 2) on a host with 14 cores (10 performance and 4 efficiency); over that series top showed the host's CPUs 99% busy, about 13.8 of its cores. It stayed within the host's cores; that alone does not show that no vCPU waited for a core, since macOS places the threads and other host work shares the cores",
+    "that demand exceeds the 10 performance cores, so on average some busy vCPUs ran on efficiency cores or shared a core; the run cannot pin them or tell which, and work rate also falls with a core's kind and clock"
+  ],
+  "off_target": [],
+  "plan": {
+    "boot_settle_s": 20,
+    "cool_s": 15,
+    "copies": 10,
+    "host": {
+      "ncpu": 14,
+      "perflevel0_logicalcpu": 10,
+      "perflevel1_logicalcpu": 4
+    },
+    "load_vm_cpus": 4,
+    "load_vms": 3,
+    "order_seed": 1795765863,
+    "quick": false,
+    "reps": 5,
+    "steps": {
+      "beside": [
+        "none",
+        "cpu-4",
+        "cpu-8",
+        "cpu-12"
+      ],
+      "invm": [
+        "none",
+        "cpu-1",
+        "cpu-2",
+        "cpu-3",
+        "cpu-4",
+        "mem-40",
+        "mem-60",
+        "mem-80"
+      ]
+    }
+  },
+  "slow_copies": [],
+  "snapshot": {
+    "create_ms": 473.491,
+    "memory_file_bytes": 268435456
+  },
+  "steps": {
+    "beside cpu-12": {
+      "achieved": {
+        "max": 11.818864793889277,
+        "median": 11.786459223535779,
+        "min": 11.763037240802284,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 13.877652173913043,
+        "median": 13.849043478260867,
+        "min": 13.839304347826086,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 99.12608695652175,
+        "median": 98.92173913043477,
+        "min": 98.85217391304347,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 100.0,
+        "median": 100.0,
+        "min": 100.0,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 18.88,
+        "median": 11.77,
+        "min": 9.33,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.7277216114184266,
+        "median": 0.7024855623582368,
+        "min": 0.6304131868925004,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.008388215435503353,
+        "median": 0.005587352268335213,
+        "min": 0.005537504500418738,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 508.558733,
+        "median": 316.1451325,
+        "min": 174.086746,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 539.19524,
+        "median": 337.584322,
+        "min": 193.73757,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.090126,
+        "median": 0.004875,
+        "min": 0.002875,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 8.678999,
+        "median": 0.8430205,
+        "min": 0.059499,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 0.3641153795636936,
+        "median": 0.3500876335863517,
+        "min": 0.3426384889993051,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 0,
+      "wait_over_10ms_share": 0.0,
+      "wait_over_1ms": 23,
+      "wait_over_1ms_share": 0.46,
+      "wait_read": 50,
+      "work_cores": {
+        "max": 7.581238092688582,
+        "median": 7.472992148605159,
+        "min": 7.21180690791042,
+        "n": 5
+      }
+    },
+    "beside cpu-4": {
+      "achieved": {
+        "max": 4.004854856893663,
+        "median": 4.0039456418401675,
+        "min": 4.003735466222155,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 6.7459999999999996,
+        "median": 6.465333333333333,
+        "min": 6.4206666666666665,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 48.18571428571428,
+        "median": 46.18095238095238,
+        "min": 45.86190476190476,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 58.3,
+        "median": 54.8,
+        "min": 50.6,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 11.28,
+        "median": 8.67,
+        "min": 7.58,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.22756105202151275,
+        "median": 0.21679761248866208,
+        "min": 0.2117460601103371,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.004815896418775173,
+        "median": 0.003855979221574738,
+        "min": 0.002889205353481561,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 260.949372,
+        "median": 192.2542665,
+        "min": 150.986874,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 267.574424,
+        "median": 198.3383665,
+        "min": 157.348635,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.025125,
+        "median": 0.003,
+        "min": 0.002375,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 1.045375,
+        "median": 0.088,
+        "min": 0,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 0.2608815897516323,
+        "median": 0.24801639718680682,
+        "min": 0.2466909552430371,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 0,
+      "wait_over_10ms_share": 0.0,
+      "wait_over_1ms": 1,
+      "wait_over_1ms_share": 0.02,
+      "wait_read": 50,
+      "work_cores": {
+        "max": 3.571962807997744,
+        "median": 3.5365776411512777,
+        "min": 3.477306152337067,
+        "n": 5
+      }
+    },
+    "beside cpu-8": {
+      "achieved": {
+        "max": 8.005115697144786,
+        "median": 8.000980047953645,
+        "min": 7.999534790748603,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 10.746909090909092,
+        "median": 10.520363636363635,
+        "min": 10.50381818181818,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 76.76363636363637,
+        "median": 75.14545454545454,
+        "min": 75.02727272727272,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 85.8,
+        "median": 83.6,
+        "min": 81.4,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 10.18,
+        "median": 9.26,
+        "min": 8.58,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.48620808556337536,
+        "median": 0.43637755449235105,
+        "min": 0.4194783538807312,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.006629352616136086,
+        "median": 0.005747674756695244,
+        "min": 0.004776645249402318,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 324.898161,
+        "median": 257.4295505,
+        "min": 143.919338,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 332.963762,
+        "median": 265.2878695,
+        "min": 152.459131,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.062084,
+        "median": 0.005375,
+        "min": 0.003417,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 2.908916,
+        "median": 0.226625,
+        "min": 0.019375,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 0.3432218590733978,
+        "median": 0.3327067144147865,
+        "min": 0.3133016425005498,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 0,
+      "wait_over_10ms_share": 0.0,
+      "wait_over_1ms": 1,
+      "wait_over_1ms_share": 0.02,
+      "wait_read": 50,
+      "work_cores": {
+        "max": 6.428680434000807,
+        "median": 6.381866600017517,
+        "min": 6.333860200260148,
+        "n": 5
+      }
+    },
+    "beside none": {
+      "achieved": {
+        "max": 0.04859547159442433,
+        "median": 0.008521515025234683,
+        "min": 0.007241764851321084,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 3.028,
+        "median": 2.6620000000000004,
+        "min": 2.5613333333333332,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 21.628571428571426,
+        "median": 19.014285714285716,
+        "min": 18.295238095238094,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 29.0,
+        "median": 25.6,
+        "min": 24.4,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 7.92,
+        "median": 6.27,
+        "min": 4.32,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.4978800330995817,
+        "median": 0.3389728387610598,
+        "min": 0.2670901901113558,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.008687058044727504,
+        "median": 0.004834827153537314,
+        "min": 0.003868681359987463,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 261.062653,
+        "median": 205.336206,
+        "min": 135.116709,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 267.389317,
+        "median": 210.62911300000002,
+        "min": 143.422061,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.027833,
+        "median": 0.002979,
+        "min": 0.002416,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 0.536836,
+        "median": 0.069437,
+        "min": 0,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 0.30708742297436015,
+        "median": 0.29322372688032217,
+        "min": 0.2656967384141081,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 0,
+      "wait_over_10ms_share": 0.0,
+      "wait_over_1ms": 0,
+      "wait_over_1ms_share": 0.0,
+      "wait_read": 50,
+      "work_cores": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "n": 5
+      }
+    },
+    "invm cpu-1": {
+      "achieved": {
+        "max": 1.0036454076132246,
+        "median": 1.0030200619978384,
+        "min": 1.0009648409101113,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 3.9200000000000004,
+        "median": 3.587333333333333,
+        "min": 3.3846666666666665,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 28.0,
+        "median": 25.623809523809523,
+        "min": 24.176190476190477,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 42.3,
+        "median": 31.8,
+        "min": 30.8,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 5.27,
+        "median": 4.23,
+        "min": 3.98,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.2066689817217836,
+        "median": 0.15967538987096733,
+        "min": 0.11871829349616324,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.005945974647219243,
+        "median": 0.004954779339273907,
+        "min": 0.0029751148915810877,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 290.031302,
+        "median": 189.0793865,
+        "min": 121.862256,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 297.628102,
+        "median": 194.73260800000003,
+        "min": 128.795633,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.048003,
+        "median": 0.002687,
+        "min": 0.002376,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 2.295917,
+        "median": 0.4176685,
+        "min": 0.028041,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 1.2348270164226613,
+        "median": 1.2323466521075663,
+        "min": 1.2078028021272627,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 0,
+      "wait_over_10ms_share": 0.0,
+      "wait_over_1ms": 5,
+      "wait_over_1ms_share": 0.1,
+      "wait_read": 50,
+      "work_cores": null
+    },
+    "invm cpu-2": {
+      "achieved": {
+        "max": 1.9978241772791323,
+        "median": 1.9965000258559866,
+        "min": 1.9952401095863717,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 4.808,
+        "median": 4.593909090909091,
+        "min": 4.386,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 34.34285714285714,
+        "median": 32.81363636363636,
+        "min": 31.32857142857143,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 41.5,
+        "median": 39.0,
+        "min": 35.2,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 5.9,
+        "median": 4.97,
+        "min": 4.29,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.5537443902354394,
+        "median": 0.42477499873748287,
+        "min": 0.3076944208860593,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.005946525089381538,
+        "median": 0.004952827446775165,
+        "min": 0.0019816112183992374,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 271.282958,
+        "median": 200.04248,
+        "min": 138.591852,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 278.790662,
+        "median": 208.3864835,
+        "min": 148.257824,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.027625,
+        "median": 0.0024584999999999997,
+        "min": 0.002206,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 16.680257,
+        "median": 2.0261225,
+        "min": 0.364169,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 2.2394627655257953,
+        "median": 2.236454797093474,
+        "min": 2.2147346909026515,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 1,
+      "wait_over_10ms_share": 0.02,
+      "wait_over_1ms": 41,
+      "wait_over_1ms_share": 0.82,
+      "wait_read": 50,
+      "work_cores": null
+    },
+    "invm cpu-3": {
+      "achieved": {
+        "max": 2.9751703678694685,
+        "median": 2.9704420086416996,
+        "min": 2.9676042308297386,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 5.676363636363637,
+        "median": 5.5796363636363635,
+        "min": 5.4581739130434785,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 40.54545454545455,
+        "median": 39.85454545454545,
+        "min": 38.98695652173913,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 53.5,
+        "median": 45.3,
+        "min": 43.6,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 6.73,
+        "median": 6.04,
+        "min": 5.19,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 3.537132906236393,
+        "median": 3.4840719288220625,
+        "min": 3.171183521876233,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.0069410083760588215,
+        "median": 0.005944230662037864,
+        "min": 0.003962478004404524,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 317.33421,
+        "median": 233.11558200000002,
+        "min": 153.972738,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 326.552481,
+        "median": 244.5227035,
+        "min": 165.348356,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.005626,
+        "median": 0.002458,
+        "min": 0.002166,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 35.838253,
+        "median": 15.683852,
+        "min": 6.616459,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 3.214684972991434,
+        "median": 3.2131978760530817,
+        "min": 3.1877900670962815,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 44,
+      "wait_over_10ms_share": 0.88,
+      "wait_over_1ms": 50,
+      "wait_over_1ms_share": 1.0,
+      "wait_read": 50,
+      "work_cores": null
+    },
+    "invm cpu-4": {
+      "achieved": {
+        "max": 3.726974656364757,
+        "median": 3.7181473071555002,
+        "min": 3.715196932613522,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 6.467440000000001,
+        "median": 6.29825,
+        "min": 6.131440000000001,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 46.196000000000005,
+        "median": 44.987500000000004,
+        "min": 43.79600000000001,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 56.2,
+        "median": 52.2,
+        "min": 50.9,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 6.08,
+        "median": 5.46,
+        "min": 4.71,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 14.187705494109565,
+        "median": 12.940221240007144,
+        "min": 12.404428534362138,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.0069049001838430435,
+        "median": 0.003942232926998024,
+        "min": 0.002960386902990386,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 528.722262,
+        "median": 437.5862905,
+        "min": 250.244067,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 546.212581,
+        "median": 452.74103149999996,
+        "min": 269.321643,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.020546,
+        "median": 0.0024584999999999997,
+        "min": 0.001958,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 268.115546,
+        "median": 211.27734900000002,
+        "min": 72.142125,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 3.999594017287343,
+        "median": 3.998029787527101,
+        "min": 3.9970437332142925,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 47,
+      "wait_over_100ms_share": 0.94,
+      "wait_over_10ms": 50,
+      "wait_over_10ms_share": 1.0,
+      "wait_over_1ms": 50,
+      "wait_over_1ms_share": 1.0,
+      "wait_read": 50,
+      "work_cores": null
+    },
+    "invm mem-40": {
+      "achieved": {
+        "max": 48.038120470474034,
+        "median": 47.78897460607476,
+        "min": 47.50553295353923,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 2.860666666666667,
+        "median": 2.7306666666666666,
+        "min": 2.506,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 20.433333333333334,
+        "median": 19.504761904761907,
+        "min": 17.9,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 27.4,
+        "median": 24.5,
+        "min": 20.8,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 5.24,
+        "median": 4.36,
+        "min": 3.9,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.38998347574148273,
+        "median": 0.3512067497488397,
+        "min": 0.2933849606819848,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.007926632022211017,
+        "median": 0.004942933316349041,
+        "min": 0.003955495832337053,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 299.250197,
+        "median": 191.413887,
+        "min": 169.733807,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 306.280975,
+        "median": 201.66389900000001,
+        "min": 176.408474,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.021708,
+        "median": 0.003083,
+        "min": 0.002417,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 1.102376,
+        "median": 0.121229,
+        "min": 0,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 0.32371508855666037,
+        "median": 0.31587363240893,
+        "min": 0.2775648946167143,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 0,
+      "wait_over_10ms_share": 0.0,
+      "wait_over_1ms": 2,
+      "wait_over_1ms_share": 0.04,
+      "wait_read": 50,
+      "work_cores": null
+    },
+    "invm mem-60": {
+      "achieved": {
+        "max": 65.5364934261392,
+        "median": 65.49412509138023,
+        "min": 64.9110465530226,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 2.8846666666666665,
+        "median": 2.776,
+        "min": 2.61,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 20.604761904761904,
+        "median": 19.82857142857143,
+        "min": 18.642857142857142,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 26.5,
+        "median": 26.2,
+        "min": 22.6,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 5.45,
+        "median": 3.91,
+        "min": 3.28,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.42890100610294124,
+        "median": 0.36871099363996435,
+        "min": 0.349220869287417,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.008896478811931223,
+        "median": 0.005934441894002655,
+        "min": 0.003957091144859648,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 249.929885,
+        "median": 196.302619,
+        "min": 139.752223,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 260.517667,
+        "median": 208.185221,
+        "min": 154.11767,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.041375,
+        "median": 0.003,
+        "min": 0.0025,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 0.921,
+        "median": 0.107916,
+        "min": 0,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 0.3359196174052273,
+        "median": 0.3323265020895575,
+        "min": 0.3187690266892874,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 0,
+      "wait_over_10ms_share": 0.0,
+      "wait_over_1ms": 0,
+      "wait_over_1ms_share": 0.0,
+      "wait_read": 50,
+      "work_cores": null
+    },
+    "invm mem-80": {
+      "achieved": {
+        "max": 82.51576653593486,
+        "median": 82.28131170358812,
+        "min": 81.47751670415471,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 0.2943267822265625,
+        "median": 0.26947021484375,
+        "min": 0.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 3.08,
+        "median": 2.7986666666666666,
+        "min": 2.5806666666666667,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 22.0,
+        "median": 19.99047619047619,
+        "min": 18.433333333333334,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 30.9,
+        "median": 25.3,
+        "min": 21.9,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 4.6,
+        "median": 4.14,
+        "min": 3.81,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.3733894530716209,
+        "median": 0.3498188808206534,
+        "min": 0.3228449037358677,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.009905266282574541,
+        "median": 0.0011311593087184736,
+        "min": 8.996639314021022e-06,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.008906652013057473,
+        "median": 0.007910962412336936,
+        "min": 0.003959595907985218,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 377.770622,
+        "median": 194.06181800000002,
+        "min": 129.952783,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 386.789055,
+        "median": 201.3071185,
+        "min": 135.450202,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.013958,
+        "median": 0.0029165,
+        "min": 0.002375,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 0.546999,
+        "median": 0.096666,
+        "min": 0,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 0.35349718317237355,
+        "median": 0.3416860411943096,
+        "min": 0.2941901055684874,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 0,
+      "wait_over_10ms_share": 0.0,
+      "wait_over_1ms": 0,
+      "wait_over_1ms_share": 0.0,
+      "wait_read": 50,
+      "work_cores": null
+    },
+    "invm none": {
+      "achieved": {
+        "max": 0.009908112983554703,
+        "median": 0.006936486452323487,
+        "min": 0.0029737562336814905,
+        "n": 5
+      },
+      "cache_min_frac": {
+        "max": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "n": 5
+      },
+      "copies": 50,
+      "failed_copies": 0,
+      "host_busy_cores": {
+        "max": 3.274,
+        "median": 2.802,
+        "min": 2.536666666666667,
+        "n": 5
+      },
+      "host_busy_pct": {
+        "max": 23.385714285714286,
+        "median": 20.014285714285716,
+        "min": 18.11904761904762,
+        "n": 5
+      },
+      "host_busy_pct_max": {
+        "max": 35.9,
+        "median": 24.4,
+        "min": 21.7,
+        "n": 5
+      },
+      "loadavg_1m_after": {
+        "max": 5.5,
+        "median": 4.33,
+        "min": 3.71,
+        "n": 5
+      },
+      "psi_cpu": {
+        "max": 0.4147406842073581,
+        "median": 0.36362840363098226,
+        "min": 0.26916312316037705,
+        "n": 5
+      },
+      "psi_memory": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "restore_other_vcpus": {
+        "max": 0.009908112983554703,
+        "median": 0.006936486452323487,
+        "min": 0.0029737562336814905,
+        "n": 5
+      },
+      "slow_copies": 0,
+      "to_answer_ms": {
+        "max": 311.527669,
+        "median": 194.0091085,
+        "min": 130.186752,
+        "n": 50
+      },
+      "total_ms": {
+        "max": 321.967484,
+        "median": 203.5896185,
+        "min": 141.8751,
+        "n": 50
+      },
+      "vcpu_read_lag_ms": {
+        "max": 0.026624,
+        "median": 0.0030835,
+        "min": 0.002542,
+        "n": 50
+      },
+      "vcpu_wait_ms": {
+        "max": 0.736501,
+        "median": 0.155272,
+        "min": 0.014125,
+        "n": 50
+      },
+      "vm_busy_vcpus": {
+        "max": 0.3026954545918678,
+        "median": 0.2881511893035617,
+        "min": 0.24341565362164538,
+        "n": 5
+      },
+      "vm_steal_vcpus": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 5
+      },
+      "wait_over_100ms": 0,
+      "wait_over_100ms_share": 0.0,
+      "wait_over_10ms": 0,
+      "wait_over_10ms_share": 0.0,
+      "wait_over_1ms": 0,
+      "wait_over_1ms_share": 0.0,
+      "wait_read": 50,
+      "work_cores": null
+    }
+  }
+}

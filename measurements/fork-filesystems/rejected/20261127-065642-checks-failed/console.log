@@ -1,0 +1,57 @@
+[05:56:48] pgbench-1gb: warm-up xfs
+[05:56:51] pgbench-1gb: warm-up zfs8k
+[05:56:56] pgbench-1gb: warm-up zfs128k
+[05:56:59] pgbench-1gb: warm-up btrfs_snap
+[05:57:01] pgbench-1gb: warm-up btrfs_reflink
+[05:57:04] pgbench-1gb: harness overhead
+[05:57:06] pgbench-1gb: idle_ckpt xfs_source 1/5
+[05:57:30] pgbench-1gb: idle_ckpt xfs_fork 1/5
+[05:57:59] pgbench-1gb: idle_ckpt zfs8k_source 1/5
+[05:58:32] pgbench-1gb: idle_ckpt zfs8k_fork 1/5
+[05:59:38] pgbench-1gb: idle_ckpt zfs128k_source 1/5
+[06:00:12] pgbench-1gb: idle_ckpt zfs128k_fork 1/5
+[06:00:52] pgbench-1gb: idle_ckpt btrfs_snap_source 1/5
+[06:01:11] pgbench-1gb: idle_ckpt btrfs_snap_fork 1/5
+[06:01:53] pgbench-1gb: idle_ckpt btrfs_reflink_source 1/5
+[06:02:13] pgbench-1gb: idle_ckpt btrfs_reflink_fork 1/5
+[06:02:57] pgbench-1gb: idle_ckpt xfs_fork 2/5
+[06:03:31] pgbench-1gb: idle_ckpt zfs8k_source 2/5
+[06:03:59] pgbench-1gb: idle_ckpt zfs8k_fork 2/5
+[06:04:40] pgbench-1gb: idle_ckpt zfs128k_source 2/5
+[06:05:00] pgbench-1gb: idle_ckpt zfs128k_fork 2/5
+[06:05:35] pgbench-1gb: idle_ckpt btrfs_snap_source 2/5
+[06:05:53] pgbench-1gb: idle_ckpt btrfs_snap_fork 2/5
+[06:06:38] pgbench-1gb: idle_ckpt btrfs_reflink_source 2/5
+[06:07:14] pgbench-1gb: idle_ckpt btrfs_reflink_fork 2/5
+[06:07:53] pgbench-1gb: idle_ckpt xfs_source 2/5
+[06:08:33] pgbench-1gb: idle_ckpt zfs8k_source 3/5
+[06:09:08] pgbench-1gb: idle_ckpt zfs8k_fork 3/5
+[06:09:41] pgbench-1gb: idle_ckpt zfs128k_source 3/5
+[06:10:16] pgbench-1gb: idle_ckpt zfs128k_fork 3/5
+[06:10:56] pgbench-1gb: idle_ckpt btrfs_snap_source 3/5
+[06:11:20] pgbench-1gb: idle_ckpt btrfs_snap_fork 3/5
+[06:12:03] pgbench-1gb: idle_ckpt btrfs_reflink_source 3/5
+[06:12:30] pgbench-1gb: idle_ckpt btrfs_reflink_fork 3/5
+[06:13:15] pgbench-1gb: idle_ckpt xfs_source 3/5
+[06:13:41] pgbench-1gb: idle_ckpt xfs_fork 3/5
+[06:14:29] pgbench-1gb: idle_ckpt zfs8k_fork 4/5
+[06:15:09] pgbench-1gb: idle_ckpt zfs128k_source 4/5
+[06:15:43] pgbench-1gb: idle_ckpt zfs128k_fork 4/5
+[06:16:25] pgbench-1gb: idle_ckpt btrfs_snap_source 4/5
+[06:16:49] pgbench-1gb: idle_ckpt btrfs_snap_fork 4/5
+[06:17:28] pgbench-1gb: idle_ckpt btrfs_reflink_source 4/5
+[06:17:55] pgbench-1gb: idle_ckpt btrfs_reflink_fork 4/5
+[06:18:48] pgbench-1gb: idle_ckpt xfs_source 4/5
+[06:19:20] pgbench-1gb: idle_ckpt xfs_fork 4/5
+[06:20:12] pgbench-1gb: idle_ckpt zfs8k_source 4/5
+[06:20:41] pgbench-1gb: idle_ckpt zfs128k_source 5/5
+[06:21:15] pgbench-1gb: idle_ckpt zfs128k_fork 5/5
+[06:21:57] pgbench-1gb: idle_ckpt btrfs_snap_source 5/5
+[06:22:23] pgbench-1gb: idle_ckpt btrfs_snap_fork 5/5
+[06:23:01] pgbench-1gb: idle_ckpt btrfs_reflink_source 5/5
+[06:23:30] pgbench-1gb: idle_ckpt btrfs_reflink_fork 5/5
+[06:24:16] pgbench-1gb: idle_ckpt xfs_source 5/5
+[06:24:46] pgbench-1gb: idle_ckpt xfs_fork 5/5
+[06:25:30] pgbench-1gb: idle_ckpt zfs8k_source 5/5
+[06:26:09] pgbench-1gb: idle_ckpt zfs8k_fork 5/5
+[06:26:58] pgbench-1gb: 1 checks failed

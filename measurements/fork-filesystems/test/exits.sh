@@ -20,6 +20,9 @@
 #           the machine and its disks found as asked for -> 0, nothing made,
 #           with the machine first in a listing that goes on: so a reader of
 #           the listing that leaves at its match fails it)
+#   exit 0  a reused machine whose old code copy holds a file its user cannot
+#           remove (root's, from an earlier run): run.sh clears it as root
+#           (sudo is a stand-in that allows only that call)
 #   exit 2  limactl list -q failing
 #   exit 2  a full run whose first census sample fails
 #   exit 10 the provisioning or its checks of ZFS, XFS and Btrfs failed: no bench
@@ -50,7 +53,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 VM=mf-fork-filesystems
 GOOD="4 4294967296 21474836480 vz aarch64 true $VM-xfs,$VM-wal,$VM-zfs,$VM-btrfs,"
 GIB=1073741824
@@ -155,6 +158,16 @@ echo "    1 Mon Nov 23 09:00:00 2026      1:02.03   1024 /sbin/launchd"
       "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$rss" "$X"
   done
 EOF
+# sudo, as the VM's user has it, for the one command run.sh runs as root: `sudo -n rm -rf DIR`, which, as root
+# would, removes what the user cannot (a directory without write permission stands in for one root owns). Every
+# call is logged; any other call is recorded as unexpected and fails, so no test reaches the host's own sudo.
+cat > "$tmp/bin/sudo" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> @TMP@/sudo.log
+[ "$1" = -n ] && [ "$2" = rm ] && [ "$3" = -rf ] && [ $# = 4 ] || { printf '%s\n' "$*" >> @TMP@/sudo-unexpected; exit 1; }
+[ ! -e "$4" ] || chmod -R u+w "$4"
+exec rm -rf "$4"
+EOF
 # lsof, for the census: pid 600 holds the own machine's disk while it is Running (otherwise lsof's exit 1)
 cat > "$tmp/bin/lsof" <<'EOF'
 #!/bin/sh
@@ -162,8 +175,8 @@ cat > "$tmp/bin/lsof" <<'EOF'
 [ "$(cat "${FF_TEST_VM:-@TMP@/novm}/lima/status" 2>/dev/null)" = Running ] || exit 1
 echo 600
 EOF
-sed -i '' -e "s|@TMP@|$tmp|g" -e "s|@GOOD@|$GOOD|g" "$tmp/bin/limactl" "$tmp/bin/ps" "$tmp/bin/lsof"
-chmod +x "$tmp/bin/setsid" "$tmp/bin/limactl" "$tmp/bin/ps" "$tmp/bin/lsof"
+sed -i '' -e "s|@TMP@|$tmp|g" -e "s|@GOOD@|$GOOD|g" "$tmp/bin/limactl" "$tmp/bin/ps" "$tmp/bin/lsof" "$tmp/bin/sudo"
+chmod +x "$tmp/bin/setsid" "$tmp/bin/limactl" "$tmp/bin/ps" "$tmp/bin/lsof" "$tmp/bin/sudo"
 # The census keeps its samples in TMPDIR; none may be left after a run.
 mkdir "$tmp/tmpdir"
 export TMPDIR="$tmp/tmpdir" LIMA_HOME="$tmp/lima"
@@ -272,6 +285,16 @@ s=$?
 ! grep -qE '^(create|disk create)( |$)' "$tmp/vm-reuse/lima/log" && grep -qx "start --tty=false $VM" "$tmp/vm-reuse/lima/log" &&
   [ -e "$tmp/vm-reuse/results-quick/summary.json" ]
 expect "control: the machine and its disks found as asked for are used, nothing made" 0 "$s" $?
+# A reused machine whose old copy of the code holds a file its user cannot remove, as root's bytecode left by an
+# earlier run's provisioning: the copy is cleared as root and the run goes on (as the user alone it stopped with exit 1).
+vm_exists root-left; all_disks root-left "$VM"
+mkdir -p "$tmp/vm-root-left/ff/code/vm/__pycache__"; touch "$tmp/vm-root-left/ff/code/vm/__pycache__/figures.cpython-312.pyc"
+chmod a-w "$tmp/vm-root-left/ff/code/vm/__pycache__"
+run root-left "$done" --quick
+s=$?
+[ -e "$tmp/vm-root-left/results-quick/summary.json" ] && [ ! -e "$tmp/vm-root-left/ff/code/vm/__pycache__" ] &&
+  [ -e "$tmp/vm-root-left/ff/provisioned" ] && grep -qx -- "-n rm -rf $tmp/vm-root-left/ff/code" "$tmp/sudo.log"
+expect "a reused machine with a file left by root in its old code copy runs, the copy cleared as root" 0 "$s" $?
 vm_exists listfail; all_disks listfail "$VM"; touch "$tmp/vm-listfail/lima/listfail"
 run listfail "$done" --quick
 s=$?
@@ -542,6 +565,11 @@ done
 # No arm may have asked limactl for anything the stand-in does not answer.
 if cat "$tmp"/vm-*/lima/unexpected "$tmp"/novm/lima/unexpected 2>/dev/null | grep -q .; then
   echo "FAIL unexpected limactl calls:"; cat "$tmp"/vm-*/lima/unexpected "$tmp"/novm/lima/unexpected 2>/dev/null
+  failed=1
+fi
+# Nor sudo for anything but the clearing of the code copy.
+if [ -s "$tmp/sudo-unexpected" ]; then
+  echo "FAIL unexpected sudo calls:"; cat "$tmp/sudo-unexpected"
   failed=1
 fi
 exit $failed
