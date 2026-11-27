@@ -286,7 +286,8 @@ rm -f "$STAGE/.samples" "$STAGE/.census" "$STAGE/.started-vm"
 # read, a file list that cannot be made, or a search that fails, rejects it as leak-check-failed: a check that did not
 # run shows nothing.
 # Files are searched as text (grep -a): grep -I takes a file holding a NUL for binary and skips it, so text in it would
-# go unsearched. PNG images, known by their 8-byte signature rather than their name, are not searched: they are the
+# go unsearched. They are searched byte by byte (LC_ALL=C): in a UTF-8 locale grep finds no match on a line after a
+# byte that is not valid UTF-8. Every pattern is ASCII, and under C, -i ignores ASCII case. PNG images, known by their 8-byte signature rather than their name, are not searched: they are the
 # screenshots, the output's only binary files, and their compressed pixels could spell a short pattern by chance.
 leak_found='' leak_failed='' leak_hits='' pats=() scan=()
 if files=$(cd "$STAGE" && find . -type f); then
@@ -312,7 +313,7 @@ for e in "${pats[@]}"; do
   [ ${#scan[@]} -gt 0 ] || break   # no file to search (grep given none would read its stdin)
   n=${e%% *} p=${e#* }
   case $n in 3|4) opt=-alF ;; *) opt=-aliF ;; esac
-  r=0; hits=$(cd "$STAGE" && grep "$opt" -e "$p" -- "${scan[@]}") || r=$?
+  r=0; hits=$(cd "$STAGE" && LC_ALL=C grep "$opt" -e "$p" -- "${scan[@]}") || r=$?
   if [ "$r" -gt 1 ]; then echo "leak check: the search for pattern $n failed" >&2; leak_failed=1; continue; fi
   while IFS= read -r f; do [ -z "$f" ] || leak_hits+="leak: ${f#./} holds pattern $n"$'\n'; done <<<"$hits"
 done

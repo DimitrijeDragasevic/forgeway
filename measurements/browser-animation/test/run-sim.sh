@@ -12,9 +12,8 @@
 # census sample or on samples further apart than allowed (not counting the machine's start), refuses one whose first
 # census sample fails, and only records in a quick run; a full run whose sampler died is rejected; an output that names
 # the host user, the host, or the host's time zone or its city, or holds a home path, is rejected, in a text file that
-# holds a NUL too, as is a run whose leak check could not run, and neither the UTC a run writes nor a PNG image's bytes
-# are taken for a leak. Exits 1 if any scenario
-# fails.
+# holds a NUL or after a byte that is not valid UTF-8 too, as is a run whose leak check could not run, and neither the
+# UTC a run writes nor a PNG image's bytes are taken for a leak. Exits 1 if any scenario fails.
 unset BA_TEST_SAMPLE_S BA_TEST_GAP_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
 LIMIT=$(bash "$SLICE/../lib/vm-census.sh" limit)
@@ -69,7 +68,7 @@ case "$1" in
         # STUB_LEAK=N: an output that holds a leak pattern of run.sh (the stand-in id, scutil and readlink give 1, 2
         # and 5): 1 in other case, 4 in a nested file, 5 as the zone name (5), the city in other case (6) and the city
         # with spaces (7); 8 the versions.txt that vm/measure.sh writes; 9 the user in a text file that also
-        # holds a NUL; 10 a PNG image whose bytes spell the user
+        # holds a NUL; 10 a PNG image whose bytes spell the user; 11 the user after a byte that is not valid UTF-8
         case "${STUB_LEAK:-}" in
           1) echo "browser: /x/SimUser.guest/pw" > $F/out/versions.txt ;;
           2) echo "built on sim-host" > $F/out/versions.txt ;;
@@ -97,6 +96,7 @@ case "$1" in
             command cat $V/ba/res/"$m"/versions.txt > $F/out/versions.txt ;;
           9) printf '{"error":"x\\u0000"}\0\n{"browser":"/x/SimUser.guest/pw"}\n' > $F/out/runs.jsonl ;;
           10) mkdir -p $F/out/examples/a; printf '\211PNG\r\n\032\n\0\0\0\rIHDR\0\0\3\40SimUser\0' > $F/out/examples/a/g1.png ;;
+          11) printf '{"error":"caf\351"} {"browser":"/x/SimUser.guest/pw"}\n' > $F/out/runs.jsonl ;;
         esac
         case "${STUB_CHECKS:-ok}" in
           fail) echo "CHECK FAILED: x" > $F/out/checks.txt; exit 1 ;;
@@ -245,6 +245,9 @@ done
 expect 'grep -q "^leak: versions.txt holds pattern 3$" $W/leak-pattern-3.out && grep -q "^leak: examples/a/dom.html holds pattern 4$" $W/leak-pattern-4.out'
 # a text file that holds a NUL is still searched: grep -I would take it for binary and skip it
 name=leak-in-a-file-with-a-nul; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=9
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && grep -q "^leak: runs.jsonl holds pattern 1$" $W/$name.out'
+# the same after a byte that is not valid UTF-8, under a UTF-8 locale: a search by characters would find no match
+name=leak-after-an-invalid-utf8-byte; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=11 LC_ALL=en_US.UTF-8
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && grep -q "^leak: runs.jsonl holds pattern 1$" $W/$name.out'
 # a PNG image is not searched as text: its bytes spelling a pattern are no match
 name=png-bytes-not-a-leak; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=10
