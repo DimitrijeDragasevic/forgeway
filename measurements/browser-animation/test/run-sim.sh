@@ -275,10 +275,10 @@ name=interrupted; setup_repo $name; old_results; run $name 143 "" STUB_DURING=te
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = interrupted ] && clean && [ "$(cat $F/state)" = Stopped ]'
 # signals sent to run.sh alone, from outside, during a measure step of 20 s. run.sh is started by its full path, so
 # any process of it (the sampler is a subshell of run.sh) is found by that path.
-# INT is set back to its default first: a command started with & by a shell without job control has INT ignored, and
-# bash cannot trap a signal that was ignored when it started.
+# INT and HUP are set back to their default first: a command started with & by a shell without job control has INT
+# ignored, a test run under nohup has HUP ignored, and bash cannot trap a signal that was ignored when it started.
 start_bg() { # env...
-  (cd "$H" || exit; exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
+  (cd "$H" || exit; exec perl -e '$SIG{INT} = "DEFAULT"; $SIG{HUP} = "DEFAULT"; exec @ARGV' env PATH="$W/bin:$PATH" STUB="$F" STUB_HERE="$H" "$@" bash "$H/run.sh" < /dev/null) > "$W/$name.out" 2>&1 &
   BG=$!; for i in $(seq 100); do [ -s "$F/measure-pid" ] && [ -s "$F/runsh-pid" ] && return; sleep 0.1; done
   echo "  FAILED: $name: the measure step did not start"; fails=$((fails+1))
 }
