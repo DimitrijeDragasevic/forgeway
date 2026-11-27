@@ -1,0 +1,34 @@
+check ok: 100 runs per cell asked for (full run)
+check ok: keyframes: unstepped control present, 100 of 100 runs succeeded
+check ok: still: unstepped control present, 100 of 100 runs succeeded
+check ok: keyframes|unstepped: 100 runs
+check ok: keyframes|init: 100 runs
+check ok: keyframes|base: 100 runs
+check ok: still|unstepped: 100 runs
+check ok: still|init: 100 runs
+check ok: still|base: 100 runs
+check ok: keyframes|unstepped: 0 failed runs (at most 5)
+check ok: keyframes|init: 0 failed runs (at most 5)
+check ok: keyframes|base: 0 failed runs (at most 5)
+check ok: still|unstepped: 0 failed runs (at most 5)
+check ok: still|init: 0 failed runs (at most 5)
+check ok: still|base: 0 failed runs (at most 5)
+check ok: every run in a browser session of its own (600 sessions)
+check ok: keyframes|unstepped: outcomes from 100 browser sessions
+check ok: keyframes|init: outcomes from 100 browser sessions
+check ok: keyframes|base: outcomes from 100 browser sessions
+check ok: still|unstepped: outcomes from 100 browser sessions
+check ok: still|init: outcomes from 100 browser sessions
+check ok: still|base: outcomes from 100 browser sessions
+check ok: every successful run launched 159.0.8154.6
+check ok: keyframes|unstepped: every run's frameTimeTicks follow the variant
+check ok: keyframes|init: every run's frameTimeTicks follow the variant
+check ok: keyframes|base: every run's frameTimeTicks follow the variant
+check ok: still|unstepped: every run's frameTimeTicks follow the variant
+check ok: still|init: every run's frameTimeTicks follow the variant
+check ok: still|base: every run's frameTimeTicks follow the variant
+check ok: keyframes|init: init − base (ms), reported, not limited: 0.000 in 100 runs
+check ok: still|init: init − base (ms), reported, not limited: 0.000 in 100 runs
+check ok: still|unstepped: one screenshot and one serialised page
+check ok: still|init: one screenshot and one serialised page
+check ok: still|base: one screenshot and one serialised page
