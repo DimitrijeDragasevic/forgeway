@@ -1,0 +1,756 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 488" width="1140" height="488" role="img" aria-label="Time to first answer (ms, log scale) against the achieved load">
+<style>
+svg { --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781; --grid: #e1e0d9;
+      --axis: #c3c2b7; --s1: #2a78d6; --s2: #eb6834; --bad: #d03b3b; }
+@media (prefers-color-scheme: dark) {
+  svg { --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781; --grid: #2c2c2a;
+        --axis: #383835; --s1: #3987e5; --s2: #d95926; --bad: #d03b3b; }
+}
+.bg { fill: var(--surface); } text { font: 12px system-ui, -apple-system, sans-serif; fill: var(--ink2); }
+.title { font-size: 14px; font-weight: 600; fill: var(--ink); } .h1 { font-size: 16px; font-weight: 600; fill: var(--ink); }
+.tick { fill: var(--muted); font-size: 11px; } .grid { stroke: var(--grid); stroke-width: 1; }
+.axis { stroke: var(--axis); stroke-width: 1; } .slow { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
+.copy { fill: var(--s1); fill-opacity: 0.55; stroke: var(--surface); stroke-width: 1; }
+.median { fill: var(--s2); stroke: var(--surface); stroke-width: 2; } .mline { stroke: var(--s2); stroke-width: 2; fill: none; }
+.none { stroke: var(--bad); stroke-width: 2; }
+</style>
+<rect class="bg" width="1140" height="488"/>
+<text class="h1" x="16" y="24">Time to first answer (ms, log scale) against the achieved load</text>
+<text x="16" y="44">full run, 5 series of 10 copies per step; cross: no answer</text>
+<circle class="copy" cx="890" cy="20" r="4"/><text x="900" y="24">a copy</text>
+<path class="median" d="M970,14 L976,20 L970,26 L964,20 Z"/><text x="982" y="24">median of a step</text>
+<text class="title" x="56" y="88">Load in the restore VM: CPU</text>
+<line class="grid" x1="56" x2="356" y1="424.0" y2="424.0"/>
+<text class="tick" x="50" y="428.0" text-anchor="end">100</text>
+<line class="grid" x1="56" x2="356" y1="327.1" y2="327.1"/>
+<text class="tick" x="50" y="331.1" text-anchor="end">300</text>
+<line class="grid" x1="56" x2="356" y1="220.9" y2="220.9"/>
+<text class="tick" x="50" y="224.9" text-anchor="end">1k</text>
+<line class="grid" x1="56" x2="356" y1="124.0" y2="124.0"/>
+<text class="tick" x="50" y="128.0" text-anchor="end">3k</text>
+<line class="axis" x1="56.0" x2="56.0" y1="424" y2="428"/>
+<text class="tick" x="56.0" y="441" text-anchor="middle">0</text>
+<line class="axis" x1="129.2" x2="129.2" y1="424" y2="428"/>
+<text class="tick" x="129.2" y="441" text-anchor="middle">1</text>
+<line class="axis" x1="202.4" x2="202.4" y1="424" y2="428"/>
+<text class="tick" x="202.4" y="441" text-anchor="middle">2</text>
+<line class="axis" x1="275.5" x2="275.5" y1="424" y2="428"/>
+<text class="tick" x="275.5" y="441" text-anchor="middle">3</text>
+<line class="axis" x1="348.7" x2="348.7" y1="424" y2="428"/>
+<text class="tick" x="348.7" y="441" text-anchor="middle">4</text>
+<line class="axis" x1="56" x2="356" y1="424" y2="424"/>
+<line class="slow" x1="56" x2="356" y1="220.9" y2="220.9"/>
+<text class="tick" x="60" y="216.9">slow: 1000 ms</text>
+<text class="tick" x="60" y="117.0">no answer</text>
+<text x="206.0" y="464" text-anchor="middle">busy vCPUs achieved in the restore VM (load and other work)</text>
+<circle class="copy" data-copy="cpu-3/1/1" cx="273.7" cy="348.7" r="4"><title>cpu-3 rep 1 copy 1: achieved 2.98, 235 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/1/2" cx="273.7" cy="346.6" r="4"><title>cpu-3 rep 1 copy 2: achieved 2.98, 240 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/1/3" cx="273.7" cy="350.8" r="4"><title>cpu-3 rep 1 copy 3: achieved 2.98, 229 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/1/4" cx="273.7" cy="359.8" r="4"><title>cpu-3 rep 1 copy 4: achieved 2.98, 207 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/1/5" cx="273.7" cy="342.9" r="4"><title>cpu-3 rep 1 copy 5: achieved 2.98, 251 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/1/6" cx="273.7" cy="359.7" r="4"><title>cpu-3 rep 1 copy 6: achieved 2.98, 207 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/1/7" cx="273.7" cy="357.3" r="4"><title>cpu-3 rep 1 copy 7: achieved 2.98, 213 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/1/8" cx="273.7" cy="341.6" r="4"><title>cpu-3 rep 1 copy 8: achieved 2.98, 255 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/1/9" cx="273.7" cy="361.7" r="4"><title>cpu-3 rep 1 copy 9: achieved 2.98, 203 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/1/10" cx="273.7" cy="366.0" r="4"><title>cpu-3 rep 1 copy 10: achieved 2.98, 193 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/1" cx="202.0" cy="351.5" r="4"><title>cpu-2 rep 1 copy 1: achieved 2.00, 227 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/2" cx="202.0" cy="369.0" r="4"><title>cpu-2 rep 1 copy 2: achieved 2.00, 187 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/3" cx="202.0" cy="354.9" r="4"><title>cpu-2 rep 1 copy 3: achieved 2.00, 219 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/4" cx="202.0" cy="368.0" r="4"><title>cpu-2 rep 1 copy 4: achieved 2.00, 189 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/5" cx="202.0" cy="371.0" r="4"><title>cpu-2 rep 1 copy 5: achieved 2.00, 182 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/6" cx="202.0" cy="366.8" r="4"><title>cpu-2 rep 1 copy 6: achieved 2.00, 191 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/7" cx="202.0" cy="362.9" r="4"><title>cpu-2 rep 1 copy 7: achieved 2.00, 200 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/8" cx="202.0" cy="362.7" r="4"><title>cpu-2 rep 1 copy 8: achieved 2.00, 200 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/9" cx="202.0" cy="353.0" r="4"><title>cpu-2 rep 1 copy 9: achieved 2.00, 224 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/1/10" cx="202.0" cy="366.3" r="4"><title>cpu-2 rep 1 copy 10: achieved 2.00, 192 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/1" cx="129.4" cy="401.7" r="4"><title>cpu-1 rep 1 copy 1: achieved 1.00, 129 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/2" cx="129.4" cy="348.9" r="4"><title>cpu-1 rep 1 copy 2: achieved 1.00, 234 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/3" cx="129.4" cy="369.8" r="4"><title>cpu-1 rep 1 copy 3: achieved 1.00, 185 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/4" cx="129.4" cy="375.6" r="4"><title>cpu-1 rep 1 copy 4: achieved 1.00, 173 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/5" cx="129.4" cy="369.1" r="4"><title>cpu-1 rep 1 copy 5: achieved 1.00, 186 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/6" cx="129.4" cy="370.3" r="4"><title>cpu-1 rep 1 copy 6: achieved 1.00, 184 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/7" cx="129.4" cy="329.4" r="4"><title>cpu-1 rep 1 copy 7: achieved 1.00, 292 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/8" cx="129.4" cy="395.9" r="4"><title>cpu-1 rep 1 copy 8: achieved 1.00, 138 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/9" cx="129.4" cy="371.8" r="4"><title>cpu-1 rep 1 copy 9: achieved 1.00, 181 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/1/10" cx="129.4" cy="370.0" r="4"><title>cpu-1 rep 1 copy 10: achieved 1.00, 184 ms</title></circle>
+<circle class="copy" data-copy="none/1/1" cx="56.4" cy="375.1" r="4"><title>none rep 1 copy 1: achieved 0.01, 174 ms</title></circle>
+<circle class="copy" data-copy="none/1/2" cx="56.4" cy="348.2" r="4"><title>none rep 1 copy 2: achieved 0.01, 236 ms</title></circle>
+<circle class="copy" data-copy="none/1/3" cx="56.4" cy="367.2" r="4"><title>none rep 1 copy 3: achieved 0.01, 190 ms</title></circle>
+<circle class="copy" data-copy="none/1/4" cx="56.4" cy="393.1" r="4"><title>none rep 1 copy 4: achieved 0.01, 142 ms</title></circle>
+<circle class="copy" data-copy="none/1/5" cx="56.4" cy="364.1" r="4"><title>none rep 1 copy 5: achieved 0.01, 197 ms</title></circle>
+<circle class="copy" data-copy="none/1/6" cx="56.4" cy="372.8" r="4"><title>none rep 1 copy 6: achieved 0.01, 179 ms</title></circle>
+<circle class="copy" data-copy="none/1/7" cx="56.4" cy="366.7" r="4"><title>none rep 1 copy 7: achieved 0.01, 191 ms</title></circle>
+<circle class="copy" data-copy="none/1/8" cx="56.4" cy="366.7" r="4"><title>none rep 1 copy 8: achieved 0.01, 191 ms</title></circle>
+<circle class="copy" data-copy="none/1/9" cx="56.4" cy="363.6" r="4"><title>none rep 1 copy 9: achieved 0.01, 198 ms</title></circle>
+<circle class="copy" data-copy="none/1/10" cx="56.4" cy="365.8" r="4"><title>none rep 1 copy 10: achieved 0.01, 194 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/1" cx="328.0" cy="280.1" r="4"><title>cpu-4 rep 1 copy 1: achieved 3.72, 511 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/2" cx="328.0" cy="317.8" r="4"><title>cpu-4 rep 1 copy 2: achieved 3.72, 333 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/3" cx="328.0" cy="300.1" r="4"><title>cpu-4 rep 1 copy 3: achieved 3.72, 407 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/4" cx="328.0" cy="291.5" r="4"><title>cpu-4 rep 1 copy 4: achieved 3.72, 449 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/5" cx="328.0" cy="318.3" r="4"><title>cpu-4 rep 1 copy 5: achieved 3.72, 331 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/6" cx="328.0" cy="282.5" r="4"><title>cpu-4 rep 1 copy 6: achieved 3.72, 498 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/7" cx="328.0" cy="284.5" r="4"><title>cpu-4 rep 1 copy 7: achieved 3.72, 486 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/8" cx="328.0" cy="295.9" r="4"><title>cpu-4 rep 1 copy 8: achieved 3.72, 427 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/9" cx="328.0" cy="291.7" r="4"><title>cpu-4 rep 1 copy 9: achieved 3.72, 448 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/10" cx="328.0" cy="290.5" r="4"><title>cpu-4 rep 1 copy 10: achieved 3.72, 454 ms</title></circle>
+<circle class="copy" data-copy="none/2/1" cx="56.2" cy="356.6" r="4"><title>none rep 2 copy 1: achieved 0.00, 215 ms</title></circle>
+<circle class="copy" data-copy="none/2/2" cx="56.2" cy="366.4" r="4"><title>none rep 2 copy 2: achieved 0.00, 192 ms</title></circle>
+<circle class="copy" data-copy="none/2/3" cx="56.2" cy="349.0" r="4"><title>none rep 2 copy 3: achieved 0.00, 234 ms</title></circle>
+<circle class="copy" data-copy="none/2/4" cx="56.2" cy="358.3" r="4"><title>none rep 2 copy 4: achieved 0.00, 211 ms</title></circle>
+<circle class="copy" data-copy="none/2/5" cx="56.2" cy="324.6" r="4"><title>none rep 2 copy 5: achieved 0.00, 309 ms</title></circle>
+<circle class="copy" data-copy="none/2/6" cx="56.2" cy="373.3" r="4"><title>none rep 2 copy 6: achieved 0.00, 178 ms</title></circle>
+<circle class="copy" data-copy="none/2/7" cx="56.2" cy="372.4" r="4"><title>none rep 2 copy 7: achieved 0.00, 180 ms</title></circle>
+<circle class="copy" data-copy="none/2/8" cx="56.2" cy="344.2" r="4"><title>none rep 2 copy 8: achieved 0.00, 247 ms</title></circle>
+<circle class="copy" data-copy="none/2/9" cx="56.2" cy="389.9" r="4"><title>none rep 2 copy 9: achieved 0.00, 147 ms</title></circle>
+<circle class="copy" data-copy="none/2/10" cx="56.2" cy="349.7" r="4"><title>none rep 2 copy 10: achieved 0.00, 232 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/1" cx="202.2" cy="339.3" r="4"><title>cpu-2 rep 2 copy 1: achieved 2.00, 261 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/2" cx="202.2" cy="339.2" r="4"><title>cpu-2 rep 2 copy 2: achieved 2.00, 262 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/3" cx="202.2" cy="370.5" r="4"><title>cpu-2 rep 2 copy 3: achieved 2.00, 183 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/4" cx="202.2" cy="341.3" r="4"><title>cpu-2 rep 2 copy 4: achieved 2.00, 255 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/5" cx="202.2" cy="373.7" r="4"><title>cpu-2 rep 2 copy 5: achieved 2.00, 177 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/6" cx="202.2" cy="362.1" r="4"><title>cpu-2 rep 2 copy 6: achieved 2.00, 202 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/7" cx="202.2" cy="342.8" r="4"><title>cpu-2 rep 2 copy 7: achieved 2.00, 251 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/8" cx="202.2" cy="372.8" r="4"><title>cpu-2 rep 2 copy 8: achieved 2.00, 179 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/9" cx="202.2" cy="369.2" r="4"><title>cpu-2 rep 2 copy 9: achieved 2.00, 186 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/2/10" cx="202.2" cy="342.3" r="4"><title>cpu-2 rep 2 copy 10: achieved 2.00, 252 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/1" cx="328.2" cy="286.8" r="4"><title>cpu-4 rep 2 copy 1: achieved 3.72, 474 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/2" cx="328.2" cy="283.2" r="4"><title>cpu-4 rep 2 copy 2: achieved 3.72, 493 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/3" cx="328.2" cy="277.9" r="4"><title>cpu-4 rep 2 copy 3: achieved 3.72, 524 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/4" cx="328.2" cy="291.1" r="4"><title>cpu-4 rep 2 copy 4: achieved 3.72, 451 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/5" cx="328.2" cy="299.9" r="4"><title>cpu-4 rep 2 copy 5: achieved 3.72, 408 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/6" cx="328.2" cy="274.6" r="4"><title>cpu-4 rep 2 copy 6: achieved 3.72, 544 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/7" cx="328.2" cy="274.2" r="4"><title>cpu-4 rep 2 copy 7: achieved 3.72, 546 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/8" cx="328.2" cy="295.6" r="4"><title>cpu-4 rep 2 copy 8: achieved 3.72, 429 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/9" cx="328.2" cy="280.2" r="4"><title>cpu-4 rep 2 copy 9: achieved 3.72, 510 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/10" cx="328.2" cy="277.3" r="4"><title>cpu-4 rep 2 copy 10: achieved 3.72, 527 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/1" cx="273.4" cy="376.8" r="4"><title>cpu-3 rep 2 copy 1: achieved 2.97, 171 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/2" cx="273.4" cy="358.9" r="4"><title>cpu-3 rep 2 copy 2: achieved 2.97, 209 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/3" cx="273.4" cy="336.7" r="4"><title>cpu-3 rep 2 copy 3: achieved 2.97, 269 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/4" cx="273.4" cy="337.3" r="4"><title>cpu-3 rep 2 copy 4: achieved 2.97, 267 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/5" cx="273.4" cy="348.0" r="4"><title>cpu-3 rep 2 copy 5: achieved 2.97, 237 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/6" cx="273.4" cy="356.3" r="4"><title>cpu-3 rep 2 copy 6: achieved 2.97, 215 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/7" cx="273.4" cy="333.2" r="4"><title>cpu-3 rep 2 copy 7: achieved 2.97, 280 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/8" cx="273.4" cy="324.1" r="4"><title>cpu-3 rep 2 copy 8: achieved 2.97, 310 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/9" cx="273.4" cy="343.8" r="4"><title>cpu-3 rep 2 copy 9: achieved 2.97, 248 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/2/10" cx="273.4" cy="331.2" r="4"><title>cpu-3 rep 2 copy 10: achieved 2.97, 286 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/1" cx="129.4" cy="365.8" r="4"><title>cpu-1 rep 2 copy 1: achieved 1.00, 193 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/2" cx="129.4" cy="368.1" r="4"><title>cpu-1 rep 2 copy 2: achieved 1.00, 188 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/3" cx="129.4" cy="327.8" r="4"><title>cpu-1 rep 2 copy 3: achieved 1.00, 298 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/4" cx="129.4" cy="338.9" r="4"><title>cpu-1 rep 2 copy 4: achieved 1.00, 262 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/5" cx="129.4" cy="368.6" r="4"><title>cpu-1 rep 2 copy 5: achieved 1.00, 187 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/6" cx="129.4" cy="372.2" r="4"><title>cpu-1 rep 2 copy 6: achieved 1.00, 180 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/7" cx="129.4" cy="344.3" r="4"><title>cpu-1 rep 2 copy 7: achieved 1.00, 247 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/8" cx="129.4" cy="365.8" r="4"><title>cpu-1 rep 2 copy 8: achieved 1.00, 193 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/9" cx="129.4" cy="370.0" r="4"><title>cpu-1 rep 2 copy 9: achieved 1.00, 184 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/2/10" cx="129.4" cy="374.9" r="4"><title>cpu-1 rep 2 copy 10: achieved 1.00, 174 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/1" cx="202.0" cy="374.3" r="4"><title>cpu-2 rep 3 copy 1: achieved 2.00, 176 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/2" cx="202.0" cy="338.4" r="4"><title>cpu-2 rep 3 copy 2: achieved 2.00, 264 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/3" cx="202.0" cy="374.1" r="4"><title>cpu-2 rep 3 copy 3: achieved 2.00, 176 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/4" cx="202.0" cy="360.6" r="4"><title>cpu-2 rep 3 copy 4: achieved 2.00, 205 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/5" cx="202.0" cy="366.8" r="4"><title>cpu-2 rep 3 copy 5: achieved 2.00, 191 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/6" cx="202.0" cy="339.3" r="4"><title>cpu-2 rep 3 copy 6: achieved 2.00, 261 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/7" cx="202.0" cy="342.0" r="4"><title>cpu-2 rep 3 copy 7: achieved 2.00, 253 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/8" cx="202.0" cy="340.1" r="4"><title>cpu-2 rep 3 copy 8: achieved 2.00, 259 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/9" cx="202.0" cy="343.8" r="4"><title>cpu-2 rep 3 copy 9: achieved 2.00, 248 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/3/10" cx="202.0" cy="340.6" r="4"><title>cpu-2 rep 3 copy 10: achieved 2.00, 257 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/1" cx="129.4" cy="365.5" r="4"><title>cpu-1 rep 3 copy 1: achieved 1.00, 194 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/2" cx="129.4" cy="346.2" r="4"><title>cpu-1 rep 3 copy 2: achieved 1.00, 242 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/3" cx="129.4" cy="369.4" r="4"><title>cpu-1 rep 3 copy 3: achieved 1.00, 186 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/4" cx="129.4" cy="364.0" r="4"><title>cpu-1 rep 3 copy 4: achieved 1.00, 198 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/5" cx="129.4" cy="374.1" r="4"><title>cpu-1 rep 3 copy 5: achieved 1.00, 176 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/6" cx="129.4" cy="373.0" r="4"><title>cpu-1 rep 3 copy 6: achieved 1.00, 178 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/7" cx="129.4" cy="359.3" r="4"><title>cpu-1 rep 3 copy 7: achieved 1.00, 208 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/8" cx="129.4" cy="346.8" r="4"><title>cpu-1 rep 3 copy 8: achieved 1.00, 240 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/9" cx="129.4" cy="348.3" r="4"><title>cpu-1 rep 3 copy 9: achieved 1.00, 236 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/3/10" cx="129.4" cy="348.2" r="4"><title>cpu-1 rep 3 copy 10: achieved 1.00, 236 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/1" cx="328.7" cy="295.0" r="4"><title>cpu-4 rep 3 copy 1: achieved 3.73, 432 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/2" cx="328.7" cy="289.2" r="4"><title>cpu-4 rep 3 copy 2: achieved 3.73, 461 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/3" cx="328.7" cy="291.3" r="4"><title>cpu-4 rep 3 copy 3: achieved 3.73, 450 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/4" cx="328.7" cy="309.5" r="4"><title>cpu-4 rep 3 copy 4: achieved 3.73, 366 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/5" cx="328.7" cy="282.4" r="4"><title>cpu-4 rep 3 copy 5: achieved 3.73, 498 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/6" cx="328.7" cy="276.4" r="4"><title>cpu-4 rep 3 copy 6: achieved 3.73, 533 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/7" cx="328.7" cy="289.7" r="4"><title>cpu-4 rep 3 copy 7: achieved 3.73, 458 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/8" cx="328.7" cy="329.4" r="4"><title>cpu-4 rep 3 copy 8: achieved 3.73, 292 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/9" cx="328.7" cy="336.6" r="4"><title>cpu-4 rep 3 copy 9: achieved 3.73, 269 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/10" cx="328.7" cy="329.8" r="4"><title>cpu-4 rep 3 copy 10: achieved 3.73, 291 ms</title></circle>
+<circle class="copy" data-copy="none/3/1" cx="56.7" cy="342.1" r="4"><title>none rep 3 copy 1: achieved 0.01, 253 ms</title></circle>
+<circle class="copy" data-copy="none/3/2" cx="56.7" cy="372.7" r="4"><title>none rep 3 copy 2: achieved 0.01, 179 ms</title></circle>
+<circle class="copy" data-copy="none/3/3" cx="56.7" cy="342.9" r="4"><title>none rep 3 copy 3: achieved 0.01, 251 ms</title></circle>
+<circle class="copy" data-copy="none/3/4" cx="56.7" cy="366.3" r="4"><title>none rep 3 copy 4: achieved 0.01, 192 ms</title></circle>
+<circle class="copy" data-copy="none/3/5" cx="56.7" cy="363.3" r="4"><title>none rep 3 copy 5: achieved 0.01, 199 ms</title></circle>
+<circle class="copy" data-copy="none/3/6" cx="56.7" cy="367.8" r="4"><title>none rep 3 copy 6: achieved 0.01, 189 ms</title></circle>
+<circle class="copy" data-copy="none/3/7" cx="56.7" cy="358.7" r="4"><title>none rep 3 copy 7: achieved 0.01, 210 ms</title></circle>
+<circle class="copy" data-copy="none/3/8" cx="56.7" cy="339.2" r="4"><title>none rep 3 copy 8: achieved 0.01, 262 ms</title></circle>
+<circle class="copy" data-copy="none/3/9" cx="56.7" cy="373.0" r="4"><title>none rep 3 copy 9: achieved 0.01, 178 ms</title></circle>
+<circle class="copy" data-copy="none/3/10" cx="56.7" cy="350.8" r="4"><title>none rep 3 copy 10: achieved 0.01, 229 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/1" cx="273.4" cy="364.6" r="4"><title>cpu-3 rep 3 copy 1: achieved 2.97, 196 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/2" cx="273.4" cy="335.9" r="4"><title>cpu-3 rep 3 copy 2: achieved 2.97, 272 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/3" cx="273.4" cy="356.8" r="4"><title>cpu-3 rep 3 copy 3: achieved 2.97, 214 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/4" cx="273.4" cy="328.2" r="4"><title>cpu-3 rep 3 copy 4: achieved 2.97, 296 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/5" cx="273.4" cy="340.3" r="4"><title>cpu-3 rep 3 copy 5: achieved 2.97, 258 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/6" cx="273.4" cy="345.9" r="4"><title>cpu-3 rep 3 copy 6: achieved 2.97, 242 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/7" cx="273.4" cy="355.5" r="4"><title>cpu-3 rep 3 copy 7: achieved 2.97, 217 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/8" cx="273.4" cy="325.0" r="4"><title>cpu-3 rep 3 copy 8: achieved 2.97, 307 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/9" cx="273.4" cy="352.3" r="4"><title>cpu-3 rep 3 copy 9: achieved 2.97, 225 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/3/10" cx="273.4" cy="355.1" r="4"><title>cpu-3 rep 3 copy 10: achieved 2.97, 219 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/1" cx="273.3" cy="342.5" r="4"><title>cpu-3 rep 4 copy 1: achieved 2.97, 252 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/2" cx="273.3" cy="332.8" r="4"><title>cpu-3 rep 4 copy 2: achieved 2.97, 281 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/3" cx="273.3" cy="362.1" r="4"><title>cpu-3 rep 4 copy 3: achieved 2.97, 202 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/4" cx="273.3" cy="355.8" r="4"><title>cpu-3 rep 4 copy 4: achieved 2.97, 217 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/5" cx="273.3" cy="342.0" r="4"><title>cpu-3 rep 4 copy 5: achieved 2.97, 254 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/6" cx="273.3" cy="339.1" r="4"><title>cpu-3 rep 4 copy 6: achieved 2.97, 262 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/7" cx="273.3" cy="347.4" r="4"><title>cpu-3 rep 4 copy 7: achieved 2.97, 238 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/8" cx="273.3" cy="351.1" r="4"><title>cpu-3 rep 4 copy 8: achieved 2.97, 229 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/9" cx="273.3" cy="351.9" r="4"><title>cpu-3 rep 4 copy 9: achieved 2.97, 227 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/4/10" cx="273.3" cy="340.5" r="4"><title>cpu-3 rep 4 copy 10: achieved 2.97, 258 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/1" cx="202.2" cy="346.2" r="4"><title>cpu-2 rep 4 copy 1: achieved 2.00, 241 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/2" cx="202.2" cy="389.3" r="4"><title>cpu-2 rep 4 copy 2: achieved 2.00, 148 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/3" cx="202.2" cy="366.8" r="4"><title>cpu-2 rep 4 copy 3: achieved 2.00, 191 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/4" cx="202.2" cy="345.4" r="4"><title>cpu-2 rep 4 copy 4: achieved 2.00, 244 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/5" cx="202.2" cy="362.3" r="4"><title>cpu-2 rep 4 copy 5: achieved 2.00, 201 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/6" cx="202.2" cy="345.2" r="4"><title>cpu-2 rep 4 copy 6: achieved 2.00, 244 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/7" cx="202.2" cy="372.3" r="4"><title>cpu-2 rep 4 copy 7: achieved 2.00, 180 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/8" cx="202.2" cy="357.4" r="4"><title>cpu-2 rep 4 copy 8: achieved 2.00, 213 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/9" cx="202.2" cy="342.8" r="4"><title>cpu-2 rep 4 copy 9: achieved 2.00, 251 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/4/10" cx="202.2" cy="373.7" r="4"><title>cpu-2 rep 4 copy 10: achieved 2.00, 177 ms</title></circle>
+<circle class="copy" data-copy="none/4/1" cx="56.5" cy="361.6" r="4"><title>none rep 4 copy 1: achieved 0.01, 203 ms</title></circle>
+<circle class="copy" data-copy="none/4/2" cx="56.5" cy="367.3" r="4"><title>none rep 4 copy 2: achieved 0.01, 190 ms</title></circle>
+<circle class="copy" data-copy="none/4/3" cx="56.5" cy="362.7" r="4"><title>none rep 4 copy 3: achieved 0.01, 200 ms</title></circle>
+<circle class="copy" data-copy="none/4/4" cx="56.5" cy="381.6" r="4"><title>none rep 4 copy 4: achieved 0.01, 162 ms</title></circle>
+<circle class="copy" data-copy="none/4/5" cx="56.5" cy="344.2" r="4"><title>none rep 4 copy 5: achieved 0.01, 247 ms</title></circle>
+<circle class="copy" data-copy="none/4/6" cx="56.5" cy="358.4" r="4"><title>none rep 4 copy 6: achieved 0.01, 210 ms</title></circle>
+<circle class="copy" data-copy="none/4/7" cx="56.5" cy="338.6" r="4"><title>none rep 4 copy 7: achieved 0.01, 263 ms</title></circle>
+<circle class="copy" data-copy="none/4/8" cx="56.5" cy="339.9" r="4"><title>none rep 4 copy 8: achieved 0.01, 259 ms</title></circle>
+<circle class="copy" data-copy="none/4/9" cx="56.5" cy="320.9" r="4"><title>none rep 4 copy 9: achieved 0.01, 322 ms</title></circle>
+<circle class="copy" data-copy="none/4/10" cx="56.5" cy="372.1" r="4"><title>none rep 4 copy 10: achieved 0.01, 180 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/1" cx="129.2" cy="372.7" r="4"><title>cpu-1 rep 4 copy 1: achieved 1.00, 179 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/2" cx="129.2" cy="359.6" r="4"><title>cpu-1 rep 4 copy 2: achieved 1.00, 208 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/3" cx="129.2" cy="341.7" r="4"><title>cpu-1 rep 4 copy 3: achieved 1.00, 254 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/4" cx="129.2" cy="343.3" r="4"><title>cpu-1 rep 4 copy 4: achieved 1.00, 250 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/5" cx="129.2" cy="342.1" r="4"><title>cpu-1 rep 4 copy 5: achieved 1.00, 253 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/6" cx="129.2" cy="361.0" r="4"><title>cpu-1 rep 4 copy 6: achieved 1.00, 204 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/7" cx="129.2" cy="344.9" r="4"><title>cpu-1 rep 4 copy 7: achieved 1.00, 245 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/8" cx="129.2" cy="369.5" r="4"><title>cpu-1 rep 4 copy 8: achieved 1.00, 185 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/9" cx="129.2" cy="371.0" r="4"><title>cpu-1 rep 4 copy 9: achieved 1.00, 182 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/4/10" cx="129.2" cy="370.3" r="4"><title>cpu-1 rep 4 copy 10: achieved 1.00, 184 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/1" cx="328.1" cy="277.1" r="4"><title>cpu-4 rep 4 copy 1: achieved 3.72, 529 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/2" cx="328.1" cy="290.0" r="4"><title>cpu-4 rep 4 copy 2: achieved 3.72, 457 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/3" cx="328.1" cy="286.3" r="4"><title>cpu-4 rep 4 copy 3: achieved 3.72, 476 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/4" cx="328.1" cy="285.1" r="4"><title>cpu-4 rep 4 copy 4: achieved 3.72, 483 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/5" cx="328.1" cy="311.2" r="4"><title>cpu-4 rep 4 copy 5: achieved 3.72, 359 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/6" cx="328.1" cy="316.3" r="4"><title>cpu-4 rep 4 copy 6: achieved 3.72, 339 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/7" cx="328.1" cy="320.3" r="4"><title>cpu-4 rep 4 copy 7: achieved 3.72, 324 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/8" cx="328.1" cy="279.2" r="4"><title>cpu-4 rep 4 copy 8: achieved 3.72, 516 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/9" cx="328.1" cy="297.0" r="4"><title>cpu-4 rep 4 copy 9: achieved 3.72, 422 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/10" cx="328.1" cy="326.8" r="4"><title>cpu-4 rep 4 copy 10: achieved 3.72, 301 ms</title></circle>
+<circle class="copy" data-copy="none/5/1" cx="56.7" cy="343.2" r="4"><title>none rep 5 copy 1: achieved 0.01, 250 ms</title></circle>
+<circle class="copy" data-copy="none/5/2" cx="56.7" cy="361.7" r="4"><title>none rep 5 copy 2: achieved 0.01, 203 ms</title></circle>
+<circle class="copy" data-copy="none/5/3" cx="56.7" cy="361.0" r="4"><title>none rep 5 copy 3: achieved 0.01, 204 ms</title></circle>
+<circle class="copy" data-copy="none/5/4" cx="56.7" cy="343.0" r="4"><title>none rep 5 copy 4: achieved 0.01, 250 ms</title></circle>
+<circle class="copy" data-copy="none/5/5" cx="56.7" cy="355.8" r="4"><title>none rep 5 copy 5: achieved 0.01, 217 ms</title></circle>
+<circle class="copy" data-copy="none/5/6" cx="56.7" cy="359.7" r="4"><title>none rep 5 copy 6: achieved 0.01, 207 ms</title></circle>
+<circle class="copy" data-copy="none/5/7" cx="56.7" cy="342.4" r="4"><title>none rep 5 copy 7: achieved 0.01, 252 ms</title></circle>
+<circle class="copy" data-copy="none/5/8" cx="56.7" cy="360.1" r="4"><title>none rep 5 copy 8: achieved 0.01, 206 ms</title></circle>
+<circle class="copy" data-copy="none/5/9" cx="56.7" cy="387.8" r="4"><title>none rep 5 copy 9: achieved 0.01, 151 ms</title></circle>
+<circle class="copy" data-copy="none/5/10" cx="56.7" cy="340.7" r="4"><title>none rep 5 copy 10: achieved 0.01, 257 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/1" cx="129.4" cy="368.6" r="4"><title>cpu-1 rep 5 copy 1: achieved 1.00, 187 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/2" cx="129.4" cy="344.5" r="4"><title>cpu-1 rep 5 copy 2: achieved 1.00, 246 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/3" cx="129.4" cy="365.0" r="4"><title>cpu-1 rep 5 copy 3: achieved 1.00, 195 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/4" cx="129.4" cy="367.0" r="4"><title>cpu-1 rep 5 copy 4: achieved 1.00, 191 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/5" cx="129.4" cy="340.9" r="4"><title>cpu-1 rep 5 copy 5: achieved 1.00, 256 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/6" cx="129.4" cy="363.3" r="4"><title>cpu-1 rep 5 copy 6: achieved 1.00, 199 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/7" cx="129.4" cy="341.4" r="4"><title>cpu-1 rep 5 copy 7: achieved 1.00, 255 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/8" cx="129.4" cy="335.7" r="4"><title>cpu-1 rep 5 copy 8: achieved 1.00, 272 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/9" cx="129.4" cy="341.8" r="4"><title>cpu-1 rep 5 copy 9: achieved 1.00, 254 ms</title></circle>
+<circle class="copy" data-copy="cpu-1/5/10" cx="129.4" cy="359.2" r="4"><title>cpu-1 rep 5 copy 10: achieved 1.00, 208 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/1" cx="327.9" cy="286.7" r="4"><title>cpu-4 rep 5 copy 1: achieved 3.72, 474 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/2" cx="327.9" cy="285.1" r="4"><title>cpu-4 rep 5 copy 2: achieved 3.72, 483 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/3" cx="327.9" cy="274.2" r="4"><title>cpu-4 rep 5 copy 3: achieved 3.72, 546 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/4" cx="327.9" cy="312.7" r="4"><title>cpu-4 rep 5 copy 4: achieved 3.72, 353 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/5" cx="327.9" cy="294.2" r="4"><title>cpu-4 rep 5 copy 5: achieved 3.72, 435 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/6" cx="327.9" cy="302.3" r="4"><title>cpu-4 rep 5 copy 6: achieved 3.72, 397 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/7" cx="327.9" cy="308.1" r="4"><title>cpu-4 rep 5 copy 7: achieved 3.72, 372 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/8" cx="327.9" cy="289.3" r="4"><title>cpu-4 rep 5 copy 8: achieved 3.72, 461 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/9" cx="327.9" cy="281.5" r="4"><title>cpu-4 rep 5 copy 9: achieved 3.72, 503 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/10" cx="327.9" cy="294.5" r="4"><title>cpu-4 rep 5 copy 10: achieved 3.72, 434 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/1" cx="273.2" cy="341.5" r="4"><title>cpu-3 rep 5 copy 1: achieved 2.97, 255 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/2" cx="273.2" cy="319.6" r="4"><title>cpu-3 rep 5 copy 2: achieved 2.97, 327 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/3" cx="273.2" cy="349.9" r="4"><title>cpu-3 rep 5 copy 3: achieved 2.97, 232 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/4" cx="273.2" cy="344.4" r="4"><title>cpu-3 rep 5 copy 4: achieved 2.97, 247 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/5" cx="273.2" cy="335.1" r="4"><title>cpu-3 rep 5 copy 5: achieved 2.97, 274 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/6" cx="273.2" cy="330.4" r="4"><title>cpu-3 rep 5 copy 6: achieved 2.97, 289 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/7" cx="273.2" cy="338.8" r="4"><title>cpu-3 rep 5 copy 7: achieved 2.97, 263 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/8" cx="273.2" cy="379.6" r="4"><title>cpu-3 rep 5 copy 8: achieved 2.97, 165 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/9" cx="273.2" cy="343.0" r="4"><title>cpu-3 rep 5 copy 9: achieved 2.97, 250 ms</title></circle>
+<circle class="copy" data-copy="cpu-3/5/10" cx="273.2" cy="334.6" r="4"><title>cpu-3 rep 5 copy 10: achieved 2.97, 276 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/1" cx="202.1" cy="364.3" r="4"><title>cpu-2 rep 5 copy 1: achieved 2.00, 197 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/2" cx="202.1" cy="357.9" r="4"><title>cpu-2 rep 5 copy 2: achieved 2.00, 212 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/3" cx="202.1" cy="336.9" r="4"><title>cpu-2 rep 5 copy 3: achieved 2.00, 269 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/4" cx="202.1" cy="350.3" r="4"><title>cpu-2 rep 5 copy 4: achieved 2.00, 231 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/5" cx="202.1" cy="367.8" r="4"><title>cpu-2 rep 5 copy 5: achieved 2.00, 189 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/6" cx="202.1" cy="346.3" r="4"><title>cpu-2 rep 5 copy 6: achieved 2.00, 241 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/7" cx="202.1" cy="369.1" r="4"><title>cpu-2 rep 5 copy 7: achieved 2.00, 186 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/8" cx="202.1" cy="333.6" r="4"><title>cpu-2 rep 5 copy 8: achieved 2.00, 279 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/9" cx="202.1" cy="346.8" r="4"><title>cpu-2 rep 5 copy 9: achieved 2.00, 240 ms</title></circle>
+<circle class="copy" data-copy="cpu-2/5/10" cx="202.1" cy="378.5" r="4"><title>cpu-2 rep 5 copy 10: achieved 2.00, 167 ms</title></circle>
+<polyline class="mline" points="56.5,361.3 129.4,365.2 202.1,359.2 273.4,345.1 328.1,290.8"/>
+<path class="median" data-step="none" d="M56.5,355.3 L62.5,361.3 L56.5,367.3 L50.5,361.3 Z"><title>none: median 204 ms over 50 copies at achieved 0.01</title></path>
+<path class="median" data-step="cpu-1" d="M129.4,359.2 L135.4,365.2 L129.4,371.2 L123.4,365.2 Z"><title>cpu-1: median 195 ms over 50 copies at achieved 1.00</title></path>
+<path class="median" data-step="cpu-2" d="M202.1,353.2 L208.1,359.2 L202.1,365.2 L196.1,359.2 Z"><title>cpu-2: median 208 ms over 50 copies at achieved 2.00</title></path>
+<path class="median" data-step="cpu-3" d="M273.4,339.1 L279.4,345.1 L273.4,351.1 L267.4,345.1 Z"><title>cpu-3: median 245 ms over 50 copies at achieved 2.97</title></path>
+<path class="median" data-step="cpu-4" d="M328.1,284.8 L334.1,290.8 L328.1,296.8 L322.1,290.8 Z"><title>cpu-4: median 453 ms over 50 copies at achieved 3.72</title></path>
+<text class="title" x="436" y="88">Load in the restore VM: memory</text>
+<line class="grid" x1="436" x2="736" y1="424.0" y2="424.0"/>
+<text class="tick" x="430" y="428.0" text-anchor="end">100</text>
+<line class="grid" x1="436" x2="736" y1="327.1" y2="327.1"/>
+<text class="tick" x="430" y="331.1" text-anchor="end">300</text>
+<line class="grid" x1="436" x2="736" y1="220.9" y2="220.9"/>
+<text class="tick" x="430" y="224.9" text-anchor="end">1k</text>
+<line class="grid" x1="436" x2="736" y1="124.0" y2="124.0"/>
+<text class="tick" x="430" y="128.0" text-anchor="end">3k</text>
+<line class="axis" x1="436.0" x2="436.0" y1="424" y2="428"/>
+<text class="tick" x="436.0" y="441" text-anchor="middle">0</text>
+<line class="axis" x1="502.1" x2="502.1" y1="424" y2="428"/>
+<text class="tick" x="502.1" y="441" text-anchor="middle">20</text>
+<line class="axis" x1="568.2" x2="568.2" y1="424" y2="428"/>
+<text class="tick" x="568.2" y="441" text-anchor="middle">40</text>
+<line class="axis" x1="634.3" x2="634.3" y1="424" y2="428"/>
+<text class="tick" x="634.3" y="441" text-anchor="middle">60</text>
+<line class="axis" x1="700.4" x2="700.4" y1="424" y2="428"/>
+<text class="tick" x="700.4" y="441" text-anchor="middle">80</text>
+<line class="axis" x1="436" x2="736" y1="424" y2="424"/>
+<line class="slow" x1="436" x2="736" y1="220.9" y2="220.9"/>
+<text class="tick" x="440" y="216.9">slow: 1000 ms</text>
+<text class="tick" x="440" y="117.0">no answer</text>
+<text x="586.0" y="464" text-anchor="middle">memory in use, % of the VM's (achieved)</text>
+<circle class="copy" data-copy="mem-80/1/1" cx="705.3" cy="368.7" r="4"><title>mem-80 rep 1 copy 1: achieved 81.48, 187 ms</title></circle>
+<circle class="copy" data-copy="mem-80/1/2" cx="705.3" cy="374.4" r="4"><title>mem-80 rep 1 copy 2: achieved 81.48, 175 ms</title></circle>
+<circle class="copy" data-copy="mem-80/1/3" cx="705.3" cy="374.5" r="4"><title>mem-80 rep 1 copy 3: achieved 81.48, 175 ms</title></circle>
+<circle class="copy" data-copy="mem-80/1/4" cx="705.3" cy="362.3" r="4"><title>mem-80 rep 1 copy 4: achieved 81.48, 201 ms</title></circle>
+<circle class="copy" data-copy="mem-80/1/5" cx="705.3" cy="375.0" r="4"><title>mem-80 rep 1 copy 5: achieved 81.48, 174 ms</title></circle>
+<circle class="copy" data-copy="mem-80/1/6" cx="705.3" cy="365.0" r="4"><title>mem-80 rep 1 copy 6: achieved 81.48, 195 ms</title></circle>
+<circle class="copy" data-copy="mem-80/1/7" cx="705.3" cy="374.1" r="4"><title>mem-80 rep 1 copy 7: achieved 81.48, 176 ms</title></circle>
+<circle class="copy" data-copy="mem-80/1/8" cx="705.3" cy="376.0" r="4"><title>mem-80 rep 1 copy 8: achieved 81.48, 172 ms</title></circle>
+<circle class="copy" data-copy="mem-80/1/9" cx="705.3" cy="365.3" r="4"><title>mem-80 rep 1 copy 9: achieved 81.48, 195 ms</title></circle>
+<circle class="copy" data-copy="mem-80/1/10" cx="705.3" cy="343.6" r="4"><title>mem-80 rep 1 copy 10: achieved 81.48, 249 ms</title></circle>
+<circle class="copy" data-copy="none/1/1" cx="477.8" cy="375.1" r="4"><title>none rep 1 copy 1: achieved 12.64, 174 ms</title></circle>
+<circle class="copy" data-copy="none/1/2" cx="477.8" cy="348.2" r="4"><title>none rep 1 copy 2: achieved 12.64, 236 ms</title></circle>
+<circle class="copy" data-copy="none/1/3" cx="477.8" cy="367.2" r="4"><title>none rep 1 copy 3: achieved 12.64, 190 ms</title></circle>
+<circle class="copy" data-copy="none/1/4" cx="477.8" cy="393.1" r="4"><title>none rep 1 copy 4: achieved 12.64, 142 ms</title></circle>
+<circle class="copy" data-copy="none/1/5" cx="477.8" cy="364.1" r="4"><title>none rep 1 copy 5: achieved 12.64, 197 ms</title></circle>
+<circle class="copy" data-copy="none/1/6" cx="477.8" cy="372.8" r="4"><title>none rep 1 copy 6: achieved 12.64, 179 ms</title></circle>
+<circle class="copy" data-copy="none/1/7" cx="477.8" cy="366.7" r="4"><title>none rep 1 copy 7: achieved 12.64, 191 ms</title></circle>
+<circle class="copy" data-copy="none/1/8" cx="477.8" cy="366.7" r="4"><title>none rep 1 copy 8: achieved 12.64, 191 ms</title></circle>
+<circle class="copy" data-copy="none/1/9" cx="477.8" cy="363.6" r="4"><title>none rep 1 copy 9: achieved 12.64, 198 ms</title></circle>
+<circle class="copy" data-copy="none/1/10" cx="477.8" cy="365.8" r="4"><title>none rep 1 copy 10: achieved 12.64, 194 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/1" cx="593.0" cy="369.7" r="4"><title>mem-40 rep 1 copy 1: achieved 47.51, 185 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/2" cx="593.0" cy="373.9" r="4"><title>mem-40 rep 1 copy 2: achieved 47.51, 176 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/3" cx="593.0" cy="358.3" r="4"><title>mem-40 rep 1 copy 3: achieved 47.51, 211 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/4" cx="593.0" cy="344.0" r="4"><title>mem-40 rep 1 copy 4: achieved 47.51, 248 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/5" cx="593.0" cy="371.6" r="4"><title>mem-40 rep 1 copy 5: achieved 47.51, 181 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/6" cx="593.0" cy="360.4" r="4"><title>mem-40 rep 1 copy 6: achieved 47.51, 206 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/7" cx="593.0" cy="364.4" r="4"><title>mem-40 rep 1 copy 7: achieved 47.51, 197 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/8" cx="593.0" cy="348.5" r="4"><title>mem-40 rep 1 copy 8: achieved 47.51, 235 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/9" cx="593.0" cy="366.8" r="4"><title>mem-40 rep 1 copy 9: achieved 47.51, 191 ms</title></circle>
+<circle class="copy" data-copy="mem-40/1/10" cx="593.0" cy="368.4" r="4"><title>mem-40 rep 1 copy 10: achieved 47.51, 188 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/1" cx="652.3" cy="364.5" r="4"><title>mem-60 rep 1 copy 1: achieved 65.43, 196 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/2" cx="652.3" cy="374.6" r="4"><title>mem-60 rep 1 copy 2: achieved 65.43, 175 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/3" cx="652.3" cy="340.2" r="4"><title>mem-60 rep 1 copy 3: achieved 65.43, 258 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/4" cx="652.3" cy="369.4" r="4"><title>mem-60 rep 1 copy 4: achieved 65.43, 186 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/5" cx="652.3" cy="362.0" r="4"><title>mem-60 rep 1 copy 5: achieved 65.43, 202 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/6" cx="652.3" cy="362.6" r="4"><title>mem-60 rep 1 copy 6: achieved 65.43, 201 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/7" cx="652.3" cy="342.7" r="4"><title>mem-60 rep 1 copy 7: achieved 65.43, 251 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/8" cx="652.3" cy="366.7" r="4"><title>mem-60 rep 1 copy 8: achieved 65.43, 191 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/9" cx="652.3" cy="367.8" r="4"><title>mem-60 rep 1 copy 9: achieved 65.43, 189 ms</title></circle>
+<circle class="copy" data-copy="mem-60/1/10" cx="652.3" cy="349.3" r="4"><title>mem-60 rep 1 copy 10: achieved 65.43, 233 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/1" cx="708.0" cy="387.6" r="4"><title>mem-80 rep 2 copy 1: achieved 82.28, 151 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/2" cx="708.0" cy="339.1" r="4"><title>mem-80 rep 2 copy 2: achieved 82.28, 262 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/3" cx="708.0" cy="345.5" r="4"><title>mem-80 rep 2 copy 3: achieved 82.28, 244 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/4" cx="708.0" cy="359.9" r="4"><title>mem-80 rep 2 copy 4: achieved 82.28, 207 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/5" cx="708.0" cy="351.3" r="4"><title>mem-80 rep 2 copy 5: achieved 82.28, 228 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/6" cx="708.0" cy="368.2" r="4"><title>mem-80 rep 2 copy 6: achieved 82.28, 188 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/7" cx="708.0" cy="345.9" r="4"><title>mem-80 rep 2 copy 7: achieved 82.28, 242 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/8" cx="708.0" cy="367.7" r="4"><title>mem-80 rep 2 copy 8: achieved 82.28, 189 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/9" cx="708.0" cy="367.8" r="4"><title>mem-80 rep 2 copy 9: achieved 82.28, 189 ms</title></circle>
+<circle class="copy" data-copy="mem-80/2/10" cx="708.0" cy="346.9" r="4"><title>mem-80 rep 2 copy 10: achieved 82.28, 240 ms</title></circle>
+<circle class="copy" data-copy="none/2/1" cx="476.2" cy="356.6" r="4"><title>none rep 2 copy 1: achieved 12.18, 215 ms</title></circle>
+<circle class="copy" data-copy="none/2/2" cx="476.2" cy="366.4" r="4"><title>none rep 2 copy 2: achieved 12.18, 192 ms</title></circle>
+<circle class="copy" data-copy="none/2/3" cx="476.2" cy="349.0" r="4"><title>none rep 2 copy 3: achieved 12.18, 234 ms</title></circle>
+<circle class="copy" data-copy="none/2/4" cx="476.2" cy="358.3" r="4"><title>none rep 2 copy 4: achieved 12.18, 211 ms</title></circle>
+<circle class="copy" data-copy="none/2/5" cx="476.2" cy="324.6" r="4"><title>none rep 2 copy 5: achieved 12.18, 309 ms</title></circle>
+<circle class="copy" data-copy="none/2/6" cx="476.2" cy="373.3" r="4"><title>none rep 2 copy 6: achieved 12.18, 178 ms</title></circle>
+<circle class="copy" data-copy="none/2/7" cx="476.2" cy="372.4" r="4"><title>none rep 2 copy 7: achieved 12.18, 180 ms</title></circle>
+<circle class="copy" data-copy="none/2/8" cx="476.2" cy="344.2" r="4"><title>none rep 2 copy 8: achieved 12.18, 247 ms</title></circle>
+<circle class="copy" data-copy="none/2/9" cx="476.2" cy="389.9" r="4"><title>none rep 2 copy 9: achieved 12.18, 147 ms</title></circle>
+<circle class="copy" data-copy="none/2/10" cx="476.2" cy="349.7" r="4"><title>none rep 2 copy 10: achieved 12.18, 232 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/1" cx="594.8" cy="364.4" r="4"><title>mem-40 rep 2 copy 1: achieved 48.04, 197 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/2" cx="594.8" cy="350.2" r="4"><title>mem-40 rep 2 copy 2: achieved 48.04, 231 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/3" cx="594.8" cy="364.9" r="4"><title>mem-40 rep 2 copy 3: achieved 48.04, 196 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/4" cx="594.8" cy="358.7" r="4"><title>mem-40 rep 2 copy 4: achieved 48.04, 210 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/5" cx="594.8" cy="340.5" r="4"><title>mem-40 rep 2 copy 5: achieved 48.04, 258 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/6" cx="594.8" cy="368.5" r="4"><title>mem-40 rep 2 copy 6: achieved 48.04, 188 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/7" cx="594.8" cy="365.8" r="4"><title>mem-40 rep 2 copy 7: achieved 48.04, 194 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/8" cx="594.8" cy="345.4" r="4"><title>mem-40 rep 2 copy 8: achieved 48.04, 244 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/9" cx="594.8" cy="366.6" r="4"><title>mem-40 rep 2 copy 9: achieved 48.04, 192 ms</title></circle>
+<circle class="copy" data-copy="mem-40/2/10" cx="594.8" cy="369.6" r="4"><title>mem-40 rep 2 copy 10: achieved 48.04, 185 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/1" cx="652.5" cy="346.7" r="4"><title>mem-60 rep 2 copy 1: achieved 65.51, 240 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/2" cx="652.5" cy="348.6" r="4"><title>mem-60 rep 2 copy 2: achieved 65.51, 235 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/3" cx="652.5" cy="359.6" r="4"><title>mem-60 rep 2 copy 3: achieved 65.51, 207 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/4" cx="652.5" cy="346.5" r="4"><title>mem-60 rep 2 copy 4: achieved 65.51, 241 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/5" cx="652.5" cy="366.1" r="4"><title>mem-60 rep 2 copy 5: achieved 65.51, 193 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/6" cx="652.5" cy="364.3" r="4"><title>mem-60 rep 2 copy 6: achieved 65.51, 197 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/7" cx="652.5" cy="349.5" r="4"><title>mem-60 rep 2 copy 7: achieved 65.51, 233 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/8" cx="652.5" cy="341.1" r="4"><title>mem-60 rep 2 copy 8: achieved 65.51, 256 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/9" cx="652.5" cy="344.5" r="4"><title>mem-60 rep 2 copy 9: achieved 65.51, 246 ms</title></circle>
+<circle class="copy" data-copy="mem-60/2/10" cx="652.5" cy="342.9" r="4"><title>mem-60 rep 2 copy 10: achieved 65.51, 251 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/1" cx="708.7" cy="391.3" r="4"><title>mem-80 rep 3 copy 1: achieved 82.52, 145 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/2" cx="708.7" cy="345.6" r="4"><title>mem-80 rep 3 copy 2: achieved 82.52, 243 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/3" cx="708.7" cy="363.1" r="4"><title>mem-80 rep 3 copy 3: achieved 82.52, 200 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/4" cx="708.7" cy="368.0" r="4"><title>mem-80 rep 3 copy 4: achieved 82.52, 189 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/5" cx="708.7" cy="367.3" r="4"><title>mem-80 rep 3 copy 5: achieved 82.52, 190 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/6" cx="708.7" cy="362.3" r="4"><title>mem-80 rep 3 copy 6: achieved 82.52, 201 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/7" cx="708.7" cy="361.3" r="4"><title>mem-80 rep 3 copy 7: achieved 82.52, 204 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/8" cx="708.7" cy="347.8" r="4"><title>mem-80 rep 3 copy 8: achieved 82.52, 237 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/9" cx="708.7" cy="328.3" r="4"><title>mem-80 rep 3 copy 9: achieved 82.52, 296 ms</title></circle>
+<circle class="copy" data-copy="mem-80/3/10" cx="708.7" cy="350.0" r="4"><title>mem-80 rep 3 copy 10: achieved 82.52, 231 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/1" cx="652.5" cy="365.4" r="4"><title>mem-60 rep 3 copy 1: achieved 65.49, 194 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/2" cx="652.5" cy="364.0" r="4"><title>mem-60 rep 3 copy 2: achieved 65.49, 197 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/3" cx="652.5" cy="342.8" r="4"><title>mem-60 rep 3 copy 3: achieved 65.49, 251 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/4" cx="652.5" cy="352.2" r="4"><title>mem-60 rep 3 copy 4: achieved 65.49, 226 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/5" cx="652.5" cy="366.1" r="4"><title>mem-60 rep 3 copy 5: achieved 65.49, 193 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/6" cx="652.5" cy="343.4" r="4"><title>mem-60 rep 3 copy 6: achieved 65.49, 249 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/7" cx="652.5" cy="343.4" r="4"><title>mem-60 rep 3 copy 7: achieved 65.49, 249 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/8" cx="652.5" cy="374.0" r="4"><title>mem-60 rep 3 copy 8: achieved 65.49, 176 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/9" cx="652.5" cy="342.6" r="4"><title>mem-60 rep 3 copy 9: achieved 65.49, 252 ms</title></circle>
+<circle class="copy" data-copy="mem-60/3/10" cx="652.5" cy="342.4" r="4"><title>mem-60 rep 3 copy 10: achieved 65.49, 252 ms</title></circle>
+<circle class="copy" data-copy="none/3/1" cx="479.2" cy="342.1" r="4"><title>none rep 3 copy 1: achieved 13.07, 253 ms</title></circle>
+<circle class="copy" data-copy="none/3/2" cx="479.2" cy="372.7" r="4"><title>none rep 3 copy 2: achieved 13.07, 179 ms</title></circle>
+<circle class="copy" data-copy="none/3/3" cx="479.2" cy="342.9" r="4"><title>none rep 3 copy 3: achieved 13.07, 251 ms</title></circle>
+<circle class="copy" data-copy="none/3/4" cx="479.2" cy="366.3" r="4"><title>none rep 3 copy 4: achieved 13.07, 192 ms</title></circle>
+<circle class="copy" data-copy="none/3/5" cx="479.2" cy="363.3" r="4"><title>none rep 3 copy 5: achieved 13.07, 199 ms</title></circle>
+<circle class="copy" data-copy="none/3/6" cx="479.2" cy="367.8" r="4"><title>none rep 3 copy 6: achieved 13.07, 189 ms</title></circle>
+<circle class="copy" data-copy="none/3/7" cx="479.2" cy="358.7" r="4"><title>none rep 3 copy 7: achieved 13.07, 210 ms</title></circle>
+<circle class="copy" data-copy="none/3/8" cx="479.2" cy="339.2" r="4"><title>none rep 3 copy 8: achieved 13.07, 262 ms</title></circle>
+<circle class="copy" data-copy="none/3/9" cx="479.2" cy="373.0" r="4"><title>none rep 3 copy 9: achieved 13.07, 178 ms</title></circle>
+<circle class="copy" data-copy="none/3/10" cx="479.2" cy="350.8" r="4"><title>none rep 3 copy 10: achieved 13.07, 229 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/1" cx="594.6" cy="325.3" r="4"><title>mem-40 rep 3 copy 1: achieved 47.97, 306 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/2" cx="594.6" cy="363.5" r="4"><title>mem-40 rep 3 copy 2: achieved 47.97, 199 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/3" cx="594.6" cy="361.6" r="4"><title>mem-40 rep 3 copy 3: achieved 47.97, 203 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/4" cx="594.6" cy="330.2" r="4"><title>mem-40 rep 3 copy 4: achieved 47.97, 290 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/5" cx="594.6" cy="342.0" r="4"><title>mem-40 rep 3 copy 5: achieved 47.97, 253 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/6" cx="594.6" cy="345.3" r="4"><title>mem-40 rep 3 copy 6: achieved 47.97, 244 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/7" cx="594.6" cy="365.1" r="4"><title>mem-40 rep 3 copy 7: achieved 47.97, 195 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/8" cx="594.6" cy="363.6" r="4"><title>mem-40 rep 3 copy 8: achieved 47.97, 198 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/9" cx="594.6" cy="365.2" r="4"><title>mem-40 rep 3 copy 9: achieved 47.97, 195 ms</title></circle>
+<circle class="copy" data-copy="mem-40/3/10" cx="594.6" cy="339.1" r="4"><title>mem-40 rep 3 copy 10: achieved 47.97, 262 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/1" cx="593.5" cy="369.4" r="4"><title>mem-40 rep 4 copy 1: achieved 47.66, 186 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/2" cx="593.5" cy="370.7" r="4"><title>mem-40 rep 4 copy 2: achieved 47.66, 183 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/3" cx="593.5" cy="371.5" r="4"><title>mem-40 rep 4 copy 3: achieved 47.66, 181 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/4" cx="593.5" cy="371.8" r="4"><title>mem-40 rep 4 copy 4: achieved 47.66, 181 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/5" cx="593.5" cy="367.0" r="4"><title>mem-40 rep 4 copy 5: achieved 47.66, 191 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/6" cx="593.5" cy="362.0" r="4"><title>mem-40 rep 4 copy 6: achieved 47.66, 202 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/7" cx="593.5" cy="360.6" r="4"><title>mem-40 rep 4 copy 7: achieved 47.66, 205 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/8" cx="593.5" cy="346.4" r="4"><title>mem-40 rep 4 copy 8: achieved 47.66, 241 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/9" cx="593.5" cy="362.3" r="4"><title>mem-40 rep 4 copy 9: achieved 47.66, 201 ms</title></circle>
+<circle class="copy" data-copy="mem-40/4/10" cx="593.5" cy="343.6" r="4"><title>mem-40 rep 4 copy 10: achieved 47.66, 249 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/1" cx="707.9" cy="372.8" r="4"><title>mem-80 rep 4 copy 1: achieved 82.26, 179 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/2" cx="707.9" cy="346.4" r="4"><title>mem-80 rep 4 copy 2: achieved 82.26, 241 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/3" cx="707.9" cy="359.3" r="4"><title>mem-80 rep 4 copy 3: achieved 82.26, 208 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/4" cx="707.9" cy="344.7" r="4"><title>mem-80 rep 4 copy 4: achieved 82.26, 246 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/5" cx="707.9" cy="304.7" r="4"><title>mem-80 rep 4 copy 5: achieved 82.26, 387 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/6" cx="707.9" cy="340.1" r="4"><title>mem-80 rep 4 copy 6: achieved 82.26, 259 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/7" cx="707.9" cy="330.0" r="4"><title>mem-80 rep 4 copy 7: achieved 82.26, 290 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/8" cx="707.9" cy="366.8" r="4"><title>mem-80 rep 4 copy 8: achieved 82.26, 191 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/9" cx="707.9" cy="363.0" r="4"><title>mem-80 rep 4 copy 9: achieved 82.26, 200 ms</title></circle>
+<circle class="copy" data-copy="mem-80/4/10" cx="707.9" cy="390.2" r="4"><title>mem-80 rep 4 copy 10: achieved 82.26, 147 ms</title></circle>
+<circle class="copy" data-copy="none/4/1" cx="477.7" cy="361.6" r="4"><title>none rep 4 copy 1: achieved 12.62, 203 ms</title></circle>
+<circle class="copy" data-copy="none/4/2" cx="477.7" cy="367.3" r="4"><title>none rep 4 copy 2: achieved 12.62, 190 ms</title></circle>
+<circle class="copy" data-copy="none/4/3" cx="477.7" cy="362.7" r="4"><title>none rep 4 copy 3: achieved 12.62, 200 ms</title></circle>
+<circle class="copy" data-copy="none/4/4" cx="477.7" cy="381.6" r="4"><title>none rep 4 copy 4: achieved 12.62, 162 ms</title></circle>
+<circle class="copy" data-copy="none/4/5" cx="477.7" cy="344.2" r="4"><title>none rep 4 copy 5: achieved 12.62, 247 ms</title></circle>
+<circle class="copy" data-copy="none/4/6" cx="477.7" cy="358.4" r="4"><title>none rep 4 copy 6: achieved 12.62, 210 ms</title></circle>
+<circle class="copy" data-copy="none/4/7" cx="477.7" cy="338.6" r="4"><title>none rep 4 copy 7: achieved 12.62, 263 ms</title></circle>
+<circle class="copy" data-copy="none/4/8" cx="477.7" cy="339.9" r="4"><title>none rep 4 copy 8: achieved 12.62, 259 ms</title></circle>
+<circle class="copy" data-copy="none/4/9" cx="477.7" cy="320.9" r="4"><title>none rep 4 copy 9: achieved 12.62, 322 ms</title></circle>
+<circle class="copy" data-copy="none/4/10" cx="477.7" cy="372.1" r="4"><title>none rep 4 copy 10: achieved 12.62, 180 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/1" cx="652.6" cy="344.2" r="4"><title>mem-60 rep 4 copy 1: achieved 65.54, 247 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/2" cx="652.6" cy="369.7" r="4"><title>mem-60 rep 4 copy 2: achieved 65.54, 185 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/3" cx="652.6" cy="358.2" r="4"><title>mem-60 rep 4 copy 3: achieved 65.54, 211 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/4" cx="652.6" cy="361.2" r="4"><title>mem-60 rep 4 copy 4: achieved 65.54, 204 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/5" cx="652.6" cy="339.5" r="4"><title>mem-60 rep 4 copy 5: achieved 65.54, 261 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/6" cx="652.6" cy="359.0" r="4"><title>mem-60 rep 4 copy 6: achieved 65.54, 209 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/7" cx="652.6" cy="343.0" r="4"><title>mem-60 rep 4 copy 7: achieved 65.54, 250 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/8" cx="652.6" cy="365.2" r="4"><title>mem-60 rep 4 copy 8: achieved 65.54, 195 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/9" cx="652.6" cy="343.9" r="4"><title>mem-60 rep 4 copy 9: achieved 65.54, 248 ms</title></circle>
+<circle class="copy" data-copy="mem-60/4/10" cx="652.6" cy="355.7" r="4"><title>mem-60 rep 4 copy 10: achieved 65.54, 217 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/1" cx="593.9" cy="342.8" r="4"><title>mem-40 rep 5 copy 1: achieved 47.79, 251 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/2" cx="593.9" cy="372.5" r="4"><title>mem-40 rep 5 copy 2: achieved 47.79, 179 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/3" cx="593.9" cy="344.9" r="4"><title>mem-40 rep 5 copy 3: achieved 47.79, 245 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/4" cx="593.9" cy="337.3" r="4"><title>mem-40 rep 5 copy 4: achieved 47.79, 267 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/5" cx="593.9" cy="358.6" r="4"><title>mem-40 rep 5 copy 5: achieved 47.79, 210 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/6" cx="593.9" cy="369.3" r="4"><title>mem-40 rep 5 copy 6: achieved 47.79, 186 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/7" cx="593.9" cy="343.0" r="4"><title>mem-40 rep 5 copy 7: achieved 47.79, 250 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/8" cx="593.9" cy="355.8" r="4"><title>mem-40 rep 5 copy 8: achieved 47.79, 217 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/9" cx="593.9" cy="338.0" r="4"><title>mem-40 rep 5 copy 9: achieved 47.79, 265 ms</title></circle>
+<circle class="copy" data-copy="mem-40/5/10" cx="593.9" cy="364.8" r="4"><title>mem-40 rep 5 copy 10: achieved 47.79, 196 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/1" cx="708.2" cy="359.4" r="4"><title>mem-80 rep 5 copy 1: achieved 82.36, 208 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/2" cx="708.2" cy="397.2" r="4"><title>mem-80 rep 5 copy 2: achieved 82.36, 135 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/3" cx="708.2" cy="375.3" r="4"><title>mem-80 rep 5 copy 3: achieved 82.36, 174 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/4" cx="708.2" cy="360.6" r="4"><title>mem-80 rep 5 copy 4: achieved 82.36, 205 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/5" cx="708.2" cy="360.4" r="4"><title>mem-80 rep 5 copy 5: achieved 82.36, 206 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/6" cx="708.2" cy="339.5" r="4"><title>mem-80 rep 5 copy 6: achieved 82.36, 261 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/7" cx="708.2" cy="364.2" r="4"><title>mem-80 rep 5 copy 7: achieved 82.36, 197 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/8" cx="708.2" cy="332.7" r="4"><title>mem-80 rep 5 copy 8: achieved 82.36, 281 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/9" cx="708.2" cy="340.1" r="4"><title>mem-80 rep 5 copy 9: achieved 82.36, 259 ms</title></circle>
+<circle class="copy" data-copy="mem-80/5/10" cx="708.2" cy="364.9" r="4"><title>mem-80 rep 5 copy 10: achieved 82.36, 195 ms</title></circle>
+<circle class="copy" data-copy="none/5/1" cx="474.6" cy="343.2" r="4"><title>none rep 5 copy 1: achieved 11.69, 250 ms</title></circle>
+<circle class="copy" data-copy="none/5/2" cx="474.6" cy="361.7" r="4"><title>none rep 5 copy 2: achieved 11.69, 203 ms</title></circle>
+<circle class="copy" data-copy="none/5/3" cx="474.6" cy="361.0" r="4"><title>none rep 5 copy 3: achieved 11.69, 204 ms</title></circle>
+<circle class="copy" data-copy="none/5/4" cx="474.6" cy="343.0" r="4"><title>none rep 5 copy 4: achieved 11.69, 250 ms</title></circle>
+<circle class="copy" data-copy="none/5/5" cx="474.6" cy="355.8" r="4"><title>none rep 5 copy 5: achieved 11.69, 217 ms</title></circle>
+<circle class="copy" data-copy="none/5/6" cx="474.6" cy="359.7" r="4"><title>none rep 5 copy 6: achieved 11.69, 207 ms</title></circle>
+<circle class="copy" data-copy="none/5/7" cx="474.6" cy="342.4" r="4"><title>none rep 5 copy 7: achieved 11.69, 252 ms</title></circle>
+<circle class="copy" data-copy="none/5/8" cx="474.6" cy="360.1" r="4"><title>none rep 5 copy 8: achieved 11.69, 206 ms</title></circle>
+<circle class="copy" data-copy="none/5/9" cx="474.6" cy="387.8" r="4"><title>none rep 5 copy 9: achieved 11.69, 151 ms</title></circle>
+<circle class="copy" data-copy="none/5/10" cx="474.6" cy="340.7" r="4"><title>none rep 5 copy 10: achieved 11.69, 257 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/1" cx="650.5" cy="363.7" r="4"><title>mem-60 rep 5 copy 1: achieved 64.91, 198 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/2" cx="650.5" cy="342.6" r="4"><title>mem-60 rep 5 copy 2: achieved 64.91, 252 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/3" cx="650.5" cy="362.4" r="4"><title>mem-60 rep 5 copy 3: achieved 64.91, 201 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/4" cx="650.5" cy="366.9" r="4"><title>mem-60 rep 5 copy 4: achieved 64.91, 191 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/5" cx="650.5" cy="360.6" r="4"><title>mem-60 rep 5 copy 5: achieved 64.91, 205 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/6" cx="650.5" cy="360.0" r="4"><title>mem-60 rep 5 copy 6: achieved 64.91, 207 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/7" cx="650.5" cy="350.1" r="4"><title>mem-60 rep 5 copy 7: achieved 64.91, 231 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/8" cx="650.5" cy="385.8" r="4"><title>mem-60 rep 5 copy 8: achieved 64.91, 154 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/9" cx="650.5" cy="376.3" r="4"><title>mem-60 rep 5 copy 9: achieved 64.91, 172 ms</title></circle>
+<circle class="copy" data-copy="mem-60/5/10" cx="650.5" cy="362.2" r="4"><title>mem-60 rep 5 copy 10: achieved 64.91, 202 ms</title></circle>
+<polyline class="mline" points="477.7,361.3 593.9,362.1 652.5,359.3 708.0,362.3"/>
+<path class="median" data-step="none" d="M477.7,355.3 L483.7,361.3 L477.7,367.3 L471.7,361.3 Z"><title>none: median 204 ms over 50 copies at achieved 12.62</title></path>
+<path class="median" data-step="mem-40" d="M593.9,356.1 L599.9,362.1 L593.9,368.1 L587.9,362.1 Z"><title>mem-40: median 202 ms over 50 copies at achieved 47.79</title></path>
+<path class="median" data-step="mem-60" d="M652.5,353.3 L658.5,359.3 L652.5,365.3 L646.5,359.3 Z"><title>mem-60: median 208 ms over 50 copies at achieved 65.49</title></path>
+<path class="median" data-step="mem-80" d="M708.0,356.3 L714.0,362.3 L708.0,368.3 L702.0,362.3 Z"><title>mem-80: median 201 ms over 50 copies at achieved 82.28</title></path>
+<text class="title" x="816" y="88">Load in VMs beside it: CPU</text>
+<line class="grid" x1="816" x2="1116" y1="424.0" y2="424.0"/>
+<text class="tick" x="810" y="428.0" text-anchor="end">100</text>
+<line class="grid" x1="816" x2="1116" y1="327.1" y2="327.1"/>
+<text class="tick" x="810" y="331.1" text-anchor="end">300</text>
+<line class="grid" x1="816" x2="1116" y1="220.9" y2="220.9"/>
+<text class="tick" x="810" y="224.9" text-anchor="end">1k</text>
+<line class="grid" x1="816" x2="1116" y1="124.0" y2="124.0"/>
+<text class="tick" x="810" y="128.0" text-anchor="end">3k</text>
+<line class="axis" x1="816.0" x2="816.0" y1="424" y2="428"/>
+<text class="tick" x="816.0" y="441" text-anchor="middle">0</text>
+<line class="axis" x1="931.4" x2="931.4" y1="424" y2="428"/>
+<text class="tick" x="931.4" y="441" text-anchor="middle">5</text>
+<line class="axis" x1="1046.8" x2="1046.8" y1="424" y2="428"/>
+<text class="tick" x="1046.8" y="441" text-anchor="middle">10</text>
+<line class="axis" x1="816" x2="1116" y1="424" y2="424"/>
+<line class="slow" x1="816" x2="1116" y1="220.9" y2="220.9"/>
+<text class="tick" x="820" y="216.9">slow: 1000 ms</text>
+<text class="tick" x="820" y="117.0">no answer</text>
+<text x="966.0" y="464" text-anchor="middle">achieved demand: busy vCPUs in the load VMs (/proc/stat)</text>
+<circle class="copy" data-copy="none/1/1" cx="816.2" cy="390.1" r="4"><title>none rep 1 copy 1: achieved 0.01, 147 ms</title></circle>
+<circle class="copy" data-copy="none/1/2" cx="816.2" cy="354.5" r="4"><title>none rep 1 copy 2: achieved 0.01, 220 ms</title></circle>
+<circle class="copy" data-copy="none/1/3" cx="816.2" cy="357.7" r="4"><title>none rep 1 copy 3: achieved 0.01, 212 ms</title></circle>
+<circle class="copy" data-copy="none/1/4" cx="816.2" cy="388.2" r="4"><title>none rep 1 copy 4: achieved 0.01, 150 ms</title></circle>
+<circle class="copy" data-copy="none/1/5" cx="816.2" cy="348.9" r="4"><title>none rep 1 copy 5: achieved 0.01, 234 ms</title></circle>
+<circle class="copy" data-copy="none/1/6" cx="816.2" cy="384.0" r="4"><title>none rep 1 copy 6: achieved 0.01, 157 ms</title></circle>
+<circle class="copy" data-copy="none/1/7" cx="816.2" cy="345.0" r="4"><title>none rep 1 copy 7: achieved 0.01, 245 ms</title></circle>
+<circle class="copy" data-copy="none/1/8" cx="816.2" cy="360.2" r="4"><title>none rep 1 copy 8: achieved 0.01, 206 ms</title></circle>
+<circle class="copy" data-copy="none/1/9" cx="816.2" cy="353.0" r="4"><title>none rep 1 copy 9: achieved 0.01, 224 ms</title></circle>
+<circle class="copy" data-copy="none/1/10" cx="816.2" cy="353.4" r="4"><title>none rep 1 copy 10: achieved 0.01, 223 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/1" cx="1088.0" cy="348.2" r="4"><title>cpu-12 rep 1 copy 1: achieved 11.79, 236 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/2" cx="1088.0" cy="324.2" r="4"><title>cpu-12 rep 1 copy 2: achieved 11.79, 310 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/3" cx="1088.0" cy="314.2" r="4"><title>cpu-12 rep 1 copy 3: achieved 11.79, 347 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/4" cx="1088.0" cy="301.7" r="4"><title>cpu-12 rep 1 copy 4: achieved 11.79, 400 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/5" cx="1088.0" cy="275.4" r="4"><title>cpu-12 rep 1 copy 5: achieved 11.79, 539 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/6" cx="1088.0" cy="347.3" r="4"><title>cpu-12 rep 1 copy 6: achieved 11.79, 239 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/7" cx="1088.0" cy="319.6" r="4"><title>cpu-12 rep 1 copy 7: achieved 11.79, 327 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/8" cx="1088.0" cy="301.2" r="4"><title>cpu-12 rep 1 copy 8: achieved 11.79, 402 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/9" cx="1088.0" cy="329.0" r="4"><title>cpu-12 rep 1 copy 9: achieved 11.79, 294 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/1/10" cx="1088.0" cy="331.8" r="4"><title>cpu-12 rep 1 copy 10: achieved 11.79, 284 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/1" cx="908.4" cy="369.6" r="4"><title>cpu-4 rep 1 copy 1: achieved 4.00, 185 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/2" cx="908.4" cy="367.9" r="4"><title>cpu-4 rep 1 copy 2: achieved 4.00, 189 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/3" cx="908.4" cy="366.1" r="4"><title>cpu-4 rep 1 copy 3: achieved 4.00, 193 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/4" cx="908.4" cy="343.7" r="4"><title>cpu-4 rep 1 copy 4: achieved 4.00, 249 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/5" cx="908.4" cy="364.3" r="4"><title>cpu-4 rep 1 copy 5: achieved 4.00, 197 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/6" cx="908.4" cy="339.2" r="4"><title>cpu-4 rep 1 copy 6: achieved 4.00, 261 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/7" cx="908.4" cy="340.3" r="4"><title>cpu-4 rep 1 copy 7: achieved 4.00, 258 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/8" cx="908.4" cy="368.3" r="4"><title>cpu-4 rep 1 copy 8: achieved 4.00, 188 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/9" cx="908.4" cy="366.9" r="4"><title>cpu-4 rep 1 copy 9: achieved 4.00, 191 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/1/10" cx="908.4" cy="372.8" r="4"><title>cpu-4 rep 1 copy 10: achieved 4.00, 179 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/1" cx="1000.6" cy="329.3" r="4"><title>cpu-8 rep 1 copy 1: achieved 8.00, 293 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/2" cx="1000.6" cy="333.7" r="4"><title>cpu-8 rep 1 copy 2: achieved 8.00, 278 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/3" cx="1000.6" cy="356.8" r="4"><title>cpu-8 rep 1 copy 3: achieved 8.00, 214 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/4" cx="1000.6" cy="353.2" r="4"><title>cpu-8 rep 1 copy 4: achieved 8.00, 223 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/5" cx="1000.6" cy="341.6" r="4"><title>cpu-8 rep 1 copy 5: achieved 8.00, 255 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/6" cx="1000.6" cy="371.0" r="4"><title>cpu-8 rep 1 copy 6: achieved 8.00, 182 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/7" cx="1000.6" cy="331.9" r="4"><title>cpu-8 rep 1 copy 7: achieved 8.00, 284 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/8" cx="1000.6" cy="322.6" r="4"><title>cpu-8 rep 1 copy 8: achieved 8.00, 316 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/9" cx="1000.6" cy="323.2" r="4"><title>cpu-8 rep 1 copy 9: achieved 8.00, 314 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/1/10" cx="1000.6" cy="335.7" r="4"><title>cpu-8 rep 1 copy 10: achieved 8.00, 272 ms</title></circle>
+<circle class="copy" data-copy="none/2/1" cx="816.2" cy="369.6" r="4"><title>none rep 2 copy 1: achieved 0.01, 185 ms</title></circle>
+<circle class="copy" data-copy="none/2/2" cx="816.2" cy="362.8" r="4"><title>none rep 2 copy 2: achieved 0.01, 200 ms</title></circle>
+<circle class="copy" data-copy="none/2/3" cx="816.2" cy="339.6" r="4"><title>none rep 2 copy 3: achieved 0.01, 260 ms</title></circle>
+<circle class="copy" data-copy="none/2/4" cx="816.2" cy="341.0" r="4"><title>none rep 2 copy 4: achieved 0.01, 256 ms</title></circle>
+<circle class="copy" data-copy="none/2/5" cx="816.2" cy="352.9" r="4"><title>none rep 2 copy 5: achieved 0.01, 224 ms</title></circle>
+<circle class="copy" data-copy="none/2/6" cx="816.2" cy="371.3" r="4"><title>none rep 2 copy 6: achieved 0.01, 182 ms</title></circle>
+<circle class="copy" data-copy="none/2/7" cx="816.2" cy="363.7" r="4"><title>none rep 2 copy 7: achieved 0.01, 198 ms</title></circle>
+<circle class="copy" data-copy="none/2/8" cx="816.2" cy="370.2" r="4"><title>none rep 2 copy 8: achieved 0.01, 184 ms</title></circle>
+<circle class="copy" data-copy="none/2/9" cx="816.2" cy="344.9" r="4"><title>none rep 2 copy 9: achieved 0.01, 245 ms</title></circle>
+<circle class="copy" data-copy="none/2/10" cx="816.2" cy="339.1" r="4"><title>none rep 2 copy 10: achieved 0.01, 262 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/1" cx="1000.7" cy="362.0" r="4"><title>cpu-8 rep 2 copy 1: achieved 8.01, 202 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/2" cx="1000.7" cy="351.6" r="4"><title>cpu-8 rep 2 copy 2: achieved 8.01, 227 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/3" cx="1000.7" cy="331.1" r="4"><title>cpu-8 rep 2 copy 3: achieved 8.01, 287 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/4" cx="1000.7" cy="348.4" r="4"><title>cpu-8 rep 2 copy 4: achieved 8.01, 236 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/5" cx="1000.7" cy="326.4" r="4"><title>cpu-8 rep 2 copy 5: achieved 8.01, 303 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/6" cx="1000.7" cy="329.6" r="4"><title>cpu-8 rep 2 copy 6: achieved 8.01, 292 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/7" cx="1000.7" cy="383.8" r="4"><title>cpu-8 rep 2 copy 7: achieved 8.01, 158 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/8" cx="1000.7" cy="324.0" r="4"><title>cpu-8 rep 2 copy 8: achieved 8.01, 311 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/9" cx="1000.7" cy="357.8" r="4"><title>cpu-8 rep 2 copy 9: achieved 8.01, 212 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/2/10" cx="1000.7" cy="386.8" r="4"><title>cpu-8 rep 2 copy 10: achieved 8.01, 152 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/1" cx="1088.7" cy="359.1" r="4"><title>cpu-12 rep 2 copy 1: achieved 11.82, 209 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/2" cx="1088.7" cy="315.8" r="4"><title>cpu-12 rep 2 copy 2: achieved 11.82, 341 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/3" cx="1088.7" cy="336.9" r="4"><title>cpu-12 rep 2 copy 3: achieved 11.82, 268 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/4" cx="1088.7" cy="331.3" r="4"><title>cpu-12 rep 2 copy 4: achieved 11.82, 286 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/5" cx="1088.7" cy="295.0" r="4"><title>cpu-12 rep 2 copy 5: achieved 11.82, 432 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/6" cx="1088.7" cy="299.9" r="4"><title>cpu-12 rep 2 copy 6: achieved 11.82, 408 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/7" cx="1088.7" cy="312.8" r="4"><title>cpu-12 rep 2 copy 7: achieved 11.82, 353 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/8" cx="1088.7" cy="329.6" r="4"><title>cpu-12 rep 2 copy 8: achieved 11.82, 292 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/9" cx="1088.7" cy="308.6" r="4"><title>cpu-12 rep 2 copy 9: achieved 11.82, 370 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/2/10" cx="1088.7" cy="304.5" r="4"><title>cpu-12 rep 2 copy 10: achieved 11.82, 388 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/1" cx="908.4" cy="361.8" r="4"><title>cpu-4 rep 2 copy 1: achieved 4.00, 202 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/2" cx="908.4" cy="341.0" r="4"><title>cpu-4 rep 2 copy 2: achieved 4.00, 256 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/3" cx="908.4" cy="372.5" r="4"><title>cpu-4 rep 2 copy 3: achieved 4.00, 179 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/4" cx="908.4" cy="357.1" r="4"><title>cpu-4 rep 2 copy 4: achieved 4.00, 214 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/5" cx="908.4" cy="368.3" r="4"><title>cpu-4 rep 2 copy 5: achieved 4.00, 188 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/6" cx="908.4" cy="384.0" r="4"><title>cpu-4 rep 2 copy 6: achieved 4.00, 157 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/7" cx="908.4" cy="340.6" r="4"><title>cpu-4 rep 2 copy 7: achieved 4.00, 257 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/8" cx="908.4" cy="371.6" r="4"><title>cpu-4 rep 2 copy 8: achieved 4.00, 181 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/9" cx="908.4" cy="373.1" r="4"><title>cpu-4 rep 2 copy 9: achieved 4.00, 178 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/2/10" cx="908.4" cy="362.8" r="4"><title>cpu-4 rep 2 copy 10: achieved 4.00, 200 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/1" cx="1087.7" cy="339.5" r="4"><title>cpu-12 rep 3 copy 1: achieved 11.77, 261 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/2" cx="1087.7" cy="353.4" r="4"><title>cpu-12 rep 3 copy 2: achieved 11.77, 223 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/3" cx="1087.7" cy="308.2" r="4"><title>cpu-12 rep 3 copy 3: achieved 11.77, 371 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/4" cx="1087.7" cy="281.4" r="4"><title>cpu-12 rep 3 copy 4: achieved 11.77, 503 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/5" cx="1087.7" cy="326.0" r="4"><title>cpu-12 rep 3 copy 5: achieved 11.77, 304 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/6" cx="1087.7" cy="277.8" r="4"><title>cpu-12 rep 3 copy 6: achieved 11.77, 525 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/7" cx="1087.7" cy="365.7" r="4"><title>cpu-12 rep 3 copy 7: achieved 11.77, 194 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/8" cx="1087.7" cy="316.7" r="4"><title>cpu-12 rep 3 copy 8: achieved 11.77, 337 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/9" cx="1087.7" cy="312.9" r="4"><title>cpu-12 rep 3 copy 9: achieved 11.77, 353 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/3/10" cx="1087.7" cy="305.7" r="4"><title>cpu-12 rep 3 copy 10: achieved 11.77, 382 ms</title></circle>
+<circle class="copy" data-copy="none/3/1" cx="816.2" cy="364.9" r="4"><title>none rep 3 copy 1: achieved 0.01, 196 ms</title></circle>
+<circle class="copy" data-copy="none/3/2" cx="816.2" cy="344.7" r="4"><title>none rep 3 copy 2: achieved 0.01, 246 ms</title></circle>
+<circle class="copy" data-copy="none/3/3" cx="816.2" cy="339.8" r="4"><title>none rep 3 copy 3: achieved 0.01, 260 ms</title></circle>
+<circle class="copy" data-copy="none/3/4" cx="816.2" cy="362.3" r="4"><title>none rep 3 copy 4: achieved 0.01, 201 ms</title></circle>
+<circle class="copy" data-copy="none/3/5" cx="816.2" cy="344.2" r="4"><title>none rep 3 copy 5: achieved 0.01, 247 ms</title></circle>
+<circle class="copy" data-copy="none/3/6" cx="816.2" cy="346.1" r="4"><title>none rep 3 copy 6: achieved 0.01, 242 ms</title></circle>
+<circle class="copy" data-copy="none/3/7" cx="816.2" cy="346.4" r="4"><title>none rep 3 copy 7: achieved 0.01, 241 ms</title></circle>
+<circle class="copy" data-copy="none/3/8" cx="816.2" cy="365.9" r="4"><title>none rep 3 copy 8: achieved 0.01, 193 ms</title></circle>
+<circle class="copy" data-copy="none/3/9" cx="816.2" cy="361.7" r="4"><title>none rep 3 copy 9: achieved 0.01, 203 ms</title></circle>
+<circle class="copy" data-copy="none/3/10" cx="816.2" cy="337.2" r="4"><title>none rep 3 copy 10: achieved 0.01, 267 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/1" cx="908.4" cy="346.9" r="4"><title>cpu-4 rep 3 copy 1: achieved 4.00, 240 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/2" cx="908.4" cy="366.8" r="4"><title>cpu-4 rep 3 copy 2: achieved 4.00, 191 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/3" cx="908.4" cy="342.2" r="4"><title>cpu-4 rep 3 copy 3: achieved 4.00, 253 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/4" cx="908.4" cy="347.0" r="4"><title>cpu-4 rep 3 copy 4: achieved 4.00, 240 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/5" cx="908.4" cy="349.7" r="4"><title>cpu-4 rep 3 copy 5: achieved 4.00, 232 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/6" cx="908.4" cy="370.7" r="4"><title>cpu-4 rep 3 copy 6: achieved 4.00, 183 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/7" cx="908.4" cy="367.6" r="4"><title>cpu-4 rep 3 copy 7: achieved 4.00, 190 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/8" cx="908.4" cy="344.5" r="4"><title>cpu-4 rep 3 copy 8: achieved 4.00, 246 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/9" cx="908.4" cy="367.2" r="4"><title>cpu-4 rep 3 copy 9: achieved 4.00, 190 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/3/10" cx="908.4" cy="346.7" r="4"><title>cpu-4 rep 3 copy 10: achieved 4.00, 240 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/1" cx="1000.6" cy="355.9" r="4"><title>cpu-8 rep 3 copy 1: achieved 8.00, 216 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/2" cx="1000.6" cy="347.2" r="4"><title>cpu-8 rep 3 copy 2: achieved 8.00, 239 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/3" cx="1000.6" cy="365.9" r="4"><title>cpu-8 rep 3 copy 3: achieved 8.00, 193 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/4" cx="1000.6" cy="353.8" r="4"><title>cpu-8 rep 3 copy 4: achieved 8.00, 222 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/5" cx="1000.6" cy="344.2" r="4"><title>cpu-8 rep 3 copy 5: achieved 8.00, 247 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/6" cx="1000.6" cy="340.2" r="4"><title>cpu-8 rep 3 copy 6: achieved 8.00, 259 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/7" cx="1000.6" cy="324.1" r="4"><title>cpu-8 rep 3 copy 7: achieved 8.00, 311 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/8" cx="1000.6" cy="355.7" r="4"><title>cpu-8 rep 3 copy 8: achieved 8.00, 217 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/9" cx="1000.6" cy="319.2" r="4"><title>cpu-8 rep 3 copy 9: achieved 8.00, 328 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/3/10" cx="1000.6" cy="328.7" r="4"><title>cpu-8 rep 3 copy 10: achieved 8.00, 295 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/1" cx="1000.6" cy="329.0" r="4"><title>cpu-8 rep 4 copy 1: achieved 8.00, 294 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/2" cx="1000.6" cy="329.4" r="4"><title>cpu-8 rep 4 copy 2: achieved 8.00, 292 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/3" cx="1000.6" cy="359.0" r="4"><title>cpu-8 rep 4 copy 3: achieved 8.00, 209 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/4" cx="1000.6" cy="323.6" r="4"><title>cpu-8 rep 4 copy 4: achieved 8.00, 312 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/5" cx="1000.6" cy="353.4" r="4"><title>cpu-8 rep 4 copy 5: achieved 8.00, 223 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/6" cx="1000.6" cy="331.0" r="4"><title>cpu-8 rep 4 copy 6: achieved 8.00, 287 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/7" cx="1000.6" cy="317.9" r="4"><title>cpu-8 rep 4 copy 7: achieved 8.00, 333 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/8" cx="1000.6" cy="321.1" r="4"><title>cpu-8 rep 4 copy 8: achieved 8.00, 321 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/9" cx="1000.6" cy="327.4" r="4"><title>cpu-8 rep 4 copy 9: achieved 8.00, 299 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/4/10" cx="1000.6" cy="345.6" r="4"><title>cpu-8 rep 4 copy 10: achieved 8.00, 243 ms</title></circle>
+<circle class="copy" data-copy="none/4/1" cx="817.1" cy="392.2" r="4"><title>none rep 4 copy 1: achieved 0.05, 143 ms</title></circle>
+<circle class="copy" data-copy="none/4/2" cx="817.1" cy="360.6" r="4"><title>none rep 4 copy 2: achieved 0.05, 205 ms</title></circle>
+<circle class="copy" data-copy="none/4/3" cx="817.1" cy="376.2" r="4"><title>none rep 4 copy 3: achieved 0.05, 172 ms</title></circle>
+<circle class="copy" data-copy="none/4/4" cx="817.1" cy="361.6" r="4"><title>none rep 4 copy 4: achieved 0.05, 203 ms</title></circle>
+<circle class="copy" data-copy="none/4/5" cx="817.1" cy="348.9" r="4"><title>none rep 4 copy 5: achieved 0.05, 234 ms</title></circle>
+<circle class="copy" data-copy="none/4/6" cx="817.1" cy="373.1" r="4"><title>none rep 4 copy 6: achieved 0.05, 178 ms</title></circle>
+<circle class="copy" data-copy="none/4/7" cx="817.1" cy="388.3" r="4"><title>none rep 4 copy 7: achieved 0.05, 150 ms</title></circle>
+<circle class="copy" data-copy="none/4/8" cx="817.1" cy="341.9" r="4"><title>none rep 4 copy 8: achieved 0.05, 254 ms</title></circle>
+<circle class="copy" data-copy="none/4/9" cx="817.1" cy="342.5" r="4"><title>none rep 4 copy 9: achieved 0.05, 252 ms</title></circle>
+<circle class="copy" data-copy="none/4/10" cx="817.1" cy="363.0" r="4"><title>none rep 4 copy 10: achieved 0.05, 200 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/1" cx="1088.4" cy="334.5" r="4"><title>cpu-12 rep 4 copy 1: achieved 11.81, 276 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/2" cx="1088.4" cy="312.9" r="4"><title>cpu-12 rep 4 copy 2: achieved 11.81, 352 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/3" cx="1088.4" cy="313.2" r="4"><title>cpu-12 rep 4 copy 3: achieved 11.81, 351 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/4" cx="1088.4" cy="316.9" r="4"><title>cpu-12 rep 4 copy 4: achieved 11.81, 337 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/5" cx="1088.4" cy="295.0" r="4"><title>cpu-12 rep 4 copy 5: achieved 11.81, 432 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/6" cx="1088.4" cy="332.5" r="4"><title>cpu-12 rep 4 copy 6: achieved 11.81, 282 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/7" cx="1088.4" cy="293.7" r="4"><title>cpu-12 rep 4 copy 7: achieved 11.81, 438 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/8" cx="1088.4" cy="359.1" r="4"><title>cpu-12 rep 4 copy 8: achieved 11.81, 209 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/9" cx="1088.4" cy="334.6" r="4"><title>cpu-12 rep 4 copy 9: achieved 11.81, 276 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/4/10" cx="1088.4" cy="340.5" r="4"><title>cpu-12 rep 4 copy 10: achieved 11.81, 258 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/1" cx="908.4" cy="362.8" r="4"><title>cpu-4 rep 4 copy 1: achieved 4.00, 200 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/2" cx="908.4" cy="367.7" r="4"><title>cpu-4 rep 4 copy 2: achieved 4.00, 189 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/3" cx="908.4" cy="345.6" r="4"><title>cpu-4 rep 4 copy 3: achieved 4.00, 243 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/4" cx="908.4" cy="342.0" r="4"><title>cpu-4 rep 4 copy 4: achieved 4.00, 253 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/5" cx="908.4" cy="341.2" r="4"><title>cpu-4 rep 4 copy 5: achieved 4.00, 256 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/6" cx="908.4" cy="365.3" r="4"><title>cpu-4 rep 4 copy 6: achieved 4.00, 195 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/7" cx="908.4" cy="341.9" r="4"><title>cpu-4 rep 4 copy 7: achieved 4.00, 254 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/8" cx="908.4" cy="343.5" r="4"><title>cpu-4 rep 4 copy 8: achieved 4.00, 249 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/9" cx="908.4" cy="337.2" r="4"><title>cpu-4 rep 4 copy 9: achieved 4.00, 268 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/4/10" cx="908.4" cy="354.1" r="4"><title>cpu-4 rep 4 copy 10: achieved 4.00, 221 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/1" cx="1000.6" cy="345.9" r="4"><title>cpu-8 rep 5 copy 1: achieved 8.00, 243 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/2" cx="1000.6" cy="328.5" r="4"><title>cpu-8 rep 5 copy 2: achieved 8.00, 295 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/3" cx="1000.6" cy="325.2" r="4"><title>cpu-8 rep 5 copy 3: achieved 8.00, 306 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/4" cx="1000.6" cy="332.1" r="4"><title>cpu-8 rep 5 copy 4: achieved 8.00, 284 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/5" cx="1000.6" cy="343.5" r="4"><title>cpu-8 rep 5 copy 5: achieved 8.00, 249 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/6" cx="1000.6" cy="346.9" r="4"><title>cpu-8 rep 5 copy 6: achieved 8.00, 240 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/7" cx="1000.6" cy="322.8" r="4"><title>cpu-8 rep 5 copy 7: achieved 8.00, 315 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/8" cx="1000.6" cy="343.0" r="4"><title>cpu-8 rep 5 copy 8: achieved 8.00, 250 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/9" cx="1000.6" cy="343.7" r="4"><title>cpu-8 rep 5 copy 9: achieved 8.00, 249 ms</title></circle>
+<circle class="copy" data-copy="cpu-8/5/10" cx="1000.6" cy="326.7" r="4"><title>cpu-8 rep 5 copy 10: achieved 8.00, 301 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/1" cx="908.4" cy="367.4" r="4"><title>cpu-4 rep 5 copy 1: achieved 4.00, 190 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/2" cx="908.4" cy="371.7" r="4"><title>cpu-4 rep 5 copy 2: achieved 4.00, 181 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/3" cx="908.4" cy="368.0" r="4"><title>cpu-4 rep 5 copy 3: achieved 4.00, 189 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/4" cx="908.4" cy="362.9" r="4"><title>cpu-4 rep 5 copy 4: achieved 4.00, 200 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/5" cx="908.4" cy="359.4" r="4"><title>cpu-4 rep 5 copy 5: achieved 4.00, 208 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/6" cx="908.4" cy="366.6" r="4"><title>cpu-4 rep 5 copy 6: achieved 4.00, 192 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/7" cx="908.4" cy="368.8" r="4"><title>cpu-4 rep 5 copy 7: achieved 4.00, 187 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/8" cx="908.4" cy="355.1" r="4"><title>cpu-4 rep 5 copy 8: achieved 4.00, 218 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/9" cx="908.4" cy="372.3" r="4"><title>cpu-4 rep 5 copy 9: achieved 4.00, 180 ms</title></circle>
+<circle class="copy" data-copy="cpu-4/5/10" cx="908.4" cy="368.6" r="4"><title>cpu-4 rep 5 copy 10: achieved 4.00, 187 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/1" cx="1087.4" cy="315.5" r="4"><title>cpu-12 rep 5 copy 1: achieved 11.76, 342 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/2" cx="1087.4" cy="304.7" r="4"><title>cpu-12 rep 5 copy 2: achieved 11.76, 387 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/3" cx="1087.4" cy="316.7" r="4"><title>cpu-12 rep 5 copy 3: achieved 11.76, 338 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/4" cx="1087.4" cy="319.0" r="4"><title>cpu-12 rep 5 copy 4: achieved 11.76, 329 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/5" cx="1087.4" cy="316.2" r="4"><title>cpu-12 rep 5 copy 5: achieved 11.76, 339 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/6" cx="1087.4" cy="333.1" r="4"><title>cpu-12 rep 5 copy 6: achieved 11.76, 280 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/7" cx="1087.4" cy="316.7" r="4"><title>cpu-12 rep 5 copy 7: achieved 11.76, 338 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/8" cx="1087.4" cy="320.5" r="4"><title>cpu-12 rep 5 copy 8: achieved 11.76, 323 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/9" cx="1087.4" cy="326.2" r="4"><title>cpu-12 rep 5 copy 9: achieved 11.76, 303 ms</title></circle>
+<circle class="copy" data-copy="cpu-12/5/10" cx="1087.4" cy="304.9" r="4"><title>cpu-12 rep 5 copy 10: achieved 11.76, 386 ms</title></circle>
+<circle class="copy" data-copy="none/5/1" cx="816.2" cy="372.7" r="4"><title>none rep 5 copy 1: achieved 0.01, 179 ms</title></circle>
+<circle class="copy" data-copy="none/5/2" cx="816.2" cy="358.9" r="4"><title>none rep 5 copy 2: achieved 0.01, 209 ms</title></circle>
+<circle class="copy" data-copy="none/5/3" cx="816.2" cy="353.9" r="4"><title>none rep 5 copy 3: achieved 0.01, 221 ms</title></circle>
+<circle class="copy" data-copy="none/5/4" cx="816.2" cy="340.7" r="4"><title>none rep 5 copy 4: achieved 0.01, 257 ms</title></circle>
+<circle class="copy" data-copy="none/5/5" cx="816.2" cy="340.0" r="4"><title>none rep 5 copy 5: achieved 0.01, 259 ms</title></circle>
+<circle class="copy" data-copy="none/5/6" cx="816.2" cy="341.4" r="4"><title>none rep 5 copy 6: achieved 0.01, 255 ms</title></circle>
+<circle class="copy" data-copy="none/5/7" cx="816.2" cy="362.9" r="4"><title>none rep 5 copy 7: achieved 0.01, 200 ms</title></circle>
+<circle class="copy" data-copy="none/5/8" cx="816.2" cy="388.1" r="4"><title>none rep 5 copy 8: achieved 0.01, 150 ms</title></circle>
+<circle class="copy" data-copy="none/5/9" cx="816.2" cy="339.4" r="4"><title>none rep 5 copy 9: achieved 0.01, 261 ms</title></circle>
+<circle class="copy" data-copy="none/5/10" cx="816.2" cy="364.5" r="4"><title>none rep 5 copy 10: achieved 0.01, 196 ms</title></circle>
+<polyline class="mline" points="816.2,358.3 908.4,363.6 1000.6,337.9 1088.0,316.7"/>
+<path class="median" data-step="none" d="M816.2,352.3 L822.2,358.3 L816.2,364.3 L810.2,358.3 Z"><title>none: median 211 ms over 50 copies at achieved 0.01</title></path>
+<path class="median" data-step="cpu-4" d="M908.4,357.6 L914.4,363.6 L908.4,369.6 L902.4,363.6 Z"><title>cpu-4: median 198 ms over 50 copies at achieved 4.00</title></path>
+<path class="median" data-step="cpu-8" d="M1000.6,331.9 L1006.6,337.9 L1000.6,343.9 L994.6,337.9 Z"><title>cpu-8: median 265 ms over 50 copies at achieved 8.00</title></path>
+<path class="median" data-step="cpu-12" d="M1088.0,310.7 L1094.0,316.7 L1088.0,322.7 L1082.0,316.7 Z"><title>cpu-12: median 338 ms over 50 copies at achieved 11.79</title></path>
+</svg>
