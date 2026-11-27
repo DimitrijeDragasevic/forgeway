@@ -3526,7 +3526,7 @@ class FailedSessions(unittest.TestCase):
         st = self.stage()
         st.sign_in()
         self.assertEqual(self.timeouts, [B.REQUEST_S])
-        self.assertEqual(B.REQUEST_S, 30)
+        self.assertEqual(B.REQUEST_S, 104)   # README.md, Bounds: 4 times the quick run's longest step
         tree = ast.parse(SRC)
         self.assertEqual(unbounded_clients(tree), [])
         self.assertEqual(run_sessions_on_their_own_client(tree), [])
@@ -3906,32 +3906,59 @@ def stage_b_literals():
 
 
 def fact_sets():
-    """The facts each rule returns, with any arguments."""
+    """The facts each rule and record returns, with any arguments. failure_state's is the
+    record of a state nothing of which could be read, which holds every key (it is total);
+    source_rows' is the one of a database that was read."""
+    root = tempfile.mkdtemp(prefix="mf-stage-b-facts.")
+
+    def broken():
+        raise RuntimeError("the server's handle is broken")
+    try:
+        with mock.patch.object(B, "ROOT_NS", os.path.join(root, "gone-root")), \
+                mock.patch.object(B, "run", lambda *a, **k: None), mock.patch.object(B, "run_group", lambda *a, **k: None), \
+                mock.patch.object(B, "probe_db", lambda *a, **k: None), mock.patch.object(B.time, "sleep", lambda s: None), \
+                mock.patch.object(B, "note", lambda *a: None), mock.patch.object(B, "row_counts", lambda pg: {}), \
+                mock.patch.object(B, "fingerprint", lambda pg, only=None: {}):
+            state = B.StageB.__new__(B.StageB).failure_state(os.path.join(root, "gone-copy"), "fc", B.PgAt("/s", mf.DB),
+                                                             broken, console=os.path.join(root, "absent.log"))
+            rows = B.source_rows(None, {}, {})
+    finally:
+        shutil.rmtree(root)
     return (B.copy_route_facts(GOOD_NET, 0)[1], B.restored_route_facts(GOOD_NET, 0)[1], B.own_database({}, {}, [], 0)[1],
             B.isolation({}, {}, {}, {}, {}, {}, [])[1], B.leftovers([], [], 0, [], 0, 0, 0),
             B.fork_facts(set(), set(), set(), [], []), B.reflinked("btrfs", 0, 0)[1], B.own_drives([], "/", [])[1],
             B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1],
-            B.source_key(types.SimpleNamespace(neon=True)))
+            B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
+            B.Traced(None).failed(OSError()).facts)
 
 
-# A facts name given to check() or sample() that is no rule's own result, and the rules
-# fact_sets() calls for it: a method's (cleanup_state returns leftovers') and the loop
-# variable over the source's rules.
-FACT_SOURCES = {"cleanup_state": ("leftovers",), "rule": ("app_user", "io_uring_off")}
+# A facts source given to check() or sample() that is no call of fact_sets(), and the
+# calls of fact_sets() that give its keys: a method's (cleanup_state returns leftovers',
+# copy_state and source_state failure_state's), the loop variable over the source's
+# rules, and a session failure's facts (Traced.failed makes them).
+FACT_SOURCES = {"cleanup_state": ("leftovers",), "rule": ("app_user", "io_uring_off"),
+                "copy_state": ("failure_state",), "source_state": ("failure_state",), "attribute facts": ("failed",)}
+
+
+def call_name(v):
+    g = v.func
+    return g.attr if isinstance(g, ast.Attribute) else getattr(g, "id", None)
 
 
 def splatted_sources(src):
-    """(function, name, source) for each **name given to a check() or sample() call in
-    src: the name of the call whose result the function assigns to it, the list of keys
-    of a dict literal or, for the function's own **keywords, the keyword names its callers
-    pass, "parameter" for another of its parameters, or None when nothing in the function
-    makes it."""
-    out = []
+    """(function, splat, source) for each ** given to a check() or sample() call in src.
+    The splat is the name, or the expression's text. The source of a name is the name of
+    the call whose result the function assigns to it, or the list of keys of a dict
+    literal. A splatted call's source is the call's name, a dict literal's its keys, an
+    attribute's "attribute NAME", and each branch of a conditional is its own row. The
+    function's own **keywords give the keyword names its callers pass. A parameter is
+    followed to what each caller passes for it, in the caller's own terms. None means
+    nothing in the function or its callers makes it."""
     tree = ast.parse(src)
-    for f in ast.walk(tree):
-        if not isinstance(f, ast.FunctionDef):
-            continue
-        made = {}
+    funcs = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)]
+    made, params = {}, {}
+    for f in funcs:
+        m = made.setdefault(f.name, {})
         for a in ast.walk(f):
             if isinstance(a, ast.Assign):
                 v = a.value.value if isinstance(a.value, ast.Subscript) else a.value
@@ -3940,29 +3967,66 @@ def splatted_sources(src):
                         if not isinstance(n, ast.Name):
                             continue
                         if isinstance(v, ast.Call):
-                            g = v.func
-                            made[n.id] = g.attr if isinstance(g, ast.Attribute) else getattr(g, "id", None)
+                            m[n.id] = call_name(v)
                         elif isinstance(v, ast.Dict):
-                            made[n.id] = [k.value for k in v.keys if isinstance(k, ast.Constant)]
-        params = {x.arg for x in f.args.args + f.args.kwonlyargs}
+                            m[n.id] = [k.value for k in v.keys if isinstance(k, ast.Constant)]
+        params[f.name] = [x.arg for x in f.args.args + f.args.kwonlyargs]
         if f.args.kwarg:
-            made[f.args.kwarg.arg] = [k.arg for c in calls(tree, f.name) for k in c.keywords if k.arg]
+            m[f.args.kwarg.arg] = [k.arg for c in calls(tree, f.name) for k in c.keywords
+                                   if k.arg and k.arg not in params[f.name]]
+
+    def passed(fname, name):
+        """(caller, expression) for each argument a call of fname passes for parameter name."""
+        out, names = [], params.get(fname, [])
+        for g in funcs:
+            for c in calls(g, fname):
+                shift = 1 if names[:1] == ["self"] and isinstance(c.func, ast.Attribute) else 0
+                for k in c.keywords:
+                    if k.arg == name:
+                        out.append((g.name, k.value))
+                i = names.index(name) - shift if name in names else -1
+                if 0 <= i < len(c.args):
+                    out.append((g.name, c.args[i]))
+        return out
+
+    def sources(fname, v, seen):
+        if isinstance(v, ast.Subscript):
+            v = v.value
+        if isinstance(v, ast.IfExp):
+            return sources(fname, v.body, seen) + sources(fname, v.orelse, seen)
+        if isinstance(v, ast.Call):
+            return [call_name(v)]
+        if isinstance(v, ast.Dict):
+            return [[k.value for k in v.keys if isinstance(k, ast.Constant)]]
+        if isinstance(v, ast.Attribute):
+            return [f"attribute {v.attr}"]
+        if not isinstance(v, ast.Name):
+            return [None]
+        if v.id in made.get(fname, {}):
+            return [made[fname][v.id]]
+        if v.id not in params.get(fname, []) or (fname, v.id) in seen:
+            return [None] if v.id not in params.get(fname, []) else []
+        got = [s for caller, e in passed(fname, v.id) for s in sources(caller, e, seen | {(fname, v.id)})]
+        return got or [None]
+
+    out = []
+    for f in funcs:
         for c in calls(f, "check", "sample"):
             for k in c.keywords:
-                if k.arg is None and isinstance(k.value, ast.Name):
-                    n = k.value.id
-                    out.append((f.name, n, made.get(n, "parameter" if n in params else None)))
+                if k.arg is None:
+                    label = k.value.id if isinstance(k.value, ast.Name) else ast.unparse(k.value)
+                    out += [(f.name, label, s) for s in sources(f.name, k.value, frozenset())]
     return out
 
 
 def uncovered_splats(src):
     """The facts given to check() or sample() in src whose keys no vocabulary test reads:
-    from a call that is not a rule fact_sets() calls (directly or by FACT_SOURCES), or
-    from nothing the function makes."""
+    from a call that is not one fact_sets() makes (directly or by FACT_SOURCES), or from
+    nothing the function or its callers make."""
     covered = {c.func.attr for c in ast.walk(ast.parse(inspect.getsource(fact_sets)))
                if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)}
     return [(f, n, s) for f, n, s in splatted_sources(src)
-            if not isinstance(s, list) and s != "parameter" and not set(FACT_SOURCES.get(s, (s,))) <= covered]
+            if not isinstance(s, list) and not set(FACT_SOURCES.get(s, (s,))) <= covered]
 
 
 def summary_samples():
@@ -4231,12 +4295,21 @@ class Vocabulary(unittest.TestCase):
         keys = {k for _, _, s in splatted_sources(SRC) if isinstance(s, list) for k in s}
         self.assertIn("files_ms", keys)   # record_copy's callers' keywords
         self.assertEqual(keys - set(stage_b_literals()), set())
-        bad = ("def f(self, where, **more):\n    ok, facts = new_rule()\n    extra = {'x': 1}\n"
+        # A failure state's keys reached samples.jsonl through a splatted call and a
+        # parameter, which the guard did not follow; only a run on the VM found them.
+        bad = ("def f(self, where, state, **more):\n    ok, facts = new_rule()\n    extra = {'x': 1}\n"
                "    self.check('c', ok, **where, **facts, **extra, **more, **unknown)\n"
-               "def g(self):\n    self.f({}, y_ms=1)\n")
-        self.assertEqual(uncovered_splats(bad), [("f", "facts", "new_rule"), ("f", "unknown", None)])
-        self.assertIn(("f", "extra", ["x"]), splatted_sources(bad))
-        self.assertIn(("f", "more", ["y_ms"]), splatted_sources(bad))
+               "    self.sample('s', **new_record(), **(a() if ok else {'z': 1}), **err.other, **state)\n"
+               "def g(self):\n    self.f({}, self.read_state(), y_ms=1)\n"
+               "def h(self, st):\n    self.f({'w': 1}, state=st)\n")
+        self.assertEqual(uncovered_splats(bad), [
+            ("f", "facts", "new_rule"), ("f", "unknown", None), ("f", "new_record()", "new_record"),
+            ("f", "a() if ok else {'z': 1}", "a"), ("f", "err.other", "attribute other"),
+            ("f", "state", "read_state"), ("f", "state", None)])
+        got = splatted_sources(bad)
+        for row in (("f", "extra", ["x"]), ("f", "more", ["y_ms"]), ("f", "a() if ok else {'z': 1}", ["z"]),
+                    ("f", "where", []), ("f", "where", ["w"])):
+            self.assertIn(row, got)
 
     def test_the_network_check_lines_include_the_docker_probes(self):
         # They run only where Neon's compute image exists, so no run without Neon puts

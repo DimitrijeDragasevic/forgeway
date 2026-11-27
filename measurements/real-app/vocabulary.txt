@@ -9,6 +9,7 @@ add
 added
 address
 adds
+advanced
 afresh
 after
 again
@@ -578,6 +579,7 @@ restored
 restores
 results
 resumes
+retransmitting
 retries
 returns
 reused
@@ -611,6 +613,7 @@ segment
 segments
 self
 sent
+seq
 sequence
 serialised
 served
@@ -640,6 +643,7 @@ since
 single
 size
 sleep
+sleeping
 slice
 slices
 snap
@@ -708,6 +712,7 @@ those
 though
 threads
 through
+ticks
 time
 timed
 timeline
@@ -813,3 +818,4 @@ yes
 yield
 yml
 zero
+zombie

@@ -1650,7 +1650,7 @@ the restore of the dump, the golden copy and the prepare hook. Then:
    forwarder but the microVM sources' own (`copies_cleaned`). Anything left ends the stage.
 
 Each socket operation of stage B's HTTP requests (the connection, the send and each
-read) ends after 30 s (`REQUEST_S`), so a request answered slowly but without a pause
+read) ends after 104 s (`REQUEST_S`, [Bounds](#bounds)), so a request answered slowly but without a pause
 that long can take longer; each call to the Firecracker API ends after 60 s. A request
 that fails (an operation that gets no answer in time, or a broken connection) fails
 that session only: the source's sign-in, a copy's page, the write or the source's steps.
@@ -1858,7 +1858,7 @@ the letter, the status and the expected one, whether the step counts items
 counts none), whether a capture failed, the step's milliseconds (`ms`, -1 when not
 known) and, for a copy's sign-in, what it was for (`during`: 2 the page, 3 the write).
 
-A session whose request fails (an operation with no answer in 30 s, refused, reset, or
+A session whose request fails (an operation with no answer in `REQUEST_S`, refused, reset, or
 not HTTP) records, with its server, method, repetition and copy where it has them, and
 `during` (1 the source's sign-in, 2 a copy's page, 3 the write, 4 the source's steps, 5
 the maintenance read):
@@ -1963,18 +1963,37 @@ the restores and the golden copy) query through stage A's `mf.Pg`, which has no 
 
 ### Bounds
 
-The bounds are `REQUEST_S` (30 s, each socket operation of a request), `QUERY_S` (300
+The bounds are `REQUEST_S` (104 s, each socket operation of a request), `QUERY_S` (300
 s, a psql call's connection and each statement), `PROBE_S` (5 s, each part of a
 `failure_state`) and `FORWARDER_S` (10 s, a forwarder's start), all in
-`guest/stage_b.py`. `REQUEST_S` and `QUERY_S` are set for the quick run; no run has yet
-measured what a full run needs. Each run records what they bound: a `bounds` sample
+`guest/stage_b.py`. Each run records what they bound: a `bounds` sample
 with both bounds, the longest answered request's longest step (`longest_step_ms`),
 the longest psql call that ended (`longest_query_ms`), the longest fingerprint
 (`longest_fingerprint_ms`) and how many were taken (`fingerprints`), and one
 `fingerprint_time` sample per fingerprint (`ms`). `summary.md` gives them in one line
 (`Bounds: ...`). A call that did not end is not counted. Before the final run, each
 bound is set to at least 4 times the quick run's longest of what it bounds, and never
-below its value here; this section then states the quick run it rests on.
+below its value before.
+
+They rest on the real profile's quick run of stage B of 2026-11-27, with every pair,
+at commit fa6579f with `REQUEST_S` 30 s and `QUERY_S` 300 s. It took 29.7 min and
+reached the end phase. Its longest answered step took 25774 ms, so `REQUEST_S` is
+104 s (4 times that, rounded up). Its longest psql call took 10797 ms; 4 times that is
+under 300 s, so `QUERY_S` stays 300 s. It took 57 fingerprints, the longest 6627 ms;
+each is several psql calls, each under `QUERY_S`. A step is a whole request, so 4
+times the longest step is more than 4 times its longest socket operation. What the
+basis does not cover:
+
+- Three sessions got no answer within the old 30 s: two microVM copies' pages (each
+  waited 30 s with no step answered) and one sign-in of the fc_both source (38 s in
+  all). Their requests did not end, so they are not in the longest step; with 104 s
+  they may end, or fail later.
+- Neon's three pairs and fc_both's copy did not run, because their sources did not get
+  ready (`neon_source_ready`, `microvm_source_ready`), so no request or psql call of
+  theirs is in the basis.
+- The host was busy during the run: its 1-minute load average was 3.6 to 10.5 (median
+  5.9) on 14 cores, with 7.5 to 13.3 GiB free or inactive and 25 GiB of swap in use.
+  Slower answers than an idle host gives push the basis up, not down.
 
 ### Its tests
 

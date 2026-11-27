@@ -79,7 +79,7 @@ SIGN_IN_LIMIT = (3, 60.0)
 SIGN_IN_BUDGET = (2, 65.0)
 # The bounds of stage B's requests and queries; their basis is README.md, Bounds, and each
 # run records the longest of what they bound (LONGEST, the bounds record).
-REQUEST_S = 30               # each socket operation of an HTTP request (connect, send, each read)
+REQUEST_S = 104              # each socket operation of an HTTP request (connect, send, each read)
 PROBE_S = 5                  # at a failed session, the fresh connection to the database and each query
 QUERY_S = 300                # every other psql call of stage B: its connection and each statement
 LONGEST = {"step_ms": 0, "query_ms": 0, "fingerprint_ms": []}   # StageB() empties it
