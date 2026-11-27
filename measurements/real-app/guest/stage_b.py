@@ -134,6 +134,7 @@ FC_BOTH_VCPUS = 4
 FC_BOOT_ARGS = "console=ttyS0 reboot=k panic=1 init=/sbin/mf-fc-boot"
 FC_DRIVES = {"fc": ("rootfs.ext4", "cfg.ext4", "app.ext4"), "fc_both": ("rootfs.ext4", "cfg.ext4", "app.ext4", "pg.ext4")}
 FC_READY_S = 300             # from a microVM source's start to its ready page
+API_CONNECT_S = 2.0          # how long a call of a running Firecracker's API tries to connect
 # Slice 1's Neon stack as setup-neon.sh sets it up for PostgreSQL 16, with its storage on
 # the data disk; the images are the ones setup-neon.sh pulls.
 NEON_DIR = "/opt/mf-neon"
@@ -1052,7 +1053,21 @@ class MicroVM:
             raise RuntimeError("Firecracker did not open its API socket")
 
     def api(self, method, path, body):
-        conn = UnixHTTP(self.sock)
+        """One call of Firecracker's API. The socket's file exists from Firecracker's bind,
+        before it listens, so a connection refused, or a file not there yet, is tried again
+        every 20 ms while Firecracker runs, for up to API_CONNECT_S; after that, or at once
+        when Firecracker has ended, that error is raised."""
+        deadline = time.monotonic() + API_CONNECT_S
+        while True:
+            conn = UnixHTTP(self.sock)
+            try:
+                conn.connect()
+                break
+            except (ConnectionRefusedError, FileNotFoundError):
+                conn.close()
+                if not self.alive() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
         try:
             conn.request(method, path, json.dumps(body), {"Content-Type": "application/json", "Accept": "application/json"})
             r = conn.getresponse()

@@ -3677,6 +3677,64 @@ class FailedSessions(unittest.TestCase):
         self.assertEqual(st.live, [])
 
 
+class FirecrackerApi(unittest.TestCase):
+    """A call of Firecracker's API reaches a socket whose file exists before it listens."""
+
+    def api_after(self, bind_s, listen_s, running=True):
+        """MicroVM.api against a Unix socket bound after bind_s and listening after
+        listen_s (None: never), which answers 204, while Firecracker runs or not; returns
+        the call's seconds, raising what the call raised."""
+        root = tempfile.mkdtemp(prefix="mf-fcapi.")
+        self.addCleanup(shutil.rmtree, root, True)
+        path = os.path.join(root, "api.sock")
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(srv.close)
+
+        def serve():
+            time.sleep(bind_s)
+            srv.bind(path)
+            if listen_s is None:
+                return
+            time.sleep(listen_s - bind_s)
+            srv.listen(1)
+            c, _ = srv.accept()
+            with c:
+                got = b""
+                while not got.endswith(b"\r\n\r\n{}"):   # the headers, then the body {}
+                    got += c.recv(65536) or b"\r\n\r\n{}"
+                c.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 5)
+        vm = B.MicroVM("ns", root, path, os.devnull)
+        vm.proc = types.SimpleNamespace(poll=lambda: None if running else 1, pid=1)
+        if bind_s == 0:
+            time.sleep(0.05)    # the file exists before the call, as after MicroVM.start
+        t0 = time.monotonic()
+        try:
+            vm.api("PUT", "/snapshot/load", {})
+        finally:
+            self.elapsed = time.monotonic() - t0
+        return self.elapsed
+
+    def test_a_call_waits_for_firecracker_to_listen_on_a_socket_whose_file_exists(self):
+        self.assertGreaterEqual(self.api_after(0, 0.3), 0.2)
+
+    def test_a_call_waits_for_the_socket_file_to_appear(self):
+        self.assertGreaterEqual(self.api_after(0.2, 0.3), 0.2)
+
+    def test_a_call_to_a_firecracker_that_has_ended_fails_at_once(self):
+        with self.assertRaises(ConnectionRefusedError):
+            self.api_after(0, None, running=False)
+        self.assertLess(self.elapsed, 0.2)
+
+    def test_a_call_to_a_socket_never_listened_on_fails_with_its_error_after_the_bound(self):
+        with mock.patch.object(B, "API_CONNECT_S", 0.3), self.assertRaises(ConnectionRefusedError):
+            self.api_after(0, None)
+        self.assertGreaterEqual(self.elapsed, 0.3)
+        self.assertLess(self.elapsed, 2)
+
+
 class FailureState(unittest.TestCase):
     """What failure_state reads, each part bounded and recorded as counts."""
 

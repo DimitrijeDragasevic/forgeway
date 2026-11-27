@@ -1843,6 +1843,10 @@ once, as one snapshot of a microVM that runs both.
   For `fc`, the copy's forwarders lead its database connections to the copy's own
   database, as for a process copy. A failed snapshot or restore fails `server_made`
   (step `snapshot` or `restore`) and the source is resumed in any case.
+  Firecracker's API socket file exists from its bind, before it listens, so each API
+  call whose connection is refused, or whose socket file is not there yet, tries again
+  every 20 ms while that Firecracker runs, for up to `API_CONNECT_S` (2 s); after that,
+  or at once if Firecracker has ended, the call fails with that error.
 - **Checks.** Each drive the copy's microVM holds open must be one of the expected
   drives in the copy's own folder (`microvm_own_drives`), and the drives must be
   reflinks: on btrfs, and less than a tenth of their bytes the copy's alone
