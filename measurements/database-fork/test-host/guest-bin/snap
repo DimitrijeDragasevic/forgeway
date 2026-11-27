@@ -1,0 +1,8 @@
+#!/bin/bash
+# Stand-in for snap in the guest: get system refresh.hold answers MF_STUB_SNAP_HOLD (forever by default, as after
+# run.sh's snap set), and only as root (through the sudo stand-in), as snapd 2.77 answers "access denied" otherwise.
+if [ "${1:-} ${2:-} ${3:-}" = "get system refresh.hold" ]; then
+  [ "${MF_STUB_ROOT:-}" = 1 ] || { echo "error: access denied (try with sudo)" >&2; exit 1; }
+  echo "${MF_STUB_SNAP_HOLD-forever}"
+fi
+exit 0

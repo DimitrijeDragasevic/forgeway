@@ -1,34 +1,56 @@
 """The guest system must not change under a run: no reboot, no package change, no restart of a service the subjects
 depend on. Ubuntu's apt-daily-upgrade.timer runs unattended-upgrade, which upgrades packages and, through needrestart,
-restarts services (postgres, docker) in the middle of a measurement. run.sh masks the timers in provisioning; this
-module proves, per subject, that nothing of the kind happened anyway (README.md "Guest system").
+restarts services (postgres, docker) in the middle of a measurement. run.sh masks the timers in provisioning and holds
+snap refreshes; this module proves, per subject, that nothing of the kind happened anyway (README.md "Guest system").
 
+  sysguard.py clean         stop what an interrupted run left: this user's postgres servers and pgbench clients, and
+                            every container (a Neon stack's services come back on their own: restart: always)
   sysguard.py snap FILE     write a snapshot of the guest system to FILE (JSON)
-  sysguard.py start FILE    the reasons the snapshot in FILE is no place to start a run (an apt or dpkg process
-                            running), one per line; exit 1 when there is one
+  sysguard.py start FILE    the reasons the snapshot in FILE is no place to start a run, one per line; exit 1 when
+                            there is one
   sysguard.py compare A B   the reasons snapshot B (end) differs from A (start), one per line; exit 1 when there is one
 
 A snapshot holds the boot id, the sha256 of /var/lib/dpkg/status, the state, start time and invocation id of each
-systemd unit in UNITS and each postgresql* unit, the start time of each postgres server (a postgres process whose
-parent is not postgres), the start time of each running container, and the apt and dpkg processes running (not the
-unattended-upgrade-shutdown helper, which always runs). A value
-that could not be read is None, and compare names it as a reason: a guard that cannot see is not a pass.
+systemd unit in UNITS, APT_SERVICES and each postgresql* unit, the size and modification time of the apt, dpkg and
+unattended-upgrades logs and of the apt periodic stamps, a hash of the installed snaps, the start time of each
+postgres server (a postgres process whose parent is not postgres), the start time of each running container, and the
+apt and dpkg processes running (not the unattended-upgrade-shutdown helper). A value that could not be read is None,
+and start and compare name it as a reason: a guard that cannot see is not a pass. A run starts only from a snapshot
+with every value read, no apt or dpkg process, no postgres server and no container (start_problems): run.sh runs
+clean first, so what is still there was not left by a run and would change under it.
 Standard library only: run.sh runs it before and after the guest's own code."""
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 
 # the units needrestart would restart under a run, and the one the run reads its oom-kills from
 UNITS = ("containerd.service", "docker.service", "postgresql.service", "systemd-journald.service")
-PKG_PROCS = {"apt", "apt-get", "aptitude", "dpkg", "dpkg-deb", "unattended-upgr", "apt.systemd.dai", "needrestart"}
-# unattended-upgrades.service keeps this helper running at all times (it only waits for a shutdown, masked or not), and
-# its process name is unattended-upgr too: it is told apart by its command line and is no upgrade
+# the services apt-daily.timer and apt-daily-upgrade.timer start: a new invocation id means one ran
+APT_SERVICES = ("apt-daily.service", "apt-daily-upgrade.service")
+PKG_PROCS = {"apt", "apt-get", "aptitude", "apt-helper", "dpkg", "dpkg-deb", "unattended-upgr", "apt.systemd.dai",
+             "needrestart"}
+# unattended-upgrades.service starts this helper, under the process name unattended-upgr too, and it waits for a
+# shutdown; it runs only until the first VM stop after run.sh masked the service. It is told apart by its command line
+# and is no upgrade.
 SHUTDOWN_HELPER = "unattended-upgrade-shutdown"
+# what an upgrade writes: apt's and dpkg's logs, unattended-upgrade's, and the stamps of apt's periodic jobs (the glob
+# is expanded in the guest, as root)
+APT_LOGS = ("/var/log/apt/history.log", "/var/log/apt/term.log", "/var/log/dpkg.log",
+            "/var/log/unattended-upgrades/unattended-upgrades.log",
+            "/var/log/unattended-upgrades/unattended-upgrades-dpkg.log")
+APT_STAMPS = "/var/lib/apt/periodic/*"
+# one line per path: "PATH SIZE MTIME" (stat's %y, to the nanosecond, with its UTC offset), or "PATH absent"
+STAT_SH = (f'for p in "$@" {APT_STAMPS}; do if [ -e "$p" ]; then stat -c "%n %s %y" -- "$p" || exit 1; '
+           'else echo "$p absent"; fi; done')
 FIELDS = (("boot_id", "the boot id"), ("dpkg_status_sha256", "the dpkg status hash"), ("units", "the systemd units"),
+          ("apt_files", "the apt and dpkg logs and stamps"), ("snaps", "the installed snaps"),
           ("postgres", "the postgres servers"), ("containers", "the running containers"),
           ("pkg_procs", "the apt and dpkg processes"))
+CLEAN_WAIT_S = 60
 
 
 def _read(path):
@@ -73,7 +95,7 @@ def _upgrading(read, pid, comm):
 def _units(run):
     listed = [line.split()[0] for line in run(["systemctl", "list-units", "--all", "--plain", "--no-legend",
                                               "postgresql*"]).splitlines() if line.strip()]
-    names = sorted(set(UNITS) | set(listed))
+    names = sorted(set(UNITS) | set(APT_SERVICES) | set(listed))
     out = run(["systemctl", "show", "--timestamp=unix", "-p", "Id,ActiveState,ActiveEnterTimestamp,InvocationID",
                *names])
     units = {}
@@ -96,6 +118,26 @@ def _containers(run, read):
     return out
 
 
+def _apt_files(run):
+    """Path -> "SIZE MTIME" or "absent", for APT_LOGS and each apt periodic stamp; read as root, since an upgrade's
+    logs may be readable by root and adm only."""
+    out = run(["sudo", "-n", "sh", "-c", STAT_SH, "sh", *APT_LOGS])
+    files = {}
+    for line in out.splitlines():
+        path, rest = line.split(" ", 1)
+        files[path] = rest
+    if not all(p in files for p in APT_LOGS):
+        raise ValueError("a log is missing from stat's answer")
+    return files
+
+
+def _snaps(run, which):
+    """sha256 of `snap list` (each snap's version and revision: a refresh changes it), or "absent" without snapd."""
+    if which("snap") is None:
+        return "absent"
+    return hashlib.sha256(run(["snap", "list"]).encode()).hexdigest()
+
+
 def containers(run=_run, read=_read):
     """Name -> the start of each running container: its main process's pid and start time (clock ticks since boot)
     and docker's restart count. A restart, by docker's restart policy or by hand, changes it. None when docker could
@@ -106,7 +148,7 @@ def containers(run=_run, read=_read):
         return None
 
 
-def snapshot(read=_read, run=_run, pids=_pids, sha256=_sha256):
+def snapshot(read=_read, run=_run, pids=_pids, sha256=_sha256, which=shutil.which):
     s = {}
 
     def take(key, fn):
@@ -117,6 +159,8 @@ def snapshot(read=_read, run=_run, pids=_pids, sha256=_sha256):
     take("boot_id", lambda: read("/proc/sys/kernel/random/boot_id").strip())
     take("dpkg_status_sha256", lambda: sha256("/var/lib/dpkg/status"))
     take("units", lambda: _units(run))
+    take("apt_files", lambda: _apt_files(run))
+    take("snaps", lambda: _snaps(run, which))
     s["containers"] = containers(run, read)
 
     def procs():
@@ -177,9 +221,23 @@ def compare(a, b):
                 out.append(f"systemd unit {u} went from {ua[u].get('ActiveState')} to {ub[u].get('ActiveState')} "
                            "during the run")
             elif (ua[u].get("InvocationID"), ua[u].get("ActiveEnterTimestamp")) != \
+                    (ub[u].get("InvocationID"), ub[u].get("ActiveEnterTimestamp")) and u in APT_SERVICES:
+                out.append(f"systemd unit {u} ran during the run (invocation id changed)")
+            elif (ua[u].get("InvocationID"), ua[u].get("ActiveEnterTimestamp")) != \
                     (ub[u].get("InvocationID"), ub[u].get("ActiveEnterTimestamp")):
                 out.append(f"systemd unit {u} restarted during the run (active since "
                            f"{ua[u].get('ActiveEnterTimestamp')}, then {ub[u].get('ActiveEnterTimestamp')})")
+    if "apt_files" not in bad:
+        fa, fb = a["apt_files"], b["apt_files"]
+        for p in sorted(set(fa) | set(fb)):
+            was, now = fa.get(p, "absent"), fb.get(p, "absent")
+            # logrotate moves a log away (apt's are not made again until apt writes) or leaves it empty: a log rotated
+            # and not written since is no change; one written since is
+            rotated = p.startswith("/var/log/") and was != "absent" and (now == "absent" or now.startswith("0 "))
+            if was != now and not rotated:
+                out.append(f"{p} changed during the run ({was}, then {now})")
+    if "snaps" not in bad and a["snaps"] != b["snaps"]:
+        out.append("the installed snaps changed during the run (a snap was refreshed, installed or removed)")
     if "postgres" not in bad:
         for pid, started in sorted(a["postgres"].items()):
             if pid not in b["postgres"]:
@@ -194,11 +252,54 @@ def compare(a, b):
 
 
 def start_problems(s):
-    if s.get("pkg_procs") is None:
-        return ["the apt and dpkg processes could not be read at the start"]
-    if s["pkg_procs"]:
-        return [f"an apt or dpkg process is running at the start: {', '.join(s['pkg_procs'])}"]
-    return []
+    """The reasons a run cannot start from snapshot s: a value it could not read, an apt or dpkg process, or a postgres
+    server or container still running after run.sh's clean (README.md "Guest system")."""
+    out = [f"{label} could not be read at the start" for key, label in FIELDS if s.get(key) is None]
+    if s.get("pkg_procs"):
+        out.append(f"an apt or dpkg process is running at the start: {', '.join(s['pkg_procs'])}")
+    if s.get("postgres"):
+        out.append(f"a postgres server is running at the start: pid {', '.join(sorted(s['postgres']))}")
+    if s.get("containers"):
+        out.append(f"a container is running at the start: {', '.join(sorted(s['containers']))}")
+    return out
+
+
+def _call(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    return r.returncode, r.stdout
+
+
+def leftovers(call=_call):
+    """This user's postgres and pgbench processes and every container, one line per kind found; [] when none."""
+    out = []
+    for name in ("postgres", "pgbench"):
+        rc, got = call(["pgrep", "-u", str(os.getuid()), "-x", name])
+        if rc not in (0, 1):
+            raise RuntimeError(f"pgrep {name} failed (exit {rc})")
+        if got.split():
+            out.append(f"{len(got.split())} {name} process(es)")
+    rc, got = call(["sudo", "-n", "docker", "ps", "-aq"])
+    if rc != 0:
+        raise RuntimeError(f"docker ps failed (exit {rc})")
+    if got.split():
+        out.append(f"{len(got.split())} container(s)")
+    return out
+
+
+def clean(call=_call, sleep=time.sleep, wait_s=CLEAN_WAIT_S):
+    """Stop what a run leaves behind: this user's postgres servers (fast shutdown) and pgbench clients, and every
+    container, then wait up to wait_s for them to be gone. Returns what is still there ([] when nothing is)."""
+    call(["pkill", "-INT", "-u", str(os.getuid()), "-x", "postgres"])
+    call(["pkill", "-u", str(os.getuid()), "-x", "pgbench"])
+    ids = call(["sudo", "-n", "docker", "ps", "-aq"])[1].split()
+    if ids:
+        call(["sudo", "-n", "docker", "rm", "-f", *ids])
+    for _ in range(wait_s):
+        left = leftovers(call)
+        if not left:
+            return []
+        sleep(1)
+    return leftovers(call)
 
 
 def _load(path):
@@ -210,6 +311,14 @@ def _load(path):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[1] == "clean":
+        try:
+            left = clean()
+        except Exception as e:
+            left = [f"{type(e).__name__}: {e}"]
+        for r in left:
+            print(f"still there after the clean: {r}")
+        return 1 if left else 0
     if len(argv) == 3 and argv[1] == "snap":
         with open(argv[2], "w") as f:
             json.dump(snapshot(), f, indent=1, sort_keys=True)

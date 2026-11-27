@@ -389,7 +389,8 @@ class NeonEnv:
         self.drop(src)
 
     def series(self, b, mode, rep):
-        """bench.py's series rules (Bench.limit, OomGuard, Bench.series_note), with Neon's branches and computes."""
+        """bench.py's series rules (Bench.limit, OomGuard, Bench.series_note), with Neon's branches and computes.
+        Returns the OomGuard's stop (an oom-kill found: "limit: memory: ..."), or None."""
         exp = f"series_{mode}"
         src = self.new_source(b)
         self.connect(src)
@@ -460,16 +461,31 @@ class NeonEnv:
             self.drop(x)
         src.driver.close()
         self.drop(src)
+        return guard.stop if guard else None
 
     def stack(self):
         """Start time of each of the stack's own running containers (pageserver, safekeepers, storage broker; the
         computes the run makes and removes are named mfneon_c_*). Its services restart on their own (restart: always),
-        so a service that crashed and came back is seen only here: run_subject compares this at the end with its
-        value after the golden copy was made."""
+        so a service that crashed and came back is seen only here: run_subject compares it (check_stack) with its
+        value after the golden copy was made, before the series and after each one."""
         got = sysguard.containers()
         if got is None:
             raise C.Stop("neon: docker could not list the stack's containers")
         return {n: t for n, t in got.items() if n.startswith(PROJECT + "-")}
+
+    def check_stack(self, b, stack, where, mode=None, rep=None, oom=None):
+        """The stack now, after comparing it with `stack`. A service that restarted while the series just run recorded
+        an oom-kill (oom: its OomGuard's "limit: memory: ..." stop) was killed by that memory limit: the restart is
+        recorded on the series (stack_restarts) and the run goes on. Any other restart, and a service gone, stops
+        the run (README.md "Guest system")."""
+        now = self.stack()
+        changed = sysguard.compare_containers(stack, now)
+        if changed and (oom is None or any(n not in now for n in stack)):
+            raise C.Stop(f"neon stack, {where}: " + "; ".join(changed))
+        if changed:
+            b.rec("neon", f"series_{mode}", rep, "stack_restarts", len(changed), "count",
+                  "; ".join(changed) + "; part of this series' memory limit (an oom-kill was found in it)")
+        return now
 
     def run_subject(self, b):
         try:
@@ -499,13 +515,12 @@ class NeonEnv:
                 b.clocked("neon", "loaded", r, lambda: self.loaded(b, r, med), cleanup=self.clean_attempt)
                 log(f"{b.subject}: neon loaded without a fork {r}/{R}")
                 b.clocked("neon", "loaded_nofork", r, lambda: self.loaded_nofork(b, r, med), cleanup=self.clean_attempt)
+            stack = self.check_stack(b, stack, "before the series")
             for r in range(1, R + 1):
                 for mode in ("fan_running", "fan_stopped", "chain")[r % 3:] + ("fan_running", "fan_stopped", "chain")[:r % 3]:
                     log(f"{b.subject}: neon series {mode} {r}/{R}")
-                    self.series(b, mode, r)
-            changed = sysguard.compare_containers(stack, self.stack())
-            if changed:
-                raise C.Stop("neon stack: " + "; ".join(changed))
+                    oom = self.series(b, mode, r)
+                    stack = self.check_stack(b, stack, f"after series {mode} rep {r}", mode, r, oom)
         finally:
             self.down()
 

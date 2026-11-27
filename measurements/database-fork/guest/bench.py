@@ -25,7 +25,14 @@ import psycopg
 
 import check
 import common as C
+import sysguard
 from common import Fatal, Server, Target, log, mono_ns, ms, run, sudo
+
+# run.sh starts this script from an asynchronous subshell, which bash starts with SIGINT ignored, and Python keeps an
+# ignored SIGINT ignored: run.sh's interrupt would then do nothing. With Python's own handler it raises
+# KeyboardInterrupt, so main's cleanup runs (servers stopped, Neon's stack taken down); servers and clients started
+# after this no longer inherit the ignored signal either.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 DB_METHODS = ("dump", "wal_log", "file_copy", "file_clone")
 CLUSTER_METHODS = ("snap", "cpreflink")
@@ -1021,13 +1028,9 @@ def mount_data_disk():
 def clean_data_disk(out):
     """Everything on the data disk belongs to this benchmark: stop its servers and containers, delete every
     subvolume and file, and record the state after cleaning."""
-    run(["pkill", "-u", str(os.getuid()), "-x", "postgres"], check=False)
-    run(["pkill", "-u", str(os.getuid()), "-x", "pgbench"], check=False)
-    if shutil.which("docker"):
-        ids = run(["sudo", "-n", "docker", "ps", "-aq"], check=False).stdout.split()
-        if ids:
-            sudo("docker", "rm", "-f", *ids, check=False)
-    time.sleep(1)
+    left = sysguard.clean()      # the same clean run.sh makes before it records the guest system
+    if left:
+        raise Fatal(f"still running after the clean: {'; '.join(left)}")
     subs = sudo("btrfs", "subvolume", "list", "-o", C.MNT).stdout.splitlines()
     paths = sorted((f"{C.MNT}/{l.split(' path ')[1]}" for l in subs), key=len, reverse=True)
     for p in paths:

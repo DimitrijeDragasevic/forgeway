@@ -5,7 +5,7 @@
 #   2. the full-run path of run.sh, under /bin/bash (3.2 on macOS), on a committed copy of this directory in a scratch
 #      git repository, against stand-ins for limactl and pmset (test-host/): every refusal before the VM is touched,
 #      every rejection, and acceptance of all three subjects; then that results/ holds no subjects accepted at
-#      different commits or source hashes. No VM; about 6 minutes.
+#      different commits or source hashes. No VM; about 8 minutes.
 #   3. with the VM: both sizes of --sizes "1gb 10gb" and the dump subject reach the real guest with their arguments
 #      intact, and a failed guest run (MF_TEST_GUEST_FAIL=1) leaves the accepted results in place; then a probe of the
 #      data disk prints what btrfs filesystem df and compsize each show of a small file written and fsynced, before
@@ -33,15 +33,43 @@ echo "$GU" | grep -E '^(ok|MISS)'; echo "$GU" | grep -q '^MISS' && FAIL=1
 # named unattended-upgr, and a wait that counted it would refuse every run after 15 min
 WAIT=$(sed -n "/: wait-apt-quiet/,/' < \/dev\/null/p" "$HERE/run.sh" | sed "1s/.*bash -c '//; \$s/' < \/dev\/null.*//")
 WB=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-wait.XXXXXX")
-printf '#!/bin/sh\nprintf "%%b" "$MF_PS"\n' > "$WB/ps"; printf '#!/bin/sh\n' > "$WB/sleep"; chmod +x "$WB/ps" "$WB/sleep"
-wait_rc() { MF_PS=$1 PATH="$WB:$PATH" bash -c "$WAIT" >/dev/null 2>&1; echo $?; }
+# the stand-in ps prints MF_PS, and MF_PS_BUSY instead on every 20th call (counted in $WB/n)
+printf '#!/bin/sh\nn=$(( $(cat "%s/n" 2>/dev/null || echo 0) + 1 )); echo $n > "%s/n"\nif [ -n "$MF_PS_BUSY" ] && [ $((n %% 20)) = 0 ]; then printf "%%b" "$MF_PS_BUSY"; else printf "%%b" "$MF_PS"; fi\n' "$WB" "$WB" > "$WB/ps"
+printf '#!/bin/sh\n' > "$WB/sleep"; chmod +x "$WB/ps" "$WB/sleep"
+wait_rc() { rm -f "$WB/n"; MF_PS=$1 MF_PS_BUSY=${3:-} PATH="$WB:$PATH" bash -c "${2:-$WAIT}" >/dev/null 2>&1; echo $?; }
 HELPER='unattended-upgr  /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal\nsystemd         /sbin/init\n'
 [ -n "$WAIT" ] && [ "$(wait_rc "$HELPER")" = 0 ] &&
   ok "apt wait: the always-running unattended-upgrade-shutdown helper is not waited for" || bad "apt wait: the shutdown helper is waited for, or the wait was not found in run.sh"
 [ "$(wait_rc "${HELPER}unattended-upgr  /usr/bin/python3 /usr/bin/unattended-upgrade\n")" = 1 ] &&
   [ "$(wait_rc 'dpkg            /usr/bin/dpkg --configure -a\n')" = 1 ] &&
   ok "apt wait: a running upgrade or dpkg makes it time out" || bad "apt wait: a running upgrade or dpkg did not make it time out"
+# an apt-helper (apt's download helper, which an upgrade runs) every 20 s: never 30 s quiet in a row, so it times out;
+# a wait that counted quiet seconds without starting again at a busy one would end. The second line proves the stand-in
+# catches that wait.
+BUSY='apt-helper      /usr/lib/apt/apt-helper download-file\n'
+NORESET=$(printf '%s' "$WAIT" | sed 's/then q=0; else/then :; else/')
+[ "$(wait_rc "$HELPER" "" "$BUSY")" = 1 ] && ok "apt wait: an apt-helper now and then keeps it waiting until it times out" ||
+  bad "apt wait: it ended while an apt-helper ran every 20 s"
+[ "$NORESET" != "$WAIT" ] && [ "$(wait_rc "$HELPER" "$NORESET" "$BUSY")" = 0 ] &&
+  ok "apt wait: the varying ps catches a wait that does not start its count again at a busy second" || bad "apt wait: the mutant that never resets its count was not caught"
 rm -rf "$WB"
+# the check in the accept-all case below that no upgrade was stopped or killed: proved here on lines of its own
+kills_upgrade() { LC_ALL=C grep -aE '^shell .* (systemctl (stop|kill|restart) [^|]*\.service|p?kill .*(apt|dpkg|unattended|needrestart))' "$1" >/dev/null; }
+KU=$(mktemp "${TMPDIR:-/tmp}/mf-dbfork-kills.XXXXXX")
+for l in 'shell mf-database-fork -- sudo systemctl stop unattended-upgrades.service' 'shell mf-database-fork -- sudo systemctl kill apt-daily-upgrade.service' \
+         'shell mf-database-fork -- sudo pkill -f unattended-upgrade' 'shell mf-database-fork -- sudo kill -TERM dpkg'; do
+  echo "$l" > "$KU"; kills_upgrade "$KU" || bad "no-kill check: it misses: $l"; done
+printf '%s\n' 'shell mf-database-fork -- sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer' "shell mf-database-fork -- pkill -INT -f mf/bench\\.py" > "$KU"
+kills_upgrade "$KU" && bad "no-kill check: it counts the timers' stop or the benchmark's interrupt" || ok "no-kill check: catches systemctl stop or kill of a service and pkill or kill of apt or dpkg, and nothing run.sh does"
+rm -f "$KU"
+# the private-text checks below read files as text in the C locale: macOS grep in a UTF-8 locale misses a fixed
+# string after a byte that is not UTF-8 on the same line (the note says whether this host's plain grep does)
+has_text() { LC_ALL=C grep -qaF -- "$1" "$2"; }
+PT=$(mktemp "${TMPDIR:-/tmp}/mf-dbfork-text.XXXXXX"); printf '{"e":"caf\351"} %s\n' "$(id -un)" > "$PT"
+LC_ALL=en_US.UTF-8 has_text "$(id -un)" "$PT" && ok "private-text check: finds the user name after a byte that is not UTF-8, in a UTF-8 locale" ||
+  bad "private-text check: misses the user name after a byte that is not UTF-8"
+LC_ALL=en_US.UTF-8 grep -qF -- "$(id -un)" "$PT" && echo "note: this host's grep finds it in a UTF-8 locale too" || echo "note: this host's grep misses it in a UTF-8 locale"
+rm -f "$PT"
 
 # ---- 2
 FP=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-fullpath.XXXXXX")
@@ -96,7 +124,30 @@ full refuse-upgrades-not-masked 4 MF_STUB_UNMASKED=apt-daily-upgrade.timer -- --
 full refuse-apt-busy 4 MF_STUB_APT_BUSY=1 -- --sizes 1gb --no-dump &&
   { has "refusing to run: an apt or dpkg process still ran in the VM after 15 min"; nothing_measured; sentinel; }
 full refuse-dpkg-unfinished 4 "MF_STUB_DPKG_AUDIT=a package is only half configured" -- --sizes 1gb --no-dump &&
-  { has "refusing to run: dpkg --audit in the VM reports unfinished packages (exit 0, 1 line(s))"; nothing_measured; sentinel; }
+  { has "refusing to run: dpkg --audit in the VM reports unfinished packages (exit 0, 1 line(s) on stdout"; nothing_measured; sentinel; }
+full refuse-dpkg-audit-failed 4 MF_STUB_DPKG_AUDIT_RC=1 -- --sizes 1gb --no-dump &&
+  { has "refusing to run: dpkg --audit in the VM reports unfinished packages (exit 1, 0 line(s) on stdout" "a failed audit refuses with nothing on stdout"; nothing_measured; }
+full refuse-dpkg-configure-failed 4 "MF_STUB_SUDO_FAIL=dpkg --configure -a" -- --sizes 1gb --no-dump &&
+  { has "refusing to run: dpkg --configure -a failed in the VM"; nothing_measured; }
+full refuse-mask-failed 1 "MF_STUB_SUDO_FAIL=systemctl mask" -- --sizes 1gb --no-dump &&
+  { has "could not mask the automatic upgrades in the VM"; nothing_measured; }
+full refuse-timer-stop-failed 1 "MF_STUB_SUDO_FAIL=systemctl stop" -- --sizes 1gb --no-dump &&
+  { has "could not stop the upgrade timers in the VM"; nothing_measured; }
+full refuse-snap-not-held 4 MF_STUB_SNAP_HOLD= -- --sizes 1gb --no-dump &&
+  { has "refusing to run: snap refreshes could not be held in the VM"; nothing_measured; sentinel; }
+full refuse-snap-set-failed 4 "MF_STUB_SUDO_FAIL=snap set" -- --sizes 1gb --no-dump &&
+  { has "refusing to run: snap refreshes could not be held in the VM"; nothing_measured; }
+# the hold may be answered as the time it ends (RFC 3339): accepted 11 years ahead, refused 1 year ahead
+full refuse-snap-hold-near 4 "MF_STUB_SNAP_HOLD=$(date -u -v+1y +%Y-%m-%dT%H:%M:%SZ)" -- --sizes 1gb --no-dump &&
+  { has "refusing to run: snap refreshes could not be held in the VM" "a hold that ends within 10 years refuses"; nothing_measured; }
+full accept-snap-hold-far 0 "MF_STUB_SNAP_HOLD=$(date -v+11y +%Y-%m-%dT%H:%M:%S.123456789%z | sed -E 's/([0-9]{2})$/:\1/')" -- --sizes 1gb --no-dump &&
+  has "accepted: " "a hold that ends 11 years ahead (with fractions and an offset) is accepted"
+full refuse-bench-running-at-start 4 MF_STUB_BENCH_ALIVE_AT_START=1 -- --sizes 1gb --no-dump &&
+  { has "refusing to run: a benchmark is already running in mf-database-fork"; nothing_measured; sentinel; }
+full refuse-left-after-clean 4 "MF_STUB_LEFT=1 container(s)" -- --sizes "1gb 10gb" --no-dump &&
+  { has "refusing to run pgbench-1gb: still there after the clean: 1 container(s)"; sentinel
+    [ ! -e "$FP/stub/home/mf-out/pgbench-1gb" ] && ! grep -q "== pgbench-10gb" "$FP/$CASE.out" &&
+      ok "$CASE: nothing was measured and no further subject ran" || bad "$CASE: a guest run was started"; }
 full refuse-apt-running-at-start 4 MF_STUB_PKG_PROC=unattended-upgr -- --sizes "1gb 10gb" --no-dump &&
   { has "refusing to run pgbench-1gb: an apt or dpkg process is running at the start: unattended-upgr"; sentinel
     [ ! -e "$FP/stub/home/mf-out/pgbench-1gb" ] && ! grep -q "== pgbench-10gb" "$FP/$CASE.out" &&
@@ -124,6 +175,19 @@ full reject-battery-at-sample 3 MF_STUB_GUEST_S=40 MF_STUB_BATTERY_FROM=4 -- --s
   { has "REJECTED (the host drew from 'Battery Power' during the run)"; sentinel
     grep -qE '^[0-9:]+ none; Battery Power$' "$(last_rejected pgbench-1gb)/vm-samples.txt" && ok "$CASE: the power source is in each sample" || bad "$CASE: vm-samples.txt"; }
 full reject-deadline-passed 3 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=40 -- --sizes 1gb --no-dump && { has "REJECTED (the deadline of 1 s passed)"; sentinel; }
+# the benchmark is stopped before the guest system is recorded at the end: INT, then TERM, then KILL (README.md, Run)
+bench_sigs() { grep -oE -- 'pkill -[A-Z]+ -f mf/bench' "$FP/stub/limactl-calls.txt" | awk '{print $2}' | sort -u | paste -sd ' ' -; }
+full reject-deadline-bench-ignores-int 3 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=300 MF_STUB_BENCH=ignores-int MF_TEST_STOP_POLL_S=0 -- --sizes 1gb --no-dump &&
+  { has "REJECTED (the deadline of 1 s passed)"; [ "$(bench_sigs)" = "-INT -TERM" ] && [ -s "$(last_rejected pgbench-1gb)/sys-end.json" ] &&
+      ok "$CASE: a benchmark that ignores INT is ended by TERM, then the guest system is recorded" || bad "$CASE: signals sent: $(bench_sigs)"; }
+full reject-deadline-bench-needs-kill 3 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=300 MF_STUB_BENCH=needs-kill MF_TEST_STOP_POLL_S=0 -- --sizes 1gb --no-dump &&
+  { has "REJECTED (the deadline of 1 s passed)"; [ "$(bench_sigs)" = "-INT -KILL -TERM" ] && [ -s "$(last_rejected pgbench-1gb)/sys-end.json" ] &&
+      ok "$CASE: a benchmark that survives TERM is ended by KILL, then the guest system is recorded" || bad "$CASE: signals sent: $(bench_sigs)"; }
+full reject-deadline-bench-immortal 4 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=300 MF_STUB_BENCH=immortal MF_TEST_STOP_POLL_S=0 -- --sizes "1gb 10gb" --no-dump &&
+  { has "REJECTED (the deadline of 1 s passed; a benchmark process still ran in the guest after INT, TERM and KILL, or that could not be read)"
+    has "refusing to run pgbench-10gb: a benchmark is still running in mf-database-fork" "the next subject is refused while a benchmark runs"
+    [ ! -e "$FP/stub/home/mf-out/pgbench-10gb" ] && [ ! -e "$(last_rejected pgbench-1gb)/sys-end.json" ] &&
+      ok "$CASE: no end snapshot taken and the next subject not started" || bad "$CASE: an end snapshot or the next subject"; sentinel; }
 full reject-copy-out-failed 3 MF_STUB_COPY=fail -- --sizes 1gb --no-dump && { has "REJECTED (the copy out of the VM failed (exit 1))"; sentinel; }
 full reject-copy-out-partial 3 MF_STUB_COPY=partial -- --sizes 1gb --no-dump &&
   { has "REJECTED (the files that arrived differ from the guest's (6 written, 5 arrived, 1 differ))"; sentinel; }
@@ -137,13 +201,13 @@ full reject-private-patterns-and-battery-id 3 MF_STUB_PLANT=1 LC_ALL=en_US.UTF-8
   Z=$(readlink /etc/localtime); Z=${Z##*/}
   case $Z in UTC|UCT|GMT*|Universal|Zulu) P5= ;; *) P5=", p5-city.txt: 5, p5-zone.txt: 5" ;; esac   # a UTC host has no zone name to plant
   has "REJECTED (the private-pattern scan found (p1-guest.txt: 1, p1.txt: 1, p2.txt: 2, p3.txt: 3, p4.txt: 4$P5); a result file contains the battery id)"
-  ! grep -qF -- "$(id -un)" "$FP/$CASE.out" && ! grep -qF -- "$(scutil --get LocalHostName)" "$FP/$CASE.out" &&
+  ! has_text "$(id -un)" "$FP/$CASE.out" && ! has_text "$(scutil --get LocalHostName)" "$FP/$CASE.out" &&
     ok "$CASE: matches are named by file and pattern, not by their text" || bad "$CASE: a match's text is in the output"
   sentinel; }
 full reject-guest-failed-and-sleep 3 MF_STUB_GUEST_RC=1 MF_STUB_SLEEP=1 -- --sizes 1gb --no-dump &&
   { has "REJECTED (guest exit status 1 (checks: 1 failures); the host slept during the run)" "every reason is kept"; sentinel; }
 
-full accept-all-subjects 0 MF_STUB_STEPS=2 MF_STUB_OOM_KILLS=1 MF_STUB_NO_VM=1 -- --dump "$FP/a dump.dump" && {
+full accept-all-subjects 0 MF_STUB_STEPS=2 MF_STUB_OOM_KILLS=1 MF_STUB_NO_VM=1 "MF_STUB_DPKG_AUDIT_STDERR=a transport warning" -- --dump "$FP/a dump.dump" && {
   [ "$(grep -c '^accepted: ' "$FP/$CASE.out")" = 3 ] && ok "$CASE: pgbench-1gb, pgbench-10gb and dump accepted" || bad "$CASE: $(grep -E 'accepted|REJECTED' "$FP/$CASE.out" | tr '\n' ' ')"
   [ ! -e "$RES/pgbench-1gb/sentinel" ] && ok "$CASE: the accepted subject replaced the earlier one" || bad "$CASE: results/pgbench-1gb not replaced"
   for want in "pgbench-1gb pgbench:pgbench-1gb:68" "pgbench-10gb pgbench:pgbench-10gb:680" "dump dump:dump:/var/tmp/mf-dump/subject.dump"; do
@@ -160,8 +224,11 @@ full accept-all-subjects 0 MF_STUB_STEPS=2 MF_STUB_OOM_KILLS=1 MF_STUB_NO_VM=1 -
     ok "$CASE: the guest system checked unchanged, both snapshots in the results" || bad "$CASE: $(grep 'guest system' "$I")"
   grep -qx 'shell mf-database-fork -- sudo systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service' "$FP/stub/limactl-calls.txt" &&
     ok "$CASE: the automatic upgrades masked in the guest" || bad "$CASE: no mask call for the three units"
-  ! grep -E '^shell .* systemctl stop .*\.service' "$FP/stub/limactl-calls.txt" >/dev/null && grep -q 'wait-apt-quiet' "$FP/stub/limactl-calls.txt" &&
-    ok "$CASE: no upgrade stopped; the run waited for apt and dpkg to be quiet" || bad "$CASE: a service stopped, or no wait for apt"
+  ! kills_upgrade "$FP/stub/limactl-calls.txt" && grep -q 'wait-apt-quiet' "$FP/stub/limactl-calls.txt" &&
+    ok "$CASE: no upgrade stopped or killed; the run waited for apt and dpkg to be quiet" || bad "$CASE: a service stopped or killed, or no wait for apt"
+  grep -q 'sudo snap set system refresh.hold=forever' "$FP/stub/limactl-calls.txt" && ok "$CASE: snap refreshes held" || bad "$CASE: no snap refresh hold"
+  [ "$(grep -c 'sysguard.py clean && python3 ~/mf/sysguard.py snap' "$FP/stub/limactl-calls.txt")" = 3 ] &&
+    ok "$CASE: each subject's start cleaned before the guest system was recorded" || bad "$CASE: no clean before a start snapshot"
   grep -qx 'shell mf-database-fork -- sudo dpkg --configure -a' "$FP/stub/limactl-calls.txt" && ok "$CASE: an interrupted dpkg finished" || bad "$CASE: no dpkg --configure -a call"
   grep -qE '^start: [0-9-]+ [0-9:]+ [+-][0-9]{4}$' "$I" && grep -qE '^end: [0-9-]+ [0-9:]+ [+-][0-9]{4}$' "$I" && ok "$CASE: start and end carry their UTC offset" || bad "$CASE: $(grep -E '^(start|end):' "$I" | tr '\n' ' ')"
   [ "$(grep -c 'private-pattern scan of .*: no match$' "$FP/$CASE.out")" = 3 ] && ok "$CASE: each subject scanned for private patterns" || bad "$CASE: $(grep 'private-pattern' "$FP/$CASE.out" | tr '\n' ' ')"

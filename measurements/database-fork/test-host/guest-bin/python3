@@ -1,18 +1,21 @@
 #!/bin/bash
 # Stand-in for the guest benchmark (python3 ~/mf/bench.py OUT SPEC [flags]) and guest/sysguard.py in test.sh's
 # full-run proofs. The benchmark records its arguments (home directory as ~), runs MF_STUB_GUEST_S seconds and exits
-# MF_STUB_GUEST_RC.
-# MF_STUB_PLANT=1 writes into the output, one file each: the host user name (p1.txt), the guest's (p1-guest.txt, as
+# MF_STUB_GUEST_RC. While it runs, $MF_STUB_DIR/bench.alive holds MF_STUB_BENCH (how it answers limactl's stand-in
+# pkill) and bench.pids its processes; it removes bench.alive when it exits, unless MF_STUB_BENCH=immortal.
+# MF_STUB_PLANT=1 writes into the output, one file each: the host user name after a byte that is not UTF-8 (p1.txt), the guest's (p1-guest.txt, as
 # limactl's stand-in answers it), the host's LocalHostName in lower case (p2.txt), a /Users/ path after a NUL byte
 # (p3.txt), a /home/ path (p4.txt), the host's time zone (p5-zone.txt) and its city part alone (p5-city.txt), and the
 # battery line with its id (battery.txt). clock-steps.csv gets
 # MF_STUB_STEPS step lines (0 by default); MF_STUB_NO_CLOCK=1 leaves the file out. MF_STUB_OOM_KILLS=N writes a raw.csv
 # whose run records N kernel oom-kills (no raw.csv without it).
 set -u
-# guest/sysguard.py: snap FILE writes a stand-in snapshot; start FILE names MF_STUB_PKG_PROC as an apt or dpkg process
-# running; compare A B prints MF_STUB_SYS_CHANGE as a change (exit 1 each), and passes otherwise
+# guest/sysguard.py: clean prints MF_STUB_LEFT as left after the clean; snap FILE writes a stand-in snapshot; start FILE
+# names MF_STUB_PKG_PROC as an apt or dpkg process running; compare A B prints MF_STUB_SYS_CHANGE as a change (exit 1
+# each), and passes otherwise
 case ${1:-} in */sysguard.py)
   case $2 in
+    clean) [ -z "${MF_STUB_LEFT:-}" ] || { echo "still there after the clean: $MF_STUB_LEFT"; exit 1; } ;;
     snap) echo '{"stub": true}' > "$3" ;;
     start) [ -z "${MF_STUB_PKG_PROC:-}" ] || { echo "an apt or dpkg process is running at the start: $MF_STUB_PKG_PROC"; exit 1; } ;;
     compare) [ -f "$3" ] && [ -f "$4" ] || { echo "a snapshot could not be read"; exit 1; }
@@ -22,15 +25,17 @@ case ${1:-} in */sysguard.py)
 esac
 OUT=$2
 mkdir -p "$OUT"
+echo "${MF_STUB_BENCH:-}" > "$MF_STUB_DIR/bench.alive"
+[ "${MF_STUB_BENCH:-}" = immortal ] || trap 'rm -f "$MF_STUB_DIR/bench.alive"' EXIT
 for a in "${@:2}"; do case $a in "$HOME"*) a="~${a#"$HOME"}" ;; esac; echo "$a"; done > "$OUT/argv.txt"
 [ "${MF_STUB_PLANT:-0}" = 1 ] && {
   z=$(readlink /etc/localtime); z=${z##*zoneinfo/}
-  /usr/bin/id -un > "$OUT/p1.txt"; echo mfguest > "$OUT/p1-guest.txt"
+  { printf '{"e":"caf\351"} '; /usr/bin/id -un; } > "$OUT/p1.txt"; echo mfguest > "$OUT/p1-guest.txt"
   scutil --get LocalHostName | tr '[:upper:]' '[:lower:]' > "$OUT/p2.txt"; printf 'a\0b at /Users/x\n' > "$OUT/p3.txt"
   printf 'b\377\376 at /home/x\n' > "$OUT/p4.txt"; echo "zone $z" > "$OUT/p5-zone.txt"; echo "in ${z##*/}" > "$OUT/p5-city.txt"
   { printf 'b\377 '; pmset -g batt | sed -n 2p; } > "$OUT/battery.txt"; }
 [ "${MF_STUB_NO_CLOCK:-0}" = 1 ] || { echo "detected_at,step_us,unit"; for i in $(seq "${MF_STUB_STEPS:-0}"); do echo "2000-01-01T00:00:0${i},150000,loaded dump $i"; done; } > "$OUT/clock-steps.csv"
 [ -n "${MF_STUB_OOM_KILLS:-}" ] && printf 'subject,method,experiment,rep,k,metric,value,unit,note\nt,-,run,-,,oom_kills,%s,count,"kernel oom-kills, counted"\n' "$MF_STUB_OOM_KILLS" > "$OUT/raw.csv"
-sleep "${MF_STUB_GUEST_S:-0}"
+sleep "${MF_STUB_GUEST_S:-0}" & echo "$$ $!" > "$MF_STUB_DIR/bench.pids"; wait $!
 [ "${MF_STUB_GUEST_RC:-0}" = 0 ] && echo "all checks passed" > "$OUT/checks.txt" || echo "FAILED stub" > "$OUT/checks.txt"
 exit "${MF_STUB_GUEST_RC:-0}"

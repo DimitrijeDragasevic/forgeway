@@ -6,9 +6,15 @@
 #   list --format '{{.Status}}'             Stopped, or nothing (no such VM, so run.sh creates it) with MF_STUB_NO_VM=1
 #   list --format '{{.Config.Plain}}'       MF_STUB_PLAIN (true by default)
 #   shell VM -- CMD...                      runs CMD on the host in a stand-in guest home ($MF_STUB_DIR/home) with
-#                                           test-host/guest-bin first on PATH; package installs, pgrep and pkill are
-#                                           not run, id -un answers mfguest, and the wait for no apt or dpkg
-#                                           process ends at once (MF_STUB_APT_BUSY=1: it times out). When the
+#                                           test-host/guest-bin first on PATH; package installs are not run, id -un
+#                                           answers mfguest, and the wait for no apt or dpkg process ends at once
+#                                           (MF_STUB_APT_BUSY=1: it times out). pgrep and pkill act only on the
+#                                           benchmark stand-in (guest-bin/python3), through $MF_STUB_DIR/bench.alive
+#                                           (its mode, MF_STUB_BENCH) and bench.pids: pgrep -f mf/bench finds it
+#                                           while bench.alive exists (always with MF_STUB_BENCH_ALIVE_AT_START=1),
+#                                           and pkill -SIG -f mf/bench ends it when its mode dies of SIG (by
+#                                           default any; ignores-int: TERM or KILL; needs-kill: KILL; immortal:
+#                                           KILL ends its processes, but bench.alive stays). When the
 #                                           guest code is copied in, MF_STUB_HASH_MISMATCH=1 changes a copied file
 #                                           and MF_STUB_EDIT_AT_COPY=PATH creates PATH on the host. When results
 #                                           are copied out (tar -C mf-out/...), MF_STUB_COPY=fail fails and
@@ -16,6 +22,15 @@
 set -u
 : "${MF_STUB_DIR:?}"
 in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
+bench_signal() { # $1: -INT, -TERM or -KILL, sent to the benchmark stand-in
+  local mode dies=0
+  [ -e "$MF_STUB_DIR/bench.alive" ] || return 0
+  mode=$(cat "$MF_STUB_DIR/bench.alive")
+  case "$mode:$1" in :*|ignores-int:-TERM|ignores-int:-KILL|needs-kill:-KILL|immortal:-KILL) dies=1 ;; esac
+  [ $dies = 1 ] || return 0
+  kill -KILL $(cat "$MF_STUB_DIR/bench.pids" 2>/dev/null) 2>/dev/null
+  [ "$mode" = immortal ] || rm -f "$MF_STUB_DIR/bench.alive"
+}
 echo "$*" >> "$MF_STUB_DIR/limactl-calls.txt"
 case "${1:-}" in
   --version) echo "limactl version 0.0.0-stub" ;;
@@ -38,7 +53,11 @@ case "${1:-}" in
     # run.sh's wait for no apt or dpkg process: answered at once; MF_STUB_APT_BUSY=1 makes it time out
     case "$*" in *wait-apt-quiet*) [ "${MF_STUB_APT_BUSY:-0}" = 1 ] && exit 1; exit 0 ;; esac
     # limactl shell passes its stdin into the VM: the id stand-in reads it, as the real one would take it
-    case "${1:-}" in pgrep) exit 1 ;; pkill) exit 0 ;; id) [ -t 0 ] || cat > /dev/null; echo mfguest; exit 0 ;; esac
+    case "${1:-}" in
+      pgrep) case "$*" in *mf/bench*)
+          [ "${MF_STUB_BENCH_ALIVE_AT_START:-0}" = 1 ] || [ -e "$MF_STUB_DIR/bench.alive" ] && exit 0 ;; esac; exit 1 ;;
+      pkill) case "$*" in *mf/bench*) bench_signal "$2" ;; esac; exit 0 ;;
+      id) [ -t 0 ] || cat > /dev/null; echo mfguest; exit 0 ;; esac
     if [ "${1:-}" = tar ] && [ "${2:-}" = -C ] && [ "${4:-}" = -cf ]; then
       case ${MF_STUB_COPY:-} in
         fail) echo "stub: copy failed" >&2; exit 1 ;;

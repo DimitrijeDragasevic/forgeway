@@ -1,3 +1,6 @@
 #!/bin/bash
-# Stand-in for sudo in the stand-in guest: nothing run with sudo in the guest may run on the host.
+# Stand-in for sudo in the stand-in guest: nothing run with sudo in the guest may run on the host, except a snap get,
+# which goes to the snap stand-in as root. It fails (exit 1) when its command line contains MF_STUB_SUDO_FAIL.
+[ -n "${MF_STUB_SUDO_FAIL:-}" ] && case "$*" in *"$MF_STUB_SUDO_FAIL"*) exit 1 ;; esac
+[ "${1:-} ${2:-}" = "snap get" ] && MF_STUB_ROOT=1 exec "$(dirname "$0")/snap" "${@:2}"
 exit 0
