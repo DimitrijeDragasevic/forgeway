@@ -627,12 +627,14 @@ TIME_COLUMNS = """SELECT a.attnum, format('%I', a.attname),
                   WHERE a.attrelid = '{rel}'::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY 1"""
 
 
-def fingerprint(pg: Pg):
-    """Per table (schema.name): (row count, sum of a 60-bit hash of every row's text,
-    the same sum with the date and time columns left out)."""
+def fingerprint(pg: Pg, only=None):
+    """Per table (schema.name), or per table in only: (row count, sum of a 60-bit hash of
+    every row's text, the same sum with the date and time columns left out)."""
     h = "coalesce(sum(('x' || substr(md5({}), 1, 15))::bit(60)::bigint::numeric), 0)"
     out = {}
     for plain, quoted in user_tables(pg):
+        if only is not None and plain not in only:
+            continue
         kept = [r[1] for r in pg.rows(TIME_COLUMNS.format(rel=quoted.replace("'", "''"))) if r[2] != "t"]
         without_time = f"ROW({', '.join('x.' + c for c in kept)})::text" if kept else "''"
         r = pg.rows(f"SELECT count(*), {h.format('x::text')}, {h.format(without_time)} FROM ONLY {quoted} x")[0]

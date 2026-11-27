@@ -2506,15 +2506,22 @@ def run_session_guard_misses(tree):
 
 
 def source_sign_ins(tree):
-    """The functions in tree that sign in through a client of their own: a source's
-    sign-in, whose cookies are kept."""
-    return [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
-            and any(c.args for c in calls(f, "sign_in"))]
+    """The functions in tree that sign in through a client of their own, by source_sign_in
+    or directly: a source's sign-in, whose cookies are kept."""
+    return [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name != "source_sign_in"
+            and (list(calls(f, "source_sign_in")) or any(c.args for c in calls(f, "sign_in")))]
 
 
 def source_sign_ins_not_kept(tree):
     """Those of them that do not pass the client to keep_session."""
     return [f.name for f in source_sign_ins(tree) if not list(calls(f, "keep_session"))]
+
+
+def source_sign_ins_unrecorded(tree):
+    """Those of them that sign in or check the session themselves, so without
+    source_sign_in's records of the database's rows and of each step."""
+    return [f.name for f in source_sign_ins(tree)
+            if any(c.args for c in calls(f, "sign_in")) or list(calls(f, "session_ok"))]
 
 
 class Sessions(unittest.TestCase):
@@ -2580,6 +2587,108 @@ class Sessions(unittest.TestCase):
         self.assertLess(B.most_in_window(begun, B.SIGN_IN_LIMIT[1]), B.SIGN_IN_LIMIT[0])
         # each sign-in begins a budget's span after the end of the one two before it
         self.assertTrue(all(begun[i] - (begun[i - 2] + 10.0) >= B.SIGN_IN_BUDGET[1] for i in range(2, 7)))
+
+    # -- each source's records of its sign-in
+
+    SECRET = "visitor-login-value"
+    STEPS = [{"step": "A", "status": 200, "expect_status": 200, "expect_items": None, "items": None},
+             {"step": "B", "status": 500, "expect_status": 200, "expect_items": 3, "items": 3},
+             {"step": "C", "status": 200, "expect_status": 200, "expect_items": 3, "items": 2},
+             {"step": "D", "status": 0, "expect_status": 200, "expect_items": None, "items": None,
+              "capture_failed": True}]
+
+    def signed_in_sources(self, unreadable=()):
+        """Stage B's three kinds of source sign-in, as the process source, a microVM source
+        and a Neon source call it, with every step's record carrying a header, a body and
+        a path that name the visitor; a source in unreadable has a database that cannot be
+        read. Returns (stage, verdicts)."""
+        st = self.stage()
+        st.CHECK_IDS = B.CHECK_IDS_B
+        st.golden_fp = {"a.t": (4, 10, 11), "a.u": (2, 5, 6), "a.v": (1, 1, 1)}
+        st.pre_seed_fp = {"a.t": (2, 9, 11), "a.u": (2, 5, 6), "a.v": (1, 1, 1)}   # the seed wrote a.t
+        recs = [dict(r, headers=[("set-cookie", self.SECRET)], body=self.SECRET.encode(), spec={"json": self.SECRET})
+                for r in self.STEPS]
+
+        def counts(pg):
+            st.order.append("rows")
+            if pg in unreadable:
+                raise OSError("could not connect")
+            return {"a.t": 2, "a.u": 2}   # a.v missing, a.t two rows short
+        def run_session(*a, **k):
+            st.order.append("sign-in")
+            return [dict(r) for r in recs]
+        verdicts, st.order = [], []
+        with mock.patch.object(B, "row_counts", counts), \
+                mock.patch.object(B, "fingerprint", lambda pg, only=None: {"a.t": (2, 9, 11)}), \
+                mock.patch.object(B, "in_netns", lambda ns: contextlib.nullcontext()), \
+                mock.patch.object(B.session_http, "run_session", run_session):
+            for where, server, key, pg in (({"source": 1}, "process", {}, "pg-process"),
+                                           ({"source": "fc_both"}, "fc_both", {}, "pg-fc_both"),
+                                           ({"source": "process", "method": "neon"}, "process", {"method": "neon"},
+                                            "pg-neon")):
+                verdicts.append(st.source_sign_in(where, server, key, pg, object(), ns="ns-x"))
+        return st, verdicts
+
+    def test_every_source_records_each_sign_in_step_as_numbers_and_letters_only(self):
+        st, verdicts = self.signed_in_sources()
+        self.assertEqual(verdicts, [False, False, False])
+        steps = [s for s in st.samples if s["kind"] == "sign_in_step"]
+        by_source = collections.Counter((s["server"], s.get("method")) for s in steps)
+        self.assertEqual(by_source, {("process", None): 4, ("fc_both", None): 4, ("process", "neon"): 4})
+        self.assertEqual([(s["step"], s["status"], s["expect_status"], s["count_expected"], s["count_matched"],
+                           s["capture_failed"]) for s in steps[:4]],
+                         [("A", 200, 200, 0, 1, 0), ("B", 500, 200, 1, 1, 0), ("C", 200, 200, 1, 0, 0),
+                          ("D", 0, 200, 0, 1, 1)])
+        self.assertEqual([c["failing"] for c in st.checks if c["check"] == "session_steps"], [3, 3, 3])
+
+    def test_every_source_records_its_databases_rows_before_signing_in_as_counts(self):
+        st, _ = self.signed_in_sources(unreadable=("pg-neon",))
+        rows = [s for s in st.samples if s["kind"] == "source_rows"]
+        self.assertEqual([(s["server"], s.get("method"), s["read"]) for s in rows],
+                         [("process", None, 1), ("fc_both", None, 1), ("process", "neon", 0)])
+        kinds = [s["kind"] for s in st.samples if s["kind"] in ("source_rows", "sign_in_step")]
+        self.assertEqual(kinds, (["source_rows"] + ["sign_in_step"] * 4) * 3)
+        self.assertEqual(st.order, ["rows", "sign-in"] * 3)   # each database read before its sign-in
+        self.assertEqual({k: rows[0][k] for k in ("tables", "golden_tables", "tables_missing", "tables_fewer_rows",
+                                                  "rows_fewer", "tables_more_rows", "seeded_known", "seeded_tables",
+                                                  "seeded_missing", "seeded_fewer_rows", "seeded_rows_golden",
+                                                  "seeded_rows", "seeded_same", "seeded_same_without_time")},
+                         {"tables": 2, "golden_tables": 3, "tables_missing": 1, "tables_fewer_rows": 1, "rows_fewer": 2,
+                          "tables_more_rows": 0, "seeded_known": 1, "seeded_tables": 1, "seeded_missing": 0,
+                          "seeded_fewer_rows": 1, "seeded_rows_golden": 4, "seeded_rows": 2, "seeded_same": 0,
+                          "seeded_same_without_time": 0})
+        self.assertEqual(set(rows[2]) - {"kind", "server", "method"},
+                         {"read", "golden_tables", "seeded_known", "seeded_tables", "seeded_rows_golden"})
+
+    def test_the_sources_records_hold_no_string_but_their_kind_server_method_and_step_letter(self):
+        st, _ = self.signed_in_sources(unreadable=("pg-neon",))
+        allowed = {"sign_in_step", "source_rows", "process", "fc_both", B.NEON} | set(B.session_http.LETTERS)
+        recs = [s for s in st.samples if s["kind"] in ("sign_in_step", "source_rows")]
+        self.assertEqual(len(recs), 15)
+        for s in recs:
+            for k, v in s.items():
+                with self.subTest(kind=s["kind"], key=k):
+                    if isinstance(v, str):
+                        self.assertIn(v, allowed)
+                        self.assertTrue(k in ("kind", "server", "method", "step"))
+                    else:
+                        self.assertIs(type(v), int)
+        self.assertNotIn(self.SECRET, json.dumps(st.samples))
+
+    def test_a_step_record_never_carries_an_unexpected_value(self):
+        odd = {"step": "AB", "status": None, "expect_status": "200", "expect_items": None, "items": None,
+               "capture_failed": "yes"}
+        self.assertEqual(B.step_record(odd), {"step": None, "status": -1, "expect_status": -1, "count_expected": 0,
+                                              "count_matched": 1, "capture_failed": 1})
+
+    def test_no_source_signs_in_without_its_records(self):
+        tree = ast.parse(SRC)
+        self.assertEqual(sorted(f.name for f in source_sign_ins(tree)),
+                         ["phase_source", "start_microvm_source", "start_neon_process_source"])
+        self.assertEqual(source_sign_ins_unrecorded(tree), [])
+        # the guard catches the form every source used before the records
+        old = "def f(self):\n    recs = self.sign_in(client)\n    if not self.session_ok({}, recs):\n        return\n"
+        self.assertEqual(source_sign_ins_unrecorded(ast.parse(old)), ["f"])
 
     def test_a_failed_sign_in_counts_too(self):
         st = self.stage()

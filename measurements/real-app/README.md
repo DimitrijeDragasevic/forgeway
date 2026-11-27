@@ -1831,7 +1831,17 @@ dropped. A CRIU copy adds what [CRIU](#criu) lists, a microVM copy what
 [Firecracker](#firecracker) lists, a Neon copy what [Neon](#neon) lists; `fc_both` has
 no database time of its own. Per source (`source`) the tables and held connections, per
 microVM source (`boot`) its time to the ready page, and once per run Neon's load
-(`neon_golden`) and the run's sign-ins (`sign_ins`). `summary.md` gives the medians with minimum and maximum per
+(`neon_golden`) and the run's sign-ins (`sign_ins`). Every source, the ones that fail
+their sign-in included, records its sign-in in numbers and step letters only, never a
+body, header, name or value. Before it signs in (`source_rows`), its database against
+golden: its tables, the golden tables it lacks, those with fewer or more rows, the rows
+missing, and the tables the visitor's seed wrote (those whose fingerprint differs from
+before the seed), which hold the rows the sign-in reads: how many are missing, short of
+rows, and identical to golden over every column and without the date and time columns
+(`read` 0 when the database could not be read). After it, per step (`sign_in_step`):
+the letter, the status and the expected one, whether the step counts items
+(`count_expected`), whether the count matched (`count_matched`, 1 for a step that
+counts none) and whether a capture failed. `summary.md` gives the medians with minimum and maximum per
 pair of server and database method, the server forks' capture, pause and restore,
 the pairs that did not make a copy, and the write tests.
 

@@ -364,6 +364,53 @@ def rotated(methods, rep):
     return tuple(methods[k:]) + tuple(methods[:k])
 
 
+def step_record(rec):
+    """One sign-in step as numbers and its letter only (never a body, header, name or
+    value): the letter, the status and the expected one, whether the step counts items,
+    whether the count matched (1 when it counts none), and whether a capture failed."""
+    def number(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) else -1
+    step = rec.get("step")
+    counted = rec.get("expect_items") is not None
+    return {"step": step if isinstance(step, str) and re.fullmatch("[A-Z]", step) else None,
+            "status": number(rec.get("status")), "expect_status": number(rec.get("expect_status")),
+            "count_expected": int(counted), "count_matched": int(not counted or rec.get("items") == rec["expect_items"]),
+            "capture_failed": int(bool(rec.get("capture_failed")))}
+
+
+def row_counts(pg):
+    """Rows per table (schema.name) the application defines."""
+    return {plain: int(pg.rows(f"SELECT count(*) FROM ONLY {quoted}")[0][0]) for plain, quoted in mf.user_tables(pg)}
+
+
+def source_rows(pg, golden_fp, pre_seed_fp):
+    """How a source's database compares with golden before its sign-in, as counts: its
+    tables and rows against golden's, and the tables the visitor's seed wrote (those whose
+    fingerprint differs between before the seed and golden), which hold the rows the
+    sign-in reads: present, with golden's row count, and identical (over every column, and
+    without the date and time columns). read is 0 when the database could not be read."""
+    seeded = ({t for t in set(pre_seed_fp) | set(golden_fp) if pre_seed_fp.get(t) != golden_fp.get(t)}
+              if pre_seed_fp is not None else set())
+    out = {"read": 0, "golden_tables": len(golden_fp), "seeded_known": int(pre_seed_fp is not None),
+           "seeded_tables": len(seeded), "seeded_rows_golden": sum(golden_fp[t][0] for t in seeded if t in golden_fp)}
+    try:
+        counts = row_counts(pg)
+        fp = fingerprint(pg, only=seeded)
+    except Exception:  # noqa: BLE001 - a record of what could be read, never the run's verdict
+        return out
+    fewer = {t: n - counts[t] for t, (n, _, _) in golden_fp.items() if t in counts and counts[t] < n}
+    out.update(read=1, tables=len(counts), tables_missing=sum(1 for t in golden_fp if t not in counts),
+               tables_fewer_rows=len(fewer), rows_fewer=sum(fewer.values()),
+               tables_more_rows=sum(1 for t, (n, _, _) in golden_fp.items() if counts.get(t, -1) > n),
+               seeded_missing=sum(1 for t in seeded if t not in fp),
+               seeded_fewer_rows=sum(1 for t in seeded if t in fewer),
+               seeded_rows=sum(fp[t][0] for t in seeded if t in fp),
+               seeded_same=sum(1 for t in seeded if t in fp and fp[t] == golden_fp.get(t)),
+               seeded_same_without_time=sum(1 for t in seeded if t in fp and t in golden_fp
+                                            and (fp[t][0], fp[t][2]) == (golden_fp[t][0], golden_fp[t][2])))
+    return out
+
+
 def source_key(src):
     """The method a Neon source's checks and samples carry, beside its server."""
     return {"method": NEON} if src.neon else {}
@@ -1099,6 +1146,24 @@ class StageB(mf.StageA):
         finally:
             self.sign_ins.append(time.monotonic())
 
+    def seed(self):
+        """Stage A's seed, with the database's fingerprint from before it kept, so that each
+        source can tell whether its database holds what the seed wrote (source_rows)."""
+        self.pre_seed_fp = fingerprint(self.pg)
+        return super().seed()
+
+    def source_sign_in(self, where, server, key, pg, client, ns=None):
+        """A source's sign-in through client (in network namespace ns, if given), with two
+        records of numbers and letters only: before it, how the source's database pg
+        compares with golden (source_rows); after it, each step's letter, status, expected
+        status and whether its count matched (sign_in_step). Returns session_ok's verdict."""
+        self.sample("source_rows", server=server, **key, **source_rows(pg, self.golden_fp, self.pre_seed_fp))
+        with in_netns(ns) if ns else contextlib.nullcontext():
+            recs = self.sign_in(client)
+        for r in recs:
+            self.sample("sign_in_step", server=server, **key, **step_record(r))
+        return self.session_ok(where, recs)
+
     def keep_session(self, src, client):
         """After src signed in through client: src keeps the client's cookies, and each
         other source on src's database whose kept cookies no longer bring the signed-in
@@ -1156,8 +1221,7 @@ class StageB(mf.StageA):
         srv.init_pid()
         srv.wait_ready(self.prof.p["ready_path"])
         client = session_http.Client(mf.BASE_URL)
-        recs = self.sign_in(client)
-        if not self.session_ok({"source": 1}, recs):
+        if not self.source_sign_in({"source": 1}, "process", {}, self.pg, client):
             raise Abort()
         report = nouring.report(srv.pids(), app_uid())
         ok, facts = app_user(report)
@@ -1265,9 +1329,9 @@ class StageB(mf.StageA):
         with in_netns(src.ns):
             t_ready = self.wait_ready_at(src.vm, t0 + FC_READY_S)
             self.sample("boot", server=server, **key, ready_ms=round((t_ready - t0) * 1000, 1))
-            client = session_http.Client(mf.BASE_URL)
-            recs = self.sign_in(client)
-        if not self.session_ok({"source": server, **key}, recs):
+        client = session_http.Client(mf.BASE_URL)
+        pg = src.pg or (self.pg if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
+        if not self.source_sign_in({"source": server, **key}, server, key, pg, client, ns=src.ns):
             return False
         report = self.console_report(src.vm)
         ok, facts = app_user(report)
@@ -1276,7 +1340,7 @@ class StageB(mf.StageA):
         ok, facts = io_uring_off(report)
         if not self.check("source_io_uring_off", ok, server=server, **key, **facts):
             return False
-        src.pg = src.pg or (self.pg if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
+        src.pg = pg
         self.keep_session(src, client)
         src.fp = fingerprint(src.pg)
         self.sample("source", server=server, **key, tables=len(src.fp), connections_held=len(self.src_backends(src)))
@@ -1596,9 +1660,8 @@ class StageB(mf.StageA):
             srv.start()
             srv.init_pid()
             srv.wait_ready(self.prof.p["ready_path"])
-            client = session_http.Client(mf.BASE_URL)
-            recs = self.sign_in(client)
-        if not self.session_ok({"source": "process", **key}, recs):
+        client = session_http.Client(mf.BASE_URL)
+        if not self.source_sign_in({"source": "process", **key}, "process", key, src.pg, client, ns=src.ns):
             return False
         report = nouring.report(srv.pids(), app_uid())
         for cid, rule in (("source_app_user", app_user), ("source_io_uring_off", io_uring_off)):
