@@ -445,6 +445,14 @@ class RunSim(unittest.TestCase):
                 rc = self.run_sh(leak=leak, zone="Asia/Tokyo")
                 self.assert_rejected(rc, f"[run] the output contains {what}, in:\n")
 
+    def test_a_city_at_the_very_start_of_a_line_is_found(self):
+        # The stand-in writes the leak to samples.jsonl as a line of its own and to the log after "path ", so only
+        # samples.jsonl has a line that begins with the city: it must be listed.
+        rc = self.run_sh(leak="Tokyo, then nothing else", zone="Asia/Tokyo")
+        self.assert_rejected(rc, "[run] the output contains the host's time zone city, in:\n")
+        listed = self.out.split("contains the host's time zone city, in:\n", 1)[1].split("[run]", 1)[0]
+        self.assertIn("  samples.jsonl", listed.splitlines())
+
     def test_a_city_with_an_underscore_is_found_written_with_a_space_or_an_underscore(self):
         for zone, leak in [("America/New_York", "in new york at noon"), ("America/New_York", "tz_new_york.log"),
                            ("America/New_York", "New_York")]:
