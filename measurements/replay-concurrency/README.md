@@ -288,6 +288,17 @@ writes the git-ignored `results-quick/`, and neither run gives a figure here:
 Other sessions' offline test suites may have run on the host beside the first quick. Nothing in its output
 records them.
 
+The first full run of this harness failed, so it gives no figure either. It ran at commit 431d293 from 13:39:15
+to 13:46:18 host time (UTC+01:00) and exited 7. Its output is in
+`rejected/20261127-133915-guest-upgrade-restarted-postgres/`, with the reason in `REASON.txt`.
+- **What happened.** Job 1 finished. During Job 2, Ubuntu's `apt-daily-upgrade` timer in the guest started an
+  unattended upgrade, and the upgrade restarted PostgreSQL. The bench failed on its next connection.
+- **What it left.** Stopping the VM cut the upgrade short, so the guest kept only part of it. The next
+  provisioning finished it with `dpkg --configure -a`, and `versions.txt` lists what that upgrade planned and
+  installed.
+- **Earlier figures.** The superseded run's Job 2 ran on the guest's packages from before that upgrade. Its
+  figures are not compared with a run made after it.
+
 Of the superseded run:
 
 - **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from the

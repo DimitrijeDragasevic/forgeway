@@ -1,0 +1,35 @@
+Failed full run of 2026-11-27, 13:39:15 to 13:46:18 host time (UTC+01:00), at commit 431d293. run.sh exited 7.
+The guest's times below are in UTC, one hour behind the host's.
+
+Files here:
+- host.txt, versions.txt and exit-status are as run.sh copied them out of the VM.
+- runs.jsonl.gz is the run's runs.jsonl, which the bench wrote and never compressed because it failed first.
+  It was compressed here with gzip -n -9; decompressed, it is the same bytes.
+- console.log is left out. Its traceback names the guest's home directory, which holds the host user's name.
+  Its progress lines give the times below.
+
+What ran: 3,293 runs.
+- Job 1 finished, from 12:39:20 to 12:44:05 guest time: 40 recordings and 1,000 replays in each of the arms
+  plain, observed and locked.
+- Job 2:
+  - keyed-c1, global-c16 and keyed-c16 finished, each with 2 recordings and 50 replays (the last at 12:45:51).
+  - keyed-c16-system made 2 recordings and 15 replays, then failed.
+- No check ran and there is no summary.json.
+
+Reason: the guest upgraded itself under the bench. From the guest's journal, apt's history and
+unattended-upgrades' log, read afterwards in the same VM:
+- 12:45:17: Ubuntu's apt-daily-upgrade.timer started unattended-upgrade.
+- 12:45:38: it planned 52 packages and began installing them, a few at a time. Services were restarted
+  between installs; rsyslog, for one, at 12:45:40.
+- 12:46:03: needrestart restarted postgresql@18-main, because PostgreSQL links the upgraded krb5 libraries.
+  PostgreSQL's log shows a fast shutdown request and every bench connection terminated.
+- The bench's next connection, reading the database after a keyed-c16-system replay, was refused:
+  "connection to server at 127.0.0.1, port 5432 failed: Connection refused". The bench exited 7 with no
+  summary.json.
+- run.sh stopped the VM at 12:46:46, which cut the upgrade short. The guest kept the packages it had
+  installed by then.
+
+Earlier runs were spared only by when the timer fired. After this run:
+- vm/provision.sh masks the upgrade units and finishes an interrupted upgrade with dpkg --configure -a.
+- bench.py refuses to start beside apt or dpkg, and fails with a named reason when the guest reboots,
+  PostgreSQL restarts or the packages change during a run.
