@@ -182,12 +182,34 @@ data_disk_listed() {
   grep -qxF -- "$DATA_DISK" <<<"$disks"
 }
 
+# How the guest changed between the stage's start and its end, from guest/aptquiet.py
+# guard's two outputs START and END: one fixed identifier per line, none when nothing
+# did. guest_rebooted (another boot ID), packages_changed (dpkg's status file changed),
+# postgres_restarted (a postmaster of the start is not there at the end, by its process
+# ID and start time), guard_unreadable (a file missing or empty, or a boot ID or hash
+# not read).
+guard_reasons() {
+  if [[ ! -s $1 || ! -s $2 ]]; then echo guard_unreadable; return 0; fi
+  awk 'FNR == 1 { f++ }
+    NF == 2 && ($1 == "boot" || $1 == "dpkg") { v[f, $1] = $2 }
+    NF == 2 && $1 == "postgres" { if (f == 1) first[$2] = 1; else last[$2] = 1 }
+    END {
+      split("boot dpkg", keys, " ")
+      for (i = 1; i <= 2; i++) for (k = 1; k <= 2; k++)
+        if (v[i, keys[k]] == "" || v[i, keys[k]] == "unreadable") { print "guard_unreadable"; exit }
+      if (v[1, "boot"] != v[2, "boot"]) print "guest_rebooted"
+      if (v[1, "dpkg"] != v[2, "dpkg"]) print "packages_changed"
+      for (p in first) if (!(p in last)) { print "postgres_restarted"; break }
+    }' "$1" "$2"
+}
+
 # The reasons to reject a run, one fixed identifier per line; none means accept.
 # Reads: MODE, STAGE_RC, LEAK_RC, VOCAB_RC, SLEPT (none, yes or unknown), POWER_END,
 # SAMPLES (file), VM, DIRTY_START, DIRTY_END, FAULT (empty unless a fault was injected),
 # NAMES_CHANGED (1 when a run of the sample wrote names lists other than leak-names.txt's),
 # CENSUS (stage B's census samples, ../lib/vm-census.sh; empty for the other stages,
-# which take none).
+# which take none), GUARD_START and GUARD_END (the guest's state at the stage's start and
+# end, guard_reasons; unset, no guard is judged).
 reject_reasons() {
   [[ $STAGE_RC == 0 ]] || echo stage_failed
   [[ $LEAK_RC == 0 ]] || echo leak_check_failed
@@ -196,6 +218,7 @@ reject_reasons() {
   [[ $SLEPT == none ]] || echo "host_sleep_$SLEPT"
   [[ $POWER_END == ac ]] || echo not_on_ac_power
   [[ -z $FAULT ]] || echo fault_injected
+  [[ -z ${GUARD_START:-} ]] || guard_reasons "$GUARD_START" "${GUARD_END:-}"
   if [[ $MODE == full ]]; then
     local j
     j=$(judge_samples "$SAMPLES" "$VM")

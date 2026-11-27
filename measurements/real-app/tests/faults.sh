@@ -83,6 +83,31 @@ printf '10:00:00 ok power=ac mf-real-app=Running mf-database-fork=Running\n' > "
 r=$(good env SAMPLES="$WORK/samples-other" bash -c ". '$SLICE/lib.sh'; reject_reasons")
 result "$(has other_machine_running "$r")" "another machine Running: rejected (other_machine_running)"
 
+# ------------------------------------------------------------------ the guest's state, start to end
+# guard_reasons compares guest/aptquiet.py guard's output at the stage's start and end.
+gs() {  # FILE BOOT DPKG [POSTGRES...]: one guard output
+  local f=$WORK/$1; printf 'boot %s\ndpkg %s\napt 0\n' "$2" "$3" > "$f"; shift 3
+  for p in "$@"; do echo "postgres $p" >> "$f"; done
+}
+H1=$(printf '%064d' 1) H2=$(printf '%064d' 2)
+gs g-start b1 "$H1" 300:777; gs g-same b1 "$H1" 300:777 400:900
+gs g-boot b2 "$H1" 300:777; gs g-pkg b1 "$H2" 300:777; gs g-pg b1 "$H1" 300:778
+gs g-unread unreadable "$H1" 300:777; : > "$WORK/g-empty"
+gr() { guard_reasons "$WORK/$1" "$WORK/$2" | paste -sd ' ' -; }
+result "$([[ -z $(gr g-start g-same) ]] && echo 1 || echo 0)" \
+  "guard: the same boot, packages and postmasters are no change (a postmaster started by the stage is none either)"
+result "$([[ $(gr g-start g-boot) == guest_rebooted && $(gr g-start g-pkg) == packages_changed ]] && echo 1 || echo 0)" \
+  "guard: another boot ID is guest_rebooted; another dpkg status hash is packages_changed"
+result "$([[ $(gr g-start g-pg) == postgres_restarted ]] && echo 1 || echo 0)" \
+  "guard: a start's postmaster with another start time at the end is postgres_restarted"
+result "$([[ $(gr g-start g-unread) == guard_unreadable && $(gr g-start g-empty) == guard_unreadable \
+  && $(gr g-start g-missing) == guard_unreadable && $(gr g-empty g-start) == guard_unreadable ]] && echo 1 || echo 0)" \
+  "guard: a fact not read, an empty or a missing output is guard_unreadable"
+r=$(good env MODE=quick GUARD_START="$WORK/g-start" GUARD_END="$WORK/g-pkg" bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$(has packages_changed "$r")" "guard: a quick run whose packages changed is rejected too (packages_changed)"
+r=$(good env GUARD_START="$WORK/g-start" GUARD_END="$WORK/g-same" bash -c ". '$SLICE/lib.sh'; reject_reasons")
+result "$([[ -z $r ]] && echo 1 || echo 0)" "guard: a full run whose guest did not change is accepted"
+
 # ------------------------------------------------------------------ stage B's census of the host's VMs
 # The census is the measurements lib's (../lib/vm-census.sh): its own tests prove how it
 # samples, joins intervals and judges, including the limit's boundary. Here, how stage

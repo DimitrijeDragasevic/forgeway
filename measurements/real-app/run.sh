@@ -443,6 +443,13 @@ if [[ $STAGE == b ]]; then
   vm sudo mkdir /opt/mf/s1
   tar -C "$S1" --exclude __pycache__ -cf - . | untar /opt/mf/s1
 fi
+# Before anything else runs in the VM: Ubuntu's own upgrades masked, one that runs waited
+# for, a package change that was cut off finished (README, "Ubuntu's own upgrades").
+say "masking the VM's own upgrades"
+if ! vm sudo python3 -I /opt/mf/aptquiet.py quiet > "$PRIV/apt-quiet.txt" 2>>"$PRIV/vm-stderr.log"; then
+  r=$(awk 'NR > 1 && /^(not_masked|apt_busy|dpkg_unfinished)$/' "$PRIV/apt-quiet.txt" | paste -sd ' ' -)
+  die "the VM's own upgrades are not quiet: ${r:-for a reason not stated}"
+fi
 if ! vm sudo test -e /var/lib/mf/setup-v2; then
   say "setup, with the route open"
   window_scrub setup
@@ -575,6 +582,15 @@ fi
 if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') ]]; then
   die "an earlier stage is still running in the VM"
 fi
+# The guest's state at the stage's start, compared with its end's (guard_reasons). An
+# upgrade running now refuses the run.
+GUARD_START=$PRIV/guard-start.txt GUARD_END=$PRIV/guard-end.txt
+vm sudo python3 -I /opt/mf/aptquiet.py guard > "$GUARD_START" 2>>"$PRIV/vm-stderr.log" || true
+case $(awk '$1 == "apt" { print $2 }' "$GUARD_START") in
+  0) ;;
+  '') die "reading the guest's state before the stage failed" ;;
+  *) die "an upgrade is running in the VM at the stage's start (apt_running_at_start)" ;;
+esac
 UNIT=mf-stage-$STAGE-$RUN_NAME
 if [[ $STAGE == b ]]; then
   # The stage's own faults go in through its environment; route_open is the harness's.
@@ -602,6 +618,8 @@ read -r exit_id STAGE_RC < <(vm sudo cat "$VR/exit")
 [[ $exit_id == "$RUN_NAME" ]] || die "the exit file belongs to another run"
 UNIT=''
 say "stage $STAGE_UC exited $STAGE_RC"
+vm sudo python3 -I /opt/mf/aptquiet.py guard > "$GUARD_END" 2>>"$PRIV/vm-stderr.log" || true
+GUARD=$(guard_reasons "$GUARD_START" "$GUARD_END")
 fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
 end_sampler "$SAMPLER"
@@ -641,6 +659,7 @@ POWER_END=$(power_state)
     echo "server methods: ${SERVERS:-all}"
     echo "VM memory: $VM_MEM; host memory free or inactive at start (vm_stat): $((HOST_FREE / 1000000)) MB, 14000 MB needed"
   fi
+  echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
   echo "power: $POWER_START at start, $POWER_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"
   echo "machine samples: $(judge_samples "$SAMPLES" "$VM")"
@@ -681,7 +700,7 @@ fi
 # ------------------------------------------------------------------ accept or reject
 reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
   SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT NAMES_CHANGED=$NAMES_CHANGED \
-  CENSUS=$CENSUS reject_reasons)
+  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END reject_reasons)
 DONE=1
 # After a real profile's run: the gate before every commit of the slice, with this
 # run's names lists; finish prints it as the run's last message.

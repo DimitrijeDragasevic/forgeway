@@ -65,6 +65,9 @@
 #   FAKE_DISK       none (default): limactl disk list lists no data disk; listed: it lists
 #                   each stage's data disk, waits, and writes more, so a reader that stopped
 #                   at the match would kill it with SIGPIPE; list_fail: the listing fails
+#   FAKE_APT        guest/aptquiet.py: quiet_fail (quiet fails, apt_busy), busy_start (an
+#                   upgrade runs at the stage's start), or the guard after the stage:
+#                   rebooted, packages, postgres (the start's postmaster gone), unreadable
 #
 # Left in FAKE/state for the test: profile-at-install and profile-at-stage, the profile
 # folder's entries when the install unit and the stage unit start.
@@ -341,6 +344,31 @@ case $cmd in
     [[ $1 == -c ]] || exit 97
     sh -c "$(map "$2")" ;;
   python3)
+    if [[ $2 == */aptquiet.py ]]; then
+      # quiet: masked and quiet, or (FAKE_APT=quiet_fail) an upgrade that outlasts the
+      # wait. guard: the guest's state; before the stage ran, an upgrade running
+      # (FAKE_APT=busy_start), after it, another boot (rebooted), another dpkg status
+      # (packages), the start's postmaster gone (postgres) or nothing read (unreadable).
+      if [[ $3 == quiet ]]; then
+        echo "upgrades: units masked 3 of 3, waited 0 s, dpkg finished 0"
+        [[ ${FAKE_APT:-} != quiet_fail ]] || { echo apt_busy; exit 1; }
+        exit 0
+      fi
+      [[ $3 == guard ]] || { echo "fake-host: aptquiet.py $3 is not handled" >&2; exit 97; }
+      boot=0f8e6a52-3d1c-4b7a-9e2f-5c4d3b2a1f00 dpkg=$(printf '%064d' 1) apt=0 pg=postgres\ 300:777
+      if [[ -e $st/stage-time ]]; then
+        case ${FAKE_APT:-} in
+          rebooted) boot=1a2b3c4d-0000-4000-8000-000000000000 ;;
+          packages) dpkg=$(printf '%064d' 2) ;;
+          postgres) pg='' ;;
+          unreadable) exit 1 ;;
+        esac
+      else
+        [[ ${FAKE_APT:-} != busy_start ]] || apt=1
+      fi
+      printf 'boot %s\ndpkg %s\napt %s\n%s' "$boot" "$dpkg" "$apt" "${pg:+$pg$'\n'}"
+      exit 0
+    fi
     case $3 in
       scrub)
         # The second interrupt: the scrub after the stage (the cleanup's) sends run.sh a

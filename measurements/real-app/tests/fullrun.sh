@@ -631,6 +631,40 @@ fullrun changed FAKE_STAGE=stray; rejected changed slice_not_committed
 rm -f "$S/stray"
 fullrun fault MF_FAULT=route_open; rejected fault fault_injected
 
+# ------------------------------------------------------------------ Ubuntu's own upgrades
+# guest/aptquiet.py's own tests are tests/test_aptquiet.py; these prove run.sh's side.
+# Every stage masks the upgrades once, before any setup, and reads the guest's state
+# right before its stage unit and right after it.
+fullrun apt-order FAKE_SETUP=needed
+q=$(at_line apt-order 'aptquiet\.py quiet$') s=$(at_line apt-order 'setup\.sh')
+g=$(at_line apt-order 'aptquiet\.py guard$') u=$(at_line apt-order 'unit=mf-stage-')
+e=$(grep -nE 'aptquiet\.py guard$' "$FAKE/calls.log" | sed -n 2p | cut -d: -f1)
+result "$([[ $RC == 0 && $q -gt 0 && $q -lt $s && $s -lt $g && $g -lt $u && ${e:-0} -gt $u ]] && echo 1 || echo 0)" \
+  "apt-order: the upgrades are masked before the setup, and the guest's state is read before the stage unit and after it"
+result "$(grep -qx 'guest from the stage.s start to its end (boot, packages, database servers): unchanged' \
+  "$PRIVATE/out/host.txt" && echo 1 || echo 0)" "apt-order: host.txt says the guest did not change"
+rm -rf "$S/results/sample/full"
+for label in created stage-c stage-b-created; do
+  result "$([[ $(grep -cE 'aptquiet\.py quiet$' "$WORK/fake/$label/calls.log") == 1 \
+    && $(grep -cE 'aptquiet\.py guard$' "$WORK/fake/$label/calls.log") == 2 ]] && echo 1 || echo 0)" \
+    "$label: the upgrades are masked once and the guest's state read twice"
+done
+fullrun apt-quiet-fail FAKE_APT=quiet_fail
+refused apt-quiet-fail "the VM's own upgrades are not quiet: apt_busy"
+result "$([[ $(at_line apt-quiet-fail 'net\.sh open') == 0 && $(at_line apt-quiet-fail 'unit=mf-') == 0 ]] && echo 1 || echo 0)" \
+  "apt-quiet-fail: no route opens and nothing is installed or run"
+fullrun apt-busy-start FAKE_APT=busy_start
+refused apt-busy-start "an upgrade is running in the VM at the stage's start (apt_running_at_start)"
+result "$([[ $(at_line apt-busy-start 'unit=mf-stage-') == 0 ]] && echo 1 || echo 0)" "apt-busy-start: no stage runs"
+fullrun apt-rebooted FAKE_APT=rebooted; rejected apt-rebooted guest_rebooted
+fullrun apt-packages FAKE_APT=packages; rejected apt-packages packages_changed
+result "$(grep -qx 'guest from the stage.s start to its end (boot, packages, database servers): packages_changed' \
+  "$PRIVATE/out/host.txt" && echo 1 || echo 0)" "apt-packages: host.txt names the change"
+fullrun apt-postgres FAKE_APT=postgres; rejected apt-postgres postgres_restarted
+fullrun apt-unreadable FAKE_APT=unreadable; rejected apt-unreadable guard_unreadable
+# A quick run is judged by the guard too.
+fullrun apt-packages-quick FAKE_APT=packages -- --quick; rejected apt-packages-quick packages_changed
+
 # ------------------------------------------------------------------ the sample's names file
 # A run of the sample whose names lists differ from sample/profile/leak-names.txt is
 # rejected, and says which lists differ and the command that refreshes the file.

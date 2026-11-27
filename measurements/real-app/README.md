@@ -44,6 +44,7 @@ python3 -I tests/test_stage.py      # the install record, the stage's end, the s
 python3 -I tests/test_stage_cd.py   # stages C and D: every acceptance rule, both stages against stand-ins
 python3 -I tests/test_stage_b.py    # stage B's checks, cleanup and faults (below)
 python3 -I tests/test_appdata.py    # the check before the route opens (below)
+python3 -I tests/test_aptquiet.py   # Ubuntu's own upgrades masked, and the guest's state (below)
 ./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
 ./refresh-sample-names.sh .runs/ID  # rewrites sample/profile/leak-names.txt from a run of the sample (below)
 ```
@@ -111,6 +112,10 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
 - `pmset -g log` shows a sleep between start and end, or cannot be read;
 - the host was not on mains power at the end;
 - a fault was injected (`MF_FAULT`, for the fault tests);
+- the guest rebooted, its packages changed, a database server it ran at the stage's
+  start restarted, or its state could not be read (`guest_rebooted`,
+  `packages_changed`, `postgres_restarted`, `guard_unreadable`; see [Ubuntu's own
+  upgrades](#ubuntus-own-upgrades));
 - for a full run: a `limactl list` sample failed, showed the stage's VM not Running,
   showed another machine Running, or showed battery power; or files in this
   directory changed during the run. That check covers only Lima's `mf-*` machines;
@@ -256,6 +261,55 @@ counts it expects (`outbound_expected`: `packets` and `lookups`, each a count); 
 sample states 0 packets and 0 lookups, which shows that none of the harness's own
 traffic is in the application's two counts (`outbound_as_expected`). For a real
 profile the figures are a result, and a count above zero is a finding.
+
+## Ubuntu's own upgrades
+
+Ubuntu's daily timers (`apt-daily.timer`, `apt-daily-upgrade.timer`) and
+`unattended-upgrades.service` would download and install packages while a run measures,
+and an upgrade of PostgreSQL restarts it. They are kept out in two places:
+
+- the boot provision in `lima.yaml` masks the three units on every boot and stops the
+  two timers;
+- before anything else of a run happens in the VM (right after the harness is copied
+  in, before any setup), `run.sh` runs `guest/aptquiet.py quiet`. It masks the three
+  units and stops the timers, then waits, killing nothing, up to 30 minutes for an
+  upgrade that is running to end. If a package change was cut off (`dpkg --audit` names
+  a package, or dpkg's journal of updates holds a file), it finishes it with
+  `dpkg --configure -a`, keeping changed configuration files, with every service start
+  denied by `policy-rc.d`. It then requires the three units masked, no upgrade running
+  and the audit empty. Otherwise the run stops, naming the reason: `not_masked`,
+  `apt_busy` or `dpkg_unfinished`. An upgrade is a process whose program or first
+  argument is `apt`, `apt-get`, `dpkg`, `unattended-upgrade` or `apt.systemd.daily`, or
+  `apt-daily.service` or `apt-daily-upgrade.service` not inactive. The helper that waits
+  for the shutdown (`unattended-upgrade-shutdown`) runs all the time and is not counted.
+
+`guest/aptquiet.py guard` reads the guest's state: its boot ID, the sha256 of dpkg's
+status file, the upgrades running, and each PostgreSQL postmaster (a `postgres`
+process whose parent is not one) by process ID and start time. `run.sh` reads it right
+before the stage unit starts and right after it ends, and keeps both outputs in the
+run's private folder (`guard-start.txt`, `guard-end.txt`). An upgrade running at the
+start stops the run (`apt_running_at_start`). From the two outputs `guard_reasons` in
+`lib.sh` rejects the run, quick or full: `guest_rebooted` (another boot ID),
+`packages_changed` (dpkg's status changed), `postgres_restarted` (a postmaster of the
+start is gone at the end) and `guard_unreadable` (an output, a boot ID or a hash not
+read). `host.txt` states the result in one line. No postmaster is expected at the
+start: `guest/setup.sh` leaves the system's PostgreSQL service disabled with no
+cluster, and each stage starts and stops its databases itself. An upgrade that
+restarted one of those would change dpkg's status, which `packages_changed` catches.
+
+Stage B's microVMs need neither: their root filesystem is a copy of the VM's, but
+their first process is `/sbin/mf-fc-boot`, which runs `fc-init.sh` from the
+configuration drive (see [Firecracker](#firecracker)), not systemd, so no timer or
+service of the copy ever starts in them.
+
+`tests/test_aptquiet.py` runs `aptquiet.py` on a scratch folder with stand-ins for
+`systemctl` and `dpkg`: the masks and the timers' stop on a quiet machine, an upgrade
+waited for and never stopped, one that outlasts the wait (`apt_busy`, dpkg left
+alone), a cut-off package change finished with service starts denied, a
+`policy-rc.d` already there kept, a change that stays unfinished
+(`dpkg_unfinished`), a mask that does not hold (`not_masked`), which processes count
+as an upgrade, and the guard's facts, postmasters and unreadable facts. The fault
+tests below prove `run.sh`'s side.
 
 ## Method
 
@@ -1060,6 +1114,11 @@ private list was filled.
     counted as uncommitted;
   - a failed machine sample (`machine_sample_failed`), the VM not Running, and
     another machine Running;
+  - the guest's state from the stage's start to its end (`guard_reasons`): unchanged
+    (a postmaster started meanwhile included) is no reason; another boot ID, another
+    dpkg status and a start's postmaster with another start time are each their
+    reason; an empty, missing or partly unread output is `guard_unreadable`; a quick
+    run is judged too;
   - stage B's census: the helper's own tests (`../lib/test-vm-census.sh`, which prove
     its sampling, intervals and limit) pass; over census files in the helper's format,
     with loads set as shares of its limit, a full run takes its reasons as
@@ -1364,6 +1423,12 @@ outside one. Its scenarios:
   outside the vocabulary, a failed machine sample, the VM not Running in a sample,
   another machine Running, mains power lost during the run, a sleep, slice files
   changed during the run, an injected fault;
+- Ubuntu's own upgrades: every stage masks them once, before any setup, and reads the
+  guest's state right before its stage unit and right after it, and `host.txt` says
+  whether the guest changed; a failed mask (`apt_busy`) stops the run before any
+  window opens, an upgrade running at the stage's start before the stage starts; a
+  reboot, changed packages, a restarted postmaster and an unread state each reject
+  the run, a quick one included;
 - the sample's names file: a run of the sample whose lists differ from it is
   rejected (`sample_names_changed`) and names the refresh command, and so is one
   whose file holds a line outside the four lists; a profile inside this directory

@@ -33,6 +33,8 @@ portForwards:
 # minutes. So on every boot, while the guard is loaded and before anything of a run is
 # in the VM, this lets that network reach port 22 and get its answers; net.sh close
 # reloads the guard without it before a dump enters the VM.
+# Every boot also masks Ubuntu's own upgrades, so that none starts while the VM is up;
+# run.sh then requires them masked and none running (guest/aptquiet.py quiet).
 provision:
 - mode: boot
   script: |
@@ -40,3 +42,5 @@ provision:
       nft insert rule inet mfguard input iifname "eth0" tcp dport 22 accept
       nft insert rule inet mfguard output oifname "eth0" tcp sport 22 ct state established accept
     fi
+    systemctl mask --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+    systemctl mask unattended-upgrades.service >/dev/null 2>&1 || true
