@@ -645,7 +645,7 @@ microvm_restore() {
     ip -n "mf$k" neigh flush to 172.16.0.2 dev tap0 nud permanent >/dev/null 2>&1 || true
   fi
   # The namespace's neighbour entry for the guest address before this restore.
-  neigh=$(ip -n "mf$k" neigh show to 172.16.0.2 dev tap0 2>/dev/null | head -1) || neigh=
+  neigh=$(ip -n "mf$k" neigh show to 172.16.0.2 dev tap0 2>/dev/null | head -1) || neigh=  # pipe-ok: ip lists at most one neighbour for one address, so it writes once and head reads it all
   if [[ $mode != pinned && $neigh == *PERMANENT* ]]; then
     fail_check "microvm $b $kind $k ($mode): a permanent neighbour entry is left: $neigh"
   fi
@@ -1010,7 +1010,7 @@ fc_net_all() {
   # counted in the pinned table, not a failed check.
   local pinned
   ip -n mf0 neigh replace 172.16.0.2 lladdr 06:00:ac:10:00:02 dev tap0 nud permanent 2>/dev/null || true
-  pinned=$(ip -n mf0 neigh show to 172.16.0.2 dev tap0 2>/dev/null | head -1) || pinned=
+  pinned=$(ip -n mf0 neigh show to 172.16.0.2 dev tap0 2>/dev/null | head -1) || pinned=  # pipe-ok: ip lists at most one neighbour for one address, so it writes once and head reads it all
   ip -n mf0 neigh flush to 172.16.0.2 dev tap0 nud permanent >/dev/null 2>&1 || true
   emit --arg e "$pinned" '{kind: "pin_test", entry: $e, ok: ($e | test("PERMANENT"))}'
   [[ $pinned == *PERMANENT* ]] || fail_check "a permanent neighbour entry cannot be set in mf0: '$pinned'"

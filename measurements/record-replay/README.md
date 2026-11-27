@@ -129,7 +129,13 @@ runs the host side of `run.sh` without a VM, through `RR_TEST_*` variables;
 proves exit 3 for a host sleep inside the run, exit 4 for a bench past its
 limit with its processes gone, exit 3 rather than 4 when both happen, each
 with the output left in staging, and exit 2 before any VM is touched; the two
-first against a control that differs only in that condition and exits 0.
+first against a control that differs only in that condition and exits 0. It also runs `test/pipe_guard.py`,
+which fails on any shell pipeline in this slice's `.sh` files whose last stage
+stops reading early (`| grep -q`, `| grep -m`, `| head`, `| sed q`, `| awk exit`,
+`| read`): under `pipefail` such a pipeline fails with status 141 when the writer
+is still writing after a match. The safe form is `out=$(cmd) && grep -q pat <<<"$out"`; a
+line that is safe on purpose carries `# pipe-ok: <reason>`. It reads only `.sh`
+files, so shell inside other files is not covered.
 
 ## Results
 
@@ -142,7 +148,7 @@ restarted, were also running; the run's check covered only `mf-*` machines, and
 their load was not recorded. It was made from the tree committed as cae4746. That `run.sh`
 copied the bench's pid file into the output; `results/bench.pid` was deleted
 by hand after the run. The later commits change only where `run.sh` writes the
-pid file, comments, and the owner recorded in
+pid file, comments, the pipe handling and shellcheck warnings in `run.sh` and `vm/provision.sh` (`6de26fa`, `0ef4ef0`, which also added `test/pipe_guard.py`; none changes what is measured), and the owner recorded in
 `results/examples/recordings-control-c1.tar.gz`, which was repacked with owner
 0 and no names, every file's content, mode and time unchanged. Raw data:
 `results/runs.jsonl` (one line per run, 1,278 runs, each
