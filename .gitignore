@@ -1,0 +1,6 @@
+/target
+/.cargo-lock
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

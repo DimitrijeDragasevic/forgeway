@@ -1,0 +1,234 @@
+//! Shared HTTP/1.1 client transport and header conversion utilities.
+
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
+use http::header::{HeaderMap, HeaderName, HeaderValue, CONNECTION, HOST};
+use http::{Method, Request, Uri};
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpStream;
+
+use crate::ReplayError;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedOrigin {
+    pub(crate) raw: String,
+    pub(crate) connect_host: String,
+    pub(crate) port: u16,
+    pub(crate) authority: String,
+    pub(crate) base_path: String,
+}
+
+impl ParsedOrigin {
+    pub(crate) fn parse(raw: &str) -> Result<Self, ReplayError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(ReplayError::InvalidUri {
+                uri: raw.to_string(),
+                reason: "origin must not be empty".to_string(),
+            });
+        }
+
+        let normalized = if trimmed.contains("://") {
+            trimmed.to_string()
+        } else {
+            format!("http://{trimmed}")
+        };
+
+        let uri: Uri =
+            normalized
+                .parse()
+                .map_err(|e: http::uri::InvalidUri| ReplayError::InvalidUri {
+                    uri: raw.to_string(),
+                    reason: e.to_string(),
+                })?;
+
+        match uri.scheme_str() {
+            Some("http") | None => {}
+            Some(other) => {
+                return Err(ReplayError::InvalidUri {
+                    uri: raw.to_string(),
+                    reason: format!("unsupported URI scheme `{other}` (expected `http`)"),
+                });
+            }
+        }
+
+        let authority = uri
+            .authority()
+            .ok_or_else(|| ReplayError::InvalidUri {
+                uri: raw.to_string(),
+                reason: "missing host authority".to_string(),
+            })?
+            .as_str()
+            .to_string();
+
+        let host_raw = uri.host().ok_or_else(|| ReplayError::InvalidUri {
+            uri: raw.to_string(),
+            reason: "missing host".to_string(),
+        })?;
+        let connect_host = host_raw
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host_raw)
+            .to_string();
+
+        if connect_host.is_empty() {
+            return Err(ReplayError::InvalidUri {
+                uri: raw.to_string(),
+                reason: "host must not be empty".to_string(),
+            });
+        }
+
+        let port = uri.port_u16().unwrap_or(80);
+        let path = uri.path().trim_end_matches('/');
+        let base_path = if path.is_empty() || path == "/" {
+            String::new()
+        } else {
+            path.to_string()
+        };
+
+        Ok(Self {
+            raw: raw.to_string(),
+            connect_host,
+            port,
+            authority,
+            base_path,
+        })
+    }
+
+    pub(crate) fn resolve_path_and_query(&self, path_and_query: &str) -> String {
+        let normalized_pq = if path_and_query.is_empty() {
+            "/".to_string()
+        } else if path_and_query.starts_with('/') {
+            path_and_query.to_string()
+        } else {
+            format!("/{path_and_query}")
+        };
+
+        if self.base_path.is_empty() {
+            normalized_pq
+        } else if normalized_pq == "/" {
+            self.base_path.clone()
+        } else {
+            format!("{}{}", self.base_path, normalized_pq)
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct RawHttpResponse {
+    pub(crate) status: u16,
+    pub(crate) headers: BTreeMap<String, String>,
+    pub(crate) body: Bytes,
+}
+
+pub(crate) async fn send_http1_request(
+    origin: &ParsedOrigin,
+    method_str: &str,
+    path_and_query: &str,
+    headers: &BTreeMap<String, String>,
+    body: Bytes,
+) -> Result<RawHttpResponse, ReplayError> {
+    let method = Method::from_bytes(method_str.trim().as_bytes())?;
+    let target_pq = origin.resolve_path_and_query(path_and_query);
+    let uri: Uri =
+        target_pq
+            .parse()
+            .map_err(|e: http::uri::InvalidUri| ReplayError::InvalidUri {
+                uri: target_pq.clone(),
+                reason: e.to_string(),
+            })?;
+
+    let stream = TcpStream::connect((origin.connect_host.as_str(), origin.port))
+        .await
+        .map_err(|e| ReplayError::Upstream {
+            target: origin.raw.clone(),
+            reason: e.to_string(),
+        })?;
+    let _ = stream.set_nodelay(true);
+
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|e| ReplayError::Upstream {
+            target: origin.raw.clone(),
+            reason: e.to_string(),
+        })?;
+
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let mut req_builder = Request::builder().method(method).uri(uri);
+    if let Some(hdr_map) = req_builder.headers_mut() {
+        for (name, val) in headers {
+            let lower = name.to_ascii_lowercase();
+            if is_hop_by_hop_or_framing(&lower) || lower == "host" {
+                continue;
+            }
+            let hdr_name = HeaderName::from_bytes(lower.as_bytes())?;
+            let hdr_val = HeaderValue::from_str(val)?;
+            hdr_map.insert(hdr_name, hdr_val);
+        }
+        hdr_map.insert(HOST, HeaderValue::from_str(&origin.authority)?);
+        hdr_map.insert(CONNECTION, HeaderValue::from_static("close"));
+    }
+
+    let req = req_builder.body(Full::new(body))?;
+    let resp = sender
+        .send_request(req)
+        .await
+        .map_err(|e| ReplayError::Upstream {
+            target: origin.raw.clone(),
+            reason: e.to_string(),
+        })?;
+
+    let status = resp.status().as_u16();
+    let resp_headers = header_map_to_btree(resp.headers());
+    let resp_body = resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| ReplayError::Upstream {
+            target: origin.raw.clone(),
+            reason: e.to_string(),
+        })?
+        .to_bytes();
+
+    Ok(RawHttpResponse {
+        status,
+        headers: resp_headers,
+        body: resp_body,
+    })
+}
+
+pub(crate) fn header_map_to_btree(map: &HeaderMap) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in map {
+        let key = name.as_str().to_ascii_lowercase();
+        let val = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        if let Some(existing) = out.get_mut(&key) {
+            let sep = if key == "cookie" { "; " } else { ", " };
+            existing.push_str(sep);
+            existing.push_str(&val);
+        } else {
+            out.insert(key, val);
+        }
+    }
+    out
+}
+
+pub(crate) fn is_hop_by_hop_or_framing(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "transfer-encoding"
+            | "te"
+            | "trailers"
+            | "upgrade"
+            | "content-length"
+    )
+}

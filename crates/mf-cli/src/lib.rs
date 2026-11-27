@@ -1,0 +1,281 @@
+//! Unified Makefast orchestrator merging all five subsystems:
+//! - `mf-gate` (IaC blast-radius, SQL migration lint, asymmetric gate, Ed25519 DSSE receipts)
+//! - `mf-fork` (CoW directory/DB cloning, deterministic PII & secret masking)
+//! - `mf-replay` (L7 recording proxy, egress stubbing, Tri-Fork noise-calibrated proof)
+//! - `mf-browser` (stock `chrome-headless-shell` CDP controller & Twin-Fork `DeFlaker`)
+//! - `mf-forge-mcp` (SQLite WAL state store, GitHub PR single-comment adapter, `2026-07-28` MCP)
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mf_forge_mcp::{render_pr_proof_comment, ForgeMcpError, StateStore};
+use mf_fork::ForkManager;
+use mf_gate::{evaluate_gate, score_plan_json, sign_receipt, verify_receipt, ReceiptSigner};
+use mf_protocol::{
+    now_utc_rfc3339, sha256_hex, ApprovalConfig, ApprovalMode, BrowserPolicyConfig, CloudProvider,
+    DatabaseSpec, ForkHandle, ForkPolicyConfig, ForkSpec, GateDecision, IacBlastRadiusReport,
+    MakefastConfig, MakefastOperations, ProjectConfig, ProofBundleInput, ProofRunSummary,
+    ProtocolError, ReplayPolicyConfig, SignedAuditReceipt,
+};
+
+/// Unified runtime engine wiring forks, state store, policy config, and DSSE signing.
+pub struct MakefastEngine {
+    root_dir: PathBuf,
+    state_dir: PathBuf,
+    config: MakefastConfig,
+    fork_manager: ForkManager,
+    store: StateStore,
+    signer: ReceiptSigner,
+}
+
+impl MakefastEngine {
+    /// Opens or initializes the `.makefast` runtime directory inside `root_dir`.
+    pub fn open_or_default(root_dir: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let root_dir = root_dir.as_ref().to_path_buf();
+        let state_dir = root_dir.join(".makefast");
+        fs::create_dir_all(&state_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700))?;
+        }
+
+        let config_path = root_dir.join("makefast.toml");
+        let config = if config_path.is_file() {
+            let raw = fs::read_to_string(&config_path)?;
+            MakefastConfig::from_toml_str(&raw)?
+        } else {
+            detect_and_build_config(&root_dir, None, ApprovalMode::Shadow)
+        };
+
+        let fork_manager = ForkManager::new(state_dir.join("fork-meta"))?;
+        let store = StateStore::open(state_dir.join("state.db"))?;
+        let signer = load_or_create_signer(&state_dir.join("signing.seed"))?;
+
+        Ok(Self {
+            root_dir,
+            state_dir,
+            config,
+            fork_manager,
+            store,
+            signer,
+        })
+    }
+
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
+    pub fn config(&self) -> &MakefastConfig {
+        &self.config
+    }
+
+    pub fn store(&self) -> &StateStore {
+        &self.store
+    }
+
+    pub fn signer(&self) -> &ReceiptSigner {
+        &self.signer
+    }
+
+    pub fn public_key_hex(&self) -> String {
+        self.signer.public_key_hex()
+    }
+}
+
+impl MakefastOperations for MakefastEngine {
+    fn fork_create(&self, spec: ForkSpec) -> Result<ForkHandle, ProtocolError> {
+        let handle = self.fork_manager.create_fork(&spec)?;
+        self.store
+            .upsert_fork(&handle)
+            .map_err(forge_err_to_protocol)?;
+        Ok(handle)
+    }
+
+    fn fork_list(&self) -> Result<Vec<ForkHandle>, ProtocolError> {
+        let handles = self.fork_manager.list_forks()?;
+        Ok(handles)
+    }
+
+    fn fork_destroy(&self, fork_id: &str) -> Result<bool, ProtocolError> {
+        let removed = self.fork_manager.destroy_fork(fork_id)?;
+        let _ = self
+            .store
+            .remove_fork(fork_id)
+            .map_err(forge_err_to_protocol)?;
+        Ok(removed)
+    }
+
+    fn plan_score(&self, raw_plan_json: &str) -> Result<IacBlastRadiusReport, ProtocolError> {
+        Ok(score_plan_json(raw_plan_json, None)?)
+    }
+
+    fn prove_evaluate(
+        &self,
+        bundle: ProofBundleInput,
+    ) -> Result<(GateDecision, SignedAuditReceipt, String), ProtocolError> {
+        let decision = evaluate_gate(&self.config, &bundle);
+        let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
+        let comment_md = render_pr_proof_comment(&bundle, &decision, Some(&receipt));
+
+        self.store
+            .save_receipt(&receipt)
+            .map_err(forge_err_to_protocol)?;
+
+        let run_id_seed = format!(
+            "{}:{}:{}:{}",
+            bundle.repo,
+            bundle.pr_number.unwrap_or(0),
+            bundle.candidate_commit,
+            receipt.receipt_id
+        );
+        let run_id = format!("run-{}", &sha256_hex(run_id_seed.as_bytes())[..12]);
+        let summary = ProofRunSummary {
+            run_id,
+            created_at_utc: now_utc_rfc3339(),
+            repo: bundle.repo.clone(),
+            pr_number: bundle.pr_number,
+            candidate_commit: bundle.candidate_commit.clone(),
+            decision: decision.clone(),
+            receipt_id: Some(receipt.receipt_id.clone()),
+        };
+        self.store
+            .record_proof_run(&summary)
+            .map_err(forge_err_to_protocol)?;
+
+        Ok((decision, receipt, comment_md))
+    }
+
+    fn receipt_verify(
+        &self,
+        receipt: &SignedAuditReceipt,
+        public_key_hex: &str,
+    ) -> Result<bool, ProtocolError> {
+        Ok(verify_receipt(receipt, public_key_hex)?)
+    }
+}
+
+fn forge_err_to_protocol(err: ForgeMcpError) -> ProtocolError {
+    ProtocolError::Operation(err.to_string())
+}
+
+fn load_or_create_signer(seed_path: &Path) -> anyhow::Result<ReceiptSigner> {
+    if let Ok(meta) = fs::symlink_metadata(seed_path) {
+        if meta.file_type().is_symlink() {
+            anyhow::bail!(
+                "refusing to follow symlink for signing seed at {}",
+                seed_path.display()
+            );
+        }
+        let raw_hex = fs::read_to_string(seed_path)?;
+        Ok(ReceiptSigner::from_seed_hex(raw_hex.trim())?)
+    } else {
+        use rand::rngs::OsRng;
+        use rand::RngCore;
+        use std::io::Write;
+
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let hex_seed = hex::encode(seed);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(seed_path)?;
+            file.write_all(hex_seed.as_bytes())?;
+        }
+        #[cfg(not(unix))]
+        {
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(seed_path)?;
+            file.write_all(hex_seed.as_bytes())?;
+        }
+
+        Ok(ReceiptSigner::from_seed_bytes(seed))
+    }
+}
+
+/// Inspects a repository directory to build an initial `MakefastConfig`.
+pub fn detect_and_build_config(
+    repo_dir: &Path,
+    explicit_name: Option<&str>,
+    mode: ApprovalMode,
+) -> MakefastConfig {
+    let inferred_name = explicit_name
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            repo_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| "makefast-service".to_string());
+
+    let mut cloud = None;
+    let mut has_migrations = false;
+    if let Ok(entries) = fs::read_dir(repo_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s == "migrations" && entry.path().is_dir() {
+                has_migrations = true;
+            }
+            if s.ends_with(".tf") {
+                if let Ok(tf_body) = fs::read_to_string(entry.path()) {
+                    if tf_body.contains("aws_") {
+                        cloud = Some(CloudProvider::Aws);
+                    } else if tf_body.contains("google_") {
+                        cloud = Some(CloudProvider::Gcp);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut overrides = std::collections::BTreeMap::new();
+    overrides.insert("dependencies".to_string(), ApprovalMode::Auto);
+    overrides.insert("staging".to_string(), ApprovalMode::Auto);
+    overrides.insert("production".to_string(), ApprovalMode::Ask);
+
+    let database = if has_migrations || repo_dir.join("pgdata").is_dir() {
+        Some(DatabaseSpec {
+            engine: "postgres".to_string(),
+            port: 5432,
+            data_dir: repo_dir
+                .join("pgdata")
+                .is_dir()
+                .then(|| "pgdata".to_string()),
+            migrations_dir: has_migrations.then(|| "migrations".to_string()),
+        })
+    } else {
+        None
+    };
+
+    MakefastConfig {
+        project: ProjectConfig {
+            name: inferred_name,
+            default_branch: "main".to_string(),
+            cloud,
+        },
+        approval: ApprovalConfig {
+            mode,
+            require_distinct_approver: true,
+            overrides,
+        },
+        fork: ForkPolicyConfig::default(),
+        database,
+        services: Vec::new(),
+        replay: ReplayPolicyConfig::default(),
+        browser: BrowserPolicyConfig::default(),
+    }
+}
