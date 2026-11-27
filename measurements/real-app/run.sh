@@ -90,7 +90,8 @@ command -v jq >/dev/null || die "jq not found"
 POWER_START=$(power_state)
 [[ $POWER_START == ac ]] || die "refusing to run: not on AC power"
 LOAD_START=$(host_load)
-# Stage B's VM gets 12 GiB, and a full run's peak in it is about 9.0 GiB; vz does not hand
+# Stage B's VM gets 12 GiB. A full run's worst case in it is about 13.1 GiB; its real peak
+# has not been measured yet (README.md, Stage B's sizes). vz does not hand
 # a guest's pages back to the host, so the run starts only with 14 GB of the host's memory
 # free or inactive (README.md, Stage B's sizes). host.txt records the value.
 VM_MEM=''

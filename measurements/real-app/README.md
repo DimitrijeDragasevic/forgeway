@@ -1001,10 +1001,14 @@ rejected full run's files as it wrote them (they passed the leak and vocabulary
 checks), with `REASON.txt`, written by hand, which the vocabulary check does not
 cover. The first full run, at 82a4142 on 2026-11-27, failed 2 of its 2100 checks: the
 fc_both source microVM did not answer its ready page within 300 s, and one fc copy on
-Neon could not reach its Firecracker's API socket for the snapshot load. Two quick
-runs after it found `fc_both`'s source on 4 vCPUs never ready, with `fc`'s source beside
-it or alone; microVMs now get 2 vCPUs and run one source at a time (see
-[Stage B's sizes](#stage-bs-sizes), "Why 2 vCPUs, not 4").
+Neon could not reach its Firecracker's API socket for the snapshot load. Three quick
+runs after it also found `fc_both`'s source never ready:
+- on 4 vCPUs, with `fc`'s source beside it;
+- on 4 vCPUs, alone;
+- on 2 vCPUs, alone, with 2 of the VM's CPUs free.
+
+The cause is not known (see [Stage B's sizes](#stage-bs-sizes), "`fc_both`'s source is
+never ready").
 
 ## The leak check
 
@@ -1813,31 +1817,50 @@ method and not a starved setup.
   process arm's database has in the VM's page cache. The last two are read at run time,
   and the microVM source's sample records the vCPUs, the memory and the data
   directory's MiB (`vcpus`, `mem_mib`, `data_mib`). With the real profile's data
-  directory, about 1166 MiB, that is about 2063 MiB. Its vCPUs are `fc`'s 2, so the
+  directory that is about 3.1 GiB: the guest kernel reports 3108 MiB of memory in
+  quick runs 1 to 3. The source sample's own figures have not been recorded, because
+  this source has not yet become ready at these sizes. Its vCPUs are `fc`'s 2, so the
   database it holds runs on fewer CPUs than in the process arm, where it shares the
   VM's 4 unbounded.
-- **Why 2 vCPUs, not 4.** `fc_both` was first given 4 vCPUs, `fc`'s 2 plus the
-  database's, capped at the VM's 4 CPUs. Its source microVM then never answered its
-  ready page in 300 s, in the real profile's first full run and in both quick runs
-  after it. Quick run 1 (`fc` and `fc_both`): `fc`'s source, on 2 vCPUs, was ready in
-  53 s, and `fc_both`'s never was; the VM's steal was 100 to 1954 ticks per 2 s line.
-  Quick run 2 (`fc_both` alone): 1511 tries in 300489 ms, none answered; the
-  application used about 0.7 of a CPU and never opened a database connection; the
-  console's 2 s loop wrote 27 lines in about 300 s, one every 11 s; the Firecracker
-  threads used about 3.6 of the VM's 4 CPUs, the VM's load was 3.9 and its available
-  memory 10701 MiB; steal was 12 to 183 ticks per line; the host's load was 2.3 to 3.3
-  on 14 CPUs, on AC power. The cause we infer, and have not proven, is that a microVM
-  whose vCPUs equal the VM's CPUs leaves none for the VM itself (its kernel, the
-  Firecracker threads that serve the microVM's drives and network, and the harness),
-  so the microVM's own guest stalls. Hence the 2 CPUs left free.
-- **The VM.** 12 GiB, from the worst case of a full run. Besides the microVMs, the VM
-  holds about 0.95 GiB: its system (about 250 MiB), the process source's database
-  (230 MiB) and application (255 MiB), the harness (100 MiB) and Docker (100 MiB).
-  One source microVM runs at a time (see [Firecracker](#firecracker), "The microVM
-  sources"), so `fc`'s (768 MiB) is stopped before `fc_both`'s starts. A full run keeps up to 4
-  microVMs of `fc_both`'s size at once (its source and the copies of a repetition),
-  about 2.02 GiB each: 0.95 + 4 × 2.02 = 9.0 GiB, and 12 GiB leaves about 3 GiB of
-  that free. A quick run's worst case is 7.0 GiB. Stage A ran at 8 GiB and its results stay as they are; stage
+- **`fc_both`'s source is never ready; the cause is not known.** Its source microVM
+  has not answered its ready page within 300 s in the real profile's first full run or
+  in any of the 3 quick runs after it. Runs 1 and 2 gave it 4 vCPUs, `fc`'s 2 plus the
+  database's, capped at the VM's 4 CPUs.
+  - Quick run 1 (`fc` and `fc_both`, 4 vCPUs): `fc`'s source, on 2 vCPUs, was ready
+    in 53 s, and `fc_both`'s never was. The guest's steal was 65 to 1954 ticks per
+    console line (median 211).
+  - Quick run 2 (`fc_both` alone, 4 vCPUs): 1511 tries in 300489 ms, none answered.
+    The application used about 0.7 of a CPU and never opened a database connection.
+    The console's 2 s loop wrote 27 lines in about 300 s, one every 11 s. The
+    Firecracker threads used about 3.6 of the VM's 4 CPUs, the VM's load was 3.9 and
+    its available memory 10701 MiB. The guest's steal was 12 to 183 ticks per line.
+    The host's load was 2.3 to 3.3 on 14 CPUs, on AC power.
+  - Quick run 3 (`fc` and `fc_both`, 2 vCPUs each, one source at a time, 2 of the
+    VM's CPUs free): `fc`'s source was ready in 50 s, and `fc_both`'s, started after
+    it had stopped, never was: 1228 tries in 300107 ms, none answered. The application
+    used about 0.44 of a CPU and never opened a database connection. The console's
+    loop wrote about one line every 8 s or more. The VM's load was 2.1 and its
+    available memory 10654 MiB. The guest's steal was 0 to 12 ticks per line (median
+    2), and `fc`'s 0 to 43 (median 0). The host's load averaged 4.1 on 14 CPUs, on AC
+    power.
+
+  Quick run 3 refutes what runs 1 and 2 had suggested: that a microVM whose vCPUs
+  equal the VM's CPUs leaves none for the VM itself. MicroVMs keep 2 vCPUs, and 2 of
+  the VM's CPUs stay free, because steal fell with them.
+- **The VM.** 12 GiB. Besides the microVMs, the VM holds about 0.95 GiB: its system
+  (about 250 MiB), the process source's database (230 MiB) and application (255 MiB),
+  the harness (100 MiB) and Docker (100 MiB). One source microVM runs at a time (see
+  [Firecracker](#firecracker), "The microVM sources"), so `fc`'s (768 MiB) is stopped
+  before `fc_both`'s starts.
+  - A full run keeps up to 4 microVMs of `fc_both`'s size at once (its source and
+    the copies of a repetition). At their full memory of about 3.04 GiB each, the
+    worst case is 0.95 + 4 × 3.04 = 13.1 GiB, which is over the VM's 12 GiB.
+  - A quick run's worst case is 0.95 + 3 × 3.04 = 10.1 GiB.
+  - These are worst cases: a guest takes its memory from the VM only as it touches
+    it, and the copies restored from a snapshot share its pages. The real peak has not
+    been measured yet.
+
+  Stage A ran at 8 GiB and its results stay as they are; stage
   B's VM differs only because `fc_both` was given these sizes. The host must have
   14 GB free or inactive at the start (12 GiB and a reserve), because a vz VM does not
   hand the pages its guest has used back to the host; `run.sh` refuses below that.

@@ -10,11 +10,16 @@ files the run wrote to results, unchanged.
    after about 153 s. It shows no line of memory running out, swap or a failed page
    allocation, and its kernel had 2962 MiB available of 3108 MiB at its boot. The fc
    source in the same run answered its ready page in 50734 ms, against 13355 ms in the
-   quick run of the sample. Two quick runs after this one found the 4-vCPU fc_both
-   source never ready, with the fc source beside it or alone. The cause inferred, not
-   proven, is that its vCPUs equalled the VM's 4 CPUs; microVMs now get 2 vCPUs and one
-   source microVM runs at a time. The figures and the reasoning are in README.md,
-   "Stage B's sizes", "Why 2 vCPUs, not 4".
+   quick run of the sample. Three quick runs after this one also found the fc_both
+   source never ready:
+   - on 4 vCPUs, with the fc source beside it;
+   - on 4 vCPUs, alone;
+   - on 2 vCPUs, alone, with 2 of the VM's CPUs free.
+
+   The third refutes the inference that its vCPUs equalling the VM's 4 CPUs was the
+   cause, and the cause is not known. MicroVMs keep 2 vCPUs, which lowered the guest's
+   steal, and one source microVM runs at a time. The figures are in README.md, "Stage
+   B's sizes", "fc_both's source is never ready".
 
 2. server_made server=fc method=neon rep=4 copy=3 step=restore exit=1. The copy's
    Firecracker started and wrote the same first three console lines as a good restore,

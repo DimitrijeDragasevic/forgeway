@@ -126,8 +126,8 @@ FC_RELAY_PORT = 3080         # where the microVM's relay to its application list
 # The application's microVM (fc). fc_both holds the application and its database in one
 # microVM: fc's memory plus what the database gets in the process arm, its shared buffers
 # and its data directory in the page cache. Each gets FC_VCPUS, and never more than this
-# VM's CPUs less FC_FREE_CPUS: a microVM given all 4 of the VM's CPUs did not answer
-# its ready page in 300 s (fc_machine; README.md, Stage B's sizes).
+# VM's CPUs less FC_FREE_CPUS, which lowered the guests' steal (fc_machine; README.md,
+# Stage B's sizes).
 FC_MEM_MIB = 768
 FC_VCPUS = 2
 FC_FREE_CPUS = 2

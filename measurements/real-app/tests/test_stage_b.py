@@ -1414,9 +1414,9 @@ class MicroVMRules(unittest.TestCase):
         self.assertEqual(B.fc_machine("fc_both", 128 * 2**20, 0, cpus=16)[0], 2)
 
     def test_a_microVM_source_leaves_two_of_the_VMs_CPUs_free(self):
-        # fc_both on all 4 of the VM's CPUs never answered its ready page in 300 s (the
-        # real profile's quick runs 1 and 2): no microVM takes more than the VM's CPUs
-        # less 2, and each gets at least 1.
+        # With 2 of the VM's CPUs left free, the guests' steal fell (the real profile's
+        # quick run 3; that run's source was still never ready, so the CPUs were not the
+        # cause): no microVM takes more than the VM's CPUs less 2, and each gets at least 1.
         for server in B.FC_SERVERS:
             for cpus in range(1, 17):
                 with self.subTest(server=server, cpus=cpus):
