@@ -41,10 +41,13 @@ step "systemctl enable --now docker" systemctl enable --now docker
 step "cp -a /opt/mf/s1/neon /opt/mf-neon" bash -c "rm -rf '$DIR' && cp -a /opt/mf/s1/neon '$DIR'"
 # Every compute runs with autovacuum off (README.md, Database conditions): the entry
 # database-fork's config.json has from its commit 18b566b on, added in the same place
-# when the pinned copy lacks it; a copy that has it is left as it is.
-step "python3 autovacuum off config.json" python3 - "$DIR/compute_wrapper/var/db/postgres/configs/config.json" <<'EOF'
-import json, sys
+# when the pinned copy lacks it; a copy that has it is left as it is. And with the shared
+# buffers of the process arm's database, initdb's 128MB, in place of slice 1's 1MB
+# (README.md, Stage B's sizes); stage B checks the two match (neon_buffers_match).
+step "python3 autovacuum shared_buffers config.json" python3 - "$DIR/compute_wrapper/var/db/postgres/configs/config.json" <<'EOF'
+import json, re, sys
 path = sys.argv[1]
+BUFFERS = "128MB"
 text = open(path).read()
 ENTRY = ('                {\n                    "name": "autovacuum",\n                    "value": "off",\n'
          '                    "vartype": "bool"\n                },\n')
@@ -52,9 +55,11 @@ if not any(s["name"] == "autovacuum" for s in json.loads(text)["spec"]["cluster"
     at = text.index('"name": "fsync",')
     at = text.index("},\n", at) + len("},\n")
     text = text[:at] + ENTRY + text[at:]
-    open(path, "w").write(text)
+text = re.sub(r'("name": "shared_buffers",\n\s*"value": )"[^"\n]*"', r'\g<1>"' + BUFFERS + '"', text)
+open(path, "w").write(text)
 settings = json.loads(open(path).read())["spec"]["cluster"]["settings"]
-sys.exit(0 if [s["value"] for s in settings if s["name"] == "autovacuum"] == ["off"] else 1)
+value = (lambda name: [s["value"] for s in settings if s["name"] == name])
+sys.exit(0 if value("autovacuum") == ["off"] and value("shared_buffers") == [BUFFERS] else 1)
 EOF
 # The compute image from PostgreSQL 16's compute (slice 1 builds 17's), and the storage
 # on this VM's data disk.

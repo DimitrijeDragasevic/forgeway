@@ -69,6 +69,7 @@ broken
 browser
 btrfs
 budget
+buffers
 build
 builds
 built
@@ -258,6 +259,7 @@ forwarders
 found
 four
 framework
+free
 fresh
 from
 fs
@@ -303,6 +305,7 @@ idle
 image
 images
 in
+inactive
 inbound
 included
 includes
@@ -315,6 +318,7 @@ installs
 interval
 into
 io
+iowait
 is
 isolated
 isolation
@@ -371,6 +375,7 @@ long
 longest
 lookup
 lookups
+lowest
 lsn
 mac
 machine
@@ -378,6 +383,7 @@ machines
 macos
 made
 maintenance
+majflt
 make
 makes
 manifest
@@ -395,6 +401,7 @@ measured
 measurements
 median
 medians
+mem
 memavailable
 memory
 messages
@@ -423,6 +430,7 @@ named
 names
 namespace
 namespaces
+needed
 needs
 neither
 neon
@@ -628,6 +636,7 @@ settled
 setup
 sh
 sha
+shared
 shell
 short
 shot
@@ -671,6 +680,7 @@ statement
 statements
 states
 status
+steal
 step
 steps
 still
@@ -771,6 +781,7 @@ value
 variable
 vary
 varying
+vcpus
 verdict
 verdicts
 version

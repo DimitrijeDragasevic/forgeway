@@ -11,8 +11,10 @@ before. Of the TCP sockets toward PORT: those of USER's processes whose peer is 
 (`to_db_`, the application's side of a database connection), by state, and of its
 ESTABLISHED ones, those with a retransmission counted (`to_db_retransmitting`) and those
 with a timer on (`to_db_timer_on`); and those on PORT that do not listen (`at_db_`, the
-other end in this namespace: a database's server or a forwarder), by state. --once
-reads twice, SECONDS apart, and writes the second read; --loop writes one line every
+other end in this namespace: a database's server or a forwarder), by state. Of the
+machine's CPUs, all summed (/proc/stat): the ticks spent waiting on disk (`cpu_iowait`)
+and taken by the machine under it (`cpu_steal`) since the read before, -1 with no read
+before. --once reads twice, SECONDS apart, and writes the second read; --loop writes one line every
 SECONDS, each against the one before, with `seq` counting them. Stage B runs --once in a
 copy's or a source's namespace when a sign-in fails (stage_b.failure_state); fc-init.sh
 runs the loop in a quick run's microVMs, whose console keeps the lines. Counts only: no
@@ -34,7 +36,8 @@ ESTABLISHED = "01"
 STATE_KEYS = (tuple(f"app_{s}" for s in APP_STATES.values()) + ("app_other", "app_ticks", "app_advanced", "app_still")
               + tuple(f"to_db_{s}" for s in (*TCP_STATES.values(), "other"))
               + ("to_db_retransmitting", "to_db_timer_on")
-              + tuple(f"at_db_{s}" for s in (*TCP_STATES.values(), "other")))
+              + tuple(f"at_db_{s}" for s in (*TCP_STATES.values(), "other"))
+              + ("cpu_iowait", "cpu_steal"))
 
 
 def tcp_counts(texts, port, own=None):
@@ -113,6 +116,34 @@ def read_procs(proc="/proc"):
     return out
 
 
+def cpu_ticks(text):
+    """(iowait, steal) ticks of all CPUs from the text of /proc/stat, or None."""
+    for line in text.splitlines():
+        f = line.split()
+        if f[:1] == ["cpu"]:
+            try:
+                return int(f[5]), int(f[8])   # after "cpu": user nice system idle iowait irq softirq steal
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def cpu_counts(now, before):
+    """cpu_iowait and cpu_steal: the ticks from before to now (each an (iowait, steal)
+    pair), -1 when either is None."""
+    if now is None or before is None:
+        return {"cpu_iowait": -1, "cpu_steal": -1}
+    return {"cpu_iowait": now[0] - before[0], "cpu_steal": now[1] - before[1]}
+
+
+def read_cpu(path="/proc/stat"):
+    try:
+        with open(path) as f:
+            return cpu_ticks(f.read())
+    except OSError:
+        return None
+
+
 def socket_inodes(pids, proc="/proc"):
     """The inodes of the sockets the processes pids hold open."""
     out = set()
@@ -150,15 +181,17 @@ def user_uid(user):
 
 
 def state_line(user, port, seq=None, before=None):
-    """The line of one read and {pid: ticks} of it, for the next read's before."""
+    """The line of one read and ({pid: ticks}, the CPUs' (iowait, steal)) of it, for the
+    next read's before."""
     uid, net = user_uid(user), os.readlink("/proc/self/ns/net")
-    procs = read_procs()
+    procs, cpu = read_procs(), read_cpu()
     ticks = app_ticks(procs, uid, net)
-    counts = app_counts(procs, uid, net, before)
+    counts = app_counts(procs, uid, net, before[0] if before else None)
     counts.update(tcp_counts(read_tcp(), port, socket_inodes(ticks)))   # adds, and keeps app_'s -1
+    counts.update(cpu_counts(cpu, before[1] if before else None))
     line = " ".join([PREFIX] + [f"{k}={counts.get(k, 0)}" for k in STATE_KEYS]
                     + ([f"seq={seq}"] if seq is not None else []))
-    return line, ticks
+    return line, (ticks, cpu)
 
 
 def parse_state_line(text):

@@ -93,7 +93,7 @@ CHECK_IDS_B = (
     "route_closed_start", "build_measured_in_run", "build_exit", "dump_present", "restore_exit", "restore_objects",
     "schema_as_restored", "prepare_exit", "schema_after_prepare", "prepare_applied_all", "hook_keys_known",
     "end_states_identical", "visitor_seeded", "session_steps",
-    "source_route_closed", "microvm_source_ready", "neon_source_ready", "source_app_user", "source_io_uring_off",
+    "source_route_closed", "microvm_source_ready", "neon_buffers_match", "neon_source_ready", "source_app_user", "source_io_uring_off",
     "source_holds_connections", "no_maintenance", "copy_route_closed", "method_outcome", "server_made", "copy_answered",
     "restored_route_closed", "microvm_own_drives", "drives_reflinked", "copy_own_database",
     "write_isolated", "source_still_serves", "copies_cleaned", "source_session_kept", "sign_ins_under_limit",
@@ -123,8 +123,14 @@ FC_RUN = "/run/mfb-fc"       # the microVMs' API sockets
 FC_HOST = "172.16.0.1"       # the namespace's end of a microVM's link (netns-b.sh)
 FC_GUEST = "172.16.0.2"      # the microVM's end
 FC_RELAY_PORT = 3080         # where the microVM's relay to its application listens
-FC_MEM_MIB = {"fc": 768, "fc_both": 1024}
+# The application's microVM (fc). fc_both holds the application and its database in one
+# microVM: fc's memory plus what the database gets in the process arm, its shared buffers
+# and its data directory in the page cache, and fc's vCPUs plus the database's (it runs
+# unbounded on this VM's CPUs there), capped at this VM's CPUs (fc_machine; README.md,
+# Stage B's sizes).
+FC_MEM_MIB = 768
 FC_VCPUS = 2
+FC_BOTH_VCPUS = 4
 FC_BOOT_ARGS = "console=ttyS0 reboot=k panic=1 init=/sbin/mf-fc-boot"
 FC_DRIVES = {"fc": ("rootfs.ext4", "cfg.ext4", "app.ext4"), "fc_both": ("rootfs.ext4", "cfg.ext4", "app.ext4", "pg.ext4")}
 FC_READY_S = 300             # from a microVM source's start to its ready page
@@ -361,15 +367,27 @@ def server_failure(server, step):
     return f"{SERVER_TOOLS[kind]}'s {step} failed", SERVER_COMMANDS[(kind, step)]
 
 
-def fc_config(server):
+def fc_machine(server, buffers_bytes=0, data_bytes=0, cpus=None):
+    """(vCPUs, memory MiB) of a microVM source of server: fc's FC_VCPUS and FC_MEM_MIB;
+    fc_both's FC_BOTH_VCPUS capped at cpus (this VM's), and FC_MEM_MIB plus the process
+    arm's database: its shared buffers (buffers_bytes) and its data directory
+    (data_bytes), each rounded up to a MiB."""
+    if server == "fc":
+        return FC_VCPUS, FC_MEM_MIB
+    mib = (lambda n: -(-n // 2**20))
+    return (min(FC_BOTH_VCPUS, cpus or os.cpu_count() or 1),
+            FC_MEM_MIB + mib(buffers_bytes) + mib(data_bytes))
+
+
+def fc_config(server, vcpus, mem_mib):
     """A microVM source's Firecracker configuration: drives by paths relative to its
     folder (Firecracker's working directory), so that a copy restored in its own folder
-    opens its own; the link tap0 of its namespace."""
+    opens its own; the link tap0 of its namespace; vcpus and mem_mib (fc_machine)."""
     drives = [{"drive_id": name.split(".")[0], "path_on_host": name, "is_root_device": name == "rootfs.ext4",
                "is_read_only": name == "cfg.ext4"} for name in FC_DRIVES[server]]
     return {"boot-source": {"kernel_image_path": FC_KERNEL, "boot_args": FC_BOOT_ARGS},
             "drives": drives,
-            "machine-config": {"vcpu_count": FC_VCPUS, "mem_size_mib": FC_MEM_MIB[server]},
+            "machine-config": {"vcpu_count": vcpus, "mem_size_mib": mem_mib},
             "network-interfaces": [{"iface_id": "eth0", "guest_mac": "06:00:ac:10:00:02", "host_dev_name": "tap0"}]}
 
 
@@ -585,8 +603,46 @@ def state_counts(text, prefix):
 STATE_UNREAD = state_counts("", "namespace_")
 GUEST_AGAIN_S = 2.0          # the second read of a microVM's console, after the first
 PROCSTATE_AGAIN_S = 2        # procstate --once's second read, after its first
+FC_THREAD_STATES = {"R": "running", "S": "sleeping", "D": "disk_wait"}
+FC_UNREAD = {"fc_ticks": -1, "fc_majflt": -1,
+             **{f"fc_threads_{s}": -1 for s in (*FC_THREAD_STATES.values(), "other")}}
 GUEST_UNREAD = {**state_counts("", "guest_"), "guest_lines": -1, "guest_seq": -1, "guest_age_ms": -1,
-                "guest_advanced": -1, "guest_ticks_first": -1, "guest_ticks_second": -1}
+                "guest_advanced": -1, "guest_ticks_first": -1, "guest_ticks_second": -1, **FC_UNREAD}
+VM_UNREAD = {"vm_load1_x100": -1, "vm_memavailable_mib": -1}
+
+
+def vm_state(proc="/proc"):
+    """This VM as the host of the sources, copies and microVMs: its load over the last
+    minute, times 100 (vm_load1_x100), and its available memory (vm_memavailable_mib)."""
+    with open(f"{proc}/loadavg") as f:
+        load = round(float(f.read().split()[0]) * 100)
+    return {"vm_load1_x100": load, "vm_memavailable_mib": meminfo_available(f"{proc}/meminfo") // 2**20}
+
+
+def fc_read(pid, proc="/proc"):
+    """Firecracker process pid as this VM sees it: (its user and system ticks, its major
+    faults, its threads' state letters)."""
+    with open(f"{proc}/{pid}/stat") as f:
+        rest = f.read().rsplit(")", 1)[1].split()
+    # After the command: state (field 3), ..., majflt (12), ..., utime (14), stime (15).
+    ticks, majflt = int(rest[11]) + int(rest[12]), int(rest[9])
+    states = []
+    for t in sorted(os.listdir(f"{proc}/{pid}/task")):
+        with contextlib.suppress(OSError, IndexError), open(f"{proc}/{pid}/task/{t}/stat") as f:
+            states.append(f.read().rsplit(")", 1)[1].split()[0])
+    return ticks, majflt, states
+
+
+def fc_counts(first, second):
+    """FC_UNREAD's keys from two fc_read reads (None: unread): the ticks and major faults
+    between them, and the threads by state at the second."""
+    if first is None or second is None:
+        return dict(FC_UNREAD)
+    out = {"fc_ticks": second[0] - first[0], "fc_majflt": second[1] - first[1],
+           **{f"fc_threads_{s}": 0 for s in (*FC_THREAD_STATES.values(), "other")}}
+    for letter in second[2]:
+        out[f"fc_threads_{FC_THREAD_STATES.get(letter, 'other')}"] += 1
+    return out
 
 
 def read_console(console):
@@ -599,17 +655,27 @@ def read_console(console):
         return "", -1
 
 
-def guest_state(console, again_s=GUEST_AGAIN_S):
+def guest_state(console, pid=None, again_s=GUEST_AGAIN_S, proc="/proc"):
     """What a microVM's console says of its guest since its Firecracker began it, read
-    twice again_s apart: its last procstate line at the second read (guest_...), how many
-    it wrote, the milliseconds since the console was last written at the first read
-    (guest_age_ms), whether a line came between the reads (guest_advanced), and the
-    application's CPU ticks at each (guest_ticks_first, guest_ticks_second). A guest that
-    no longer runs stops writing; one whose application is starved or blocked writes
-    lines whose ticks stay."""
+    twice again_s apart: its last procstate line at the second read (guest_..., the
+    guest's iowait and steal among them), how many it wrote, the milliseconds since the
+    console was last written at the first read (guest_age_ms), whether a line came between
+    the reads (guest_advanced), and the application's CPU ticks at each
+    (guest_ticks_first, guest_ticks_second). A guest that no longer runs stops writing;
+    one whose application is starved or blocked writes lines whose ticks stay. With
+    Firecracker's process pid, read from this VM at the same two moments: its ticks and
+    major faults between them and its threads by state (fc_..., fc_counts); a guest
+    starved of the CPU or stalled on paging shows there even when its console is quiet."""
+    def fc():
+        try:
+            return fc_read(pid, proc) if pid else None
+        except (OSError, IndexError, ValueError):
+            return None
+    fc1 = fc()
     text, age = read_console(console)
     first = procstate.parse_state_line(text)
     time.sleep(again_s)
+    fc2 = fc()
     text2, _ = read_console(console)
     second = procstate.parse_state_line(text2)
     seq = (lambda got: got.get("seq", -1) if got else -1)
@@ -618,7 +684,7 @@ def guest_state(console, again_s=GUEST_AGAIN_S):
             "guest_seq": seq(second), "guest_age_ms": age,
             "guest_advanced": int(seq(second) > seq(first)) if second else -1,
             "guest_ticks_first": first["app_ticks"] if first else -1,
-            "guest_ticks_second": second["app_ticks"] if second else -1}
+            "guest_ticks_second": second["app_ticks"] if second else -1, **fc_counts(fc1, fc2)}
 
 
 def row_counts(pg):
@@ -678,6 +744,18 @@ def cluster_of(pg):
     if isinstance(pg, NeonPg):
         return "neon", pg.port
     return (pg.sock, pg.ns) if isinstance(pg, PgAt) else ("handle", id(pg))
+
+
+def shared_buffers_bytes(pg):
+    """The shared buffers of the server pg reaches, in bytes."""
+    return int(pg.rows("SELECT pg_size_bytes(current_setting('shared_buffers'))", db="postgres")[0][0])
+
+
+def buffers_facts(neon_bytes, local_bytes):
+    """The Neon compute's shared buffers against the process arm's database's, in MiB:
+    the same, so that a Neon figure measures the fork method, not a smaller cache
+    (README.md, Stage B's sizes)."""
+    return neon_bytes == local_bytes, {"neon_mib": neon_bytes // 2**20, "local_mib": local_bytes // 2**20}
 
 
 MAINTENANCE_COUNTS = ("autovacuum_on", "autovacuum_workers", "vacuums_running", "analyzes_running")
@@ -816,8 +894,8 @@ def netns_pids(name):
     return [int(x) for x in r.stdout.split() if x.isdigit()]
 
 
-def meminfo_available():
-    with open("/proc/meminfo") as f:
+def meminfo_available(path="/proc/meminfo"):
+    with open(path) as f:
         for line in f:
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) * 1024
@@ -897,9 +975,8 @@ def fs_type(path):
     return run(["stat", "-f", "-c", "%T", path], capture=True).stdout.strip()
 
 
-def make_ext4(src_dir, img, spare_mib):
-    """An ext4 image of the tree src_dir, with room for its files (each rounded up to a
-    block) and spare_mib more, and inodes for every entry."""
+def tree_size(src_dir):
+    """(bytes, entries) of the tree src_dir: its files' bytes, each rounded up to a block."""
     size = entries = 0
     for root, dirs, files in os.walk(src_dir):
         for name in dirs + files:
@@ -907,8 +984,16 @@ def make_ext4(src_dir, img, spare_mib):
             with contextlib.suppress(OSError):
                 st = os.lstat(os.path.join(root, name))
                 size += max(st.st_blocks * 512, (st.st_size + 4095) // 4096 * 4096)
+    return size, entries
+
+
+def make_ext4(src_dir, img, spare_mib):
+    """An ext4 image of the tree src_dir, with room for its files (tree_size) and
+    spare_mib more, and inodes for every entry. Returns the tree's bytes."""
+    size, entries = tree_size(src_dir)
     mib = size * 5 // 4 // 2**20 + spare_mib
     run(["mkfs.ext4", "-q", "-F", "-N", str(entries * 5 // 4 + 4096), "-d", src_dir, img, f"{mib}M"], capture=True)
+    return size
 
 
 class UnixHTTP(http.client.HTTPConnection):
@@ -1053,6 +1138,14 @@ def fingerprint(pg, **kw):
     out = mf.fingerprint(pg, **kw)
     LONGEST["fingerprint_ms"].append(round((time.monotonic() - t0) * 1000))
     return out
+
+
+def timed_fingerprint(pg):
+    """fingerprint(pg) and its time in milliseconds: a source's, recorded per source,
+    so a Neon source's time stands beside the local database's."""
+    t0 = time.monotonic()
+    fp = fingerprint(pg)
+    return fp, round((time.monotonic() - t0) * 1000)
 
 
 def bounds_record():
@@ -1424,6 +1517,7 @@ class StageB(mf.StageA):
         self.bench = None
         self.sign_ins = []   # when each sign-in of the run ended (time.monotonic())
         self.source_fp = None
+        self.local_buffers = 0   # the process source's shared buffers in bytes (phase_source)
         LONGEST.update(step_ms=0, query_ms=0, fingerprint_ms=[])
         steps = prof.p["session"]["steps"]
         self.ws_index = next((k for k, s in enumerate(steps, start=1) if s.get("workspace")), None)
@@ -1488,19 +1582,22 @@ class StageB(mf.StageA):
         say(f"a session failed at step {failure.facts['step']} (error {failure.facts['error']}, "
             f"{failure.facts['waited_ms']} ms)")
 
-    def failure_state(self, ns, server, pg, alive, console=None):
+    def failure_state(self, ns, server, pg, alive, vm=None):
         """How a server that failed a session stands, as counts and states only: whether
-        its server runs; in its namespace ns (None: the machine's own), its application's
-        processes by state and the sockets toward the database's port by state
-        (procstate.py, namespace_...); alive is a value or a function that gives it (-1
-        when it cannot be read); a microVM's guest as its console shows it
-        (guest_...); its database's backends and accepted sessions (db_activity); and a
-        fresh connection to the database from ns (probe_db, at probe_host), last, so that
-        the reads before it do not count its connection. Each part is bounded by PROBE_S
+        its server runs; this VM's load and available memory (vm_state); in its namespace
+        ns (None: the machine's own), its application's processes by state, the sockets
+        toward the database's port by state and the CPUs' iowait and steal (procstate.py,
+        namespace_...); alive is a value or a function that gives it (-1 when it cannot be
+        read); for a microVM vm (its console and Firecracker's process), its guest as its
+        console shows it and its Firecracker as this VM sees it (guest_state: guest_...,
+        fc_...); its database's backends and accepted sessions (db_activity); and a fresh
+        connection to the database from ns (probe_db, at probe_host), last, so that the
+        reads before it do not count its connection. Each part is bounded by PROBE_S
         (procstate's two reads PROCSTATE_AGAIN_S apart within it), and each that cannot be
         read, for whatever reason, a namespace that is gone among them, is recorded as
-        unread; nothing it meets escapes it."""
-        out = {"server_running": -1, **STATE_UNREAD, **DB_UNREAD, **PROBE_UNREAD, **(GUEST_UNREAD if console else {})}
+        unread; nothing it meets escapes it. It runs only once a session has failed."""
+        out = {"server_running": -1, **VM_UNREAD, **STATE_UNREAD, **DB_UNREAD, **PROBE_UNREAD,
+               **(GUEST_UNREAD if vm else {})}
 
         def at(name, read):
             def part():
@@ -1512,9 +1609,12 @@ class StageB(mf.StageA):
             r = run([sys.executable, "-I", f"{HERE}/procstate.py", "--once", APP_USER, str(mf.PGPORT),
                      str(PROCSTATE_AGAIN_S)], capture=True, check=False, timeout=2 * PROBE_S)
             return state_counts(r.stdout or "", "namespace_")
-        parts = [lambda: {"server_running": int(bool(alive() if callable(alive) else alive))},
+        def fc_pid():
+            proc = getattr(vm, "proc", None)
+            return proc.pid if proc is not None else None
+        parts = [lambda: {"server_running": int(bool(alive() if callable(alive) else alive))}, vm_state,
                  at(ns or ROOT_NS, procstate_counts)]
-        parts += [lambda: guest_state(console)] if console else []
+        parts += [lambda: guest_state(vm.console, fc_pid())] if vm else []
         parts += [at(ROOT_NS, lambda: db_activity(bounded(pg) if pg is not None else None)),
                   at(ns or ROOT_NS, lambda: probe_db(probe_host(server)))]
         for part in parts:
@@ -1530,13 +1630,12 @@ class StageB(mf.StageA):
             pg = copy_pg(c)
         except Exception:  # noqa: BLE001
             pg = None
-        console = getattr(c.server, "console", None) if isinstance(c.server, MicroVM) else None
-        return self.failure_state(c.ns, c.server_method, pg, lambda: running(c.server), console)
+        vm = c.server if isinstance(c.server, MicroVM) else None
+        return self.failure_state(c.ns, c.server_method, pg, lambda: running(c.server), vm)
 
     def source_state(self, src):
         """failure_state of source src."""
-        return self.failure_state(src.ns, src.server, src.pg, lambda: running(src.vm or src.srv),
-                                  getattr(src.vm, "console", None) if src.vm else None)
+        return self.failure_state(src.ns, src.server, src.pg, lambda: running(src.vm or src.srv), src.vm)
 
     @property
     def src_db(self):
@@ -1556,28 +1655,28 @@ class StageB(mf.StageA):
             return False
         return True
 
-    def source_sign_in(self, where, server, key, pg, client, ns=None, srv=None, console=None):
+    def source_sign_in(self, where, server, key, pg, client, ns=None, srv=None, vm=None):
         """A source's sign-in through client (in network namespace ns, if given), with two
         records of numbers and letters only: before it, how the source's database pg
         compares with golden (source_rows); after it, each step's letter, status, expected
         status, time and whether its count matched (sign_in_step). A sign-in that fails, by
         a request (session_failure) or by its steps, adds failure_state's record of the
-        source's server srv (console: a microVM's). Returns session_ok's verdict, False for
-        a failed request."""
+        source's server srv (vm: a microVM's). Returns session_ok's verdict, False for a
+        failed request."""
         self.sample("source_rows", server=server, **key, **source_rows(pg, self.golden_fp, self.pre_seed_fp))
         rec_key = {"server": server, **key}
         try:
             with in_netns(ns) if ns else contextlib.nullcontext():
                 recs = self.sign_in(client)
         except SessionFailed as e:
-            self.session_failed("source", rec_key, e, self.failure_state(ns, server, pg, running(srv), console))
+            self.session_failed("source", rec_key, e, self.failure_state(ns, server, pg, running(srv), vm))
             return self.check("session_steps", False, **where, steps=e.facts["answered"] + 1, failing=1)
         for r in recs:
             self.sample("sign_in_step", **rec_key, during=DURING["source"], **step_record(r))
         ok = self.session_ok(where, recs)
         if not ok:
             self.sample("failure_state", **rec_key, during=DURING["source"],
-                        **self.failure_state(ns, server, pg, running(srv), console))
+                        **self.failure_state(ns, server, pg, running(srv), vm))
         return ok
 
     def keep_session(self, src, client):
@@ -1650,8 +1749,12 @@ class StageB(mf.StageA):
         src.srv, src.live = srv, f"{app_root}/live"
         src.pg = self.src_db
         self.keep_session(src, client)
-        src.fp = self.source_fp = fingerprint(src.pg)
-        self.sample("source", server="process", tables=len(src.fp), connections_held=len(self.src_backends(src)))
+        src.fp, fp_ms = timed_fingerprint(src.pg)
+        self.source_fp = src.fp
+        self.local_buffers = shared_buffers_bytes(self.src_db)
+        self.sample("source", server="process", tables=len(src.fp), connections_held=len(self.src_backends(src)),
+                    fingerprint_ms=fp_ms, shared_buffers_mib=self.local_buffers // 2**20,
+                    memavailable_mib=meminfo_available() // 2**20)
 
     def phase_microvms(self):
         """The microVM sources the pairs need, each booted in a namespace of its own and
@@ -1723,8 +1826,7 @@ class StageB(mf.StageA):
             mf.btrfs_snapshot(f"{app_root}/golden", f"{stage}/live")
             make_ext4(f"{stage}/live", f"{src.dir}/app.ext4", 256)
             remove_tree(f"{stage}/live")
-            if server == "fc_both":
-                self.make_pg_drive(f"{src.dir}/pg.ext4")
+            data_bytes = self.make_pg_drive(f"{src.dir}/pg.ext4") if server == "fc_both" else 0
             cfg = f"{stage}/cfg"
             os.makedirs(cfg)
             shutil.copy(f"{HERE}/fc-init.sh", f"{cfg}/init.sh")
@@ -1738,8 +1840,9 @@ class StageB(mf.StageA):
         finally:
             remove_tree(f"{stage}/live")
             shutil.rmtree(stage, ignore_errors=True)
+        vcpus, mem_mib = fc_machine(server, self.local_buffers if server == "fc_both" else 0, data_bytes)
         with open(f"{src.dir}/vm.json", "w") as f:
-            json.dump(fc_config(server), f)
+            json.dump(fc_config(server, vcpus, mem_mib), f)
         if server == "fc":
             src.fwds.append(self.start_forwarder(src.ns, f"{FC_HOST}:{mf.PGPORT}", str(src.db_port)))
         src.fwds.append(self.start_forwarder(src.ns, f"127.0.0.1:{mf.APP_PORT}", f"{FC_GUEST}:{FC_RELAY_PORT}",
@@ -1753,7 +1856,7 @@ class StageB(mf.StageA):
         client = http_client()
         pg = src.pg or (self.src_db if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
         if not self.source_sign_in({"source": server, **key}, server, key, pg, client, ns=src.ns, srv=src.vm,
-                                   console=src.vm.console):
+                                   vm=src.vm):
             return False
         report = self.console_report(src.vm)
         ok, facts = app_user(report)
@@ -1764,8 +1867,10 @@ class StageB(mf.StageA):
             return False
         src.pg = pg
         self.keep_session(src, client)
-        src.fp = fingerprint(src.pg)
-        self.sample("source", server=server, **key, tables=len(src.fp), connections_held=len(self.src_backends(src)))
+        src.fp, fp_ms = timed_fingerprint(src.pg)
+        self.sample("source", server=server, **key, tables=len(src.fp), connections_held=len(self.src_backends(src)),
+                    fingerprint_ms=fp_ms, vcpus=vcpus, mem_mib=mem_mib,
+                    data_mib=round(data_bytes / 2**20, 1), memavailable_mib=meminfo_available() // 2**20)
         return True
 
     @staticmethod
@@ -1783,7 +1888,8 @@ class StageB(mf.StageA):
 
     def make_pg_drive(self, img):
         """fc_both's database drive: a snapshot of the golden data directory that listens
-        on the microVM's link too, where postgres from the namespace's end may connect."""
+        on the microVM's link too, where postgres from the namespace's end may connect.
+        Returns the data directory's bytes."""
         stage = f"{self.prof.pg_root}/fcstage"
         remove_tree(stage)
         os.makedirs(stage, mode=0o700)
@@ -1796,7 +1902,7 @@ class StageB(mf.StageA):
                 hba = f.read()
             with open(f"{data}/pg_hba.conf", "w") as f:
                 f.write(f"host all postgres {FC_HOST}/32 trust\n" + hba)
-            make_ext4(stage, img, 512)
+            return make_ext4(stage, img, 512)
         finally:
             remove_tree(f"{stage}/pgdata")
             shutil.rmtree(stage, ignore_errors=True)
@@ -2068,6 +2174,9 @@ class StageB(mf.StageA):
             return False
         env.connect(src.nfork)
         src.pg = NeonPg(port, mf.DB)
+        ok, facts = buffers_facts(shared_buffers_bytes(src.pg), self.local_buffers)
+        if not self.check("neon_buffers_match", ok, server=src.server, method=NEON, **facts):
+            return False
         if src.server == "fc":
             src.dir = f"{self.prof.app_root}/fcsrc4"
             return self.start_microvm_source(src)
@@ -2105,9 +2214,10 @@ class StageB(mf.StageA):
             if not self.check(cid, ok, server="process", **key, **facts):
                 return False
         self.keep_session(src, client)
-        src.fp = fingerprint(src.pg)
+        src.fp, fp_ms = timed_fingerprint(src.pg)
         self.sample("source", server="process", **key, tables=len(src.fp),
-                    connections_held=len(self.src_backends(src)))
+                    connections_held=len(self.src_backends(src)), fingerprint_ms=fp_ms,
+                    memavailable_mib=meminfo_available() // 2**20)
         return True
 
     def fork_method(self, server, method, rep):
@@ -2444,7 +2554,8 @@ class StageB(mf.StageA):
             pid = run(["docker", "inspect", "-f", "{{.State.Pid}}", c.fork.container], capture=True, check=False).stdout
             pids += nouring.tree(int(pid)) if pid.strip().isdigit() and int(pid) > 0 else []
         pss = pss_bytes(pids)
-        mem_drop = mem0 - meminfo_available()
+        mem_now = meminfo_available()
+        mem_drop = mem0 - mem_now
         run(["sync"])
         used = fs_used() - used0
         if c.method == NEON:
@@ -2469,7 +2580,7 @@ class StageB(mf.StageA):
         self.sample("copy", **where, **page, first_response_ms=round((res["first"] - t0) * 1000, 1),
                     not_ok_responses=res["not_ok"], session_kept=res["kept"], connections=conns,
                     pss_mib=round(pss / 2**20, 1), memavailable_drop_mib=round(mem_drop / 2**20, 1),
-                    exclusive_bytes=excl, fs_used_bytes=used, **neon, **timings, **({} if read else {"db_read": 0}))
+                    memavailable_mib=mem_now // 2**20, exclusive_bytes=excl, fs_used_bytes=used, **neon, **timings, **({} if read else {"db_read": 0}))
         say(f"copy {c.k} by {c.server_method} and {c.method}: "
             + (f"page {page['page_ms']:.0f} ms" if page else "the session from before the fork was not kept"))
         return c, "answered" if read else "failed"
@@ -2700,6 +2811,14 @@ class StageB(mf.StageA):
 
 # ---------------------------------------------------------------- summary
 
+def memory_low(samples):
+    """(the lowest of this VM's available memory in MiB, how many reads) over the
+    samples that read it, or None with none read."""
+    got = [v for s in samples for v in (s.get("memavailable_mib"), s.get("vm_memavailable_mib"))
+           if isinstance(v, int) and v >= 0]
+    return (min(got), len(got)) if got else None
+
+
 def summary_b(samples, checks, mode):
     by = collections.defaultdict(list)
     for s in samples:
@@ -2721,7 +2840,12 @@ def summary_b(samples, checks, mode):
         return " on Neon" if s.get("method") == NEON else ""
     for s in by["source"]:
         out.append(f"- The {s['server']} source{on(s)} held {s['connections_held']} database connections after its "
-                   "session.")
+                   "session"
+                   + (f"; its database's fingerprint took {s['fingerprint_ms']} ms" if "fingerprint_ms" in s else "")
+                   + (f"; its shared buffers are {s['shared_buffers_mib']} MiB" if "shared_buffers_mib" in s else "")
+                   + (f"; its microVM has {s['vcpus']} vCPUs and {s['mem_mib']} MiB"
+                      + (f", of which {s['data_mib']:.1f} MiB for its data directory" if s.get("data_mib") else "")
+                      if "mem_mib" in s else "") + ".")
     for s in by["boot"]:
         out.append(f"- The {s['server']} source microVM{on(s)} answered its ready page {s['ready_ms']:.0f} ms after its "
                    "start.")
@@ -2763,7 +2887,11 @@ def summary_b(samples, checks, mode):
                    f"{fmt(stats([s['exclusive_bytes'] for s in rows]), 1e-6, 1)} | "
                    f"{fmt(stats([s['fs_used_bytes'] for s in rows]), 1e-6, 1)} | "
                    f"{fmt(stats([s['connections'] for s in rows if s['connections'] >= 0]))} |")
-    cr =[s for s in cp if "capture_ms" in s]
+    low = memory_low(samples)
+    if low:
+        out += ["", f"This VM's available memory at its lowest: {low[0]} MiB, the least of {low[1]} reads (each "
+                "source once it signed in, each copy after its measurements, each failure_state)."]
+    cr = [s for s in cp if "capture_ms" in s]
     if cr:
         out += ["", "## Forks of the running server", "",
                 "CRIU dumps the source's server while it keeps running; Firecracker pauses the source microVM, writes "

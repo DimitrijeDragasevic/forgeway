@@ -126,7 +126,8 @@ private folder.
 
 ## The VM and its route out
 
-The VM is Ubuntu 26.04 arm64 (4 CPUs, 8 GiB). The database and the application live
+The VM is Ubuntu 26.04 arm64 (4 CPUs, 8 GiB; stage B's has 12 GiB, see [Stage B's
+sizes](#stage-bs-sizes)). The database and the application live
 on a separate btrfs disk.
 
 Lima reaches the VM's ssh over AF_VSOCK (systemd's `sshd-vsock.socket`), not over
@@ -1444,7 +1445,11 @@ database, and what each further copy costs.
 runs, with these differences:
 
 - the VM is `mf-real-app-b` with its data disk `mf-real-app-b-data`, made from the
-  same `lima.yaml` (4 CPUs, 8 GiB); stage A's VM is never touched;
+  same `lima.yaml` (4 CPUs) with 12 GiB in place of its 8 GiB: `run.sh` sets the memory
+  when it creates the VM and each time it starts it, and refuses a VM it finds running
+  with other memory. Before anything else it refuses to start unless the host has
+  14 GB free or inactive (`vm_stat`); `host.txt` records the VM's memory and that value
+  (see [Stage B's sizes](#stage-bs-sizes)). Stage A's VM is never touched;
 - the unit is `mf-stage-b-<run id>`, and accepted runs go to
   `results/<profile name>/stage-b/full/` and, for a quick run of the sample, to
   `results/sample/stage-b/quick/` (git-ignored);
@@ -1692,6 +1697,56 @@ analysed, `ANALYZE` then `CHECKPOINT`): they replay the application on its own
 database, and that is the setting it runs with. Stage A is measured so. The conditions
 are `mf.REPLAY` and `mf.COPY_COST` in `guest/mf.py`; only stage B chooses the second.
 
+### Stage B's sizes
+
+Each arm gets resources comparable to the process arm's database (the local PostgreSQL
+16 server the `cold` and `criu` pairs fork from), so that a figure measures the fork
+method and not a starved setup.
+
+- **The process arm's database.** PostgreSQL's own sizes from `initdb`:
+  `shared_buffers` 128 MB, no local file cache (PostgreSQL has none), and no CPU or
+  memory limit: it shares the VM's 4 CPUs and page cache with everything else. The
+  process source's sample records the value read from the server
+  (`shared_buffers_mib`).
+- **Neon's computes.** Slice 1's stack, read offline from its pinned commit, gives a
+  compute `shared_buffers` 1 MB (`compute_wrapper/var/db/postgres/configs/config.json`),
+  no local file cache (neither `neon.max_file_cache_size` nor `neon.file_cache_path` is
+  set, so it is off), and no memory or CPU limit (its compose file sets none, and its
+  `NeonEnv` starts a branch's compute with `docker run` and no `--memory` or `--cpus`).
+  1 MB is smaller than the process arm's, so `guest/setup-neon.sh` sets our copy in
+  `/opt/mf-neon` to 128 MB, the process arm's and not more; the local file cache stays
+  off in both arms and neither has a limit. Slice 1's own stack is left as it is. Once a
+  Neon source's compute answers, `neon_buffers_match` compares its `shared_buffers`
+  with the process arm's server's, in MiB (`neon_mib`, `local_mib`); a difference fails
+  it, and that source's pairs are reported among the methods that made no copy.
+- **`fc`'s microVM** (the application only): 2 vCPUs and 768 MiB (`FC_VCPUS`,
+  `FC_MEM_MIB` in `guest/stage_b.py`), the sizes the stage was built with.
+- **`fc_both`'s microVM** holds the application and its database, so it gets `fc`'s
+  memory plus what the database gets in the process arm: 768 MiB, plus the process
+  arm's `shared_buffers` (128 MiB), plus the golden data directory's size, which the
+  process arm's database has in the VM's page cache. The last two are read at run time,
+  and the microVM source's sample records the vCPUs, the memory and the data
+  directory's MiB (`vcpus`, `mem_mib`, `data_mib`). With the real profile's data
+  directory, about 1166 MiB, that is about 2063 MiB. Its vCPUs are `fc`'s 2 plus the
+  database's, which runs unbounded on the VM's 4 CPUs in the process arm: 4
+  (`FC_BOTH_VCPUS`), capped at the VM's CPU count, because a microVM gets no more
+  CPU time from vCPUs than its host has CPUs.
+- **The VM.** 12 GiB, from the worst case of a full run. Outside `fc_both`, the VM
+  holds about 1.7 GiB: its system (about 250 MiB), the process source's database
+  (230 MiB) and application (255 MiB), the harness (100 MiB), Docker (100 MiB) and
+  `fc`'s source microVM (768 MiB). A full run keeps up to 4 microVMs of `fc_both`'s
+  size at once (its source and the copies of a repetition), about 2.02 GiB each:
+  1.7 + 4 × 2.02 = 9.8 GiB, and 12 GiB leaves about 2 GiB of that free. A quick run's
+  worst case is 7.8 GiB. Stage A ran at 8 GiB and its results stay as they are; stage
+  B's VM differs only because `fc_both` was given these sizes. The host must have
+  14 GB free or inactive at the start (12 GiB and a reserve), because a vz VM does not
+  hand the pages its guest has used back to the host; `run.sh` refuses below that.
+- **What the run records.** Each source's sample records its database's fingerprint
+  time (`fingerprint_ms`, timed on its own) and this VM's available memory once it
+  signed in (`memavailable_mib`); each copy's sample records the available memory after
+  its measurements. `summary.md` gives the sizes per source and this VM's available
+  memory at its lowest over every read, the failure states' included.
+
 ### CRIU
 
 CRIU, called directly; slice 2 drove it through Podman. What differs from slice 2's
@@ -1749,7 +1804,8 @@ once, as one snapshot of a microVM that runs both.
 - **The microVM sources.** The process source of the other pairs stays the source of
   `cold` and `criu`; `fc` and `fc_both` each fork a source of their own, booted once per
   run in a namespace of its own (`mfbsN`, made like a copy's, with `tap0`;
-  `source_route_closed`). Its drives, in order: the root filesystem, a read-only
+  `source_route_closed`), with the vCPUs and memory of [Stage B's sizes](#stage-bs-sizes),
+  which its copies' snapshots keep. Its drives, in order: the root filesystem, a read-only
   configuration drive (the application's environment and the server's command, which is
   every stage B server's, with `guest/nouring.py`, `guest/fc-init.sh` as the microVM's
   init, `guest/nsfwd.py`, `guest/procstate.py` and the `diagnostics` file), the
@@ -1803,7 +1859,9 @@ copies are removed and the other sources stopped.
   digest in the script. Every compute runs with autovacuum off (see [Database
   conditions](#database-conditions)): the setup adds database-fork's entry for it to
   the copied `config.json`, after `fsync` and in its layout, when the pinned copy does
-  not have it yet, and fails when the file sets autovacuum to anything else. That compute image is Debian 11, whose packages are now served
+  not have it yet, and fails when the file sets autovacuum to anything else. The same
+  step sets the compute's `shared_buffers` to the process arm's 128 MB in place of
+  slice 1's 1 MB (see [Stage B's sizes](#stage-bs-sizes)). That compute image is Debian 11, whose packages are now served
   only from archive.debian.org, so the build reads its packages from there. A failed
   step is reported by its command, as written in the script. `versions.txt` records both
   images, or `not set up`. The stack's
@@ -1852,7 +1910,9 @@ bytes only the copy's files and data hold (`btrfs filesystem du` exclusive), and
 growth of the data disk's use. Per removed copy (`copy_end`): the packets its rule set
 dropped. A CRIU copy adds what [CRIU](#criu) lists, a microVM copy what
 [Firecracker](#firecracker) lists, a Neon copy what [Neon](#neon) lists; `fc_both` has
-no database time of its own. Per source (`source`) the tables and held connections, per
+no database time of its own. Per source (`source`) the tables and held connections, its
+database's fingerprint time and the sizes and available memory of [Stage B's
+sizes](#stage-bs-sizes), per
 microVM source (`boot`) its time to the ready page, and once per run Neon's load
 (`neon_golden`) and the run's sign-ins (`sign_ins`). Every source, the ones that fail
 their sign-in included, records its sign-in in numbers and step letters only, never a
@@ -1890,6 +1950,8 @@ server's handle that fails, a query that does not answer) is recorded as unread
 stage. Its parts, in order:
 
 - whether its server runs (`server_running`);
+- this VM's load over the last minute, times 100 (`vm_load1_x100`), and its available
+  memory in MiB (`vm_memavailable_mib`), read from its `/proc`;
 - in its namespace, `procstate.py --once` read twice 2 s apart (`namespace_...`): the
   application user's processes by state (`app_running`, `_sleeping`, `_disk_wait`,
   `_zombie`, `_other`), their CPU ticks, user and system, at the second read
@@ -1899,7 +1961,9 @@ stage. Its parts, in order:
   `_CLOSE_WAIT`, `_other`), and of the ESTABLISHED ones those with a retransmission
   counted (`to_db_retransmitting`) and those with a timer on (`to_db_timer_on`); and
   the sockets on the database's port there that do not listen (`at_db_...`, the other
-  end in the namespace: a forwarder's or a database server's);
+  end in the namespace: a forwarder's or a database server's); and of the machine's
+  CPUs, the ticks spent waiting on disk (`cpu_iowait`) and taken by the machine under it
+  (`cpu_steal`) between the reads;
 - for a microVM, its console read twice 2 s apart (`guest_...`): the counts of its last
   whole line at the second read, how many lines it wrote (`guest_lines`), the last one's
   number (`guest_seq`), the milliseconds since the console was last written at the
@@ -1908,7 +1972,13 @@ stage. Its parts, in order:
   `guest_ticks_second`). A full run's microVMs write no lines (`guest_read` 0, counts
   -1, `guest_lines` 0). A guest that no longer runs stops writing; one whose
   application is starved or blocked writes lines whose ticks stay. A line being written
-  as the console is read is skipped for the whole one before it;
+  as the console is read is skipped for the whole one before it. The guest's line
+  carries its own `cpu_iowait` and `cpu_steal`. At the same two moments, its
+  Firecracker process is read from this VM's side (`fc_...`): its CPU ticks and major
+  page faults between the reads (`fc_ticks`, `fc_majflt`) and its threads by state at
+  the second (`fc_threads_running`, `_sleeping`, `_disk_wait`, `_other`). These are read
+  in both modes, so a full run's stalled microVM shows whether Firecracker got CPU or
+  waited on paging even with its console quiet;
 - the database's client backends (`db_backends`, `db_active`, `db_idle`,
   `db_idle_in_transaction`, `db_active_waiting`) with the sessions its server accepted
   for it (`db_sessions`);
@@ -1928,6 +1998,14 @@ still and with retransmissions or a timer on, waits on its peer. For `fc_both` t
 database runs in the guest, so both ends of the application's connections are in the
 `guest_` counts, not the namespace's.
 
+What runs in which mode: `failure_state`, with every part above, runs in both modes,
+and only once a session has failed and its wait has ended, so none of it is in a
+measured time. The microVMs' procstate loop runs in a quick run only; a full run's
+microVMs and the snapshots its copies restore run none. The available-memory reads of
+the samples (see [Stage B's sizes](#stage-bs-sizes)) are the reads the copy's memory
+drop already takes, and a source's is taken once it has signed in, before its first
+copy. `run.sh` reads the host's free memory once, before the run starts.
+
 The record counts only the application's own. procstate runs as root, and the
 application's sockets are told by inode, so the reads' own processes and the probe's
 connection do not count; the probe comes last, so this record's reads do not see it. A
@@ -1939,8 +2017,8 @@ does a write test's sign-in answered with a wrong status or page. Each `isolatio
 sample has `sign_in_failed`. `summary.md` gives the medians with minimum and maximum per
 pair of server and database method, the server forks' capture, pause and restore, the
 pairs that did not make a copy, the write tests (with the failed sign-ins), the
-sessions whose request failed (step, error and wait), and the bounds (see
-[Bounds](#bounds)).
+sessions whose request failed (step, error and wait), this VM's available memory at
+its lowest, and the bounds (see [Bounds](#bounds)).
 
 Every other psql call of stage B (the seed, the fingerprints, the row and connection
 counts, the maintenance read, the drop of a copy's database and the count of those
@@ -2032,7 +2110,10 @@ server step with the machine stubbed: each database method's path the same for e
 kind of server, the dump before the files and the database, the
 forwarder's rename for a CRIU copy only, and a failed dump or restore reported without
 a page wait. For Firecracker it proves the microVM's configuration (drives by relative
-paths in order, the configuration drive read-only, memory, `tap0`), the reflink and
+paths in order, the configuration drive read-only, vCPUs and memory, `tap0`),
+`fc_both`'s size (`fc`'s memory plus the process arm's shared buffers and data
+directory, each rounded up to a MiB, and 4 vCPUs capped at the VM's), the data
+directory's size by blocks and entries, the reflink and
 own-drives rules (a full copy, a drive deleted or outside the copy's folder, one
 missing or extra), the connections read in a microVM's namespace, the failure reasons,
 and `make_copy` with Firecracker's API stubbed: the pause, the snapshot, the drives'
@@ -2044,8 +2125,10 @@ phase, the phase's order with the stack stubbed (up, load, a source per kind of 
 the copies, then the sources stopped and the stack down), a failed setup, step or source
 reported with its command and the other pairs untouched, the golden timeline frozen and
 checkpointed before it is settled, the setup's `config.json` step on slice 1's file from
-the pinned commit (the entry added once after `fsync`, nothing else changed, a second
-run a no-op, a file with autovacuum on refused), the source each server forks,
+the pinned commit (the entry added once after `fsync`, `shared_buffers` set to 128 MB,
+nothing else changed, a second run a no-op, a file with autovacuum on or without
+`shared_buffers` refused), `neon_buffers_match` failing on a compute whose
+`shared_buffers` differ (the source dropped), the source each server forks,
 `make_copy` for each kind of server (the CRIU dump in the Neon source's namespace and
 from its folder, the fork outside every namespace, the forwarders to the compute's
 port, the copy's database and its reported bytes), a failed fork, the removal of a
@@ -2061,8 +2144,11 @@ recorded with the copy's state; and a static test fails any client made without
 `REQUEST_S` (shown to catch one). `FailureState` proves procstate's counts (the
 processes' ticks from a stand-in `/proc` tree, the processes that spent ticks between
 two reads, only the application's own sockets toward the database with their
-retransmissions and timers), the console's two reads (its last whole line when the
-last one is torn, the lines advancing or not, the console's age), the database's
+retransmissions and timers, the CPUs' iowait and steal between two reads), the
+console's two reads (its last whole line when the last one is torn, the lines
+advancing or not, the console's age), Firecracker's process read by its number at the
+same two moments (ticks, major faults, threads by state; unread when it is gone), this
+VM's load and available memory, the database's
 activity read and unread, the queries' 5 s bound, a state that cannot be read at all
 (a namespace path that is gone, a server's handle that fails) recorded whole as unread,
 and the fresh connection against local listeners that answer, hang, close or refuse,
@@ -2076,7 +2162,9 @@ test fails stage A's `mf.Pg` queried from stage B, made directly or by another n
 handle made with a timeout of none or 0, by keyword or by position, and a call of a
 stage A method that queries `mf.Pg` and that stage B does not override (shown to catch
 each). A run's bounds record (the longest request, psql call and fingerprint, a psql
-call that did not end left out) and its summary line are proved too. `FailedSessions`
+call that did not end left out) and its summary line are proved too, as are a source's
+fingerprint timed on its own, and the summary's sizes per source and this VM's lowest
+available memory over every read. `FailedSessions`
 proves that a write test whose database hangs, before or after its sign-in, fails
 `write_isolated` after one bounded wait and the pair goes on, and that a copy whose
 database does not answer fails `copy_own_database`, keeps its sample, and the pair goes
@@ -2170,7 +2258,12 @@ with every machine sample and one at the end, the run's VM found by its disk;
 naming no process; a full run rejected for others that are busy, a VM that appears,
 the run's VM held by no process and `ps` failing; a VM that ends reported without
 stopping or rejecting the run; a quick run recording the load without being rejected;
-a change to the helper refusing a full stage B run; and stage A taking no census.
+a change to the helper refusing a full stage B run; and stage A taking no census. Its
+stand-ins for `vm_stat` and `limactl list`'s memory prove stage B's memory: the VM
+created and started with 12 GiB and `host.txt` recording it and the host's free memory;
+a host under 14 GB free or inactive, or a `vm_stat` that fails, refusing stage B before
+anything starts; a VM found running with other memory refused and left as found; and
+stage A reading no host memory and keeping 8 GiB.
 
 ## Not covered
 

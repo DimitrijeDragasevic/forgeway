@@ -1,6 +1,7 @@
 # Lima VM for the real-app measurement (created by run.sh as "mf-real-app").
 # 8 GiB because it holds a build of the application, its database and, in later
-# stages, several running copies of both.
+# stages, several running copies of both. Stage B's VM (mf-real-app-b) gets 12 GiB from
+# run.sh instead, for its microVMs (README.md, Stage B's sizes).
 base:
 - template:_images/ubuntu-26.04
 vmType: vz

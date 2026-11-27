@@ -108,6 +108,17 @@ power_state() {
   case $p in *"'AC Power'"*) echo ac ;; *"'Battery Power'"*) echo battery ;; *) echo unknown ;; esac
 }
 
+# The host's free and inactive memory in bytes, from vm_stat's page size and its two
+# page counts; nothing when vm_stat fails or lacks one of them. Never fails, so that
+# run.sh under set -e and pipefail states the refusal instead of ending silently.
+host_free_bytes() {
+  { vm_stat 2>/dev/null || true; } | awk '
+    /page size of [0-9]+ bytes/ { for (i = 1; i < NF; i++) if ($i == "of") ps = $(i + 1) }
+    /^Pages free:/ { sub(/\.$/, "", $3); free = $3 }
+    /^Pages inactive:/ { sub(/\.$/, "", $3); inactive = $3 }
+    END { if (ps > 0 && free ~ /^[0-9]+$/ && inactive ~ /^[0-9]+$/) printf "%.0f\n", (free + inactive) * ps }'
+}
+
 # One machine sample: "HH:MM:SS ok|failed power=P name=status ...". A sample whose
 # limactl list fails is "failed".
 machine_sample() {

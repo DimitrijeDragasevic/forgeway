@@ -89,6 +89,17 @@ command -v limactl >/dev/null || die "limactl not found"
 command -v jq >/dev/null || die "jq not found"
 POWER_START=$(power_state)
 [[ $POWER_START == ac ]] || die "refusing to run: not on AC power"
+# Stage B's VM gets 12 GiB, and a full run's peak in it is about 9.8 GiB; vz does not hand
+# a guest's pages back to the host, so the run starts only with 14 GB of the host's memory
+# free or inactive (README.md, Stage B's sizes). host.txt records the value.
+VM_MEM=''
+if [[ $STAGE == b ]]; then
+  VM_MEM=12GiB
+  HOST_FREE=$(host_free_bytes)
+  [[ $HOST_FREE =~ ^[0-9]+$ ]] || die "refusing to run stage B: the host's free memory could not be read"
+  ((HOST_FREE >= 14000000000)) \
+    || die "refusing to run stage B: $((HOST_FREE / 1000000)) MB of the host's memory free or inactive, under 14000 MB"
+fi
 
 pj() { jq -r "$1" "$PROFILE/profile.json"; }
 NAME=$(pj .name)
@@ -238,6 +249,16 @@ PROFILE_SHA=$(tree_hash "$PROFILE")
 
 # ------------------------------------------------------------------ the VM
 status=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
+# Stage B's memory (VM_MEM) is set on the VM when it is created and each time the run
+# starts it; a VM found running must have it already.
+MEM_SET=''
+if [[ -n $VM_MEM ]]; then
+  MEM_SET=" | .memory = \"$VM_MEM\""
+  if [[ $status == Running ]]; then
+    [[ $(limactl list --format '{{.Memory}}' "$VM" 2>/dev/null) == $((${VM_MEM%GiB} * 1073741824)) ]] \
+      || die "refusing to run: $VM runs with memory other than $VM_MEM; stop it, and the run sets it"
+  fi
+fi
 # Stage B's census of every virtual machine on the host (../lib/vm-census.sh): a sample
 # here, before the run starts its VM, one with each machine sample and one at the end
 # (lib.sh census_sample). A failed sample is in the file, where it rejects a full run,
@@ -251,7 +272,7 @@ if [[ -z $status ]]; then
   ((listed == 0)) || limactl disk create "$DATA_DISK" --size 60GiB --format raw >>"$PRIV/limactl.log" 2>&1
   say "creating the VM"
   # lima.yaml names stage A's data disk; stages B, C and D attach their own.
-  limactl create --name "$VM" --tty=false --set ".additionalDisks[0].name = \"$DATA_DISK\"" "$SLICE/lima.yaml" \
+  limactl create --name "$VM" --tty=false --set ".additionalDisks[0].name = \"$DATA_DISK\"$MEM_SET" "$SLICE/lima.yaml" \
     >>"$PRIV/limactl.log" 2>&1
   status=Stopped
 fi
@@ -390,9 +411,10 @@ trap 'exit 130' INT TERM
 
 if [[ $status != Running ]]; then
   say "starting the VM"
-  # A VM created from an earlier lima.yaml gets the current boot provision (see lima.yaml).
+  # A VM created from an earlier lima.yaml gets the current boot provision (see lima.yaml),
+  # and stage B's VM its memory.
   prov=$(limactl yq -o json -I0 '.provision' "$SLICE/lima.yaml") || die "reading lima.yaml failed"
-  limactl edit --tty=false "$VM" --set ".provision = $prov" \
+  limactl edit --tty=false "$VM" --set ".provision = $prov$MEM_SET" \
     >>"$PRIV/limactl.log" 2>&1 || die "updating the VM's boot provision failed"
   STARTED_HERE=1
   limactl start --tty=false --timeout 5m "$VM" >>"$PRIV/limactl.log" 2>&1 || die "the VM did not start"
@@ -613,6 +635,7 @@ POWER_END=$(power_state)
   if [[ $STAGE == b ]]; then
     echo "slice 1's code: commit $S1_COMMIT, sha256 over its guest files $S1_SHA"
     echo "server methods: ${SERVERS:-all}"
+    echo "VM memory: $VM_MEM; host memory free or inactive at start (vm_stat): $((HOST_FREE / 1000000)) MB, 14000 MB needed"
   fi
   echo "power: $POWER_START at start, $POWER_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"

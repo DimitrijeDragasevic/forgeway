@@ -47,7 +47,7 @@ SLICE=$S
 [[ $(slice_dirty) == 0 ]] || { echo "FAIL setup: the slice copy is not clean"; exit 1; }
 
 mkdir "$WORK/bin"
-for t in limactl caffeinate pmset sleep lsof ps perl; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
+for t in limactl caffeinate pmset vm_stat sleep lsof ps perl; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
 
 # Profiles outside the slice: one that is accepted (a source archive and a dump, so the
 # list of folders the leak check skips is empty), and one for each profile refusal.
@@ -110,6 +110,9 @@ result "$([[ $(grep -c '^limactl disk create mf-real-app-data --size 60GiB ' "$F
 result "$([[ $(grep -cE '^(lsof|ps) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/vm-census.txt ]] \
   && ! grep -q 'census' "$S/results/sample/full/host.txt" && echo 1 || echo 0)" \
   "created: stage A takes no census of the host's virtual machines, and its host.txt holds none"
+result "$([[ $(grep -cE '^vm_stat|\.memory' "$FAKE/calls.log") == 0 && $(cat "$FAKE/state/vm-memory") == 8589934592 ]] \
+  && ! grep -q 'memory' "$S/results/sample/full/host.txt" && echo 1 || echo 0)" \
+  "created: stage A reads no host memory and keeps lima.yaml's 8 GiB"
 windows=$(cat "$S/results/sample/full/route-windows.txt" 2>/dev/null)
 result "$([[ $windows == *"setup: window destinations 2"* && $windows == *"install: window destinations 2"* ]] && echo 1 || echo 0)" \
   "created: the setup and install windows are counted in route-windows.txt"
@@ -209,8 +212,12 @@ fullrun stage-b-created FAKE_VM=absent FAKE_SETUP=needed FAKE_INSTALL=needed MF_
 result "$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/stage-b/full"* && $VM_END == Stopped \
   && -s $S/results/sample/stage-b/full/checks.txt && ! -e $S/results/sample/full ]] && echo 1 || echo 0)" \
   "stage-b-created: a stage B run is accepted and copied to results/sample/stage-b/full, not to stage A's folder"
-result "$(grep -qF 'limactl create --name mf-real-app-b --tty=false --set .additionalDisks[0].name = "mf-real-app-b-data" ' \
-  "$FAKE/calls.log" && echo 1 || echo 0)" "stage-b-created: the VM mf-real-app-b is created with its own data disk"
+result "$(grep -qF 'limactl create --name mf-real-app-b --tty=false --set .additionalDisks[0].name = "mf-real-app-b-data" | .memory = "12GiB" ' \
+  "$FAKE/calls.log" && echo 1 || echo 0)" "stage-b-created: the VM mf-real-app-b is created with its own data disk and 12 GiB"
+result "$(grep -qE '^limactl edit --tty=false mf-real-app-b --set \.provision = .* \| \.memory = "12GiB"$' "$FAKE/calls.log" \
+  && grep -qx 'VM memory: 12GiB; host memory free or inactive at start (vm_stat): 16384 MB, 14000 MB needed' \
+    "$S/results/sample/stage-b/full/host.txt" && echo 1 || echo 0)" \
+  "stage-b-created: the start sets the VM's 12 GiB, and host.txt records it and the host's free memory at the start"
 windows=$(cat "$S/results/sample/stage-b/full/route-windows.txt" 2>/dev/null)
 result "$([[ $windows == *"setup: window destinations 2"*"setup-b: window destinations 2"*"setup-neon: window destinations 2"* ]] \
   && echo 1 || echo 0)" \
@@ -252,6 +259,20 @@ fullrun stage-b-quick FAKE_VM=running FAKE_VM_DIR="$WORK/fake/stage-b-created/vm
 result "$([[ $RC == 0 && -s $S/results/sample/stage-b/quick/checks.txt && $VM_END == Running ]] && echo 1 || echo 0)" \
   "stage-b-quick: a quick stage B run is accepted into results/sample/stage-b/quick; the VM it found running stays running"
 rm -rf "$S/results/sample/stage-b"
+# Stage B's memory: the host must have 14 GB free or inactive (vz keeps a guest's pages),
+# and a VM found running must have its 12 GiB. Each refusal comes before the run makes
+# its private folder or touches the VM.
+for low in low fail; do
+  fullrun "stage-b-host-memory-$low" FAKE_MEM=$low MF_S1_REPO="$S1R" -- --stage b --quick
+  if [[ $low == low ]]; then msg="9830 MB of the host's memory free or inactive, under 14000 MB"; else msg="free memory could not be read"; fi
+  result "$([[ $RC == 1 && $TERM_OUT == *"refusing to run stage B: "*"$msg"* && ! -e $PRIVATE \
+    && $(grep -c '^limactl' "$FAKE/calls.log") == 0 ]] && echo 1 || echo 0)" \
+    "stage-b-host-memory-$low: under 14 GB, or unread, the host's free memory refuses stage B before anything starts"
+done
+fullrun stage-b-vm-memory FAKE_VM=running FAKE_VM_MEM=8589934592 FAKE_VM_DIR="$BVM" MF_S1_REPO="$S1R" -- --stage b --quick
+result "$([[ $RC == 1 && $TERM_OUT == *"mf-real-app-b runs with memory other than 12GiB"* && $VM_END == Running \
+  && $(grep -cE '^limactl (edit|start|stop|shell)' "$FAKE/calls.log") == 0 ]] && echo 1 || echo 0)" \
+  "stage-b-vm-memory: a stage B VM found running with other memory is refused and left as found"
 # The Neon setup's marker is keyed on what it copies into /opt/mf-neon (neon_key): the
 # same files skip it, a marker of any other name (the constant one it once had, or an old
 # key's) does not, and a changed setup-neon.sh runs it again under another key.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Stand-ins for the host tools run.sh calls, for tests/fullrun.sh: limactl (with a fake
-# VM whose files live in a folder), pmset, caffeinate, sleep, and ps, lsof and perl's
+# VM whose files live in a folder), pmset, vm_stat, caffeinate, sleep, and ps, lsof and perl's
 # clock for stage B's census of the host's virtual machines (../lib/vm-census.sh, which
 # also reads limactl list). tests/fullrun.sh links
 # this file under each tool's name; it acts by the name it was called as. A VM command
@@ -31,6 +31,10 @@
 #                   interrupt: the stage keeps running and run.sh gets a TERM while it waits,
 #                   or interrupt_twice: the same, and a second TERM during the cleanup's scrub,
 #                   or interrupt_hang: the same, and the cleanup's scrub hangs for 60 s
+#   FAKE_MEM        plenty (default): vm_stat counts 16384 MB free or inactive; low: 9830 MB;
+#                   fail: vm_stat fails
+#   FAKE_VM_MEM     a running VM's memory in bytes in limactl list (default 12 GiB's); a
+#                   create or edit sets it (12 GiB's when it sets .memory, else 8 GiB's)
 #   FAKE_POWER      ac (default) or battery: power at the start of the run
 #   FAKE_POWER_END  battery: power turns to battery while the stage runs
 #   FAKE_SLEEP      yes: the power log holds a sleep during the stage
@@ -134,6 +138,16 @@ case $me in
       *) echo "fake-host: pmset $* is not handled" >&2; exit 97 ;;
     esac
     exit 0 ;;
+  vm_stat)
+    [[ $# == 0 ]] || { echo "fake-host: vm_stat $* is not handled" >&2; exit 97; }
+    case ${FAKE_MEM:-plenty} in
+      plenty) free=500000 inactive=500000 ;;
+      low) free=300000 inactive=300000 ;;
+      fail) exit 1 ;;
+    esac
+    echo "Mach Virtual Memory Statistics: (page size of 16384 bytes)"
+    printf '%-41s %10d.\n' "Pages free:" "$free" "Pages active:" 700000 "Pages inactive:" "$inactive" "Pages speculative:" 9000
+    exit 0 ;;
   lsof)
     # lsof -t DISK: the running VM's process (101) holds its disk open; with
     # FAKE_CENSUS=unfound none does. lsof exits 1 when none does, as the real one does.
@@ -200,6 +214,8 @@ case $1 in
       vm=${FAKE_VM_NAME:-$(cat "$st/vm-name" 2>/dev/null || echo mf-real-app)}
       if [[ ${FAKE_SAMPLE:-} == stopped ]]; then echo "$vm=Stopped"; else echo "$vm=$(status)"; fi
       [[ ${FAKE_SAMPLE:-} != other ]] || echo "mf-database-fork=Running"
+    elif [[ $3 == '{{.Memory}}' ]]; then
+      cat "$st/vm-memory" 2>/dev/null || echo "${FAKE_VM_MEM:-12884901888}"
     else
       echo "$4" > "$st/vm-name"   # list --format '{{.Status}}' VM: the run's VM
       status
@@ -213,9 +229,13 @@ case $1 in
       list_fail) exit 1 ;;
     esac
     exit 0 ;;
-  create) echo Stopped > "$st/vm-status"; exit 0 ;;
+  create | edit)
+    [[ $1 == create ]] && echo Stopped > "$st/vm-status"
+    [[ $1 == edit && ${FAKE_LIMA:-} == edit_fail ]] && exit 1
+    if [[ $* == *' | .memory = "12GiB"'* ]]; then echo 12884901888 > "$st/vm-memory"
+    elif [[ $1 == create ]]; then echo 8589934592 > "$st/vm-memory"; fi
+    exit 0 ;;
   yq) [[ ${FAKE_LIMA:-} != yq_fail ]] || exit 1; echo '[]'; exit 0 ;;
-  edit) [[ ${FAKE_LIMA:-} != edit_fail ]]; exit ;;
   start) [[ ${FAKE_LIMA:-} != start_fail ]] || exit 1; echo Running > "$st/vm-status"; exit 0 ;;
   stop) [[ ${FAKE_CLEANUP:-} != stop_hang ]] || exec /bin/sleep 60; echo Stopped > "$st/vm-status"; exit 0 ;;
   shell) ;;

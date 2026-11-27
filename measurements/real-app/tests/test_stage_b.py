@@ -14,6 +14,7 @@ import ast
 import collections
 import contextlib
 import errno
+import functools
 import http.client
 import inspect
 import io
@@ -855,6 +856,24 @@ class NeonRules(unittest.TestCase):
         self.assertEqual(list(st.sources), [])
         self.assertIn(("stop", "process"), st.calls)
 
+    def test_a_neon_source_whose_compute_has_other_shared_buffers_fails_its_check_and_starts_no_server(self):
+        for neon_mib, ok in ((128, True), (1, False)):
+            with self.subTest(neon_mib=neon_mib):
+                st, started = self.stage(), []
+                st.local_buffers = 128 * 2**20
+                st.neon = types.SimpleNamespace(next_port=55501, golden="g", branch=lambda tl: "b",
+                                                start_compute=lambda f: types.SimpleNamespace(returncode=0),
+                                                alive=lambda f: True, connect=lambda f: None)
+                st.start_neon_process_source = lambda src: started.append(src.server) or True
+                C = types.SimpleNamespace(first_answer=lambda *a, **k: 1.0, mono_ns=lambda: 0)
+                N = types.SimpleNamespace(NFork=lambda branch, name, port: types.SimpleNamespace(target=port))
+                with mock.patch.object(B, "shared_buffers_bytes", lambda pg: neon_mib * 2**20), \
+                        mock.patch.object(mf, "say", lambda msg: None):
+                    self.assertEqual(st.start_neon_source(C, N, types.SimpleNamespace(server="process")), ok)
+                self.assertEqual(started, ["process"] if ok else [])
+                self.assertEqual([(c["check"], c["ok"], c["neon_mib"], c["local_mib"]) for c in st.checks],
+                                 [("neon_buffers_match", ok, neon_mib, 128)])
+
     def test_without_kvm_the_neon_microvm_pair_is_unavailable(self):
         st = self.neon_stage(kvm=False)
         st.phase_neon()
@@ -1314,17 +1333,47 @@ class MicroVMRules(unittest.TestCase):
     def test_a_source_microVM_opens_its_drives_relative_to_its_folder_the_config_read_only(self):
         for server in B.FC_SERVERS:
             with self.subTest(server):
-                cfg = B.fc_config(server)
+                cfg = B.fc_config(server, 3, 999)
                 drives = cfg["drives"]
                 self.assertEqual([d["path_on_host"] for d in drives], list(B.FC_DRIVES[server]))
                 self.assertTrue(all("/" not in d["path_on_host"] for d in drives))
                 self.assertEqual([d["drive_id"] for d in drives if d["is_root_device"]], ["rootfs"])
                 self.assertEqual([d["drive_id"] for d in drives if d["is_read_only"]], ["cfg"])
-                self.assertEqual(cfg["machine-config"]["mem_size_mib"], B.FC_MEM_MIB[server])
+                self.assertEqual(cfg["machine-config"], {"vcpu_count": 3, "mem_size_mib": 999})
                 self.assertEqual(cfg["network-interfaces"][0]["host_dev_name"], "tap0")
         # The order of the drives is the order fc-init.sh reads them in: vdc the
         # application, vdd the database.
         self.assertEqual(B.FC_DRIVES["fc_both"][2:], ("app.ext4", "pg.ext4"))
+
+    def test_fc_both_gets_the_app_microVMs_size_plus_what_the_process_arms_database_gets(self):
+        # fc: the application's microVM alone, whatever the database's size.
+        self.assertEqual(B.fc_machine("fc", 128 * 2**20, 5 * 2**30, cpus=8), (2, 768))
+        # fc_both: 768 + the shared buffers + the data directory, each rounded up to a
+        # MiB; 2 + the database's vCPUs (all 4 of the VM's), capped at the VM's.
+        self.assertEqual(B.fc_machine("fc_both", 128 * 2**20, 1166 * 2**20 + 1, cpus=4), (4, 768 + 128 + 1167))
+        self.assertEqual(B.fc_machine("fc_both", 128 * 2**20, 0, cpus=2), (2, 896))
+        self.assertEqual(B.fc_machine("fc_both", 128 * 2**20, 0, cpus=16)[0], 4)
+
+    def test_a_tree_size_counts_each_file_rounded_up_to_a_block_and_every_entry(self):
+        root = tempfile.mkdtemp(prefix="mf-tree.")
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(f"{root}/d")
+        for name, n in (("a", 1), ("d/b", 4097)):
+            with open(f"{root}/{name}", "wb") as f:
+                f.write(b"x" * n)
+        size, entries = B.tree_size(root)
+        self.assertEqual(entries, 3)
+        self.assertGreaterEqual(size, 4096 + 8192)
+
+    def test_a_sources_fingerprint_is_timed_on_its_own(self):
+        clock = iter([10.0, 12.5])
+        with mock.patch.object(B, "fingerprint", lambda pg: {"t": (1, 1, 1)}), \
+                mock.patch.object(B.time, "monotonic", lambda: next(clock)):
+            self.assertEqual(B.timed_fingerprint(object()), ({"t": (1, 1, 1)}, 2500))
+
+    def test_a_Neon_compute_must_have_the_process_arms_shared_buffers(self):
+        self.assertEqual(B.buffers_facts(128 * 2**20, 128 * 2**20), (True, {"neon_mib": 128, "local_mib": 128}))
+        self.assertEqual(B.buffers_facts(2**20, 128 * 2**20), (False, {"neon_mib": 1, "local_mib": 128}))
 
 
 # ---------------------------------------------------------------- the driver and slice 1's code
@@ -1617,14 +1666,15 @@ class RootfsBuild(unittest.TestCase):
 def neon_config_step():
     """The python setup-neon.sh runs on the copied config.json (its heredoc)."""
     with open(os.path.join(SLICE, "guest", "setup-neon.sh")) as f:
-        m = re.search(r'^step "python3 autovacuum off config\.json" python3 - "\$DIR/compute_wrapper/var/db/postgres/'
+        m = re.search(r'^step "python3 autovacuum shared_buffers config\.json" python3 - "\$DIR/compute_wrapper/var/db/postgres/'
                       r'configs/config\.json" <<\'EOF\'\n(.*?)^EOF$', f.read(), re.S | re.M)
     return m.group(1)
 
 
 class NeonConfig(unittest.TestCase):
     """setup-neon.sh's step that turns autovacuum off in every Neon compute (README.md,
-    Database conditions), on slice 1's config.json from the pinned commit."""
+    Database conditions) and gives it the process arm's shared buffers (Stage B's sizes),
+    on slice 1's config.json from the pinned commit."""
 
     @classmethod
     def setUpClass(cls):
@@ -1659,21 +1709,26 @@ class NeonConfig(unittest.TestCase):
             self.skipTest("the pinned slice 1 has the entry; the step leaves it as it is")
         rc, out = self.apply(self.pinned)
         self.assertEqual(rc, 0)
-        want = self.settings(self.pinned)
+        want = [(n, "128MB" if n == "shared_buffers" else v) for n, v in self.settings(self.pinned)]
         want.insert(names.index("fsync") + 1, ("autovacuum", "off"))
         self.assertEqual(self.settings(out), want)
-        # database-fork's own entry, in its layout: only those five lines are added
+        # slice 1's compute had 1MB, smaller than the process arm's database
+        self.assertEqual(dict(self.settings(self.pinned))["shared_buffers"], "1MB")
+        # database-fork's own entry, in its layout: only those five lines are added, and
+        # the one value changed in place
         added = [line for line in out.splitlines() if line not in self.pinned.splitlines()]
-        self.assertEqual(added, ['                    "name": "autovacuum",'])
+        self.assertEqual(added, ['                    "name": "autovacuum",', '                    "value": "128MB",'])
         self.assertEqual(len(out.splitlines()), len(self.pinned.splitlines()) + 5)
         self.assertEqual(self.apply(out), (0, out))
 
-    def test_a_config_that_sets_autovacuum_on_fails_the_step(self):
+    def test_a_config_that_sets_autovacuum_on_or_lacks_shared_buffers_fails_the_step(self):
         rc, out = self.apply(self.apply(self.pinned)[1].replace(
             '"name": "autovacuum",\n                    "value": "off"', '"name": "autovacuum",\n                    "value": "on"'))
         self.assertEqual(rc, 1)
         rc, _ = self.apply(self.pinned.replace('"name": "fsync",', '"name": "fsync_off",'))
         self.assertNotEqual(rc, 0)
+        rc, _ = self.apply(self.pinned.replace('"name": "shared_buffers",', '"name": "shared_buffers_x",'))
+        self.assertEqual(rc, 1)
 
 
 # ---------------------------------------------------------------- the forwarder
@@ -3551,6 +3606,19 @@ class FailedSessions(unittest.TestCase):
         self.assertIn("| fc_both | none | source | C | 1 | 30000 |", lines)
         self.assertIn("| fc | cpreflink | write | A | 3 | 12 |", lines)
 
+    def test_the_summary_shows_this_vms_lowest_available_memory_over_every_read_and_each_sources_size(self):
+        samples = summary_samples()
+        # the sources' 3 reads (5000), every copy's (4000), and one failure state's (3100);
+        # a failure state that could not read it (-1) is left out
+        reads = 3 + sum(1 for s in samples if s["kind"] == "copy") + 1
+        self.assertEqual(B.memory_low(samples), (3100, reads))
+        self.assertIsNone(B.memory_low([{"kind": "copy", "vm_memavailable_mib": -1}]))
+        text = B.summary_b(samples, [], "quick")
+        self.assertIn(f"This VM's available memory at its lowest: 3100 MiB, the least of {reads} reads", text)
+        self.assertIn("its database's fingerprint took 2100 ms; its microVM has 4 vCPUs and 2063 MiB, of which "
+                      "1166.2 MiB for its data directory.", text)
+        self.assertIn("its shared buffers are 128 MiB.", text)
+
     # -- a database that does not answer
 
     def test_a_write_test_whose_database_hangs_fails_with_db_read_0_and_the_pair_goes_on(self):
@@ -3757,14 +3825,109 @@ class FailureState(unittest.TestCase):
                 mock.patch.object(B, "run", lambda *a, **k: ran.append(a)), \
                 mock.patch.object(B, "run_group", lambda *a, **k: ran.append(a)), \
                 mock.patch.object(B, "probe_db", lambda *a, **k: ran.append(a)), \
+                mock.patch.object(B, "vm_state", functools.partial(B.vm_state, os.path.join(root, "gone-proc"))), \
                 mock.patch.object(B.time, "sleep", lambda s: None), mock.patch.object(B, "note", notes.append):
             got = st.failure_state(os.path.join(root, "gone-copy"), "fc", B.PgAt("/s", mf.DB), alive,
-                                   console=os.path.join(root, "absent.log"))
-        self.assertEqual(got, {"server_running": -1, **B.STATE_UNREAD, **B.DB_UNREAD, **B.PROBE_UNREAD,
-                               **B.GUEST_UNREAD, "guest_read": 0, "guest_lines": 0})
+                                   types.SimpleNamespace(console=os.path.join(root, "absent.log"),
+                                                         proc=types.SimpleNamespace(pid=999999999)))
+        self.assertEqual(got, {"server_running": -1, **B.VM_UNREAD, **B.STATE_UNREAD, **B.DB_UNREAD,
+                               **B.PROBE_UNREAD, **B.GUEST_UNREAD, "guest_read": 0, "guest_lines": 0})
         self.assertEqual(ran, [])
-        self.assertEqual(len(notes), 4)   # the server, the processes, the database, the probe
+        self.assertEqual(len(notes), 5)   # the server, this VM, the processes, the database, the probe
         self.assertTrue(all(type(v) is int for v in got.values()))
+
+    def test_a_failure_state_reads_this_vm_and_a_microVMs_firecracker_by_its_process(self):
+        st, asked = B.StageB.__new__(B.StageB), []
+        vm = types.SimpleNamespace(console="/c.log", proc=types.SimpleNamespace(pid=41))
+        with mock.patch.object(B, "vm_state", lambda: {"vm_load1_x100": 157, "vm_memavailable_mib": 2000}), \
+                mock.patch.object(B, "guest_state", lambda console, pid: asked.append((console, pid)) or {"fc_ticks": 7}), \
+                mock.patch.object(B, "in_netns", lambda name: contextlib.nullcontext()), \
+                mock.patch.object(B, "run", lambda *a, **k: types.SimpleNamespace(stdout="")), \
+                mock.patch.object(B, "db_activity", lambda pg: {}), mock.patch.object(B, "probe_db", lambda h: {}), \
+                mock.patch.object(B, "probe_host", lambda s: None), mock.patch.object(B, "note", lambda t: None):
+            got = st.failure_state("mfb1", "fc", None, True, vm)
+            plain = st.failure_state("mfb1", "process", None, True)
+        self.assertEqual(asked, [("/c.log", 41)])
+        self.assertEqual((got["vm_load1_x100"], got["vm_memavailable_mib"], got["fc_ticks"]), (157, 2000, 7))
+        self.assertEqual(plain["vm_memavailable_mib"], 2000)
+        self.assertFalse(set(B.GUEST_UNREAD) & set(plain))   # no microVM: no guest_ or fc_ keys
+
+    def fake_vm_proc(self):
+        """A /proc with this VM's load and memory, and Firecracker as process 50 with
+        three threads."""
+        root = tempfile.mkdtemp(prefix="mf-stage-b-vmproc.")
+        self.addCleanup(shutil.rmtree, root)
+        with open(f"{root}/loadavg", "w") as f:
+            f.write("1.57 0.90 0.50 2/300 1234\n")
+        with open(f"{root}/meminfo", "w") as f:
+            f.write("MemTotal:       8000000 kB\nMemAvailable:   2048000 kB\n")
+        for t, state in ((50, "S"), (51, "R"), (52, "D")):
+            os.makedirs(f"{root}/50/task/{t}")
+            with open(f"{root}/50/task/{t}/stat", "w") as f:
+                f.write(f"{t} (fc_vcpu 0) {state} 1 2 3 4 5 6 7 8 9 10 11 12 0 0\n")
+        self.fc_stat(root, majflt=3, utime=100, stime=20)
+        return root
+
+    @staticmethod
+    def fc_stat(root, majflt, utime, stime):
+        # after the command: state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime
+        with open(f"{root}/50/stat", "w") as f:
+            f.write(f"50 (firecracker) S 1 2 3 4 5 6 7 8 {majflt} 0 {utime} {stime} 0 0\n")
+
+    def test_this_vms_load_and_available_memory_are_read_as_integers(self):
+        self.assertEqual(B.vm_state(self.fake_vm_proc()), {"vm_load1_x100": 157, "vm_memavailable_mib": 2000})
+
+    def test_firecrackers_ticks_and_major_faults_between_two_reads_and_its_threads_by_state(self):
+        root = self.fake_vm_proc()
+        first = B.fc_read(50, root)
+        self.assertEqual(first, (120, 3, ["S", "R", "D"]))
+        self.fc_stat(root, majflt=9, utime=101, stime=20)
+        os.makedirs(f"{root}/50/task/53")
+        with open(f"{root}/50/task/53/stat", "w") as f:
+            f.write("53 (x) Z 1\n")
+        self.assertEqual(B.fc_counts(first, B.fc_read(50, root)),
+                         {"fc_ticks": 1, "fc_majflt": 6, "fc_threads_running": 1, "fc_threads_sleeping": 1,
+                          "fc_threads_disk_wait": 1, "fc_threads_other": 1})
+        self.assertEqual(B.fc_counts(None, first), B.FC_UNREAD)
+        self.assertEqual(B.fc_counts(first, None), B.FC_UNREAD)
+
+    def test_a_guest_state_reads_firecracker_at_the_same_two_moments_as_the_console(self):
+        root = self.fake_vm_proc()
+        console = os.path.join(root, "fc.log")
+        with open(console, "w") as f:
+            f.write(f"{STATE_LINE} seq=1\n")
+        # between the reads Firecracker spends 5 ticks and takes 2 major faults
+        with mock.patch.object(B.time, "sleep", lambda s: self.fc_stat(root, majflt=5, utime=105, stime=20)):
+            got = B.guest_state(console, 50, proc=root)
+        self.assertEqual((got["fc_ticks"], got["fc_majflt"], got["fc_threads_disk_wait"]), (5, 2, 1))
+        with mock.patch.object(B.time, "sleep", lambda s: None):
+            gone = B.guest_state(console, 77, proc=root)   # no such process
+            none = B.guest_state(console, proc=root)
+        self.assertEqual({k: gone[k] for k in B.FC_UNREAD}, B.FC_UNREAD)
+        self.assertEqual({k: none[k] for k in B.FC_UNREAD}, B.FC_UNREAD)
+        self.assertEqual(none["guest_read"], 1)
+
+    def test_the_guests_iowait_and_steal_are_the_ticks_between_two_reads_of_proc_stat(self):
+        stat = "cpu  10 1 20 900 33 0 2 44 0 0\ncpu0 5 0 10 450 16 0 1 22 0 0\nintr 1\n"
+        self.assertEqual(procstate.cpu_ticks(stat), (33, 44))
+        for text in ("", "intr 1\n", "cpu  10 1 20\n", "cpu  10 1 20 900 x 0 2 44\n"):
+            self.assertIsNone(procstate.cpu_ticks(text), text)
+        self.assertEqual(procstate.cpu_counts((40, 50), (33, 44)), {"cpu_iowait": 7, "cpu_steal": 6})
+        for now, before in (((40, 50), None), (None, (33, 44))):
+            self.assertEqual(procstate.cpu_counts(now, before), {"cpu_iowait": -1, "cpu_steal": -1})
+        self.assertIsNone(procstate.read_cpu("/nonexistent/stat"))
+
+    def test_a_state_lines_second_read_counts_the_cpus_against_the_first(self):
+        reads = iter([(33, 44), (40, 50)])
+        with mock.patch.object(procstate, "read_cpu", lambda: next(reads)), \
+                mock.patch.object(procstate, "read_procs", lambda: []), \
+                mock.patch.object(procstate, "read_tcp", lambda: []), \
+                mock.patch.object(procstate.os, "readlink", lambda p: "net:[1]"):
+            line1, before = procstate.state_line("nobody", 5432)
+            line2, _ = procstate.state_line("nobody", 5432, before=before)
+        self.assertEqual(procstate.parse_state_line(line1)["cpu_iowait"], -1)
+        self.assertEqual({k: procstate.parse_state_line(line2)[k] for k in ("cpu_iowait", "cpu_steal")},
+                         {"cpu_iowait": 7, "cpu_steal": 6})
 
     def test_every_query_of_the_state_ends_after_probe_s(self):
         sent = []
@@ -3920,14 +4083,15 @@ def fact_sets():
                 mock.patch.object(B, "note", lambda *a: None), mock.patch.object(B, "row_counts", lambda pg: {}), \
                 mock.patch.object(B, "fingerprint", lambda pg, only=None: {}):
             state = B.StageB.__new__(B.StageB).failure_state(os.path.join(root, "gone-copy"), "fc", B.PgAt("/s", mf.DB),
-                                                             broken, console=os.path.join(root, "absent.log"))
+                                                             broken, types.SimpleNamespace(
+                                                                 console=os.path.join(root, "absent.log"), proc=None))
             rows = B.source_rows(None, {}, {})
     finally:
         shutil.rmtree(root)
     return (B.copy_route_facts(GOOD_NET, 0)[1], B.restored_route_facts(GOOD_NET, 0)[1], B.own_database({}, {}, [], 0)[1],
             B.isolation({}, {}, {}, {}, {}, {}, [])[1], B.leftovers([], [], 0, [], 0, 0, 0),
             B.fork_facts(set(), set(), set(), [], []), B.reflinked("btrfs", 0, 0)[1], B.own_drives([], "/", [])[1],
-            B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1],
+            B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1], B.buffers_facts(0, 0)[1],
             B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
             B.Traced(None).failed(OSError()).facts)
 
@@ -4031,7 +4195,8 @@ def uncovered_splats(src):
 
 def summary_samples():
     copy = {"page_ms": 900.0, "db_ms": 40.0, "files_ms": 3.2, "server_ms": 800.0, "session_kept": 1, "pss_mib": 120.5,
-            "memavailable_drop_mib": 150.0, "exclusive_bytes": 4e6, "fs_used_bytes": 5e6, "connections": 2}
+            "memavailable_drop_mib": 150.0, "memavailable_mib": 4000, "exclusive_bytes": 4e6, "fs_used_bytes": 5e6,
+            "connections": 2}
     fork = {"capture_ms": 300.0, "restore_ms": 200.0, "image_bytes": 9e7,
             **B.fork_facts({1, 2}, {1}, {2, 3}, [10, 11], [11])}
     extra = {"cold": {}, "criu": fork, "fc": {**fork, "paused_ms": 350.0}, "fc_both": {**fork, "paused_ms": 400.0}}
@@ -4047,7 +4212,10 @@ def summary_samples():
             row["session_kept"] = 0
             del row["page_ms"], row["server_ms"]
         return row
-    return ([{"kind": "source", "server": sv, "tables": 9, "connections_held": 3} for sv in ("process", "fc", "fc_both")]
+    sizes = {"process": {"shared_buffers_mib": 128}, "fc": {"vcpus": 2, "mem_mib": 768, "data_mib": 0.0},
+             "fc_both": {"vcpus": 4, "mem_mib": 2063, "data_mib": 1166.2}}
+    return ([{"kind": "source", "server": sv, "tables": 9, "connections_held": 3, "fingerprint_ms": 2100,
+              "memavailable_mib": 5000, **sizes[sv]} for sv in ("process", "fc", "fc_both")]
             + [{"kind": "source", "server": sv, "method": B.NEON, "tables": 9, "connections_held": 2}
                for sv in ("process", "fc")]
             + [{"kind": "boot", "server": sv, "ready_ms": 5000.0} for sv in B.FC_SERVERS]
@@ -4074,9 +4242,10 @@ def summary_samples():
                for sv, m in B.PAIRS]
             + [{"kind": "isolation", "server": "fc", "method": "cpreflink", "rep": 2, "isolated": 0, "sign_in_failed": 1}]
             + [{"kind": "session_failure", "server": "fc_both", "during": B.DURING["source"], "step": "C", "error": 1,
-                "waited_ms": 30000, "answered": 2},
+                "waited_ms": 30000, "answered": 2, "vm_memavailable_mib": 3100},
                {"kind": "session_failure", "server": "fc", "method": "cpreflink", "rep": 2, "copy": 1,
-                "during": B.DURING["write"], "step": "A", "error": 3, "waited_ms": 12, "answered": 0}]
+                "during": B.DURING["write"], "step": "A", "error": 3, "waited_ms": 12, "answered": 0,
+                "vm_memavailable_mib": -1}]
             + [{"kind": "sign_ins", "count": 27, "most_in_window": 2, "window_s": 60.0, "limit": 3, "budget": 2,
                 "budget_window_s": 65.0}]
             + [{"kind": "bounds", "request_s": 30, "query_s": 300, "longest_step_ms": 812, "longest_query_ms": 4210,
