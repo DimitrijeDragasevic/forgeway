@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Usage (on the host, by hand, from a clean checkout; needs bash and git, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
-# slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, and for the ps and lsof
-# that the census of the host's virtual machines reads: an accepted run replaces its
+# slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, for the ps and lsof
+# that the census of the host's virtual machines reads, and for the id, scutil and readlink of the leak check: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
-# sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once
-# and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
+# sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once,
+# leaving no process of it (a census sample in progress included), and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
 # by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
 # Running; the census rejects a full run on a new virtual machine, on other machines over its CPU limit or on a failed
-# census sample, refuses one whose first census sample fails, and only records in a quick run. Exits 1 if any scenario
+# census sample, refuses one whose first census sample fails, and only records in a quick run; an output that names
+# the host user, the host, or the host's time zone or its city, or holds a home path, is rejected, as is a run whose
+# leak check could not run, and the UTC a run writes is not taken for a place. Exits 1 if any scenario
 # fails.
 unset BA_TEST_SAMPLE_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
@@ -52,8 +54,22 @@ case "$1" in
           replaced) mkdir -p "$STUB_HERE/.replaced" ;;
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
+          long-slow-census) touch $F/psslow; echo $$ > $F/measure-pid; exec sleep 20 ;;  # the same, census samples of 3 s
         esac
         mkdir -p $F/out; echo new > $F/out/table.md; echo '{}' > $F/out/summary.json
+        # STUB_LEAK=N: an output that holds a leak pattern of run.sh (the stand-in id, scutil and readlink give 1, 2
+        # and 5): 1 in other case, 4 in a nested file, 5 as the zone name (5), the city in other case (6) and the city
+        # with spaces (7); 8 the time zone lines a run writes, which name no place
+        case "${STUB_LEAK:-}" in
+          1) echo "browser: /x/SimUser.guest/pw" > $F/out/versions.txt ;;
+          2) echo "built on sim-host" > $F/out/versions.txt ;;
+          3) echo "at /Users/x" > $F/out/versions.txt ;;
+          4) mkdir -p $F/out/examples/a; echo "<p>/home/x</p>" > $F/out/examples/a/dom.html ;;
+          5) echo "system timezone: Sim_Area/Sim_City" > $F/out/versions.txt ;;
+          6) echo "near SIM_CITY" > $F/out/versions.txt ;;
+          7) echo "<p>Sim City</p>" > $F/out/examples.html ;;
+          8) echo "cpus: 4  memory_mb: 3904  system time zone: UTC offset +0100 (the zone's name is not recorded; every browser context sets UTC)" > $F/out/versions.txt ;;
+        esac
         case "${STUB_CHECKS:-ok}" in
           fail) echo "CHECK FAILED: x" > $F/out/checks.txt; exit 1 ;;
           tests-fail) rm -f $F/out/checks.txt $F/out/table.md; echo "failures: 1" > $F/out/tests.txt; exit 1 ;;  # stops before the series
@@ -69,7 +85,10 @@ cat > "$W/bin/pmset" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   "-g batt") printf "Now drawing from '%s'\n -InternalBattery-0 (id=4653155)\t%s; charging; present: true\n" "${STUB_SOURCE:-AC Power}" "${STUB_PCT:-90%}" ;;
-  "-g log") [ "${STUB_SLEPT:-0}" = 1 ] && [ -f $STUB/measure-time ] && echo "$(cat $STUB/measure-time) +0100 Sleep               	Entering Sleep state due to 'Idle Sleep'" ; true ;;
+  # STUB_SLEPT: the number of Sleep entries logged at the time of the measure step
+  "-g log") if [ "${STUB_SLEPT:-0}" -gt 0 ] && [ -f $STUB/measure-time ]; then
+              t=$(cat $STUB/measure-time); for ((i = 0; i < STUB_SLEPT; i++)); do echo "$t +0100 Sleep               	Entering Sleep state due to 'Idle Sleep'"; done
+            fi ;;
 esac
 EOF
 # ps, for the census: launchd, the machine's VM process (pid 500) while it is Running, and the VMs of $STUB/vms
@@ -81,8 +100,11 @@ cat > "$W/bin/ps" <<'EOF'
 [ ! -e $STUB/psfail ] || { echo "ps: stand-in failure" >&2; exit 1; }
 if [ -e $STUB/psdie ]; then  # kill the census helper itself (its outermost process), before it prints anything
   p=$PPID
-  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && /bin/ps -o command= -p "$pp" | grep -q vm-census.sh; do p=$pp; done
+  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && c=$(/bin/ps -o command= -p "$pp") && grep -q vm-census.sh <<<"$c"; do p=$pp; done
   kill -KILL "$p"; exit 1
+fi
+if [ -e $STUB/psslow ]; then  # a census sample that takes 3 s: this process and its sleep are recorded in slow-pids
+  sleep 3 & echo "$$ $!" >> $STUB/slow-pids; wait $!
 fi
 X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
 now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
@@ -99,6 +121,27 @@ cat > "$W/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
 if [ "$*" = "-t ${LIMA_HOME:-$HOME/.lima}/mf-browser-animation/disk" ] && [ "$(cat $STUB/state)" = Running ]; then echo 500; exit 0; fi
 exit 1
+EOF
+# id -un and scutil --get LocalHostName, for run.sh's leak check: a user and a host name the stand-in outputs can hold
+# (and readlink, below, a time zone);
+# STUB_NONAME makes the host name unreadable. Any other call: the real command.
+cat > "$W/bin/id" <<'EOF'
+#!/usr/bin/env bash
+if [ "$*" = -un ]; then echo simuser; else exec /usr/bin/id "$@"; fi
+EOF
+cat > "$W/bin/scutil" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = "--get LocalHostName" ] || exec /usr/sbin/scutil "$@"
+if [ -n "${STUB_NONAME:-}" ]; then echo "LocalHostName: not set" >&2; exit 1; fi
+echo sim-host
+EOF
+# readlink /etc/localtime, for the leak check's time zone: Sim_Area/Sim_City, or STUB_ZONE's zone; STUB_ZONE=none
+# makes it unreadable. Any other call: the real command.
+cat > "$W/bin/readlink" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = /etc/localtime ] || exec /usr/bin/readlink "$@"
+[ "${STUB_ZONE:-}" != none ] || exit 1
+echo "/var/db/timezone/zoneinfo/${STUB_ZONE:-Sim_Area/Sim_City}"
 EOF
 cat > "$W/bin/caffeinate" <<'EOF'
 #!/usr/bin/env bash
@@ -161,6 +204,31 @@ name=repeat-is-not-a-mode; setup_repo $name; old_results; run $name 2 --repeat
 expect '[ "$(cat $H/results/table.md)" = old ] && ! vm_started && grep -q "usage: run.sh \[--quick\]" $W/$name.out'
 name=host-slept; setup_repo $name; old_results; run $name 3 "" STUB_SLEPT=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = host-slept ]'
+# more Sleep entries than a pipe holds (3000 lines, about 270 KB): a reader that leaves at the first line would kill the
+# writer with SIGPIPE, and under pipefail the sleep would be missed and the run accepted
+name=host-slept-many-entries; setup_repo $name; old_results; run $name 3 "" STUB_SLEPT=3000
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = host-slept ] && [ "$(grep -c "Entering Sleep" $H/.rejected/*/host-power.txt)" = 3000 ]'
+# an output naming the host user, the host, its time zone or city, or a home directory is rejected, in a full and in a
+# quick run; the run's messages name the file and the pattern's number, never the text matched
+for n in 1 2 3 4 5 6 7; do
+  name=leak-pattern-$n; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=$n
+  expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && ! grep -qiE "simuser|sim-host|/Users/x|/home/x|sim.city|sim_area" $W/$name.out'
+done
+expect 'grep -q "^leak: versions.txt holds pattern 3$" $W/leak-pattern-3.out && grep -q "^leak: examples/a/dom.html holds pattern 4$" $W/leak-pattern-4.out'
+# the zone name and its city both hit versions.txt: one line
+expect '[ "$(grep -c "^leak: " $W/leak-pattern-5.out)" = 1 ] && grep -q "^leak: versions.txt holds pattern 5$" $W/leak-pattern-5.out && grep -q "^leak: examples.html holds pattern 5$" $W/leak-pattern-7.out'
+# the time zone line a run writes, under a zone with a place and under Etc/UTC, whose name is in it: accepted
+name=zone-offset-only; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=8
+expect '[ "$(cat $H/results/table.md)" = new ]'
+name=zone-without-a-place; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=8 STUB_ZONE=Etc/UTC
+expect '[ "$(cat $H/results/table.md)" = new ]'
+name=zone-unreadable; setup_repo $name; old_results; run $name 3 "" STUB_ZONE=none
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak-check-failed ] && grep -q "pattern 5 could not be read" $W/$name.out'
+name=leak-in-a-quick-run; setup_repo $name; run $name 3 --quick STUB_LEAK=2
+expect '[ ! -e $H/.quick-results ] && [ "$(rejected)" = leak ] && grep -q "^leak: versions.txt holds pattern 2$" $W/$name.out'
+# a pattern that cannot be read: the check did not run, and the run is rejected
+name=leak-check-failed; setup_repo $name; old_results; run $name 3 "" STUB_NONAME=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak-check-failed ] && grep -q "pattern 2 could not be read" $W/$name.out'
 name=not-alone-at-start; setup_repo $name; old_results; touch $F/others; run $name 5 ""
 expect '[ "$(cat $H/results/table.md)" = old ] && ! vm_started && clean && [ ! -e $H/.rejected ]'
 name=quick-not-refused-when-others-run; setup_repo $name; touch $F/others; run $name 0 --quick
@@ -169,7 +237,7 @@ expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = not-alone ]'
 # another machine Running in a middle sample only, gone again before the end listing
 name=not-alone-in-a-sample; setup_repo $name; old_results; run $name 3 "" STUB_DURING=others-briefly BA_TEST_SAMPLE_S=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = not-alone ] && [ ! -e $F/others ]'
-expect 'p=$(ls -d $H/.rejected/*)/host-power.txt; grep -q "^[0-9:]* running: .*mf-other" $p && ! sed -n "/^machines at end/,/^machines running/p" $p | grep -q mf-other'
+expect 'p=$(ls -d $H/.rejected/*)/host-power.txt; grep -q "^[0-9:]* running: .*mf-other" $p && ! grep -q mf-other <<<"$(sed -n "/^machines at end/,/^machines running/p" $p)"'
 # the test-only interval with a real limactl: refused before anything is touched
 name=test-variable-refused-with-real-limactl; setup_repo $name; old_results; run $name 2 --quick STUB_REAL_VERSION=1 BA_TEST_SAMPLE_S=1
 expect '! vm_started && [ ! -e $H/.staging ] && [ ! -e $H/.quick-results ] && grep -q "BA_TEST_SAMPLE_S is set but limactl is not the stand-in" $W/$name.out'
@@ -217,6 +285,15 @@ name=term-acted-on-at-once; signal_case TERM 143 Stopped; expect '[ "$(cat $F/st
 name=int-acted-on-at-once; signal_case INT 130 Stopped; expect '[ "$(cat $F/state)" = Stopped ]'
 name=hup-acted-on-at-once; signal_case HUP 129 Stopped; expect '[ "$(cat $F/state)" = Stopped ]'
 name=term-machine-running-at-start-left-running; signal_case TERM 143 Running; expect '[ "$(cat $F/state)" = Running ] && ! grep -q "^limactl stop" $F/calls'
+# a census sample in progress when TERM comes (samples of 3 s, one each second) ends with the run: once run.sh has
+# exited, no process of the run is left, neither the sampler's shell, the census helper, nor what the helper runs
+none_alive() { local p; for p in $(cat "$1" 2>/dev/null); do ! kill -0 "$p" 2>/dev/null || return 1; done; }
+name=term-ends-a-census-sample-in-progress; setup_repo $name; old_results; start_bg STUB_DURING=long-slow-census BA_TEST_SAMPLE_S=1
+for i in $(seq 100); do [ -s $F/slow-pids ] && break; sleep 0.1; done
+kill -TERM "$(cat $F/runsh-pid)"; wait $BG; got=$?
+if [ "$got" = 143 ] && [ -s $F/slow-pids ]; then echo "ok: $name exit 143 during a census sample"; else echo "FAILED: $name exit $got, wanted 143 during a census sample"; fails=$((fails+1)); fi
+expect '! pgrep -f "$H/" >/dev/null && none_alive $F/slow-pids && ! kill -0 "$(cat $F/measure-pid)" 2>/dev/null && [ "$(rejected)" = interrupted ] && clean'
+pkill -f "$H/"; kill "$(cat $F/measure-pid)" 2>/dev/null; rm -f $F/psslow
 # a measure step whose group was stopped (STOP) is still ended by TERM: cleanup continues the group after the TERM
 name=term-ends-a-stopped-step; setup_repo $name; old_results; start_bg STUB_DURING=long
 kill -STOP -- "-$(ps -o pgid= -p "$(cat $F/measure-pid)" | tr -d ' ')"; kill -TERM "$(cat $F/runsh-pid)"
@@ -307,7 +384,7 @@ if [ "$got" = 2 ] && grep -q "runs inside the VM" "$W/$name.out"; then echo "ok:
 expect '[ ! -e $W/no-home ]'
 # sources: a file git ignores is neither hashed nor sent, so it does not block a full run; a tracked file is sent
 name=ignored-file-not-sent; setup_repo $name; echo x > $H/harness/scratch.tmp; echo browser-animation/harness/scratch.tmp >> $R/.git/info/exclude; run $name 0 ""
-expect '[ "$(cat $H/results/table.md)" = new ] && tar -tf $F/sync.tar | grep -qx "harness/lib.js" && tar -tf $F/sync.tar | grep -qx "test/offline.sh" && ! tar -tf $F/sync.tar | grep -q scratch.tmp'
+expect '[ "$(cat $H/results/table.md)" = new ] && l=$(tar -tf $F/sync.tar) && grep -qx "harness/lib.js" <<<"$l" && grep -qx "test/offline.sh" <<<"$l" && ! grep -q scratch.tmp <<<"$l"'
 
 # the census of the Virtualization.framework VMs on the host. Loads are shares of its limit far enough from it
 # (0.3, 3) that CPU times in hundredths of a second, over the runs of about a second here, cannot move them across it.
