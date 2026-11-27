@@ -379,7 +379,7 @@ if not (d / "load.jsonl").exists():
     sys.exit("stand-in summarize.py: no load.jsonl")
 # what it was given to judge, for the test to set against the run's own load.jsonl
 (Path(os.environ["MF_SIM"]) / "summarized-load.jsonl").write_bytes((d / "load.jsonl").read_bytes())
-rc =int(os.environ.get("SIM_SUMMARIZE_RC", "0"))
+rc = int(os.environ.get("SIM_SUMMARIZE_RC", "0"))
 (d / "summary.md").write_text("# summary\n")
 if not os.environ.get("SIM_NO_PLOT"):
     (d / "first-answer-vs-load.svg").write_text("<svg/>\n")
@@ -421,6 +421,12 @@ def as_from_a_terminal():
     bash cannot trap a signal that was ignored when it started."""
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, signal.SIG_DFL)
+
+
+def with_term_ignored():
+    """As a terminal, except that TERM is ignored, as it is for a run started by a parent that ignored it."""
+    as_from_a_terminal()
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 class Shuffle(unittest.TestCase):
@@ -499,13 +505,13 @@ class Sim(unittest.TestCase):
         p = self.sim / "vms" / name
         return p.read_text().strip() if p.exists() else None
 
-    def run_sh(self, *args, timeout=600, **scenario):
+    def run_sh(self, *args, timeout=600, term_ignored=False, **scenario):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
                "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C", "ORDER_SEED": str(SEED)}
         env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
         p = subprocess.Popen([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, start_new_session=True,
-                             preexec_fn=as_from_a_terminal)
+                             preexec_fn=with_term_ignored if term_ignored else as_from_a_terminal)
         (self.sim / "runpid").write_text(f"{p.pid}\n")
         try:
             self.out, _ = p.communicate(timeout=timeout)
@@ -838,6 +844,17 @@ class Stopping(Sim):
         self.assertIsNone(self.state(L1), "a load VM was created in the in-VM arm")
         self.assertTrue((self.stage() / "load.jsonl").exists())
         self.assertFalse((self.repo / "quick-results").exists())
+
+    def test_the_sampler_ends_on_the_runs_stop_when_the_run_started_with_term_ignored(self):
+        # An ignored signal is inherited and bash cannot trap it again, so the sampler would ignore the TERM the
+        # run ends it with, and the run would wait for it for ever. The sampler sleeps 30 s for a stand-in 0.1 s, so
+        # the whole run takes seconds; one that has to be killed after the timeout fails.
+        t0 = time.monotonic()
+        rc = self.run_sh("--quick", timeout=60, term_ignored=True)
+        self.assertEqual(rc, 0, self.out)
+        self.assertLess(time.monotonic() - t0, 45)
+        self.assertIn("  host CPU busy: ", (self.repo / "quick-results" / "lima-machines-during-run.txt").read_text())
+        self.assert_nothing_left_running()
 
     def test_a_failed_beside_step_stops_its_load_and_the_load_vms(self):
         rc = self.run_sh("--quick", series_fails_at="beside cpu-4 1")
