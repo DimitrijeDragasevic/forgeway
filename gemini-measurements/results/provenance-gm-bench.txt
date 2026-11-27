@@ -1,0 +1,24 @@
+vm: gm-bench
+slices: 01
+run_window: 2026-11-26 03:16:36 .. 2026-11-26 04:00:09
+mode: full
+git_head_at_start: dfe7f0806a1faebe9ac738790aa11265b3aa8371
+gemini_sources_sha256: 6a1ee7f22edd748043b29ebed094b935872920f1c4e2c9cbc9da667f0f0c76e4
+host: Mac16,5, Apple M4 Max, 36 GiB
+macos: 26.6.2 (25G83)
+lima: limactl version 2.3.0
+power_start: Now drawing from 'AC Power'
+ -InternalBattery-0	100%; charged; 0:00 remaining present: true
+power_end: Now drawing from 'AC Power'
+ -InternalBattery-0	100%; charged; 0:00 remaining present: true
+sleep_entries: none
+vms_at_start:
+  gm-bench Stopped cpus=4 mem=6442450944
+  gm-bench-2 Stopped cpus=4 mem=6442450944
+  mf-browser-determinism Stopped cpus=4 mem=4294967296
+  mf-compute-fork Stopped cpus=4 mem=4294967296
+  mf-database-fork Running cpus=4 mem=4294967296
+  mf-real-app Stopped cpus=4 mem=8589934592
+  mf-real-app-b Stopped cpus=4 mem=8589934592
+  mf-real-app-cd Stopped cpus=4 mem=8589934592
+  mf-record-replay Stopped cpus=4 mem=4294967296

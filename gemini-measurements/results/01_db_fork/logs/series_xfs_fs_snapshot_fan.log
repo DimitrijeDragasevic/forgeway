@@ -1,0 +1,49 @@
+2026-11-26 02:05:10.423 UTC [14300] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:05:10.423 UTC [14300] LOG:  listening on IPv4 address "127.0.0.1", port 5541
+2026-11-26 02:05:10.424 UTC [14300] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5541"
+2026-11-26 02:05:10.428 UTC [14306] LOG:  database system was shut down at 2026-11-26 01:55:51 UTC
+2026-11-26 02:05:10.434 UTC [14300] LOG:  database system is ready to accept connections
+2026-11-26 02:05:10.874 UTC [14304] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:05:10.879 UTC [14304] LOG:  checkpoint complete: wrote 1 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.002 s, total=0.005 s; sync files=3, longest=0.001 s, average=0.001 s; distance=7 kB, estimate=7 kB; lsn=0/35EAE198, redo lsn=0/35EAE140
+2026-11-26 02:05:10.881 UTC [14304] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:05:10.883 UTC [14304] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=7 kB; lsn=0/35EAE268, redo lsn=0/35EAE210
+2026-11-26 02:05:11.237 UTC [14304] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:05:11.242 UTC [14304] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.005 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=6 kB; lsn=0/35EAE338, redo lsn=0/35EAE2E0
+2026-11-26 02:05:14.282 UTC [14304] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:05:14.286 UTC [14304] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=5 kB; lsn=0/35EAE408, redo lsn=0/35EAE3B0
+2026-11-26 02:05:19.322 UTC [14304] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:05:19.326 UTC [14304] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.005 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=5 kB; lsn=0/35EAE4D8, redo lsn=0/35EAE480
+2026-11-26 02:05:27.904 UTC [14304] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:05:27.908 UTC [14304] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=4 kB; lsn=0/35EAE5A8, redo lsn=0/35EAE550
+2026-11-26 02:05:28.799 UTC [14300] LOG:  received fast shutdown request
+2026-11-26 02:05:28.850 UTC [14300] LOG:  aborting any active transactions
+2026-11-26 02:05:28.851 UTC [14300] LOG:  background worker "logical replication launcher" (PID 14309) exited with exit code 1
+2026-11-26 02:05:28.851 UTC [14304] LOG:  shutting down
+2026-11-26 02:05:28.854 UTC [14304] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:05:28.857 UTC [14304] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.006 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=4 kB; lsn=0/35EAE620, redo lsn=0/35EAE620
+2026-11-26 02:05:28.869 UTC [14300] LOG:  database system is shut down
+2026-11-26 02:53:52.689 GMT [13661] LOG:  skipping missing configuration file "/mnt/gm-xfs/series_xfs_fs_snapshot_fan/postgresql.auto.conf"
+2026-11-26 02:53:52.705 UTC [13661] LOG:  starting PostgreSQL 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, 64-bit
+2026-11-26 02:53:52.705 UTC [13661] LOG:  listening on IPv4 address "127.0.0.1", port 5541
+2026-11-26 02:53:52.706 UTC [13661] LOG:  listening on Unix socket "/tmp/gm-pg-sock/.s.PGSQL.5541"
+2026-11-26 02:53:52.710 UTC [13667] LOG:  database system was shut down at 2026-11-26 02:44:32 UTC
+2026-11-26 02:53:52.716 UTC [13661] LOG:  database system is ready to accept connections
+2026-11-26 02:53:53.059 UTC [13665] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:53:53.065 UTC [13665] LOG:  checkpoint complete: wrote 1 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.002 s, total=0.007 s; sync files=3, longest=0.001 s, average=0.001 s; distance=7 kB, estimate=7 kB; lsn=0/35EAE268, redo lsn=0/35EAE210
+2026-11-26 02:53:53.067 UTC [13665] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:53:53.070 UTC [13665] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=7 kB; lsn=0/35EAE338, redo lsn=0/35EAE2E0
+2026-11-26 02:53:53.406 UTC [13665] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:53:53.409 UTC [13665] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=6 kB; lsn=0/35EAE408, redo lsn=0/35EAE3B0
+2026-11-26 02:53:59.801 UTC [13665] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:53:59.811 UTC [13665] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.011 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=5 kB; lsn=0/35EAE4D8, redo lsn=0/35EAE480
+2026-11-26 02:54:05.794 UTC [13665] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:54:05.803 UTC [13665] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.009 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=5 kB; lsn=0/35EAE5A8, redo lsn=0/35EAE550
+2026-11-26 02:54:15.286 UTC [13665] LOG:  checkpoint starting: immediate force wait
+2026-11-26 02:54:15.308 UTC [13665] LOG:  checkpoint complete: wrote 40 buffers (0.1%), wrote 1 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.011 s, total=0.023 s; sync files=10, longest=0.006 s, average=0.002 s; distance=312 kB, estimate=312 kB; lsn=0/35EFC660, redo lsn=0/35EFC608
+2026-11-26 02:54:15.951 UTC [13661] LOG:  received fast shutdown request
+2026-11-26 02:54:15.994 UTC [13661] LOG:  aborting any active transactions
+2026-11-26 02:54:15.995 UTC [13661] LOG:  background worker "logical replication launcher" (PID 13670) exited with exit code 1
+2026-11-26 02:54:15.995 UTC [13665] LOG:  shutting down
+2026-11-26 02:54:15.999 UTC [13665] LOG:  checkpoint starting: shutdown immediate
+2026-11-26 02:54:16.008 UTC [13665] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.013 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=280 kB; lsn=0/35EFC6D8, redo lsn=0/35EFC6D8
+2026-11-26 02:54:16.024 UTC [13661] LOG:  database system is shut down

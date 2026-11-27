@@ -1,0 +1,12 @@
+[
+  {
+    "arrival": 0,
+    "method": "GET",
+    "url": "http://127.0.0.1:33413/timers",
+    "resourceType": "document",
+    "status": 200,
+    "contentType": "text/html; charset=utf-8",
+    "delayMs": 20,
+    "bodyB64": "PCFkb2N0eXBlIGh0bWw+PGh0bWw+PGhlYWQ+PG1ldGEgY2hhcnNldD0idXRmLTgiPjx0aXRsZT5nbS10aW1lcnM8L3RpdGxlPgo8c3R5bGU+CkBrZXlmcmFtZXMgcHVsc2UgeyAwJSB7IHRyYW5zZm9ybTogdHJhbnNsYXRlWCgwcHgpOyBiYWNrZ3JvdW5kOiMyNTYzZWI7IH0gMTAwJSB7IHRyYW5zZm9ybTogdHJhbnNsYXRlWCgxNDBweCk7IGJhY2tncm91bmQ6I2RjMjYyNjsgfSB9CiNib3ggeyB3aWR0aDogNDhweDsgaGVpZ2h0OiA0OHB4OyBhbmltYXRpb246IHB1bHNlIDAuNnMgaW5maW5pdGUgYWx0ZXJuYXRlIGxpbmVhcjsgfQo8L3N0eWxlPjwvaGVhZD48Ym9keT4KPGRpdiBpZD0idGlja3MiPjA8L2Rpdj48ZGl2IGlkPSJ0cyI+MDwvZGl2PjxkaXYgaWQ9InJhZiI+MDwvZGl2PjxkaXYgaWQ9ImJveCI+PC9kaXY+CjxzY3JpcHQ+CmxldCB0aWNrcyA9IDAsIHJhZnMgPSAwOwpzZXRJbnRlcnZhbCgoKSA9PiB7IHRpY2tzKys7IGRvY3VtZW50LmdldEVsZW1lbnRCeUlkKCd0aWNrcycpLnRleHRDb250ZW50ID0gU3RyaW5nKHRpY2tzKTsgZG9jdW1lbnQuZ2V0RWxlbWVudEJ5SWQoJ3RzJykudGV4dENvbnRlbnQgPSBTdHJpbmcoRGF0ZS5ub3coKSk7IH0sIDQ1KTsKZnVuY3Rpb24gc3RlcCgpIHsgcmFmcysrOyBkb2N1bWVudC5nZXRFbGVtZW50QnlJZCgncmFmJykudGV4dENvbnRlbnQgPSBTdHJpbmcocmFmcyk7IHJlcXVlc3RBbmltYXRpb25GcmFtZShzdGVwKTsgfQpyZXF1ZXN0QW5pbWF0aW9uRnJhbWUoc3RlcCk7CnNldFRpbWVvdXQoKCkgPT4gY29uc29sZS5sb2coJ3RpbWVyLWNoYWluLTEnKSwgMzApOwpzZXRUaW1lb3V0KCgpID0+IGNvbnNvbGUubG9nKCd0aW1lci1jaGFpbi0yJyksIDk1KTsKPC9zY3JpcHQ+PC9ib2R5PjwvaHRtbD4="
+  }
+]
