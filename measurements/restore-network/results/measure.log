@@ -1,0 +1,166 @@
+[measure] == network: restores with the network set up inside the window (cold) or taken from a pool
+[measure] snapshot plain: {"counter":3,"godebug":"","instance":"05f359a516d72465","listener_protocol":262}
+[measure] restore warmup pool run=0 series=0 copy=1 ok=true pin_held=true first_response_ms=244.724
+[measure] restore warmup cold run=0 series=0 copy=1 ok=true pin_held=true first_response_ms=260.117
+[measure] restore single cold run=1 series=0 copy=1 ok=true pin_held=true first_response_ms=273.359
+[measure] restore single pool run=1 series=0 copy=1 ok=true pin_held=true first_response_ms=224.505
+[measure] restore single pool run=2 series=0 copy=1 ok=true pin_held=true first_response_ms=272.719
+[measure] restore single cold run=2 series=0 copy=1 ok=true pin_held=true first_response_ms=253.264
+[measure] restore single cold run=3 series=0 copy=1 ok=true pin_held=true first_response_ms=276.611
+[measure] restore single pool run=3 series=0 copy=1 ok=true pin_held=true first_response_ms=219.551
+[measure] restore single pool run=4 series=0 copy=1 ok=true pin_held=true first_response_ms=235.223
+[measure] restore single cold run=4 series=0 copy=1 ok=true pin_held=true first_response_ms=300.259
+[measure] restore single cold run=5 series=0 copy=1 ok=true pin_held=true first_response_ms=271.72
+[measure] restore single pool run=5 series=0 copy=1 ok=true pin_held=true first_response_ms=224.038
+[measure] restore series cold run=0 series=1 copy=1 ok=true pin_held=true first_response_ms=296.043
+[measure] restore series cold run=0 series=1 copy=2 ok=true pin_held=true first_response_ms=283.275
+[measure] restore series cold run=0 series=1 copy=3 ok=true pin_held=true first_response_ms=271.326
+[measure] restore series cold run=0 series=1 copy=4 ok=true pin_held=true first_response_ms=252.983
+[measure] restore series cold run=0 series=1 copy=5 ok=true pin_held=true first_response_ms=246.624
+[measure] restore series cold run=0 series=1 copy=6 ok=true pin_held=true first_response_ms=255.212
+[measure] restore series cold run=0 series=1 copy=7 ok=true pin_held=true first_response_ms=242.836
+[measure] restore series cold run=0 series=1 copy=8 ok=true pin_held=true first_response_ms=250.37
+[measure] restore series cold run=0 series=1 copy=9 ok=true pin_held=true first_response_ms=254.786
+[measure] restore series cold run=0 series=1 copy=10 ok=true pin_held=true first_response_ms=296.955
+[measure] restore series pool run=0 series=1 copy=1 ok=true pin_held=true first_response_ms=244.506
+[measure] restore series pool run=0 series=1 copy=2 ok=true pin_held=true first_response_ms=258.686
+[measure] restore series pool run=0 series=1 copy=3 ok=true pin_held=true first_response_ms=246.586
+[measure] restore series pool run=0 series=1 copy=4 ok=true pin_held=true first_response_ms=279.698
+[measure] restore series pool run=0 series=1 copy=5 ok=true pin_held=true first_response_ms=243.091
+[measure] restore series pool run=0 series=1 copy=6 ok=true pin_held=true first_response_ms=232.402
+[measure] restore series pool run=0 series=1 copy=7 ok=true pin_held=true first_response_ms=233.216
+[measure] restore series pool run=0 series=1 copy=8 ok=true pin_held=true first_response_ms=231.569
+[measure] restore series pool run=0 series=1 copy=9 ok=true pin_held=true first_response_ms=281.209
+[measure] restore series pool run=0 series=1 copy=10 ok=true pin_held=true first_response_ms=265.024
+[measure] restore series pool run=0 series=2 copy=1 ok=true pin_held=true first_response_ms=246.884
+[measure] restore series pool run=0 series=2 copy=2 ok=true pin_held=true first_response_ms=195.263
+[measure] restore series pool run=0 series=2 copy=3 ok=true pin_held=true first_response_ms=183.7
+[measure] restore series pool run=0 series=2 copy=4 ok=true pin_held=true first_response_ms=234.153
+[measure] restore series pool run=0 series=2 copy=5 ok=true pin_held=true first_response_ms=221.736
+[measure] restore series pool run=0 series=2 copy=6 ok=true pin_held=true first_response_ms=225.142
+[measure] restore series pool run=0 series=2 copy=7 ok=true pin_held=true first_response_ms=234.149
+[measure] restore series pool run=0 series=2 copy=8 ok=true pin_held=true first_response_ms=228.687
+[measure] restore series pool run=0 series=2 copy=9 ok=true pin_held=true first_response_ms=225.061
+[measure] restore series pool run=0 series=2 copy=10 ok=true pin_held=true first_response_ms=273.303
+[measure] restore series cold run=0 series=2 copy=1 ok=true pin_held=true first_response_ms=264.068
+[measure] restore series cold run=0 series=2 copy=2 ok=true pin_held=true first_response_ms=282.865
+[measure] restore series cold run=0 series=2 copy=3 ok=true pin_held=true first_response_ms=269.395
+[measure] restore series cold run=0 series=2 copy=4 ok=true pin_held=true first_response_ms=287.331
+[measure] restore series cold run=0 series=2 copy=5 ok=true pin_held=true first_response_ms=298.852
+[measure] restore series cold run=0 series=2 copy=6 ok=true pin_held=true first_response_ms=271.218
+[measure] restore series cold run=0 series=2 copy=7 ok=true pin_held=true first_response_ms=261.674
+[measure] restore series cold run=0 series=2 copy=8 ok=true pin_held=true first_response_ms=248.836
+[measure] restore series cold run=0 series=2 copy=9 ok=true pin_held=true first_response_ms=261.229
+[measure] restore series cold run=0 series=2 copy=10 ok=true pin_held=true first_response_ms=253.875
+[measure] restore series cold run=0 series=3 copy=1 ok=true pin_held=true first_response_ms=256.4
+[measure] restore series cold run=0 series=3 copy=2 ok=true pin_held=true first_response_ms=291.296
+[measure] restore series cold run=0 series=3 copy=3 ok=true pin_held=true first_response_ms=275.315
+[measure] restore series cold run=0 series=3 copy=4 ok=true pin_held=true first_response_ms=268.016
+[measure] restore series cold run=0 series=3 copy=5 ok=true pin_held=true first_response_ms=215.979
+[measure] restore series cold run=0 series=3 copy=6 ok=true pin_held=true first_response_ms=250.981
+[measure] restore series cold run=0 series=3 copy=7 ok=true pin_held=true first_response_ms=310.866
+[measure] restore series cold run=0 series=3 copy=8 ok=true pin_held=true first_response_ms=231.902
+[measure] restore series cold run=0 series=3 copy=9 ok=true pin_held=true first_response_ms=296.877
+[measure] restore series cold run=0 series=3 copy=10 ok=true pin_held=true first_response_ms=265.313
+[measure] restore series pool run=0 series=3 copy=1 ok=true pin_held=true first_response_ms=301.596
+[measure] restore series pool run=0 series=3 copy=2 ok=true pin_held=true first_response_ms=221.967
+[measure] restore series pool run=0 series=3 copy=3 ok=true pin_held=true first_response_ms=312.138
+[measure] restore series pool run=0 series=3 copy=4 ok=true pin_held=true first_response_ms=281.474
+[measure] restore series pool run=0 series=3 copy=5 ok=true pin_held=true first_response_ms=301.503
+[measure] restore series pool run=0 series=3 copy=6 ok=true pin_held=true first_response_ms=248.173
+[measure] restore series pool run=0 series=3 copy=7 ok=true pin_held=true first_response_ms=266.509
+[measure] restore series pool run=0 series=3 copy=8 ok=true pin_held=true first_response_ms=250.974
+[measure] restore series pool run=0 series=3 copy=9 ok=true pin_held=true first_response_ms=247.496
+[measure] restore series pool run=0 series=3 copy=10 ok=true pin_held=true first_response_ms=265.848
+[measure] restore series pool run=0 series=4 copy=1 ok=true pin_held=true first_response_ms=264.793
+[measure] restore series pool run=0 series=4 copy=2 ok=true pin_held=true first_response_ms=269.93
+[measure] restore series pool run=0 series=4 copy=3 ok=true pin_held=true first_response_ms=257.435
+[measure] restore series pool run=0 series=4 copy=4 ok=true pin_held=true first_response_ms=261.305
+[measure] restore series pool run=0 series=4 copy=5 ok=true pin_held=true first_response_ms=265.586
+[measure] restore series pool run=0 series=4 copy=6 ok=true pin_held=true first_response_ms=213.489
+[measure] restore series pool run=0 series=4 copy=7 ok=true pin_held=true first_response_ms=256.601
+[measure] restore series pool run=0 series=4 copy=8 ok=true pin_held=true first_response_ms=204.083
+[measure] restore series pool run=0 series=4 copy=9 ok=true pin_held=true first_response_ms=260.994
+[measure] restore series pool run=0 series=4 copy=10 ok=true pin_held=true first_response_ms=240.646
+[measure] restore series cold run=0 series=4 copy=1 ok=true pin_held=true first_response_ms=347.086
+[measure] restore series cold run=0 series=4 copy=2 ok=true pin_held=true first_response_ms=286.85
+[measure] restore series cold run=0 series=4 copy=3 ok=true pin_held=true first_response_ms=225.634
+[measure] restore series cold run=0 series=4 copy=4 ok=true pin_held=true first_response_ms=228.604
+[measure] restore series cold run=0 series=4 copy=5 ok=true pin_held=true first_response_ms=277.054
+[measure] restore series cold run=0 series=4 copy=6 ok=true pin_held=true first_response_ms=347.738
+[measure] restore series cold run=0 series=4 copy=7 ok=true pin_held=true first_response_ms=290.873
+[measure] restore series cold run=0 series=4 copy=8 ok=true pin_held=true first_response_ms=305.464
+[measure] restore series cold run=0 series=4 copy=9 ok=true pin_held=true first_response_ms=342.015
+[measure] restore series cold run=0 series=4 copy=10 ok=true pin_held=true first_response_ms=284.618
+[measure] restore series cold run=0 series=5 copy=1 ok=true pin_held=true first_response_ms=294.001
+[measure] restore series cold run=0 series=5 copy=2 ok=true pin_held=true first_response_ms=276.501
+[measure] restore series cold run=0 series=5 copy=3 ok=true pin_held=true first_response_ms=302.827
+[measure] restore series cold run=0 series=5 copy=4 ok=true pin_held=true first_response_ms=273.294
+[measure] restore series cold run=0 series=5 copy=5 ok=true pin_held=true first_response_ms=285.076
+[measure] restore series cold run=0 series=5 copy=6 ok=true pin_held=true first_response_ms=271.807
+[measure] restore series cold run=0 series=5 copy=7 ok=true pin_held=true first_response_ms=267.704
+[measure] restore series cold run=0 series=5 copy=8 ok=true pin_held=true first_response_ms=319.789
+[measure] restore series cold run=0 series=5 copy=9 ok=true pin_held=true first_response_ms=311.897
+[measure] restore series cold run=0 series=5 copy=10 ok=true pin_held=true first_response_ms=322.415
+[measure] restore series pool run=0 series=5 copy=1 ok=true pin_held=true first_response_ms=403.054
+[measure] restore series pool run=0 series=5 copy=2 ok=true pin_held=true first_response_ms=255.518
+[measure] restore series pool run=0 series=5 copy=3 ok=true pin_held=true first_response_ms=283.468
+[measure] restore series pool run=0 series=5 copy=4 ok=true pin_held=true first_response_ms=202.524
+[measure] restore series pool run=0 series=5 copy=5 ok=true pin_held=true first_response_ms=290.062
+[measure] restore series pool run=0 series=5 copy=6 ok=true pin_held=true first_response_ms=245.091
+[measure] restore series pool run=0 series=5 copy=7 ok=true pin_held=true first_response_ms=262.644
+[measure] restore series pool run=0 series=5 copy=8 ok=true pin_held=true first_response_ms=259.546
+[measure] restore series pool run=0 series=5 copy=9 ok=true pin_held=true first_response_ms=293.698
+[measure] restore series pool run=0 series=5 copy=10 ok=true pin_held=true first_response_ms=237.543
+[measure] == tcp: a held database connection across snapshot and restore
+[measure] snapshot dbext: {"counter":0,"db":{"addr":"172.16.0.1:15432","conn":{"conn_id":"c1","instance":"src","local_port":42726},"connected":true,"dials":1,"last_error":""},"godebug":"","instance":"87628775db012c2d","listener_protocol":262}
+[measure] tcp single pool run=1 series=0 copy=1 ok=true pin_held=true first_response_ms=297.963
+[measure] tcp dbext stale run=1: {"ok":false,"reconnects":0,"kinds":["reset"]}
+[measure] tcp single pool run=1 series=0 copy=1 ok=true pin_held=true first_response_ms=196.06
+[measure] tcp dbext retry run=1: {"ok":true,"reconnects":1,"kinds":["reset",null]}
+[measure] tcp single pool run=2 series=0 copy=1 ok=true pin_held=true first_response_ms=271.357
+[measure] tcp dbext retry run=2: {"ok":true,"reconnects":1,"kinds":["reset",null]}
+[measure] tcp single pool run=2 series=0 copy=1 ok=true pin_held=true first_response_ms=269.078
+[measure] tcp dbext stale run=2: {"ok":false,"reconnects":0,"kinds":["reset"]}
+[measure] tcp single pool run=3 series=0 copy=1 ok=true pin_held=true first_response_ms=203.755
+[measure] tcp dbext stale run=3: {"ok":false,"reconnects":0,"kinds":["reset"]}
+[measure] tcp single pool run=3 series=0 copy=1 ok=true pin_held=true first_response_ms=193.33
+[measure] tcp dbext retry run=3: {"ok":true,"reconnects":1,"kinds":["reset",null]}
+[measure] tcp single pool run=4 series=0 copy=1 ok=true pin_held=true first_response_ms=222.2
+[measure] tcp dbext retry run=4: {"ok":true,"reconnects":1,"kinds":["reset",null]}
+[measure] tcp single pool run=4 series=0 copy=1 ok=true pin_held=true first_response_ms=214.237
+[measure] tcp dbext stale run=4: {"ok":false,"reconnects":0,"kinds":["reset"]}
+[measure] tcp single pool run=5 series=0 copy=1 ok=true pin_held=true first_response_ms=336.364
+[measure] tcp dbext stale run=5: {"ok":false,"reconnects":0,"kinds":["reset"]}
+[measure] tcp single pool run=5 series=0 copy=1 ok=true pin_held=true first_response_ms=211.181
+[measure] tcp dbext retry run=5: {"ok":true,"reconnects":1,"kinds":["reset",null]}
+[measure] snapshot dbin: {"counter":0,"db":{"addr":"127.0.0.1:15432","conn":{"conn_id":"c1","instance":"guest","local_port":41850},"connected":true,"dials":1,"last_error":""},"godebug":"","instance":"b31cc8ead63e3195","listener_protocol":262}
+[measure] tcp single pool run=1 series=0 copy=1 ok=true pin_held=true first_response_ms=207.348
+[measure] tcp dbin cosnap run=1: {"ok":true,"reconnects":0,"value":4}
+[measure] tcp single pool run=2 series=0 copy=1 ok=true pin_held=true first_response_ms=207.484
+[measure] tcp dbin cosnap run=2: {"ok":true,"reconnects":0,"value":4}
+[measure] tcp single pool run=3 series=0 copy=1 ok=true pin_held=true first_response_ms=207.418
+[measure] tcp dbin cosnap run=3: {"ok":true,"reconnects":0,"value":4}
+[measure] tcp single pool run=4 series=0 copy=1 ok=true pin_held=true first_response_ms=293.009
+[measure] tcp dbin cosnap run=4: {"ok":true,"reconnects":0,"value":4}
+[measure] tcp single pool run=5 series=0 copy=1 ok=true pin_held=true first_response_ms=279.706
+[measure] tcp dbin cosnap run=5: {"ok":true,"reconnects":0,"value":4}
+[measure] tcp independence pool run=1 series=0 copy=1 ok=true pin_held=true first_response_ms=228.416
+[measure] tcp independence pool run=1 series=0 copy=2 ok=true pin_held=true first_response_ms=204.129
+[measure] == mptcp: CRIU checkpoint of a Go 1.24+ listener, with and without GODEBUG=multipathtcp=0
+[measure] mptcp default rep=1: protocol 262, dump rc 1
+/tmp/mf-restore-network/vm/measure.sh: line 375: 15735 Killed                     setsid env GODEBUG=multipathtcp=0 "$STATE/bin/svc" -listen "127.0.0.1:$NATIVE_PORT" < /dev/null > /dev/null 2>&1
+[measure] mptcp off rep=1: protocol 6, dump rc 0
+/tmp/mf-restore-network/vm/measure.sh: line 375: 15806 Killed                     setsid env GODEBUG=multipathtcp=0 "$STATE/bin/svc" -listen "127.0.0.1:$NATIVE_PORT" < /dev/null > /dev/null 2>&1
+[measure] mptcp off rep=2: protocol 6, dump rc 0
+[measure] mptcp default rep=2: protocol 262, dump rc 1
+[measure] mptcp default rep=3: protocol 262, dump rc 1
+/tmp/mf-restore-network/vm/measure.sh: line 375: 15973 Killed                     setsid env GODEBUG=multipathtcp=0 "$STATE/bin/svc" -listen "127.0.0.1:$NATIVE_PORT" < /dev/null > /dev/null 2>&1
+[measure] mptcp off rep=3: protocol 6, dump rc 0
+/tmp/mf-restore-network/vm/measure.sh: line 375: 16045 Killed                     setsid env GODEBUG=multipathtcp=0 "$STATE/bin/svc" -listen "127.0.0.1:$NATIVE_PORT" < /dev/null > /dev/null 2>&1
+[measure] mptcp off rep=4: protocol 6, dump rc 0
+[measure] mptcp default rep=4: protocol 262, dump rc 1
+[measure] mptcp default rep=5: protocol 262, dump rc 1
+/tmp/mf-restore-network/vm/measure.sh: line 375: 16213 Killed                     setsid env GODEBUG=multipathtcp=0 "$STATE/bin/svc" -listen "127.0.0.1:$NATIVE_PORT" < /dev/null > /dev/null 2>&1
+[measure] mptcp off rep=5: protocol 6, dump rc 0
+[measure] finished; checks.py judges the records (summarize.py)

@@ -141,7 +141,58 @@ if [[ $status != Running ]]; then
   started_here=1
 fi
 stop_vm() { ((started_here)) && { echo "[run] stopping VM $VM"; limactl stop "$VM" >/dev/null 2>&1; }; true; }
-trap 'rm -f "$census_samples"; stop_vm' EXIT
+# No process run.sh started outlives it. The machine sampler (below) runs as a
+# process group of its own, so that one signal ends it with whatever it has
+# started (a census sample, a machine listing, its sleep), which would
+# otherwise run on and append to its files after the end. Every other process
+# below run.sh (a VM command in progress when a signal ends the run) is found
+# by its parent. Each gets TERM, and run.sh waits until all have gone (a zombie
+# counts as gone), for at most 10 s, then sends KILL to what is left. The
+# waits call /bin/sleep: in the simulation (vm/test_run_sim.py) a plain sleep
+# is the sampler's stand-in.
+sampler=''
+gone() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 0; [[ -z $s || $s == Z* ]]; }
+end_processes() { # PID...
+  local p i left=()
+  (($#)) || return 0
+  kill -TERM "$@" 2>/dev/null || true
+  for ((i = 0; i < 200; i++)); do
+    left=()
+    for p in "$@"; do gone "$p" || left+=("$p"); done
+    ((${#left[@]})) || return 0
+    /bin/sleep 0.05
+  done
+  kill -KILL "${left[@]}" 2>/dev/null || true
+}
+# The members of process group $1 (none when empty) and, with "tree", every
+# process below run.sh.
+run_processes() {
+  ps -A -o pid=,ppid=,pgid= | awk -v me=$$ -v g="${1:--}" -v tree="${2:-}" '
+    $3 == g {print $1}
+    {parent[$1] = $2}
+    END {
+      if (tree == "") exit
+      for (p in parent)
+        for (q = parent[p]; q != "" && q > 1; q = parent[q])
+          if (q == me) {print p; break}
+    }' | sort -u
+}
+# end_sampler [tree]: ends the sampler's group (and, with "tree", everything
+# else below run.sh) and waits for it. Its stderr is discarded as a whole:
+# bash reports the sampler's job as "Terminated" when it reaps it, which may
+# be before the wait.
+end_sampler() {
+  local pids
+  {
+    [[ -z $sampler ]] || kill -TERM -- "-$sampler" || true
+    pids=$(run_processes "$sampler" "${1:-}")
+    # shellcheck disable=SC2086 # one pid per word
+    end_processes $pids
+    [[ -z $sampler ]] || wait "$sampler" || true
+  } 2>/dev/null
+  sampler=''
+}
+trap 'end_sampler tree; rm -f "$census_samples"; stop_vm' EXIT
 
 vm sudo rm -rf "$GUEST_SRC" "$GUEST_OUT"
 vm mkdir -p "$GUEST_SRC" "$GUEST_OUT"
@@ -194,17 +245,18 @@ sample_machines() {
 }
 echo "[run] measuring (log: $STAGE/measure.log)"
 t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
+# set -m starts the sampler as a process group of its own (see end_sampler).
+set -m
 sample_machines &
 sampler=$!
-trap 'kill $sampler 2>/dev/null || true; rm -f "$census_samples"; stop_vm' EXIT
+set +m
 mrc=0
 vm sudo bash "$GUEST_SRC/vm/measure.sh" --out "$GUEST_OUT" ${MEASURE_ARGS[@]+"${MEASURE_ARGS[@]}"} 2>&1 |
   tee "$STAGE/measure.log" || mrc=$?
 t_end=$(date '+%Y-%m-%d %H:%M:%S') e_end=$(date +%s)
 sampler_alive=1
 kill -0 "$sampler" 2>/dev/null || sampler_alive=0
-kill "$sampler" 2>/dev/null || true
-wait "$sampler" 2>/dev/null || true
+end_sampler
 if ((mrc != 0)); then
   echo "[run] measure.sh exited $mrc (an error stopped the measurement)" >&2
   rc=1
@@ -292,21 +344,57 @@ if ((src != 0)); then
   echo "[run] summarize.py exited $src (a failed check, listed in summary.md, or an error)" >&2
   rc=1
 fi
+# The output was written as root, and some of it only root can read (CRIU
+# writes its logs with mode 0600, and measure.sh's copies keep it), while
+# limactl copy reads as the VM's user.
+vm sudo chmod -R a+rX "$GUEST_OUT" || { echo "[run] the output in the VM could not be made readable" >&2; rc=1; }
 for f in samples.jsonl summary.json summary.md; do
   limactl copy "$VM:$GUEST_OUT/$f" "$STAGE/$f" || { echo "[run] $f is missing in the VM" >&2; rc=1; }
 done
 limactl copy -r "$VM:$GUEST_OUT/criu-logs" "$STAGE/" || { echo "[run] criu-logs/ is missing in the VM" >&2; rc=1; }
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's) nor carry the battery's id.
-if grep -rqiF "$(id -un)" "$STAGE"; then
-  echo "[run] the output contains the local user name:" >&2
-  grep -rliF "$(id -un)" "$STAGE" >&2
+# VM's user after the host's, and that user's home, /home/<user>.guest), the
+# host or its time zone, a path on the host or under a home directory, nor
+# carry the battery's id. Only the names of the files that match are printed,
+# never the match.
+leak() { # WHAT GREP-ARGS...
+  local what=$1 files r=0
+  shift
+  files=$(grep -rl "$@" "$STAGE") || r=$?
+  ((r != 1)) || return 0
+  if ((r != 0)); then
+    echo "[run] the output could not be checked for $what (grep exited $r)" >&2
+  else
+    echo "[run] the output contains $what, in:" >&2
+    printf '%s\n' "${files//"$STAGE"\//}" | sed 's/^/  /' >&2
+  fi
+  rc=1
+}
+leak "the local user name" -iF -- "$(id -un)"
+if host=$(scutil --get LocalHostName 2>/dev/null) && [[ -n $host ]]; then
+  leak "the host name" -iF -- "$host"
+else
+  echo "[run] the host's LocalHostName could not be read, so the output was not checked for it" >&2
   rc=1
 fi
-if grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
-  echo "[run] the output contains the battery's id" >&2
+# The host's time zone, whole and as its city part alone (a city written with
+# "_" is also looked for with a space); the output may give a zone only as a
+# UTC offset. A zone without a city part (UTC, Etc/...) is checked whole.
+tz=$(readlink /etc/localtime 2>/dev/null) || tz=''
+tz=${tz##*zoneinfo/}
+if [[ -n $tz && $tz != /* ]]; then
+  leak "the host's time zone" -iF -- "$tz"
+  city=${tz##*/}
+  if [[ $city != "$tz" && $tz != Etc/* ]]; then
+    leak "the host's time zone city" -iF -e "$city" -e "${city//_/ }"
+  fi
+else
+  echo "[run] the host's time zone could not be read, so the output was not checked for it" >&2
   rc=1
 fi
+leak "a path under /Users/" -F -- /Users/
+leak "a path under /home/" -F -- /home/
+leak "the battery's id" -E -- 'InternalBattery|\(id=[0-9]+\)'
 # What summarize.py counted: failed checks, copies that did not answer,
 # readings that are missing, and copies whose pinned neighbour entry was gone.
 # It is the last line printed, after the VM is stopped.

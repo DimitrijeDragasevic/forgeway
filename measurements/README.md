@@ -13,7 +13,7 @@ Results of the measurement slices of [the plan](../docs/plans/fork-replay-measur
 | [real-app stage D](#real-app-stage-d-pages-in-the-browser-modes) | merged |
 | database-fork | not yet merged |
 | [browser-animation](browser-animation/README.md) | harness merged, not yet run |
-| [restore-network](restore-network/README.md) | harness merged, not yet run |
+| [restore-network](restore-network/README.md) | merged; results in its README |
 | [replay-concurrency](replay-concurrency/README.md) | harness merged, not yet run |
 | [fork-filesystems](fork-filesystems/README.md) | harness merged, not yet run |
 
