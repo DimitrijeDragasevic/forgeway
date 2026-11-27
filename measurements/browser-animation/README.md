@@ -2,7 +2,7 @@
 
 **Question.** Does a page with CSS `@keyframes` animations render identically, in its screenshot and its serialised page, on every run under Chromium's virtual time with frame control (`HeadlessExperimental.beginFrame`), when each frame's time is stepped from the navigation's first lifecycle event (`init`) or from the virtual-time base? And does that hold across separate browser processes, not only within one?
 
-**Status.** One accepted full run (`results/`), of commit `d247a7f`. "Results" gives its figures and the conditions it was made under.
+**Status.** One accepted full run (`results/`), of commit `d247a7f`. "Results" gives its figures and the conditions it was made under. The plan's `commit` variant was measured as `init`, because this build emits no `commit` lifecycle event. Whether `init` is Chromium's commit point is not verified, so the plan's question, whether stepping frames from the navigation commit renders identically, is unanswered.
 
 ## Results
 
@@ -10,7 +10,7 @@ The run is of commit `d247a7fe9b85a219ee6a6eaee8b1a3c09426902c`, with sources ha
 
 ### Run conditions
 
-- **Date and window.** 2026-11-27, 01:47:17 .. 01:48:58 host local time, UTC+1 (`host-power.txt`; `versions.txt` is dated 2026-11-27T00:47:25Z).
+- **Date and window.** 2026-11-27, 01:47:17 .. 01:48:58 host local time (`host-power.txt`). Host local time is UTC+1: `versions.txt` gives the VM's time zone as UTC offset +0100, and it is dated 2026-11-27T00:47:25Z, inside the window.
 - **Host.** Mac16,5 (Apple M4 Max, 36 GB memory), macOS 26.6.2, Lima 2.3.0. The VM `mf-browser-animation` is `vz` with 4 CPUs and 4 GiB (`host-info.txt`).
 - **Power.** On `AC Power` at start and at end, 100%, charged (`host-power.txt`).
 - **Sleep.** No Sleep entry in the window (`host-power.txt`, "host Sleep entries in the window").
@@ -18,8 +18,9 @@ The run is of commit `d247a7fe9b85a219ee6a6eaee8b1a3c09426902c`, with sources ha
 - **Census.** 6 samples, 0 failed, 01:47:17 to 01:48:58. The limit for the other VMs together is 0.25 core, averaged over each sample interval of at least 10 s. At the start there were 3 other VMs, started on 2026-11-13 (two) and 2026-11-18, and no VM was new since the start. The other VMs together used at most 0.095 core (01:47:55..01:48:26), with a mean of 0.094 core over 102 s. The verdict is `pass`. The run's own VM used 1.751 and 1.747 core in the two intervals that list it (`host-power.txt`).
 - **Not in `results/`, read by hand outside the run.**
   - Before the run, the host was on mains power from 01:42:01, checked every 15 s with `pmset -g batt`, and had been for 5 minutes at 01:47:01.
-  - Host swap (`sysctl vm.swapusage`) was 20456.19M used of 21504.00M at 01:47:12, and the same at 01:49:05.
-- **What the run exercised.** The last quick run before the full run was of commit `9735b51`, and it passed. `d247a7f` changes only how `harness/checks.js` formats the init − base value. That change is proven by the offline tests, and the VM steps that quick run exercised are unchanged.
+  - Host swap (`sysctl vm.swapusage`) was 20456.19M used of 21504.00M (about 95%) at 01:47:12, and the same at 01:49:05. It can bear only on the spread of the unstepped control, whose frame times come from Chromium's own clock. The stepped variants and `still` each gave one outcome in 100 runs.
+  - The quick run before the full run (`.quick-results/`, not committed) was of commit `9735b51`, sources hash `61dfbf46…`, and it passed. The full run's sources hash is `42d8d7d2…`, because `d247a7f` changed `harness/checks.js`, which runs in the VM. The change is to how the init − base value is formatted, and its new test passed in the VM before the series (`tests.txt`: "an init − base that rounds to zero from below is reported as 0.000"). No quick run was made of `d247a7f`.
+- **What the run exercised.** The full run is the only run of `d247a7f` in the VM. Its tests passed in the VM before the series, the new one among them (`tests.txt`), and the series passed every check (`checks.txt`).
 - **Provisioning.** The VM had been provisioned before the run, so `vm/provision.sh` installed nothing in it. Its logging of the install steps to `~/provision.log` did not run. The leak check covers the output whatever provisioning printed.
 
 ### What the run measured
@@ -40,11 +41,16 @@ Each signal is given as runs identical to run 0 / size of the largest group / nu
 | `still` against the control: `init` and `base` | `same` for all three signals | `table.md`; `summary.json`, `againstControl` |
 | `keyframes` screenshot, `init` against `base` | one outcome each, with different digests (`8f52bdf9…` and `e3cb571d…`) | `summary.json`, `cells[].stats.shot.groups` |
 | `keyframes` serialised page | one digest (`681d451c…`) in all three variants | `summary.json`, `cells[].stats.dom.groups` |
+| frames with damage, of 41 | `keyframes`, `init`: frames 1 to 13 and 41, in all 100 runs. `keyframes`, `base`: all 41, in all 100 runs. `keyframes`, `unstepped`: 4 to 28, varying by run. `still`, each variant: frames 1 and 41, in all 100 runs | `runs.jsonl`, `frames[].damage` |
+| `keyframes` example screenshot: left edge of the `transform` and the `left` box | `init`: x ≈ 365 and 243, where the animations stand at about 1216 ms (364.8 and 243.2). `base`: x = 192 and 128, where they stand at 640 ms | `examples/keyframes-init/g1-size100-run000.png`; `examples/keyframes-base/g1-size100-run000.png` |
+| `keyframes` diagnostics after the capture frame | `init`: timeline 1665.268 ms, each animation started at 16 and current 1649.268 ms. `base`: timeline 1680 ms, each animation started at 1040 and current 640 ms. The same in all 100 runs of each | `runs.jsonl`, `probe` |
 | `still` | one screenshot (`cc6c02f3…`) and one serialised page (`820dd7a5…`) in all three variants | `summary.json`; `examples/still-*/` |
 | init − base, each `init` cell | 0.000 ms in 100 runs (recorded, not limited) | `checks.txt`; `table.md` |
 | the navigation's lifecycle events, all 600 runs | `init` at the base (0.000 ms), then `DOMContentLoaded`, `load`, `networkAlmostIdle` and `networkIdle` at base + 10.000 ms; no `commit` | `runs.jsonl`, `lifecycle` |
 
-Both stepped variants gave one screenshot in 100 runs of the `keyframes` page, each from 100 browser sessions. The unstepped control gave 77 distinct screenshots in 100 runs. In every cell the serialised page was the same in all 100 runs, so here it told no runs apart. `still` gave one screenshot under every variant, so the screenshot method showed no variation of its own. This holds for one build on one VM in one boot ("What this does not cover").
+Both stepped variants gave one screenshot in 100 runs of the `keyframes` page, each from 100 browser sessions. The unstepped control gave 77 distinct screenshots in 100 runs.
+
+`base` drew what its frame times give. Its capture frame's time puts the animations at 640 ms, the diagnostics report 640 ms, and the example screenshot shows the boxes at 640 ms. `init` is reproducible, but its frame times did not drive the page. With `init` at the base, its capture frame's time also puts the animations at 640 ms, so a page driven by its frame times would match `base`'s screenshot. It does not. Its screenshot shows the animations at about 1216 ms, neither the 640 ms its frame time gives nor the 1649.268 ms its diagnostics report. Its page had no damage on frames 14 to 40, so it stopped changing after frame 13. Frame 13 is issued at 1024 + 13 × 16 = 1232 ms of virtual time, which is 1216 ms after the animations' start at 16. That the screenshot shows frame 13's state at its virtual time is an inference that fits these figures; `results/` does not show it. Why the page followed virtual time rather than the frame times given, and why it stopped after frame 13, is not known. In every cell the serialised page was the same in all 100 runs, so here it told no runs apart. `still` gave one screenshot under every variant, so the screenshot method showed no variation of its own. This holds for one build on one VM in one boot ("What this does not cover").
 
 ## What is run
 
@@ -75,7 +81,7 @@ Every run starts a browser process of its own (`runOne` in `harness/lib.js`):
 6. Serialise the page (`page.content()`), then read diagnostics: `document.timeline.currentTime`, `performance.now()` and each animation's start and current time. They are read after both signals, so they cannot change them, and they are not compared.
 7. Close the browser and its server, whatever the outcome.
 
-Every variant runs this same schedule of budgets and frames; only the `frameTimeTicks` differ. The record of a run holds its session, the browser version, the base, the `init` timestamp, the lifecycle events, the `frameTimeTicks` actually sent with each frame, the SHA-256 of the screenshot and of the serialised page, and the diagnostics; a failed run holds its error instead of the hashes.
+Every variant runs this same schedule of budgets and frames; only the `frameTimeTicks` differ. The record of a run holds its session, the browser version, the base, the `init` timestamp, the lifecycle events, the `frameTimeTicks` actually sent with each frame and whether `beginFrame` reported damage for it (`hasDamage`, as `frames[].damage`), the SHA-256 of the screenshot and of the serialised page, and the diagnostics; a failed run holds its error instead of the hashes.
 
 ## Sessions
 
@@ -168,7 +174,7 @@ measurements/browser-animation/test/offline.sh  # the offline tests; no browser 
 ## What this does not cover
 
 - This build (159.0.8154.6) emits no `Page.lifecycleEvent` named `commit` for the navigation under paused virtual time. In each of the full run's 600 runs, the navigation's loader gave `init`, `DOMContentLoaded`, `load`, `networkAlmostIdle` and `networkIdle` (`results/runs.jsonl`). The variant therefore anchors on the navigation's first lifecycle event, `init`. Whether `init` is Chromium's commit point is not verified.
-- In the full run, `init` fell at the base, to 0.000 ms, in every run. So `init` frame k was given base + k × 16 ms. It got the same frames at the same virtual times as `base`, with frame times 1024 ms behind the virtual time at which each is issued, and its screenshot differs from `base`'s (Results).
+- In the full run, `init` fell at the base, to 0.000 ms, in every run. So `init` frame k was given base + k × 16 ms. It got the same frames at the same virtual times as `base`, with frame times 1024 ms behind the virtual time at which each is issued. Its screenshot is at neither its capture frame's time nor its diagnostics' time, and its page stopped changing after frame 13 (Results). So the full run does not answer the plan's question, whether frames stepped from the navigation's commit render identically: `init` is not shown to be the commit point, it fell at the base, and its frame times did not drive the page.
 - One machine, a Lima `vz` guest with software rendering, and one `chrome-headless-shell` build on arm64 Linux. Other builds, GPUs and machines are not tested.
 - Two pages: CSS `@keyframes` on four properties, one capture frame, 656 ms of virtual time after the 1024 ms granted for load. CSS transitions, the Web Animations API, `requestAnimationFrame`, video, canvas, images and fonts are not tested.
 - Whether the lifecycle timestamps are on the same virtual clock as `virtualTimeTicksBase` and the `frameTimeTicks` sent is not verified. The init − base offset in `checks.txt` and `summary.json` shows what each run saw; no value fails a check.
@@ -177,4 +183,4 @@ measurements/browser-animation/test/offline.sh  # the offline tests; no browser 
 - All sessions of a series run in one boot of one VM. Equality across boots is shown only by `compare.js` on two series whose `comparison.md` says they ran in different boots.
 - The census and the `mf-*` listing are read once before the machine's create and start, then from its start on, where the measurement starts. A virtual machine that appears during the create and start and is still there at the first sample after it rejects a full run as new (`new-vm`); one that both appears and ends within that window is seen by neither.
 - There is no repeat mode in `run.sh`; a later series is checked against `results/` with `compare.js`, by hand.
-- The diagnostics (timeline, `performance.now()`, animation times) are recorded, not checked or compared. A cause of any difference is stated only where a saved result shows it.
+- The diagnostics (timeline, `performance.now()`, animation times) and the damage of each frame are recorded, not checked or compared. A cause of any difference is stated only where a saved result shows it; the `init` screenshot's time is an inference (Results).
