@@ -7,25 +7,34 @@
 The results are in `results/summary.md`, with `results/summary.json` and the raw `results/samples.jsonl` and `results/load.jsonl` they are computed from. They come from one full run of `run.sh` on 2026-11-27, measuring from 08:51:13 to 09:37:42 host local time. `results/versions.txt` records:
 
 - the commit, d29bd69 (`d29bd69b4afee66a56a688955e530930a88474a8`), with no uncommitted changes under this directory or in the census helper;
-- the source hash, `213d35f9f7520fc9fb52ac8d4882972ebc2286207f914de949e0d6030fdedb5f`;
+- the source hash, `213d35f9f7520fc9fb52ac8d4882972ebc2286207f914de949e0d6030fdedb5f` (line 10);
+- the census helper's SHA-256, `4a788abcda9b7e7e01e39d9231a3bd152a5685ac29f0540beb2b4c77064a8bdb` (line 11);
 - the host: an Apple M4 Max with 36 GiB and 14 cores (10 performance, 4 efficiency), on mains power at start and end, with no sleep during the measurement;
 - the software versions.
 
+The run used the harness and the census helper `../lib/vm-census.sh` as they are at d29bd69, which are the versions those two hashes record. A later version of the helper merged from main is not the one the run used.
+
 The run ended with 0 failed checks, 0 failed copies, 0 slow copies, 0 off-target load readings, 0 missing readings and 0 lost pins (`summary.md`, *Checks*). It made 600 copies: 50 per step, in 5 series of 10.
+
+Every duration is a difference of the guest's `CLOCK_MONOTONIC` readings (`src/mftool/mono_linux.go:12`, `vm/checks.py:336`). The wall-clock step of −102.4 ms that `samples.jsonl` records for in-VM `cpu-4`, repeat 1, copy 6 (`clock_offset_change_ms`) therefore does not affect the figures. That step came near chrony's change of source at 08:56:39 in `timesync-journal.txt`.
 
 **What ran beside it.**
 
-- `results/lima-machines-during-run.txt` shows no Lima machine running other than this run's own: `mf-restore-load` and the load VMs `mf-restore-load-1` to `-3`.
-- The census in `versions.txt` counted three other Virtualization.framework VMs, all started days before the run. Together they used at most 0.122 core and 0.107 core on average over 2,798 s, against the limit of 0.25. No VM appeared during the run, and the verdict was *pass*.
+- **Lima machines.** `results/lima-machines-during-run.txt` shows no Lima machine running other than this run's own: `mf-restore-load` and the load VMs `mf-restore-load-1` to `-3`.
+- **Other VMs.** The census in `versions.txt` counted three other Virtualization.framework VMs, all started days before the run. Together they used at most 0.122 core, and 0.107 core on average over 2,798 s, against the limit of 0.25. No VM appeared during the run, and the verdict was *pass*.
+- **Other work on the host.** The host was not idle, and the census covers only other virtual machines.
+  - **The remainder.** Per series, the host's busy cores (`top`) less the busy vCPUs the guests counted (the restore VM's and, in the beside arm, the load VMs') left 2.13 to 3.01 cores. The median per step was 2.19 to 2.51, except at the beside arm's `cpu-12`, where the host was saturated and it fell to 1.68–1.76. This is computed from the per-series records behind `summary.md`'s *host cores busy* and *busy vCPUs* rows (`load.jsonl`, `samples.jsonl`). Less the census's 0.107 core for the other VMs, it is still about 2 cores.
+  - **What the remainder is.** It holds both this run's own host-side cost (the VMs' hypervisor threads, Lima, the samplers and `top`) and work unrelated to the run, and the results cannot split the two.
+  - **The busy share.** `lima-machines-during-run.txt` never shows the host under 14.7% busy.
 
-**Host load average.** These figures are not in `results/`. They come from the coordinator's host-load sampler, in its scratch directory: `sysctl vm.loadavg` every 15 s, 186 samples, for the time the run held the machine.
+**Host load average** (`results/lima-machines-during-run.txt`: `sysctl vm.loadavg` every 30 s, 88 samples, on 14 CPUs):
 
 | Load average | Min | Median | Max |
 |---|---|---|---|
-| 1-minute | 3.22 | 5.27 | 18.88 |
-| 5-minute | 4.27 | 4.88 | 9.60 |
+| 1-minute | 3.46 | 5.25 | 15.30 |
+| 5-minute | 4.31 | 4.89 | 9.25 |
 
-They include the run's own load: the VMs' vCPU threads, among them up to 12 busy load workers in the beside arm. The 1-minute maximum of 18.88 is also the highest *host 1-minute load average after series* of the beside arm's `cpu-12` step in `summary.md`. They are therefore not a measure of other work on the host; the census figures above are.
+These averages include the run's own load: the VMs' vCPU threads, among them up to 12 busy load workers in the beside arm. Per series, `summary.md` gives the 1-minute load average after each series, in the *host 1-minute load average after series* rows of both arms' tables: 3.28 to 6.73 in the restore VM's arm, and 4.32 to 18.88 beside it, the highest after a `cpu-12` series. A host-load sampler the coordinator ran outside `results/` agrees with these medians.
 
 Every figure below is copied from `summary.md`. Times are median [minimum–maximum] (n).
 
@@ -56,7 +65,9 @@ No copy in the beside arm had a vCPU wait over 10 ms.
 From `summary.md`'s *Load VM calibration* and *Notes*:
 
 - **Calibration.** The load VMs' calibrations drifted 0.6% to 1.0% between the start and the end of the beside arm.
-- **Demand against the host's cores.** The beside arm's largest measured demand was 12.17 busy vCPUs, at `cpu-12` repeat 2: the load VMs' 11.82 plus the restore VM's 0.35. Over that series `top` showed the host's CPUs 99% busy, about 13.8 of its 14 cores. This is within the host's cores but above its 10 performance cores.
+- **Demand against the host's cores.** The beside arm's largest measured demand was 12.17 busy vCPUs, at `cpu-12` repeat 2: the load VMs' 11.82 plus the restore VM's 0.35. Over that series `top` showed the host's CPUs 99% busy, about 13.8 of its 14 cores.
+  - **Against the 14 cores.** The note compares only those busy vCPUs with the 14 cores and adds that this "alone does not show that no vCPU waited for a core, since macOS places the threads and other host work shares the cores". Add the roughly 2 cores of other host work above, and the demand at `cpu-12` exceeds the 14 cores. Over the five `cpu-12` series, the host's CPUs were 98.92% [98.85–99.13] busy on average, and 100% at the busiest sample (*host CPUs busy* rows).
+  - **Against the performance cores.** The demand also exceeds the 10 performance cores, so on average some busy vCPUs ran on efficiency cores or shared a core.
 - **`mem-80` and the page cache.** In each of the 5 `mem-80` series, a snapshot file was under 99% in the page cache before the series, between 0.0% and 29.4%. As the method states for a memory step, this is noted, not failed.
 
 ## Method
