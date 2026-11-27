@@ -416,7 +416,7 @@ def step_record(rec):
 
 REQUEST_ERRORS = (OSError, http.client.HTTPException)
 # What a session was doing when it failed (`during` in its records).
-DURING = {"source": 1, "page": 2, "write": 3, "steps": 4, "maintenance": 5}
+DURING = {"source": 1, "page": 2, "write": 3, "steps": 4, "maintenance": 5, "ready": 6}
 
 
 def request_error(exc):
@@ -429,6 +429,24 @@ def request_error(exc):
     if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
         return 3     # http.client.RemoteDisconnected among them
     return 4 if isinstance(exc, OSError) else 5
+
+
+def ready_facts(attempts=0, answered=0, last_status=-1, last_error=0, waited_ms=0, vm_running=1):
+    """How a microVM source's wait for its ready page went: the requests it made, how
+    many of them were answered (with a status other than 200), the last answer's status
+    (-1: none), the last failed request's error (request_error; 0: none), the ms it
+    waited and whether the microVM still ran at its end."""
+    return {"attempts": attempts, "answered": answered, "last_status": last_status, "last_error": last_error,
+            "waited_ms": waited_ms, "vm_running": vm_running}
+
+
+class NotReady(RuntimeError):
+    """A microVM that ended, or did not answer its ready page, before its deadline;
+    wait: how the wait went (ready_facts' keys)."""
+
+    def __init__(self, msg, wait):
+        super().__init__(msg)
+        self.wait = wait
 
 
 def http_client():
@@ -1848,13 +1866,12 @@ class StageB(mf.StageA):
         src.fwds.append(self.start_forwarder(src.ns, f"127.0.0.1:{mf.APP_PORT}", f"{FC_GUEST}:{FC_RELAY_PORT}",
                                              inside=True))
         src.vm = MicroVM(src.ns, src.dir, f"{FC_RUN}/{src.ns}.sock", f"{self.private}/fc-{src.ns}.log")
+        pg = src.pg or (self.src_db if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
         t0 = time.monotonic()
         src.vm.start("--config-file", "vm.json")
-        with in_netns(src.ns):
-            t_ready = self.wait_ready_at(src.vm, t0 + FC_READY_S)
-            self.sample("boot", server=server, **key, ready_ms=round((t_ready - t0) * 1000, 1))
+        t_ready = self.wait_ready(src, pg, t0)
+        self.sample("boot", server=server, **key, ready_ms=round((t_ready - t0) * 1000, 1))
         client = http_client()
-        pg = src.pg or (self.src_db if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
         if not self.source_sign_in({"source": server, **key}, server, key, pg, client, ns=src.ns, srv=src.vm,
                                    vm=src.vm):
             return False
@@ -1907,20 +1924,45 @@ class StageB(mf.StageA):
             remove_tree(f"{stage}/pgdata")
             shutil.rmtree(stage, ignore_errors=True)
 
+    def wait_ready(self, src, pg, t0):
+        """The time src's microVM answered its ready page, by t0 + FC_READY_S. A wait that
+        fails records how it went (ready_failure, ready_facts) and how the source stood
+        then (failure_state, during "ready", with pg as its database), and raises its
+        NotReady."""
+        try:
+            with in_netns(src.ns):
+                return self.wait_ready_at(src.vm, t0 + FC_READY_S)
+        except NotReady as e:
+            where = {"server": src.server, **source_key(src)}
+            self.sample("ready_failure", **where, **ready_facts(**e.wait))
+            self.sample("failure_state", **where, during=DURING["ready"],
+                        **self.failure_state(src.ns, src.server, pg, lambda: running(src.vm), src.vm))
+            raise
+
     def wait_ready_at(self, vm, deadline):
-        """The ready page through the namespace the calling thread is in, while vm runs."""
+        """The ready page through the namespace the calling thread is in, while vm runs;
+        NotReady when vm ends first or the deadline passes."""
         client = http_client()
+        t0 = time.monotonic()
+        wait = ready_facts()
+
+        def not_ready(msg, vm_running):
+            return NotReady(msg, {**wait, "vm_running": vm_running,
+                                  "waited_ms": round((time.monotonic() - t0) * 1000)})
         while time.monotonic() < deadline:
             if not vm.alive():
-                raise RuntimeError("the microVM ended before it was ready")
+                raise not_ready("the microVM ended before it was ready", 0)
+            wait["attempts"] += 1
             try:
                 status, _, _, _ = client.request("GET", self.prof.p["ready_path"])
                 if status == 200:
                     return time.monotonic()
-            except (OSError, http.client.HTTPException):
-                pass
+                wait["answered"] += 1
+                wait["last_status"] = status
+            except REQUEST_ERRORS as e:
+                wait["last_error"] = request_error(e)
             time.sleep(0.02)
-        raise RuntimeError("the microVM was not ready in time")
+        raise not_ready("the microVM was not ready in time", int(bool(vm.alive())))
 
     def stop_source(self, src):
         if src.srv is not None and src.srv is not self.server:
@@ -2849,10 +2891,13 @@ def summary_b(samples, checks, mode):
     for s in by["boot"]:
         out.append(f"- The {s['server']} source microVM{on(s)} answered its ready page {s['ready_ms']:.0f} ms after its "
                    "start.")
+    for s in by["ready_failure"]:
+        out.append(f"- The {s['server']} source microVM{on(s)} did not answer its ready page; it was waited for "
+                   f"{s['waited_ms']} ms, with {s['attempts']} requests, of which {s['answered']} answered.")
     for s in by["neon_golden"]:
         out.append(f"- The source's database was loaded into Neon in {s['load_ms']:.0f} ms, with {s['restore_errors']} "
                    "pg_restore error lines.")
-    if by["source"] or by["boot"] or by["neon_golden"]:
+    if by["source"] or by["boot"] or by["ready_failure"] or by["neon_golden"]:
         out.append("")
 
     def pairs(rows):

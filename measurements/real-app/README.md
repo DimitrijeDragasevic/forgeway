@@ -1953,6 +1953,14 @@ the maintenance read):
   milliseconds;
 - `failure_state`, how the server stood just after.
 
+A microVM source that ends, or does not answer its ready page within `FC_READY_S`
+(300 s) of its start, records `ready_failure` (`ready_facts`): the requests it was sent
+(`attempts`), how many were answered with another status (`answered`), the last such
+status (`last_status`, -1 for none), the last failed request's `error` (as above, 0 for
+none), `waited_ms`, and whether the microVM still ran (`vm_running`). Then it records
+`failure_state` with `during` 6, and the source is unavailable. `summary.md` gives the
+wait in a line under the sources.
+
 `failure_state` always holds every one of its keys. Each part ends after 5 s
 (`PROBE_S`), and a part that cannot be read for any reason (a namespace that is gone, a
 server's handle that fails, a query that does not answer) is recorded as unread

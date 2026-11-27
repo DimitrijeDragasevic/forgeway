@@ -3606,6 +3606,11 @@ class FailedSessions(unittest.TestCase):
         self.assertIn("| fc_both | none | source | C | 1 | 30000 |", lines)
         self.assertIn("| fc | cpreflink | write | A | 3 | 12 |", lines)
 
+    def test_the_summary_says_how_long_a_microVM_source_that_was_never_ready_was_waited_for(self):
+        self.assertIn("- The fc_both source microVM did not answer its ready page; it was waited for 300012 ms, "
+                      "with 40 requests, of which 3 answered.",
+                      B.summary_b(summary_samples(), [], "full").splitlines())
+
     def test_the_summary_shows_this_vms_lowest_available_memory_over_every_read_and_each_sources_size(self):
         samples = summary_samples()
         # the sources' 3 reads (5000), every copy's (4000), and one failure state's (3100);
@@ -3852,6 +3857,63 @@ class FailureState(unittest.TestCase):
         self.assertEqual(plain["vm_memavailable_mib"], 2000)
         self.assertFalse(set(B.GUEST_UNREAD) & set(plain))   # no microVM: no guest_ or fc_ keys
 
+    def ready_wait(self, answers, alive=lambda: True, wait_s=0.15):
+        """wait_ready_at against a client that gives answers in turn (a status, or an
+        exception to raise), the last one from then on."""
+        st = B.StageB.__new__(B.StageB)
+        st.prof = types.SimpleNamespace(p={"ready_path": "/ready"})
+        given = iter(answers)
+        last = [None]
+
+        def request(method, path):
+            last[0] = next(given, last[0])
+            if isinstance(last[0], BaseException):
+                raise last[0]
+            return last[0], {}, b"", 1.0
+        vm = types.SimpleNamespace(alive=alive)
+        with mock.patch.object(B, "http_client", lambda: types.SimpleNamespace(request=request)):
+            return st.wait_ready_at(vm, time.monotonic() + wait_s)
+
+    def test_a_ready_wait_that_runs_out_says_how_many_requests_it_made_and_how_the_last_went(self):
+        with self.assertRaises(B.NotReady) as e:
+            self.ready_wait([ConnectionRefusedError(), 503])
+        w = e.exception.wait
+        self.assertEqual(str(e.exception), "the microVM was not ready in time")
+        self.assertGreater(w["attempts"], 2)
+        self.assertEqual((w["answered"], w["last_status"], w["last_error"], w["vm_running"]),
+                         (w["attempts"] - 1, 503, 2, 1))
+        self.assertGreaterEqual(w["waited_ms"], 150)
+        self.assertEqual(B.ready_facts(**w), w)   # every key is a fact of ready_facts
+        with self.assertRaises(B.NotReady) as e:
+            self.ready_wait([socket.timeout()])
+        self.assertEqual((e.exception.wait["answered"], e.exception.wait["last_error"]), (0, 1))
+
+    def test_a_ready_wait_whose_microVM_ends_says_so_and_a_ready_page_ends_the_wait(self):
+        ends = iter([True, True, False])
+        with self.assertRaises(B.NotReady) as e:
+            self.ready_wait([ConnectionRefusedError()], alive=lambda: next(ends), wait_s=10)
+        self.assertEqual(str(e.exception), "the microVM ended before it was ready")
+        self.assertEqual((e.exception.wait["attempts"], e.exception.wait["vm_running"]), (2, 0))
+        self.assertIsInstance(self.ready_wait([503, 200], wait_s=10), float)
+
+    def test_a_failed_ready_wait_records_how_it_went_and_how_the_source_stands_then_raises(self):
+        st, recs, asked = B.StageB.__new__(B.StageB), [], []
+        wait = B.ready_facts(attempts=9, answered=0, last_error=2, waited_ms=300000)
+        src = types.SimpleNamespace(server="fc_both", ns="mfbs2", neon=False, vm=types.SimpleNamespace(alive=lambda: True))
+
+        def not_ready(vm, deadline):
+            raise B.NotReady("the microVM was not ready in time", wait)
+        st.wait_ready_at = not_ready
+        st.sample = lambda kind, **kw: recs.append({"kind": kind, **kw})
+        st.failure_state = lambda ns, server, pg, alive, vm=None: asked.append((ns, server, pg, vm)) or {"fc_ticks": 4}
+        with mock.patch.object(B, "in_netns", lambda name: contextlib.nullcontext()), \
+                self.assertRaises(B.NotReady):
+            st.wait_ready(src, "pg", time.monotonic())
+        self.assertEqual(asked, [("mfbs2", "fc_both", "pg", src.vm)])
+        self.assertEqual(recs, [{"kind": "ready_failure", "server": "fc_both", **B.source_key(src), **wait},
+                                {"kind": "failure_state", "server": "fc_both", **B.source_key(src),
+                                 "during": B.DURING["ready"], "fc_ticks": 4}])
+
     def fake_vm_proc(self):
         """A /proc with this VM's load and memory, and Firecracker as process 50 with
         three threads."""
@@ -4093,7 +4155,7 @@ def fact_sets():
             B.fork_facts(set(), set(), set(), [], []), B.reflinked("btrfs", 0, 0)[1], B.own_drives([], "/", [])[1],
             B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1], B.buffers_facts(0, 0)[1],
             B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
-            B.Traced(None).failed(OSError()).facts)
+            B.Traced(None).failed(OSError()).facts, B.ready_facts())
 
 
 # A facts source given to check() or sample() that is no call of fact_sets(), and the
@@ -4220,7 +4282,9 @@ def summary_samples():
                for sv in ("process", "fc")]
             + [{"kind": "boot", "server": sv, "ready_ms": 5000.0} for sv in B.FC_SERVERS]
             + [{"kind": "boot", "server": "fc", "method": B.NEON, "ready_ms": 5100.0},
-               {"kind": "neon_golden", "load_ms": 4000.0, "restore_errors": 1}]
+               {"kind": "neon_golden", "load_ms": 4000.0, "restore_errors": 1},
+               {"kind": "ready_failure", "server": "fc_both",
+                **B.ready_facts(attempts=40, answered=3, last_status=503, waited_ms=300012)}]
             + [{"kind": "unavailable", "server": sv, "method": B.NEON, "rep": 0, "copy": 0, "sqlstate": "none",
                 "reason": reason, "command": command}
                for sv, (reason, command) in (("cold", (B.NEON_SETUP, B.neon_setup_command(None))),
