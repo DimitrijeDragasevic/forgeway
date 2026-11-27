@@ -60,7 +60,7 @@ esac
 command -v limactl >/dev/null || { echo "limactl not found: install Lima first" >&2; exit 1; }
 # A Mac on battery that has idle-slept keeps returning to sleep even while
 # caffeinate is held, so a full run starts only on mains power.
-power_start=$(pmset -g batt | head -1)
+power_start=$(pmset -g batt | head -1)  # pipe-ok: pmset prints two lines and the first is read
 if [[ -z $QUICK && $power_start != *"'AC Power'"* ]]; then
   echo "[run] a full run needs mains power; pmset says: $power_start" >&2
   exit 1
@@ -226,7 +226,7 @@ fi
   echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
   echo "host Lima: $(limactl --version)"
   echo "host power at start: $power_start"
-  echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"
+  echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"  # pipe-ok: pmset prints two lines and the first is read
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
   echo "uncommitted changes under measurements/compute-fork at start: $src_dirty"

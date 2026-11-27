@@ -33,7 +33,7 @@ fetch() { # url dest sha256
 fetch "$FC_URL" "$STATE/dl/firecracker.tgz" "$FC_SHA256"
 fetch "$FC_KERNEL_URL" "$STATE/dl/vmlinux" "$FC_KERNEL_SHA256"
 fetch "$FC_ROOTFS_URL" "$STATE/dl/rootfs.squashfs" "$FC_ROOTFS_SHA256"
-if [[ ! -x /usr/local/bin/firecracker ]] || ! /usr/local/bin/firecracker --version | grep -q "$FC_VERSION"; then
+if [[ ! -x /usr/local/bin/firecracker ]] || ! grep -q "$FC_VERSION" <<<"$(/usr/local/bin/firecracker --version)"; then
   tmp=$(mktemp -d)
   tar -xzf "$STATE/dl/firecracker.tgz" -C "$tmp"
   install -m 0755 "$tmp/release-$FC_VERSION-aarch64/firecracker-$FC_VERSION-aarch64" /usr/local/bin/firecracker
