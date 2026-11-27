@@ -133,7 +133,7 @@ first against a control that differs only in that condition and exits 0. It also
 which fails on any shell pipeline in this slice's `.sh` files whose last stage
 stops reading early (`| grep -q`, `| grep -m`, `| head`, `| sed q`, `| awk exit`,
 `| read`): under `pipefail` such a pipeline fails with status 141 when the writer
-is still writing after a match. The safe form is `grep -q pat <<<"$(cmd)"`; a
+is still writing after a match. The safe form is `out=$(cmd) && grep -q pat <<<"$out"`; a
 line that is safe on purpose carries `# pipe-ok: <reason>`. It reads only `.sh`
 files, so shell inside other files is not covered.
 
