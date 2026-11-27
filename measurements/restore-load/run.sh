@@ -277,6 +277,11 @@ cleanup() {
   [[ -z $census_samples ]] || rm -rf "$census_samples" "$census_samples.ops" "$census_samples.lock"
 }
 STAGE='' census_samples=''
+# What the sampler and the step's top watcher are started through. A TERM that was ignored when run.sh started is
+# ignored by every child of it, and bash cannot reset that in a subshell (trap - TERM does nothing), so the kill that
+# ends them would not, and the wait for them would never return. perl sets TERM to its default and execs the command,
+# so $! is still that command's process.
+TERM_DEFAULT=(perl -e '$SIG{TERM} = "DEFAULT"; exec @ARGV')
 # interrupted SIGNAL CODE: says where the output stays and exits; the EXIT trap then cleans up.
 interrupted() {
   echo "[run] interrupted by SIG$1; ${OUTDIR#"$HERE"/}/ is unchanged${STAGE:+; output stays in $STAGE}" >&2
@@ -503,7 +508,7 @@ step_run() {
   # 0.05 of a core; a top started per sample costs about five times that).
   rm -f "$hw"
   la0=$(sysctl -n vm.loadavg 2>/dev/null) || la0=''
-  top -l 0 -s 1 -n 0 >"$hw" 2>/dev/null &
+  "${TERM_DEFAULT[@]}" top -l 0 -s 1 -n 0 >"$hw" 2>/dev/null &
   watcher=$!
   vm sudo bash "$GUEST_SRC/vm/measure.sh" series --out "$GUEST_OUT" --arm "$arm" --step "$step" --rep "$rep" \
     --copies "$COPIES" 2>&1 | tee -a "$STAGE/measure.log" ||
@@ -619,7 +624,10 @@ echo "[run] measuring (log: $STAGE/measure.log)"
 t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
 # The census samples so far: the gap check starts at the sampler's first.
 census_from=$(grep -c '^census ' "$census_samples" || true)
-sample_machines &
+"${TERM_DEFAULT[@]}" "$BASH" -c "set -euo pipefail
+$(declare -f census_now census_add census_unlock host_busy top_busy machines sample_machines)
+$(declare -p CENSUS CENSUS_VMS census_samples SAMPLES_TXT SAMPLE_EVERY)
+sample_machines" &
 sampler=$!
 mrc=0
 echo "[run] letting the restore VM settle for $BOOT_SETTLE_S s"
@@ -745,13 +753,15 @@ for f in samples.jsonl summary.json summary.md first-answer-vs-load.svg vcpu-wai
   limactl copy "$VM:$GUEST_OUT/$f" "$STAGE/$f" || { echo "[run] $f is missing in the VM" >&2; rc=1; }
 done
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's) nor carry the battery's id.
-if grep -rqiF "$(id -un)" "$STAGE"; then
+# VM's user after the host's) nor carry the battery's id. The greps run in the C
+# locale: the host's grep finds no match after a byte that is not UTF-8 in a
+# UTF-8 locale, and every pattern is ASCII.
+if LC_ALL=C grep -rqiF "$(id -un)" "$STAGE"; then
   echo "[run] the output contains the local user name:" >&2
-  grep -rliF "$(id -un)" "$STAGE" >&2
+  LC_ALL=C grep -rliF "$(id -un)" "$STAGE" >&2
   rc=1
 fi
-if grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
+if LC_ALL=C grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
   echo "[run] the output contains the battery's id" >&2
   rc=1
 fi

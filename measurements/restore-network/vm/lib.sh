@@ -2,6 +2,13 @@
 # Helpers shared by measure.sh (sourced, not run). They use STATE (config.sh),
 # and RUN and MFT (measure.sh).
 
+# criu_errors LOG: the lines of a CRIU log that report an error: CRIU's own
+# "Error (...)" lines and any "error" word. Not the mount option
+# "errors=remount-ro" (ext4's), which CRIU lists for every mount at dump time.
+criu_errors() {
+  grep -E 'Error|error([^s]|$)|errors([^=]|$)' "$1" 2>/dev/null
+}
+
 # net_steps K: prints the steps file that sets up copy K's network, one step
 # per line, its name and then the command (mftool runs each command directly,
 # so no argument holds a space). Namespace mfK holds tap0 (172.16.0.1/30, the

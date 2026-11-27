@@ -21,7 +21,8 @@ echo "kvm_boot (journalctl -k -b):"
 sed 's/^/  /' <<<"$kvm"
 gov=$(go version)
 echo "go: $gov"
-echo "firecracker: $(firecracker --version 2>&1 | head -1)"
+fc=$(firecracker --version 2>&1) || true
+echo "firecracker: ${fc%%$'\n'*}"
 echo "firecracker_tgz_sha256: $FC_SHA256"
 echo "guest_kernel: $FC_KERNEL_URL sha256=$FC_KERNEL_SHA256"
 echo "guest_rootfs: $FC_ROOTFS_URL sha256=$FC_ROOTFS_SHA256"

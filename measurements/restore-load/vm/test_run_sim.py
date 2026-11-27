@@ -379,7 +379,7 @@ if not (d / "load.jsonl").exists():
     sys.exit("stand-in summarize.py: no load.jsonl")
 # what it was given to judge, for the test to set against the run's own load.jsonl
 (Path(os.environ["MF_SIM"]) / "summarized-load.jsonl").write_bytes((d / "load.jsonl").read_bytes())
-rc =int(os.environ.get("SIM_SUMMARIZE_RC", "0"))
+rc = int(os.environ.get("SIM_SUMMARIZE_RC", "0"))
 (d / "summary.md").write_text("# summary\n")
 if not os.environ.get("SIM_NO_PLOT"):
     (d / "first-answer-vs-load.svg").write_text("<svg/>\n")
@@ -421,6 +421,12 @@ def as_from_a_terminal():
     bash cannot trap a signal that was ignored when it started."""
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, signal.SIG_DFL)
+
+
+def with_term_ignored():
+    """As a terminal, except that TERM is ignored, as it is for a run started by a parent that ignored it."""
+    as_from_a_terminal()
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 class Shuffle(unittest.TestCase):
@@ -499,13 +505,13 @@ class Sim(unittest.TestCase):
         p = self.sim / "vms" / name
         return p.read_text().strip() if p.exists() else None
 
-    def run_sh(self, *args, timeout=600, **scenario):
+    def run_sh(self, *args, timeout=600, term_ignored=False, lang="C", **scenario):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
-               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C", "ORDER_SEED": str(SEED)}
+               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": lang, "ORDER_SEED": str(SEED)}
         env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
         p = subprocess.Popen([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, start_new_session=True,
-                             preexec_fn=as_from_a_terminal)
+                             stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True,
+                             preexec_fn=with_term_ignored if term_ignored else as_from_a_terminal)
         (self.sim / "runpid").write_text(f"{p.pid}\n")
         try:
             self.out, _ = p.communicate(timeout=timeout)
@@ -731,6 +737,13 @@ class Rejections(Sim):
         rc = self.run_sh(leak=f"home of {pwd.getpwuid(os.getuid()).pw_name}")
         self.assert_rejected(rc, "the output contains the local user name:")
 
+    def test_a_user_name_after_an_invalid_utf8_byte_rejects_the_run(self):
+        # The host's grep (BSD) finds no fixed-string match after a byte that is not UTF-8 when the locale is UTF-8,
+        # so the scan runs in the C locale. 0xe9 reaches the output as the guest's own bytes would.
+        name = pwd.getpwuid(os.getuid()).pw_name
+        rc = self.run_sh(lang="en_US.UTF-8", leak=f'{{"e":"caf\udce9"}} {name}')
+        self.assert_rejected(rc, "the output contains the local user name:")
+
     def test_output_holding_the_battery_id_rejects_the_run(self):
         rc = self.run_sh(leak="-InternalBattery-0 (id=4242)")
         self.assert_rejected(rc, "the output contains the battery's id")
@@ -838,6 +851,32 @@ class Stopping(Sim):
         self.assertIsNone(self.state(L1), "a load VM was created in the in-VM arm")
         self.assertTrue((self.stage() / "load.jsonl").exists())
         self.assertFalse((self.repo / "quick-results").exists())
+
+    def run_with_term_ignored(self, **scenario):
+        """A quick run started with TERM ignored, which must end on its own within the time a run takes here.
+
+        An ignored signal is inherited and bash cannot trap it again, so a process that run.sh ends with TERM and
+        then waits for would ignore it, and the run would wait for ever. The sampler sleeps 30 s for a stand-in
+        0.1 s, so the whole run takes seconds; one that has to be killed after the timeout fails."""
+        t0 = time.monotonic()
+        rc = self.run_sh("--quick", timeout=60, term_ignored=True, **scenario)
+        self.assertEqual(rc, 0, self.out)
+        self.assertLess(time.monotonic() - t0, 45)
+        self.assert_nothing_left_running()
+
+    def test_the_sampler_ends_on_the_runs_stop_when_the_run_started_with_term_ignored(self):
+        # The run waits for the sampler once the measurement has finished. The steps' top fails at once here, so
+        # no watcher is left to end and only the sampler's wait can hold the run up.
+        self.run_with_term_ignored(top_fails=1)
+        self.assertIn("\nsample ", "\n" + (self.repo / "quick-results" / "lima-machines-during-run.txt").read_text())
+
+    def test_the_step_watcher_ends_on_the_steps_end_when_the_run_started_with_term_ignored(self):
+        # The run ends each step's top watcher and waits for it before the next step; every step's busy share
+        # comes from it. Every run also has a sampler, so this needs the sampler to end too.
+        self.run_with_term_ignored()
+        busy = [h["busy_pct"] for h in self.records("host_cpu", self.repo / "quick-results")]
+        self.assertEqual(len(busy), 10)
+        self.assertTrue(all(b and set(b) == {15.0} for b in busy), busy)
 
     def test_a_failed_beside_step_stops_its_load_and_the_load_vms(self):
         rc = self.run_sh("--quick", series_fails_at="beside cpu-4 1")
