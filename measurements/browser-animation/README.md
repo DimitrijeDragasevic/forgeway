@@ -11,6 +11,7 @@ The run is of commit `d247a7fe9b85a219ee6a6eaee8b1a3c09426902c`, with sources ha
 ### Run conditions
 
 - **Date and window.** 2026-11-27, 01:47:17 .. 01:48:58 host local time (`host-power.txt`). Host local time is UTC+1: `versions.txt` gives the VM's time zone as UTC offset +0100, and it is dated 2026-11-27T00:47:25Z, inside the window.
+- **Commit.** The run recorded harness commit `d247a7f` (`source.txt`); the branch was later rebuilt only to reword a merge message, and commit `cba481658fce0b3c811c5bcfb6e367e44b3b953f` has the identical tree `d82f9f33a2b41c33047a2e8f43dff4f4e1530956`.
 - **Host.** Mac16,5 (Apple M4 Max, 36 GB memory), macOS 26.6.2, Lima 2.3.0. The VM `mf-browser-animation` is `vz` with 4 CPUs and 4 GiB (`host-info.txt`).
 - **Power.** On `AC Power` at start and at end, 100%, charged (`host-power.txt`).
 - **Sleep.** No Sleep entry in the window (`host-power.txt`, "host Sleep entries in the window").
