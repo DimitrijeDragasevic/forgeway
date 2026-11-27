@@ -2,7 +2,8 @@ Failed full run of 2026-11-27, 13:39:15 to 13:46:18 host time (UTC+01:00), at co
 The guest's times below are in UTC, one hour behind the host's.
 
 Files here:
-- host.txt, versions.txt and exit-status are as run.sh copied them out of the VM.
+- host.txt is as run.sh wrote it on the host. versions.txt and exit-status are as run.sh copied them out of
+  the VM.
 - runs.jsonl.gz is the run's runs.jsonl, which the bench wrote and never compressed because it failed first.
   It was compressed here with gzip -n -9; decompressed, it is the same bytes.
 - console.log is left out. Its traceback names the guest's home directory, which holds the host user's name.
