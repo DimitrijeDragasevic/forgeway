@@ -243,28 +243,30 @@ which no offline test runs (see the last section).
     connect, and the service's one accepting thread starting a thread for that connection. Later requests reuse
     the keep-alive connection and its thread.
   - **Service** (`service.py`, `counted`). A request counts from the start of `do_GET` or `do_POST`, after
-    the request line and headers are parsed, until its reply has been written to the socket.
+    the request line and headers are parsed. The count goes down when the handler returns, after it has written
+    the reply to the socket. The service cannot count more than 16: each client keeps one keep-alive connection
+    and sends its next request only after reading the reply, and each connection has one thread.
   - **Why they can differ.** The service window sits inside the load tool's, so the service can only count
-    fewer. It reaches 16 only if all 16 handlers run between entry and reply at the same instant, while the load
-    tool already counts a request still in transit at either end. A shortfall of one is the likeliest:
-    the code allows any shortfall, and one is what both quick runs that failed showed. It needs only one request
-    in transit while the other 15 are in their handlers.
-  - **Why run size matters.** Recordings with 16 clients in the three full runs that kept recordings
-    (`responses.jsonl` in `recordings.tar.gz` of `results/`, `superseded/20261127-105111-job1-four-recordings/`
-    and `rejected/20261127-104721-host-tests-beside-run/`) give these load-tool figures:
+    fewer. It reaches 16 only if all 16 handlers run between entry and return at the same instant, while the
+    load tool already counts a request still in transit at either end. The code allows any shortfall. Both
+    quick runs that failed showed a shortfall of one. That needs only one request in transit while the other
+    15 are in their handlers.
+  - **The quick gate fails this check now and then.** It failed in 2 of the 4 quick runs not disturbed on
+    purpose (below, under Results), each time with 15 at the service against 16 at the load tool. No output of
+    those two runs was kept. The check stays as it is for the final runs, and a change to it is planned for
+    after them.
+  - **Run size.** Recordings with 16 clients in the three full runs that kept recordings (`responses.jsonl` in
+    `recordings.tar.gz` of `results/`, `superseded/20261127-105111-job1-four-recordings/` and
+    `rejected/20261127-104721-host-tests-beside-run/`) give these load-tool figures:
     - full runs, 1,000 requests: 854 to 928 separate spells with all 16 outstanding, 205 to 314 ms in all;
-    - a passing quick run at 4237cf8, 100 requests (in the git-ignored `results-quick/`): 33 to 58 spells, 14
-      to 20 ms in all.
+    - a passing quick run at 4237cf8, 100 requests: 33 to 58 spells, 14 to 20 ms in all. These come from that
+      run's git-ignored `results-quick/` and are not committed.
 
-    Each spell is a chance for the service to see 16, and a quick run has fewer than a fourteenth as many. So a
-    quick run's service count is more likely to stay at 15. Other work on the machine changes how the guest's
-    threads are scheduled, which is likely to make this more common, though no run here measures it. In the
-    `runs.jsonl` of the superseded and the first rejected run, and the `runs.jsonl.gz` of `results/` and of
-    `rejected/20261127-133915-guest-upgrade-restarted-postgres/`, all 589 runs with 16 clients had 16 at both
-    ends.
-  - **Not recorded.** No committed file keeps the times of the two quick runs that failed this check. The one
-    at 740bb20 failed in a recording, and its `results-quick/` was later replaced. The one at 4237cf8 failed in
-    a replay, which `recordings.tar.gz` does not keep, and the next run replaced its `results-quick/` too.
+    Each spell is a chance for the service to see 16, and a quick run has fewer than a fourteenth as many. That
+    fits the failures coming from quick runs only, but no run here tests it, nor whether other work on the host
+    makes them more common. In the `runs.jsonl` of the superseded and the first rejected run, and the
+    `runs.jsonl.gz` of `results/` and of `rejected/20261127-133915-guest-upgrade-restarted-postgres/`, all 589
+    runs with 16 clients had 16 at both ends.
 - **Keyed**: a per-client arm must have made reads under every client's key
   (the preload records which keys it saw), and under no other. The global arm
   keys nothing by construction (the preload keys only with `CTL_KEY=client`),
@@ -295,9 +297,12 @@ commit ed903c5 with source hash `10773f60…776e0aa5`.
   `console.log` ends with "all checks passed".
 - **Sources.** Each figure is from `summary.json` unless another file is named. Where a figure is a range, it is
   the `summary.json` triple: the lowest value, the middle one and the highest.
-- **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from the
-  coordinator's load sampler, whose timestamps carry it; that file is outside the run's output. `console.log`
+- **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from a host-load
+  sampler run outside the harness, whose timestamps carry it and whose log is not in `results/`. `console.log`
   gives the guest's times in UTC, an hour behind `host.txt`'s.
+- **Source hash.** `results/` was made at commit ed903c5 under source hash `10773f60…776e0aa5`. A later
+  commit, fba4887, changed only the text of `REASON.txt` files under `rejected/`. The source hash covers those
+  files, so from fba4887 on it is `dba33aa6…5cf103`.
 
 ### Earlier runs
 
@@ -330,15 +335,16 @@ git-ignored `results-quick/`.
 - **The rerun.** It ran unchanged from 13:25:47 to 13:26:05. It exited 0 with every check passed, and every run
   with 16 clients had 16 in flight at both ends.
 
-Other sessions' offline test suites may have run on the host beside the first quick. Nothing in its output
-records them.
+Offline tests of other measurements may have run on the same host beside the first quick. Nothing in its
+output records them.
 
 The first full run of this harness failed. It ran at commit 431d293 from 13:39:15 to 13:46:18 and exited 7. Its
 output is in `rejected/20261127-133915-guest-upgrade-restarted-postgres/`, with the reason in `REASON.txt`.
 - **What happened.** Job 1 finished. During Job 2, Ubuntu's `apt-daily-upgrade` timer in the guest started an
   unattended upgrade, and the upgrade restarted PostgreSQL. The bench failed on its next connection.
 - **What it left.** Stopping the VM cut the upgrade short, so the guest kept only part of it: the
-  `versions.txt` of each later run lists 30 of the 52 packages it planned as installed. No package was left
+  `versions.txt` of each later run lists at most 30 of the 52 packages it planned as installed. That count is
+  an upper bound: an entry of apt's history cut off before its `End-Date` counts as installed. No package was left
   half-configured. The next provisioning's `dpkg --audit` listed nothing, so its `dpkg --configure -a` had
   nothing to finish and wrote no provision note. The guest keeps that partial upgrade.
 - **Earlier figures.** The superseded run's Job 2 ran on the guest's packages from before that upgrade. Its
@@ -356,6 +362,10 @@ They have the same source hash as `results/`, since ed903c5 changed only this RE
     console's last line was the guard's reason: "PostgreSQL restarted during the run (or does not answer at its
     end)". Afterwards `dpkg --audit` listed nothing, and no package was in a state other than installed.
   - The output of both is kept outside the repository.
+
+Of these runs, the four quick runs not disturbed on purpose (both at 740bb20, the quick at 4237cf8 and the
+first guard test, whose restart came after its bench) failed the in-flight check twice. No output of the two
+that failed was kept (Checks, In flight).
 
 ### Job 1: where the Go startup differences come from
 
@@ -376,7 +386,11 @@ Differing replays of each recording's 25 (`per_recording`):
 | locked | 1, 3, 6, 0, 2, 5, 2, 2, 1, 1 | 0, 1, 1, 4, 3, 3, 2, 2, 0, 3 | 2, 0, 2, 2, 3, 4, 4, 1, 2, 2 | 2, 5, 1, 1, 2, 2, 0, 21, 1, 3 |
 
 - **Nearly every recording has a differing replay, in every arm.** The three intervals overlap, so this run does
-  not tell the arms apart by that share. It does not measure the observer's or the lock's effect on it.
+  not tell the arms apart by that share. The share sits near its ceiling: outside the clustered recordings
+  (below) about 10% of replays differ, and if each replay differed independently with that chance, about 0.93
+  of recordings with 25 replays would have one, in any arm. A difference between arms as large as 208 against
+  102 differing replays cannot show in that share. The replay counts are the comparison between arms worth
+  reading, and they are not tested for significance either.
 - **The counts of differing replays cluster by recording.** A few recordings have 21 to 25 differing replays,
   and the rest 0 to 6 each. In `runs.jsonl.gz`, the differing replays of each such recording sent one and the
   same alternative sequence of orders, with two exceptions (plain rec30: 24 of 25; locked rec37: 20 of 21).
@@ -387,8 +401,9 @@ Differing replays of each recording's 25 (`per_recording`):
   | observed | 3 | 71 | 97 in 37 |
   | locked | 1 | 21 | 81 in 39 |
 
-  So an arm's count of differing replays depends mostly on how many of its recordings caught a startup order
-  that its replays seldom repeat.
+  So the difference between the arms comes mostly from these clustered recordings, each of which caught a
+  startup order that its replays seldom repeat: they hold 117 differing replays in plain, 71 in observed and 21
+  in locked, while the other recordings hold 91, 97 and 81.
 - **Every difference the observer saw has a source.** No replay was labelled mixed or unattributed. In each
   differing connection of the observed and locked arms, the M or the generator state differs from the
   recording at P or at S, as Method's account says it must.
@@ -470,23 +485,23 @@ and 89 totals reads (`requests_file` in `vm/bench.py`, seed 20261124).
 - **The guest** (`versions.txt`, `console.log`):
   - `systemctl is-enabled` reported all three upgrade units masked, and `provision.sh` wrote no notes.
   - The one unattended upgrade listed is the one the failed run's VM stop cut short: started 2026-11-27 12:45:17
-    UTC, 52 packages planned, 30 installed.
+    UTC, 52 packages planned, at most 30 installed (above).
   - The guard's three readings were the same at the bench's start and end: boot id `0efffa3f…`, PostgreSQL
     started at 13:37:56 UTC, and dpkg's database with SHA-256 `ddd01f2c…`.
-- **Power and sleep** (`host.txt`): mains power at start and end, and no host sleep.
-  - The host was on battery when the run's turn came. The run started only after 300 s of continuous mains
-    power, from 14:32:50 to 14:37:51. That is from the power samples of the script that started `run.sh`, kept
-    in the scratch directory outside the run's output.
+- **Power and sleep** (`host.txt`): mains power at start and end, and no host sleep. The battery read 93% at
+  the start and 89% at the end, both times on AC and not charging.
+  - The host was on battery before the run. The run started only after 300 s of continuous mains power, from
+    14:32:50 to 14:37:51. That is from the power samples of a wrapper run outside the harness that started
+    `run.sh`, whose log is not in `results/`.
 - **Lima** (`host.txt`): no Lima machine other than this slice's was running at start or end.
 - **Census** (`host.txt`): the verdict was pass.
   - 33 samples, none failed.
   - 3 other virtual machines, all running at the start, and none new.
   - The others together used at most 0.113 core (14:38:02 to 14:38:18), against the 0.25 core limit, and 0.097
     core on average over 480 s.
-- **Swap**, from two readings of `sysctl vm.swapusage`, just before and just after the run, kept in the scratch
-  directory outside the run's output: 25,034.06 MiB used of 26,624.00 MiB before, and 25,002.06 MiB after.
-- **Host load**, from the coordinator's 15 s sampler of the load average. Its samples are kept in the
-  coordinator's scratch directory outside the run's output.
+- **Swap**, from two readings of `sysctl vm.swapusage` just before and just after the run, taken outside the
+  harness and not in `results/`: 25,034.06 MiB used of 26,624.00 MiB before, and 25,002.06 MiB after.
+- **Host load**, from a host-load sampler run outside the harness every 15 s, whose log is not in `results/`.
 
   | window | samples | 1-minute min | 1-minute median | 1-minute max |
   |---|---|---|---|---|
@@ -495,10 +510,13 @@ and 89 totals reads (`requests_file` in `vm/bench.py`, seed 20261124).
 
   - The run's first sample gives a 15-minute average of 4.89, and its highest 1-minute average came at 14:39:58,
     during Job 1.
-  - These figures include the run's own load. Its VM used, in each census interval:
-    - 1.08 to 1.18 cores during Job 1, up to 14:43:46;
-    - 1.43 to 1.51 cores during Job 2, from 14:43:47;
-    - 0.75 core in the last interval, 14:45:35 to 14:45:52, in which the bench finished.
+  - These figures include the run's own load. Its VM used, in the census intervals wholly inside each stretch
+    (`console.log` logs each round and arm as it ends):
+    - 1.11 to 1.18 cores during Job 1, which ended at 14:43:06;
+    - 1.09 and 1.18 cores during the one-client work of keyed-c1, 14:43:06 to 14:43:46;
+    - 1.43 to 1.51 cores during the 16-client arms, 14:43:46 to 14:45:43;
+    - 1.08 cores in the interval spanning the end of Job 1, and 0.75 core in the last interval, 14:45:35 to
+      14:45:52, in which the bench finished.
   - The census counts only the other virtual machines. These results cannot split the rest of the host's work
     from the run's own.
 
