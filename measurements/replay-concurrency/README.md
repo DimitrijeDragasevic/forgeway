@@ -300,9 +300,12 @@ commit ed903c5 with source hash `10773f60…776e0aa5`.
 - **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from a host-load
   sampler run outside the harness, whose timestamps carry it and whose log is not in `results/`. `console.log`
   gives the guest's times in UTC, an hour behind `host.txt`'s.
-- **Source hash.** `results/` was made at commit ed903c5 under source hash `10773f60…776e0aa5`. A later
-  commit, fba4887, changed only the text of `REASON.txt` files under `rejected/`. The source hash covers those
-  files, so from fba4887 on it is `dba33aa6…5cf103`.
+- **Source hash.** `results/` was made at commit ed903c5 under source hash `10773f60…776e0aa5`. Later commits
+  changed no measured behaviour. Among them, fba4887 changed only the text of `REASON.txt` files under
+  `rejected/`, and a later one made exit 6's searches run in the C locale (in `run.sh`, with two arms added to
+  `test/exits.sh`), which changes only the locale those searches run in. The source hash covers the
+  `REASON.txt` files, `run.sh` and `test/exits.sh`. `git log ed903c5..HEAD -- measurements/replay-concurrency` lists every commit since the final. The
+  source hash of the current tree therefore differs from the recorded one.
 
 ### Earlier runs
 
@@ -563,7 +566,9 @@ at any depth, is searched whole once decompressed, a `.tar.gz` with its member
 headers (owner and member names), and one that cannot be read (`tar -tzf`, or
 `gzip -t` for any other `.gz`) counts as naming them; `bench.py` writes its
 archive with no owner name. An archive inside an archive is not opened, and
-the bench writes none), and, in a full run, the census
+the bench writes none; the searches run in the C locale, since in a UTF-8
+locale the host's grep finds no match on a line after a byte that is not valid
+UTF-8, and every name is ASCII), and, in a full run, the census
 found no virtual machine that was not running at the start, no sample interval
 in which the other machines together passed its CPU limit, and no failed
 sample (exit 9; a quick run records the census and is not judged by it). When
@@ -599,7 +604,9 @@ census reads; `run.sh` refuses to start (exit 2) if any of the variables is
 set without `RC_TEST_VM`. It proves each exit status above against a control
 that differs only in that condition, that an accepted full run's
 `host.txt` names the commit and the hash, that a VM which `limactl list`
-names before it dies of SIGPIPE is found, not created again, and that a run
+names before it dies of SIGPIPE is found, not created again, that exit 6
+finds the local user after a byte that is not valid UTF-8 under a UTF-8
+locale, in a file and in a `.gz`, and that a run
 stopped by SIGTERM while a census sample is in progress leaves no process of
 that sample behind.
 

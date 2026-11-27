@@ -13,6 +13,7 @@ at the end, or the path to acceptance."""
 import hashlib
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -167,6 +168,7 @@ echo '{"kind":"config"}' >"$out/samples.jsonl"
 echo '{"kind":"end","failed_checks":0,"failed_copies":2,"missing_readings_total":3}' >>"$out/samples.jsonl"
 echo cap >"$out/pcap/a.txt"
 echo log >"$out/console/a.log"
+[[ -z ${SIM_LEAK:-} ]] || printf '%s\n' "$SIM_LEAK" >>"$out/console/a.log"  # as a guest's own output could
 echo none >"$out/conntrack-events.txt"
 echo measured >"$MF_SIM/phase"
 exit "${SIM_MEASURE_RC:-0}"
@@ -209,12 +211,12 @@ class RunSim(unittest.TestCase):
         (self.repo / "vm" / "__pycache__").mkdir()
         (self.repo / "vm" / "__pycache__" / "stale.pyc").write_text("untracked\n")
 
-    def run_sh(self, *args, **scenario):
+    def run_sh(self, *args, lang="C", **scenario):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
-               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C"}
+               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": lang}
         env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
         p = subprocess.run([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=120)
+                           stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120)
         self.out = p.stdout
         return p.returncode
 
@@ -341,6 +343,17 @@ class RunSim(unittest.TestCase):
         self.assert_rejected(rc, "measure.sh exited 1 (a failed check or an error)")
         self.assertTrue(self.out.endswith("[run] measure.sh counted 0 failed checks, 2 failed copies (no answer), "
                                           "3 missing diagnostic readings\n"), self.out)
+
+    def test_a_user_name_after_an_invalid_utf8_byte_rejects_the_run(self):
+        # The host's grep (BSD) finds no fixed-string match after a byte that is not UTF-8 when the locale is UTF-8,
+        # so the scan runs in the C locale. 0xe9 reaches the output as the guest's own bytes would.
+        name = pwd.getpwuid(os.getuid()).pw_name
+        rc = self.run_sh(lang="en_US.UTF-8", leak=f'{{"e":"caf\udce9"}} {name}')
+        self.assert_rejected(rc, "the output contains the local user name:")
+
+    def test_a_battery_id_after_an_invalid_utf8_byte_rejects_the_run(self):
+        rc = self.run_sh(lang="en_US.UTF-8", leak='{"e":"caf\udce9"} -InternalBattery-0 (id=4242)')
+        self.assert_rejected(rc, "the output contains the battery's id")
 
     def test_a_quick_run_notes_another_machine_and_keeps_its_output(self):
         rc = self.run_sh("--quick", other_running="sample")
