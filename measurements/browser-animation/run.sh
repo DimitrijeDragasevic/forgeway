@@ -3,7 +3,8 @@
 #   --quick   5 runs per page per variant, output in .quick-results/ (git-ignored)
 #   (none)    the full run: 100 runs per page per variant, output in results/ (committed)
 # There is no repeat mode: a later series is checked against results/ with harness/compare.js (README).
-# A run is accepted only when every step and every check passed and the host did not sleep during it; a full run
+# A run is accepted only when every step and every check passed, the host did not sleep during it, and its output
+# names no host user, host or home directory; a full run
 # also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at its end,
 # and when every one of those listings succeeded; and when the census of the Virtualization.framework virtual
 # machines on the host (../lib/vm-census.sh, at the start, with each sample and at the end) found no new one and the
@@ -124,11 +125,22 @@ mkdir -p "$STAGE"
 # host-power.txt.
 echo "$census0" > "$STAGE/.census"
 SAMPLER="" STARTED_VM="" MEASURE=""
+# end_group PID: ends the process group that the background job PID leads (started under set -m) and waits until no
+# process of it is left: TERM to the whole group, CONT (a group stopped by a signal acts on TERM only once continued),
+# wait for its leader, then for the rest of the group; what is still there after 5 s is killed.
+end_group() {
+  kill -TERM -- "-$1" 2>/dev/null || true; kill -CONT -- "-$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+  local i=0
+  while kill -0 -- "-$1" 2>/dev/null && [ $i -lt 60 ]; do
+    [ $i -ne 50 ] || kill -KILL -- "-$1" 2>/dev/null || true
+    sleep 0.1; i=$((i + 1))
+  done
+}
 cleanup() {
-  [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true
-  # the measure step runs in a process group of its own: end all of it, and wait until it has ended
-  # (CONT: a group stopped by a signal acts on TERM only once continued)
-  if [ -n "$MEASURE" ]; then kill -TERM -- "-$MEASURE" 2>/dev/null || true; kill -CONT -- "-$MEASURE" 2>/dev/null || true; wait "$MEASURE" 2>/dev/null || true; fi
+  # the sampler and the measure step each run in a process group of its own: end all of each
+  [ -z "$SAMPLER" ] || end_group "$SAMPLER"
+  [ -z "$MEASURE" ] || end_group "$MEASURE"
   if [ -n "$STARTED_VM" ]; then echo "stopping VM $VM"; limactl stop "$VM" || true; fi
   if [ -e "$STAGE" ] && [ ! -e "$JOURNAL" ]; then echo "run interrupted: output kept in $(keep_rejected interrupted)" >&2; fi
 }
@@ -173,13 +185,18 @@ census_sample() {
   fi
   printf '%s\n' "$c" >> "$1"
 }
+# The sampler runs in a process group of its own (set -m), so that end_group ends it together with a sample in
+# progress (the census helper and what it runs): killing the sampler's shell alone would leave that sample running
+# until it returned. Its stdin is /dev/null and its output goes to a file, so it never reads or writes the terminal.
+set -m
 ( while kill -0 $$ 2>/dev/null; do
     if l=$(limactl list --format '{{.Name}} {{.Status}}'); then echo "$(date '+%H:%M:%S') running: $(awk '$2 == "Running" {print $1}' <<<"$l" | paste -sd' ' -)"
     else echo "$(date '+%H:%M:%S') sample failed"; fi
     census_sample "$STAGE/.census"
     i=0; while [ $i -lt "$SAMPLE_S" ] && kill -0 $$ 2>/dev/null; do sleep 1; i=$((i + 1)); done
-  done ) > "$STAGE/.samples" 2>&1 &
+  done ) < /dev/null > "$STAGE/.samples" 2>&1 &
 SAMPLER=$!
+set +m
 
 set +e
 # The measure step runs in the background, in a process group of its own (set -m), and run.sh waits for it: bash acts
@@ -200,14 +217,14 @@ set -m
 MEASURE=$!
 set +m
 wait "$MEASURE"; status=$?
-kill -TERM -- "-$MEASURE" 2>/dev/null; MEASURE=   # the watcher
+end_group "$MEASURE"; MEASURE=   # the watcher
 # Everything the VM produced is copied out whatever the outcome, so a rejected run can be examined.
 limactl shell "$VM" -- bash -c "tar -C \"\$HOME/ba/res/$MODE\" -cf - ." | tar -C "$STAGE" -xf -
 copied=$?
 set -e
 
 # Host record. The VM is paused while the host sleeps, which changes timing-dependent results.
-kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; SAMPLER=
+end_group "$SAMPLER"; SAMPLER=
 END_TS=$(date '+%Y-%m-%d %H:%M:%S'); END_VMS=$(limactl list || echo "(limactl list failed)")
 end_listed=1; others_end=$(others_running) || { end_listed=; others_end=; }
 census_sample "$STAGE/.census"
@@ -234,7 +251,10 @@ if [ "$status" -ne 0 ]; then
   if grep -qs '^CHECK FAILED' "$STAGE/checks.txt"; then reasons+=(checks-failed); else reasons+=(step-failed); fi
 fi
 [ "$copied" -eq 0 ] || reasons+=(copy-failed)
-awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt" | grep -q . && reasons+=(host-slept)
+# Read whole, not piped into grep -q: under pipefail, grep -q leaving at its first line can kill awk with SIGPIPE while
+# it writes the rest, and the failed pipeline would then drop host-slept. A file that cannot be read counts as slept.
+slept=$(awk '/Sleep entries/{f=1;next} /end of list/{f=0} f' "$STAGE/host-power.txt") || slept="(host-power.txt not read)"
+[ -z "$slept" ] || reasons+=(host-slept)
 if [ "$MODE" = full ]; then
   seen=$(awk -v me="$VM" '{for (i = 3; i <= NF; i++) if ($i ~ /^mf-/ && $i != me) print $i}' "$STAGE/.samples" | sort -u | paste -sd' ' -)
   [ -z "$seen$others_end" ] || reasons+=(not-alone)
@@ -243,6 +263,37 @@ if [ "$MODE" = full ]; then
   for r in $("$CENSUS" reasons "$VM" "$STAGE/.census" || echo census-failed); do reasons+=("$r"); done
 fi
 rm -f "$STAGE/.samples" "$STAGE/.census" "$STAGE/.started-vm"
+# Leaks: results are committed, and must not name the host's user, machine or place, or a home directory (the VM's home
+# is /home/<host user>.guest). Every staged text file is searched for fixed strings: 1 the host user name, 2 the host's
+# LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name (readlink /etc/localtime, after zoneinfo/) and
+# its city on its own, also with spaces for underscores; 1, 2 and 5 ignoring case. A zone that names no place (no "/",
+# or under Etc/, such as UTC) gives no pattern 5: the outputs say UTC on purpose. A hit rejects the run (leak) and is
+# listed by file and pattern number only, never by the text it matched. A pattern that cannot be read, or a search
+# that fails, rejects it as leak-check-failed: a check that did not run shows nothing.
+leak_found='' leak_failed='' leak_hits='' pats=()
+leak_add() { if [ -n "$2" ]; then pats+=("$1 $2"); else echo "leak check: pattern $1 could not be read" >&2; leak_failed=1; fi; }
+leak_add 1 "$(id -un 2>/dev/null)"
+leak_add 2 "$(scutil --get LocalHostName 2>/dev/null)"
+leak_add 3 /Users/
+leak_add 4 /home/
+zone=$(readlink /etc/localtime 2>/dev/null) && zone=${zone#*zoneinfo/} || zone=''
+case "$zone" in
+  '') leak_add 5 '' ;;                    # unreadable
+  Etc/*) ;;                               # no place
+  */*) city=${zone##*/}; leak_add 5 "$zone"; leak_add 5 "$city"; [ "${city//_/ }" = "$city" ] || leak_add 5 "${city//_/ }" ;;
+  *) ;;                                   # UTC, GMT: no place
+esac
+for e in "${pats[@]}"; do
+  n=${e%% *} p=${e#* }
+  case $n in 3|4) opt=-rIlF ;; *) opt=-rIliF ;; esac
+  r=0; hits=$(cd "$STAGE" && grep "$opt" -e "$p" -- .) || r=$?
+  if [ "$r" -gt 1 ]; then echo "leak check: the search for pattern $n failed" >&2; leak_failed=1; continue; fi
+  while IFS= read -r f; do [ -z "$f" ] || leak_hits+="leak: ${f#./} holds pattern $n"$'\n'; done <<<"$hits"
+done
+# one line per file and pattern: the zone name and its city may both hit one file
+if [ -n "$leak_hits" ]; then sort -u <<<"${leak_hits%$'\n'}" >&2; leak_found=1; fi
+[ -z "$leak_found" ] || reasons+=(leak)
+[ -z "$leak_failed" ] || reasons+=(leak-check-failed)
 # An acceptance or replacement started by someone else during this run: this run is not accepted over it.
 [ ! -e "$JOURNAL" ] && [ ! -e "$OLD" ] || reasons+=(replacement-in-progress)
 if [ ${#reasons[@]} -gt 0 ]; then

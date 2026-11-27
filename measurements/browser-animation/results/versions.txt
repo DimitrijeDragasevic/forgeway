@@ -1,0 +1,13 @@
+date: 2026-11-27T00:47:25Z
+uname: Linux 6.8.0-147-generic aarch64
+os: Ubuntu 24.04.5 LTS
+cpus: 4  memory_mb: 3904  system time zone: UTC offset +0100 (the zone's name is not recorded; every browser context sets UTC)
+node: v22.11.0
+playwright: 1.65.1
+browser: ~/pw-browsers/chromium_headless_shell-1255/chrome-headless-shell-linux-arm64/chrome-headless-shell (its version, as each run's browser reports it, is in summary.json under build)
+sources hash: 42d8d7d2225cb41b1fdfa27108ddee9269d4263b69bcd10d556fdd9c047c4ac1
+runs per cell: 100  concurrency: 1
+constants: fixed epoch 2026-01-01T12:00:00.000Z, frame 16 ms, navigation 1024 virtual ms with no frame, 40 frames then the capture frame, flags --deterministic-mode
+variant unstepped: beginFrame without frameTimeTicks: Chromium takes each frame's time from its own clock (the control)
+variant init: frameTimeTicks stepped from the navigation's first lifecycle event: frame k at init + k × 16 ms, where init is the timestamp of the Page.lifecycleEvent "init" of the navigation (this build emits no "commit" event)
+variant base: frameTimeTicks stepped from the virtual-time base: frame k at base + 1024 + k × 16 ms, the virtual time at which it is issued (the anchor slice browser-determinism uses)

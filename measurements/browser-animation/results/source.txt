@@ -1,0 +1,4 @@
+commit: d247a7fe9b85a219ee6a6eaee8b1a3c09426902c
+uncommitted changes in site harness test vm run.sh ../lib/vm-census.sh: none
+sources hash (SHA-256 of the SHA-256 list of the 21 files git lists in site harness test vm, and run.sh): 42d8d7d2225cb41b1fdfa27108ddee9269d4263b69bcd10d556fdd9c047c4ac1
+vm census helper (../lib/vm-census.sh, not in the sources hash): SHA-256 389e3222da4c5444027526b700436f2aa0fc48f3b1e152bfaffef98abe03cfdd

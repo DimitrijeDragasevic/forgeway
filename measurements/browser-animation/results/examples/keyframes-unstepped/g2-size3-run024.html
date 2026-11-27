@@ -1,0 +1,20 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>keyframes</title>
+<style>
+/* CSS @keyframes animations only: no script, no timer, no web font. The page's pixels at a given moment depend on
+   the animations' time alone. Four properties: transform and opacity (which Chromium can run on the compositor) and
+   left and background-color (which it runs on the main thread). still.html is this page with the animations removed. */
+body{margin:0;padding:24px;font:18px monospace;background:#fff}
+.box{position:absolute;left:0;width:60px;height:60px;border-radius:8px}
+#slide{top:80px;background:#35e;animation:slide 2s linear infinite}
+#fade{top:180px;left:100px;background:#3a5;animation:fade 1.5s ease-in-out infinite alternate}
+#move{top:280px;background:#e55;animation:move 3s linear infinite}
+#tint{top:380px;left:100px;background:#888;animation:tint 2.5s steps(10) infinite}
+@keyframes slide{from{transform:translateX(0)}to{transform:translateX(600px)}}
+@keyframes fade{from{opacity:1}to{opacity:.1}}
+@keyframes move{from{left:0}to{left:600px}}
+@keyframes tint{from{background-color:#888}to{background-color:#fc0}}
+</style></head><body>
+<div>keyframes</div>
+<div class="box" id="slide"></div><div class="box" id="fade"></div><div class="box" id="move"></div><div class="box" id="tint"></div>
+
+</body></html>
