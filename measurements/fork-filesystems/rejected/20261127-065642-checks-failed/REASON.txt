@@ -1,0 +1,12 @@
+Rejected full run of 2026-11-27, 06:56:42 to 07:27:07 host time, at commit 6c35de4.
+The files beside this one are the run's output exactly as run.sh wrote it into results/; they were moved here unchanged.
+
+Reason: the bench exited 1 because one check failed.
+  checks.txt:1  CHECK FAILED: a zfs control difference of 589824 bytes is above its bound 131072
+  raw.csv:412   pgbench-1gb,zfs128k_source,control,2,,alloc_control_bytes,-589824,...
+The second of the two readings with nothing in between (u0, u0b) of the zfs128k baseline's second repetition
+was 589,824 bytes lower than the first; the same difference shows in zfsused (raw.csv:413), with pool_other 0
+(raw.csv:414). The other 19 ZFS control pairs lie between -110,592 and +32,768 bytes.
+
+Every other check passed. The run itself was valid: mains power throughout, no host sleep, the census passed
+(host.txt), the code in the VM unchanged. Its figures are not results, since the run failed its checks.

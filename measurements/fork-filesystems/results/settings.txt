@@ -1,0 +1,12 @@
+/mnt/ff-xfs: xfs, mount options rw,noatime,attr2,inode64,logbufs=8,logbsize=32k,noquota, bsize=4096 blocks=6291456 reflink=1 rmapbt=0
+/mnt/ff-wal: xfs, mount options rw,noatime,attr2,inode64,logbufs=8,logbsize=32k,noquota, bsize=4096 blocks=4194304 reflink=1 rmapbt=0
+/mnt/ff-btrfs: btrfs, mount options rw,noatime,max_inline=0,discard=async,space_cache=v2,subvolid=5,subvol=/, data=single metadata=single system=single
+pool mfff: health=ONLINE ashift=12 cachefile=none
+dataset mfff: mountpoint=/mnt/ff-zfs mounted=yes recordsize=131072 compression=off atime=off sync=standard logbias=latency primarycache=all copies=1 redundant_metadata=all dedup=off checksum=on xattr=on
+zfs module parameters: zfs_arc_max=1073741824 zfs_bclone_enabled=0 zfs_txg_timeout=5
+configuration xfs: XFS, block size 4096, a copy by cp -a --reflink=always
+configuration zfs8k: ZFS, recordsize 8192 on the source's dataset and on the clone
+configuration zfs128k: ZFS, recordsize 131072 on the source's dataset and on the clone
+configuration btrfs_snap: Btrfs, a snapshot of the source's subvolume
+configuration btrfs_reflink: Btrfs, a copy by cp -a --reflink=always of the source's subvolume
+write test: pgbench -n -c 4 -j 4 -t 30000 (30000 transactions per client, 120000 in all), the same in every unit; stopped and the unit failed at 180 s

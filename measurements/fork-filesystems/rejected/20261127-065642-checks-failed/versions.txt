@@ -1,0 +1,36 @@
+$ uname -srm
+Linux 6.8.0-147-generic aarch64
+$ sh -c lscpu | grep -E 'Model name|^CPU\(s\)'
+CPU(s):                                  4
+Model name:                              -
+$ sh -c free -b | sed -n 2p
+Mem:      4093935616   460070912  3553271808     1073152   233197568  3633864704
+$ /usr/lib/postgresql/18/bin/postgres --version
+postgres (PostgreSQL) 18.7 (Ubuntu 18.7-1.pgdg24.04+5)
+$ /usr/lib/postgresql/18/bin/pgbench --version
+pgbench (PostgreSQL) 18.7 (Ubuntu 18.7-1.pgdg24.04+5)
+$ mkfs.xfs -V
+mkfs.xfs version 6.6.0
+$ zfs version
+zfs-2.2.2-0ubuntu9.5
+zfs-kmod-2.2.2-0ubuntu9.5
+$ mkfs.btrfs --version
+mkfs.btrfs, part of btrfs-progs v6.6.3
+$ cp --version
+cp (GNU coreutils) 9.4
+Copyright (C) 2023 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Torbjörn Granlund, David MacKenzie, and Jim Meyering.
+$ python3 --version
+Python 3.12.3
+$ findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/ff-xfs
+/dev/vdb xfs    rw,noatime,attr2,inode64,logbufs=8,logbsize=32k,noquota
+$ findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/ff-wal
+/dev/vdc xfs    rw,noatime,attr2,inode64,logbufs=8,logbsize=32k,noquota
+$ findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/ff-zfs
+mfff   zfs    rw,noatime,xattr,noacl,casesensitive
+$ findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/ff-btrfs
+/dev/vde btrfs  rw,noatime,max_inline=0,discard=async,space_cache=v2,subvolid=5,subvol=/

@@ -154,8 +154,10 @@ class FakePool:
             return ok(f"freeing\t{self.freeing.pop(0) if len(self.freeing) > 1 else self.freeing[0]}\n")
         if args[:2] == ["zpool", "get"]:
             return ok("allocated\t1200000000\n")
+        if args == ["zfs", "list", "-Hp", "-o", "name,used", "-d", "1", "-t", "filesystem", "mfff"]:
+            return ok("mfff\t1150000000\nmfff/src\t1100000000\nmfff/fork\t40000000\n")
         if args[:2] == ["zfs", "get"]:
-            return ok("used\t1150000000\n" if args[-2] == "used" else "used\t5\nwritten\t7\n")
+            return ok("used\t5\nwritten\t7\n")
         raise AssertionError(args)
 
     def sleep(self, s):
@@ -182,8 +184,9 @@ class Zfs(unittest.TestCase):
             p.make().settle()
         self.assertGreater(p.t, fs.FREEING_LIMIT_S)
 
-    def test_reading_is_pool_allocated_root_used_and_the_rest(self):
-        self.assertEqual(FakePool().make().read(), {"alloc": 1200000000, "zfsused": 1150000000, "pool_other": 50000000})
+    def test_reading_is_pool_allocated_and_the_roots_and_its_childrens_used(self):
+        self.assertEqual(FakePool().make().read(), {"alloc": 1200000000, "zfsused": 1150000000, "ds": 1140000000,
+                                                    "pool_meta": 10000000, "pool_other": 50000000})
 
     def test_props_reads_numbers(self):
         self.assertEqual(FakePool().make().props("mfff/fork", ["used", "written"]), {"used": 5, "written": 7})

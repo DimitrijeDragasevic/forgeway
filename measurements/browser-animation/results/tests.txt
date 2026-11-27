@@ -1,0 +1,72 @@
+== test/checks.js
+ok: a correct quick series passes every check
+ok: a correct full series of 100 runs per cell passes every check
+ok: a full run with fewer than 100 runs per cell fails
+ok: a cell missing a run fails
+ok: a cell not part of the series fails
+ok: a page without its unstepped control fails
+ok: an unstepped control whose every run failed fails
+ok: one failed run in a cell of 5 is within the limit
+ok: two failed runs in a cell of 5 fail
+ok: the failure limit is max(1, 5% of the runs)
+ok: a correct series' browser version is the one its runs report
+ok: runs that launched two browser versions fail
+ok: a series of two browser versions has no browser version
+ok: a successful run without a browser version fails
+ok: a failed run without a browser version leaves the series its version
+ok: two runs that report the same session (boot, pid and start time) fail
+ok: a successful run without a session fails
+ok: a cell whose outcomes all come from one session fails
+ok: the single-session cell is caught without any duplicate session
+ok: a cell whose every run came from one process fails
+ok: runs that share a pid but have different start times count as separate sessions
+ok: the same pid and start time in different boots count as separate sessions
+ok: an init-variant run stepped from the virtual-time base instead of the init event fails
+ok: an init-variant run off by one step (frame k at init + (k-1) × 16) fails
+ok: an init-variant run whose capture frame alone is off fails
+ok: a successful init-variant run without an init timestamp fails
+ok: a base-variant run stepped from the init event fails
+ok: an unstepped run that sends frameTimeTicks fails
+ok: a run with a frame missing fails
+ok: a failed run is not judged on its frames
+ok: checks.txt reports each init cell's init − base over its successful runs, and an unusual value fails nothing
+ok: an init − base that rounds to zero from below is reported as 0.000, not as a value of its own
+ok: a still page with two screenshots in one variant fails
+ok: a still page with two serialised pages in one variant fails
+ok: an animated page may vary: that is the measurement, not a failed check
+ok: summary.json holds the digests, runs and sessions of every group, a failed run as a group of its own
+ok: the start time is field 22 of /proc/<pid>/stat, counted after the last ")" of the command name
+ok: procSession keys a process by boot, pid and start time: a reused pid with a later start is another session
+checks tests: 38 passed
+== test/run-one.js
+ok: unstepped sends no frameTimeTicks; init sends init + k × 16; base sends base + 1024 + k × 16; each record passes the anchor check
+ok: a base-variant frame names the virtual time at which it is issued
+ok: every variant sends the same budgets and frames at the same virtual times; only frameTimeTicks differ
+ok: no frame before the navigation's 64 budgets; then one 16 ms budget before each of 41 frames, the last with the screenshot
+ok: virtual time starts paused at the fixed epoch, in the fixed browser context
+ok: the init event and lifecycle are taken from the navigation's own loader and main frame, not from load, an earlier loader or a subframe
+ok: an init-variant run without the navigation's init fails before any frame, naming the events seen, and closes the browser
+ok: without the init event, the unstepped and base variants still run
+ok: the session and the browser version are read from the launched process; the screenshot and page are saved with the hashes recorded; browser and server closed
+ok: a page with the wrong title fails the run before any frame
+ok: a browser that reports no version fails the run before the navigation, and is closed
+ok: a page not loaded after the navigation budgets fails the run
+run-one tests: 12 passed
+== test/analyze-compare.js
+ok: analyze: a correct series exits 0 and writes the digests of every group, the table, the checks and the examples
+ok: analyze: a cell whose runs all came from one browser process exits 1 with the failed check
+ok: analyze: a control whose every run is distinct is a tie against each stepped variant, not a match or a difference
+ok: analyze: a stepped variant with two groups of the largest size is a tie against the control
+ok: analyze: runs of two browser versions record no browser version (a --browser argument is ignored), fail the check, and compare refuses the series
+ok: analyze: a series without its sources hash, or with one that is not a SHA-256, is not summarised
+ok: compare: two series of different boots with the same digests say so, and that the comparison is across boots
+ok: compare: two series in one boot of the VM, in different processes, are compared and said not to be across boots
+ok: compare: a different digest is reported per cell and signal, as a finding
+ok: compare: a tie for the largest group is reported as a tie, not as the same or a different digest
+ok: compare: two series of different sources (as a changed constant would make them) are refused, nothing written
+ok: compare: two series of different Playwright and browser builds are refused, nothing written
+ok: compare: a series that does not record its build is refused, nothing written
+ok: compare: two series that share a browser session are refused, nothing written
+ok: compare: two series with different run counts are refused, nothing written
+analyze and compare tests: 15 passed
+failures: 0

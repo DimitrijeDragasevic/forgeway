@@ -232,7 +232,8 @@ class Bench:
             C.check_maintenance(servers, f"before reading {at}, try {i}")
             # The measured filesystem only. The WAL filesystem is not waited for: PostgreSQL's background writer keeps
             # open the removed segment it last wrote to until it writes into another one, which an idle server may
-            # never do (database-fork saw it), so a wait would stop the run (check.py UNGATED says what that waives).
+            # never do (database-fork saw it), so a wait would stop the run (check.py NEGATIVE_OK says what that
+            # waives).
             C.wait_released(cfg.mnt)
         try:
             return fs.stable_reading(cfg.fsobj, self.wal, before, log=log)
@@ -443,6 +444,9 @@ class Bench:
         delta_rows(R, method, exp, rep, "freed_on_drop", u2, u1, "allocation released by dropping the fork")
         R(method, exp, rep, "left_after_drop_bytes", u2["alloc"] - u0["alloc"], "bytes",
           "allocated after the drop less before the fork: what the source's own writes (checkpoints) left")
+        if "ds" in u0:
+            R(method, exp, rep, "ds_left_after_drop_bytes", u2["ds"] - u0["ds"], "bytes",
+              "the datasets' used after the drop less before the fork, the pool's own metadata left out")
         R(method, exp, rep, "fork_files_left", self.left_after_drop(cfg, f), "count",
           "the fork's files, data directory or clone and snapshot, and WAL directory still present after the drop")
 

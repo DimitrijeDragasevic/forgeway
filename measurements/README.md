@@ -12,10 +12,11 @@ Results of the measurement slices of [the plan](../docs/plans/fork-replay-measur
 | [real-app stage C](#real-app-stage-c-record-and-replay) | merged |
 | [real-app stage D](#real-app-stage-d-pages-in-the-browser-modes) | merged |
 | database-fork | not yet merged |
-| [browser-animation](browser-animation/README.md) | harness merged, not yet run |
-| [restore-network](restore-network/README.md) | harness merged, not yet run |
+| [browser-animation](browser-animation/README.md) | merged; one full run (2026-11-27); the commit question is unanswered |
+| [restore-network](restore-network/README.md) | merged; results in its README |
 | [replay-concurrency](replay-concurrency/README.md) | harness merged, not yet run |
-| [fork-filesystems](fork-filesystems/README.md) | harness merged, not yet run |
+| [restore-load](restore-load/README.md) | merged; results in its README |
+| [fork-filesystems](fork-filesystems/README.md) | merged; results in its README |
 
 ## compute-fork
 
