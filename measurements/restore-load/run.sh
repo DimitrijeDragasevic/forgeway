@@ -753,13 +753,15 @@ for f in samples.jsonl summary.json summary.md first-answer-vs-load.svg vcpu-wai
   limactl copy "$VM:$GUEST_OUT/$f" "$STAGE/$f" || { echo "[run] $f is missing in the VM" >&2; rc=1; }
 done
 # The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's) nor carry the battery's id.
-if grep -rqiF "$(id -un)" "$STAGE"; then
+# VM's user after the host's) nor carry the battery's id. The greps run in the C
+# locale: the host's grep finds no match after a byte that is not UTF-8 in a
+# UTF-8 locale, and every pattern is ASCII.
+if LC_ALL=C grep -rqiF "$(id -un)" "$STAGE"; then
   echo "[run] the output contains the local user name:" >&2
-  grep -rliF "$(id -un)" "$STAGE" >&2
+  LC_ALL=C grep -rliF "$(id -un)" "$STAGE" >&2
   rc=1
 fi
-if grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
+if LC_ALL=C grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
   echo "[run] the output contains the battery's id" >&2
   rc=1
 fi

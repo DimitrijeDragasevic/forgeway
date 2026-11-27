@@ -253,7 +253,7 @@ It takes a sample:
 - `measure.sh` or `summarize.py` exits non-zero (a failed check);
 - `pmset -g log` shows a host sleep, or cannot be read;
 - an output is missing;
-- the output names the local user or the battery.
+- the output names the local user or the battery (the scan runs in the C locale, so a byte that is not UTF-8 before the name does not hide it).
 
 A full run is also rejected when any of the following happens; a quick run only notes it:
 

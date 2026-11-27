@@ -505,12 +505,12 @@ class Sim(unittest.TestCase):
         p = self.sim / "vms" / name
         return p.read_text().strip() if p.exists() else None
 
-    def run_sh(self, *args, timeout=600, term_ignored=False, **scenario):
+    def run_sh(self, *args, timeout=600, term_ignored=False, lang="C", **scenario):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
-               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C", "ORDER_SEED": str(SEED)}
+               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": lang, "ORDER_SEED": str(SEED)}
         env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
         p = subprocess.Popen([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                             stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True,
                              preexec_fn=with_term_ignored if term_ignored else as_from_a_terminal)
         (self.sim / "runpid").write_text(f"{p.pid}\n")
         try:
@@ -735,6 +735,13 @@ class Rejections(Sim):
 
     def test_output_naming_the_local_user_rejects_the_run(self):
         rc = self.run_sh(leak=f"home of {pwd.getpwuid(os.getuid()).pw_name}")
+        self.assert_rejected(rc, "the output contains the local user name:")
+
+    def test_a_user_name_after_an_invalid_utf8_byte_rejects_the_run(self):
+        # The host's grep (BSD) finds no fixed-string match after a byte that is not UTF-8 when the locale is UTF-8,
+        # so the scan runs in the C locale. 0xe9 reaches the output as the guest's own bytes would.
+        name = pwd.getpwuid(os.getuid()).pw_name
+        rc = self.run_sh(lang="en_US.UTF-8", leak=f'{{"e":"caf\udce9"}} {name}')
         self.assert_rejected(rc, "the output contains the local user name:")
 
     def test_output_holding_the_battery_id_rejects_the_run(self):
