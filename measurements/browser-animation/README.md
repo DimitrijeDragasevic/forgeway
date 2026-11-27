@@ -62,7 +62,7 @@ It also reports, for each page and stepped variant, the largest group of each si
 - Every successful run has a session; no two runs share one; every cell's successful runs come from at least 2 sessions.
 - Every successful run reports a browser version, and all report the same one.
 - Every successful run sent 41 frames numbered 1 to 41, each with the `frameTimeTicks` its variant defines (none for `unstepped`), and a successful `init` run has an `init` timestamp.
-- For each `init` cell, a `check ok:` line reports init − base over its successful runs. It is recorded, not limited: no value fails it.
+- For each `init` cell, a `check ok:` line reports init − base over its successful runs, in milliseconds to three decimals (a difference that rounds to zero is `0.000`, from either side). It is recorded, not limited: no value fails it.
 - Each variant of the `still` page gives one screenshot and one serialised page. A difference in `keyframes` is the measurement, not a failed check.
 
 ## Outputs

@@ -114,6 +114,12 @@ pass("a correct series' browser version is the one its runs report");
   assert.ok(lines.includes('check ok: still|init: init − base (ms), reported, not limited: 2.500 in 4 runs'), lines.join('\n'));
   assert.ok(!lines.some(l => /\|(unstepped|base): init − base/.test(l)));
   pass("checks.txt reports each init cell's init − base over its successful runs, and an unusual value fails nothing"); }
+// a difference a rounding error away from zero, on either side, is one value: 0.000, never -0.000
+{ const s = M.series(5); const cell = cellOf(s, 'keyframes', 'init');
+  cell.forEach((r, i) => { r.initMs = r.baseMs + (i % 2 ? 1e-10 : -1e-10); r.frames = r.frames.map(f => ({ ...f, ticks: r.initMs + f.k * 16 })); });
+  const lines = check(s);
+  assert.ok(lines.includes('check ok: keyframes|init: init − base (ms), reported, not limited: 0.000 in 5 runs'), lines.join('\n'));
+  pass('an init − base that rounds to zero from below is reported as 0.000, not as a value of its own'); }
 
 // --- the still page
 { const s = M.series(5); cellOf(s, 'still', 'base')[3].shot = M.sha('other png');

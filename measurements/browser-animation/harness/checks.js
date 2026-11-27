@@ -59,7 +59,9 @@ function anchorProblem(r) {
 // Values and their run counts, the most frequent first.
 const tally = vals => { const m = new Map(); for (const v of vals) m.set(v, (m.get(v) || 0) + 1); return [...m.entries()].map(([value, n]) => ({ value, runs: n })).sort((a, b) => b.runs - a.runs); };
 // Each run's init event minus the virtual-time base in ms, to 3 decimals ('none' without an init event), tallied.
-const initOffsets = runs => tally(runs.map(r => (typeof r.initMs === 'number' && typeof r.baseMs === 'number' ? (r.initMs - r.baseMs).toFixed(3) : 'none')));
+// to 3 decimals; a difference that rounds to zero from below is 0.000 too (toFixed keeps the sign: -0.000)
+const ms3 = x => (Math.abs(x) < 0.0005 ? 0 : x).toFixed(3);
+const initOffsets = runs => tally(runs.map(r => (typeof r.initMs === 'number' && typeof r.baseMs === 'number' ? ms3(r.initMs - r.baseMs) : 'none')));
 
 // The distinct browser versions the successful runs report (lib.js runOne reads each from the browser it launched).
 const browserVersions = records => [...new Set(records.filter(r => ok(r) && r.browser).map(r => r.browser))].sort();
