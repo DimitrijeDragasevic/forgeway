@@ -47,7 +47,7 @@ if [ -n "$FAKE" ]; then
   DEST="$FAKE/$(basename "$DEST")"
 else
   vms=$(limactl list -q 2>/dev/null || true)
-  if ! printf '%s\n' "$vms" | grep -qx "$VM"; then
+  if ! grep -qx "$VM" <<<"$vms"; then
     limactl create --name="$VM" --vm-type=vz --cpus=4 --memory=4 --disk=20 \
       --mount-none --plain --tty=false template://ubuntu-26.04
   fi
