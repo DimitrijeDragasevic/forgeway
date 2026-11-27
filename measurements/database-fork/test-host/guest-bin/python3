@@ -1,6 +1,7 @@
 #!/bin/bash
-# Stand-in for the guest benchmark (python3 ~/mf/bench.py OUT SPEC [flags]) in test.sh's full-run proofs: records
-# its arguments (home directory as ~), runs MF_STUB_GUEST_S seconds and exits MF_STUB_GUEST_RC.
+# Stand-in for the guest benchmark (python3 ~/mf/bench.py OUT SPEC [flags]) and guest/sysguard.py in test.sh's
+# full-run proofs. The benchmark records its arguments (home directory as ~), runs MF_STUB_GUEST_S seconds and exits
+# MF_STUB_GUEST_RC.
 # MF_STUB_PLANT=1 writes into the output, one file each: the host user name (p1.txt), the guest's (p1-guest.txt, as
 # limactl's stand-in answers it), the host's LocalHostName in lower case (p2.txt), a /Users/ path after a NUL byte
 # (p3.txt), a /home/ path (p4.txt), the host's time zone (p5-zone.txt) and its city part alone (p5-city.txt), and the
@@ -8,6 +9,17 @@
 # MF_STUB_STEPS step lines (0 by default); MF_STUB_NO_CLOCK=1 leaves the file out. MF_STUB_OOM_KILLS=N writes a raw.csv
 # whose run records N kernel oom-kills (no raw.csv without it).
 set -u
+# guest/sysguard.py: snap FILE writes a stand-in snapshot; start FILE names MF_STUB_PKG_PROC as an apt or dpkg process
+# running; compare A B prints MF_STUB_SYS_CHANGE as a change (exit 1 each), and passes otherwise
+case ${1:-} in */sysguard.py)
+  case $2 in
+    snap) echo '{"stub": true}' > "$3" ;;
+    start) [ -z "${MF_STUB_PKG_PROC:-}" ] || { echo "an apt or dpkg process is running at the start: $MF_STUB_PKG_PROC"; exit 1; } ;;
+    compare) [ -f "$3" ] && [ -f "$4" ] || { echo "a snapshot could not be read"; exit 1; }
+      [ -z "${MF_STUB_SYS_CHANGE:-}" ] || { echo "$MF_STUB_SYS_CHANGE"; exit 1; } ;;
+  esac
+  exit 0 ;;
+esac
 OUT=$2
 mkdir -p "$OUT"
 for a in "${@:2}"; do case $a in "$HOME"*) a="~${a#"$HOME"}" ;; esac; echo "$a"; done > "$OUT/argv.txt"

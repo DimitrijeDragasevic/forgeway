@@ -16,6 +16,7 @@ import urllib.request
 import psycopg
 
 import common as C
+import sysguard
 from common import Fatal, Server, Target, log, mono_ns, ms, run, sudo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -460,11 +461,22 @@ class NeonEnv:
         src.driver.close()
         self.drop(src)
 
+    def stack(self):
+        """Start time of each of the stack's own running containers (pageserver, safekeepers, storage broker; the
+        computes the run makes and removes are named mfneon_c_*). Its services restart on their own (restart: always),
+        so a service that crashed and came back is seen only here: run_subject compares this at the end with its
+        value after the golden copy was made."""
+        got = sysguard.containers()
+        if got is None:
+            raise C.Stop("neon: docker could not list the stack's containers")
+        return {n: t for n, t in got.items() if n.startswith(PROJECT + "-")}
+
     def run_subject(self, b):
         try:
             ms_ = self.up(b)
             log(f"{b.subject}: neon golden")
             self.load_golden(b, ms_)
+            stack = self.stack()
             R = self.p["reps"]
             for r in range(1, R + 1):
                 for u in (["neon_source", "neon"] if r % 2 else ["neon", "neon_source"]):
@@ -491,6 +503,9 @@ class NeonEnv:
                 for mode in ("fan_running", "fan_stopped", "chain")[r % 3:] + ("fan_running", "fan_stopped", "chain")[:r % 3]:
                     log(f"{b.subject}: neon series {mode} {r}/{R}")
                     self.series(b, mode, r)
+            changed = sysguard.compare_containers(stack, self.stack())
+            if changed:
+                raise C.Stop("neon stack: " + "; ".join(changed))
         finally:
             self.down()
 

@@ -28,6 +28,20 @@ bad() { echo "FAIL $*"; FAIL=1; }
 python3 "$HERE/guest/check.py" --selftest >/dev/null && ok "check.py: every rule fails on its bad case" || bad "check.py --selftest"
 GU=$(python3 -B "$HERE/test-host/guest_units.py" "$HERE/guest" 2>/dev/null) || FAIL=1
 echo "$GU" | grep -E '^(ok|MISS)'; echo "$GU" | grep -q '^MISS' && FAIL=1
+# run.sh's guest-side wait for no apt or dpkg process, taken out of run.sh and run against a stand-in ps (and a sleep
+# that returns at once); on a real Ubuntu guest unattended-upgrades.service keeps its shutdown helper running, also
+# named unattended-upgr, and a wait that counted it would refuse every run after 15 min
+WAIT=$(sed -n "/: wait-apt-quiet/,/' < \/dev\/null/p" "$HERE/run.sh" | sed "1s/.*bash -c '//; \$s/' < \/dev\/null.*//")
+WB=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-wait.XXXXXX")
+printf '#!/bin/sh\nprintf "%%b" "$MF_PS"\n' > "$WB/ps"; printf '#!/bin/sh\n' > "$WB/sleep"; chmod +x "$WB/ps" "$WB/sleep"
+wait_rc() { MF_PS=$1 PATH="$WB:$PATH" bash -c "$WAIT" >/dev/null 2>&1; echo $?; }
+HELPER='unattended-upgr  /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal\nsystemd         /sbin/init\n'
+[ -n "$WAIT" ] && [ "$(wait_rc "$HELPER")" = 0 ] &&
+  ok "apt wait: the always-running unattended-upgrade-shutdown helper is not waited for" || bad "apt wait: the shutdown helper is waited for, or the wait was not found in run.sh"
+[ "$(wait_rc "${HELPER}unattended-upgr  /usr/bin/python3 /usr/bin/unattended-upgrade\n")" = 1 ] &&
+  [ "$(wait_rc 'dpkg            /usr/bin/dpkg --configure -a\n')" = 1 ] &&
+  ok "apt wait: a running upgrade or dpkg makes it time out" || bad "apt wait: a running upgrade or dpkg did not make it time out"
+rm -rf "$WB"
 
 # ---- 2
 FP=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-fullpath.XXXXXX")
@@ -75,6 +89,22 @@ full refuse-listing-failed-at-start 4 MF_STUB_LIST_FAIL_AT=1 -- --sizes 1gb --no
 full refuse-vm-not-plain 4 MF_STUB_PLAIN=false -- --sizes 1gb --no-dump && { has "refusing to run: mf-database-fork was made without Lima's plain mode"; vm_untouched; }
 full refuse-quick-vm-not-plain 4 MF_STUB_PLAIN=false -- --quick --sizes 1gb --no-dump && { has "refusing to run: mf-database-fork was made without Lima's plain mode" "a quick run refuses it too"; vm_untouched; }
 nothing_measured() { [ ! -e "$FP/stub/home/mf-out" ] && ok "$CASE: nothing was measured" || bad "$CASE: the guest run was started"; }
+# Ubuntu's automatic upgrades (README.md "Guest system"): refused before any subject when a unit is not masked or dpkg
+# reports unfinished packages, and before a subject when an apt or dpkg process runs; a changed guest system rejects
+full refuse-upgrades-not-masked 4 MF_STUB_UNMASKED=apt-daily-upgrade.timer -- --sizes 1gb --no-dump &&
+  { has "refusing to run: apt-daily-upgrade.timer is 'static' in the VM, not masked"; nothing_measured; sentinel; }
+full refuse-apt-busy 4 MF_STUB_APT_BUSY=1 -- --sizes 1gb --no-dump &&
+  { has "refusing to run: an apt or dpkg process still ran in the VM after 15 min"; nothing_measured; sentinel; }
+full refuse-dpkg-unfinished 4 "MF_STUB_DPKG_AUDIT=a package is only half configured" -- --sizes 1gb --no-dump &&
+  { has "refusing to run: dpkg --audit in the VM reports unfinished packages (exit 0, 1 line(s))"; nothing_measured; sentinel; }
+full refuse-apt-running-at-start 4 MF_STUB_PKG_PROC=unattended-upgr -- --sizes "1gb 10gb" --no-dump &&
+  { has "refusing to run pgbench-1gb: an apt or dpkg process is running at the start: unattended-upgr"; sentinel
+    [ ! -e "$FP/stub/home/mf-out/pgbench-1gb" ] && ! grep -q "== pgbench-10gb" "$FP/$CASE.out" &&
+      ok "$CASE: nothing was measured and no further subject ran" || bad "$CASE: a guest run was started"; }
+full reject-guest-system-changed 3 "MF_STUB_SYS_CHANGE=the guest rebooted during the run (boot id changed)" -- --sizes 1gb --no-dump &&
+  { has "REJECTED (the guest system changed during the run: the guest rebooted during the run (boot id changed))"; sentinel
+    grep -qx 'guest system between start and end (sysguard.py; sys-start.json, sys-end.json): the guest rebooted during the run (boot id changed)' "$(last_rejected pgbench-1gb)/run-info.txt" &&
+      ok "$CASE: the change is named in run-info.txt" || bad "$CASE: $(grep 'guest system' "$(last_rejected pgbench-1gb)/run-info.txt")"; }
 full reject-guest-code-differs 3 MF_STUB_HASH_MISMATCH=1 -- --sizes 1gb --no-dump &&
   { has "REJECTED: the code in the VM differs from the host's"; nothing_measured; sentinel; }
 full reject-edited-while-copying 3 "MF_STUB_EDIT_AT_COPY=$REPO/late.txt" -- --sizes 1gb --no-dump &&
@@ -96,7 +126,7 @@ full reject-battery-at-sample 3 MF_STUB_GUEST_S=40 MF_STUB_BATTERY_FROM=4 -- --s
 full reject-deadline-passed 3 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=40 -- --sizes 1gb --no-dump && { has "REJECTED (the deadline of 1 s passed)"; sentinel; }
 full reject-copy-out-failed 3 MF_STUB_COPY=fail -- --sizes 1gb --no-dump && { has "REJECTED (the copy out of the VM failed (exit 1))"; sentinel; }
 full reject-copy-out-partial 3 MF_STUB_COPY=partial -- --sizes 1gb --no-dump &&
-  { has "REJECTED (the files that arrived differ from the guest's (4 written, 3 arrived, 1 differ))"; sentinel; }
+  { has "REJECTED (the files that arrived differ from the guest's (6 written, 5 arrived, 1 differ))"; sentinel; }
 full reject-no-clock-record 3 MF_STUB_NO_CLOCK=1 -- --sizes 1gb --no-dump && { has "REJECTED (the guest's clock-step record is missing)"; sentinel; }
 full reject-sleep 3 MF_STUB_SLEEP=1 -- --sizes "1gb 10gb" --no-dump &&
   { has "REJECTED (the host slept during the run)"; sentinel
@@ -126,6 +156,13 @@ full accept-all-subjects 0 MF_STUB_STEPS=2 MF_STUB_OOM_KILLS=1 MF_STUB_NO_VM=1 -
   grep -q '^dump file: 16 bytes, sha256 ' "$RES/dump/run-info.txt" && ok "$CASE: dump size and hash recorded" || bad "$CASE: dump line"
   grep -qx 'guest clock steps recorded in the guest during the run (clock-steps.csv): 2' "$I" && ok "$CASE: guest clock steps counted" || bad "$CASE: $(grep 'clock steps' "$I")"
   grep -qx 'copy out of the VM: every file arrived with the hash the guest computed' "$I" && ok "$CASE: copy out checked" || bad "$CASE: $(grep 'copy out' "$I")"
+  grep -q '^guest system between start and end (sysguard.py; sys-start.json, sys-end.json): unchanged ' "$I" && [ -s "$RES/pgbench-1gb/sys-start.json" ] && [ -s "$RES/pgbench-1gb/sys-end.json" ] &&
+    ok "$CASE: the guest system checked unchanged, both snapshots in the results" || bad "$CASE: $(grep 'guest system' "$I")"
+  grep -qx 'shell mf-database-fork -- sudo systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service' "$FP/stub/limactl-calls.txt" &&
+    ok "$CASE: the automatic upgrades masked in the guest" || bad "$CASE: no mask call for the three units"
+  ! grep -E '^shell .* systemctl stop .*\.service' "$FP/stub/limactl-calls.txt" >/dev/null && grep -q 'wait-apt-quiet' "$FP/stub/limactl-calls.txt" &&
+    ok "$CASE: no upgrade stopped; the run waited for apt and dpkg to be quiet" || bad "$CASE: a service stopped, or no wait for apt"
+  grep -qx 'shell mf-database-fork -- sudo dpkg --configure -a' "$FP/stub/limactl-calls.txt" && ok "$CASE: an interrupted dpkg finished" || bad "$CASE: no dpkg --configure -a call"
   grep -qE '^start: [0-9-]+ [0-9:]+ [+-][0-9]{4}$' "$I" && grep -qE '^end: [0-9-]+ [0-9:]+ [+-][0-9]{4}$' "$I" && ok "$CASE: start and end carry their UTC offset" || bad "$CASE: $(grep -E '^(start|end):' "$I" | tr '\n' ' ')"
   [ "$(grep -c 'private-pattern scan of .*: no match$' "$FP/$CASE.out")" = 3 ] && ok "$CASE: each subject scanned for private patterns" || bad "$CASE: $(grep 'private-pattern' "$FP/$CASE.out" | tr '\n' ' ')"
   grep -qx 'kernel oom-kills in the guest during the run (raw.csv, oom_kills; each one is a note in checks.txt): 1' "$I" && ok "$CASE: the guest's count of oom-kills recorded" || bad "$CASE: $(grep 'oom-kills' "$I")"

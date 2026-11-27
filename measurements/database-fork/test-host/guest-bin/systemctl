@@ -1,0 +1,5 @@
+#!/bin/bash
+# Stand-in for systemctl in the guest (run without sudo; the sudo stand-in runs nothing). show -p UnitFileState
+# --value UNIT answers masked, or static for the unit named in MF_STUB_UNMASKED; anything else does nothing.
+[ "${1:-} ${2:-} ${3:-} ${4:-}" = "show -p UnitFileState --value" ] || exit 0
+[ "${5:-}" = "${MF_STUB_UNMASKED:-}" ] && echo static || echo masked

@@ -1,6 +1,7 @@
 """Proofs of guest code that need no VM: python3 test-host/guest_units.py GUEST_DIR.
 The clock-step handling (bench.py's clocked, common.py's ClockWatch), the disk reading (common.py's alloc_reading),
-the room checks and timings of a unit (bench.py) and the summary (summarize.py).
+the room checks and timings of a unit (bench.py), the summary (summarize.py), the guest-system record (sysguard.py)
+and Neon's check of its stack's containers (neon.py).
 Imports bench.py with a stand-in for psycopg; no server, disk or clock is touched."""
 import contextlib
 import csv
@@ -1159,4 +1160,195 @@ finally:
     C.MNT, os.environ["HOME"] = mnt_saved, home_saved
 report("Bench makes its subject's base folder (the golden subvolume's parent) on an empty data disk",
        made == (True, True, True), made)
+
+# ---- sysguard.py: the guest system must not change under a run (a package upgrade, a service restart, a reboot)
+try:
+    import sysguard as G
+except Exception as e:      # before sysguard.py exists every case below is a MISS, not a crash of the whole file
+    G, guard_import = None, f"{type(e).__name__}: {e}"
+
+
+def guard_case(name, fn, want):
+    try:
+        got = fn()
+    except Exception as e:
+        got = f"raised {type(e).__name__}: {e}"
+    report(name, got == want if not callable(want) else want(got), got)
+
+
+def snap(**k):
+    s = {"boot_id": "b1", "dpkg_status_sha256": "d1",
+         "units": {"docker.service": {"ActiveState": "active", "ActiveEnterTimestamp": "Thu 2026-11-27 01:00:00 UTC",
+                                      "InvocationID": "i1"},
+                   "containerd.service": {"ActiveState": "active",
+                                          "ActiveEnterTimestamp": "Thu 2026-11-27 01:00:00 UTC", "InvocationID": "i2"}},
+         "postgres": {"700": "5000"}, "containers": {"mfneon-pageserver-1": "2026-11-27T01:00:00Z"}, "pkg_procs": []}
+    for key, v in k.items():
+        s[key] = v
+    return s
+
+
+def changed(unit, **fields):
+    s = snap()
+    s["units"] = {u: dict(v) for u, v in s["units"].items()}
+    s["units"][unit].update(fields)
+    return s
+
+
+def mentions(*words):
+    return lambda got: isinstance(got, list) and len(got) == 1 and all(w in got[0] for w in words)
+
+
+if G is None:
+    report("sysguard.py imports", False, guard_import)
+else:
+    guard_case("sysguard: the same state at start and end gives no reason", lambda: G.compare(snap(), snap()), [])
+    guard_case("sysguard: a changed boot id is named as a reboot",
+               lambda: G.compare(snap(), snap(boot_id="b2")), mentions("reboot", "boot id"))
+    guard_case("sysguard: a changed dpkg status hash is named as a package change",
+               lambda: G.compare(snap(), snap(dpkg_status_sha256="d2")), mentions("dpkg status"))
+    guard_case("sysguard: a unit restarted (new start time and invocation) is named",
+               lambda: G.compare(snap(), changed("docker.service", InvocationID="i9",
+                                                 ActiveEnterTimestamp="Thu 2026-11-27 02:00:00 UTC")),
+               mentions("docker.service", "restarted"))
+    guard_case("sysguard: a unit restarted with only its invocation id changed is named",
+               lambda: G.compare(snap(), changed("containerd.service", InvocationID="i9")),
+               mentions("containerd.service", "restarted"))
+    guard_case("sysguard: a unit that stopped is named",
+               lambda: G.compare(snap(), changed("docker.service", ActiveState="inactive")),
+               mentions("docker.service", "inactive"))
+    guard_case("sysguard: a unit that appeared during the run is named",
+               lambda: G.compare(snap(), snap(units={**snap()["units"], "postgresql@18-main.service": {
+                   "ActiveState": "active", "ActiveEnterTimestamp": "x", "InvocationID": "i5"}})),
+               mentions("postgresql@18-main.service"))
+    guard_case("sysguard: a postgres server running at the start that restarted is named",
+               lambda: G.compare(snap(), snap(postgres={"700": "9000"})), mentions("postgres", "700"))
+    guard_case("sysguard: a postgres server running at the start that is gone at the end is named",
+               lambda: G.compare(snap(), snap(postgres={})), mentions("postgres", "700"))
+    guard_case("sysguard: a postgres server started by the run itself is not a change",
+               lambda: G.compare(snap(), snap(postgres={"700": "5000", "800": "7000"})), [])
+    guard_case("sysguard: a container running at both ends with a new start time is named",
+               lambda: G.compare(snap(), snap(containers={"mfneon-pageserver-1": "2026-11-27T02:00:00Z"})),
+               mentions("mfneon-pageserver-1", "restarted"))
+    guard_case("sysguard: a container running at the start and gone at the end is named",
+               lambda: G.compare(snap(), snap(containers={})), mentions("mfneon-pageserver-1"))
+    guard_case("sysguard: a field that could not be read at either end is a reason, never a pass",
+               lambda: (G.compare(snap(), snap(dpkg_status_sha256=None)), G.compare(snap(boot_id=None), snap()),
+                        G.compare(snap(units=None), snap())),
+               lambda got: isinstance(got, tuple) and all(len(r) == 1 and "could not be read" in r[0] for r in got))
+    guard_case("sysguard: several changes are all named",
+               lambda: len(G.compare(snap(), snap(boot_id="b2", dpkg_status_sha256="d2"))), 2)
+    guard_case("sysguard: an apt or dpkg process at the start is named; none is no reason",
+               lambda: (G.start_problems(snap(pkg_procs=["unattended-upgr", "dpkg"])), G.start_problems(snap())),
+               lambda got: len(got[0]) == 1 and "unattended-upgr" in got[0][0] and "dpkg" in got[0][0]
+               and got[1] == [])
+    guard_case("sysguard: a process list that could not be read at the start is a reason",
+               lambda: G.start_problems(snap(pkg_procs=None)), mentions("could not be read"))
+
+    # snapshot() from stand-in readers: systemctl show's output, /proc/<pid>/stat (a comm with a space and a
+    # parenthesis), the process tree (only a postgres whose parent is not postgres is a server), docker inspect
+    proc = {"1": ("systemd", "0", "1"), "700": ("postgres", "1", "5000"), "701": ("postgres", "700", "5001"),
+            "900": ("unattended-upgr", "1", "6000"), "950": ("a) b", "1", "6100"), "960": ("bash", "1", "6200"),
+            "4242": ("pageserver", "1", "7000")}
+    cmdline = {"900": "/usr/bin/python3\0/usr/bin/unattended-upgrade\0"}
+
+    def fake_read(path):
+        if path == "/proc/sys/kernel/random/boot_id":
+            return "b-77\n"
+        if path.startswith("/proc/") and path.endswith("/stat"):
+            comm, ppid, start = proc[path.split("/")[2]]
+            return f"{path.split('/')[2]} ({comm}) S {ppid} " + " ".join(["0"] * 17) + f" {start} 0 0\n"
+        if path.startswith("/proc/") and path.endswith("/cmdline") and path.split("/")[2] in cmdline:
+            return cmdline[path.split("/")[2]]
+        raise OSError(path)
+
+    def fake_run(cmd):
+        if cmd[:2] == ["systemctl", "list-units"]:
+            return "postgresql@18-main.service loaded inactive dead PostgreSQL Cluster 18-main\n"
+        if cmd[:2] == ["systemctl", "show"]:
+            return "".join(f"Id={u}\nActiveState=active\nActiveEnterTimestamp=Thu 2026-11-27 01:00:00 UTC\n"
+                           f"InvocationID=inv-{u}\n\n" for u in cmd if u.endswith(".service"))
+        if cmd[:2] == ["docker", "ps"]:
+            return "c1\n"
+        if cmd[:2] == ["docker", "inspect"]:
+            return "/mfneon-pageserver-1 4242 0\n"
+        raise OSError(cmd)
+
+    def fake_hash(path):
+        return "h-" + path
+
+    def taken():
+        s = G.snapshot(read=fake_read, run=fake_run, pids=lambda: list(proc), sha256=fake_hash)
+        return (s["boot_id"], s["dpkg_status_sha256"], sorted(s["units"]),
+                s["units"]["docker.service"]["InvocationID"], s["postgres"], s["containers"], sorted(s["pkg_procs"]))
+    guard_case("sysguard: snapshot reads the boot id, dpkg status hash, units, postgres servers, containers and "
+               "apt/dpkg processes", taken,
+               ("b-77", "h-/var/lib/dpkg/status",
+                ["containerd.service", "docker.service", "postgresql.service", "postgresql@18-main.service",
+                 "systemd-journald.service"],
+                "inv-docker.service", {"700": "5000"}, {"mfneon-pageserver-1": "pid 4242 started 7000, restarts 0"},
+                ["unattended-upgr"]))
+
+    # as on a real Ubuntu guest: unattended-upgrades.service keeps its shutdown helper running, also named
+    # unattended-upgr; it is no upgrade, or every run would be refused at the start
+    def helper_only():
+        proc["900"], cmdline["900"] = ("unattended-upgr", "1", "6000"), \
+            "/usr/bin/python3\0/usr/share/unattended-upgrades/unattended-upgrade-shutdown\0--wait-for-signal\0"
+        try:
+            s = G.snapshot(read=fake_read, run=fake_run, pids=lambda: list(proc), sha256=fake_hash)
+            return s["pkg_procs"], G.start_problems(s)
+        finally:
+            cmdline["900"] = "/usr/bin/python3\0/usr/bin/unattended-upgrade\0"
+    guard_case("sysguard: the always-running unattended-upgrade-shutdown helper is not an apt or dpkg process",
+               helper_only, ([], []))
+
+    def failing_run(cmd):
+        raise OSError(cmd)
+    guard_case("sysguard: snapshot records what it could not read as None, so compare names it",
+               lambda: (lambda s: (s["units"], s["containers"]))(
+                   G.snapshot(read=fake_read, run=failing_run, pids=lambda: list(proc), sha256=fake_hash)),
+               (None, None))
+
+    # the command line run.sh uses: snap FILE (exit 1 and the reasons when an apt/dpkg process runs), compare A B
+    import json
+    a, bfile = f"{d}/sys-a.json", f"{d}/sys-b.json"
+    with open(a, "w") as f:
+        json.dump(snap(), f)
+    with open(bfile, "w") as f:
+        json.dump(snap(dpkg_status_sha256="d2"), f)
+    guard_py = G.__file__      # sys.argv was replaced above, for summarize.main
+    same = subprocess.run([sys.executable, guard_py, "compare", a, a], capture_output=True, text=True)
+    diff = subprocess.run([sys.executable, guard_py, "compare", a, bfile], capture_output=True, text=True)
+    gone = subprocess.run([sys.executable, guard_py, "compare", a, f"{d}/missing.json"], capture_output=True,
+                          text=True)
+    report("sysguard compare: exit 0 and no output when unchanged; exit 1 with one line per reason when changed; "
+           "exit 1 with a named reason when a snapshot file is missing",
+           (same.returncode, same.stdout, diff.returncode, len(diff.stdout.splitlines()), gone.returncode,
+            "could not be read" in gone.stdout) == (0, "", 1, 1, 1, True),
+           (same.returncode, same.stdout, diff.returncode, diff.stdout, gone.returncode, gone.stdout))
+    # neon.py: the stack's services restart on their own (restart: always), so run_subject compares their containers'
+    # start times after the golden copy and at the end, and stops the run when one restarted
+    import neon
+
+    def neon_run(stacks):
+        seen = iter(stacks)
+        saved = G.containers
+        G.containers = lambda run=None: next(seen)
+        env = neon.NeonEnv(d, {"reps": 0})
+        env.up, env.load_golden, env.down = (lambda b_: None), (lambda b_, m: None), (lambda: None)
+        try:
+            env.run_subject(types.SimpleNamespace(subject="t", rec=b.rec))
+            return "no stop"
+        except C.Stop as e:
+            return str(e)
+        finally:
+            G.containers = saved
+    ps_ = {"mfneon-pageserver-1": "t1", "mfneon-safekeeper1-1": "t1", "mfneon_c_f1": "t1"}
+    guard_case("neon: the stack unchanged (a compute made and removed by the run aside) does not stop the run",
+               lambda: neon_run([ps_, {"mfneon-pageserver-1": "t1", "mfneon-safekeeper1-1": "t1"}]), "no stop")
+    guard_case("neon: a stack service that restarted during the run stops it, named",
+               lambda: neon_run([ps_, {**ps_, "mfneon-pageserver-1": "t2"}]),
+               lambda got: got.startswith("neon stack: container mfneon-pageserver-1 restarted"))
+    guard_case("neon: docker that cannot list the stack stops the run",
+               lambda: neon_run([ps_, None]), "neon: docker could not list the stack's containers")
 sys.exit(0 if ok else 1)

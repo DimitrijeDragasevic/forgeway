@@ -10,9 +10,12 @@
 #   dump-synthetic   --quick without --dump: a small dump made in the VM with the features of an application schema
 # A full run writes results/<subject>/ and a quick run results-quick/<subject>/ (not committed). A subject's
 # output replaces the accepted one only when the guest run and its checks passed, the host did not sleep, the
-# sleep log could be read throughout, the results arrived on the host as the guest wrote them, and no text file in
+# sleep log could be read throughout, the results arrived on the host as the guest wrote them, the guest system did
+# not change under it (no reboot, package change or service restart: guest/sysguard.py), and no text file in
 # them holds a private pattern (private_hits: user name, host name, home path, time zone name); otherwise it is
-# moved to rejected/ (not committed). Any run stops before measuring when the guest code differs from the host's.
+# moved to rejected/ (not committed). Any run stops before measuring when the guest code differs from the host's,
+# when Ubuntu's automatic upgrades are not masked in the guest or dpkg reports unfinished packages, and before a
+# subject when an apt or dpkg process runs in the guest.
 # A full run refuses to start on battery power, with uncommitted changes in this directory (before the VM is
 # touched and again when the code is copied), while another mf-* machine runs, or on a VM made without Lima's
 # plain mode, and is rejected when any sample taken during it shows another mf-* machine running, a failed
@@ -100,6 +103,27 @@ on_signal() {
 }
 trap on_signal INT TERM
 
+# ---- every run: no package change under a run (README.md "Guest system"). Ubuntu's apt-daily-upgrade.timer runs
+# unattended-upgrade, which upgrades packages and, through needrestart, restarts services such as postgres and docker
+# in the middle of a measurement. The timers and the upgrade service are masked and the timers stopped before
+# anything is installed, and each is checked masked. No upgrade is stopped: a timer that missed its time while the VM
+# was off starts a catch-up upgrade soon after boot, and one stopped in the middle leaves packages half-configured.
+# So the run waits, killing nothing, until no apt or dpkg process has run for 30 s, and refuses after 15 min. The
+# unattended-upgrade-shutdown helper, which unattended-upgrades.service keeps running, is not counted.
+APT_UNITS="apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service"
+sh_vm sudo systemctl mask $APT_UNITS >/dev/null 2>&1 || { echo "could not mask the automatic upgrades in the VM" >&2; stop_vm; exit 1; }
+sh_vm sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || { echo "could not stop the upgrade timers in the VM" >&2; stop_vm; exit 1; }
+for u in $APT_UNITS; do
+  US=$(sh_vm systemctl show -p UnitFileState --value "$u" < /dev/null 2>/dev/null)
+  [ "$US" = masked ] || { echo "refusing to run: $u is '${US:-unreadable}' in the VM, not masked" >&2; stop_vm; exit 4; }
+done
+sh_vm bash -c ': wait-apt-quiet; q=0; t=0
+  while [ $q -lt 30 ]; do
+    if ps -eo comm=,args= | grep -E "^(apt|apt-get|aptitude|dpkg|dpkg-deb|unattended-upgr|apt.systemd.dai|needrestart) " |
+      grep -vq unattended-upgrade-shutdown; then q=0; else q=$((q + 1)); fi
+    t=$((t + 1)); [ $t -lt 900 ] || exit 1; sleep 1
+  done' < /dev/null || { echo "refusing to run: an apt or dpkg process still ran in the VM after 15 min" >&2; stop_vm; exit 4; }
+
 # ---- once per VM: PostgreSQL 18 (PGDG), btrfs tools, psycopg, docker
 sh_vm bash -c 'test -x /usr/lib/postgresql/18/bin/postgres && command -v mkfs.btrfs && command -v compsize && python3 -c "import psycopg" && command -v docker && docker compose version' >/dev/null 2>&1 ||
   sh_vm bash -c 'set -e
@@ -109,6 +133,11 @@ sh_vm bash -c 'test -x /usr/lib/postgresql/18/bin/postgres && command -v mkfs.bt
     grep -q "^create_main_cluster = false" /etc/postgresql-common/createcluster.conf || echo "create_main_cluster = false" | sudo tee -a /etc/postgresql-common/createcluster.conf >/dev/null
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18
     sudo systemctl disable --now postgresql || true' >/dev/null || { echo "VM provisioning failed" >&2; stop_vm; exit 1; }
+# a dpkg run an upgrade left unfinished is finished, and dpkg must then report nothing to finish; the guest writes
+# versions.txt after this, at its start, so the versions are those of the packages the run measures with
+sh_vm sudo dpkg --configure -a < /dev/null >/dev/null 2>&1 || { echo "refusing to run: dpkg --configure -a failed in the VM (an apt or dpkg process may hold its lock)" >&2; stop_vm; exit 4; }
+AUDIT=$(sh_vm dpkg --audit < /dev/null 2>&1); ARC=$?
+[ $ARC = 0 ] && [ -z "$AUDIT" ] || { echo "refusing to run: dpkg --audit in the VM reports unfinished packages (exit $ARC, $(printf '%s' "$AUDIT" | grep -c .) line(s))" >&2; stop_vm; exit 4; }
 # NTP off as well, so that nothing in the guest steps or slews its clock (the guest records any step it sees anyway:
 # clock-steps.csv, README.md "Clock").
 sh_vm sudo timedatectl set-ntp false || { echo "could not turn off NTP in the VM" >&2; stop_vm; exit 1; }
@@ -184,6 +213,9 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   [ $NONEON = 1 ] && ARGS+=(--no-neon)
   [ "${MF_TEST_GUEST_FAIL:-0}" = 1 ] && ARGS+=(--test-fail)
   CMD=$(printf '%q ' ${ARGS[@]+"${ARGS[@]}"} | sed 's/\\~/~/g')
+  # the guest system at the start (sysguard.py), compared with the one at the end below; no apt or dpkg process may run
+  GS=$(sh_vm bash -c 'rm -f ~/mf-out/'"$NAME"'.sys-*.json; mkdir -p ~/mf-out && python3 ~/mf/sysguard.py snap ~/mf-out/'"$NAME"'.sys-start.json && python3 ~/mf/sysguard.py start ~/mf-out/'"$NAME"'.sys-start.json' < /dev/null 2>&1) ||
+    { echo "refusing to run $NAME: ${GS:-the guest system could not be recorded}" >&2; RC=4; break; }
   # the launcher is written into the VM through stdin, so no argument passes through a second shell unquoted
   printf 'rm -rf ~/mf-out/%s; mkdir -p ~/mf-out/%s\n(%s > ~/mf-out/%s/run.log 2>&1; echo $? > ~/mf-out/%s.status) </dev/null >/dev/null 2>&1 &\n' \
     "$NAME" "$NAME" "$CMD" "$NAME" "$NAME" | sh_vm bash -c 'rm -f ~/mf-out/'"$NAME"'.status; cat > ~/mf-launch.sh || exit 1; nohup setsid bash ~/mf-launch.sh >/dev/null 2>&1 &' ||
@@ -213,6 +245,10 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
     for i in $(seq 120); do sh_vm test -f "mf-out/$NAME.status" && break; sleep 5; done
   fi
   END="$(date '+%Y-%m-%d %H:%M:%S %z')"
+  # the guest system at the end; both snapshots go into the results (sys-start.json, sys-end.json)
+  GS=$(sh_vm bash -c 'cd ~/mf-out && python3 ~/mf/sysguard.py snap '"$NAME"'.sys-end.json; cp '"$NAME"'.sys-start.json '"$NAME"'/sys-start.json; cp '"$NAME"'.sys-end.json '"$NAME"'/sys-end.json; python3 ~/mf/sysguard.py compare '"$NAME"'.sys-start.json '"$NAME"'.sys-end.json' < /dev/null 2>&1); GRC=$?
+  SYS_BAD=; [ $GRC = 0 ] || SYS_BAD=$(printf '%s\n' "$GS" | grep . | paste -sd ';' - | sed 's/;/; /g')
+  [ $GRC = 0 ] || [ -n "$SYS_BAD" ] || SYS_BAD="sysguard.py failed (exit $GRC)"
   sample " (end)"
   if E=$(sleep_entries "$START"); then READS=$((READS + 1)); [ -n "$E" ] && SLEPT=$E; else READ_FAIL=1; fi
   # the copy out is accepted only when both ends of the pipe succeeded and every file arrived with the guest's hash
@@ -251,6 +287,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
     else echo "guest clock steps: no record (clock-steps.csv missing); the run is not accepted"; fi
     echo "kernel oom-kills in the guest during the run (raw.csv, oom_kills; each one is a note in checks.txt): ${OOMS:-no record}"
     echo "copy out of the VM: ${COPY_BAD:-every file arrived with the hash the guest computed}"
+    echo "guest system between start and end (sysguard.py; sys-start.json, sys-end.json): ${SYS_BAD:-unchanged (boot id, dpkg status hash, systemd units, postgres servers, containers), no apt or dpkg process at either end}"
     echo "guest exit status: ${GUEST_RC:-none}"
   } > "$STAGE/run-info.txt"
   mv "$SAMPLES" "$STAGE/vm-samples.txt"
@@ -258,6 +295,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   if [ "$GUEST_RC" = deadline ]; then WHY="the deadline of $DEADLINE_S s passed"
   else [ "$GUEST_RC" = 0 ] || WHY="guest exit status ${GUEST_RC:-none} (checks: $(grep -c 'FAILED' "$STAGE/checks.txt" 2>/dev/null || echo 'not run') failures)"; fi
   [ -n "$COPY_BAD" ] && WHY="${WHY:+$WHY; }$COPY_BAD"
+  [ -n "$SYS_BAD" ] && WHY="${WHY:+$WHY; }the guest system changed during the run: $SYS_BAD"
   [ -n "$STEPS" ] || [ -n "$COPY_BAD" ] || WHY="${WHY:+$WHY; }the guest's clock-step record is missing"
   [ -n "$SLEPT" ] && WHY="${WHY:+$WHY; }the host slept during the run"
   [ $READ_FAIL = 1 ] && WHY="${WHY:+$WHY; }the sleep log could not be read"

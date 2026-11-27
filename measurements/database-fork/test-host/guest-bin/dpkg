@@ -1,0 +1,4 @@
+#!/bin/bash
+# Stand-in for dpkg in the guest: --audit prints MF_STUB_DPKG_AUDIT (nothing by default, as on a clean system).
+[ "${1:-}" = --audit ] && [ -n "${MF_STUB_DPKG_AUDIT:-}" ] && echo "$MF_STUB_DPKG_AUDIT"
+exit 0
