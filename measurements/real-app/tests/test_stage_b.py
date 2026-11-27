@@ -1198,7 +1198,7 @@ class NoUring(unittest.TestCase):
             init = f.read()
         body = init[init.index("argv=()"):]
         self.assertIn('env -i "${env[@]}" "${argv[@]}" &\nserver=$!\n', body)
-        reporter = body[body.index("(\n"):body.index(") &\nwait -n")]
+        reporter = body[body.index("(\n"):body.index(") &\n", body.index("(\n"))]
         self.assertLess(reporter.index("/dev/tcp/127.0.0.1/3000"),
                         reporter.index('nouring.py" --report mfapp "$server"'))
         self.assertTrue(reporter.rstrip().endswith("exec sleep infinity"))
@@ -1206,7 +1206,7 @@ class NoUring(unittest.TestCase):
     def test_a_microvm_starts_it_from_its_configuration_drive(self):
         for server, db_host in (("fc", B.FC_HOST), ("fc_both", "127.0.0.1")):
             with self.subTest(server):
-                files = B.fc_cfg_files(self.PROF, {}, server, "/data/app/x")
+                files = B.fc_cfg_files(self.PROF, {}, server, "/data/app/x", 1)
                 argv = files["argv"].split("\0")
                 self.assertEqual(argv[-1], "")
                 self.wrapped(argv[:-1], here=B.FC_CFG)
@@ -1216,6 +1216,46 @@ class NoUring(unittest.TestCase):
                 # names.
                 self.assertEqual((files["home"], files["tmp"]), (env["HOME"], env["TMPDIR"]))
                 self.assertEqual((env["HOME"], env["TMPDIR"]), ("/data/run/x/home", "/data/run/x/tmp"))
+
+    def test_a_microvms_init_starts_the_procstate_loop_in_a_quick_run_only(self):
+        # The loop changes what each microVM's snapshot holds, so a full run leaves it out.
+        # fc-init.sh's own lines run against stand-ins for python3 and sleep, with the
+        # configuration drive's diagnostics as a stage of each mode writes it.
+        with open(os.path.join(B.HERE, "fc-init.sh")) as f:
+            init = f.read()
+        part = init[init.index('if [[ $(cat "$cfg/diagnostics"'):init.index("wait -n")]
+        root = tempfile.mkdtemp(prefix="mf-stage-b-init.")
+        self.addCleanup(shutil.rmtree, root)
+        bin_dir, cfg = os.path.join(root, "bin"), os.path.join(root, "cfg")
+        os.makedirs(bin_dir)
+        for name, body in (("python3", 'printf "%s\\n" "$*" >> "$MF_RAN"\n'), ("sleep", "exit 0\n")):
+            with open(os.path.join(bin_dir, name), "w") as f:
+                f.write("#!/bin/bash\n" + body)
+            os.chmod(os.path.join(bin_dir, name), 0o755)
+
+        def loops(diagnostics):
+            shutil.rmtree(cfg, ignore_errors=True)
+            os.makedirs(cfg)
+            if diagnostics is not None:
+                with open(os.path.join(cfg, "diagnostics"), "w") as f:
+                    f.write(diagnostics)
+            ran = os.path.join(root, "ran")
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(ran)
+            subprocess.run(["bash", "-c", f'cfg="$1"\n{part}wait', "init", cfg], check=True, timeout=30,
+                           env={"PATH": f"{bin_dir}:/usr/bin:/bin", "MF_RAN": ran})
+            with contextlib.suppress(FileNotFoundError), open(ran) as f:
+                return f.read().splitlines()
+            return []
+        loop = [f"-I {cfg}/procstate.py --loop mfapp 5432 2"]
+        for mode in B.MODES_B:
+            with self.subTest(mode):
+                st = B.StageB.__new__(B.StageB)
+                st.prof, st.sec, st.mode = self.PROF, {}, mode
+                for server in B.FC_SERVERS:
+                    drive = st.cfg_drive_files(server, "/data/app/x")["diagnostics"]
+                    self.assertEqual(loops(drive), loop if mode == "quick" else [])
+        self.assertEqual(loops(None), [])   # a drive without the file: no loop
 
 
 class MicroVMRules(unittest.TestCase):
@@ -2022,6 +2062,17 @@ class MakeCopyServers(unittest.TestCase):
                 self.assertEqual((chk["ok"], chk["clusters"], chk[field]), (False, 1, 1))
                 self.assertEqual(window, [])
                 self.assertNotIn("fork", [x[0] for x in st.calls])
+
+    def test_a_live_cluster_that_does_not_answer_fails_no_maintenance_before_the_window(self):
+        st = self.stage()
+
+        def hung(pg):
+            raise B.DbUnread("psql did not end in time")
+        with mock.patch.object(B, "maintenance_state", hung), self.assertRaises(mf.Abort):
+            st.make_copy("criu", "snap", 1, 1)
+        (chk,) = self.checks(st, "no_maintenance")
+        self.assertEqual((chk["ok"], chk["clusters"]), (False, 0))
+        self.assertNotIn("fork", [x[0] for x in st.calls])
 
     def test_the_maintenance_check_reads_the_source_and_each_earlier_copy_with_a_server_of_its_own(self):
         st = self.stage()
@@ -2989,6 +3040,20 @@ def run_sessions_on_their_own_client(tree):
     return [c.lineno for c in calls(tree, "run_session") if not any(k.arg == "client" for k in c.keywords)]
 
 
+def unbounded_queries(tree):
+    """Lines of tree that would query a database with no bound: stage A's mf.Pg (self.pg),
+    whose psql calls have none, read for anything but starting or stopping its server, or
+    a PgAt or NeonPg made with timeout=None."""
+    kept = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr in ("start", "stop")}
+    out = [n.lineno for n in ast.walk(tree)
+           if isinstance(n, ast.Attribute) and n.attr == "pg" and isinstance(n.value, ast.Name)
+           and n.value.id == "self" and isinstance(n.ctx, ast.Load) and id(n) not in kept]
+    out += [c.lineno for name in ("PgAt", "NeonPg") for c in calls(tree, name)
+            if any(k.arg == "timeout" and isinstance(k.value, ast.Constant) and k.value.value is None
+                   for k in c.keywords)]
+    return sorted(out)
+
+
 class FailedSessions(unittest.TestCase):
     """A request of a session that gets no answer in REQUEST_S, or a broken one, fails the
     check it is for with counted facts and the state of the server it went to, and the
@@ -3227,6 +3292,55 @@ class FailedSessions(unittest.TestCase):
         self.assertIn("| cold | dump | 1 | 1 | 0 | 1 |", lines)
         self.assertIn("| fc_both | none | source | C | 1 | 30000 |", lines)
         self.assertIn("| fc | cpreflink | write | A | 3 | 12 |", lines)
+
+    # -- a database that does not answer
+
+    def test_a_write_test_whose_database_hangs_fails_with_db_read_0_and_the_pair_goes_on(self):
+        where = {"server": "fc", "method": "cpreflink", "rep": 1}
+        for at in ("before the sign-in", "after it"):
+            with self.subTest(at):
+                st, waits, answered = self.stage(), [], B.run
+
+                def run(cmd, **k):
+                    # psql of a database that never answers: the call ends at its bound
+                    if at == "before the sign-in" and any(str(a).endswith("/psql") for a in cmd):
+                        waits.append(k["timeout"])
+                        raise subprocess.TimeoutExpired(cmd, k["timeout"])
+                    return answered(cmd, **k)
+
+                def fingerprint(pg, only=None):
+                    if at == "after it" and st.sign_ins:
+                        raise B.DbUnread("psql did not end in time")
+                    return mf.fingerprint(pg, only) if at == "before the sign-in" else {"a.t": (1, 1, 1)}
+                with mock.patch.object(B, "run", run), mock.patch.object(B, "fingerprint", fingerprint):
+                    st.fork_method("fc", "cpreflink", 1)
+                self.assertEqual([c for c in st.checks if c["check"] == "write_isolated"],
+                                 [{"check": "write_isolated", "ok": False, **where, "sign_in_failed": 0, "db_read": 0}])
+                self.assertEqual(self.only(st, "isolation"),
+                                 {"kind": "isolation", **where, "isolated": 0, "sign_in_failed": 0, "db_read": 0})
+                self.assertEqual(len(st.sign_ins), int(at == "after it"))
+                # one bounded wait, not one per table; then the source's steps and the cleanup
+                self.assertEqual(waits, [B.psql_limit(B.QUERY_S)] if at == "before the sign-in" else [])
+                self.assertEqual([(c["check"], c["ok"]) for c in st.checks if c["check"] != "write_isolated"],
+                                 [("source_still_serves", True), ("copies_cleaned", True)])
+                self.assertEqual(st.live, [])
+                self.assertCounted(st)
+
+    def test_a_copy_whose_database_does_not_answer_fails_its_own_database_check_and_the_pair_goes_on(self):
+        st, made = self.stage(), []
+
+        def make_copy(server, method, rep, k):
+            c = B.Copy(server, method, rep, k)
+            st.live.append(c)
+            made.append(k)
+            raise B.DbUnread("psql did not end in time")   # any query of the copy's path
+        st.make_copy = make_copy
+        st.fork_method("fc", "cpreflink", 1)
+        self.assertEqual(made, [1])   # no second copy of the pair
+        self.assertEqual(st.checks[0], {"check": "copy_own_database", "ok": False, "server": "fc",
+                                        "method": "cpreflink", "rep": 1, "copy": 1, "db_read": 0})
+        self.assertEqual([c["check"] for c in st.checks[1:]], ["source_still_serves", "copies_cleaned"])
+        self.assertEqual(st.live, [])
 
 
 class FailureState(unittest.TestCase):
@@ -3538,6 +3652,62 @@ def stage_b_checks():
         keys.update(facts)
     keys.update(method="file_clone", server="criu", step="restore")
     return [{"check": cid, "ok": i % 2 == 0, **keys} for i, cid in enumerate(B.CHECK_IDS_B)]
+
+
+class StuckDatabase(unittest.TestCase):
+    """Every psql call of stage B ends within its bound, so that a database that never
+    answers fails the check that reads it instead of holding its phase."""
+
+    def test_a_hung_psql_is_unread_within_its_limit(self):
+        root = tempfile.mkdtemp(prefix="mf-stage-b-hung.")
+        self.addCleanup(shutil.rmtree, root)
+        for name, body in (("psql", "exec sleep 60\n"),   # a database that never answers
+                           ("runuser", 'while [[ $1 != -- ]]; do shift; done\nshift\nexec "$@"\n')):
+            with open(os.path.join(root, name), "w") as f:
+                f.write("#!/bin/bash\n" + body)
+            os.chmod(os.path.join(root, name), 0o755)
+        with mock.patch.object(mf, "PGBIN", root), mock.patch.object(B, "note", lambda msg: None), \
+                mock.patch.object(B, "psql_limit", lambda timeout: 0.5), \
+                mock.patch.dict(os.environ, {"PATH": f"{root}:/usr/bin:/bin"}):
+            for pg in (B.PgAt("/run/x", mf.DB), B.NeonPg(55433, mf.DB)):
+                with self.subTest(type(pg).__name__):
+                    t0 = time.monotonic()
+                    with self.assertRaises(B.DbUnread):
+                        mf.fingerprint(pg)
+                    self.assertLess(time.monotonic() - t0, 5)
+
+    def test_a_count_of_copies_databases_that_does_not_answer_is_unread_and_not_clean(self):
+        root = tempfile.mkdtemp(prefix="mf-stage-b-left.")
+        self.addCleanup(shutil.rmtree, root)
+        st = B.StageB.__new__(B.StageB)
+        st.prof = types.SimpleNamespace(app_root=root, pg_root=root)
+        st.sources, st.server, st.neon = {}, None, None
+
+        def hung(pg, sql, db=None):
+            raise B.DbUnread("psql did not end in time")
+        with mock.patch.object(B.PgAt, "rows", hung), mock.patch.object(B, "netns_list", lambda: []), \
+                mock.patch.object(B, "processes", lambda: []), mock.patch.object(B, "ROOT_NS", root), \
+                mock.patch.object(B, "app_uid", lambda: 1001), \
+                mock.patch.object(B, "CRIU_IMG", os.path.join(root, "none")):
+            state = st.cleanup_state()
+        self.assertEqual(state["databases"], -1)
+        self.assertFalse(B.cleaned(state))
+        self.assertTrue(B.cleaned({**state, "databases": 0}))
+
+    def test_every_database_handle_of_stage_b_is_bounded(self):
+        st = B.StageB.__new__(B.StageB)
+        handles = [st.src_db, B.NeonPg(55433, mf.DB), B.PgAt("/s", mf.DB)]
+        for server, method in (("cold", "dump"), ("cold", "snap"), ("fc", "cpreflink"), ("cold", B.NEON)):
+            c = B.Copy(server, method, 1, 1)
+            c.fork = types.SimpleNamespace(target=types.SimpleNamespace(server=types.SimpleNamespace(port=55501)))
+            handles.append(B.copy_pg(c))
+        self.assertEqual([h.timeout for h in handles], [B.QUERY_S] * len(handles))
+        self.assertEqual((st.src_db.sock, st.src_db.db), (mf.SOCK, mf.DB))   # where mf.Pg's psql goes
+        self.assertEqual(unbounded_queries(ast.parse(SRC)), [])
+        self.assertGreaterEqual(sum(1 for _ in calls(ast.parse(SRC), "PgAt", "NeonPg")), 5)
+        # the guard catches stage A's server queried directly and a handle made unbounded
+        bad = "def f(self):\n    fingerprint(self.pg)\n    self.pg.start()\n    PgAt(s, d, timeout=None)\n    self.pg = 1\n"
+        self.assertEqual(unbounded_queries(ast.parse(bad)), [2, 4])
 
 
 class DatabaseConditions(test_stage.Machine):

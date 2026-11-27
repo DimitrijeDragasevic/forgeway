@@ -1744,8 +1744,11 @@ once, as one snapshot of a microVM that runs both.
   init, and `guest/nsfwd.py`), the application's
   built files, and for `fc_both` a snapshot of the golden data directory. Its init
   mounts them, starts PostgreSQL (`fc_both`), relays the microVM's port 3080 to the
-  application and starts the server; every 2 s it writes one console line of counts
-  (`guest/procstate.py`, read when a session through the microVM fails). A forwarder in the source's
+  application and starts the server. In a quick run only, it then writes one console
+  line of counts every 2 s (`guest/procstate.py`, read when a session through the
+  microVM fails): the configuration drive's `diagnostics` file, 1 in a quick run and 0
+  in a full one (`DIAGNOSTICS`), turns that loop on. A full run starts no loop, so its
+  microVMs, and the snapshots its copies restore, hold no diagnostics. A forwarder in the source's
   namespace makes the application answer on the source's address there; for `fc`,
   another one leads the microVM's database connections to the process source's
   server. The source then signs in with the profile's session, like the process
@@ -1869,7 +1872,8 @@ source's sign-in, 2 a copy's page, 3 the write, 4 the source's steps):
   (`namespace_to_db_ESTABLISHED`, `_SYN_SENT`, `_CLOSE_WAIT`, `_other`) and the
   database's or a forwarder's side (`namespace_at_db_...`); for a microVM, the same
   counts from its console's last line (`guest_...`) and how many lines it wrote
-  (`guest_lines`); a fresh connection to the database from that namespace
+  (`guest_lines`), which a full run's microVMs never write (`guest_read` 0, counts -1,
+  `guest_lines` 0); a fresh connection to the database from that namespace
   (`probe_connected`, `probe_answered` for an answer to PostgreSQL's SSL request,
   `probe_ms`, `probe_error` numbered as `error`); and the database's client backends
   (`db_backends`, `db_active`, `db_idle`, `db_idle_in_transaction`,
@@ -1880,6 +1884,23 @@ A copy's page whose sign-in is answered but wrong records `failure_state` too. E
 maximum per pair of server and database method, the server forks' capture, pause and
 restore, the pairs that did not make a copy, the write tests (with the failed sign-ins),
 and the sessions whose request failed (step, error and wait).
+
+Every other psql call of stage B (the fingerprints, the row and connection counts, the
+maintenance read, the drop of a copy's database and the count of those left) gives its
+connection and each statement 300 s (`QUERY_S`), and psql ends after twice that and
+2 s more. A query that fails or does not end in that time fails the check that reads it,
+and the first one ends that check's reads:
+
+- in a pair's copy, `copy_own_database` with `db_read` 0, and the pair goes on to its
+  write test (if two copies answered), the source's steps and its cleanup;
+- in the write test, `write_isolated` with `db_read` 0 (its `isolation` sample too);
+- a live cluster, `no_maintenance`, read as no cluster;
+- the count of copies' databases left, `copies_cleaned`, the count -1.
+
+A source whose fingerprint or connections cannot be read ends its phase: the process
+source the run, a microVM source as one that does not answer signed in. Stage A's
+phases (the build, the dump, the restores and the golden copy) query through stage A's
+`mf.Pg`, which has no bound.
 
 ### Its tests
 
@@ -1932,7 +1953,16 @@ removed; a copy's page and a source's sign-in that hang are recorded; and a stat
 fails any client made without `REQUEST_S` (shown to catch one). `FailureState` proves
 procstate's counts, the console's line, the database's activity read and unread, the
 queries' 5 s bound, and the fresh connection against local listeners that answer, hang,
-close or refuse. The fixed-string vocabulary test also takes the command
+close or refuse. `StuckDatabase` runs a fingerprint against a database that never
+answers (stand-ins for `psql` and `runuser`): it ends at its bound as unread. It proves
+that every database handle of stage B carries `QUERY_S`, and a static test fails stage
+A's `mf.Pg` queried from stage B or a handle made with no bound (shown to catch both).
+`FailedSessions` proves that a write test whose database hangs, before or after its
+sign-in, fails `write_isolated` after one bounded wait and the pair goes on, and that a
+copy whose database does not answer fails `copy_own_database` and the pair goes on; a
+live cluster that does not answer fails `no_maintenance`. The microVM's init runs its
+own lines against stand-ins for `python3` and `sleep`: a quick run's configuration
+drive starts the procstate loop, a full run's does not. The fixed-string vocabulary test also takes the command
 of each step of `setup-neon.sh` (what a failed setup reports) and every line
 `net.sh check` prints, the Docker probes included, which run only once the Neon setup
 has built its compute image, and the keys of every set of facts given to a stage B

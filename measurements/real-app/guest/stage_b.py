@@ -78,6 +78,8 @@ SIGN_IN_LIMIT = (3, 60.0)
 SIGN_IN_BUDGET = (2, 65.0)
 REQUEST_S = 30               # every HTTP request of stage B: one with no answer in it has failed
 PROBE_S = 5                  # at a failed session, the fresh connection to the database and each query
+QUERY_S = 300                # every other psql call of stage B: its connection and each statement
+DIAGNOSTICS = {"quick": 1, "full": 0}   # a microVM's procstate loop on its console (fc-init.sh)
 APP_USER = "mfapp"           # the application's user, as mf.as_app_user runs it
 MODES_B = {"quick": {"builds": 1, "restores": 2, "reps": 1, "copies": 2},
            "full": {"builds": 1, "restores": 2, "reps": 5, "copies": 3}}
@@ -919,21 +921,35 @@ def psql_limit(timeout):
     return 2 * timeout + 2 if timeout else None
 
 
+class DbUnread(RuntimeError):
+    """A psql call that failed, or that did not end within its bound (psql_limit)."""
+
+
+def psql_rows(cmd, sql, timeout, **env):
+    """psql's rows for sql through stdin, ended after psql_limit(timeout); DbUnread when
+    it fails or does not end in time."""
+    try:
+        r = run([*cmd, "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], capture=True, input=sql, check=False,
+                env=psql_env(timeout, **env), timeout=psql_limit(timeout))
+    except subprocess.TimeoutExpired:
+        note(f"psql did not end in {psql_limit(timeout)} s")
+        raise DbUnread("psql did not end in time") from None
+    if r.returncode != 0:
+        note("psql failed: " + (r.stderr or "")[-1000:])
+        raise DbUnread("psql failed")
+    return [line.split("\t") for line in r.stdout.splitlines() if line]
+
+
 class NeonPg:
     """psql over TCP as Neon's administrator to a compute's port: enough for mf.fingerprint
     and for counting connections."""
 
-    def __init__(self, port, db, timeout=None):
+    def __init__(self, port, db, timeout=QUERY_S):
         self.port, self.db, self.timeout = port, db, timeout
 
     def rows(self, sql, db=None):
-        r = run([f"{mf.PGBIN}/psql", "-h", "127.0.0.1", "-p", str(self.port), "-U", NEON_USER, "-d", db or self.db,
-                 "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], capture=True, input=sql, check=False,
-                env=psql_env(self.timeout, PGPASSWORD=NEON_USER), timeout=psql_limit(self.timeout))
-        if r.returncode != 0:
-            note("psql failed: " + (r.stderr or "")[-1000:])
-            raise RuntimeError("psql failed")
-        return [line.split("\t") for line in r.stdout.splitlines() if line]
+        return psql_rows([f"{mf.PGBIN}/psql", "-h", "127.0.0.1", "-p", str(self.port), "-U", NEON_USER,
+                          "-d", db or self.db], sql, self.timeout, PGPASSWORD=NEON_USER)
 
 
 class PgAt:
@@ -941,18 +957,13 @@ class PgAt:
     microVM's server from its namespace ns: enough for mf.fingerprint and for counting
     connections."""
 
-    def __init__(self, sock, db, ns=None, timeout=None):
+    def __init__(self, sock, db, ns=None, timeout=QUERY_S):
         self.sock, self.db, self.ns, self.timeout = sock, db, ns, timeout
 
     def rows(self, sql, db=None):
         pre = ["ip", "netns", "exec", self.ns] if self.ns else []
-        r = run([*pre, "runuser", "-u", "postgres", "--", f"{mf.PGBIN}/psql", "-h", self.sock, "-p", str(mf.PGPORT),
-                 "-d", db or self.db, "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], capture=True, input=sql, check=False,
-                env=psql_env(self.timeout), timeout=psql_limit(self.timeout))
-        if r.returncode != 0:
-            note("psql failed: " + (r.stderr or "")[-1000:])
-            raise RuntimeError("psql failed")
-        return [line.split("\t") for line in r.stdout.splitlines() if line]
+        return psql_rows([*pre, "runuser", "-u", "postgres", "--", f"{mf.PGBIN}/psql", "-h", self.sock,
+                          "-p", str(mf.PGPORT), "-d", db or self.db], sql, self.timeout)
 
 
 class Driver:
@@ -1131,15 +1142,17 @@ def parse_io_uring_report(text):
     return None
 
 
-def fc_cfg_files(prof, sec, server, app_root):
+def fc_cfg_files(prof, sec, server, app_root, diagnostics):
     """The text files of a microVM source's configuration drive, as fc-init.sh reads them:
     the server's environment and command NUL-separated (its database at the namespace's
     end of the link for fc, inside the microVM for fc_both), the folders (the application's,
-    its user's run-time home and temporary folder) and the role."""
+    its user's run-time home and temporary folder), the role, and diagnostics (1: the
+    procstate loop on the console, as DIAGNOSTICS gives it for the run's mode)."""
     env = server_env(prof, sec, db_host=FC_HOST if server == "fc" else "127.0.0.1")
     return {"env": "".join(f"{k}={v}\0" for k, v in env.items()),
             "argv": "".join(f"{a}\0" for a in server_command(prof, here=FC_CFG)),
-            "app_dir": app_root, "home": env["HOME"], "tmp": env["TMPDIR"], "role": server, "pgbin": mf.PGBIN}
+            "app_dir": app_root, "home": env["HOME"], "tmp": env["TMPDIR"], "role": server, "pgbin": mf.PGBIN,
+            "diagnostics": str(int(diagnostics))}
 
 
 class SourceServer(mf.Server):
@@ -1384,10 +1397,16 @@ class StageB(mf.StageA):
         return self.failure_state(src.ns, src.server, src.pg, running(src.vm or src.srv),
                                   src.vm.console if src.vm else None)
 
+    @property
+    def src_db(self):
+        """The process source's server (stage A's mf.Pg) as stage B's own queries reach it:
+        through its socket, each psql call bounded by QUERY_S."""
+        return PgAt(mf.SOCK, mf.DB)
+
     def seed(self):
         """Stage A's seed, with the database's fingerprint from before it kept, so that each
         source can tell whether its database holds what the seed wrote (source_rows)."""
-        self.pre_seed_fp = fingerprint(self.pg)
+        self.pre_seed_fp = fingerprint(self.src_db)
         return super().seed()
 
     def source_sign_in(self, where, server, key, pg, client, ns=None, srv=None, console=None):
@@ -1471,7 +1490,7 @@ class StageB(mf.StageA):
         srv.init_pid()
         srv.wait_ready(self.prof.p["ready_path"])
         client = http_client()
-        if not self.source_sign_in({"source": 1}, "process", {}, self.pg, client, srv=srv):
+        if not self.source_sign_in({"source": 1}, "process", {}, self.src_db, client, srv=srv):
             raise Abort()
         report = nouring.report(srv.pids(), app_uid())
         ok, facts = app_user(report)
@@ -1482,9 +1501,9 @@ class StageB(mf.StageA):
             raise Abort()
         src = self.sources["process"] = Source("process")
         src.srv, src.live = srv, f"{app_root}/live"
-        src.pg = self.pg
+        src.pg = self.src_db
         self.keep_session(src, client)
-        src.fp = self.source_fp = fingerprint(self.pg)
+        src.fp = self.source_fp = fingerprint(src.pg)
         self.sample("source", server="process", tables=len(src.fp), connections_held=len(self.src_backends(src)))
 
     def phase_microvms(self):
@@ -1516,7 +1535,7 @@ class StageB(mf.StageA):
                                  neon=False)
         # The fc source signed in on the process source's database: the fingerprint the
         # copies are compared with is taken after it.
-        self.source_fp = self.sources["process"].fp = fingerprint(self.pg)
+        self.source_fp = self.sources["process"].fp = fingerprint(self.src_db)
         if "fc" in self.sources:
             self.sources["fc"].fp = self.source_fp
 
@@ -1529,6 +1548,10 @@ class StageB(mf.StageA):
             self.sample("unavailable", server=sv, method=m, rep=0, copy=0, sqlstate="none", reason=reason,
                         command=command)
         self.pairs = tuple(p for p in self.pairs if p not in pairs)
+
+    def cfg_drive_files(self, server, app_root):
+        """A microVM source's configuration drive files, its diagnostics by the run's mode."""
+        return fc_cfg_files(self.prof, self.sec, server, app_root, DIAGNOSTICS[self.mode])
 
     def start_microvm_source(self, src):
         """Builds the microVM's drives, boots it, waits for its ready page and signs in.
@@ -1561,7 +1584,7 @@ class StageB(mf.StageA):
             shutil.copy(f"{HERE}/nsfwd.py", f"{cfg}/nsfwd.py")
             shutil.copy(f"{HERE}/nouring.py", f"{cfg}/nouring.py")
             shutil.copy(f"{HERE}/procstate.py", f"{cfg}/procstate.py")
-            for name, text in fc_cfg_files(self.prof, self.sec, server, app_root).items():
+            for name, text in self.cfg_drive_files(server, app_root).items():
                 with open(f"{cfg}/{name}", "w") as f:
                     f.write(text)
             make_ext4(cfg, f"{src.dir}/cfg.ext4", 16)
@@ -1581,7 +1604,7 @@ class StageB(mf.StageA):
             t_ready = self.wait_ready_at(src.vm, t0 + FC_READY_S)
             self.sample("boot", server=server, **key, ready_ms=round((t_ready - t0) * 1000, 1))
         client = http_client()
-        pg = src.pg or (self.pg if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
+        pg = src.pg or (self.src_db if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
         if not self.source_sign_in({"source": server, **key}, server, key, pg, client, ns=src.ns, srv=src.vm,
                                    console=src.vm.console):
             return False
@@ -1716,7 +1739,7 @@ class StageB(mf.StageA):
             # fc's connections reach the server through its forwarder, from the root namespace.
             r = run(["ss", "-Htnp", "state", "established"], capture=True, check=False)
             pairs = ss_pairs(r.stdout, mf.PGPORT, [src.fwds[0].pid])
-        return backends_of(self.app_backends(self.pg), pairs)
+        return backends_of(self.app_backends(self.src_db), pairs)
 
     @staticmethod
     def app_backends(pg, db=mf.DB):
@@ -1935,7 +1958,14 @@ class StageB(mf.StageA):
         answered = []
         try:
             for k in range(1, self.n["copies"] + 1):
-                c, status = self.make_copy(server, method, rep, k)
+                try:
+                    c, status = self.make_copy(server, method, rep, k)
+                except DbUnread:
+                    # A database of the pair that fails a query or does not answer within
+                    # QUERY_S fails the copy's own-database check; the pair goes on.
+                    self.check("copy_own_database", False, server=server, method=method, rep=rep, copy=k,
+                               db_read=0)
+                    break
                 if status != "answered":
                     break
                 answered.append(c)
@@ -1997,7 +2027,11 @@ class StageB(mf.StageA):
         if not self.check("copy_route_closed", ok, **where, **facts):
             raise Abort()
         self.copy_forwarders(c)
-        ok, facts = maintenance_facts([maintenance_state(pg) for pg in self.live_clusters(src, c)])
+        try:
+            states = [maintenance_state(pg) for pg in self.live_clusters(src, c)]
+        except DbUnread:
+            states = []   # no cluster read fails the check
+        ok, facts = maintenance_facts(states)
         if not self.check("no_maintenance", ok, **where, **facts):
             raise Abort()
         mf.settle()
@@ -2347,18 +2381,22 @@ class StageB(mf.StageA):
     def copy_connections(self, c):
         """The application's connections to the copy's own database."""
         if c.method in DB_METHODS:
-            return len(self.app_backends(self.pg, c.name))
+            return len(self.app_backends(self.src_db, c.name))
         return len(self.app_backends(c.pg))
 
     def backends(self, db):
-        return [int(r[0]) for r in self.pg.rows(f"SELECT pid FROM pg_stat_activity WHERE datname = '{db}'", db="postgres")]
+        return [int(r[0]) for r in self.src_db.rows(f"SELECT pid FROM pg_stat_activity WHERE datname = '{db}'", db="postgres")]
 
     def write_test(self, src, c1, c2):
         """A sign-in through c1, which writes, then where it wrote (write_isolated). A
         sign-in whose request fails fails the check with sign_in_failed=1 and is recorded
-        with c1's state (session_failed); the pair goes on."""
+        with c1's state (session_failed); a database that fails a query or does not answer
+        within QUERY_S fails it with db_read=0. Either way the pair goes on."""
         where = {"server": c1.server_method, "method": c1.method, "rep": c1.rep}
-        src_before = fingerprint(src.pg)
+        try:
+            src_before = fingerprint(src.pg)
+        except DbUnread:
+            return self.write_unread(where)
         try:
             with in_netns(c1.ns):
                 recs = self.sign_in()   # logging in is the write
@@ -2370,10 +2408,18 @@ class StageB(mf.StageA):
         for r in recs:
             self.sample("sign_in_step", **where, copy=c1.k, during=DURING["write"], **step_record(r))
         time.sleep(0.3)
-        ok, facts = isolation(c1.fp, fingerprint(c1.pg), src_before, fingerprint(src.pg), c2.fp,
-                              fingerprint(c2.pg), self.login_tables)
+        try:
+            after = fingerprint(c1.pg), fingerprint(src.pg), fingerprint(c2.pg)
+        except DbUnread:
+            return self.write_unread(where)
+        ok, facts = isolation(c1.fp, after[0], src_before, after[1], c2.fp, after[2], self.login_tables)
         self.check("write_isolated", ok, **where, **facts)
         self.sample("isolation", **where, isolated=int(ok), sign_in_failed=0, **facts)
+
+    def write_unread(self, where):
+        """The write test of a pair whose database could not be read."""
+        self.check("write_isolated", False, **where, sign_in_failed=0, db_read=0)
+        self.sample("isolation", **where, isolated=0, sign_in_failed=0, db_read=0)
 
     def remove_copy(self, c):
         keep = None
@@ -2399,7 +2445,10 @@ class StageB(mf.StageA):
                 note(traceback.format_exc())
             c.fork = None
         if c.method in DB_METHODS:
-            self.pg.sql(f'DROP DATABASE IF EXISTS "{c.name}" WITH (FORCE)', db="postgres", check=False)
+            try:
+                self.src_db.rows(f'DROP DATABASE IF EXISTS "{c.name}" WITH (FORCE)', db="postgres")
+            except DbUnread:
+                pass   # noted; cleanup_state counts what is left
         for _ in range(100):
             pids = [p for p in netns_pids(c.ns) if p != keep]
             if not pids:
@@ -2422,7 +2471,11 @@ class StageB(mf.StageA):
     def cleanup_state(self):
         """What of the copies is left, as counts (leftovers)."""
         entries = [e for root in (self.prof.app_root, self.prof.pg_root) for e in os.listdir(root)]
-        dbs = int(self.pg.rows("SELECT count(*) FROM pg_database WHERE datname ~ '^copy[0-9]+$'", db="postgres")[0][0])
+        try:
+            dbs = int(self.src_db.rows("SELECT count(*) FROM pg_database WHERE datname ~ '^copy[0-9]+$'",
+                                       db="postgres")[0][0])
+        except DbUnread:
+            dbs = -1   # unread: not cleaned
         procs = []
         for pid, comm, uid in processes():
             try:

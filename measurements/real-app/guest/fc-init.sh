@@ -3,8 +3,8 @@
 # configuration drive (mounted at /mnt/mf-cfg, read-only). The drive holds: env (the
 # application's environment, NUL-separated), argv (the server's command, NUL-separated:
 # stage_b.server_command, as every stage B server runs), app_dir (the application's
-# folder, as on the machine), role (fc or fc_both) and pgbin (PostgreSQL's programs)
-# beside this script, nsfwd.py, nouring.py and procstate.py. Mounts the application's drive (/dev/vdc)
+# folder, as on the machine), role (fc or fc_both), pgbin (PostgreSQL's programs) and
+# diagnostics (1 or 0: the procstate loop below) beside this script, nsfwd.py, nouring.py and procstate.py. Mounts the application's drive (/dev/vdc)
 # as the application's live folder and, for fc_both, the database's drive (/dev/vdd) and
 # starts its server; relays the microVM's address on port 3080 to the application,
 # starts the server and writes to the console how the server's tree runs. The microVM
@@ -53,11 +53,15 @@ server=$!
   python3 -I "$cfg/nouring.py" --report mfapp "$server"
   exec sleep infinity
 ) &
-# Every 2 s, one console line of counts (procstate.py): the states of the application's
-# processes and of the sockets toward the database's port, as the microVM sees them, for
-# stage B to read when a sign-in through it fails. Should the loop end, the sleep stays.
-(
-  python3 -I "$cfg/procstate.py" --loop mfapp 5432 2
-  exec sleep infinity
-) &
+# With diagnostics 1 (a quick run), every 2 s one console line of counts (procstate.py):
+# the states of the application's processes and of the sockets toward the database's
+# port, as the microVM sees them, for stage B to read when a sign-in through it fails.
+# Should the loop end, the sleep stays. A full run starts no loop: its microVMs, and so
+# their snapshots, hold no diagnostics.
+if [[ $(cat "$cfg/diagnostics" 2>/dev/null) == 1 ]]; then
+  (
+    python3 -I "$cfg/procstate.py" --loop mfapp 5432 2
+    exec sleep infinity
+  ) &
+fi
 wait -n
