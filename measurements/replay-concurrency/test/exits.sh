@@ -3,15 +3,20 @@
 # prove its refusals and rejections, each beside a control that differs only
 # in the condition. The slice and ../lib are copied into a throwaway git
 # repository, so the clean-tree check sees a commit of its own and the real
-# tree is not touched. limactl is a stand-in that only answers list and
-# --version; every call is logged, and the test fails if any other call is
-# made. ps and lsof are stand-ins for the census of the host's virtual
-# machines, which lists the machines of $tmp/vms.
+# tree is not touched. limactl is a stand-in that only answers list (the
+# slice's machine among others) and --version; every call is logged, and the
+# test fails if any other call, such as a create, is made. ps and lsof are
+# stand-ins for the census of the host's virtual machines, which lists the
+# machines of $tmp/vms.
 #   exit 2  a test variable without RC_TEST_VM, before limactl is called at all
 #   exit 2  a full run on battery (control: a full run on mains power -> 0)
 #   exit 2  a full run with uncommitted changes, in the slice or in the census
 #           helper (control: the same, committed -> 0)
 #   exit 2  a full run whose first census sample fails
+#   exit 2  a run whose limactl list fails, with no machine created (control:
+#           a limactl that lists the machine first and is then killed by
+#           SIGPIPE writing the rest, as a reader that stops at the first
+#           match would leave it -> 0, with no machine created)
 #   exit 3  a host sleep inside the run (control: no sleep -> 0)
 #   exit 4  the bench past the time limit, its processes gone (control: within the limit -> 0)
 #   exit 3  the limit passed and the host also slept
@@ -24,12 +29,16 @@
 #           inside an archive in a subdirectory, at the start of an archive of
 #           8 MB, and only as the owner in an archive's member headers
 #           (control: bench.py's owner filter -> 0), with the paths named
-#           relative to the staging directory
+#           relative to the staging directory; and the host's time zone
+#           name, whole or its city alone, in a file or an archive (control:
+#           a UTC offset -> 0)
 #   exit 9  a full run with another virtual machine over the census's CPU
 #           limit, one that appeared during the run, or a census sample that
 #           failed (controls: the same machine idle -> 0, and a quick run with
 #           it busy -> 0, the census recorded); exit 6 when the output also
 #           names the user
+#   143     run.sh sent SIGTERM while a census sample is in progress: no
+#           process of the sample outlives run.sh, and its samples file is gone
 # Every rejection (3 to 9) leaves the output in staging, not in the results
 # directory, and no run leaves its census samples behind. The accepted full
 # run's host.txt names the commit and the hash.
@@ -55,7 +64,7 @@ mkdir "$tmp/bin"
 # same: a new session, so the bench leads its own process group.
 printf '#!/bin/sh\nexec perl -MPOSIX -e '"'"'POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"'"'"' "$@"\n' > "$tmp/bin/setsid"
 # The census's list gets the slice's machine, Stopped: in these runs it never starts.
-printf '#!/bin/sh\necho "$*" >> "%s/limactl.log"\ncase "$*" in *{{.Dir}}*) echo "mf-replay-concurrency|Stopped|%s/lima/mf-replay-concurrency"; exit 0;; esac\ncase "$1" in list|--version) echo "fake-limactl"; exit 0;; esac\nexit 1\n' "$tmp" "$tmp" > "$tmp/bin/limactl"
+printf '#!/bin/sh\necho "$*" >> "%s/limactl.log"\ncase "$*" in "list -q") printf "other-machine\\nmf-replay-concurrency\\n"; exit 0;; esac\ncase "$*" in *{{.Dir}}*) echo "mf-replay-concurrency|Stopped|%s/lima/mf-replay-concurrency"; exit 0;; esac\ncase "$1" in list|--version) echo "fake-limactl"; exit 0;; esac\nexit 1\n' "$tmp" "$tmp" > "$tmp/bin/limactl"
 # ps, for the census: launchd and the virtual machines of $tmp/vms ("pid
 # start-epoch since-epoch cpu-rate rss-kib": rate cores of CPU since
 # since-epoch); fails while $tmp/psfail exists. Any other call is the real ps.
@@ -65,8 +74,14 @@ cat > "$tmp/bin/ps" <<'EOF'
 [ ! -e @TMP@/psfail ] || { echo "ps: stand-in failure" >&2; exit 1; }
 if [ -e @TMP@/psdie ]; then  # kill the census helper itself (its outermost process), before it prints anything
   p=$PPID
-  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && /bin/ps -o command= -p "$pp" | grep -q vm-census.sh; do p=$pp; done
+  while pp=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && [[ $(/bin/ps -o command= -p "$pp") == *vm-census.sh* ]]; do p=$pp; done
   kill -KILL "$p"; exit 1
+fi
+if [ -e @TMP@/psslow ]; then  # a sample in progress for about 3 s: note this process and the census helper above it
+  echo $$ >> @TMP@/slow-pids
+  p=$$
+  while p=$(/bin/ps -o ppid= -p "$p" | tr -d ' ') && [[ $(/bin/ps -o command= -p "$p") == *vm-census.sh* ]]; do echo "$p" >> @TMP@/slow-pids; done
+  exec /bin/sleep 3
 fi
 X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
 now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
@@ -212,7 +227,7 @@ expect "control: a failed check with summary.json accepted" 1 "$s" $?
 # pipe buffer (a reader that stops at the first match ends tar with SIGPIPE).
 run user "$done; id -un > ~/rc/out/who.txt" --quick
 s=$?
-staged_only "$tmp/vm-user" && grep -q "user; output kept in results-quick.incoming/, not in results-quick/: ./who.txt$" "$tmp/out-user"
+staged_only "$tmp/vm-user" && grep -q "time zone; output kept in results-quick.incoming/, not in results-quick/: ./who.txt$" "$tmp/out-user"
 expect "output naming the local user rejected" 6 "$s" $?
 run user-tar "$done; mkdir ~/w && id -un > ~/w/who.txt && tar -C ~/w -czf ~/rc/out/recordings.tar.gz who.txt" --quick
 s=$?
@@ -230,6 +245,36 @@ run user-badtar "$done; echo not gzip > ~/rc/out/recordings.tar.gz" --quick
 s=$?
 staged_only "$tmp/vm-user-badtar" && grep -q ": ./recordings.tar.gz (unreadable)$" "$tmp/out-user-badtar"
 expect "unreadable archive rejected as possibly naming the local user" 6 "$s" $?
+
+# exit 6 also for the host's time zone name, whole or its city part alone in
+# another case, in a file or inside an archive; a UTC offset is accepted
+# (control). A host in UTC has no zone name, so these arms need another zone.
+# The bench commands read the names from files: RC_TEST_BENCH takes no single
+# quotes, and this keeps the names out of the commands run.sh logs.
+zone=$(readlink /etc/localtime | sed 's|.*zoneinfo/||')
+printf '%s\n' "$zone" > "$tmp/zone-name"
+printf '%s\n' "${zone##*/}" | tr '[:lower:]' '[:upper:]' > "$tmp/zone-city"
+case "$zone" in
+  "" | UTC | Etc/UTC) echo "FAIL the zone arms need a host time zone other than UTC"; failed=1 ;;
+  *)
+    run zone "$done; cat $tmp/zone-name > ~/rc/out/versions.txt" --quick
+    s=$?
+    staged_only "$tmp/vm-zone" && grep -q "time zone; output kept in results-quick.incoming/, not in results-quick/: ./versions.txt$" "$tmp/out-zone"
+    expect "output naming the host's time zone rejected" 6 "$s" $?
+    run zone-city "$done; cat $tmp/zone-city > ~/rc/out/versions.txt" --quick
+    s=$?
+    staged_only "$tmp/vm-zone-city" && grep -q ": ./versions.txt$" "$tmp/out-zone-city"
+    expect "output naming only the city of the host's time zone, in another case, rejected" 6 "$s" $?
+    run zone-tar "$done; mkdir ~/w && cp $tmp/zone-name ~/w/pg.jsonl && tar -C ~/w -czf ~/rc/out/recordings.tar.gz pg.jsonl" --quick
+    s=$?
+    staged_only "$tmp/vm-zone-tar" && grep -q ": ./recordings.tar.gz$" "$tmp/out-zone-tar"
+    expect "output naming the host's time zone inside an archive rejected" 6 "$s" $?
+    run zone-offset "$done; date +%z > ~/rc/out/versions.txt; echo TimeZone UTC >> ~/rc/out/versions.txt" --quick
+    s=$?
+    c=1
+    if [ -e "$tmp/vm-zone-offset/results-quick/versions.txt" ] && [ ! -e "$tmp/vm-zone-offset/results-quick.incoming" ]; then c=0; fi
+    expect "control: a UTC offset and the UTC zone accepted" 0 "$s" "$c" ;;
+esac
 
 # The recordings archive as bench.py writes it (tarfile.add), where the user's
 # name is only in the member headers' owner fields: without bench.py's filter
@@ -251,8 +296,9 @@ staged_only "$tmp/vm-user-owner" && grep -q ": ./recordings.tar.gz$" "$tmp/out-u
 expect "archive naming the local user only as member owner rejected" 6 "$s" $?
 run anonymous "$done; $rec anonymous" --quick
 s=$?
-[ -e "$tmp/vm-anonymous/results-quick/recordings.tar.gz" ] && [ ! -e "$tmp/vm-anonymous/results-quick.incoming" ]
-expect "control: the same archive with bench.py's owner filter accepted" 0 "$s" $?
+c=1
+if [ -e "$tmp/vm-anonymous/results-quick/recordings.tar.gz" ] && [ ! -e "$tmp/vm-anonymous/results-quick.incoming" ]; then c=0; fi
+expect "control: the same archive with bench.py's owner filter accepted" 0 "$s" "$c"
 
 # The census of the Virtualization.framework VMs. Loads are shares of its
 # limit far enough from it (0.3, 3) that CPU times in hundredths of a second,
@@ -314,7 +360,8 @@ printf '#!/bin/sh\necho sleep >> "%s/benchstart-order"\nexec /bin/sleep "$@"\n' 
 chmod +x "$tmp/benchstart-bin/ps" "$tmp/benchstart-bin/sleep"
 PATH="$tmp/benchstart-bin:$PATH" run census-bench-start "while [ ! -e $tmp/benchstart-seen ]; do /bin/sleep 0.1; done; $done"
 s=$?
-head -n 1 "$tmp/benchstart-order" | grep -qx census
+first=$(head -n 1 "$tmp/benchstart-order")
+grep -qx census <<<"$first"
 expect "control: a census sample taken as the bench starts, before the first poll" 0 "$s" $?
 # A census sample that fails during the run, and one that fails at the start.
 # The failure begins once the first poll has slept, after the sample taken as
@@ -351,8 +398,58 @@ grep -q "needs a clean tree" "$tmp/out-dirty-census" && grep -q "lib/vm-census.s
   [ ! -e "$tmp/vm-dirty-census/rc" ]
 expect "full run with an uncommitted change to the census helper refused before the VM" 2 "$s" $?
 
+# Lima's list of machines. A limactl whose list -q writes the slice's machine
+# first and then more than a pipe holds, dying of SIGPIPE once its reader has
+# gone, as Go's limactl does (awk, by exec, does the same): a reader that stops
+# at the first match would see the list fail and create the machine, which the
+# stand-in refuses (exit 1) and the limactl log below shows. And a limactl
+# whose list -q fails: the run is refused before the VM.
+mkdir "$tmp/lima-pipe-bin" "$tmp/lima-fail-bin"
+printf '#!/bin/sh\nif [ "$*" = "list -q" ]; then\n  echo "$*" >> "%s/limactl.log"\n  exec awk '"'"'BEGIN { print "mf-replay-concurrency"; for (i = 0; i < 100000; i++) print "other-machine-" i }'"'"'\nfi\nexec "%s/bin/limactl" "$@"\n' \
+  "$tmp" "$tmp" > "$tmp/lima-pipe-bin/limactl"
+printf '#!/bin/sh\nif [ "$*" = "list -q" ]; then echo "$*" >> "%s/limactl.log"; echo "limactl: stand-in failure" >&2; exit 1; fi\nexec "%s/bin/limactl" "$@"\n' \
+  "$tmp" "$tmp" > "$tmp/lima-fail-bin/limactl"
+chmod +x "$tmp/lima-pipe-bin/limactl" "$tmp/lima-fail-bin/limactl"
+# The stand-in is a fair adversary: a reader that leaves after the first line kills it.
+"$tmp/lima-pipe-bin/limactl" list -q | head -n 1 > /dev/null
+killed=${PIPESTATUS[0]}
+PATH="$tmp/lima-pipe-bin:$PATH" run lima-long-list "echo fake bench; $done" --quick
+s=$?
+[ "$killed" != 0 ] && grep -q "fake bench" "$tmp/vm-lima-long-list/results-quick/console.log"
+expect "control: a machine listed first by a limactl then killed by SIGPIPE is found, not created" 0 "$s" $?
+PATH="$tmp/lima-fail-bin:$PATH" run lima-list-failed "echo fake bench; $done" --quick
+s=$?
+grep -q "refusing to run: limactl list failed" "$tmp/out-lima-list-failed" && [ ! -e "$tmp/vm-lima-list-failed/rc" ]
+expect "run whose limactl list fails refused before the VM, no machine created" 2 "$s" $?
+
+# A run stopped by a signal (SIGTERM to run.sh alone, as kill sends it) while
+# a census sample is in progress: no process of the sample may outlive run.sh,
+# and run.sh still removes its samples file. The bench sets the census's ps
+# stand-in to take about 3 s and to note its own pid and the census helper's,
+# so the slow sample is one taken after the bench started; the signal comes
+# once one is under way.
+: > "$tmp/slow-pids"
+mkdir -p "$tmp/vm-signalled"; : > "$tmp/pmset-signalled"
+RC_TEST_VM="$tmp/vm-signalled" RC_TEST_BENCH="touch $tmp/psslow; $done" RC_TEST_PMSET_LOG="$tmp/pmset-signalled" \
+  RC_TEST_PMSET_BATT="$tmp/ac" RC_TEST_LIMIT_S=3600 RC_TEST_POLL_S=1 \
+  "$slice/run.sh" --quick > "$tmp/out-signalled" 2>&1 &
+rp=$!
+for _ in $(seq 100); do [ ! -s "$tmp/slow-pids" ] || break; sleep 0.1; done
+sampling=1; [ -s "$tmp/slow-pids" ] && sampling=0
+kill -TERM "$rp"
+wait "$rp"
+s=$?
+left=$(while read -r p; do if kill -0 "$p" 2>/dev/null; then echo "$p"; fi; done < "$tmp/slow-pids")
+c=1
+if [ "$sampling" = 0 ] && [ -z "$left" ] && [ -z "$(find "$tmp/tmpdir" -name 'mf-replay-concurrency-census.*')" ]; then c=0; fi
+[ -z "$left" ] || echo "     left after run.sh ended: $(/bin/ps -o pid=,command= -p "$(echo "$left" | paste -sd, -)" | tr '\n' ';')"
+expect "run.sh stopped by SIGTERM during a census sample leaves no process of the sample" 143 "$s" "$c"
+rm -f "$tmp/psslow"
+# Whatever was left ends within its 3 s, before the checks below.
+for _ in $(seq 50); do [ -n "$(while read -r p; do kill -0 "$p" 2>/dev/null && echo "$p"; done < "$tmp/slow-pids")" ] || break; sleep 0.1; done
+
 # No run may leave its census samples behind.
-if find "$tmp/tmpdir" -mindepth 1 | grep -q .; then
+if [ -n "$(find "$tmp/tmpdir" -mindepth 1)" ]; then
   echo "FAIL census samples left behind:"; ls -A "$tmp/tmpdir"
   failed=1
 fi

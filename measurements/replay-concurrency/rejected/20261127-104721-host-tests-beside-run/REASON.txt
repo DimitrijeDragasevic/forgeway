@@ -1,0 +1,14 @@
+Rejected full run of 2026-11-27, 10:47:21 to 10:50:14 host time (UTC+01:00), at commit 68db571.
+The files beside this one are the run's output exactly as run.sh wrote it into results/; they were moved here unchanged.
+console.log's times are the guest's, in UTC: 09:47:28 there is 10:47:28 host time.
+
+Reason: the run did not have the host to itself. From 10:47:12 to about 10:49:33 host time, while this run held
+the machine lock, another measurement's offline test suites ran on the host (two runs, under nice -n 10; no
+virtual machine). That window is the coordinator's report of those tests; nothing in this run's output records
+them. console.log logs each arm as it ends: the three startup arms (ended 10:47:28 to 10:47:41),
+load keyed-c1 (10:48:18), load global-c16 (10:48:56) and load keyed-c16 (10:48:56 to 10:49:35) ran while they did.
+Only load keyed-c16-system (10:49:35 to 10:50:13) ran after them.
+
+The run itself passed: the bench exited 0, failures.json is empty, mains power throughout, no host sleep, the
+census passed (it counts only virtual machines, so it did not see the tests), and the code in the VM hashed as on
+the host before and after. It was repeated at once at the same commit; the repeat is results/.

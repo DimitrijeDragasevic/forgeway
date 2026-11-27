@@ -371,7 +371,7 @@ def sh(cmd):
 
 
 def versions(out):
-    cmds = ["uname -a", "grep PRETTY_NAME /etc/os-release", "nproc", "free -m | head -2",
+    cmds = ["uname -a", "date +%z", "grep PRETTY_NAME /etc/os-release", "nproc", "free -m | head -2",
             "go version", "python3 --version", "python3 -c 'import psycopg2; print(\"psycopg2\", psycopg2.__version__)'",
             "psql --version", "psql -h 127.0.0.1 -U bench bench -tAc 'SELECT version()'",
             "ldd --version | head -1", "gcc --version | head -1", f"cd {BIN} && file service-go",
@@ -387,6 +387,9 @@ def main():
     ap.add_argument("--quick", action="store_true")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
+    zones = analysis.zone_problems(os.path.realpath("/etc/localtime"), db_query("SHOW timezone")[0][0])
+    if zones:
+        raise RuntimeError("; ".join(zones) + " (vm/provision.sh sets both)")
     fresh(WORK)
     versions(a.out)
     b = Bench(a.out, a.quick)

@@ -35,6 +35,22 @@ FEW_VALUES = 50  # a field with fewer distinct recorded values is reported as ch
 
 # ---------------------------------------------------------------- shared
 
+UTC_ZONES = frozenset(("UTC", "Etc/UTC"))
+
+
+def zone_problems(localtime_target, pg_timezone):
+    """Why the bench may not start, as far as time zones go: [] when the guest (its /etc/localtime, resolved) and
+    PostgreSQL (SHOW timezone) both run in UTC. The guest takes the host's zone by default and PostgreSQL reports
+    its zone to every client, which the recordings keep, so another zone would put the host's zone name in the
+    output. The reasons never name the zone."""
+    problems = []
+    if localtime_target.partition("zoneinfo/")[2] not in UTC_ZONES:
+        problems.append("the guest's /etc/localtime is not UTC")
+    if pg_timezone not in UTC_ZONES:
+        problems.append("PostgreSQL's timezone is not UTC")
+    return problems
+
+
 def dir_sha(path):
     """SHA-256 over every regular file under path: its relative path and the SHA-256 of its content."""
     h = hashlib.sha256()
