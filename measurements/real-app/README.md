@@ -1642,17 +1642,19 @@ the restore of the dump, the golden copy and the prepare hook. Then:
    against the source with its kept cookies, with no sign-in, and every step must pass
    (`source_still_serves`). A request that fails fails the check, and the copies are
    still removed.
-
-Every HTTP request of stage B ends after 30 s with no answer (`REQUEST_S`), the
-Firecracker API's after 60 s. A request that gets no answer in time, or a broken one,
-fails that session only: the source's sign-in, a copy's page, the write or the source's
-steps. Stage B records it as in [What a copy reports](#what-a-copy-reports) and goes on.
 8. **Cleanup.** Every copy is removed before the next pair: its application server, its forwarder,
    its database or second database server, its microVM, the processes left in its namespace,
    its files, its CRIU images and its namespace. Then nothing may be left: no copy namespace, file tree,
    CRIU image or database, no database or application process outside the VM's own
    namespace, no application process that is not the source's, and no microVM and no
    forwarder but the microVM sources' own (`copies_cleaned`). Anything left ends the stage.
+
+Each socket operation of stage B's HTTP requests (the connection, the send and each
+read) ends after 30 s (`REQUEST_S`), so a request answered slowly but without a pause
+that long can take longer; each call to the Firecracker API ends after 60 s. A request
+that fails (an operation that gets no answer in time, or a broken connection) fails
+that session only: the source's sign-in, a copy's page, the write or the source's steps.
+Stage B records it as in [What a copy reports](#what-a-copy-reports) and goes on.
 
 A method that PostgreSQL refuses as a result, not as a failure, passes
 `method_outcome` and is reported with its SQLSTATE, the reason and the statement:
@@ -1741,14 +1743,15 @@ once, as one snapshot of a microVM that runs both.
   `source_route_closed`). Its drives, in order: the root filesystem, a read-only
   configuration drive (the application's environment and the server's command, which is
   every stage B server's, with `guest/nouring.py`, `guest/fc-init.sh` as the microVM's
-  init, and `guest/nsfwd.py`), the application's
-  built files, and for `fc_both` a snapshot of the golden data directory. Its init
-  mounts them, starts PostgreSQL (`fc_both`), relays the microVM's port 3080 to the
-  application and starts the server. In a quick run only, it then writes one console
-  line of counts every 2 s (`guest/procstate.py`, read when a session through the
-  microVM fails): the configuration drive's `diagnostics` file, 1 in a quick run and 0
-  in a full one (`DIAGNOSTICS`), turns that loop on. A full run starts no loop, so its
-  microVMs, and the snapshots its copies restore, hold no diagnostics. A forwarder in the source's
+  init, `guest/nsfwd.py`, `guest/procstate.py` and the `diagnostics` file), the
+  application's built files, and for `fc_both` a snapshot of the golden data directory.
+  Its init mounts them, starts PostgreSQL (`fc_both`), relays the microVM's port 3080 to
+  the application and starts the server. In a quick run only, it then writes one console
+  line of counts every 2 s, numbered (`seq`), each against the one before
+  (`guest/procstate.py`, read when a session through the microVM fails). Both modes'
+  drives carry `procstate.py` and the `diagnostics` file; the file holds 1 in a quick run
+  and 0 in a full one (`DIAGNOSTICS`), and only 1 starts the loop. A full run starts
+  none, so its microVMs, and the snapshots its copies restore, run no diagnostics. A forwarder in the source's
   namespace makes the application answer on the source's address there; for `fc`,
   another one leads the microVM's database connections to the process source's
   server. The source then signs in with the profile's session, like the process
@@ -1855,52 +1858,123 @@ the letter, the status and the expected one, whether the step counts items
 counts none), whether a capture failed, the step's milliseconds (`ms`, -1 when not
 known) and, for a copy's sign-in, what it was for (`during`: 2 the page, 3 the write).
 
-A session whose request fails (no answer in 30 s, refused, reset, or not HTTP) records,
-with its server, method, repetition and copy where it has them, and `during` (1 the
-source's sign-in, 2 a copy's page, 3 the write, 4 the source's steps):
+A session whose request fails (an operation with no answer in 30 s, refused, reset, or
+not HTTP) records, with its server, method, repetition and copy where it has them, and
+`during` (1 the source's sign-in, 2 a copy's page, 3 the write, 4 the source's steps, 5
+the maintenance read):
 
 - `session_failure`: the failed step's letter, `error` (1 no answer in time, 2 refused,
-  3 reset or closed by the peer, 4 another OS error, 5 an answer that is not HTTP), the
-  milliseconds it waited (`waited_ms`) and the steps answered before it (`answered`);
+  3 reset or closed by the peer, 4 another OS error, 5 an answer that is not HTTP, 0 when
+  no request failed: a copy whose server stopped), the milliseconds
+  it waited (`waited_ms`) and the steps answered before it (`answered`). A copy that
+  answers no request of its page's window, or whose server stops in it, is such a
+  session at the page's step: `waited_ms` is the window and `answered` the requests
+  answered with another page;
 - `session_answer`, per step answered before it: the letter, the status and the
   milliseconds;
-- `failure_state`, how the server stood just after, each part ended after 5 s
-  (`PROBE_S`) and recorded as unread (`..._read` 0, counts -1) when it cannot be read:
-  whether its server runs (`server_running`); in its namespace, the application user's
-  processes by state (`namespace_app_running`, `_sleeping`, `_disk_wait`, `_zombie`, `_other`) and the TCP
-  sockets toward the database's port by state, the application's side
-  (`namespace_to_db_ESTABLISHED`, `_SYN_SENT`, `_CLOSE_WAIT`, `_other`) and the
-  database's or a forwarder's side (`namespace_at_db_...`); for a microVM, the same
-  counts from its console's last line (`guest_...`) and how many lines it wrote
-  (`guest_lines`), which a full run's microVMs never write (`guest_read` 0, counts -1,
-  `guest_lines` 0); a fresh connection to the database from that namespace
-  (`probe_connected`, `probe_answered` for an answer to PostgreSQL's SSL request,
-  `probe_ms`, `probe_error` numbered as `error`); and the database's client backends
-  (`db_backends`, `db_active`, `db_idle`, `db_idle_in_transaction`,
-  `db_active_waiting`) with the sessions its server accepted for it (`db_sessions`).
+- `failure_state`, how the server stood just after.
 
-A copy's page whose sign-in is answered but wrong records `failure_state` too. Each
-`isolation` sample has `sign_in_failed`. `summary.md` gives the medians with minimum and
-maximum per pair of server and database method, the server forks' capture, pause and
-restore, the pairs that did not make a copy, the write tests (with the failed sign-ins),
-and the sessions whose request failed (step, error and wait).
+`failure_state` always holds every one of its keys. Each part ends after 5 s
+(`PROBE_S`), and a part that cannot be read for any reason (a namespace that is gone, a
+server's handle that fails, a query that does not answer) is recorded as unread
+(`..._read` 0, counts -1) while the others are still read; nothing it meets ends the
+stage. Its parts, in order:
 
-Every other psql call of stage B (the fingerprints, the row and connection counts, the
-maintenance read, the drop of a copy's database and the count of those left) gives its
-connection and each statement 300 s (`QUERY_S`), and psql ends after twice that and
-2 s more. A query that fails or does not end in that time fails the check that reads it,
-and the first one ends that check's reads:
+- whether its server runs (`server_running`);
+- in its namespace, `procstate.py --once` read twice 2 s apart (`namespace_...`): the
+  application user's processes by state (`app_running`, `_sleeping`, `_disk_wait`,
+  `_zombie`, `_other`), their CPU ticks, user and system, at the second read
+  (`app_ticks`), and how many of them spent ticks between the reads (`app_advanced`)
+  or none (`app_still`); the TCP sockets of those processes toward the database's port,
+  found by inode among their open files, by state (`to_db_ESTABLISHED`, `_SYN_SENT`,
+  `_CLOSE_WAIT`, `_other`), and of the ESTABLISHED ones those with a retransmission
+  counted (`to_db_retransmitting`) and those with a timer on (`to_db_timer_on`); and
+  the sockets on the database's port there that do not listen (`at_db_...`, the other
+  end in the namespace: a forwarder's or a database server's);
+- for a microVM, its console read twice 2 s apart (`guest_...`): the counts of its last
+  whole line at the second read, how many lines it wrote (`guest_lines`), the last one's
+  number (`guest_seq`), the milliseconds since the console was last written at the
+  first read (`guest_age_ms`), whether a line came between the reads
+  (`guest_advanced`) and the application's ticks at each (`guest_ticks_first`,
+  `guest_ticks_second`). A full run's microVMs write no lines (`guest_read` 0, counts
+  -1, `guest_lines` 0). A guest that no longer runs stops writing; one whose
+  application is starved or blocked writes lines whose ticks stay. A line being written
+  as the console is read is skipped for the whole one before it;
+- the database's client backends (`db_backends`, `db_active`, `db_idle`,
+  `db_idle_in_transaction`, `db_active_waiting`) with the sessions its server accepted
+  for it (`db_sessions`);
+- last, a fresh connection to the database from the namespace (`probe_read`,
+  `probe_connected`; `probe_answered` and `probe_ms` for an answer to PostgreSQL's SSL
+  request; then `probe_db_answered` and `probe_db_ms` for the database server's answer
+  to a startup message, -1 after an S). A renaming forwarder answers the SSL request
+  itself, so only `probe_db_answered` shows that the database answered. Failures are
+  numbered as `error` (`probe_error`, `probe_db_error`).
 
-- in a pair's copy, `copy_own_database` with `db_read` 0, and the pair goes on to its
-  write test (if two copies answered), the source's steps and its cleanup;
-- in the write test, `write_isolated` with `db_read` 0 (its `isolation` sample too);
-- a live cluster, `no_maintenance`, read as no cluster;
+Read `to_db_` against `at_db_` per connection. An application socket that is
+ESTABLISHED with no `at_db_` one in the namespace has its other end outside it (the
+source's server in its own namespace, or a forwarder's far side); `at_db_` sockets with
+no application socket belong to another process (a forwarder holding a connection the
+application has closed). A connection the application holds ESTABLISHED, its ticks
+still and with retransmissions or a timer on, waits on its peer. For `fc_both` the
+database runs in the guest, so both ends of the application's connections are in the
+`guest_` counts, not the namespace's.
+
+The record counts only the application's own. procstate runs as root, and the
+application's sockets are told by inode, so the reads' own processes and the probe's
+connection do not count; the probe comes last, so this record's reads do not see it. A
+later record of the same server can see it: its closed sockets in `at_db_other`, and,
+when the server accepted its startup message, a session in `db_sessions`.
+
+A copy's page whose sign-in is answered but wrong records `failure_state` too, and so
+does a write test's sign-in answered with a wrong status or page. Each `isolation`
+sample has `sign_in_failed`. `summary.md` gives the medians with minimum and maximum per
+pair of server and database method, the server forks' capture, pause and restore, the
+pairs that did not make a copy, the write tests (with the failed sign-ins), the
+sessions whose request failed (step, error and wait), and the bounds (see
+[Bounds](#bounds)).
+
+Every other psql call of stage B (the seed, the fingerprints, the row and connection
+counts, the maintenance read, the drop of a copy's database and the count of those
+left) gives its connection and each statement 300 s (`QUERY_S`), and psql ends after
+twice that and 2 s more, killed with every process of its process group (the `runuser`
+or `ip netns exec` before it, and psql under it). A query that fails or does not end in
+that time fails the check that reads it, recorded with `db_read` 0 and where it was not
+read (`unread_where`: 1 the maintenance read, 2 a copy's own reads, 3 the write test, 4
+anywhere else in a copy), and the first one ends that check's reads:
+
+- in a pair's copy, `copy_own_database` (`unread_where` 2); the copy's sample is kept with
+  its page's time, `connections` -1 when they were not read, and `db_read` 0, and the
+  pair goes on to its write test (if two copies answered), the source's steps and its
+  cleanup. Elsewhere in the copy, `copy_own_database` with `unread_where` 4;
+- in the write test, `write_isolated` (`unread_where` 3; its `isolation` sample too);
+- a live cluster, `no_maintenance` with the counts read before it, `unread_where` 1 and
+  `source_cluster` (1 the source's server, 0 an earlier copy's), and a `failure_state`
+  (`during` 5) of that source or copy. An earlier copy's cluster fails this copy only.
+  The source's ends every pair still to run whose source's database is in that server,
+  reported among the methods that made no copy with the reason "the source's database
+  server did not answer"; the other pairs go on, Neon's included;
 - the count of copies' databases left, `copies_cleaned`, the count -1.
 
-A source whose fingerprint or connections cannot be read ends its phase: the process
-source the run, a microVM source as one that does not answer signed in. Stage A's
-phases (the build, the dump, the restores and the golden copy) query through stage A's
-`mf.Pg`, which has no bound.
+A seed that fails ends stage A's check of it. A source whose fingerprint or
+connections cannot be read ends its phase: the process source the run, a microVM
+source as one that does not answer signed in. Stage A's phases (the build, the dump,
+the restores and the golden copy) query through stage A's `mf.Pg`, which has no bound
+(see [Not covered](#not-covered)).
+
+### Bounds
+
+The bounds are `REQUEST_S` (30 s, each socket operation of a request), `QUERY_S` (300
+s, a psql call's connection and each statement), `PROBE_S` (5 s, each part of a
+`failure_state`) and `FORWARDER_S` (10 s, a forwarder's start), all in
+`guest/stage_b.py`. `REQUEST_S` and `QUERY_S` are set for the quick run; no run has yet
+measured what a full run needs. Each run records what they bound: a `bounds` sample
+with both bounds, the longest answered request's longest step (`longest_step_ms`),
+the longest psql call that ended (`longest_query_ms`), the longest fingerprint
+(`longest_fingerprint_ms`) and how many were taken (`fingerprints`), and one
+`fingerprint_time` sample per fingerprint (`ms`). `summary.md` gives them in one line
+(`Bounds: ...`). A call that did not end is not counted. Before the final run, each
+bound is set to at least 4 times the quick run's longest of what it bounds, and never
+below its value here; this section then states the quick run it rests on.
 
 ### Its tests
 
@@ -1910,8 +1984,11 @@ public reason and statement, the signed-in page, the copy's route facts, its own
 database, the write's isolation, and every kind of leftover in the cleanup. It proves
 the [database conditions](#database-conditions): a stage B cluster's settings and the
 golden copy's settling, and `no_maintenance` (each count fails it, as does no cluster
-read; it reads the source and each earlier copy with a server of its own; a failure
-ends the stage before the measured window). `tests/test_stage.py` proves that stage A
+read; it reads the source and each earlier copy with a server of its own; a count that
+fails it ends the stage before the measured window; a cluster that does not answer
+fails it with that cluster's state and ends only the pairs that need it, the source's
+the pairs of its server and an earlier copy's this copy, while the other pairs, Neon's
+included, still run). `tests/test_stage.py` proves that stage A
 and a plain `mf.Pg` keep today's settings and that no guest file but `stage_b.py`
 chooses database conditions. It runs
 slice 1's `Bench.fork` from the pinned commit against a stand-in driver: the methods
@@ -1949,18 +2026,34 @@ of a copy's compute and branch. For failed sessions (`FailedSessions`) it runs e
 phase with a client that gets no answer or a reset: a write test whose sign-in hangs
 fails `write_isolated` with the copy's state and the forks phase goes on to `fc_both`
 and `neon`; a reset at the source's steps fails `source_still_serves` and the pair is
-removed; a copy's page and a source's sign-in that hang are recorded; and a static test
-fails any client made without `REQUEST_S` (shown to catch one). `FailureState` proves
-procstate's counts, the console's line, the database's activity read and unread, the
-queries' 5 s bound, and the fresh connection against local listeners that answer, hang,
-close or refuse. `StuckDatabase` runs a fingerprint against a database that never
-answers (stand-ins for `psql` and `runuser`): it ends at its bound as unread. It proves
-that every database handle of stage B carries `QUERY_S`, and a static test fails stage
-A's `mf.Pg` queried from stage B or a handle made with no bound (shown to catch both).
-`FailedSessions` proves that a write test whose database hangs, before or after its
-sign-in, fails `write_isolated` after one bounded wait and the pair goes on, and that a
-copy whose database does not answer fails `copy_own_database` and the pair goes on; a
-live cluster that does not answer fails `no_maintenance`. The microVM's init runs its
+removed; a copy's page and a source's sign-in that hang are recorded; a copy that
+answers no request of its page's window (hanging, refusing, or its server stopped) is a
+failed session with its state; a write test's sign-in answered with wrong statuses is
+recorded with the copy's state; and a static test fails any client made without
+`REQUEST_S` (shown to catch one). `FailureState` proves procstate's counts (the
+processes' ticks from a stand-in `/proc` tree, the processes that spent ticks between
+two reads, only the application's own sockets toward the database with their
+retransmissions and timers), the console's two reads (its last whole line when the
+last one is torn, the lines advancing or not, the console's age), the database's
+activity read and unread, the queries' 5 s bound, a state that cannot be read at all
+(a namespace path that is gone, a server's handle that fails) recorded whole as unread,
+and the fresh connection against local listeners that answer, hang, close or refuse,
+and through a renaming `nsfwd.py`, which tells a stuck database from one that answers.
+`StuckDatabase` runs a fingerprint against a database that never answers (stand-ins
+for `psql` and `runuser`, which keeps psql as its child): it ends at its bound as
+unread, and psql and its own process are gone after it. It proves that a forwarder that
+never says it is ready is stopped at its bound, that stage B's seed goes through a
+bounded handle, and that every database handle of stage B carries `QUERY_S`; a static
+test fails stage A's `mf.Pg` queried from stage B, made directly or by another name, a
+handle made with a timeout of none or 0, by keyword or by position, and a call of a
+stage A method that queries `mf.Pg` and that stage B does not override (shown to catch
+each). A run's bounds record (the longest request, psql call and fingerprint, a psql
+call that did not end left out) and its summary line are proved too. `FailedSessions`
+proves that a write test whose database hangs, before or after its sign-in, fails
+`write_isolated` after one bounded wait and the pair goes on, and that a copy whose
+database does not answer fails `copy_own_database`, keeps its sample, and the pair goes
+on; a live cluster that does not answer fails `no_maintenance` with its state, and the
+pairs it ends are not forked. The microVM's init runs its
 own lines against stand-ins for `python3` and `sleep`: a quick run's configuration
 drive starts the procstate loop, a full run's does not. The fixed-string vocabulary test also takes the command
 of each step of `setup-neon.sh` (what a failed setup reports) and every line
@@ -2087,6 +2180,12 @@ a change to the helper refusing a full stage B run; and stage A taking no census
   the snapshot, its load in another folder and namespace, and the restored
   connections. And for Neon: `setup-neon.sh`, slice 1's stack on PostgreSQL 16, the
   load, the branches and their computes.
+- Not every call of stage B is bounded. Stage A's phases that stage B runs as they are
+  (the dump, the restores and the golden copy, among those it lists) query through
+  `mf.Pg`, which has no bound; the static test sees calls of them, not the phase list
+  that names them. CRIU's dump and restore, the Neon load's `pg_dump` and `pg_restore`,
+  and the `docker` calls run with no timeout. A hung one holds the stage until the run
+  is stopped.
 - A statement count is what PostgreSQL executed for the application's role between
   two steps, read 300 ms after the response. Statements the server runs later
   (background work) land in the next step or nowhere.

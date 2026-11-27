@@ -1082,11 +1082,16 @@ class StageA:
         run(["btrfs", "property", "set", "-ts", f"{self.prof.pg_root}/golden", "ro", "true"])
         self.pg.datadir = None
 
-    def seed(self):
-        seed = open(self.prof.path(self.prof.p["visitor"]["seed_sql"])).read()
+    def seed_sql(self):
+        """The visitor's seed, its values set as psql variables before it."""
+        with open(self.prof.path(self.prof.p["visitor"]["seed_sql"])) as f:
+            seed = f.read()
         pre = (f"\\set visitor_id '{VISITOR_ID}'\n\\set visitor_login '{self.prof.p['visitor']['login']}'\n"
                f"\\set visitor_secret_hash '{self.visitor_hash}'\n")
-        return self.pg.sql(pre + seed, check=False).returncode == 0
+        return pre + seed
+
+    def seed(self):
+        return self.pg.sql(self.seed_sql(), check=False).returncode == 0
 
     def write_names(self):
         d = f"{self.private}/names"

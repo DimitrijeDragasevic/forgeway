@@ -59,6 +59,7 @@ boot
 both
 bound
 boundary
+bounds
 branch
 branches
 bridge
@@ -74,6 +75,7 @@ but
 by
 bytes
 cache
+call
 calls
 can
 canaries
@@ -101,6 +103,7 @@ clock
 clone
 close
 closed
+cluster
 clusters
 code
 cold
@@ -233,6 +236,8 @@ file
 files
 filter
 filtered
+fingerprint
+fingerprints
 finished
 firecracker
 firewall
@@ -362,6 +367,7 @@ logged
 logging
 login
 long
+longest
 lookup
 lookups
 lsn
@@ -449,6 +455,7 @@ onwards
 open
 opened
 opens
+operation
 opt
 or
 order
@@ -512,6 +519,7 @@ proportional
 proxies
 proxy
 ps
+psql
 pss
 public
 published
@@ -520,6 +528,7 @@ put
 puts
 py
 python
+query
 quick
 ran
 random
@@ -709,6 +718,7 @@ timing
 to
 toc
 together
+took
 tools
 top
 total
@@ -738,6 +748,7 @@ unit
 units
 unknown
 unmatched
+unread
 unreadable
 unrecorded
 unresolved

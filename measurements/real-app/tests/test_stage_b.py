@@ -1785,6 +1785,46 @@ class Forwarder(unittest.TestCase):
         t.join(10)
         self.assertEqual(got, [self.startup(user="app", database="copy3")])
 
+    def test_the_probe_through_a_renaming_forwarder_tells_a_stuck_database_from_one_that_answers(self):
+        # The forwarder answers the SSL request itself, so only the startup's answer can
+        # come from the database's server.
+        for backend, db_answered, db_error in (("stuck", 0, 1), ("answers", 1, 0)):
+            with self.subTest(backend):
+                upstream = socket.create_server(("127.0.0.1", 0))
+                self.addCleanup(upstream.close)
+                done, got = threading.Event(), []
+
+                def serve(backend=backend, upstream=upstream, done=done, got=got):
+                    c, _ = upstream.accept()
+                    with c:
+                        c.settimeout(10)
+                        data = b""
+                        while len(data) < 4 or len(data) < struct.unpack("!I", data[:4])[0]:
+                            data += c.recv(65536)
+                        got.append(data)
+                        if backend == "answers":
+                            c.sendall(b"R")
+                        done.wait(10)
+                t = threading.Thread(target=serve, daemon=True)
+                t.start()
+                listen = self.free_port()
+                p = subprocess.Popen([sys.executable, "-I", os.path.join(SLICE, "guest", "nsfwd.py"), "-", str(listen),
+                                      str(upstream.getsockname()[1]), f"{mf.DB}=copy3"], stdout=subprocess.PIPE,
+                                     text=True)
+                self.addCleanup(p.wait)
+                self.addCleanup(p.kill)
+                self.assertEqual(p.stdout.readline().strip(), "ready")
+                probe = B.probe_db("127.0.0.1", listen, 1.0)
+                done.set()
+                t.join(10)
+                self.assertEqual({k: probe[k] for k in ("probe_read", "probe_connected", "probe_answered",
+                                                        "probe_db_answered", "probe_db_error")},
+                                 {"probe_read": 1, "probe_connected": 1, "probe_answered": 1,
+                                  "probe_db_answered": db_answered, "probe_db_error": db_error})
+                self.assertEqual(probe["probe_db_ms"] >= 0, bool(db_answered))
+                self.assertEqual(len(got), 1)
+                self.assertIn(b"database\0copy3\0", got[0])   # the probe's startup, renamed onward
+
 
 # ---------------------------------------------------------------- CRIU
 
@@ -2063,16 +2103,67 @@ class MakeCopyServers(unittest.TestCase):
                 self.assertEqual(window, [])
                 self.assertNotIn("fork", [x[0] for x in st.calls])
 
-    def test_a_live_cluster_that_does_not_answer_fails_no_maintenance_before_the_window(self):
-        st = self.stage()
+    def unread_cluster(self, st, unread):
+        """make_copy("criu", "snap", 1, 2) with the cluster unread not answering; its
+        result, the states failure_state was asked for and the pairs left."""
+        for name, sock in (("process", mf.SOCK), ("fc", mf.SOCK), ("fc_both", B.FC_GUEST)):
+            st.sources[name].pg = B.PgAt(sock, mf.DB, ns=None if name != "fc_both" else "mfbs2")
+        st.pairs = (("cold", "snap"), ("criu", "snap"), ("criu", "dump"), ("fc", "cpreflink"), ("fc_both", B.IN_VM),
+                    ("cold", B.NEON), ("fc", B.NEON))
+        asked = []
+        st.source_state = lambda src: asked.append(("source", src.server)) or {"server_running": 1}
+        st.copy_state = lambda c: asked.append(("copy", c.k)) or {"server_running": 0}
 
-        def hung(pg):
-            raise B.DbUnread("psql did not end in time")
-        with mock.patch.object(B, "maintenance_state", hung), self.assertRaises(mf.Abort):
-            st.make_copy("criu", "snap", 1, 1)
+        def maintenance(pg):
+            if B.cluster_of(pg) == B.cluster_of(unread):
+                raise B.DbUnread("psql did not end in time")
+            return dict(self.maintenance)
+        with mock.patch.object(B, "maintenance_state", maintenance):
+            got = st.make_copy("criu", "snap", 1, 2)
+        return got[1], asked, st.pairs
+
+    def test_a_source_cluster_that_does_not_answer_fails_no_maintenance_and_ends_only_the_pairs_that_need_it(self):
+        st = self.stage()
+        status, asked, pairs = self.unread_cluster(st, B.PgAt(mf.SOCK, mf.DB))
+        self.assertEqual(status, "failed")
         (chk,) = self.checks(st, "no_maintenance")
-        self.assertEqual((chk["ok"], chk["clusters"]), (False, 0))
+        self.assertEqual({k: chk[k] for k in ("ok", "clusters", "db_read", "unread_where", "source_cluster")},
+                         {"ok": False, "clusters": 0, "db_read": 0, "unread_where": B.UNREAD_WHERE["maintenance"],
+                          "source_cluster": 1})
+        state = [s for s in st.samples if s["kind"] == "failure_state"]
+        self.assertEqual([(s["during"], s["copy"], s["server_running"]) for s in state],
+                         [(B.DURING["maintenance"], 2, 1)])
+        self.assertEqual(asked, [("source", "process")])
+        # the process source's cluster serves cold, criu and fc; fc_both's and Neon's go on
+        self.assertEqual(pairs, (("fc_both", B.IN_VM), ("cold", B.NEON), ("fc", B.NEON)))
+        gone = sorted((s["server"], s["method"], s["reason"]) for s in st.samples if s["kind"] == "unavailable")
+        self.assertEqual(gone, sorted((sv, m, B.SOURCE_UNREAD[0]) for sv, m in (("cold", "snap"), ("criu", "snap"),
+                                                                                ("criu", "dump"), ("fc", "cpreflink"))))
         self.assertNotIn("fork", [x[0] for x in st.calls])
+
+    def test_an_earlier_copys_cluster_that_does_not_answer_fails_this_copy_only(self):
+        st = self.stage()
+        earlier = B.Copy("criu", "snap", 1, 1)
+        st.live.insert(0, earlier)
+        status, asked, pairs = self.unread_cluster(st, B.copy_pg(earlier))
+        self.assertEqual(status, "failed")
+        (chk,) = self.checks(st, "no_maintenance")
+        self.assertEqual((chk["ok"], chk["clusters"], chk["source_cluster"]), (False, 1, 0))   # the source was read
+        self.assertEqual(asked, [("copy", 1)])
+        self.assertEqual(len(pairs), 7)
+        self.assertEqual([s for s in st.samples if s["kind"] == "unavailable"], [])
+        self.assertNotIn("fork", [x[0] for x in st.calls])
+
+    def test_the_pairs_dropped_while_the_forks_run_are_not_forked(self):
+        st = self.stage()
+        st.pairs, st.n, ran = (("cold", "snap"), ("cold", "dump")), {"reps": 2}, []
+
+        def fork_method(server, method, rep):
+            ran.append((server, method, rep))
+            st.pairs = (("cold", "dump"),)
+        st.fork_method = fork_method
+        st.fork_pairs(list(st.pairs))
+        self.assertEqual(ran, [("cold", "snap", 1), ("cold", "dump", 1), ("cold", "dump", 2)])
 
     def test_the_maintenance_check_reads_the_source_and_each_earlier_copy_with_a_server_of_its_own(self):
         st = self.stage()
@@ -2088,11 +2179,11 @@ class MakeCopyServers(unittest.TestCase):
         st.live.append(current)
         clusters = st.live_clusters(src, current)
         # the source; the cluster copy and the Neon copy; not the database inside the source's cluster
-        self.assertEqual(len(clusters), 3)
-        self.assertEqual(clusters[0], "source-pg")
-        self.assertEqual((clusters[1].sock, clusters[2].port), (f"{B.COPY_SOCK}/{earlier[0].name}", 55503))
+        self.assertEqual([whose for whose, _ in clusters], [src, earlier[0], earlier[2]])
+        self.assertEqual(clusters[0][1], "source-pg")
+        self.assertEqual((clusters[1][1].sock, clusters[2][1].port), (f"{B.COPY_SOCK}/{earlier[0].name}", 55503))
         st.live = [current]
-        self.assertEqual(st.live_clusters(src, current), ["source-pg"])
+        self.assertEqual(st.live_clusters(src, current), [(src, "source-pg")])
 
     def test_a_cluster_reports_its_maintenance_as_counts_and_no_cluster_is_no_pass(self):
         class OnePg:
@@ -2137,6 +2228,28 @@ class MakeCopyServers(unittest.TestCase):
                          ("criu", 1000, 1, 1))
         self.assertIn("capture_ms", copy)
         self.assertNotIn("paused_ms", copy)
+
+    def test_a_timed_copy_whose_database_does_not_answer_keeps_its_sample_and_fails_its_own_database(self):
+        for where in ("connections", "fingerprint"):
+            with self.subTest(where):
+                st = self.stage()
+
+                def unread(*a, **k):
+                    raise B.DbUnread("psql did not end in time")
+                if where == "connections":
+                    st.copy_connections = unread
+                    fp = lambda pg: {"t": (1, 1, 1)}  # noqa: E731
+                else:
+                    fp = unread
+                with mock.patch.object(B, "fingerprint", fp):
+                    c, status = st.make_copy("criu", "snap", 1, 1)
+                self.assertEqual(status, "failed")
+                (chk,) = self.checks(st, "copy_own_database")
+                self.assertEqual({k: chk[k] for k in ("ok", "db_read", "unread_where")},
+                                 {"ok": False, "db_read": 0, "unread_where": B.UNREAD_WHERE["copy"]})
+                copy = self.copy_sample(st)
+                self.assertEqual((copy["db_read"], copy["connections"]), (0, -1 if where == "connections" else 1))
+                self.assertIn("page_ms", copy)
 
     def test_the_dump_runs_with_the_pagemap_cache_off(self):
         # CRIU 4.2 aborts (BUG in pagemap-cache.c) on about one dump in four with the cache on
@@ -2765,6 +2878,47 @@ class Sessions(unittest.TestCase):
                                  [(ok, 3)])
                 self.assertEqual([x["count"] for x in st.samples if x["kind"] == "sign_ins"], [3])
 
+    def test_the_run_records_its_bounds_and_the_longest_request_query_and_fingerprint(self):
+        B.LONGEST.update(step_ms=0, query_ms=0, fingerprint_ms=[])
+        self.addCleanup(B.LONGEST.update, step_ms=0, query_ms=0, fingerprint_ms=[])
+
+        class Client:
+            def __init__(cl, base_url, timeout):
+                cl.ms = iter((812.4, 20.0))
+
+            def request(cl, *a, **k):
+                return 200, [], b"", next(cl.ms)
+        with mock.patch.object(B.session_http, "Client", Client):
+            client = B.http_client()
+            client.request("GET", "/a")
+            client.request("GET", "/b")
+        with mock.patch.object(B, "run_group", lambda *a, **k: (self.clock.sleep(4.21), types.SimpleNamespace(
+                returncode=0, stdout="1\n", stderr=""))[1]):
+            B.psql_rows(["psql"], "SELECT 1", 5)
+        for ms in (3.9, 0.5):
+            with mock.patch.object(mf, "fingerprint", lambda pg, ms=ms, **kw: self.clock.sleep(ms) or {}):
+                B.fingerprint(None)
+        self.assertEqual(B.bounds_record(), {"request_s": B.REQUEST_S, "query_s": B.QUERY_S, "longest_step_ms": 812,
+                                             "longest_query_ms": 4210, "longest_fingerprint_ms": 3900,
+                                             "fingerprints": 2})
+        with mock.patch.object(mf.StageA, "write_outputs", lambda self: None):
+            st = self.stage()
+            st.CHECK_IDS = B.CHECK_IDS_B
+            st.write_outputs()
+        self.assertEqual([x for x in st.samples if x["kind"] == "bounds"], [{"kind": "bounds", **B.bounds_record()}])
+        self.assertEqual([x["ms"] for x in st.samples if x["kind"] == "fingerprint_time"], [3900, 500])
+        # a psql call that did not end is no measure of how long one takes
+        def hung(*a, **k):
+            self.clock.sleep(100)
+            raise subprocess.TimeoutExpired("psql", 12)
+        with mock.patch.object(B, "run_group", hung), self.assertRaises(B.DbUnread):
+            B.psql_rows(["psql"], "SELECT 1", 5)
+        self.assertEqual(B.LONGEST["query_ms"], 4210)
+        lines = B.summary_b(summary_samples(), [], "full").splitlines()
+        self.assertIn("Bounds: 30 s for each socket operation of a request (the longest answered request took 812 ms), "
+                      "300 s for a psql call's connection and each statement (the longest call took 4210 ms; the "
+                      "longest of 14 fingerprints 3900 ms).", lines)
+
     def test_stage_b_signs_in_only_through_its_budget(self):
         self.assertEqual(run_session_guard_misses(ast.parse(SRC)), [])
         # the guard scans the real calls, and catches one that signs in on its own
@@ -3022,7 +3176,7 @@ class Faults(unittest.TestCase):
 # ---------------------------------------------------------------- a session whose request fails
 
 STATE_LINE = "mfstate " + " ".join(f"{k}={i}" for i, k in enumerate(procstate.STATE_KEYS))
-PROBED = {"probe_connected": 1, "probe_answered": 0, "probe_ms": -1, "probe_error": 1}
+PROBED = {**B.PROBE_UNREAD, "probe_read": 1, "probe_connected": 1, "probe_error": 1}
 # The strings a record of a failed session may hold, and the keys they may be under.
 STRING_KEYS = ("kind", "server", "method", "step")
 
@@ -3040,18 +3194,86 @@ def run_sessions_on_their_own_client(tree):
     return [c.lineno for c in calls(tree, "run_session") if not any(k.arg == "client" for k in c.keywords)]
 
 
-def unbounded_queries(tree):
-    """Lines of tree that would query a database with no bound: stage A's mf.Pg (self.pg),
-    whose psql calls have none, read for anything but starting or stopping its server, or
-    a PgAt or NeonPg made with timeout=None."""
+def self_pg_reads(tree):
+    """Lines of tree that read stage A's mf.Pg (self.pg), whose psql calls have no bound,
+    for anything but starting or stopping its server."""
     kept = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr in ("start", "stop")}
-    out = [n.lineno for n in ast.walk(tree)
-           if isinstance(n, ast.Attribute) and n.attr == "pg" and isinstance(n.value, ast.Name)
-           and n.value.id == "self" and isinstance(n.ctx, ast.Load) and id(n) not in kept]
-    out += [c.lineno for name in ("PgAt", "NeonPg") for c in calls(tree, name)
-            if any(k.arg == "timeout" and isinstance(k.value, ast.Constant) and k.value.value is None
-                   for k in c.keywords)]
-    return sorted(out)
+    return [n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.Attribute) and n.attr == "pg" and isinstance(n.value, ast.Name)
+            and n.value.id == "self" and isinstance(n.ctx, ast.Load) and id(n) not in kept]
+
+
+def methods_of(tree, cls):
+    node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls)
+    return {f.name: f for f in node.body if isinstance(f, ast.FunctionDef)}
+
+
+def self_calls(node, receiver="self"):
+    """The names of the methods node calls on self (receiver "self") or on super()."""
+    out = set()
+    for c in ast.walk(node):
+        if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute):
+            v = c.func.value
+            if (receiver == "self" and isinstance(v, ast.Name) and v.id == "self") or \
+                    (receiver == "super" and isinstance(v, ast.Call) and getattr(v.func, "id", "") == "super"):
+                out.add(c.func.attr)
+    return out
+
+
+def stage_a_queries(mf_tree):
+    """The methods of stage A that query self.pg with no bound, themselves or through
+    another of its methods they call."""
+    methods = methods_of(mf_tree, "StageA")
+    out = {name for name, f in methods.items() if self_pg_reads(f)}
+    while True:
+        more = {name for name, f in methods.items() if name not in out and self_calls(f) & out}
+        if not more:
+            return out
+        out |= more
+
+
+def unbounded_queries(tree, a_queries=frozenset(), overrides=frozenset()):
+    """Lines of tree that would query a database with no bound: self.pg read (self_pg_reads);
+    a call of a stage A method in a_queries through super(), or through self when tree's
+    class does not override it (overrides); stage A's mf.Pg made at all; or a PgAt or
+    NeonPg, by its name or an alias of it, made with a timeout of None, 0 or False, by
+    keyword or by position."""
+    handles, unbounded_types = {"PgAt": 3, "NeonPg": 2}, {"Pg"}
+    for n in ast.walk(tree):   # aliases: X = PgAt, from m import PgAt as X
+        if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Name, ast.Attribute)):
+            name = n.value.id if isinstance(n.value, ast.Name) else n.value.attr
+            for t in n.targets:
+                if isinstance(t, ast.Name) and name in handles:
+                    handles[t.id] = handles[name]
+                elif isinstance(t, ast.Name) and name in unbounded_types:
+                    unbounded_types.add(t.id)
+        if isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                if a.asname and a.name in handles:
+                    handles[a.asname] = handles[a.name]
+                elif a.asname and a.name in unbounded_types:
+                    unbounded_types.add(a.asname)
+
+    def no_bound(v):
+        return isinstance(v, ast.Constant) and v.value in (None, 0, False)
+    out = self_pg_reads(tree)
+    for c in ast.walk(tree):
+        if not isinstance(c, ast.Call):
+            continue
+        f = c.func
+        name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+        if name in unbounded_types:
+            out.append(c.lineno)
+        elif name in handles and (any(k.arg == "timeout" and no_bound(k.value) for k in c.keywords)
+                                  or (len(c.args) > handles[name] and no_bound(c.args[handles[name]]))):
+            out.append(c.lineno)
+        if isinstance(f, ast.Attribute) and f.attr in a_queries:
+            v = f.value
+            on_self = isinstance(v, ast.Name) and v.id == "self" and f.attr not in overrides
+            on_super = isinstance(v, ast.Call) and getattr(v.func, "id", "") == "super"
+            if on_self or on_super:
+                out.append(c.lineno)
+    return sorted(set(out))
 
 
 class FailedSessions(unittest.TestCase):
@@ -3070,6 +3292,7 @@ class FailedSessions(unittest.TestCase):
             self.ran.append((kind, k.get("timeout")))
             out = {"procstate": "a line of the kernel\n" + STATE_LINE + "\n", "psql": "3\t1\t1\t1\t0\t42\n"}.get(kind, "")
             return types.SimpleNamespace(stdout=out, stderr="", returncode=0)
+        self.run = run
 
         def in_netns(ns):
             self.netns.append(ns)
@@ -3100,6 +3323,8 @@ class FailedSessions(unittest.TestCase):
         for target, name, value in ((B.time, "monotonic", self.clock.monotonic), (B.time, "sleep", self.clock.sleep),
                                     (B, "say", lambda msg: None), (mf, "say", lambda msg: None),
                                     (B, "note", lambda msg: None), (B, "run", run), (B, "in_netns", in_netns),
+                                    (B, "run_group", lambda cmd, input=None, env=None, timeout=None:
+                                        run(cmd, timeout=timeout)),
                                     (B, "probe_db", lambda host: self.probed.append(host) or dict(PROBED)),
                                     (B, "fingerprint", lambda pg, only=None: {"a.t": (1, 1, 1)}),
                                     (B, "source_rows", lambda *a: {"read": 1}),
@@ -3175,8 +3400,9 @@ class FailedSessions(unittest.TestCase):
         self.assertEqual([state[f"namespace_{k}"] for k in procstate.STATE_KEYS], list(range(len(procstate.STATE_KEYS))))
         self.assertNotIn("guest_read", state)   # no console: not a microVM
         self.assertEqual(self.only(st, "isolation"), {"kind": "isolation", **where, "isolated": 0, "sign_in_failed": 1})
-        # the copy's state is read in its namespace, the database's activity in the machine's
-        self.assertEqual(self.netns, [c1.ns, c1.ns, B.ROOT_NS])
+        # the copy's state is read in its namespace, the database's activity in the machine's,
+        # and the fresh connection from the copy's namespace last
+        self.assertEqual(self.netns, [c1.ns, c1.ns, B.ROOT_NS, c1.ns])
         self.assertEqual(self.probed, [B.FC_HOST])
         self.assertEqual(self.ran, [("procstate", 2 * B.PROBE_S), ("psql", 2 * B.PROBE_S + 2)])
         self.assertEqual(len(st.sign_ins), 1)
@@ -3249,6 +3475,38 @@ class FailedSessions(unittest.TestCase):
         self.assertEqual(self.only(st, "failure_state")["server_running"], 1)
         self.assertCounted(st)
 
+    def test_a_copy_that_answers_no_request_in_its_window_is_a_failed_session_with_its_state(self):
+        for how, alive, answer, error in (("no answer", True, "hang", 1), ("refused", True, "refused", 2),
+                                          ("its server stopped", False, 200, 0)):
+            with self.subTest(how):
+                st, (c, _) = self.stage(), self.copies("criu", "snap")
+                c.server = types.SimpleNamespace(alive=lambda: alive)
+                t0 = self.clock.t
+                deadline = t0 + 0.25
+
+                def refused():
+                    self.clock.t += 0.1
+                    raise ConnectionRefusedError("refused")
+                self.answers = [refused if answer == "refused" else answer]
+                self.assertEqual(st.wait_page(c, deadline, st.sources["process"]), {"answered": False, "not_ok": 0})
+                failure = self.only(st, "session_failure")
+                self.assertEqual({k: failure[k] for k in ("during", "copy", "step", "error", "answered")},
+                                 {"during": B.DURING["page"], "copy": 1, "step": "C", "error": error, "answered": 0})
+                self.assertEqual(failure["waited_ms"], round((self.clock.t - t0) * 1000))
+                self.assertEqual(self.only(st, "failure_state")["server_running"], int(alive))
+                self.assertEqual(st.sign_ins, [])   # no sign-in after a window with no answer
+                self.assertCounted(st)
+
+    def test_a_write_tests_sign_in_answered_with_wrong_statuses_records_the_copys_state(self):
+        st, (c1, c2) = self.stage(), self.copies()
+        self.answers = [200, 500]
+        st.write_test(st.sources["fc"], c1, c2)
+        state = self.only(st, "failure_state")
+        self.assertEqual((state["copy"], state["during"], state["server_running"]), (1, B.DURING["write"], 1))
+        self.assertEqual([s["status"] for s in st.samples if s["kind"] == "sign_in_step"], [200, 500, 500])
+        self.assertEqual([s for s in st.samples if s["kind"] == "session_failure"], [])
+        self.assertCounted(st)
+
     def test_a_source_whose_sign_in_gets_no_answer_fails_its_steps_with_its_state(self):
         st = self.stage()
         self.answers = [200, "hang"]
@@ -3299,25 +3557,27 @@ class FailedSessions(unittest.TestCase):
         where = {"server": "fc", "method": "cpreflink", "rep": 1}
         for at in ("before the sign-in", "after it"):
             with self.subTest(at):
-                st, waits, answered = self.stage(), [], B.run
+                st, waits, answered = self.stage(), [], B.run_group
 
-                def run(cmd, **k):
+                def run(cmd, input=None, env=None, timeout=None):
                     # psql of a database that never answers: the call ends at its bound
                     if at == "before the sign-in" and any(str(a).endswith("/psql") for a in cmd):
-                        waits.append(k["timeout"])
-                        raise subprocess.TimeoutExpired(cmd, k["timeout"])
-                    return answered(cmd, **k)
+                        waits.append(timeout)
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    return answered(cmd, input, env, timeout)
 
                 def fingerprint(pg, only=None):
                     if at == "after it" and st.sign_ins:
                         raise B.DbUnread("psql did not end in time")
                     return mf.fingerprint(pg, only) if at == "before the sign-in" else {"a.t": (1, 1, 1)}
-                with mock.patch.object(B, "run", run), mock.patch.object(B, "fingerprint", fingerprint):
+                with mock.patch.object(B, "run_group", run), mock.patch.object(B, "fingerprint", fingerprint):
                     st.fork_method("fc", "cpreflink", 1)
                 self.assertEqual([c for c in st.checks if c["check"] == "write_isolated"],
-                                 [{"check": "write_isolated", "ok": False, **where, "sign_in_failed": 0, "db_read": 0}])
+                                 [{"check": "write_isolated", "ok": False, **where, "sign_in_failed": 0, "db_read": 0,
+                                   "unread_where": B.UNREAD_WHERE["write"]}])
                 self.assertEqual(self.only(st, "isolation"),
-                                 {"kind": "isolation", **where, "isolated": 0, "sign_in_failed": 0, "db_read": 0})
+                                 {"kind": "isolation", **where, "isolated": 0, "sign_in_failed": 0, "db_read": 0,
+                                  "unread_where": B.UNREAD_WHERE["write"]})
                 self.assertEqual(len(st.sign_ins), int(at == "after it"))
                 # one bounded wait, not one per table; then the source's steps and the cleanup
                 self.assertEqual(waits, [B.psql_limit(B.QUERY_S)] if at == "before the sign-in" else [])
@@ -3338,7 +3598,8 @@ class FailedSessions(unittest.TestCase):
         st.fork_method("fc", "cpreflink", 1)
         self.assertEqual(made, [1])   # no second copy of the pair
         self.assertEqual(st.checks[0], {"check": "copy_own_database", "ok": False, "server": "fc",
-                                        "method": "cpreflink", "rep": 1, "copy": 1, "db_read": 0})
+                                        "method": "cpreflink", "rep": 1, "copy": 1, "db_read": 0,
+                                        "unread_where": B.UNREAD_WHERE["fork"]})
         self.assertEqual([c["check"] for c in st.checks[1:]], ["source_still_serves", "copies_cleaned"])
         self.assertEqual(st.live, [])
 
@@ -3347,14 +3608,51 @@ class FailureState(unittest.TestCase):
     """What failure_state reads, each part bounded and recorded as counts."""
 
     def test_the_processes_are_counted_by_state_in_their_users_namespace_only(self):
-        procs = [(1000, "net:[1]", s) for s in "RSDZI"] + [(1000, "net:[2]", "R"), (0, "net:[1]", "R")]
+        procs = ([(1000, "net:[1]", s, pid, 10 * pid) for pid, s in enumerate("RSDZI", start=1)]
+                 + [(1000, "net:[2]", "R", 6, 600), (0, "net:[1]", "R", 7, 700)])
         self.assertEqual(procstate.app_counts(procs, 1000, "net:[1]"),
-                         {"app_running": 1, "app_sleeping": 1, "app_disk_wait": 1, "app_zombie": 1, "app_other": 1})
-        self.assertEqual(procstate.app_counts(procs, None, "net:[1]"), {})   # no such user
+                         {"app_running": 1, "app_sleeping": 1, "app_disk_wait": 1, "app_zombie": 1, "app_other": 1,
+                          "app_ticks": 150, "app_advanced": -1, "app_still": -1})
+        self.assertEqual(procstate.app_ticks(procs, 1000, "net:[1]"), {1: 10, 2: 20, 3: 30, 4: 40, 5: 50})
+        self.assertEqual(procstate.app_counts(procs, None, "net:[1]"),
+                         {"app_ticks": 0, "app_advanced": -1, "app_still": -1})   # no such user
+
+    def test_a_second_read_counts_the_processes_that_spent_cpu_since_the_first(self):
+        first = [(1000, "net:[1]", "S", 1, 10), (1000, "net:[1]", "S", 2, 20), (1000, "net:[1]", "R", 3, 30)]
+        second = [(1000, "net:[1]", "S", 1, 10), (1000, "net:[1]", "R", 2, 25), (1000, "net:[1]", "R", 4, 5)]
+        got = procstate.app_counts(second, 1000, "net:[1]", procstate.app_ticks(first, 1000, "net:[1]"))
+        # 1 spent none; 2 spent 5 ticks; 4 is new and 3 is gone, so neither is compared
+        self.assertEqual((got["app_advanced"], got["app_still"], got["app_ticks"]), (1, 1, 40))
+
+    def fake_proc(self):
+        """A /proc with process 41 (its command holding ") S"), its sockets 9001 and
+        9002 and a file, and 42, whose stat is cut short."""
+        root = tempfile.mkdtemp(prefix="mf-stage-b-proc.")
+        self.addCleanup(shutil.rmtree, root)
+        for pid, stat in ((41, "41 (a) S b) S 1 2 3 4 5 6 7 8 9 10 70 30 0 0\n"), (42, "42 (c) R 1 2\n")):
+            os.makedirs(f"{root}/{pid}/ns")
+            os.makedirs(f"{root}/{pid}/fd")
+            os.symlink("net:[7]", f"{root}/{pid}/ns/net")
+            with open(f"{root}/{pid}/stat", "w") as f:
+                f.write(stat)
+        for fd, target in (("3", "socket:[9001]"), ("4", "socket:[9002]"), ("5", "/tmp/x")):
+            os.symlink(target, f"{root}/41/fd/{fd}")
+        os.makedirs(f"{root}/self")   # not a process number
+        return root
+
+    def test_a_processs_ticks_are_its_user_and_system_time_and_a_short_stat_is_skipped(self):
+        root = self.fake_proc()
+        self.assertEqual(procstate.read_procs(root), [(os.getuid(), "net:[7]", "S", 41, 100)])
+        self.assertEqual(procstate.socket_inodes([41, 42, 43], root), {"9001", "9002"})
+
+    HEAD = ("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n")
+
+    @staticmethod
+    def tcp_line(i, local, peer, st, timer="00:00000000", retransmits="00000000", inode="0"):
+        return f"   {i}: {local} {peer} {st} 00000000:00000000 {timer} {retransmits}  1001        0 {inode} 1\n"
 
     def test_the_sockets_toward_the_database_port_are_counted_by_side_and_state(self):
-        head = "  sl  local_address rem_address   st tx_queue rx_queue\n"
-        tcp = head + "".join(f"   {i}: {local} {peer} {st} 0\n" for i, (local, peer, st) in enumerate((
+        tcp = self.HEAD + "".join(self.tcp_line(i, *x) for i, x in enumerate((
             ("0100007F:1538", "00000000:0000", "0A"),     # the database listens: not counted
             ("0200A8C0:D431", "0100A8C0:1538", "01"),     # the application's connections
             ("0200A8C0:D432", "0100A8C0:1538", "02"),
@@ -3362,10 +3660,26 @@ class FailureState(unittest.TestCase):
             ("0200A8C0:D434", "0100A8C0:1538", "06"),
             ("0100A8C0:1538", "0200A8C0:D431", "01"),     # the database's end
             ("0200A8C0:0BB8", "0100A8C0:D000", "01")))) + "   7: short\n"   # another port; a broken line
-        tcp6 = head + "   0: 00000000000000000000000001000000:D440 00000000000000000000000001000000:1538 01 0\n"
+        tcp6 = self.HEAD + self.tcp_line(0, "00000000000000000000000001000000:D440",
+                                         "00000000000000000000000001000000:1538", "01")
         self.assertEqual(procstate.tcp_counts([tcp, tcp6], 5432),
                          {"to_db_ESTABLISHED": 2, "to_db_SYN_SENT": 1, "to_db_CLOSE_WAIT": 1, "to_db_other": 1,
                           "at_db_ESTABLISHED": 1})
+
+    def test_only_the_applications_own_sockets_count_toward_the_database_with_their_retransmits_and_timers(self):
+        tcp = self.HEAD + "".join(self.tcp_line(i, *x) for i, x in enumerate((
+            ("0200A8C0:D431", "0100A8C0:1538", "01", "01:00000040", "00000003", "11"),   # retransmitting
+            ("0200A8C0:D432", "0100A8C0:1538", "01", "02:00000F00", "00000000", "12"),   # keepalive timer on
+            ("0200A8C0:D433", "0100A8C0:1538", "01", "00:00000000", "00000000", "13"),   # idle
+            ("0200A8C0:D434", "0100A8C0:1538", "02", "01:00000040", "00000002", "14"),   # SYN_SENT: not timed
+            ("0200A8C0:D435", "0100A8C0:1538", "01", "01:00000040", "00000005", "99"),   # another process's
+            ("0100A8C0:1538", "0200A8C0:D431", "01", "01:00000040", "00000001", "98"))))  # the database's end
+        got = procstate.tcp_counts([tcp], 5432, own={"11", "12", "13", "14"})
+        self.assertEqual({k: got[k] for k in ("to_db_ESTABLISHED", "to_db_SYN_SENT", "to_db_retransmitting",
+                                              "to_db_timer_on", "at_db_ESTABLISHED")},
+                         {"to_db_ESTABLISHED": 3, "to_db_SYN_SENT": 1, "to_db_retransmitting": 1, "to_db_timer_on": 2,
+                          "at_db_ESTABLISHED": 1})
+        self.assertEqual(procstate.tcp_counts([tcp], 5432)["to_db_ESTABLISHED"], 4)   # unfiltered
 
     def test_the_last_whole_state_line_is_read_and_any_other_is_none(self):
         line = STATE_LINE + " seq=4"
@@ -3373,18 +3687,42 @@ class FailureState(unittest.TestCase):
         self.assertEqual(got, {**{k: i for i, k in enumerate(procstate.STATE_KEYS)}, "seq": 4})
         for text in ("", "noise", "mfstate app_R=1", STATE_LINE.replace("=1", "=x", 1)):
             self.assertIsNone(procstate.parse_state_line(text), text)
+        # a last line still being written gives the whole one before it
+        for torn in (line[:len(line) // 2], line[:line.rindex("=") + 1], STATE_LINE.rsplit(" ", 1)[0] + " seq=5"):
+            with self.subTest(torn=torn[-12:]):
+                self.assertEqual(procstate.parse_state_line(f"{line}\n{torn}"), got)
 
     def test_a_consoles_state_is_its_last_line_and_how_many_it_wrote(self):
         root = tempfile.mkdtemp(prefix="mf-stage-b-console.")
         self.addCleanup(shutil.rmtree, root)
         console = os.path.join(root, "fc.log")
-        with open(console, "w") as f:
-            f.write(f"[ 1.0] a kernel line\n{STATE_LINE} seq=1\n{STATE_LINE} seq=2\n")
-        got = B.guest_state(console)
-        self.assertEqual((got["guest_read"], got["guest_lines"], got["guest_app_sleeping"]), (1, 2, 1))
-        absent = B.guest_state(os.path.join(root, "absent"))
-        self.assertEqual({k for k, v in absent.items() if v != -1}, {"guest_read", "guest_lines"})
-        self.assertEqual((absent["guest_read"], absent["guest_lines"]), (0, 0))
+        ticks = procstate.STATE_KEYS.index("app_ticks")   # STATE_LINE's app_ticks
+        advancing = STATE_LINE.replace(f" app_ticks={ticks} ", " app_ticks=99 ") + " seq=3"
+        slept = []
+        for how, lines in (("stalled", []), ("advancing", [advancing])):
+            with self.subTest(how):
+                with open(console, "w") as f:
+                    f.write(f"[ 1.0] a kernel line\n{STATE_LINE} seq=1\n{STATE_LINE} seq=2\n")
+                old = time.time() - 4
+                os.utime(console, (old, old))
+
+                def sleep(s, lines=lines):
+                    slept.append(s)
+                    with open(console, "a") as f:
+                        f.writelines(line + "\n" for line in lines)
+                with mock.patch.object(B.time, "sleep", sleep):
+                    got = B.guest_state(console)
+                self.assertEqual((got["guest_read"], got["guest_lines"], got["guest_app_sleeping"]),
+                                 (1, 2 + len(lines), 1))
+                self.assertEqual((got["guest_seq"], got["guest_advanced"], got["guest_ticks_first"],
+                                  got["guest_ticks_second"]),
+                                 (3, 1, ticks, 99) if lines else (2, 0, ticks, ticks))
+                self.assertGreaterEqual(got["guest_age_ms"], 3000)   # its age at the first read
+        self.assertEqual(slept, [B.GUEST_AGAIN_S] * 2)
+        with mock.patch.object(B.time, "sleep", lambda s: None):
+            absent = B.guest_state(os.path.join(root, "absent"))
+        self.assertEqual(absent, {**B.GUEST_UNREAD, "guest_read": 0, "guest_lines": 0})
+        self.assertEqual(set(absent), set(B.GUEST_UNREAD))
 
     def test_the_databases_activity_is_counted_or_unread(self):
         class Pg:
@@ -3407,9 +3745,30 @@ class FailureState(unittest.TestCase):
             self.assertEqual(B.db_activity(Pg(rows)), {"db_read": 0, **{k: -1 for k in B.DB_ACTIVITY}})
         self.assertEqual(B.db_activity(None)["db_read"], 0)
 
+    def test_a_state_that_cannot_be_read_in_any_part_is_recorded_as_unread_and_nothing_escapes(self):
+        root = tempfile.mkdtemp(prefix="mf-stage-b-gone.")
+        self.addCleanup(shutil.rmtree, root)
+        st, ran, notes = B.StageB.__new__(B.StageB), [], []
+
+        def alive():
+            raise RuntimeError("the server's handle is broken")
+        # the namespaces' paths are gone, through the real in_netns
+        with mock.patch.object(B, "ROOT_NS", os.path.join(root, "gone-root")), \
+                mock.patch.object(B, "run", lambda *a, **k: ran.append(a)), \
+                mock.patch.object(B, "run_group", lambda *a, **k: ran.append(a)), \
+                mock.patch.object(B, "probe_db", lambda *a, **k: ran.append(a)), \
+                mock.patch.object(B.time, "sleep", lambda s: None), mock.patch.object(B, "note", notes.append):
+            got = st.failure_state(os.path.join(root, "gone-copy"), "fc", B.PgAt("/s", mf.DB), alive,
+                                   console=os.path.join(root, "absent.log"))
+        self.assertEqual(got, {"server_running": -1, **B.STATE_UNREAD, **B.DB_UNREAD, **B.PROBE_UNREAD,
+                               **B.GUEST_UNREAD, "guest_read": 0, "guest_lines": 0})
+        self.assertEqual(ran, [])
+        self.assertEqual(len(notes), 4)   # the server, the processes, the database, the probe
+        self.assertTrue(all(type(v) is int for v in got.values()))
+
     def test_every_query_of_the_state_ends_after_probe_s(self):
         sent = []
-        with mock.patch.object(B, "run", lambda cmd, **k: sent.append(k) or types.SimpleNamespace(
+        with mock.patch.object(B, "run_group", lambda cmd, **k: sent.append(k) or types.SimpleNamespace(
                 stdout="1\n", stderr="", returncode=0)):
             for pg in (B.PgAt("/s", "d", ns="mfb1"), B.NeonPg(55433, "d"), object()):
                 b = B.bounded(pg)
@@ -3442,25 +3801,42 @@ class FailureState(unittest.TestCase):
         return srv.getsockname()[1], got
 
     def test_a_fresh_connection_to_the_database_is_answered_hangs_closes_or_is_refused(self):
-        port, got = self.listener(lambda conn: conn.sendall(b"N"))
+        startups = []
+
+        def server(conn):   # a database's server: N to the SSL request, R to the startup
+            conn.sendall(b"N")
+            startups.append(conn.recv(1024))
+            conn.sendall(b"R")
+        port, got = self.listener(server)
         answered = B.probe_db("127.0.0.1", port, 2)
-        self.assertEqual({k: answered[k] for k in ("probe_connected", "probe_answered", "probe_error")},
-                         {"probe_connected": 1, "probe_answered": 1, "probe_error": 0})
+        self.assertEqual({k: answered[k] for k in ("probe_read", "probe_connected", "probe_answered", "probe_error",
+                                                   "probe_db_answered", "probe_db_error")},
+                         {"probe_read": 1, "probe_connected": 1, "probe_answered": 1, "probe_error": 0,
+                          "probe_db_answered": 1, "probe_db_error": 0})
+        self.assertGreaterEqual(answered["probe_db_ms"], answered["probe_ms"])
         self.assertGreaterEqual(answered["probe_ms"], 0)
         self.assertEqual(struct.unpack("!ii", got[0]), (8, 80877103))   # PostgreSQL's SSL request
+        self.assertEqual(startups, [B.STARTUP])
+        self.assertEqual(struct.unpack("!ii", B.STARTUP[:8]), (len(B.STARTUP), 196608))
+        read = {**B.PROBE_UNREAD, "probe_read": 1}
         done = threading.Event()
         port, _ = self.listener(lambda conn: done.wait(5))
-        self.assertEqual(B.probe_db("127.0.0.1", port, 0.3),
-                         {"probe_connected": 1, "probe_answered": 0, "probe_ms": -1, "probe_error": 1})
+        self.assertEqual(B.probe_db("127.0.0.1", port, 0.3), {**read, "probe_connected": 1, "probe_error": 1})
         done.set()
         port, _ = self.listener(lambda conn: None)
         self.assertEqual(B.probe_db("127.0.0.1", port, 2)["probe_error"], 3)
+        for answer, error in ((b"", 3), (b"X", 5)):   # after the N: closed, or not a server's answer
+            port, _ = self.listener(lambda conn, answer=answer: (conn.sendall(b"N"), conn.recv(1024),
+                                                                 conn.sendall(answer)))
+            got = B.probe_db("127.0.0.1", port, 2)
+            self.assertEqual((got["probe_answered"], got["probe_db_answered"], got["probe_db_error"]), (1, 0, error))
+        port, _ = self.listener(lambda conn: conn.sendall(b"S"))   # encryption offered: no startup can follow
+        self.assertEqual(B.probe_db("127.0.0.1", port, 2)["probe_db_answered"], -1)
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         free = s.getsockname()[1]
         s.close()
-        self.assertEqual(B.probe_db("127.0.0.1", free, 2),
-                         {"probe_connected": 0, "probe_answered": 0, "probe_ms": -1, "probe_error": 2})
+        self.assertEqual(B.probe_db("127.0.0.1", free, 2), {**read, "probe_error": 2})
 
 
 # ---------------------------------------------------------------- the words stage B writes
@@ -3639,6 +4015,8 @@ def summary_samples():
                 "during": B.DURING["write"], "step": "A", "error": 3, "waited_ms": 12, "answered": 0}]
             + [{"kind": "sign_ins", "count": 27, "most_in_window": 2, "window_s": 60.0, "limit": 3, "budget": 2,
                 "budget_window_s": 65.0}]
+            + [{"kind": "bounds", "request_s": 30, "query_s": 300, "longest_step_ms": 812, "longest_query_ms": 4210,
+                "longest_fingerprint_ms": 3900, "fingerprints": 14}, {"kind": "fingerprint_time", "ms": 3900}]
             + [{"kind": "copy_end", "server": "cold", "method": "dump", "rep": 1, "copy": 1, "dropped_packets": 0},
                {"kind": "copy_end", "server": "criu", "method": "snap", "rep": 1, "copy": 1, "dropped_packets": -1}])
 
@@ -3661,20 +4039,82 @@ class StuckDatabase(unittest.TestCase):
     def test_a_hung_psql_is_unread_within_its_limit(self):
         root = tempfile.mkdtemp(prefix="mf-stage-b-hung.")
         self.addCleanup(shutil.rmtree, root)
-        for name, body in (("psql", "exec sleep 60\n"),   # a database that never answers
-                           ("runuser", 'while [[ $1 != -- ]]; do shift; done\nshift\nexec "$@"\n')):
+        pids = os.path.join(root, "pids")
+        # a database that never answers: psql, and a process of its own, wait; runuser
+        # keeps psql as its child, as the real one does
+        for name, body in (("psql", f'sleep 60 &\necho $! >> {pids}\necho $$ >> {pids}\nwait\n'),
+                           ("runuser", 'while [[ $1 != -- ]]; do shift; done\nshift\n"$@"\n')):
             with open(os.path.join(root, name), "w") as f:
-                f.write("#!/bin/bash\n" + body)
+                f.write("#!/bin/bash\n[[ $1 == warm ]] && exit 0\n" + body)
             os.chmod(os.path.join(root, name), 0o755)
+            # the host's first run of a new program can take longer than the bound below
+            subprocess.run([os.path.join(root, name), "warm"], check=True, timeout=60)
+
+        def running(pid):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            return True
         with mock.patch.object(mf, "PGBIN", root), mock.patch.object(B, "note", lambda msg: None), \
                 mock.patch.object(B, "psql_limit", lambda timeout: 0.5), \
                 mock.patch.dict(os.environ, {"PATH": f"{root}:/usr/bin:/bin"}):
             for pg in (B.PgAt("/run/x", mf.DB), B.NeonPg(55433, mf.DB)):
                 with self.subTest(type(pg).__name__):
+                    with open(pids, "w"):
+                        pass
                     t0 = time.monotonic()
                     with self.assertRaises(B.DbUnread):
                         mf.fingerprint(pg)
                     self.assertLess(time.monotonic() - t0, 5)
+                    with open(pids) as f:
+                        left = [int(x) for x in f.read().split()]
+                    self.assertEqual(len(left), 2)
+                    end = time.monotonic() + 3
+                    while any(running(p) for p in left) and time.monotonic() < end:
+                        time.sleep(0.05)
+                    self.assertEqual([p for p in left if running(p)], [])   # psql and its process are killed too
+
+    def test_each_place_a_query_goes_unread_has_a_number_of_its_own(self):
+        # a record's unread_where tells which reads were lost; two places with one number
+        # could not be told apart
+        self.assertEqual(sorted(B.UNREAD_WHERE.values()), [1, 2, 3, 4])
+
+    def test_a_forwarder_that_never_says_ready_is_stopped_within_its_bound(self):
+        root = tempfile.mkdtemp(prefix="mf-stage-b-fwd.")
+        self.addCleanup(shutil.rmtree, root)
+        with open(os.path.join(root, "nsfwd.py"), "w") as f:
+            f.write("import os, time\n"
+                    "print(os.getpid(), file=open(os.path.join(os.path.dirname(__file__), 'pid'), 'w'))\n"
+                    "time.sleep(60)\n")
+        st = B.StageB.__new__(B.StageB)
+        st.private = root
+        with mock.patch.object(B, "HERE", root), mock.patch.object(B, "FORWARDER_S", 1.5):
+            t0 = time.monotonic()
+            with self.assertRaises(RuntimeError):
+                st.start_forwarder("mfb1", "5432", "5432")
+            self.assertLess(time.monotonic() - t0, 5)
+        with open(os.path.join(root, "pid")) as f:
+            pid = int(f.read())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)   # stopped and waited for
+
+    def test_stage_bs_seed_goes_through_its_bounded_handle(self):
+        st = B.StageB.__new__(B.StageB)
+        st.prof = types.SimpleNamespace(p={})
+        asked = []
+        with mock.patch.object(mf.StageA, "seed_sql", lambda self: "SEED"), \
+                mock.patch.object(B, "fingerprint", lambda pg: asked.append(("fp", pg.timeout)) or {"t": (1, 1, 1)}), \
+                mock.patch.object(B.PgAt, "rows", lambda pg, sql, db=None: asked.append((sql, pg.timeout)) or []):
+            self.assertTrue(st.seed())
+        self.assertEqual(asked, [("fp", B.QUERY_S), ("SEED", B.QUERY_S)])
+        self.assertEqual(st.pre_seed_fp, {"t": (1, 1, 1)})
+
+        def unread(pg, sql, db=None):
+            raise B.DbUnread("psql did not end in time")
+        with mock.patch.object(mf.StageA, "seed_sql", lambda self: "SEED"), \
+                mock.patch.object(B, "fingerprint", lambda pg: {}), mock.patch.object(B.PgAt, "rows", unread):
+            self.assertFalse(st.seed())
 
     def test_a_count_of_copies_databases_that_does_not_answer_is_unread_and_not_clean(self):
         root = tempfile.mkdtemp(prefix="mf-stage-b-left.")
@@ -3703,11 +4143,28 @@ class StuckDatabase(unittest.TestCase):
             handles.append(B.copy_pg(c))
         self.assertEqual([h.timeout for h in handles], [B.QUERY_S] * len(handles))
         self.assertEqual((st.src_db.sock, st.src_db.db), (mf.SOCK, mf.DB))   # where mf.Pg's psql goes
-        self.assertEqual(unbounded_queries(ast.parse(SRC)), [])
-        self.assertGreaterEqual(sum(1 for _ in calls(ast.parse(SRC), "PgAt", "NeonPg")), 5)
-        # the guard catches stage A's server queried directly and a handle made unbounded
-        bad = "def f(self):\n    fingerprint(self.pg)\n    self.pg.start()\n    PgAt(s, d, timeout=None)\n    self.pg = 1\n"
-        self.assertEqual(unbounded_queries(ast.parse(bad)), [2, 4])
+        tree = ast.parse(SRC)
+        with open(mf.__file__) as f:
+            a_queries = stage_a_queries(ast.parse(f.read()))
+        overrides = set(methods_of(tree, "StageB"))
+        self.assertEqual(unbounded_queries(tree, a_queries, overrides), [])
+        self.assertGreaterEqual(sum(1 for _ in calls(tree, "PgAt", "NeonPg")), 5)
+        # stage A's queries are found, through the methods that call them too
+        self.assertLessEqual({"seed", "phase_golden", "phase_dump", "write_names"}, a_queries)
+        self.assertNotIn("seed_sql", a_queries)
+
+    def test_the_bounded_handle_guard_catches_each_unbounded_form(self):
+        a_queries, overrides = {"seed", "phase_golden"}, {"seed"}
+        bad = ["fingerprint(self.pg)", "PgAt(s, d, timeout=None)", "PgAt(s, d, timeout=0)", "NeonPg(p, d, False)",
+               "PgAt(s, d, n, None)", "P(s, d, timeout=None)", "Q(s, d, timeout=0)", "mf.Pg(x)", "Pg()", "R()",
+               "super().seed()", "self.phase_golden()"]
+        good = ["self.pg.start()", "self.pg = 1", "PgAt(s, d, timeout=QUERY_S)", "NeonPg(p, d)", "PgAt(s, d, n)",
+                "self.seed()", "self.seed_sql()", "other.phase_golden()"]
+        head = "P = PgAt\nR = mf.Pg\nfrom stage_b import NeonPg as Q\n"
+        for line in bad + good:
+            with self.subTest(line):
+                got = unbounded_queries(ast.parse(head + f"def f(self):\n    {line}\n"), a_queries, overrides)
+                self.assertEqual(got, [5] if line in bad else [])
 
 
 class DatabaseConditions(test_stage.Machine):

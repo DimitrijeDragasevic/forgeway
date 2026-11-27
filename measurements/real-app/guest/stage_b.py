@@ -46,6 +46,7 @@ import json
 import os
 import pwd
 import re
+import select
 import shutil
 import signal
 import socket
@@ -63,7 +64,7 @@ import nouring  # noqa: E402
 import nsfwd  # noqa: E402
 import procstate  # noqa: E402
 import session_http  # noqa: E402
-from mf import Abort, fingerprint, fmt, note, run, say, stats, table_in  # noqa: E402
+from mf import Abort, fmt, note, run, say, stats, table_in  # noqa: E402
 
 S1 = "/opt/mf/s1"            # slice 1's guest code, as run.sh copies it from the pinned commit
 PGB16 = "/opt/mf/pgb16"      # slice 1's PostgreSQL programs, as stage B runs them (guest/pgb16)
@@ -76,9 +77,13 @@ DEADLINE_S = 120             # from the fork command to the signed-in page
 # that it stays under SIGN_IN_LIMIT, which the run's check reads.
 SIGN_IN_LIMIT = (3, 60.0)
 SIGN_IN_BUDGET = (2, 65.0)
-REQUEST_S = 30               # every HTTP request of stage B: one with no answer in it has failed
+# The bounds of stage B's requests and queries; their basis is README.md, Bounds, and each
+# run records the longest of what they bound (LONGEST, the bounds record).
+REQUEST_S = 30               # each socket operation of an HTTP request (connect, send, each read)
 PROBE_S = 5                  # at a failed session, the fresh connection to the database and each query
 QUERY_S = 300                # every other psql call of stage B: its connection and each statement
+LONGEST = {"step_ms": 0, "query_ms": 0, "fingerprint_ms": []}   # StageB() empties it
+FORWARDER_S = 10             # a forwarder's "ready"
 DIAGNOSTICS = {"quick": 1, "full": 0}   # a microVM's procstate loop on its console (fc-init.sh)
 APP_USER = "mfapp"           # the application's user, as mf.as_app_user runs it
 MODES_B = {"quick": {"builds": 1, "restores": 2, "reps": 1, "copies": 2},
@@ -173,6 +178,10 @@ SERVER_COMMANDS = {("criu", "dump"): "criu dump --leave-running --tcp-establishe
 SERVER_TOOLS = {"criu": "CRIU", "fc": "Firecracker"}
 FC_SOURCE_COMMAND = "firecracker --api-sock <socket> --config-file <config>"
 NO_KVM = ("the machine has no /dev/kvm", "test -c /dev/kvm")
+# A source's database server that did not answer the no_maintenance read: its pairs end.
+SOURCE_UNREAD = ("the source's database server did not answer", "psql: the no_maintenance read")
+# Where a query was not read (DbUnread's at, unread_where in the records).
+UNREAD_WHERE = {"maintenance": 1, "copy": 2, "write": 3, "fork": 4}
 FAULTS_B = ("copy_left", "copy_route_open", "microvm_left")
 _TOKEN = r"(?:[A-Z_]+|<copy>|<source>|=|file_copy_method|clone|copy)"
 PUBLIC_STATEMENT = re.compile(rf"{_TOKEN}(?: {_TOKEN})*")
@@ -389,7 +398,7 @@ def step_record(rec):
 
 REQUEST_ERRORS = (OSError, http.client.HTTPException)
 # What a session was doing when it failed (`during` in its records).
-DURING = {"source": 1, "page": 2, "write": 3, "steps": 4}
+DURING = {"source": 1, "page": 2, "write": 3, "steps": 4, "maintenance": 5}
 
 
 def request_error(exc):
@@ -405,8 +414,17 @@ def request_error(exc):
 
 
 def http_client():
-    """The client of every request stage B makes to an application."""
-    return session_http.Client(mf.BASE_URL, timeout=REQUEST_S)
+    """The client of every request stage B makes to an application, the longest answered
+    request kept (LONGEST)."""
+    client = session_http.Client(mf.BASE_URL, timeout=REQUEST_S)
+    request = client.request
+
+    def timed(*args, **kwargs):
+        r = request(*args, **kwargs)
+        longest("step_ms", r[3])
+        return r
+    client.request = timed
+    return client
 
 
 class SessionFailed(Exception):
@@ -472,37 +490,64 @@ def probe_host(server):
     return FC_GUEST if server == "fc_both" else FC_HOST if server == "fc" else "127.0.0.1"
 
 
+SSL_REQUEST = struct.pack("!ii", 8, 80877103)
+# A startup message (protocol 3.0) for database mf.DB, which a renaming forwarder renames;
+# a database's server answers it (R: its authentication, E: an error such as no such
+# role, v: another protocol version), a forwarder never does.
+_STARTUP = b"user\0probe\0database\0" + mf.DB.encode() + b"\0\0"
+STARTUP = struct.pack("!ii", 8 + len(_STARTUP), 196608) + _STARTUP
+# probe_db's record when it could not run (probe_read 0).
+PROBE_UNREAD = {"probe_read": 0, "probe_connected": 0, "probe_answered": 0, "probe_ms": -1, "probe_error": 0,
+                "probe_db_answered": 0, "probe_db_ms": -1, "probe_db_error": 0}
+
+
 def probe_db(host, port=mf.PGPORT, wait_s=PROBE_S):
     """A fresh connection to a database's address from the calling thread's namespace,
-    within wait_s: whether it connected, whether the server answered PostgreSQL's SSL
-    request (one byte, N or S), the milliseconds to that answer (-1 without one) and
-    request_error's number for a failure (0 for none)."""
-    out = {"probe_connected": 0, "probe_answered": 0, "probe_ms": -1, "probe_error": 0}
+    within wait_s, in two answers (probe_read 1). probe_: whether it connected, whether
+    what listens answered PostgreSQL's SSL request (one byte, N or S; a renaming
+    forwarder answers it itself), the milliseconds to that answer (-1 without one) and
+    request_error's number for a failure (0 for none). probe_db_: after an N, whether the
+    database's server answered a startup message (1; -1 after an S, which a startup
+    message cannot follow unencrypted), its milliseconds and failure the same way."""
+    out = {**PROBE_UNREAD, "probe_read": 1}
     t0 = time.monotonic()
+    step = "probe"
     try:
         with socket.create_connection((host, port), timeout=wait_s) as s:
             out["probe_connected"] = 1
             s.settimeout(max(0.1, wait_s - (time.monotonic() - t0)))
-            s.sendall(struct.pack("!ii", 8, 80877103))
+            s.sendall(SSL_REQUEST)
+            answer = s.recv(1)
+            if answer not in (b"N", b"S"):
+                out["probe_error"] = 3 if not answer else 5
+                return out
+            out.update(probe_answered=1, probe_ms=round((time.monotonic() - t0) * 1000))
+            if answer == b"S":
+                out["probe_db_answered"] = -1
+                return out
+            step = "probe_db"
+            s.settimeout(max(0.1, wait_s - (time.monotonic() - t0)))
+            s.sendall(STARTUP)
             answer = s.recv(1)
     except REQUEST_ERRORS as e:
-        out["probe_error"] = request_error(e)
+        out[f"{step}_error"] = request_error(e)
         return out
-    if answer in (b"N", b"S"):
-        out.update(probe_answered=1, probe_ms=round((time.monotonic() - t0) * 1000))
+    if answer in (b"R", b"E", b"v"):
+        out.update(probe_db_answered=1, probe_db_ms=round((time.monotonic() - t0) * 1000))
     else:
-        out["probe_error"] = 3 if not answer else 5
+        out["probe_db_error"] = 3 if not answer else 5
     return out
 
 
 DB_ACTIVITY = ("db_backends", "db_active", "db_idle", "db_idle_in_transaction", "db_active_waiting", "db_sessions")
+DB_UNREAD = {"db_read": 0, **{k: -1 for k in DB_ACTIVITY}}
 
 
 def db_activity(pg):
     """The client backends on pg's database as counts (all, active, idle, idle in a
     transaction, active and waiting) and the sessions its server accepted for it since its
     statistics began (pg_stat_database); db_read is 0 when it could not be read."""
-    out = {"db_read": 0, **{k: -1 for k in DB_ACTIVITY}}
+    out = dict(DB_UNREAD)
     db = getattr(pg, "db", mf.DB)
     try:
         rows = pg.rows("SELECT count(*), count(*) FILTER (WHERE state = 'active'), count(*) FILTER (WHERE state = 'idle'), "
@@ -537,17 +582,43 @@ def state_counts(text, prefix):
             **{f"{prefix}{k}": (got[k] if got else -1) for k in procstate.STATE_KEYS}}
 
 
-def guest_state(console):
-    """What a microVM's console says of its guest since its Firecracker began it:
-    its last procstate line (guest_...) and how many it wrote, which a guest that no
-    longer runs stops writing."""
+STATE_UNREAD = state_counts("", "namespace_")
+GUEST_AGAIN_S = 2.0          # the second read of a microVM's console, after the first
+PROCSTATE_AGAIN_S = 2        # procstate --once's second read, after its first
+GUEST_UNREAD = {**state_counts("", "guest_"), "guest_lines": -1, "guest_seq": -1, "guest_age_ms": -1,
+                "guest_advanced": -1, "guest_ticks_first": -1, "guest_ticks_second": -1}
+
+
+def read_console(console):
+    """The console's text and the milliseconds since it was last written (-1: unread)."""
     try:
         with open(console, errors="replace") as f:
             text = f.read()
+        return text, round((time.time() - os.stat(console).st_mtime) * 1000)
     except OSError:
-        text = ""
-    return {**state_counts(text, "guest_"),
-            "guest_lines": sum(1 for line in text.splitlines() if line.startswith(procstate.PREFIX + " "))}
+        return "", -1
+
+
+def guest_state(console, again_s=GUEST_AGAIN_S):
+    """What a microVM's console says of its guest since its Firecracker began it, read
+    twice again_s apart: its last procstate line at the second read (guest_...), how many
+    it wrote, the milliseconds since the console was last written at the first read
+    (guest_age_ms), whether a line came between the reads (guest_advanced), and the
+    application's CPU ticks at each (guest_ticks_first, guest_ticks_second). A guest that
+    no longer runs stops writing; one whose application is starved or blocked writes
+    lines whose ticks stay."""
+    text, age = read_console(console)
+    first = procstate.parse_state_line(text)
+    time.sleep(again_s)
+    text2, _ = read_console(console)
+    second = procstate.parse_state_line(text2)
+    seq = (lambda got: got.get("seq", -1) if got else -1)
+    return {**state_counts(text2, "guest_"),
+            "guest_lines": sum(1 for line in text2.splitlines() if line.startswith(procstate.PREFIX + " ")),
+            "guest_seq": seq(second), "guest_age_ms": age,
+            "guest_advanced": int(seq(second) > seq(first)) if second else -1,
+            "guest_ticks_first": first["app_ticks"] if first else -1,
+            "guest_ticks_second": second["app_ticks"] if second else -1}
 
 
 def row_counts(pg):
@@ -599,6 +670,14 @@ def copy_pg(c):
     if c.method == NEON:
         return NeonPg(c.fork.target.server.port, mf.DB)
     return PgAt(FC_GUEST, mf.DB, ns=c.ns)
+
+
+def cluster_of(pg):
+    """Which database server pg reaches: a Neon compute by its port, any other by its
+    socket directory or address and its namespace (any other handle: itself)."""
+    if isinstance(pg, NeonPg):
+        return "neon", pg.port
+    return (pg.sock, pg.ns) if isinstance(pg, PgAt) else ("handle", id(pg))
 
 
 MAINTENANCE_COUNTS = ("autovacuum_on", "autovacuum_workers", "vacuums_running", "analyzes_running")
@@ -706,16 +785,18 @@ def in_netns(name):
     """The calling thread in network namespace name (or the one a path names, such as
     ROOT_NS); the processes it starts are there too."""
     own = os.open("/proc/thread-self/ns/net", os.O_RDONLY)
-    target = os.open(name if name.startswith("/") else f"/run/netns/{name}", os.O_RDONLY)
     try:
-        nsfwd.setns(target)
+        target = os.open(name if name.startswith("/") else f"/run/netns/{name}", os.O_RDONLY)
         try:
-            yield
+            nsfwd.setns(target)
+            try:
+                yield
+            finally:
+                nsfwd.setns(own)
         finally:
-            nsfwd.setns(own)
+            os.close(target)
     finally:
         os.close(own)
-        os.close(target)
 
 
 ROOT_NS = "/proc/1/ns/net"
@@ -922,22 +1003,66 @@ def psql_limit(timeout):
 
 
 class DbUnread(RuntimeError):
-    """A psql call that failed, or that did not end within its bound (psql_limit)."""
+    """A psql call that failed, or that did not end within its bound (psql_limit). Where
+    it was caught is recorded as unread_where (UNREAD_WHERE)."""
+
+
+def run_group(cmd, input=None, env=None, timeout=None):
+    """cmd's result, its output captured, in a process group of its own: one that does not
+    end within timeout is killed with every process of its group, then TimeoutExpired is
+    raised. (subprocess.run's timeout kills cmd alone, which would leave psql running
+    under runuser or ip netns exec.)"""
+    with subprocess.Popen(cmd, text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as p:
+        try:
+            out, err = p.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.communicate(timeout=PROBE_S)
+            raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def longest(key, ms):
+    LONGEST[key] = max(LONGEST[key], round(ms))
 
 
 def psql_rows(cmd, sql, timeout, **env):
-    """psql's rows for sql through stdin, ended after psql_limit(timeout); DbUnread when
-    it fails or does not end in time."""
+    """psql's rows for sql through stdin, ended with its process group after
+    psql_limit(timeout); DbUnread when it fails or does not end in time. The longest call
+    that ended is kept (LONGEST)."""
+    t0 = time.monotonic()
     try:
-        r = run([*cmd, "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], capture=True, input=sql, check=False,
-                env=psql_env(timeout, **env), timeout=psql_limit(timeout))
+        r = run_group([*cmd, "-XAtq", "-v", "ON_ERROR_STOP=1", "-F", "\t"], input=sql, env=psql_env(timeout, **env),
+                      timeout=psql_limit(timeout))
     except subprocess.TimeoutExpired:
         note(f"psql did not end in {psql_limit(timeout)} s")
         raise DbUnread("psql did not end in time") from None
+    longest("query_ms", (time.monotonic() - t0) * 1000)
     if r.returncode != 0:
         note("psql failed: " + (r.stderr or "")[-1000:])
         raise DbUnread("psql failed")
     return [line.split("\t") for line in r.stdout.splitlines() if line]
+
+
+def fingerprint(pg, **kw):
+    """mf.fingerprint, its time kept (LONGEST)."""
+    t0 = time.monotonic()
+    out = mf.fingerprint(pg, **kw)
+    LONGEST["fingerprint_ms"].append(round((time.monotonic() - t0) * 1000))
+    return out
+
+
+def bounds_record():
+    """The run's bounds and the longest of what each bounds, which the next bounds rest
+    on (README.md, Bounds): the longest answered request, psql call and fingerprint, in
+    milliseconds, and the fingerprints taken."""
+    fps = LONGEST["fingerprint_ms"]
+    return {"request_s": REQUEST_S, "query_s": QUERY_S, "longest_step_ms": LONGEST["step_ms"],
+            "longest_query_ms": LONGEST["query_ms"], "longest_fingerprint_ms": max(fps, default=0),
+            "fingerprints": len(fps)}
 
 
 class NeonPg:
@@ -1299,6 +1424,7 @@ class StageB(mf.StageA):
         self.bench = None
         self.sign_ins = []   # when each sign-in of the run ended (time.monotonic())
         self.source_fp = None
+        LONGEST.update(step_ms=0, query_ms=0, fingerprint_ms=[])
         steps = prof.p["session"]["steps"]
         self.ws_index = next((k for k, s in enumerate(steps, start=1) if s.get("workspace")), None)
         if self.ws_index is None:
@@ -1324,6 +1450,9 @@ class StageB(mf.StageA):
         self.check("sign_ins_under_limit", most < SIGN_IN_LIMIT[0], sign_ins=len(self.sign_ins), most_in_window=most)
         self.sample("sign_ins", count=len(self.sign_ins), most_in_window=most, window_s=SIGN_IN_LIMIT[1],
                     limit=SIGN_IN_LIMIT[0], budget=SIGN_IN_BUDGET[0], budget_window_s=SIGN_IN_BUDGET[1])
+        self.sample("bounds", **bounds_record())
+        for ms in LONGEST["fingerprint_ms"]:
+            self.sample("fingerprint_time", ms=ms)
         super().write_outputs()
 
     def sign_in(self, client=None):
@@ -1363,24 +1492,36 @@ class StageB(mf.StageA):
         """How a server that failed a session stands, as counts and states only: whether
         its server runs; in its namespace ns (None: the machine's own), its application's
         processes by state and the sockets toward the database's port by state
-        (procstate.py, namespace_...); a microVM's guest as its console shows it
+        (procstate.py, namespace_...); alive is a value or a function that gives it (-1
+        when it cannot be read); a microVM's guest as its console shows it
         (guest_...); its database's backends and accepted sessions (db_activity); and a
-        fresh connection to the database from ns (probe_db, at probe_host). Each part is
-        bounded by PROBE_S, and one that cannot be read is recorded as unread."""
-        out = {"server_running": int(bool(alive))}
-        with in_netns(ns or ROOT_NS):
+        fresh connection to the database from ns (probe_db, at probe_host), last, so that
+        the reads before it do not count its connection. Each part is bounded by PROBE_S
+        (procstate's two reads PROCSTATE_AGAIN_S apart within it), and each that cannot be
+        read, for whatever reason, a namespace that is gone among them, is recorded as
+        unread; nothing it meets escapes it."""
+        out = {"server_running": -1, **STATE_UNREAD, **DB_UNREAD, **PROBE_UNREAD, **(GUEST_UNREAD if console else {})}
+
+        def at(name, read):
+            def part():
+                with in_netns(name):
+                    return read()
+            return part
+
+        def procstate_counts():
+            r = run([sys.executable, "-I", f"{HERE}/procstate.py", "--once", APP_USER, str(mf.PGPORT),
+                     str(PROCSTATE_AGAIN_S)], capture=True, check=False, timeout=2 * PROBE_S)
+            return state_counts(r.stdout or "", "namespace_")
+        parts = [lambda: {"server_running": int(bool(alive() if callable(alive) else alive))},
+                 at(ns or ROOT_NS, procstate_counts)]
+        parts += [lambda: guest_state(console)] if console else []
+        parts += [at(ROOT_NS, lambda: db_activity(bounded(pg) if pg is not None else None)),
+                  at(ns or ROOT_NS, lambda: probe_db(probe_host(server)))]
+        for part in parts:
             try:
-                r = run([sys.executable, "-I", f"{HERE}/procstate.py", "--once", APP_USER, str(mf.PGPORT)],
-                        capture=True, check=False, timeout=2 * PROBE_S)
-                text = r.stdout
-            except Exception:  # noqa: BLE001 - a record of what could be read
-                text = ""
-            out.update(state_counts(text, "namespace_"))
-            out.update(probe_db(probe_host(server)))
-        if console:
-            out.update(guest_state(console))
-        with in_netns(ROOT_NS):
-            out.update(db_activity(bounded(pg) if pg is not None else None))
+                out.update(part())
+            except Exception:  # noqa: BLE001 - a record of what could be read, never the run's verdict
+                note(traceback.format_exc())
         return out
 
     def copy_state(self, c):
@@ -1389,25 +1530,31 @@ class StageB(mf.StageA):
             pg = copy_pg(c)
         except Exception:  # noqa: BLE001
             pg = None
-        console = c.server.console if isinstance(c.server, MicroVM) else None
-        return self.failure_state(c.ns, c.server_method, pg, running(c.server), console)
+        console = getattr(c.server, "console", None) if isinstance(c.server, MicroVM) else None
+        return self.failure_state(c.ns, c.server_method, pg, lambda: running(c.server), console)
 
     def source_state(self, src):
         """failure_state of source src."""
-        return self.failure_state(src.ns, src.server, src.pg, running(src.vm or src.srv),
-                                  src.vm.console if src.vm else None)
+        return self.failure_state(src.ns, src.server, src.pg, lambda: running(src.vm or src.srv),
+                                  getattr(src.vm, "console", None) if src.vm else None)
 
     @property
     def src_db(self):
-        """The process source's server (stage A's mf.Pg) as stage B's own queries reach it:
-        through its socket, each psql call bounded by QUERY_S."""
+        """The process source's database, the one stage A's self.pg reaches, as stage B's
+        own queries reach it: through its socket, each psql call bounded by QUERY_S."""
         return PgAt(mf.SOCK, mf.DB)
 
     def seed(self):
-        """Stage A's seed, with the database's fingerprint from before it kept, so that each
-        source can tell whether its database holds what the seed wrote (source_rows)."""
-        self.pre_seed_fp = fingerprint(self.src_db)
-        return super().seed()
+        """Stage A's seed (seed_sql) through src_db, so bounded by QUERY_S, with the
+        database's fingerprint from before it kept, so that each source can tell whether
+        its database holds what the seed wrote (source_rows). False when the database
+        fails it or does not answer in time."""
+        try:
+            self.pre_seed_fp = fingerprint(self.src_db)
+            self.src_db.rows(self.seed_sql())
+        except DbUnread:
+            return False
+        return True
 
     def source_sign_in(self, where, server, key, pg, client, ns=None, srv=None, console=None):
         """A source's sign-in through client (in network namespace ns, if given), with two
@@ -1723,10 +1870,22 @@ class StageB(mf.StageA):
         return {(r[0], r[1]) for r in self.app_backends(src.pg)}
 
     def live_clusters(self, src, current):
-        """The clusters live when copy current is forked: the source's database server, and
-        each earlier copy's that has one of its own (a copy made in the source's server is a
-        database of the source's cluster)."""
-        return ([src.pg] + [copy_pg(c) for c in self.live if c is not current and c.method not in DB_METHODS])
+        """The clusters live when copy current is forked, as (whose, how it is reached): the
+        source's database server, and each earlier copy's that has one of its own (a copy
+        made in the source's server is a database of the source's cluster)."""
+        return ([(src, src.pg)]
+                + [(c, copy_pg(c)) for c in self.live if c is not current and c.method not in DB_METHODS])
+
+    def drop_cluster(self, pg):
+        """The pairs still to run whose source's database is in pg's server, reported as
+        unavailable (SOURCE_UNREAD): the pairs of other servers go on."""
+        def needs(pair):
+            try:
+                src = self.source_of(*pair)
+            except KeyError:   # a source not made yet (Neon's, before its phase)
+                return False
+            return src.pg is not None and cluster_of(src.pg) == cluster_of(pg)
+        self.drop_pairs([p for p in self.pairs if needs(p)], *SOURCE_UNREAD)
 
     def src_backends(self, src):
         """The database backends that serve the source's connections (a Neon source's
@@ -1792,7 +1951,8 @@ class StageB(mf.StageA):
     def fork_pairs(self, pairs):
         for rep in range(1, self.n["reps"] + 1):
             for server, method in rotated(pairs, rep) if pairs else ():
-                self.fork_method(server, method, rep)
+                if (server, method) in self.pairs:   # not dropped during the run (drop_cluster)
+                    self.fork_method(server, method, rep)
 
     def remove_copies(self):
         for c in reversed(list(self.live)):
@@ -1964,7 +2124,7 @@ class StageB(mf.StageA):
                     # A database of the pair that fails a query or does not answer within
                     # QUERY_S fails the copy's own-database check; the pair goes on.
                     self.check("copy_own_database", False, server=server, method=method, rep=rep, copy=k,
-                               db_read=0)
+                               db_read=0, unread_where=UNREAD_WHERE["fork"])
                     break
                 if status != "answered":
                     break
@@ -2027,10 +2187,21 @@ class StageB(mf.StageA):
         if not self.check("copy_route_closed", ok, **where, **facts):
             raise Abort()
         self.copy_forwarders(c)
-        try:
-            states = [maintenance_state(pg) for pg in self.live_clusters(src, c)]
-        except DbUnread:
-            states = []   # no cluster read fails the check
+        states = []
+        for whose, pg in self.live_clusters(src, c):
+            try:
+                states.append(maintenance_state(pg))
+            except DbUnread:
+                # A cluster that fails the read or does not answer within QUERY_S fails the
+                # check with its state; the source's ends the pairs that need it, an
+                # earlier copy's this copy; the rest of the run goes on.
+                self.check("no_maintenance", False, **where, **maintenance_facts(states)[1], db_read=0,
+                           unread_where=UNREAD_WHERE["maintenance"], source_cluster=int(whose is src))
+                self.sample("failure_state", **where, during=DURING["maintenance"],
+                            **(self.source_state(src) if whose is src else self.copy_state(whose)))
+                if whose is src:
+                    self.drop_cluster(pg)
+                return c, "failed"
         ok, facts = maintenance_facts(states)
         if not self.check("no_maintenance", ok, **where, **facts):
             raise Abort()
@@ -2254,14 +2425,20 @@ class StageB(mf.StageA):
     def record_copy(self, c, src, where, res, base, t0, t_db, **timings):
         """The copy's own database check and its sample: the page's time (only when the
         copy kept the session from before the fork, so never with a sign-in in it), its
-        cost in memory and disk, and its connections."""
+        cost in memory and disk, and its connections. A database that fails a query or
+        does not answer within QUERY_S keeps the sample, with connections -1 and db_read
+        0, and fails the check (unread_where copy)."""
         mem0, used0 = base
         page = {}
         if res["kept"]:
             page = {"page_ms": round((res["t"] - t0) * 1000, 1), "server_ms": round((res["t"] - t_db) * 1000, 1)}
-        conns = self.copy_connections(c)
-        pids = (netns_pids(c.ns) + [p.pid for p in c.fwds]
-                + (self.backends(c.name) if c.method in DB_METHODS else []))
+        read = True
+        try:
+            conns = self.copy_connections(c)
+            db_pids = self.backends(c.name) if c.method in DB_METHODS else []
+        except DbUnread:
+            read, conns, db_pids = False, -1, []
+        pids = netns_pids(c.ns) + [p.pid for p in c.fwds] + db_pids
         neon = {}
         if c.method == NEON:
             pid = run(["docker", "inspect", "-f", "{{.State.Pid}}", c.fork.container], capture=True, check=False).stdout
@@ -2279,16 +2456,23 @@ class StageB(mf.StageA):
         else:
             files = (c.fork.files if c.method in DB_METHODS else [c.fork.datadir]) if c.fork else []
         excl = exclusive_bytes([f"{self.prof.app_root}/{c.name}"] + files) + sum(neon.values())
-        c.fp = fingerprint(c.pg)
-        ok, facts = own_database(c.fp, src.fp, self.login_tables, conns)
-        self.check("copy_own_database", ok, **where, **facts)
+        if read:
+            try:
+                c.fp = fingerprint(c.pg)
+            except DbUnread:
+                read = False
+        if read:
+            ok, facts = own_database(c.fp, src.fp, self.login_tables, conns)
+            self.check("copy_own_database", ok, **where, **facts)
+        else:
+            self.check("copy_own_database", False, **where, db_read=0, unread_where=UNREAD_WHERE["copy"])
         self.sample("copy", **where, **page, first_response_ms=round((res["first"] - t0) * 1000, 1),
                     not_ok_responses=res["not_ok"], session_kept=res["kept"], connections=conns,
                     pss_mib=round(pss / 2**20, 1), memavailable_drop_mib=round(mem_drop / 2**20, 1),
-                    exclusive_bytes=excl, fs_used_bytes=used, **neon, **timings)
+                    exclusive_bytes=excl, fs_used_bytes=used, **neon, **timings, **({} if read else {"db_read": 0}))
         say(f"copy {c.k} by {c.server_method} and {c.method}: "
             + (f"page {page['page_ms']:.0f} ms" if page else "the session from before the fork was not kept"))
-        return c, "answered"
+        return c, "answered" if read else "failed"
 
     def server_failed(self, c, where, step, rc):
         """A server method's step failed: the pair reported."""
@@ -2329,15 +2513,20 @@ class StageB(mf.StageA):
         page on those cookies. A copy that answers but not with that page by the deadline
         has not kept the session; it is then signed in afresh, after the window and within
         the run's sign-ins, to tell whether it serves the page at all, and it has no
-        page's time."""
+        page's time. A copy that answered no request, or whose server stopped, is recorded
+        as a failed session at the page's step (error: the last request's, 0 for none;
+        waited_ms: the window; answered: the requests answered with another page) with
+        the copy's state."""
         path, accept = self.ws_path(), self.ws_step.get("accept", "*/*")
         client = http_client()
-        first, not_ok = None, 0
+        first, not_ok, error, t_start = None, 0, 0, time.monotonic()
+        where = {"server": c.server_method, "method": c.method, "rep": c.rep, "copy": c.k}
         while time.monotonic() < deadline and c.server.alive():
             client.cookies = dict(src.cookies)
             try:
                 status, _, body, _ = client.request("GET", path, headers={"Accept": accept})
-            except (OSError, http.client.HTTPException):
+            except REQUEST_ERRORS as e:
+                error = request_error(e)
                 time.sleep(0.005)
                 continue
             t = time.monotonic()
@@ -2347,8 +2536,10 @@ class StageB(mf.StageA):
             not_ok += 1
             time.sleep(0.005)
         if first is None or not c.server.alive():
+            facts = {"step": session_http.LETTERS[self.ws_index], "error": error,
+                     "waited_ms": round((time.monotonic() - t_start) * 1000), "answered": not_ok}
+            self.session_failed("page", where, SessionFailed(facts, []), self.copy_state(c))
             return {"answered": False, "not_ok": not_ok}
-        where = {"server": c.server_method, "method": c.method, "rep": c.rep, "copy": c.k}
         try:
             recs = self.sign_in()
         except SessionFailed as e:
@@ -2364,7 +2555,8 @@ class StageB(mf.StageA):
 
     def start_forwarder(self, ns, listen, connect, rename=None, inside=False):
         """nsfwd.py: listening in namespace ns and connecting from the root namespace, or,
-        inside, started in ns and doing both there."""
+        inside, started in ns and doing both there. One that has not said it is ready
+        within FORWARDER_S is stopped and fails."""
         log = open(f"{self.private}/nsfwd-{ns}.log", "a")
         args = ["-", listen, connect] if inside else [ns, listen, connect]
         cmd = [sys.executable, "-I", f"{HERE}/nsfwd.py", *args] + ([rename] if rename else [])
@@ -2372,7 +2564,8 @@ class StageB(mf.StageA):
             cmd = ["ip", "netns", "exec", ns, *cmd]
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True)
         log.close()
-        if p.stdout.readline().strip() != "ready":
+        ready, _, _ = select.select([p.stdout], [], [], FORWARDER_S)
+        if not ready or p.stdout.readline().strip() != "ready":
             p.kill()
             p.wait()
             raise RuntimeError("the forwarder did not start")
@@ -2385,13 +2578,15 @@ class StageB(mf.StageA):
         return len(self.app_backends(c.pg))
 
     def backends(self, db):
-        return [int(r[0]) for r in self.src_db.rows(f"SELECT pid FROM pg_stat_activity WHERE datname = '{db}'", db="postgres")]
+        rows = self.src_db.rows(f"SELECT pid FROM pg_stat_activity WHERE datname = '{db}'", db="postgres")
+        return [int(r[0]) for r in rows]
 
     def write_test(self, src, c1, c2):
         """A sign-in through c1, which writes, then where it wrote (write_isolated). A
         sign-in whose request fails fails the check with sign_in_failed=1 and is recorded
-        with c1's state (session_failed); a database that fails a query or does not answer
-        within QUERY_S fails it with db_read=0. Either way the pair goes on."""
+        with c1's state (session_failed); one answered with a wrong page is recorded with
+        c1's state too (failure_state); a database that fails a query or does not answer
+        within QUERY_S fails the check with db_read=0. Either way the pair goes on."""
         where = {"server": c1.server_method, "method": c1.method, "rep": c1.rep}
         try:
             src_before = fingerprint(src.pg)
@@ -2407,6 +2602,8 @@ class StageB(mf.StageA):
             return
         for r in recs:
             self.sample("sign_in_step", **where, copy=c1.k, during=DURING["write"], **step_record(r))
+        if not all(page_ok(r["status"], r["items"], r["expect_status"], r["expect_items"]) for r in recs):
+            self.sample("failure_state", **where, copy=c1.k, during=DURING["write"], **self.copy_state(c1))
         time.sleep(0.3)
         try:
             after = fingerprint(c1.pg), fingerprint(src.pg), fingerprint(c2.pg)
@@ -2418,8 +2615,8 @@ class StageB(mf.StageA):
 
     def write_unread(self, where):
         """The write test of a pair whose database could not be read."""
-        self.check("write_isolated", False, **where, sign_in_failed=0, db_read=0)
-        self.sample("isolation", **where, isolated=0, sign_in_failed=0, db_read=0)
+        self.check("write_isolated", False, **where, sign_in_failed=0, db_read=0, unread_where=UNREAD_WHERE["write"])
+        self.sample("isolation", **where, isolated=0, sign_in_failed=0, db_read=0, unread_where=UNREAD_WHERE["write"])
 
     def remove_copy(self, c):
         keep = None
@@ -2565,8 +2762,8 @@ def summary_b(samples, checks, mode):
                    f"{fmt(stats([s['memavailable_drop_mib'] for s in rows]), digits=1)} | "
                    f"{fmt(stats([s['exclusive_bytes'] for s in rows]), 1e-6, 1)} | "
                    f"{fmt(stats([s['fs_used_bytes'] for s in rows]), 1e-6, 1)} | "
-                   f"{fmt(stats([s['connections'] for s in rows]))} |")
-    cr = [s for s in cp if "capture_ms" in s]
+                   f"{fmt(stats([s['connections'] for s in rows if s['connections'] >= 0]))} |")
+    cr =[s for s in cp if "capture_ms" in s]
     if cr:
         out += ["", "## Forks of the running server", "",
                 "CRIU dumps the source's server while it keeps running; Firecracker pauses the source microVM, writes "
@@ -2609,8 +2806,9 @@ def summary_b(samples, checks, mode):
     if failed:
         during = {v: k for k, v in DURING.items()}
         out += ["", "## Sessions whose request failed", "",
-                "`during`: source (a source's sign-in), page (a copy's sign-in after its window), write (the write "
-                "test), steps (the source's steps after a pair). `error`: 1 no answer in "
+                "`during`: source (a source's sign-in), page (a copy's page in its window, or its sign-in after "
+                "it), write (the write test), steps (the source's steps after a pair). `error`: 0 none (the copy's "
+                "server stopped), 1 no answer in "
                 f"{REQUEST_S} s, 2 refused, 3 reset or closed, 4 another error of the system, 5 not HTTP.", "",
                 "| server | database | during | step | error | waited (ms) |", "|---|---|---|---|---|---|"]
         for s in failed:
@@ -2626,6 +2824,11 @@ def summary_b(samples, checks, mode):
         out += [f"The run signed in {s['count']} times, at most {s['most_in_window']} in any {s['window_s']:.0f} s "
                 f"(at most {s['budget']} in any {s['budget_window_s']:.0f} s by design, under a limit of "
                 f"{s['limit']} in {s['window_s']:.0f} s); no copy's time includes a sign-in.", ""]
+    for s in by["bounds"]:
+        out += [f"Bounds: {s['request_s']} s for each socket operation of a request (the longest answered request "
+                f"took {s['longest_step_ms']} ms), {s['query_s']} s for a psql call's connection and each statement "
+                f"(the longest call took {s['longest_query_ms']} ms; the longest of {s['fingerprints']} fingerprints "
+                f"{s['longest_fingerprint_ms']} ms).", ""]
     out += ["## Checks", ""] + [f"- {'PASS' if c['ok'] else 'FAIL'} {c['check']} "
                                 + " ".join(f"{k}={v}" for k, v in c.items() if k not in ("check", "ok")) for c in checks]
     return "\n".join(out) + "\n"
