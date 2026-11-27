@@ -26,6 +26,8 @@ Rules:
   stopped      an attempt that raised an exception is kept (as a `stopped` row) only in a repeated attempt, and
                only when the exception is not the harness's own check (Fatal, Stop), which a clock step cannot
                cause; every stopped row that passes is printed as a note, so it never passes unseen
+  oom          the run records its count of the kernel's oom-kills (oom_kills); a kill is a run condition, not a
+               failure: each is printed as a note, with the series it stopped, if any (bench.py's OomGuard)
 The noise floor of a quantity (allocated data, allocated metadata, exclusive bytes, Neon directory sizes) is the
 largest absolute control difference. The accounting differences have no tolerance: both readings count the same
 extents (btrfs's data allocation, and compsize's count of the extents the files reference, each extent once).
@@ -151,6 +153,8 @@ def check(rows, min_n, neon=True):
                 count[(e, m, "answered_or_refused")] += 1
         if e.startswith("series_") and k == "forks_made":
             count[(e, m, k)] += 1
+    if not any(r["experiment"] == "run" and r["metric"] == "oom_kills" for r in rows):
+        bad.append("the run has no count of the kernel's oom-kills (oom_kills)")
     for (m, e, rep), ks in sorted(repeated.items()):
         if "clock_step_us" not in ks:
             bad.append(f"{m} {e} rep {rep}: a repeated unit without the clock step it was repeated for")
@@ -172,6 +176,15 @@ def kept_stops(rows):
     return [f"{r['method']} {r['experiment']} rep {r['rep']}: an attempt stopped by an exception, repeated for its "
             f"clock step: {r['note']}" for r in rows if r["metric"] == "stopped"
             and r["experiment"].endswith("_repeated") and not r["note"].startswith(HARNESS_STOPS)]
+
+
+def oom_notes(rows):
+    """One line per oom-kill of the run, with the series it stopped, if any."""
+    stopped = {r["value"]: f"{r['method']} {r['experiment']} rep {r['rep']} at the verify of fork {r['k']}"
+               for r in rows if r["metric"] == "oom_kill" and r["experiment"].startswith("series_")}
+    return [f"the kernel killed process {r['value']} (oom-kill) at {r['note']}; "
+            + (f"it stopped {stopped[r['value']]}" if r["value"] in stopped else "no series was stopped by it")
+            for r in rows if r["experiment"] == "run" and r["metric"] == "oom_kill"]
 
 
 def read(path):
@@ -205,6 +218,7 @@ def _good(min_n):
         add("snap", "loaded", rep, "consistent", 1)
         add("snap", "loaded", rep, "alloc_data_left_on_source_bytes", 100_000_000)
         add("cpreflink", "loaded", rep, "consistent", 1)
+    add("-", "run", "-", "oom_kills", 0)
     return rows
 
 
@@ -282,6 +296,7 @@ def selftest():
         "a stopped row outside a repeated attempt": mutated(
             append(method="dump", experiment="loaded", metric="stopped", note="OperationalError: lost")),
         "no rows at all": [],
+        "a run without its count of kernel oom-kills": mutated(drop({"metric": "oom_kills"})),
     }
     must_pass = {
         "values within the floor and a recorded refusal": mutated(
@@ -307,6 +322,12 @@ def selftest():
         "accounting figures of a loaded unit are results, not gated": mutated(
             append(method="snap", experiment="loaded", metric="unacc_change_after_drop_bytes", value="16384"),
             append(method="snap", experiment="loaded", metric="left_elsewhere_bytes", value="8192")),
+        "an oom-kill that stopped a series is a run condition, not a failure": mutated(
+            setv({"metric": "oom_kills"}, 1), append(method="-", experiment="run", rep="-", metric="oom_kill", value="4242",
+                                                     note="2026-11-27T01:00:00.000000+00:00 postgres"),
+            append(method="snap", experiment="series_fan_running", metric="oom_kill", value="4242", k="2"),
+            setv({"method": "snap", "experiment": "series_fan_running", "metric": "forks_made"},
+                 note="limit: memory: the kernel killed 1 process(es) (oom-kill) during the verify of fork 2")),
     }
     ok = True
     for name, rows in must_fail.items():
@@ -321,6 +342,11 @@ def selftest():
     good_note = len(kept) == 1 and "OperationalError" in kept[0]
     print(f"{'ok  ' if good_note else 'MISS'} a stopped attempt that passes is printed as a note: {kept}")
     ok &= good_note
+    oom = oom_notes(must_pass["an oom-kill that stopped a series is a run condition, not a failure"])
+    good_oom = oom == ["the kernel killed process 4242 (oom-kill) at 2026-11-27T01:00:00.000000+00:00 postgres; it stopped "
+                       "snap series_fan_running rep 1 at the verify of fork 2"]
+    print(f"{'ok  ' if good_oom else 'MISS'} an oom-kill is printed as a note with the series it stopped: {oom}")
+    ok &= good_oom
     outcomes = {   # (answered, fork made, error): outcome under load
         "an answer": ((True, True, None), "answered"),
         "PostgreSQL's refusal, no fork made": ((False, False, refusal), "refused"),
@@ -346,7 +372,7 @@ def main():
     bad = check(rows, min_n, neon="--no-neon" not in args)
     for b in bad:
         print("CHECK FAILED:", b)
-    for k in kept_stops(rows):
+    for k in kept_stops(rows) + oom_notes(rows):
         print("NOTE:", k)
     if not bad:
         print("all checks passed")

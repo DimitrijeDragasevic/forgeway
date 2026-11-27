@@ -102,12 +102,17 @@ full reject-sleep 3 MF_STUB_SLEEP=1 -- --sizes "1gb 10gb" --no-dump &&
   { has "REJECTED (the host slept during the run)"; sentinel
     ! grep -q "== pgbench-10gb" "$FP/$CASE.out" && ok "$CASE: no further subject runs after a sleep" || bad "$CASE: ran on after a sleep"; }
 full reject-sleep-log-unreadable 3 MF_STUB_LOG_FAIL=1 -- --sizes 1gb --no-dump && { has "REJECTED (the sleep log could not be read)"; sentinel; }
-full reject-user-name-and-battery-id 3 MF_STUB_PLANT=1 -- --sizes 1gb --no-dump &&
-  { has "REJECTED (a result file contains a user name; a result file contains the battery id)"; sentinel; }
+full reject-private-patterns-and-battery-id 3 MF_STUB_PLANT=1 -- --sizes 1gb --no-dump && {
+  Z=$(readlink /etc/localtime); Z=${Z##*/}
+  case $Z in UTC|UCT|GMT*|Universal|Zulu) P5= ;; *) P5=", p5-city.txt: 5, p5-zone.txt: 5" ;; esac   # a UTC host has no zone name to plant
+  has "REJECTED (result files hold private patterns (p1.txt: 1, p2.txt: 2, p3.txt: 3, p4.txt: 4$P5); a result file contains the battery id)"
+  ! grep -qF -- "$(id -un)" "$FP/$CASE.out" && ! grep -qF -- "$(scutil --get LocalHostName)" "$FP/$CASE.out" &&
+    ok "$CASE: matches are named by file and pattern, not by their text" || bad "$CASE: a match's text is in the output"
+  sentinel; }
 full reject-guest-failed-and-sleep 3 MF_STUB_GUEST_RC=1 MF_STUB_SLEEP=1 -- --sizes 1gb --no-dump &&
   { has "REJECTED (guest exit status 1 (checks: 1 failures); the host slept during the run)" "every reason is kept"; sentinel; }
 
-full accept-all-subjects 0 MF_STUB_STEPS=2 MF_STUB_NO_VM=1 -- --dump "$FP/a dump.dump" && {
+full accept-all-subjects 0 MF_STUB_STEPS=2 MF_STUB_OOM_KILLS=1 MF_STUB_NO_VM=1 -- --dump "$FP/a dump.dump" && {
   [ "$(grep -c '^accepted: ' "$FP/$CASE.out")" = 3 ] && ok "$CASE: pgbench-1gb, pgbench-10gb and dump accepted" || bad "$CASE: $(grep -E 'accepted|REJECTED' "$FP/$CASE.out" | tr '\n' ' ')"
   [ ! -e "$RES/pgbench-1gb/sentinel" ] && ok "$CASE: the accepted subject replaced the earlier one" || bad "$CASE: results/pgbench-1gb not replaced"
   for want in "pgbench-1gb pgbench:pgbench-1gb:68" "pgbench-10gb pgbench:pgbench-10gb:680" "dump dump:dump:/var/tmp/mf-dump/subject.dump"; do
@@ -120,6 +125,9 @@ full accept-all-subjects 0 MF_STUB_STEPS=2 MF_STUB_NO_VM=1 -- --dump "$FP/a dump
   grep -q '^dump file: 16 bytes, sha256 ' "$RES/dump/run-info.txt" && ok "$CASE: dump size and hash recorded" || bad "$CASE: dump line"
   grep -qx 'guest clock steps recorded in the guest during the run (clock-steps.csv): 2' "$I" && ok "$CASE: guest clock steps counted" || bad "$CASE: $(grep 'clock steps' "$I")"
   grep -qx 'copy out of the VM: every file arrived with the hash the guest computed' "$I" && ok "$CASE: copy out checked" || bad "$CASE: $(grep 'copy out' "$I")"
+  grep -qE '^start: [0-9-]+ [0-9:]+ [+-][0-9]{4}$' "$I" && grep -qE '^end: [0-9-]+ [0-9:]+ [+-][0-9]{4}$' "$I" && ok "$CASE: start and end carry their UTC offset" || bad "$CASE: $(grep -E '^(start|end):' "$I" | tr '\n' ' ')"
+  [ "$(grep -c 'private-pattern scan of .*: no match$' "$FP/$CASE.out")" = 3 ] && ok "$CASE: each subject scanned for private patterns" || bad "$CASE: $(grep 'private-pattern' "$FP/$CASE.out" | tr '\n' ' ')"
+  grep -qx 'kernel oom-kills in the guest during the run (raw.csv, oom_kills; each one is a note in checks.txt): 1' "$I" && ok "$CASE: the guest's count of oom-kills recorded" || bad "$CASE: $(grep 'oom-kills' "$I")"
   grep -qx 'shell mf-database-fork -- sudo timedatectl set-ntp false' "$FP/stub/limactl-calls.txt" && ok "$CASE: NTP turned off in the guest" || bad "$CASE: no set-ntp false call"
   grep -E '^create ' "$FP/stub/limactl-calls.txt" | grep -q -- ' --plain ' && ok "$CASE: a missing VM is made in plain mode" || bad "$CASE: create call: $(grep -E '^create ' "$FP/stub/limactl-calls.txt")"
   grep -qx "Lima plain mode (no guest agent to step the guest clock): true" "$I" && ok "$CASE: plain mode recorded" || bad "$CASE: $(grep -i 'plain' "$I")"

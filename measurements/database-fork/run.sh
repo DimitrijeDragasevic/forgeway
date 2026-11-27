@@ -10,7 +10,8 @@
 #   dump-synthetic   --quick without --dump: a small dump made in the VM with the features of an application schema
 # A full run writes results/<subject>/ and a quick run results-quick/<subject>/ (not committed). A subject's
 # output replaces the accepted one only when the guest run and its checks passed, the host did not sleep, the
-# sleep log could be read throughout, and the results arrived on the host as the guest wrote them; otherwise it is
+# sleep log could be read throughout, the results arrived on the host as the guest wrote them, and no text file in
+# them holds a private pattern (private_hits: user name, host name, home path, time zone name); otherwise it is
 # moved to rejected/ (not committed). Any run stops before measuring when the guest code differs from the host's.
 # A full run refuses to start on battery power, with uncommitted changes in this directory (before the VM is
 # touched and again when the code is copied), while another mf-* machine runs, or on a VM made without Lima's
@@ -143,6 +144,22 @@ sample() { # one line in $SAMPLES: the other mf-* machines running now (or that 
   p=$(power_source); [ "$p" = "AC Power" ] || NOT_MAINS="${NOT_MAINS:-${p:-unreadable}}"
   echo "$(date '+%H:%M:%S') ${o:-none}; ${p:-power source unreadable}$1" >> "$SAMPLES"
 }
+private_hits() { # $1: a directory; prints "<file>: <pattern number>" for each private pattern in each text file in it
+  # 1 the user name (host and guest), 2 the host's LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name,
+  # whole or its city part alone (a zone is recorded only as a UTC offset; a UTC zone names no place and is not scanned)
+  local zone city f n p
+  zone=$(readlink /etc/localtime 2>/dev/null); zone=${zone##*zoneinfo/}; city=${zone##*/}
+  case $city in UTC|UCT|GMT*|Universal|Zulu|"") zone=; city= ;; esac
+  (cd "$1" && find . -type f | LC_ALL=C sort) | while IFS= read -r f; do
+    f=${f#./}
+    grep -Iq . "$1/$f" 2>/dev/null || continue     # binary or empty
+    n=1
+    for p in "$(id -un)|$(sh_vm id -un 2>/dev/null)" "$(scutil --get LocalHostName 2>/dev/null)" "/Users/" "/home/" "$zone|$city"; do
+      printf '%s\n' "$p" | tr '|' '\n' | grep . | grep -qFf - "$1/$f" && echo "$f: $n"
+      n=$((n + 1))
+    done
+  done
+}
 vm_list() { limactl list --format '{{.Name}} {{.Status}} cpus={{.CPUs}} memory={{.Memory}}'; }
 
 mkdir -p "$RESULTS" "$REJECTED"
@@ -150,7 +167,7 @@ RC=0
 for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   NAME=${entry%%	*}; SPEC=${entry#*	}; SPEC=${SPEC/DUMPFILE/${GUEST_DUMP:-}}
   echo "== $NAME"
-  START=$(date '+%Y-%m-%d %H:%M:%S'); START_S=$(date +%s)
+  START=$(date '+%Y-%m-%d %H:%M:%S'); START_Z=$(date +%z); START_S=$(date +%s)   # local time and its UTC offset
   POWER_START="$(power_source); $(power_line)"; LIST_START=$(vm_list)
   SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-database-fork-samples.XXXXXX"); NOT_ALONE=; LIST_FAILED=0; NOT_MAINS=; NEXT_SAMPLE=0
   ARGS=(python3 "~/mf/bench.py" "~/mf-out/$NAME" "$SPEC")
@@ -186,7 +203,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
     sh_vm pkill -INT -f 'mf/bench\.py' >/dev/null 2>&1
     for i in $(seq 120); do sh_vm test -f "mf-out/$NAME.status" && break; sleep 5; done
   fi
-  END=$(date '+%Y-%m-%d %H:%M:%S')
+  END="$(date '+%Y-%m-%d %H:%M:%S %z')"
   sample " (end)"
   if E=$(sleep_entries "$START"); then READS=$((READS + 1)); [ -n "$E" ] && SLEPT=$E; else READ_FAIL=1; fi
   # the copy out is accepted only when both ends of the pipe succeeded and every file arrived with the guest's hash
@@ -199,9 +216,11 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   elif [ $CRC != 0 ]; then COPY_BAD="the copy out of the VM failed (exit $CRC)"
   elif [ "$MANIFEST" != "$ARRIVED" ]; then COPY_BAD="the files that arrived differ from the guest's ($(printf '%s\n' "$MANIFEST" | wc -l | tr -d ' ') written, $(printf '%s\n' "$ARRIVED" | grep -c .) arrived, $(printf '%s\n' "$MANIFEST" "$ARRIVED" | sort | uniq -u | awk '{print $2}' | sort -u | wc -l | tr -d ' ') differ)"; fi
   if [ -f "$STAGE/clock-steps.csv" ]; then STEPS=$(($(wc -l < "$STAGE/clock-steps.csv") - 1)); else STEPS=; fi
+  # the run's own count (bench.py's record_oom_kills); its check fails a run without one, so this line only reports it
+  OOMS=$(awk -F, '$3 == "run" && $6 == "oom_kills" { print $7 }' "$STAGE/raw.csv" 2>/dev/null)
   {
     echo "subject: $NAME"
-    echo "start: $START"
+    echo "start: $START $START_Z"
     echo "end: $END"
     echo "commit: $COMMIT"
     echo "uncommitted changes in measurements/database-fork: $DIRTY"
@@ -221,6 +240,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
     else echo "sleep log (pmset -g log): read $READS time(s) during and after the run; no Sleep entry between start and end"; fi
     if [ -n "$STEPS" ]; then echo "guest clock steps recorded in the guest during the run (clock-steps.csv): $STEPS"
     else echo "guest clock steps: no record (clock-steps.csv missing); the run is not accepted"; fi
+    echo "kernel oom-kills in the guest during the run (raw.csv, oom_kills; each one is a note in checks.txt): ${OOMS:-no record}"
     echo "copy out of the VM: ${COPY_BAD:-every file arrived with the hash the guest computed}"
     echo "guest exit status: ${GUEST_RC:-none}"
   } > "$STAGE/run-info.txt"
@@ -237,10 +257,10 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
     [ $LIST_FAILED = 1 ] && WHY="${WHY:+$WHY; }a machine listing failed during the run"
     [ -n "$NOT_MAINS" ] && WHY="${WHY:+$WHY; }the host drew from '$NOT_MAINS' during the run"
   fi
-  # no user name or battery id may leave this script in a result
-  for w in "$(id -un)" "$(sh_vm id -un 2>/dev/null)"; do
-    [ -n "$w" ] && grep -rqF -- "$w" "$STAGE" && WHY="${WHY:+$WHY; }a result file contains a user name"
-  done
+  # no private pattern or battery id may leave this script in a result; matches are named by file and pattern only
+  HITS=$(private_hits "$STAGE" | paste -sd ',' - | sed 's/,/, /g')
+  echo "private-pattern scan of $NAME (1 user name, 2 host name, 3 /Users/, 4 /home/, 5 time zone name): ${HITS:-no match}"
+  [ -n "$HITS" ] && WHY="${WHY:+$WHY; }result files hold private patterns ($HITS)"
   BID=$(pmset -g batt | sed -n 's/.*(id=\([0-9]*\)).*/\1/p')
   [ -n "$BID" ] && grep -rqF -- "id=$BID" "$STAGE" && WHY="${WHY:+$WHY; }a result file contains the battery id"
   if [ -z "$WHY" ]; then

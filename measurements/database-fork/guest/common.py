@@ -695,6 +695,24 @@ def mem_available():
     return 0
 
 
+OOM_RE = re.compile(r"Killed process (\d+) \(([^)]*)\)")     # the kernel's line, one per kill (global or cgroup)
+
+
+def kernel_log(since):
+    """The kernel log from `since` (seconds since the epoch, wall clock) on, one line per message."""
+    r = sudo("journalctl", "-k", "-q", "--no-pager", "-o", "short-iso-precise", "--utc", f"--since=@{int(since)}",
+             check=False, timeout=120)
+    if r.returncode != 0:
+        raise Stop(f"the kernel log could not be read (journalctl -k exit {r.returncode}), so its oom-kills are not known")
+    return r.stdout
+
+
+def oom_kills(since):
+    """The kernel's oom-kills since `since`: [(time, pid, process name)], oldest first."""
+    return [(line.split()[0], int(m.group(1)), m.group(2))
+            for line in kernel_log(since).splitlines() for m in [OOM_RE.search(line)] if m]
+
+
 # ---------------------------------------------------------------- pgbench
 def pgbench(t, args, logfile, timeout=None):
     """Run pgbench against a target; returns (tps or None, output text)."""

@@ -133,6 +133,21 @@ def held_wal(rows):
                  ". No metadata figure is built from them" if any(segs) else "") + "\n")
 
 
+def oom_kills(rows):
+    """The run's count of kernel oom-kills, and each kill with its time, process and the series it stopped, if any."""
+    count = [r["value"] for r in rows if r["experiment"] == "run" and r["metric"] == "oom_kills"]
+    stopped = {r["value"]: f"stopped {NAMES.get(r['method'], r['method'])} {r['experiment'][len('series_'):]} rep {r['rep']} "
+                           f"in the verify of fork {r['k']}"
+               for r in rows if r["metric"] == "oom_kill" and r["experiment"].startswith("series_")}
+    print(f"Kernel oom-kills in the guest during the run (journalctl -k): {count[0] if count else 'not recorded'}\n")
+    for r in rows:
+        if r["experiment"] == "run" and r["metric"] == "oom_kill":
+            t, _, comm = r["note"].partition(" ")
+            print(f"- {t}: process {r['value']} ({comm}) killed; {stopped.get(r['value'], 'no series stopped by it')}")
+    if any(r["experiment"] == "run" and r["metric"] == "oom_kill" for r in rows):
+        print()
+
+
 def main():
     d = sys.argv[1]
     rows = list(csv.DictReader(open(f"{d}/raw.csv")))
@@ -203,6 +218,7 @@ def main():
     # (Neon's has its own source and is a unit of its own)
     repeated = {(r["experiment"], r["rep"], r["method"] if r["experiment"] != "loaded_nofork_repeated" else r["method"] == "neon")
                 for r in rows if r["experiment"].endswith("_repeated") and r["metric"] == "clock_step_us"}
+    oom_kills(rows)
     print(f"Units repeated because the guest clock stepped inside them (first attempts under <experiment>_repeated): {len(repeated)}\n")
     notes = sorted({(r["method"], r["experiment"], r["metric"], r["note"]) for r in rows
                     if r["metric"] in ("failed", "refused", "stopped", "clock_step_us", "src_unparsed_log_lines")})

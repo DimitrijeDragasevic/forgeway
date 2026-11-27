@@ -388,53 +388,65 @@ class NeonEnv:
         self.drop(src)
 
     def series(self, b, mode, rep):
+        """bench.py's series rules (Bench.limit, OomGuard, Bench.series_note), with Neon's branches and computes."""
         exp = f"series_{mode}"
         src = self.new_source(b)
         self.connect(src)
-        forks, parent, stop = [], src, None
-        for k in range(1, self.p["series_max"] + 1):
-            free = C.fs_free()
-            if free < 3_000_000_000:
-                stop = f"limit: disk: {free} bytes free (btrfs filesystem usage -b, Free (estimated)) < 3000000000 reserve"
-                break
-            if mode == "fan_running" and C.mem_available() < 700_000_000:
-                stop = f"limit: memory: MemAvailable {C.mem_available()} bytes (/proc/meminfo) < 700000000 floor"
-                break
-            f, el, err = self.fork(parent, f"s{mode}_{rep}_{k}")
-            if el is None:
-                b.rec("neon", exp, rep, "failed", 1, "flag", b.rec.err_note(err), k=k)
-                stop = f"error: fork {k} failed"
-                if f is not None:
-                    self.drop(f)
-                break
-            b.rec("neon", exp, rep, "time_to_answer_ms", ms(el), "ms", "", k=k)
-            forks.append(f)
-            if mode == "fan_stopped":
-                self.stop_compute(f)
-            if mode == "chain":
-                self.connect(f)
-                if parent is not src:
-                    parent.driver.close()
-                    self.stop_compute(parent)
-                parent = f
-        n = len(forks)
-        b.rec("neon", exp, rep, "forks_made", n, "forks", stop or f"planned: all {self.p['series_max']} forks made", k=n)
-        for k in sorted({1, 2, 10, n} & set(range(1, n + 1))):
-            f = forks[k - 1]
-            p = forks[k - 2] if mode == "chain" and k > 1 else src
-            for x in (f, p):
-                if not x.running:
-                    self.start_compute(x)
-                    if C.first_answer(x.target, mono_ns() + 300 * 10**9, alive=lambda: self.alive(x)) is None:
-                        raise Fatal("a stopped Neon compute did not restart")
-            b.verify(f, p.target, exp, rep, k=k)
-        self.settle([(x.target.server if x.running else None, x.timeline) for x in [src] + forks])
-        for k in sorted({1, 10, 100, n} & set(range(1, n + 1))):
-            tot = {"local": 0, "remote": 0, "safekeeper": 0}
-            for x in forks[:k]:
-                c = self.components(x.timeline)
-                tot = {key: tot[key] + c[key] for key in tot}
-            self.rec_comp(b, exp, rep, "total", {"local": 0, "remote": 0, "safekeeper": 0}, tot, f"own files of branches 1..{k}", k=k)
+        forks, parent, stop, guard = [], src, None, None
+        try:
+            for k in range(1, self.p["series_max"] + 1):
+                stop = b.limit("neon", mode, k, guard.drop if guard else None)
+                if stop:
+                    break
+                f, el, err = self.fork(parent, f"s{mode}_{rep}_{k}")
+                if el is None:
+                    b.rec("neon", exp, rep, "failed", 1, "flag", b.rec.err_note(err), k=k)
+                    stop = f"error: fork {k} failed"
+                    if f is not None:
+                        self.drop(f)
+                    break
+                b.rec("neon", exp, rep, "time_to_answer_ms", ms(el), "ms", "", k=k)
+                forks.append(f)
+                if mode == "fan_running" and k == 1:
+                    guard = b.oom_guard(src.target, "neon", exp, rep)
+                    if not guard.run(lambda: guard.measure(f), 1, 1):
+                        break
+                if mode == "fan_stopped":
+                    self.stop_compute(f)
+                if mode == "chain":
+                    self.connect(f)
+                    if parent is not src:
+                        parent.driver.close()
+                        self.stop_compute(parent)
+                    parent = f
+            n = len(forks)
+            for k in b.verify_ks(n):
+                f = forks[k - 1]
+                p = forks[k - 2] if mode == "chain" and k > 1 else src
+                for x in (f, p):
+                    if not x.running:
+                        self.start_compute(x)
+                        if C.first_answer(x.target, mono_ns() + 300 * 10**9, alive=lambda: self.alive(x)) is None:
+                            raise Fatal("a stopped Neon compute did not restart")
+                check = lambda: b.verify(f, p.target, exp, rep, k=k)
+                if guard is None:
+                    check()
+                elif not guard.run(check, k, n):
+                    break
+            if guard and guard.stop is None:
+                guard.after(n)
+            b.rec("neon", exp, rep, "forks_made", n, "forks", b.series_note(stop, n, guard), k=n)
+        finally:
+            if guard:
+                guard.close()
+        if not (guard and guard.stop):
+            self.settle([(x.target.server if x.running else None, x.timeline) for x in [src] + forks])
+            for k in sorted({1, 10, 100, n} & set(range(1, n + 1))):
+                tot = {"local": 0, "remote": 0, "safekeeper": 0}
+                for x in forks[:k]:
+                    c = self.components(x.timeline)
+                    tot = {key: tot[key] + c[key] for key in tot}
+                self.rec_comp(b, exp, rep, "total", {"local": 0, "remote": 0, "safekeeper": 0}, tot, f"own files of branches 1..{k}", k=k)
         for x in reversed(forks):
             self.drop(x)
         src.driver.close()
