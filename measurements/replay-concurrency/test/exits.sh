@@ -29,7 +29,8 @@
 #           inside an archive in a subdirectory, at the start of an archive of
 #           8 MB, and only as the owner in an archive's member headers
 #           (control: bench.py's owner filter -> 0), with the paths named
-#           relative to the staging directory; and the host's time zone
+#           relative to the staging directory; after a byte that is not valid
+#           UTF-8, in a file and in a .gz, under a UTF-8 locale; and the host's time zone
 #           name, whole or its city alone, in a file or an archive (control:
 #           a UTC offset -> 0)
 #   exit 9  a full run with another virtual machine over the census's CPU
@@ -260,6 +261,18 @@ s=$?
 c=1
 if [ -e "$tmp/vm-clean-gz/results-quick/runs.jsonl.gz" ] && [ ! -e "$tmp/vm-clean-gz/results-quick.incoming" ]; then c=0; fi
 expect "control: a compressed file naming neither accepted" 0 "$s" "$c"
+# The search is by bytes: the name after a byte that is not valid UTF-8 (a
+# cp1252 e-acute) is found under a UTF-8 locale too, in a file and in a .gz,
+# where a search by characters would find no match after the byte.
+printf '{"e":"caf\351"} %s\n' "$(id -un)" > "$tmp/user-after-byte"
+LC_ALL=en_US.UTF-8 run user-utf8 "$done; cat $tmp/user-after-byte > ~/rc/out/who.txt" --quick
+s=$?
+staged_only "$tmp/vm-user-utf8" && grep -q "time zone; output kept in results-quick.incoming/, not in results-quick/: ./who.txt$" "$tmp/out-user-utf8"
+expect "output naming the local user after a byte that is not valid UTF-8 rejected, in a UTF-8 locale" 6 "$s" $?
+LC_ALL=en_US.UTF-8 run user-utf8-gz "$done; cat $tmp/user-after-byte > ~/rc/out/runs.jsonl && gzip -n ~/rc/out/runs.jsonl" --quick
+s=$?
+staged_only "$tmp/vm-user-utf8-gz" && grep -q ": ./runs.jsonl.gz$" "$tmp/out-user-utf8-gz"
+expect "output naming the local user after a byte that is not valid UTF-8 inside a compressed file rejected, in a UTF-8 locale" 6 "$s" $?
 
 # exit 6 also for the host's time zone name, whole or its city part alone in
 # another case, in a file or inside an archive; a UTC offset is accepted

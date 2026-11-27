@@ -281,14 +281,16 @@ fi
 # for the rest) counts as naming them; an archive inside an archive is not
 # opened (the bench writes none). grep -c reads its whole input: grep -q would
 # stop at the first match and fail the decompressor with SIGPIPE, which
-# pipefail would turn into "not found".
+# pipefail would turn into "not found". Both greps run in the C locale: in a
+# UTF-8 locale the host's grep (BSD) finds no match on a line after a byte that
+# is not valid UTF-8. Every name is ASCII, and under C, -i ignores ASCII case.
 names=(-e "$(id -un)")
 zone=$(readlink /etc/localtime | sed 's|.*zoneinfo/||' || true)
 case "$zone" in
   "" | UTC | Etc/UTC) ;;
   *) names+=(-e "$zone" -e "${zone##*/}") ;;
 esac
-named=$(cd "$STAGE" && grep -rliF "${names[@]}" . || true)
+named=$(cd "$STAGE" && LC_ALL=C grep -rliF "${names[@]}" . || true)
 while IFS= read -r -d '' t; do
   readable=1
   case "$t" in
@@ -299,7 +301,7 @@ while IFS= read -r -d '' t; do
     named="$named ./${t#"$STAGE"/} (unreadable)"
     continue
   fi
-  n=$(gzip -dc "$t" | grep -caiF "${names[@]}" || true)
+  n=$(gzip -dc "$t" | LC_ALL=C grep -caiF "${names[@]}" || true)
   [ "${n:-0}" = 0 ] || named="$named ./${t#"$STAGE"/}"
 done < <(find "$STAGE" -name '*.gz' -print0)
 if [ -n "$named" ]; then
