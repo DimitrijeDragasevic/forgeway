@@ -1302,15 +1302,16 @@ else:
                         compare(snap(), apt_file("/var/log/apt/history.log",
                                                    "120 2026-11-27 02:00:00.000000000 +0000"))),
                lambda got: got[0] == [] and got[1] == [] and mentions("/var/log/apt/history.log")(got[2]))
-    # apt-daily.service is a oneshot: once its run ends it is inactive again. While systemd keeps it loaded, its
-    # invocation id and start time (systemctl show --timestamp=unix) are the run's; once systemd unloads it, they read
+    # apt-daily.service is a oneshot: it goes from activating to inactive without entering active, so its
+    # ActiveEnterTimestamp stays empty. While systemd keeps it loaded, its invocation id is the run's (on the VM, started
+    # by hand: empty before, 32 hex digits after, still loaded and inactive); once systemd unloads it, the id reads
     # empty again, as before it ran, and only the journal keeps its lines
     never_ran = {"ActiveState": "inactive", "ActiveEnterTimestamp": "", "InvocationID": ""}
-    guard_case("sysguard: apt-daily.service that ran during the run and is still loaded at the end (its invocation id "
-               "and start time) is named",
+    guard_case("sysguard: apt-daily.service that ran during the run and is still loaded at the end (a new invocation "
+               "id, the start time still empty, as on the VM) is named",
                lambda: compare(snap(units={**snap()["units"], "apt-daily.service": never_ran}),
                                snap(units={**snap()["units"], "apt-daily.service": {
-                                   "ActiveState": "inactive", "ActiveEnterTimestamp": "@1795000000",
+                                   "ActiveState": "inactive", "ActiveEnterTimestamp": "",
                                    "InvocationID": "0f3c2a9d8e7b4c1a9f6e5d4c3b2a1908"}}), journal=4),
                lambda got: len(got) == 2 and any("apt-daily.service" in r and "ran during the run" in r for r in got)
                and any("journal" in r and "4" in r for r in got))
