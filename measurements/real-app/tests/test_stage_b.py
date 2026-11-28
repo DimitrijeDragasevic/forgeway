@@ -507,7 +507,7 @@ except subprocess.TimeoutExpired:
 class Sweep(unittest.TestCase):
     """sweep-b.sh's containers: it removes every one, running or stopped, and fails when
     one could not be removed or may be left; stage_b.py scrub fails with it, and on any
-    container still there."""
+    container still there. And the huge page pool it empties."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="mf-sweep-test.")
@@ -522,6 +522,7 @@ class Sweep(unittest.TestCase):
         self.tool("timeout", f"#!{sys.executable}\n{BOUND_FAKE}")
         self.state = os.path.join(self.dir, "docker.json")
         self.unit = os.path.join(self.dir, "docker.unit")
+        self.proc = os.path.join(self.dir, "proc")
 
     def tool(self, name, text):
         path = os.path.join(self.bin, name)
@@ -538,7 +539,8 @@ class Sweep(unittest.TestCase):
                 json.dump({"containers": containers, **faults}, f)
         with open(self.unit, "w") as f:
             f.write(unit)
-        env = {"PATH": self.bin, "FAKE_DOCKER": self.state, "FAKE_UNIT": self.unit, "FAKE_START": start}
+        env = {"PATH": self.bin, "FAKE_DOCKER": self.state, "FAKE_UNIT": self.unit, "FAKE_START": start,
+               "MF_PROC": self.proc}
         if wait is not None:
             env["MF_DOCKER_WAIT"] = str(wait)
         # Bounded, so a sweep that waits on a start that never returns fails here.
@@ -553,6 +555,18 @@ class Sweep(unittest.TestCase):
     def docker_calls(self):
         with open(self.state + ".log") as f:
             return f.read().splitlines()
+
+    def test_the_huge_page_pool_a_run_left_reserved_is_emptied_and_a_kernel_without_one_is_no_failure(self):
+        os.makedirs(os.path.join(self.proc, "sys", "vm"))
+        pool = os.path.join(self.proc, "sys", "vm", "nr_hugepages")
+        with open(pool, "w") as f:
+            f.write("1023\n")
+        rc, _, err = self.sweep()
+        with open(pool) as f:
+            self.assertEqual((rc, f.read()), (0, "0\n"))
+        shutil.rmtree(self.proc)
+        rc, _, err = self.sweep()
+        self.assertEqual((rc, err), (0, ""))
 
     def test_every_container_running_or_stopped_is_removed(self):
         rc, left, _ = self.sweep({"mfneon-pageserver-1": True, "mfprobe-listen": False})
@@ -728,10 +742,11 @@ class NeonRules(unittest.TestCase):
         st.t_start = time.monotonic()
         return st
 
-    def microvm_stage(self, fail=()):
+    def microvm_stage(self, fail=(), short=(), uffd=(1, 1)):
         """phase_microvms then phase_forks over B.PAIRS with the machine stubbed: a microVM
         source's start, stop and fork record which microVM sources run (st.events); the
-        servers in fail do not answer signed in."""
+        servers in fail do not answer signed in, those in short find their pool short
+        (PoolShort); uffd is what uffd_ready reads (its kernel's, its handler's)."""
         st = self.stage()
         root = tempfile.mkdtemp(prefix="mf-stage-b-groups.")
         self.addCleanup(shutil.rmtree, root)
@@ -741,9 +756,13 @@ class NeonRules(unittest.TestCase):
         def running():
             return sorted(n for n in st.sources if n in B.FC_SERVERS)
 
-        def start(src):
+        def start(src, pool_copies=None):
             st.events.append(("start", src.server, [n for n in running() if n != src.server]))   # the others up
+            st.pool_copies.append(pool_copies)
+            if src.server in short:
+                raise B.PoolShort("short")
             return src.server not in fail
+        st.pool_copies = []
 
         def stop(src):
             st.events.append(("stop", src.server))
@@ -756,6 +775,7 @@ class NeonRules(unittest.TestCase):
                 mock.patch.object(B, "CRIU_IMG", os.path.join(root, "i")), \
                 mock.patch.object(B, "FC_RUN", os.path.join(root, "fc")), \
                 mock.patch.object(B, "fingerprint", lambda db: {"t": 1}), \
+                mock.patch.object(B, "uffd_ready", lambda: dict(zip(("uffd_kernel", "uffd_handler"), uffd))), \
                 mock.patch.object(B.os.path, "exists", lambda p: p == "/dev/kvm" or exists(p)):
             st.phase_microvms()
             st.phase_forks()
@@ -789,6 +809,36 @@ class NeonRules(unittest.TestCase):
                          {"cold": ("fc_both",), "criu": ("fc_both",), "fc_both": ("fc_both",)})
         self.assertEqual([(g["group"], g["server"]) for g in st.samples if g["kind"] == "fork_group"], [(1, "fc_both")])
         self.assertEqual([c["ok"] for c in st.checks if c["check"] == "microvm_source_ready"], [False, True])
+
+    def test_every_measured_microVM_source_reserves_its_pool_for_the_modes_live_copies(self):
+        st = self.microvm_stage()
+        self.assertEqual(st.pool_copies, [2, 2])
+        self.assertEqual([c["ok"] for c in st.checks if c["check"] == "uffd_ready"], [True])
+
+    def test_a_short_pool_drops_its_servers_pairs_by_name_and_the_next_group_goes_on(self):
+        # fc's pool short: its source is stopped, its pairs (Neon's apart, whose source
+        # reserves its own) are unavailable by the named reason, and fc_both's group runs
+        st = self.microvm_stage(short=("fc",))
+        self.assertIn(("stop", "fc"), st.events)
+        dropped = [(s["server"], s["method"]) for s in st.samples if s["kind"] == "unavailable"]
+        self.assertEqual(sorted(dropped), sorted(p for p in B.PAIRS if p[0] == "fc" and p[1] != B.NEON))
+        self.assertEqual({(s["reason"], s["command"]) for s in st.samples if s["kind"] == "unavailable"},
+                         {B.POOL_SHORT})
+        self.assertEqual({e[1] for e in st.events if e[0] == "fork"}, {"cold", "criu", "fc_both"})
+        self.assertIn(("fc", B.NEON), st.pairs)
+        self.assertEqual([c["ok"] for c in st.checks if c["check"] == "microvm_source_ready"], [True])   # fc_both's
+
+    def test_without_a_ready_uffd_handler_no_microVM_source_boots_and_its_pairs_are_dropped_by_name(self):
+        for uffd in ((0, 1), (1, 0)):
+            with self.subTest(uffd=uffd):
+                st = self.microvm_stage(uffd=uffd)
+                self.assertFalse([e for e in st.events if e[0] == "start"])
+                self.assertEqual([(c["ok"], c["uffd_kernel"], c["uffd_handler"]) for c in st.checks
+                                  if c["check"] == "uffd_ready"], [(False, *uffd)])
+                dropped = sorted((s["server"], s["method"]) for s in st.samples if s["kind"] == "unavailable")
+                self.assertEqual(dropped, sorted(p for p in B.PAIRS if p[0] in B.FC_SERVERS))   # Neon's fc too
+                self.assertEqual({s["reason"] for s in st.samples if s["kind"] == "unavailable"}, {B.UFFD_UNREADY[0]})
+                self.assertEqual({e[1] for e in st.events if e[0] == "fork"}, {"cold", "criu"})
 
     def test_fork_groups_put_the_other_servers_first_and_need_no_microVM(self):
         cold, fc_both = ("cold", "snap"), ("fc_both", B.IN_VM)
@@ -1029,6 +1079,250 @@ class NeonSourceStop(unittest.TestCase):
                     self.assertEqual([c[0] for c in proc.method_calls], ["poll", "kill", "wait"])
                     self.assertEqual([c[0] for c in logf.method_calls], ["close"])
                     self.assertIsNone(srv.proc)
+
+
+class MeasuredPool(unittest.TestCase):
+    """The measured microVM path's pool of huge pages: how it is sized, reserved, refused
+    and released, and what each copy's removal records of its place in it."""
+
+    # -- sizing
+
+    def test_a_copys_bound_is_the_margin_over_the_most_seen_in_whole_pages_never_over_the_source(self):
+        # fc: 340 MiB seen (the restore diagnostic's Uffd copies), 425 MiB with the margin, 426 in pages
+        self.assertEqual(B.copy_bound_mib(768, B.COPY_HUGETLB_MAX_KIB["fc"]), 426)
+        self.assertEqual(B.copy_bound_mib(768, 1024, margin=1.0), 2)          # 1 MiB: a whole page
+        self.assertEqual(B.copy_bound_mib(768, 2048, margin=1.0), 2)          # 2 MiB: no more
+        self.assertEqual(B.copy_bound_mib(3107, 4 * 2**20), 3108)              # never over the source
+        self.assertEqual(B.copy_bound_mib(3107, None), 3108)                   # unmeasured: the source's memory
+
+    def test_the_pool_holds_the_source_and_every_live_copy_at_its_bound(self):
+        self.assertEqual(B.pool_pages(768, 3, 426), (768 + 3 * 426) // 2)
+        self.assertEqual(B.pool_pages(3107, 2, 3108), 3 * 3108 // 2)          # the source rounded up too
+        self.assertEqual(B.pool_pages(768, 0, 426), 384)
+
+    # -- reservation and refusal
+
+    def reserving(self, server="fc", gives=None, size=2048, max_kib=None):
+        st = B.StageB.__new__(B.StageB)
+        st.checks, st.samples = [], []
+        st.copy_max_kib = {**B.COPY_HUGETLB_MAX_KIB, "fc_both": max_kib}
+        calls = []
+
+        def huge_pool(pages):
+            calls.append(pages)
+            return pages if gives is None or not pages else gives
+        src = B.Source(server, "mfbs1")
+        with mock.patch.object(B, "huge_pool", huge_pool), mock.patch.object(B, "say", lambda m: None), \
+                mock.patch.object(B.mf, "say", lambda m: None), \
+                mock.patch.object(B, "meminfo_value", lambda key: {"Hugepagesize": size}[key]):
+            try:
+                st.reserve_pool(src, 768 if server == "fc" else 3108, 3)
+                short = False
+            except B.PoolShort:
+                short = True
+        check = [c for c in st.checks if c["check"] == "huge_pool_reserved"]
+        return src, calls, check, short
+
+    def test_a_reserved_pool_leaves_the_copies_bound_on_the_source(self):
+        src, calls, check, short = self.reserving()
+        need = (768 + 3 * 426) // 2
+        self.assertEqual((calls, short, src.bound_mib), ([need], False, 426))
+        self.assertEqual(check, [{"check": "huge_pool_reserved", "ok": True, "server": "fc", "needed": need,
+                                  "reserved": need, "size_kib": 2048, "mem_mib": 768, "copies": 3, "bound_mib": 426}])
+
+    def test_fc_boths_bound_is_the_quick_runs_most_with_the_margin_or_else_its_whole_memory(self):
+        for max_kib, bound in ((1500 * 1024, 1876), (None, 3108)):
+            with self.subTest(max_kib=max_kib):
+                src, calls, check, short = self.reserving("fc_both", max_kib=max_kib)
+                self.assertEqual((src.bound_mib, check[0]["bound_mib"], calls), (bound, bound, [(3108 + 3 * bound) // 2]))
+
+    def test_a_short_pool_is_refused_by_its_check_and_released(self):
+        # fewer pages than asked, or a default huge page that is not 2 MiB (none asked for)
+        need = (768 + 3 * 426) // 2
+        for label, gives, size, asked in (("short", 900, 2048, [need, 0]), ("1 GiB pages", None, 1048576, [0])):
+            with self.subTest(label):
+                src, calls, check, short = self.reserving(gives=gives, size=size)
+                self.assertTrue(short)
+                self.assertEqual(calls, asked)
+                self.assertIsNone(src.bound_mib)
+                self.assertEqual([(c["ok"], c["needed"], c["reserved"]) for c in check],
+                                 [(False, need, 900 if gives else 0)])
+
+    def test_a_measured_source_reserves_its_pool_on_its_rounded_memory_before_it_boots(self):
+        st = B.StageB.__new__(B.StageB)
+        st.local_buffers, st.private = 2**20, "/data/private/x"
+        events = []
+        st.open_source_ns = lambda src: events.append("ns")
+        st.build_source_drives = lambda server, folder: 3 * 2**30 + 2**20
+        st.reserve_pool = lambda src, mem, copies: events.append(("pool", mem, copies))
+
+        class Booted(Exception):
+            pass
+
+        def source_vm(src, config, console):
+            events.append(("vm", config["machine-config"]))
+            raise Booted()
+        st.source_vm = source_vm
+        src = B.Source("fc_both", "mfbs2")
+        root = tempfile.mkdtemp(prefix="mf-stage-b-pool.")
+        self.addCleanup(shutil.rmtree, root)
+        src.dir = os.path.join(root, "fcsrc2")
+        vcpus, mem = B.fc_machine("fc_both", st.local_buffers, 3 * 2**30 + 2**20)
+        rounded = B.mib_2m(mem)
+        with mock.patch.object(B, "remove_tree", lambda p: None), self.assertRaises(Booted):
+            st.start_microvm_source(src, pool_copies=3)
+        self.assertEqual(events[:2], ["ns", ("pool", rounded, 3)])
+        machine = events[2][1]
+        self.assertEqual((machine["mem_size_mib"], machine["huge_pages"]), (rounded, "2M"))
+        self.assertEqual(rounded % 2, 0)
+
+    # -- release
+
+    def test_stopping_a_measured_source_releases_its_pool_and_no_other_source_does(self):
+        released = []
+        st = B.StageB.__new__(B.StageB)
+        st.server, st.neon = None, None
+        with mock.patch.object(B, "huge_pool", lambda pages: released.append(pages) or 0), \
+                mock.patch.object(B, "netns_pids", lambda ns: []), mock.patch.object(B, "remove_tree", lambda p: None), \
+                mock.patch.object(B, "run", lambda *a, **k: None):
+            for bound, want in ((426, [0]), (None, [])):
+                with self.subTest(bound=bound):
+                    released.clear()
+                    src = B.Source("fc", "mfbs1")
+                    src.bound_mib = bound
+                    st.stop_source(src)
+                    self.assertEqual((released, src.bound_mib), (want, None))
+                    st.stop_source(src)   # stopped twice (a group's end, then the run's): released once
+                    self.assertEqual(released, want)
+
+    # -- each copy's place in the pool
+
+    def removing(self, fc_rc=None, handler_rc=None, hugetlb_kib=300000, free=500, server=None):
+        st = B.StageB.__new__(B.StageB)
+        st.checks, st.samples, st.live, st.fault = [], [], [], ""
+        root = tempfile.mkdtemp(prefix="mf-stage-b-inpool.")
+        self.addCleanup(shutil.rmtree, root)
+        st.prof = types.SimpleNamespace(app_root=root, pg_root=root)
+        events = []
+
+        class Proc:
+            def __init__(p, name, rc, pid):
+                p.name, p.rc, p.pid = name, rc, pid
+
+            def poll(p):
+                return p.rc
+
+            def kill(p):
+                events.append(("kill", p.name))
+                p.rc = -9
+
+            def wait(p):
+                events.append(("wait", p.name))
+                return p.rc
+        c = B.Copy("fc_both", B.IN_VM, 2, 3)
+        c.server = B.MicroVM(c.ns, root, os.path.join(root, "copy3.sock"), os.devnull)
+        if server != "unstarted":
+            c.server.proc = Proc("firecracker", fc_rc, 4100)
+        c.handler, c.bound_kib = Proc("handler", handler_rc, 4200), 426 * 1024
+        st.live.append(c)
+        sock = os.path.join(root, "fc", "copy3.uffd")
+        os.makedirs(os.path.dirname(sock))
+        open(sock, "w").close()
+        mem = {4100: {**B.PROC_MEMORY_UNREAD, "hugetlb_kib": hugetlb_kib}}
+        for target, name, value in (
+                (B, "proc_memory", lambda pid: events.append(("read", pid)) or mem.get(pid, B.PROC_MEMORY_UNREAD)),
+                (B, "meminfo_value", lambda key: {"HugePages_Free": free}[key]), (B, "FC_RUN", os.path.join(root, "fc")),
+                (B, "netns_pids", lambda ns: []), (B, "remove_tree", lambda p: None),
+                (B, "netns", lambda *a, check=True: types.SimpleNamespace(stdout="dropped 0\n")),
+                (B, "run", lambda *a, **k: None), (B, "say", lambda m: None), (B.mf, "say", lambda m: None)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        st.remove_copy(c)
+        return st, c, events, sock
+
+    def in_pool(self, st):
+        return [c for c in st.checks if c["check"] == "copy_in_pool"]
+
+    def test_a_copy_within_its_bound_passes_and_is_read_before_it_is_stopped(self):
+        st, c, events, sock = self.removing()
+        self.assertEqual(self.in_pool(st), [{
+            "check": "copy_in_pool", "ok": True, "server": "fc_both", "method": B.IN_VM, "rep": 2, "copy": 3,
+            "hugetlb_kib": 300000, "bound_kib": 436224, "fc_running": 1, "fc_signal": 0, "fc_exit": -1,
+            "handler_running": 1, "handler_signal": 0, "handler_exit": -1, "pool_free": 500}])
+        self.assertLess(events.index(("read", 4100)), events.index(("kill", "firecracker")))
+        # the handler stopped and reaped after its Firecracker, its socket removed
+        self.assertEqual(events[-2:], [("kill", "handler"), ("wait", "handler")])
+        self.assertFalse(os.path.exists(sock))
+        self.assertEqual((c.handler, st.live), (None, []))
+
+    def test_a_copy_over_its_bound_is_recorded_failed_and_the_copy_still_removed(self):
+        st, c, events, sock = self.removing(hugetlb_kib=436226)
+        self.assertEqual([(x["ok"], x["hugetlb_kib"], x["fc_running"]) for x in self.in_pool(st)],
+                         [(False, 436226, 1)])
+        self.assertEqual(st.live, [])
+        self.assertEqual([s["kind"] for s in st.samples], ["copy_end"])
+
+    def test_a_copy_its_pool_could_not_serve_is_recorded_failed_by_how_it_ended(self):
+        # SIGBUS on memory mapped without reserve; Firecracker's own exit when KVM's fault
+        # failed; the handler's exit when it could not place a page (the pool ran out)
+        for label, kw, want in (
+                ("SIGBUS", {"fc_rc": -7, "hugetlb_kib": -1, "free": 0}, {"fc_running": 0, "fc_signal": 7, "fc_exit": -1}),
+                ("Firecracker exited", {"fc_rc": 1, "hugetlb_kib": -1}, {"fc_running": 0, "fc_signal": 0, "fc_exit": 1}),
+                ("handler exited", {"handler_rc": 101, "free": 0},
+                 {"fc_running": 1, "handler_running": 0, "handler_exit": 101})):
+            with self.subTest(label):
+                st, c, events, sock = self.removing(**kw)
+                rec = self.in_pool(st)
+                self.assertEqual([x["ok"] for x in rec], [False])
+                self.assertEqual({k: rec[0][k] for k in want}, want)
+                self.assertEqual(rec[0]["pool_free"], kw.get("free", 500))
+                self.assertEqual(st.live, [])
+                self.assertFalse(os.path.exists(sock))
+
+    def test_a_copy_whose_firecracker_never_started_has_no_place_in_the_pool_to_check(self):
+        st, c, events, sock = self.removing(server="unstarted")
+        self.assertEqual(self.in_pool(st), [])
+        self.assertEqual(events[-2:], [("kill", "handler"), ("wait", "handler")])
+        self.assertEqual(st.live, [])
+
+    def test_the_facts_of_a_copys_place_are_numbers_with_every_key_always_there(self):
+        keys = set(B.copy_pool_facts(0, 0, None, None, 0)[1])
+        for args in ((-1, 10, -7, 0, 0), (5, 10, 0, -9, 3), (11, 10, None, None, 0)):
+            ok, facts = B.copy_pool_facts(*args)
+            self.assertEqual(set(facts), keys, args)
+            self.assertFalse(ok, args)
+            self.assertTrue(all(isinstance(v, int) for v in facts.values()), args)
+        self.assertTrue(B.copy_pool_facts(10, 10, None, None, 0)[0])
+
+    # -- the run's input
+
+    def test_stage_b_takes_fc_boths_most_seen_and_a_full_run_needs_it(self):
+        made = []
+
+        class Run:
+            def __init__(r, prof, mode, name, fault, servers, copy_kib):
+                made.append((mode, copy_kib))
+
+            def run(r):
+                return 0
+        self.out = tempfile.mkdtemp(prefix="mf-stage-b-main.")
+        self.addCleanup(shutil.rmtree, self.out)
+        prof = types.SimpleNamespace(run_dirs=lambda name: (self.out, self.out), pg_root=self.out)
+        for mode, value, want in (("full", "", 2), ("full", "0", 2), ("quick", "x", 2), ("quick", "-5", 2),
+                                  ("full", "1536000", 0), ("quick", "", 0), ("quick", "1536000", 0)):
+            with self.subTest(mode=mode, value=value), mock.patch.dict(os.environ, {"MF_FC_BOTH_COPY_KIB": value}), \
+                    mock.patch.object(B.mf, "no_cores", lambda: None), mock.patch.object(B.mf, "Profile", lambda d: prof), \
+                    mock.patch.object(B, "StageB", Run), mock.patch.object(B, "run", lambda *a, **k: None), \
+                    mock.patch.object(B.os, "chmod", lambda *a: None), mock.patch.object(B.mf, "LOG", None), \
+                    mock.patch("builtins.open", mock.mock_open()), contextlib.redirect_stderr(io.StringIO()) as err:
+                made.clear()
+                self.assertEqual(B.main(["stage_b.py", "stage-b", "/data/profile/x", mode, "r1"]), want)
+                if want:
+                    self.assertIn("MF_FC_BOTH_COPY_KIB", err.getvalue())
+                    self.assertEqual(made, [])
+                else:
+                    self.assertEqual(made, [(mode, int(value) if value else None)])
 
 
 class Small(unittest.TestCase):
@@ -2105,6 +2399,7 @@ class MakeCopyServers(unittest.TestCase):
             src = st.sources[server] = B.Source(server, f"mfbs{k}")
             src.dir, src.cookies, src.fp = f"/data/app/x/fcsrc{k}", {"s": "2"}, fp
             src.vm = FakeSourceVM(st.calls, fc_fail if fc_fail and fc_fail.startswith("/") else None)
+            src.bound_mib = 426 * k   # as reserve_pool leaves it
         nproc = st.sources["neon-process"] = B.Source("process", "mfbs3", neon=True)
         nproc.cookies, nproc.fp, nproc.live = {"s": "3"}, fp, f"{app_root}/nlive"
         nproc.srv = types.SimpleNamespace(init=555, logpath="/data/private/x/server-002.log")
@@ -2113,6 +2408,7 @@ class MakeCopyServers(unittest.TestCase):
         nfc.dir, nfc.cookies, nfc.fp = "/data/app/x/fcsrc4", {"s": "4"}, fp
         nfc.vm = FakeSourceVM(st.calls)
         nfc.nfork = types.SimpleNamespace(timeline="tl-nsrc2")
+        nfc.bound_mib = 426
 
         class FakeNeon:
             next_port = 55501
@@ -2157,6 +2453,13 @@ class MakeCopyServers(unittest.TestCase):
         st.copy_connections = lambda c: 1
         st.backends = lambda db: []
 
+        def start_handler(ns, sock, mem, log):
+            st.calls.append(("handler", ns, sock, mem))
+            if fc_fail == "handler":
+                raise RuntimeError("the uffd handler did not open its socket")
+            return types.SimpleNamespace(pid=998)
+        st.start_handler = start_handler
+
         class FakeMicroVM:
             def __init__(vm, ns, cwd, sock, console):
                 vm.ns, vm.cwd, vm.pid = ns, cwd, 999
@@ -2165,7 +2468,8 @@ class MakeCopyServers(unittest.TestCase):
                 st.calls.append(("microvm", vm.ns, vm.cwd) + args)
 
             def api(vm, method, path, body):
-                st.calls.append(("copy-api", path, body["snapshot_path"], body["mem_backend"]["backend_path"]))
+                st.calls.append(("copy-api", path, body["snapshot_path"], body["mem_backend"]["backend_type"],
+                                 body["mem_backend"]["backend_path"]))
                 if fc_fail == "restore":
                     raise RuntimeError("Firecracker refused a call")
 
@@ -2195,6 +2499,8 @@ class MakeCopyServers(unittest.TestCase):
                 (B, "pss_bytes", lambda pids: 0), (B, "exclusive_bytes", lambda paths: 0),
                 (B, "fingerprint", lambda pg: {"t": (1, 1, 1)}), (B, "say", lambda msg: None), (mf, "say", lambda msg: None),
                 (B, "note", lambda msg: None), (B, "MicroVM", FakeMicroVM), (B, "fs_type", lambda path: "btrfs"),
+                (B, "proc_memory", lambda pid: {**B.PROC_MEMORY_UNREAD, "minflt": pid, "hugetlb_kib": 10 * pid,
+                                                "hwm_kib": 2 * pid}),
                 # the copy's drives, unless a test gives other open files
                 (B, "open_files", lambda pid: self.open_files if self.open_files is not None else
                  [f"{app_root}/copy1/{d}" for d in B.FC_DRIVES["fc_both" if st.fc_both else "fc"]]),
@@ -2486,7 +2792,13 @@ class MakeCopyServers(unittest.TestCase):
         self.assertLess(resume, order.index("fork"))
         self.assertLess(order.index("fork"), order.index("microvm"))
         self.assertIn(("microvm", "mfb1", cdir), st.calls)
-        self.assertIn(("copy-api", "/snapshot/load", f"{cdir}/vm.state", f"{cdir}/vm.mem"), st.calls)
+        # restored by Uffd: a handler of the copy's own serves the snapshot's memory file,
+        # started before the copy's Firecracker
+        sock = f"{B.FC_RUN}/copy1.uffd"
+        self.assertLess(order.index("handler"), order.index("microvm"))
+        self.assertIn(("handler", "mfb1", sock, f"{cdir}/vm.mem"), st.calls)
+        self.assertIn(("copy-api", "/snapshot/load", f"{cdir}/vm.state", "Uffd", sock), st.calls)
+        self.assertEqual((c.bound_kib, c.handler.pid), (426 * 1024, 998))
         self.assertIn(("netns", "create", "mfb1", "tap"), st.calls)
         self.assertIn(("page", "mfb1", "fc"), st.calls)
         for cid in ("copy_route_closed", "server_made", "copy_answered", "microvm_own_drives", "drives_reflinked",
@@ -2496,6 +2808,10 @@ class MakeCopyServers(unittest.TestCase):
         self.assertEqual((copy["server"], copy["image_bytes"]), ("fc", 3000))
         for key in ("capture_ms", "paused_ms", "files_ms", "db_ms", "restore_ms", "server_ms", "restored_connections"):
             self.assertIn(key, copy)
+        # Firecracker's (pid 999) and the handler's (998) faults and memory at the page
+        self.assertEqual((copy["fc_hugetlb_kib"], copy["fc_minflt"], copy["fc_hwm_kib"]), (9990, 999, 1998))
+        self.assertEqual((copy["handler_hugetlb_kib"], copy["handler_minflt"], copy["handler_hwm_kib"]),
+                         (9980, 998, 1996))
         # the source is paused until its resume, after the snapshot and the drives' copy
         self.assertGreater(copy["paused_ms"], copy["capture_ms"] + copy["files_ms"])
 
@@ -2643,12 +2959,16 @@ class MakeCopyServers(unittest.TestCase):
                                      (kept, bool(kept), bool(kept)))
 
     def test_a_failed_restore_of_a_microvm_is_reported_and_waits_for_no_page(self):
-        st = self.stage(fc_fail="restore")
-        c, status = st.make_copy("fc_both", B.IN_VM, 1, 1)
-        self.assertEqual(status, "failed")
-        self.assertEqual([(x["ok"], x["step"]) for x in self.checks(st, "server_made")], [(False, "restore")])
-        self.assertFalse([x for x in st.calls if x[0] == "page"])
-        self.assertIsNotNone(c.server)   # left for remove_copy to stop
+        # the load refused, or the copy's uffd handler not listening: no Firecracker starts then
+        for fail, started in (("restore", True), ("handler", False)):
+            with self.subTest(fail):
+                st = self.stage(fc_fail=fail)
+                c, status = st.make_copy("fc_both", B.IN_VM, 1, 1)
+                self.assertEqual(status, "failed")
+                self.assertEqual([(x["ok"], x["step"]) for x in self.checks(st, "server_made")], [(False, "restore")])
+                self.assertFalse([x for x in st.calls if x[0] == "page"])
+                self.assertEqual(any(x[0] == "microvm" for x in st.calls), started)
+                self.assertIsNotNone(c.server)   # left for remove_copy to stop
 
 
 # Stand-ins for net.sh's Docker probes, each a Python script on PATH. FAKE_* in the
@@ -4465,7 +4785,7 @@ def fact_sets():
             B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1], B.buffers_facts(0, 0)[1],
             B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
             B.Traced(None).failed(OSError()).facts, B.ready_facts(), B.diag_facts(), uffd, B.rdiag_source_facts(),
-            B.rdiag_copy_facts())
+            B.rdiag_copy_facts(), B.copy_pool_facts(0, 0, None, None, 0)[1])
 
 
 # A facts source given to check() or sample() that is no call of fact_sets(), and the

@@ -1623,11 +1623,21 @@ the way stage A runs, with these differences:
   fault; an accepted one stays in its private folder, never in `results/`, the sample's
   too. `host.txt` records `boot diagnostic: yes` (`no` for every other stage B run);
 - `--restore-diag` runs [the restore diagnostic](#stage-bs-restore-diagnostic) the same
-  way, refused also with `--boot-diag`. It needs `MF_UFFD_HANDLER`, the handler
-  [`uffd/build.sh`](#the-uffd-handler) built, and refuses one whose sha256 is not the one
-  `uffd/handler.sha256` records; `run.sh` copies it with that file to `/opt/mf-uffd` in
-  the VM, and `host.txt` records `restore diagnostic: yes, uffd handler SHA-256 <sha256>`
+  way, refused also with `--boot-diag`. `host.txt` records `restore diagnostic: yes`
   (`no` for every other stage B run);
+- the restore diagnostic and every run with `fc` or `fc_both` but the boot diagnostic
+  (every run without `--servers`, or with a list that names either) need
+  `MF_UFFD_HANDLER`, the handler [`uffd/build.sh`](#the-uffd-handler) built, since each
+  microVM copy is restored by a handler of its own ([Firecracker](#firecracker)).
+  `run.sh` refuses a handler whose sha256 is not the one `uffd/handler.sha256` records,
+  copies it with that file to `/opt/mf-uffd` in the VM, and `host.txt` records
+  `uffd handler: SHA-256 <sha256>` (`none` when the run needs none);
+- a full run needs `MF_FC_BOTH_COPY_KIB`, the most huge-page memory in KiB an `fc_both`
+  copy used in a quick run (its `copy_in_pool` check's `hugetlb_kib`), which sets that
+  copy's bound in the pool ([Firecracker](#firecracker)). A quick run takes it too, and
+  without it bounds an `fc_both` copy by its source's whole memory. `run.sh` refuses a
+  value that is not a whole number above 0, and `host.txt` records it
+  (`fc_both copy most seen:`);
 - after stage A's setup, `guest/setup-b.sh` installs, in its own window with the route
   open (marker `/var/lib/mf/setup-b-v4`): the PostgreSQL driver for Python that slice
   1's code uses, CRIU with iptables (its network lock), Firecracker and its kernel (see
@@ -1645,8 +1655,9 @@ the way stage A runs, with these differences:
 - the cleanup scrub is `stage_b.py scrub`, which stops what stage B started
   (`guest/sweep-b.sh`: every process in a copy's or a microVM source's namespace, the
   namespaces, the forwarders, every Firecracker process and uffd handler, the CRIU images in
-  `/dev/shm/mfb-criu`, the microVMs' API sockets in `/run/mfb-fc`, every container,
-  running or stopped, and Neon's network), removes the copies' files, the source's data
+  `/dev/shm/mfb-criu`, the microVMs' API sockets in `/run/mfb-fc`; it empties the huge
+  page pool, and removes every container, running or stopped, and Neon's network),
+  removes the copies' files, the source's data
   directory and Neon's storage, then runs stage A's scrub. Where Docker is installed
   but not running (just after the VM starts it can still be starting, or it failed),
   `sweep-b.sh` starts it and waits, at most 120 s (`MF_DOCKER_WAIT`); if it still does
@@ -1903,8 +1914,8 @@ method and not a starved setup.
   and the microVM source's sample records the vCPUs, the memory and the data
   directory's MiB (`vcpus`, `mem_mib`, `data_mib`). With the real profile's data
   directory that is about 3.1 GiB: the guest kernel reports 3108 MiB of memory in
-  quick runs 1 to 3. The source sample's own figures have not been recorded, because
-  this source has not yet become ready at these sizes. Its vCPUs are `fc`'s 2, so the
+  quick runs 1 to 3. Every measured microVM's memory is rounded up to whole 2 MiB
+  pages, since it boots on huge pages ([Firecracker](#firecracker)). Its vCPUs are `fc`'s 2, so the
   database it holds runs on fewer CPUs than in the process arm, where it shares the
   VM's 4 unbounded.
 - **`fc_both`'s source was never ready on 4 KiB pages**, for the cause under
@@ -1938,13 +1949,18 @@ method and not a starved setup.
   the harness (100 MiB) and Docker (100 MiB). One source microVM runs at a time (see
   [Firecracker](#firecracker), "The microVM sources"), so `fc`'s (768 MiB) is stopped
   before `fc_both`'s starts.
-  - A full run keeps up to 4 microVMs of `fc_both`'s size at once (its source and
-    the copies of a repetition). At their full memory of about 3.04 GiB each, the
-    worst case is 0.95 + 4 × 3.04 = 13.1 GiB, which is over the VM's 12 GiB.
-  - A quick run's worst case is 0.95 + 3 × 3.04 = 10.1 GiB.
-  - These are worst cases: a guest takes its memory from the VM only as it touches
-    it, and the copies restored from a snapshot share its pages. The real peak has not
-    been measured yet.
+  - Every measured microVM's memory is in the huge page pool, which is reserved
+    before its source boots: the source's memory plus each live copy's bound (see
+    [Firecracker](#firecracker), "The pool"). A pool page is taken from the VM's
+    memory once it is reserved, whether a guest touches it or not.
+  - `fc`: 768 + 3 × 426 = 2046 MiB in a full run, 768 + 2 × 426 = 1620 MiB in a quick
+    one.
+  - `fc_both` in a quick run without `MF_FC_BOTH_COPY_KIB`: each copy is bounded by the
+    source's whole memory, so 3 × 3108 = 9324 MiB, 0.95 + 9.1 = 10.1 GiB with the rest.
+  - `fc_both` in a full run: 3108 + 3 × B MiB, where B is the bound the quick run's
+    figure gives. With the rest and a reserve of about 1 GiB, the 12 GiB fit B up to
+    about 2394 MiB, a copy's most seen up to about 1915 MiB. Above that, a full run's
+    reservation comes up short and is refused (`huge_pool_reserved`).
 
   Stage A ran at 8 GiB and its results stay as they are; stage
   B's VM differs only because `fc_both` was given these sizes. The host must have
@@ -2014,7 +2030,11 @@ once, as one snapshot of a microVM that runs both.
   `cold` and `criu`; `fc` and `fc_both` each fork a source of their own, booted once per
   run in a namespace of its own (`mfbs1` for `fc`, `mfbs2` for `fc_both`, made like a copy's, with `tap0`;
   `source_route_closed`), with the vCPUs and memory of [Stage B's sizes](#stage-bs-sizes),
-  which its copies' snapshots keep. Its drives, in order: the root filesystem, a read-only
+  which its copies' snapshots keep. It boots on 2 MiB huge pages (`huge_pages: "2M"`),
+  its memory rounded up to whole 2 MiB pages, from a pool reserved first (below): on
+  4 KiB pages at this stack's nesting a source took up to minutes to be ready and a
+  copy seconds to answer (see [The cost of 4 KiB pages under
+  nesting](#the-cost-of-4-kib-pages-under-nesting)). Its drives, in order: the root filesystem, a read-only
   configuration drive (the application's environment and the server's command, which is
   every stage B server's, with `guest/nouring.py`, `guest/fc-init.sh` as the microVM's
   init, `guest/nsfwd.py`, `guest/procstate.py` and the `diagnostics` file), the
@@ -2049,11 +2069,30 @@ once, as one snapshot of a microVM that runs both.
   seen; and `summary.md` gives each group's times and, with two groups,
   states this. `fc_both` first ran beside `fc`'s source, and in quick run 1 never
   answered (see [Stage B's sizes](#stage-bs-sizes)).
+- **The pool.** Before a microVM source boots (Neon's `fc` source too), `reserve_pool`
+  sets `vm.nr_hugepages` to the pages of its memory plus each live copy's bound
+  (`pool_pages`; the mode's copies per repetition, all live until the repetition ends).
+  A copy's bound (`copy_bound_mib`) is the most huge-page memory a copy of its server
+  was seen to use, times `COPY_BOUND_MARGIN` (1.25), in whole 2 MiB pages, and never
+  more than the source's memory. For `fc` the most seen is the restore diagnostic's
+  (`COPY_HUGETLB_MAX_KIB`: 348160 KiB), so its bound is 426 MiB of 768. For `fc_both` it
+  is `MF_FC_BOTH_COPY_KIB` (see [Running it](#running-it)), which a full run needs;
+  without it a copy's bound is its source's whole memory. `huge_pool_reserved` records
+  the pages needed and reserved, the page size, the memory, the copies and the bound.
+  A pool that comes up short, or a default huge page that is not 2 MiB, fails it: the
+  pool is emptied, the source stopped, its pairs reported among the methods that made
+  no copy (`the huge page pool could not be reserved`), and the next group goes on. A
+  source's stop empties the pool, so each group reserves its own, and the cleanup's
+  `sweep-b.sh` empties it too.
 - **The copy.** Firecracker's API pauses the source, writes a Full snapshot (its state
   and memory files) into the copy's folder, `cp --reflink=always` copies the source's
-  drives there, and the source is resumed. The copy's database is then made (`fc`), and
-  a Firecracker of the copy's own, started in the copy's folder and namespace, loads the
-  snapshot and resumes it. The drives are named by paths relative to Firecracker's
+  drives there, and the source is resumed. The copy's database is then made (`fc`), a
+  uffd handler of the copy's own ([The uffd handler](#the-uffd-handler)) is started in
+  its namespace to serve the snapshot's memory file, and a Firecracker of the copy's
+  own, started in the copy's folder and namespace, loads the snapshot with the `Uffd`
+  memory backend on that handler's socket and resumes it. The copy's guest memory is
+  then on the source's huge pages, which the handler fills from the memory file as the
+  guest touches them. The drives are named by paths relative to Firecracker's
   working folder, so the restored microVM opens the copy's drives, not the source's.
   For `fc`, the copy's forwarders lead its database connections to the copy's own
   database, as for a process copy. A failed snapshot or restore fails `server_made`
@@ -2070,10 +2109,29 @@ once, as one snapshot of a microVM that runs both.
   to the written snapshot, the time the source was paused (from the pause to its
   resume), the restore's time, the snapshot's size, and the connections, as for CRIU
   (for `fc`, the microVM's connections to its database end in the copy's namespace;
-  for `fc_both`, the database's own backends in the microVM).
+  for `fc_both`, the database's own backends in the microVM). And, read at its page,
+  its Firecracker's and its handler's faults and memory (`fc_` and `handler_`, then
+  `minflt`, `majflt`, `hwm_kib`, `rss_kib`, `hugetlb_kib`, `page_kib`; -1 unread).
+- **Each copy in the pool.** Before a microVM copy is stopped, `copy_in_pool` reads its
+  Firecracker's hugetlb KiB against its bound (`hugetlb_kib`, `bound_kib`), whether its
+  Firecracker and its handler still run and how each ended (`fc_running`, `fc_signal`,
+  `fc_exit`, and the same for `handler_`), and the pool's free pages (`pool_free`). It
+  passes only when both run and the copy is within its bound. Firecracker maps the
+  memory without a reserve, so a copy whose pool page cannot be had is killed by
+  SIGBUS (`fc_signal` 7); one whose fault KVM could not serve exits (`fc_exit`), and a
+  handler that could not place a page exits too (`handler_exit`); `pool_free` 0 says
+  the pool ran out. Each fails the check, which is recorded, and the copy is removed
+  as any other; a copy killed before its page also fails `copy_answered`. The run goes
+  on, and is rejected for the failed check. A copy whose Firecracker never started has
+  no place in the pool to check.
 - **Without `/dev/kvm`.** Firecracker needs KVM; when the VM has no `/dev/kvm`
   (nested virtualization not offered), the `fc` and `fc_both` pairs are reported among
   the methods that made no copy, with that reason and `test -c /dev/kvm`.
+- **Without a uffd handler.** `uffd_ready` checks that the VM's kernel has userfaultfd
+  and that the handler is in `/opt/mf-uffd` with the sha256 `run.sh` copied beside it
+  (`uffd_kernel`, `uffd_handler`). If either is missing, no microVM source boots and
+  every `fc` and `fc_both` pair, Neon's `fc` included, is reported among the methods
+  that made no copy (`the uffd handler is not ready`).
 
 ### Stage B's boot diagnostic
 
@@ -2228,8 +2286,8 @@ handler's own the only one upstream does not lock. Two builds gave the same bina
 whose sha256 `uffd/handler.sha256` records
 (`05f3b6747259159531e2576c5d0872257991fd2271c7b346ef790392a4261c08`). Only the binary is
 copied into the stage B VM, by `run.sh`, which refuses one with another sha256; `host.txt`
-records `restore diagnostic: yes, uffd handler SHA-256 <sha256>` (`no` for every other
-stage B run).
+records `uffd handler: SHA-256 <sha256>` (`none` for a run that needs no handler). The
+measured `fc` and `fc_both` copies use the same handler as arm `c`.
 
 ### Neon
 
@@ -2598,7 +2656,21 @@ the handler for arm `c` alone, the diagnostic stopped when another microVM or ha
 found, a huge source short of pages or on another page size and a source that is not
 ready recorded with their copies unrestored, the handler's socket wait bounded, every
 record whole whatever became of the copy, the stage's refusals of `MF_RESTORE_DIAG`, and
-the scrub failing while a handler is left. The summary tests run `summary_diag` and
+the scrub failing while a handler is left. For the measured microVM path,
+`MeasuredPool` proves a copy's bound (the margin over the most seen, in whole pages,
+never over the source, the source's memory when none was seen), the pool's pages for
+the source and every live copy, a reservation that leaves the bound on the source, one
+short or on another page size refused by its check and emptied, a source's memory
+rounded up and the pool reserved before it boots, the pool emptied by a measured
+source's stop alone and once, each copy read against its bound before it is stopped
+(within it passes; over it, killed by SIGBUS, Firecracker exited or the handler exited
+each fail with the copy still removed; never started, not read), the handler stopped,
+reaped and its socket removed after its Firecracker, and the stage's refusal of a full
+run without `MF_FC_BOTH_COPY_KIB` or with a value that is not a whole number; `NeonRules`
+proves each measured source reserves its pool for the mode's copies, a short pool drops
+its server's pairs by name while the next group goes on, and a VM without a ready
+handler boots no microVM source and drops every microVM pair. Each of these was shown to
+fail with the rule it proves removed. The summary tests run `summary_diag` and
 `summary_rdiag` too. The fixed-string vocabulary test also takes the command
 of each step of `setup-neon.sh` (what a failed setup reports) and every line
 `net.sh check` prints, the Docker probes included, which run only once the Neon setup
@@ -2627,7 +2699,8 @@ container, running or stopped, and fails on a `docker rm -f` that fails (even wi
 nothing left), on a container still listed after it and on a list that cannot be read,
 starts a Docker that is starting, failed or stopped and goes on once it runs, leaves a
 running one as it is, exits 3 without asking Docker anything when Docker does not
-start or its start does not return within its wait, and passes without Docker;
+start or its start does not return within its wait, and passes without Docker; it
+empties the huge page pool, and passes on a kernel without one;
 `stage_b.py scrub` fails on a failed sweep and on a container left, says when Docker
 did not start, and keeps only the run's folder it is given;
 `setup-b.sh` refuses to start without its run, which its check is given.
@@ -2683,7 +2756,11 @@ and kept out of `results/`, and refused for stage A, with `--servers` and with a
 `--restore-diag` running quick, reaching the stage and `host.txt`, copying the handler
 and its sha256 into the VM and kept out of `results/`, and refused without
 `MF_UFFD_HANDLER`, for a handler or a recorded sha256 that differ, for stage A, with
-`--servers`, with `--boot-diag` and with a fault,
+`--servers`, with `--boot-diag` and with a fault; the handler needed by every run with
+`fc` or `fc_both` but the boot diagnostic, refused when it is missing or its sha256
+differs, and not needed for `cold` and `criu` alone; `MF_FC_BOTH_COPY_KIB` reaching the
+stage and `host.txt` with the handler's sha256, needed by a full run and refused when it
+is not a whole number above 0;
 and an interrupt that stops stage B's unit, runs its scrub
 and then stops the VM. Its stand-ins for `lsof`, `ps`, `limactl list` and the census's
 clock (perl's, 30 s per sample) prove the census: a sample before the VM starts, one

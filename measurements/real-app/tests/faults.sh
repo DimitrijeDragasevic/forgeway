@@ -16,6 +16,7 @@
 #                          left open), microvm-left (a microVM copy left running); with no
 #                          case named, all three and then the cases of --vm-reach. Each
 #                          case takes 5 to 10 minutes, so a time-limited step runs one.
+#                          microvm-left needs MF_UFFD_HANDLER, as run.sh does for fc_both.
 #   tests/faults.sh --vm-reach
 #                          only the route probes given a way out, in mf-real-app-b
 #                          (guest/fault-reach.sh): from a container on each of Docker's

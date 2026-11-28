@@ -102,10 +102,10 @@ CHECK_IDS_B = (
     "route_closed_start", "build_measured_in_run", "build_exit", "dump_present", "restore_exit", "restore_objects",
     "schema_as_restored", "prepare_exit", "schema_after_prepare", "prepare_applied_all", "hook_keys_known",
     "end_states_identical", "visitor_seeded", "session_steps",
-    "source_route_closed", "microvm_source_ready", "neon_buffers_match", "neon_source_ready", "source_app_user", "source_io_uring_off",
+    "source_route_closed", "uffd_ready", "huge_pool_reserved", "microvm_source_ready", "neon_buffers_match", "neon_source_ready", "source_app_user", "source_io_uring_off",
     "source_holds_connections", "no_maintenance", "copy_route_closed", "method_outcome", "server_made", "copy_answered",
     "restored_route_closed", "microvm_own_drives", "drives_reflinked", "copy_own_database",
-    "write_isolated", "source_still_serves", "copies_cleaned", "source_session_kept", "sign_ins_under_limit",
+    "write_isolated", "source_still_serves", "copy_in_pool", "copies_cleaned", "source_session_kept", "sign_ins_under_limit",
     "outbound_as_expected", "forwarded_none", "route_closed_end", "run_completed",
 )
 # Slice 1's methods, in its order; checked against its bench.py when it is loaded.
@@ -176,6 +176,17 @@ RDIAG_KEYS = ("fc", "fc_2m")        # the sources' keys in StageB.sources, by RD
 RDIAG_METHOD = "shared"             # a copy's database: the process source's, never forked
 PHASES_RDIAG = ("start", "build", "dump", "restore", "golden", "source", "restorediag", "end")
 CHECK_IDS_RDIAG = CHECK_IDS_B + ("diag_kvm", "diag_one_copy")
+# The measured fc and fc_both (README.md, The microVM sources): a source boots on 2 MiB
+# huge pages, its memory rounded up to whole pages, and each copy is restored by Uffd, its
+# faults served by a UFFD_HANDLER of its own. Before a source boots, the pool (huge_pool)
+# is reserved for the source's pages and its live copies, each bounded by
+# COPY_BOUND_MARGIN times the most hugetlb memory a copy of its server was seen to take
+# (fc's: the restore diagnostic's Uffd copies; fc_both's: a quick run's, given as
+# MF_FC_BOTH_COPY_KIB), and never by more than the source's memory.
+COPY_BOUND_MARGIN = 1.25
+COPY_HUGETLB_MAX_KIB = {"fc": 348160}
+POOL_SHORT = ("the huge page pool could not be reserved", "echo <pages> > /proc/sys/vm/nr_hugepages")
+UFFD_UNREADY = ("the uffd handler is not ready", "mf-uffd-handler <socket> <memory file>")
 # Slice 1's Neon stack as setup-neon.sh sets it up for PostgreSQL 16, with its storage on
 # the data disk; the images are the ones setup-neon.sh pulls.
 NEON_DIR = "/opt/mf-neon"
@@ -427,7 +438,7 @@ def fc_config(server, vcpus, mem_mib, huge_pages=False):
     """A microVM source's Firecracker configuration: drives by paths relative to its
     folder (Firecracker's working directory), so that a copy restored in its own folder
     opens its own; the link tap0 of its namespace; vcpus and mem_mib (fc_machine). With
-    huge_pages (the diagnostics' only: the boot diagnostic's huge arm and the restore
+    huge_pages (every measured source, the boot diagnostic's huge arm and the restore
     diagnostic's huge source), the guest's memory is on 2 MiB huge pages, which must be
     reserved in this VM first (huge_pool)."""
     drives = [{"drive_id": name.split(".")[0], "path_on_host": name, "is_root_device": name == "rootfs.ext4",
@@ -797,6 +808,39 @@ def rdiag_pool_pages(mem_mib, page_kib=HUGE_PAGE_KIB):
     """The huge pages the restore diagnostic reserves for a guest memory of mem_mib: the
     huge source's and one copy's, as one copy is alive at a time."""
     return 2 * (mib_2m(mem_mib) * 1024 // page_kib)
+
+
+def copy_bound_mib(mem_mib, max_kib, margin=COPY_BOUND_MARGIN):
+    """A measured copy's bound in the pool, in MiB, for a source of mem_mib: margin times
+    max_kib (the most hugetlb memory a copy of its server was seen to take), rounded up to
+    whole 2 MiB pages and never more than the source's memory, rounded so; that memory
+    when max_kib is None (nothing measured yet), which no copy can exceed."""
+    whole = mib_2m(mem_mib)
+    if max_kib is None:
+        return whole
+    return min(whole, mib_2m(-(-round(max_kib * margin) // 1024)))
+
+
+def pool_pages(mem_mib, copies, bound_mib, page_kib=HUGE_PAGE_KIB):
+    """The huge pages a measured source of mem_mib reserves: its own, rounded up to whole
+    pages, and copies live copies of bound_mib each (copy_bound_mib)."""
+    return (mib_2m(mem_mib) + copies * bound_mib) * 1024 // page_kib
+
+
+def copy_pool_facts(hugetlb_kib, bound_kib, fc_rc, handler_rc, pool_free):
+    """Whether a measured copy stayed within the pool, read as it is removed: ok when its
+    Firecracker and its handler still run (their returncodes None) and Firecracker's
+    hugetlb memory was read and is within bound_kib. A copy the pool could not serve is
+    ended by its own fault: on memory mapped without reserve, Firecracker by SIGBUS
+    (fc_signal 7), or by an exit of its own when KVM's fault fails (fc_exit); the handler
+    by an exit of its own when it cannot place a page (handler_exit). pool_free is the
+    pool's free pages then (HugePages_Free), 0 when it ran out."""
+    def ended(rc):
+        return {"running": int(rc is None), "signal": -rc if rc is not None and rc < 0 else 0,
+                "exit": rc if rc is not None and rc >= 0 else -1}
+    ok = fc_rc is None and handler_rc is None and 0 <= hugetlb_kib <= bound_kib
+    return ok, {"hugetlb_kib": hugetlb_kib, "bound_kib": bound_kib, **prefixed("fc_", ended(fc_rc)),
+                **prefixed("handler_", ended(handler_rc)), "pool_free": pool_free}
 
 
 def rdiag_load(arm, cdir, sock):
@@ -1438,6 +1482,7 @@ class Source:
         self.srv = self.live = self.nfork = None   # a process source's server and folder; a Neon source's branch
         self.db_port = mf.PGPORT                    # where, from the root namespace, its database answers
         self.fwds = []
+        self.bound_mib = None   # a measured microVM source's: its copies' bound in its pool (copy_bound_mib)
 
 
 def psql_env(timeout, **extra):
@@ -1451,6 +1496,10 @@ def psql_env(timeout, **extra):
 def psql_limit(timeout):
     """How long psql may run with a timeout: its connection's and its statement's."""
     return 2 * timeout + 2 if timeout else None
+
+
+class PoolShort(RuntimeError):
+    """A measured microVM source's pool of huge pages that came up short (huge_pool_reserved)."""
 
 
 class DbUnread(RuntimeError):
@@ -1860,6 +1909,7 @@ class Copy:
         self.server_method, self.method, self.rep, self.k = server, method, rep, k
         self.name, self.ns = f"copy{k}", f"mfb{k}"
         self.fork = self.server = self.pg = self.fp = None
+        self.handler = self.bound_kib = None   # a microVM copy's uffd handler and bound in the pool
         self.fwds = []
         self.left = False
 
@@ -1872,9 +1922,12 @@ class StageB(mf.StageA):
     CONDITIONS = mf.COPY_COST
     neon = None   # slice 1's Neon stack, while the Neon phase runs
 
-    def __init__(self, prof, mode, run_name, fault="", servers=None):
+    def __init__(self, prof, mode, run_name, fault="", servers=None, fc_both_copy_kib=None):
         super().__init__(prof, mode, run_name)
         self.n = MODES_B[mode]
+        # The most hugetlb memory a copy of each microVM server was seen to take (None:
+        # not measured, so its copies are bounded by the source's memory; copy_bound_mib).
+        self.copy_max_kib = {**COPY_HUGETLB_MAX_KIB, "fc_both": fc_both_copy_kib}
         self.fault = fault
         self.fault_route_done = self.fault_left_done = self.fault_vm_done = False
         self.pairs = tuple(p for p in PAIRS if servers is None or p[0] in servers)
@@ -2134,6 +2187,11 @@ class StageB(mf.StageA):
         if not os.path.exists("/dev/kvm"):
             self.drop_server(servers, *NO_KVM)
             return
+        # Every measured microVM copy, Neon's too, is restored by Uffd.
+        uffd = uffd_ready()
+        if not self.check("uffd_ready", uffd["uffd_kernel"] and uffd["uffd_handler"], **uffd):
+            self.drop_server(servers, *UFFD_UNREADY)
+            return
         os.makedirs(FC_RUN, mode=0o700, exist_ok=True)
         # The Neon phase boots its own fc source.
         groups = fork_groups([p for p in self.pairs if p[1] != NEON])
@@ -2147,16 +2205,21 @@ class StageB(mf.StageA):
             self.sources["fc"].fp = self.source_fp
 
     def boot_microvm_source(self, server):
-        """server's microVM source, booted and signed in (start_microvm_source); one that
-        does not answer signed in is stopped and its pairs, Neon's apart, are reported as
-        unavailable. Returns whether it runs."""
+        """server's microVM source, booted on huge pages for its group's copies and signed
+        in (start_microvm_source); one whose pool comes up short, or that does not answer
+        signed in, is stopped and its pairs, Neon's apart, are reported as unavailable with
+        why. Returns whether it runs."""
         k = FC_SERVERS.index(server) + 1
         src = self.sources[server] = Source(server, f"mfbs{k}")
         src.dir = f"{self.prof.app_root}/fcsrc{k}"
         try:
-            ok = self.start_microvm_source(src)
+            ok = self.start_microvm_source(src, pool_copies=self.n["copies"])
         except Abort:
             raise
+        except PoolShort:
+            self.stop_source(self.sources.pop(server))
+            self.drop_server([server], *POOL_SHORT, neon=False)
+            return False
         except Exception:  # noqa: BLE001
             note(traceback.format_exc())
             ok = False
@@ -2234,14 +2297,17 @@ class StageB(mf.StageA):
                                              inside=True))
         src.vm = MicroVM(src.ns, src.dir, f"{FC_RUN}/{src.ns}.sock", console)
 
-    def start_microvm_source(self, src, huge_pages=False):
+    def start_microvm_source(self, src, huge_pages=False, pool_copies=None):
         """Builds the microVM's drives, boots it, waits for its ready page and signs in.
         Returns whether the session passed. A Neon source's database answers at
-        src.db_port and is reached through src.pg. With huge_pages (the restore
-        diagnostic's), its memory, rounded up to whole 2 MiB pages, is on huge pages,
-        which must be reserved first (huge_pool)."""
+        src.db_port and is reached through src.pg. With huge_pages, its memory, rounded
+        up to whole 2 MiB pages, is on huge pages, which must be reserved first
+        (huge_pool): with pool_copies (the measured path's), by reserve_pool for the
+        source and that many live copies, which raises PoolShort when the pool comes up
+        short; without it (the restore diagnostic's), by the caller."""
         server = src.server
         key = source_key(src)
+        huge_pages = huge_pages or pool_copies is not None
         self.open_source_ns(src)
         remove_tree(src.dir)
         os.makedirs(src.dir, mode=0o700)
@@ -2249,6 +2315,8 @@ class StageB(mf.StageA):
         vcpus, mem_mib = fc_machine(server, self.local_buffers if server == "fc_both" else 0, data_bytes)
         if huge_pages:
             mem_mib = mib_2m(mem_mib)
+        if pool_copies is not None:
+            self.reserve_pool(src, mem_mib, pool_copies)
         self.source_vm(src, fc_config(server, vcpus, mem_mib, huge_pages), f"{self.private}/fc-{src.ns}.log")
         pg = src.pg or (self.src_db if server == "fc" else PgAt(FC_GUEST, mf.DB, ns=src.ns))
         t0 = time.monotonic()
@@ -2273,6 +2341,20 @@ class StageB(mf.StageA):
                     fingerprint_ms=fp_ms, vcpus=vcpus, mem_mib=mem_mib,
                     data_mib=round(data_bytes / 2**20, 1), memavailable_mib=meminfo_available() // 2**20)
         return True
+
+    def reserve_pool(self, src, mem_mib, copies):
+        """The pool of huge pages for measured source src of mem_mib and copies live
+        copies of its bound (copy_bound_mib, pool_pages), checked as huge_pool_reserved;
+        a pool that comes up short is released and raises PoolShort."""
+        size = meminfo_value("Hugepagesize")
+        bound = copy_bound_mib(mem_mib, self.copy_max_kib.get(src.server))
+        need = pool_pages(mem_mib, copies, bound)
+        got = huge_pool(need) if size == HUGE_PAGE_KIB else 0
+        if not self.check("huge_pool_reserved", got >= need, server=src.server, **source_key(src), needed=need,
+                          reserved=got, size_kib=size, mem_mib=mem_mib, copies=copies, bound_mib=bound):
+            huge_pool(0)
+            raise PoolShort("the huge page pool came up short")
+        src.bound_mib = bound
 
     @staticmethod
     def console_report(vm, wait_s=30):
@@ -2375,6 +2457,10 @@ class StageB(mf.StageA):
             with contextlib.suppress(Exception):
                 src.nfork.driver.close()
             self.neon.drop(src.nfork)
+        if src.bound_mib is not None:
+            # A measured source's pool, released before the next group's is reserved.
+            huge_pool(0)
+            src.bound_mib = None
 
     def stop_sources(self):
         for name in [n for n in self.sources if n != "process"]:
@@ -2551,6 +2637,10 @@ class StageB(mf.StageA):
                     ok = self.start_neon_source(C, N, src)
                 except Abort:
                     raise
+                except PoolShort:
+                    self.stop_source(self.sources.pop(name))
+                    self.drop_pairs(want, *POOL_SHORT)
+                    continue
                 except Exception:  # noqa: BLE001
                     note(traceback.format_exc())
                     ok = False
@@ -2618,7 +2708,7 @@ class StageB(mf.StageA):
             return False
         if src.server == "fc":
             src.dir = f"{self.prof.app_root}/fcsrc4"
-            return self.start_microvm_source(src)
+            return self.start_microvm_source(src, pool_copies=self.n["copies"])
         return self.start_neon_process_source(src)
 
     def start_neon_process_source(self, src):
@@ -2905,7 +2995,11 @@ class StageB(mf.StageA):
     def make_fc_copy(self, c, src, where, tag, before, base):
         """A Full snapshot of the paused source microVM and reflinks of its drives in the
         copy's folder, the source resumed; then the copy's database (fc) and the snapshot
-        restored by a Firecracker of the copy's own in the copy's namespace."""
+        restored by a Firecracker of the copy's own in the copy's namespace, its memory
+        on 2 MiB huge pages placed by a uffd handler of its own from the snapshot's
+        memory file, within its bound in the source's pool (src.bound_mib). Its sample
+        has Firecracker's and the handler's faults and memory when the page came
+        (proc_memory)."""
         cdir = f"{self.prof.app_root}/{c.name}"
         os.makedirs(cdir, mode=0o700)
         t0 = time.monotonic()
@@ -2923,12 +3017,14 @@ class StageB(mf.StageA):
         status = self.method_outcome(c, where, tag, ran, err)
         if status:
             return c, status
+        sock = f"{FC_RUN}/{c.name}.uffd"
+        c.bound_kib = src.bound_mib * 1024
         c.server = MicroVM(c.ns, cdir, f"{FC_RUN}/{c.name}.sock", f"{self.private}/fc-{tag}.log")
         try:
+            c.handler = self.start_handler(c.ns, sock, f"{cdir}/vm.mem", f"{self.private}/uffd-{tag}.log")
             c.server.start()
             c.server.api("PUT", "/snapshot/load", {"snapshot_path": f"{cdir}/vm.state", "resume_vm": True,
-                                                   "mem_backend": {"backend_type": "File",
-                                                                   "backend_path": f"{cdir}/vm.mem"}})
+                                                   "mem_backend": {"backend_type": "Uffd", "backend_path": sock}})
         except Exception:  # noqa: BLE001
             note(traceback.format_exc())
             return self.server_failed(c, where, "restore", 1)
@@ -2936,6 +3032,7 @@ class StageB(mf.StageA):
         self.check("server_made", True, **where, step="restore", exit=0)
         with in_netns(c.ns):
             res = self.wait_page(c, t0 + DEADLINE_S, src)
+        memory = {**prefixed("fc_", proc_memory(c.server.pid)), **prefixed("handler_", proc_memory(c.handler.pid))}
         if not self.check("copy_answered", res["answered"], **where, not_ok_responses=res.get("not_ok", 0)):
             return c, "failed"
         ok, facts = own_drives(open_files(c.server.pid), cdir, FC_DRIVES[src.server])
@@ -2953,7 +3050,7 @@ class StageB(mf.StageA):
         extra = {"capture_ms": round((t_capture - t0) * 1000, 1), "paused_ms": round((t_resumed - t0) * 1000, 1),
                  "restore_ms": round((t_server - t_db) * 1000, 1),
                  "image_bytes": sum(os.path.getsize(f"{cdir}/{n}") for n in ("vm.state", "vm.mem")),
-                 **fork_facts(before[0], self.src_pairs(src), in_copy, before[1], self.src_backends(src))}
+                 **fork_facts(before[0], self.src_pairs(src), in_copy, before[1], self.src_backends(src)), **memory}
         if db_ms is not None:
             extra["db_ms"] = db_ms
         return self.record_copy(c, src, where, res, base, t0, t_db, files_ms=round((t_files - t_capture) * 1000, 1),
@@ -3179,6 +3276,8 @@ class StageB(mf.StageA):
         self.sample("isolation", **where, isolated=0, sign_in_failed=0, db_read=0, unread_where=UNREAD_WHERE["write"])
 
     def remove_copy(self, c):
+        if c.bound_kib is not None and c.server is not None and c.server.proc is not None:
+            self.copy_in_pool(c)
         keep = None
         if c.server:
             if self.fault == "microvm_left" and not self.fault_vm_done and isinstance(c.server, MicroVM):
@@ -3188,6 +3287,13 @@ class StageB(mf.StageA):
                 say("fault: a copy's microVM is left running")
             else:
                 c.server.stop()
+        if c.handler is not None:
+            with contextlib.suppress(ProcessLookupError):
+                c.handler.kill()
+            c.handler.wait()
+            c.handler = None
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(f"{FC_RUN}/{c.name}.uffd")
         for p in c.fwds:
             p.kill()
             p.wait()
@@ -3224,6 +3330,37 @@ class StageB(mf.StageA):
         run(["ip", "netns", "delete", c.ns], check=False, capture=True)
         shutil.rmtree(f"{COPY_SOCK}/{c.name}", ignore_errors=True)
         self.live.remove(c)
+
+    def copy_in_pool(self, c):
+        """The copy_in_pool check of a measured microVM copy whose Firecracker was started,
+        read before it is stopped (copy_pool_facts): a copy over its bound, or one its pool
+        could not serve, fails it and the run goes on."""
+        fc_rc = c.server.proc.poll()
+        handler_rc = c.handler.poll() if c.handler is not None else -1
+        ok, facts = copy_pool_facts(proc_memory(c.server.pid)["hugetlb_kib"], c.bound_kib, fc_rc, handler_rc,
+                                    meminfo_value("HugePages_Free"))
+        self.check("copy_in_pool", ok, server=c.server_method, method=c.method, rep=c.rep, copy=c.k, **facts)
+
+    @staticmethod
+    def start_handler(ns, sock, mem, log):
+        """UFFD_HANDLER for memory file mem in namespace ns (so that the copy's removal
+        stops it too), once it listens on sock; one that has not within UFFD_SOCKET_S is
+        stopped and fails."""
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(sock)
+        with open(log, "a") as f:
+            # ip netns exec runs the handler in place of itself: the process is the handler.
+            p = subprocess.Popen(["ip", "netns", "exec", ns, UFFD_HANDLER, sock, mem], stdin=subprocess.DEVNULL,
+                                 stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + UFFD_SOCKET_S
+        while not os.path.exists(sock):
+            if p.poll() is not None or time.monotonic() >= deadline:
+                with contextlib.suppress(ProcessLookupError):
+                    p.kill()
+                p.wait()
+                raise RuntimeError("the uffd handler did not open its socket")
+            time.sleep(0.002)
+        return p
 
     def cleanup_state(self):
         """What of the copies is left, as counts (leftovers)."""
@@ -3757,27 +3894,6 @@ class RestoreDiag(StageB):
         say(f"restore diagnostic copy {n} of arm {RDIAG_ARMS[arm][0]}: "
             + (f"page {timings['page_ms']:.0f} ms" if "page_ms" in timings else "no page on the kept session"))
 
-    @staticmethod
-    def start_handler(ns, sock, mem, log):
-        """UFFD_HANDLER for memory file mem in namespace ns (so that the copy's removal
-        stops it too), once it listens on sock; one that has not within UFFD_SOCKET_S is
-        stopped and fails."""
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(sock)
-        with open(log, "a") as f:
-            # ip netns exec runs the handler in place of itself: the process is the handler.
-            p = subprocess.Popen(["ip", "netns", "exec", ns, UFFD_HANDLER, sock, mem], stdin=subprocess.DEVNULL,
-                                 stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
-        deadline = time.monotonic() + UFFD_SOCKET_S
-        while not os.path.exists(sock):
-            if p.poll() is not None or time.monotonic() >= deadline:
-                with contextlib.suppress(ProcessLookupError):
-                    p.kill()
-                p.wait()
-                raise RuntimeError("the uffd handler did not open its socket")
-            time.sleep(0.002)
-        return p
-
 
 def ms_between(t0, t1):
     return round((t1 - t0) * 1000, 1)
@@ -3901,6 +4017,12 @@ def main(argv):
             print("stage-b: MF_RESTORE_DIAG=1 is for a quick run with neither MF_SERVERS, MF_FAULT nor MF_BOOT_DIAG",
                   file=sys.stderr)
             return 2
+        # The most hugetlb memory an fc_both copy of a quick run took: a full run's
+        # fc_both copies are bounded by it (copy_bound_mib), so a full run needs it.
+        copy_kib = os.environ.get("MF_FC_BOTH_COPY_KIB", "")
+        if not re.fullmatch(r"([1-9][0-9]*)?", copy_kib) or (argv[3] == "full" and not copy_kib):
+            print("stage-b: MF_FC_BOTH_COPY_KIB is a whole number of KiB, and a full run needs it", file=sys.stderr)
+            return 2
         prof = mf.Profile(argv[2])
         out, private = prof.run_dirs(argv[4])
         os.makedirs(out, exist_ok=True)
@@ -3915,7 +4037,7 @@ def main(argv):
             return BootDiag(prof, argv[4]).run()
         if rdiag:
             return RestoreDiag(prof, argv[4]).run()
-        return StageB(prof, argv[3], argv[4], fault, servers).run()
+        return StageB(prof, argv[3], argv[4], fault, servers, int(copy_kib) if copy_kib else None).run()
     print(__doc__, file=sys.stderr)
     return 2
 

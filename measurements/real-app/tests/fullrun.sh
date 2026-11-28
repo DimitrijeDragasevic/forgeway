@@ -33,6 +33,13 @@ echo stub > "$REPO/record-replay/src/go/main.go"; echo stub > "$REPO/record-repl
 echo stub > "$REPO/browser-determinism/harness/run.js"
 # Stage B runs the measurements lib's census helper from beside the slice.
 mkdir -p "$REPO/lib"; cp "$SRC/../lib/vm-census.sh" "$REPO/lib/vm-census.sh"
+# Stage B's fc and fc_both copies, and the restore diagnostic, need the uffd handler: a
+# stand-in whose sha256 the fixture's commit records in place of the real one, and
+# another whose sha256 it does not.
+UF=$WORK/uffd-handler UF2=$WORK/uffd-other
+printf 'a handler\n' > "$UF"; printf 'another handler\n' > "$UF2"
+UF_SHA=$(shasum -a 256 "$UF" | cut -c1-64)
+echo "$UF_SHA  mf-uffd-handler" > "$S/uffd/handler.sha256"
 git -C "$REPO" init -q
 git -C "$REPO" add -A
 # The commit is written by fast-import from the index, so that no git identity is needed.
@@ -74,7 +81,9 @@ fullrun() {
   if (($#)); then shift; args=("$@"); fi
   FAKE=$WORK/fake/$label
   mkdir -p "$FAKE"
-  env PATH="$WORK/bin:$PATH" FAKE="$FAKE" FAKE_SLICE="$S" MF_RUN_NAME="$label" ${vars[@]+"${vars[@]}"} \
+  # Every run is given the stand-in handler and an fc_both bound, unless its scenario's own differ.
+  env PATH="$WORK/bin:$PATH" FAKE="$FAKE" FAKE_SLICE="$S" MF_RUN_NAME="$label" MF_UFFD_HANDLER="$UF" \
+    MF_FC_BOTH_COPY_KIB=1536000 ${vars[@]+"${vars[@]}"} \
     /bin/bash "$S/run.sh" ${args[@]+"${args[@]}"} > "$FAKE/terminal.txt" 2>&1
   RC=$?
   TERM_OUT=$(cat "$FAKE/terminal.txt")
@@ -233,6 +242,11 @@ result "$([[ $(grep -c 'stage_b\.py scrub' "$FAKE/calls.log") -ge 2 && $(grep -c
   && $(grep -c 'systemd-run .*--unit=mf-stage-b-stage-b-created .*stage_b\.py stage-b ' "$FAKE/calls.log") == 1 \
   && $(cat "$FAKE/state/stage-fault" 2>/dev/null) == "" && -e $FAKE/state/stage-fault ]] && echo 1 || echo 0)" \
   "stage-b-created: the stage runs as unit mf-stage-b-*, with no fault, and every scrub is stage B's"
+result "$([[ $(cat "$FAKE/state/stage-fc-both-copy-kib" 2>/dev/null) == 1536000 \
+  && $(grep -c "^uffd handler: SHA-256 $UF_SHA\$" "$S/results/sample/stage-b/full/host.txt") == 1 \
+  && $(grep -c '^fc_both copy most seen: 1536000 KiB$' "$S/results/sample/stage-b/full/host.txt") == 1 \
+  && $(cmp -s "$UF" "$FAKE/vm/opt/mf-uffd/mf-uffd-handler" && echo same) == same ]] && echo 1 || echo 0)" \
+  "stage-b-created: the handler reaches the VM and the fc_both bound the stage, and host.txt records both"
 host=$S/results/sample/stage-b/full/host.txt
 oks=$(grep -c '^census [0-9.]* [0-9-]* [0-9:]* ok$' "$PRIVATE/vm-census.txt" 2>/dev/null)
 first=$(awk '/^census / { n++ } n == 1' "$PRIVATE/vm-census.txt" 2>/dev/null)
@@ -324,6 +338,27 @@ refused disk-list-fail "refusing to create the VM: limactl disk list failed, so 
 result "$(! grep -qE '^limactl (disk )?create ' "$FAKE/calls.log" && echo 1 || echo 0)" \
   "disk-list-fail: neither the data disk nor the VM is created"
 fullrun stage-a-copy-fault MF_FAULT=copy_left; refused stage-a-copy-fault "unknown fault"
+# Every run with fc or fc_both but the boot diagnostic needs the handler, with its sha256;
+# one with neither needs none. A full run needs fc_both's bound, a well-formed one.
+for sv in all fc fc_both; do
+  if [[ $sv == all ]]; then a=(); else a=(--servers "cold,$sv"); fi
+  fullrun "stage-b-no-handler-$sv" MF_UFFD_HANDLER= -- --stage b --quick ${a[@]+"${a[@]}"}
+  refused "stage-b-no-handler-$sv" "stage B's fc and fc_both need MF_UFFD_HANDLER, the handler uffd/build.sh built"
+done
+fullrun stage-b-handler-sha MF_UFFD_HANDLER="$UF2" -- --stage b --quick
+refused stage-b-handler-sha "the uffd handler's sha256 is not the one uffd/handler.sha256 records"
+fullrun stage-b-no-microvm FAKE_VM=running MF_S1_REPO="$S1R" MF_UFFD_HANDLER= MF_FC_BOTH_COPY_KIB= -- --stage b --quick --servers cold,criu
+result "$([[ $RC == 0 && $(grep -c '^uffd handler: none$' "$S/results/sample/stage-b/quick/host.txt" 2>/dev/null) == 1 \
+  && $(grep -c "^fc_both copy most seen: none (a copy's bound is its source's memory)\$" "$S/results/sample/stage-b/quick/host.txt") == 1 \
+  && ! -e $FAKE/vm/opt/mf-uffd ]] && echo 1 || echo 0)" \
+  "stage-b-no-microvm: a quick run of cold and criu needs neither the handler nor a bound, and host.txt says so"
+rm -rf "$S/results/sample/stage-b"
+fullrun stage-b-full-no-bound MF_FC_BOTH_COPY_KIB= -- --stage b
+refused stage-b-full-no-bound "a full run of stage B needs MF_FC_BOTH_COPY_KIB, the most a quick run's fc_both copy used"
+for bad in 0 x 12k -5; do
+  fullrun "stage-b-bad-bound-$bad" MF_FC_BOTH_COPY_KIB="$bad" -- --stage b --quick
+  refused "stage-b-bad-bound-$bad" "MF_FC_BOTH_COPY_KIB is a whole number of KiB"
+done
 fullrun stage-b-servers FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --quick --servers criu,fc_both
 result "$([[ $RC == 0 && $(cat "$FAKE/state/stage-servers" 2>/dev/null) == criu,fc_both \
   && $(grep -c '^server methods: criu,fc_both$' "$S/results/sample/stage-b/quick/host.txt" 2>/dev/null) == 1 \
@@ -333,7 +368,7 @@ result "$([[ $RC == 0 && $(cat "$FAKE/state/stage-servers" 2>/dev/null) == criu,
 rm -rf "$S/results/sample/stage-b"
 # The boot diagnostic: a quick run (--quick implied) that reaches the stage through the
 # caffeinated run.sh, recorded in host.txt, and never copied to results/.
-fullrun stage-b-boot-diag FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --boot-diag
+fullrun stage-b-boot-diag FAKE_VM=running MF_S1_REPO="$S1R" MF_UFFD_HANDLER= -- --stage b --boot-diag
 result "$([[ $RC == 0 && $TERM_OUT == *"accepted; a boot diagnostic stays in its private folder"* \
   && $(cat "$FAKE/state/stage-boot-diag" 2>/dev/null) == 1 && $(cat "$PRIVATE/out/checks.txt") == "PASS run_completed mode=quick" \
   && $(grep -c '^boot diagnostic: yes$' "$PRIVATE/out/host.txt" 2>/dev/null) == 1 \
@@ -344,16 +379,12 @@ fullrun boot-diag-servers -- --stage b --quick --servers fc --boot-diag
 refused boot-diag-servers "--boot-diag is for stage B only, without --servers"
 fullrun boot-diag-fault MF_FAULT=copy_left -- --stage b --boot-diag; refused boot-diag-fault "faults do not run with --boot-diag"
 # The restore diagnostic: as the boot diagnostic, with the uffd handler copied into the VM
-# beside the sha256 the slice records, which is this stand-in's for the scenarios that
-# need one to match.
-UF=$WORK/uffd-handler UF2=$WORK/uffd-other
-printf 'a handler\n' > "$UF"; printf 'another handler\n' > "$UF2"
-UF_SHA=$(shasum -a 256 "$UF" | cut -c1-64)
-echo "$UF_SHA  mf-uffd-handler" > "$S/uffd/handler.sha256"
+# beside the sha256 the slice records (the fixture's, the stand-in's).
 fullrun stage-b-restore-diag FAKE_VM=running MF_S1_REPO="$S1R" MF_UFFD_HANDLER="$UF" -- --stage b --restore-diag
 result "$([[ $RC == 0 && $TERM_OUT == *"accepted; a restore diagnostic stays in its private folder"* \
   && $(cat "$FAKE/state/stage-restore-diag" 2>/dev/null) == 1 && -z $(cat "$FAKE/state/stage-boot-diag" 2>/dev/null) \
-  && $(grep -c "^restore diagnostic: yes, uffd handler SHA-256 $UF_SHA\$" "$PRIVATE/out/host.txt" 2>/dev/null) == 1 \
+  && $(grep -c '^restore diagnostic: yes$' "$PRIVATE/out/host.txt" 2>/dev/null) == 1 \
+  && $(grep -c "^uffd handler: SHA-256 $UF_SHA\$" "$PRIVATE/out/host.txt" 2>/dev/null) == 1 \
   && $(grep -c '^run: quick, ' "$PRIVATE/out/host.txt" 2>/dev/null) == 1 && ! -e $S/results/sample/stage-b \
   && -x $FAKE/vm/opt/mf-uffd/mf-uffd-handler && $(cmp -s "$UF" "$FAKE/vm/opt/mf-uffd/mf-uffd-handler" && echo same) == same \
   && $(cmp -s "$S/uffd/handler.sha256" "$FAKE/vm/opt/mf-uffd/mf-uffd-handler.sha256" && echo same) == same ]] \
@@ -362,10 +393,12 @@ fullrun restore-diag-sha MF_UFFD_HANDLER="$UF2" -- --stage b --restore-diag
 refused restore-diag-sha "the uffd handler's sha256 is not the one uffd/handler.sha256 records"
 fullrun restore-diag-fault MF_FAULT=copy_left MF_UFFD_HANDLER="$UF" -- --stage b --restore-diag
 refused restore-diag-fault "faults do not run with --boot-diag or --restore-diag"
-git -C "$REPO" checkout -q -- s/uffd/handler.sha256
+# The slice's own record, the real handler's, refuses the stand-in.
+cp "$SRC/uffd/handler.sha256" "$S/uffd/handler.sha256"
 fullrun restore-diag-recorded MF_UFFD_HANDLER="$UF" -- --stage b --restore-diag
 refused restore-diag-recorded "the uffd handler's sha256 is not the one uffd/handler.sha256 records"
-fullrun restore-diag-no-handler -- --stage b --restore-diag
+git -C "$REPO" checkout -q -- s/uffd/handler.sha256
+fullrun restore-diag-no-handler MF_UFFD_HANDLER= -- --stage b --restore-diag
 refused restore-diag-no-handler "--restore-diag needs MF_UFFD_HANDLER, the handler uffd/build.sh built"
 fullrun restore-diag-stage-a MF_UFFD_HANDLER="$UF" -- --restore-diag
 refused restore-diag-stage-a "--restore-diag is for stage B only, without --servers"

@@ -1,9 +1,10 @@
 #!/bin/bash
 # Stops what stage B started, run as root: every process in a copy's (mfbN) or a microVM
 # source's (mfbsN) network namespace, the namespaces themselves, the forwarders, the
-# microVMs, the restore diagnostic's uffd handlers, the copies' CRIU images (in memory) and the microVMs' API sockets, every
-# container, running or stopped (Neon's, and a probe's that net.sh check left), and
-# Neon's network (stage_b.py scrub removes its storage). Called by net.sh close and by
+# microVMs, the copies' uffd handlers, the copies' CRIU images (in memory) and the
+# microVMs' API sockets; it empties the huge page pool, and removes every container,
+# running or stopped (Neon's, and a probe's that net.sh check left), and Neon's network
+# (stage_b.py scrub removes its storage). Called by net.sh close and by
 # stage_b.py scrub; does nothing when stage B left nothing. Exits 3 when Docker is
 # installed but not running once it was given its time to start, and 1 when a container
 # could not be removed or may be left otherwise: a container list that cannot be read,
@@ -19,8 +20,10 @@ for ns in $(ip netns list 2>/dev/null | awk '$1 ~ /^mfbs?[0-9]+$/ {print $1}'); 
 done
 pkill -KILL -f '/opt/mf/nsfwd\.py' 2>/dev/null
 pkill -KILL -x firecracker 2>/dev/null
-pkill -KILL -x mf-uffd-handler 2>/dev/null   # the restore diagnostic's
+pkill -KILL -x mf-uffd-handler 2>/dev/null
 rm -rf /dev/shm/mfb-criu /run/mfb-fc
+# The huge page pool, once its microVMs are gone (MF_PROC: the tests' stand-in for /proc).
+echo 0 2>/dev/null > "${MF_PROC:-/proc}/sys/vm/nr_hugepages"
 if command -v docker >/dev/null; then
   # Just after the VM starts, Docker can still be starting, and one that failed may start
   # now: start waits for a start that is under way, starts it when it is not running and

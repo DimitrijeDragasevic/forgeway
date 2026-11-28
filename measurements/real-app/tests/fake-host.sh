@@ -471,7 +471,7 @@ case $cmd in
         echo "${a[n-2]} ${a[n-1]}" > "$st/install-args"   # the commit and fresh|reuse
         echo "10:00:00 install done" > "$(map "$outfile")" ;;
       mf-stage-*)
-        # Stage B's fault, server methods and diagnostics, as the unit's environment
+        # Stage B's fault, server methods, diagnostics and fc_both bound, as the unit's environment
         # gives them; and slice 1's code, which stage B needs in the VM.
         for a in "$@"; do
           [[ $a != MF_FAULT=* ]] || echo "${a#MF_FAULT=}" > "$st/stage-fault"
@@ -479,6 +479,7 @@ case $cmd in
           [[ $a != MF_BOOT_DIAG=* ]] || echo "${a#MF_BOOT_DIAG=}" > "$st/stage-boot-diag"
           [[ $a != MF_RESTORE_DIAG=* ]] || echo "${a#MF_RESTORE_DIAG=}" > "$st/stage-restore-diag"
           [[ $a != MF_NEON_KEY=* ]] || echo "${a#MF_NEON_KEY=}" > "$st/stage-neon-key"
+          [[ $a != MF_FC_BOTH_COPY_KIB=* ]] || echo "${a#MF_FC_BOTH_COPY_KIB=}" > "$st/stage-fc-both-copy-kib"
         done
         [[ $unit != mf-stage-b-* || -s $VMD/opt/mf/s1/bench.py ]] \
           || { echo "fake-host: stage B without slice 1's code is not understood" >&2; exit 96; }
