@@ -30,8 +30,9 @@ use mf_protocol::{
     IacBlastRadiusReport, MakefastConfig, MakefastOperations, ProjectConfig, ProofBundleInput,
     ProofRunSummary, ProtocolError, ReplayPolicyConfig, SignedAuditReceipt,
 };
+use mf_telemetry::{format_cli_alarm_banner, AlarmEngine, AlarmStore, TelemetryStore};
 
-/// Unified runtime engine wiring forks, state store, incidents, job queue, policy config, and DSSE signing.
+/// Unified runtime engine wiring forks, state store, incidents, telemetry, alarms, job queue, policy config, and DSSE signing.
 pub struct MakefastEngine {
     root_dir: PathBuf,
     state_dir: PathBuf,
@@ -39,6 +40,8 @@ pub struct MakefastEngine {
     fork_manager: ForkManager,
     store: Arc<StateStore>,
     incident_store: Arc<IncidentStore>,
+    telemetry_store: Arc<TelemetryStore>,
+    alarm_store: Arc<AlarmStore>,
     job_queue: Arc<JobQueue>,
     signer: ReceiptSigner,
 }
@@ -66,6 +69,8 @@ impl MakefastEngine {
         let fork_manager = ForkManager::new(state_dir.join("fork-meta"))?;
         let store = Arc::new(StateStore::open(state_dir.join("state.db"))?);
         let incident_store = Arc::new(IncidentStore::open(state_dir.join("incidents.db"))?);
+        let telemetry_store = Arc::new(TelemetryStore::open(state_dir.join("telemetry.db"))?);
+        let alarm_store = Arc::new(AlarmStore::open(state_dir.join("alarms.db"))?);
         let job_queue = Arc::new(JobQueue::open(state_dir.join("jobs.db"))?);
         let signer = load_or_create_signer(&state_dir.join("signing.seed"))?;
 
@@ -76,6 +81,8 @@ impl MakefastEngine {
             fork_manager,
             store,
             incident_store,
+            telemetry_store,
+            alarm_store,
             job_queue,
             signer,
         })
@@ -107,6 +114,26 @@ impl MakefastEngine {
 
     pub fn incident_store(&self) -> &Arc<IncidentStore> {
         &self.incident_store
+    }
+
+    pub fn telemetry_store(&self) -> &Arc<TelemetryStore> {
+        &self.telemetry_store
+    }
+
+    pub fn alarm_store(&self) -> &Arc<AlarmStore> {
+        &self.alarm_store
+    }
+
+    pub fn alarm_engine(&self) -> AlarmEngine {
+        AlarmEngine::new(Arc::clone(&self.alarm_store))
+    }
+
+    /// Formats a CLI warning banner when one or more alarms are currently `Firing`.
+    pub fn active_alarm_banner(&self) -> Option<String> {
+        self.alarm_store
+            .list_active_alarms()
+            .ok()
+            .and_then(|alarms| format_cli_alarm_banner(&alarms))
     }
 
     pub fn job_queue(&self) -> &Arc<JobQueue> {

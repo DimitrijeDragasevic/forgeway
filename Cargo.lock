@@ -932,6 +932,7 @@ dependencies = [
  "mf-replay",
  "mf-rollout",
  "mf-runner",
+ "mf-telemetry",
  "mf-ui",
  "mf-worker",
  "rand 0.8.8",

@@ -28,6 +28,7 @@ mf-agent.workspace = true
 mf-worker.workspace = true
 mf-drift.workspace = true
 mf-rollout.workspace = true
+mf-telemetry.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 hex.workspace = true

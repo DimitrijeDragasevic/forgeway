@@ -31,6 +31,10 @@ use mf_rollout::{
     CanaryTelemetryWindow, SpeculativeMergeQueue,
 };
 use mf_runner::{execute_workflow_job, parse_workflow_str};
+use mf_telemetry::{
+    format_cli_alarm_banner, generate_service_observability, render_clickhouse_schema_sql,
+    write_observability_bundle, AlarmEngine, AlarmStore, AwsEmulatorServer, TelemetryGatewayServer,
+};
 use mf_ui::{render_snapshot_headless, run_tui_interactive, start_ui_server, TuiTab};
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
 
@@ -274,6 +278,26 @@ enum Commands {
         http: Option<SocketAddr>,
     },
 
+    /// OTLP Telemetry Gateway, generated Perses dashboards/SLO rules, and ClickHouse DDL.
+    Telemetry {
+        #[command(subcommand)]
+        action: Box<TelemetryCommands>,
+    },
+
+    /// Inspect, evaluate, acknowledge, or resolve active service alarms.
+    Alarm {
+        #[command(subcommand)]
+        action: Box<AlarmCommands>,
+    },
+
+    /// Start the local AWS S3/SQS/DynamoDB/STS stand-in emulator (zero cloud account needed).
+    AwsEmulator {
+        #[arg(long, default_value = "127.0.0.1:4566")]
+        bind: SocketAddr,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+
     /// Show active forks, recent proof verdicts, incidents, queued jobs, and Ed25519 pubkey.
     Status,
 }
@@ -501,6 +525,61 @@ struct UpArgs {
     overwrite: bool,
 }
 
+#[derive(Debug, Subcommand)]
+enum TelemetryCommands {
+    /// Start the HTTP/1.1 OTLP Telemetry Gateway (`/v1/traces`, `/v1/metrics`, `/v1/logs`, `/api/v1/query`).
+    Gateway {
+        #[arg(long, default_value = "127.0.0.1:4318")]
+        bind: SocketAddr,
+    },
+    /// Generate zero-config Perses dashboards and SLO alert rules from `makefast.toml` & live spans.
+    Generate {
+        #[arg(long, default_value_t = 0.99)]
+        slo: f64,
+        #[arg(long, default_value_t = 250.0)]
+        p99_ms: f64,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Query SLO availability, latency percentiles, and metrics for a service.
+    Query {
+        #[arg(long)]
+        service: String,
+        #[arg(long, default_value_t = 500)]
+        window: usize,
+    },
+    /// Print the production ClickHouse `MergeTree` schema DDL for unified OTel storage.
+    ClickhouseDdl,
+}
+
+#[derive(Debug, Subcommand)]
+enum AlarmCommands {
+    /// List active (`Firing` / `Acknowledged`) or all persisted alarms.
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Evaluate generated SLO alert rules against the local telemetry store.
+    Eval {
+        #[arg(long, default_value_t = 0.99)]
+        slo: f64,
+        #[arg(long, default_value_t = 250.0)]
+        p99_ms: f64,
+    },
+    /// Acknowledge a firing alarm by actor handle.
+    Ack {
+        alarm_id: String,
+        #[arg(long)]
+        by: String,
+    },
+    /// Resolve an open alarm manually.
+    Resolve {
+        alarm_id: String,
+    },
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -513,7 +592,26 @@ async fn main() -> ExitCode {
     }
 }
 
+fn emit_active_alarm_warning_if_any(root: &Path) {
+    let alarms_db = root.join(".makefast").join("alarms.db");
+    if !alarms_db.is_file() {
+        return;
+    }
+    if let Ok(store) = AlarmStore::open(&alarms_db) {
+        if let Ok(active) = store.list_active_alarms() {
+            if let Some(banner) = format_cli_alarm_banner(&active) {
+                eprintln!("{banner}");
+            }
+        }
+    }
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    if !matches!(&cli.command, Commands::Alarm { action } if matches!(**action, AlarmCommands::Ack { .. } | AlarmCommands::Resolve { .. }))
+    {
+        emit_active_alarm_warning_if_any(&cli.root);
+    }
+
     match cli.command {
         Commands::Init { name, mode, force } => {
             fs::create_dir_all(&cli.root)?;
@@ -1481,6 +1579,163 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 let stdout = io::stdout();
                 server.serve_stdio(stdin.lock(), stdout.lock())?;
             }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Telemetry { action } => match *action {
+            TelemetryCommands::Gateway { bind } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let discovered = engine.telemetry_store().discovered_services()?;
+                let obs = generate_service_observability(engine.config(), &discovered, 0.99, 250.0);
+                let alarm_engine = Arc::new(AlarmEngine::with_rules(
+                    Arc::clone(engine.alarm_store()),
+                    obs.alert_rules,
+                ));
+                let gw = Arc::new(TelemetryGatewayServer::with_alarm_engine(
+                    Arc::clone(engine.telemetry_store()),
+                    alarm_engine,
+                ));
+                let handle = gw.start_http_server(bind).await?;
+                eprintln!(
+                    "Makefast OTLP Telemetry Gateway listening on http://{}",
+                    handle.local_addr()
+                );
+                tokio::signal::ctrl_c().await?;
+                handle.shutdown().await;
+                Ok(ExitCode::SUCCESS)
+            }
+            TelemetryCommands::Generate {
+                slo,
+                p99_ms,
+                out,
+                overwrite,
+            } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let discovered = engine.telemetry_store().discovered_services()?;
+                let bundle =
+                    generate_service_observability(engine.config(), &discovered, slo, p99_ms);
+                let out_dir = out.unwrap_or_else(|| cli.root.clone());
+                let written = write_observability_bundle(&bundle, &out_dir, overwrite)?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "bundle": bundle,
+                            "written_paths": written,
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "Generated Perses dashboards & SLO alerts for {} service(s):",
+                        bundle.services.len()
+                    );
+                    for p in &written {
+                        println!("  {}", p.display());
+                    }
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            TelemetryCommands::Query { service, window } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let summary = engine
+                    .telemetry_store()
+                    .service_slo_summary(&service, window)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&summary)?);
+                } else {
+                    println!(
+                        "Service `{}` — spans: {}, errors: {} ({:.2}%), p50: {:.1}ms, p95: {:.1}ms, p99: {:.1}ms",
+                        summary.service_name,
+                        summary.total_spans,
+                        summary.error_spans,
+                        summary.error_rate * 100.0,
+                        summary.p50_ms,
+                        summary.p95_ms,
+                        summary.p99_ms
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            TelemetryCommands::ClickhouseDdl => {
+                print!("{}", render_clickhouse_schema_sql());
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+
+        Commands::Alarm { action } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            match *action {
+                AlarmCommands::List { all } => {
+                    let alarms = if all {
+                        engine.alarm_store().list_alarms(None)?
+                    } else {
+                        engine.alarm_store().list_active_alarms()?
+                    };
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&alarms)?);
+                    } else if alarms.is_empty() {
+                        println!("No active alarms.");
+                    } else {
+                        for a in alarms {
+                            println!(
+                                "{}  {:?}  [{:?}] {} — {}",
+                                a.alarm_id, a.state, a.severity, a.service, a.title
+                            );
+                        }
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                AlarmCommands::Eval { slo, p99_ms } => {
+                    let discovered = engine.telemetry_store().discovered_services()?;
+                    let obs =
+                        generate_service_observability(engine.config(), &discovered, slo, p99_ms);
+                    let active = engine
+                        .alarm_engine()
+                        .evaluate_service_rules(engine.telemetry_store(), &obs.alert_rules)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&active)?);
+                    } else {
+                        println!("Evaluated SLO rules: {} active alarm(s).", active.len());
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                AlarmCommands::Ack { alarm_id, by } => {
+                    let updated = engine.alarm_engine().acknowledge_alarm(&alarm_id, &by)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&updated)?);
+                    } else {
+                        println!(
+                            "Acknowledged alarm `{}` by `{}`.",
+                            updated.alarm_id,
+                            updated.acknowledged_by.as_deref().unwrap_or(&by)
+                        );
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                AlarmCommands::Resolve { alarm_id } => {
+                    let updated = engine.alarm_engine().resolve_alarm(&alarm_id)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&updated)?);
+                    } else {
+                        println!("Resolved alarm `{}`.", updated.alarm_id);
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+            }
+        }
+
+        Commands::AwsEmulator { bind, state_dir } => {
+            let emu = match state_dir {
+                Some(dir) if dir.exists() => Arc::new(AwsEmulatorServer::open_from_dir(dir)?),
+                _ => Arc::new(AwsEmulatorServer::new()),
+            };
+            let handle = emu.start_http_server(bind).await?;
+            eprintln!(
+                "Makefast Local AWS Emulator (S3/SQS/DynamoDB/STS) listening on http://{}",
+                handle.local_addr()
+            );
+            tokio::signal::ctrl_c().await?;
+            handle.shutdown().await;
             Ok(ExitCode::SUCCESS)
         }
 
