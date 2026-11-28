@@ -31,8 +31,9 @@
 #                   interrupt: the stage keeps running and run.sh gets a TERM while it waits,
 #                   or interrupt_twice: the same, and a second TERM during the cleanup's scrub,
 #                   or interrupt_hang: the same, and the cleanup's scrub hangs for 60 s
-#   FAKE_MEM        plenty (default): vm_stat counts 16384 MB free or inactive; low: 9830 MB;
-#                   fail: vm_stat fails
+#   FAKE_MEM        plenty (default): vm_stat counts 16384 MB free or inactive and 147 MB
+#                   speculative; low: 9830 MB and 147 MB; fail: vm_stat fails;
+#                   mb:F:I:S: F MB free, I MB inactive and S MB speculative (1 MB pages)
 #   FAKE_VM_MEM     a running VM's memory in bytes in limactl list (default 12 GiB's); a
 #                   create or edit sets it (12 GiB's when it sets .memory, else 8 GiB's)
 #   FAKE_POWER      ac (default) or battery: power at the start of the run
@@ -145,13 +146,16 @@ case $me in
     exit 0 ;;
   vm_stat)
     [[ $# == 0 ]] || { echo "fake-host: vm_stat $* is not handled" >&2; exit 97; }
+    page=16384 spec=9000
     case ${FAKE_MEM:-plenty} in
       plenty) free=500000 inactive=500000 ;;
       low) free=300000 inactive=300000 ;;
       fail) exit 1 ;;
+      mb:*:*:*) page=1000000; IFS=: read -r _ free inactive spec <<<"$FAKE_MEM" ;;
+      *) echo "fake-host: FAKE_MEM=$FAKE_MEM is not handled" >&2; exit 97 ;;
     esac
-    echo "Mach Virtual Memory Statistics: (page size of 16384 bytes)"
-    printf '%-41s %10d.\n' "Pages free:" "$free" "Pages active:" 700000 "Pages inactive:" "$inactive" "Pages speculative:" 9000
+    echo "Mach Virtual Memory Statistics: (page size of $page bytes)"
+    printf '%-41s %10d.\n' "Pages free:" "$free" "Pages active:" 700000 "Pages inactive:" "$inactive" "Pages speculative:" "$spec"
     exit 0 ;;
   lsof)
     # lsof -t DISK: the running VM's process (101) holds its disk open; with

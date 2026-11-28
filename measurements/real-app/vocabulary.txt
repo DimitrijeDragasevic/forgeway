@@ -706,6 +706,7 @@ sock
 socket
 source
 sources
+speculative
 sqlstate
 stack
 stage

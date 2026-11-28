@@ -228,7 +228,7 @@ result "$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/stag
 result "$(grep -qF 'limactl create --name mf-real-app-b --tty=false --set .additionalDisks[0].name = "mf-real-app-b-data" | .memory = "12GiB" ' \
   "$FAKE/calls.log" && echo 1 || echo 0)" "stage-b-created: the VM mf-real-app-b is created with its own data disk and 12 GiB"
 result "$(grep -qE '^limactl edit --tty=false mf-real-app-b --set \.provision = .* \| \.memory = "12GiB"$' "$FAKE/calls.log" \
-  && grep -qx 'VM memory: 12GiB; host memory free or inactive at start (vm_stat): 16384 MB, 14000 MB needed' \
+  && grep -qx 'VM memory: 12GiB; host memory at start (vm_stat): 8192 MB free, 8192 MB inactive, 147 MB speculative; needed: 14000 MB free or inactive' \
     "$S/results/sample/stage-b/full/host.txt" && echo 1 || echo 0)" \
   "stage-b-created: the start sets the VM's 12 GiB, and host.txt records it and the host's free memory at the start"
 windows=$(cat "$S/results/sample/stage-b/full/route-windows.txt" 2>/dev/null)
@@ -276,16 +276,37 @@ rm -rf "$S/results/sample/stage-b"
 fullrun stage-b-quick FAKE_VM=running FAKE_VM_DIR="$WORK/fake/stage-b-created/vm" MF_S1_REPO="$S1R" -- --stage b --quick
 result "$([[ $RC == 0 && -s $S/results/sample/stage-b/quick/checks.txt && $VM_END == Running ]] && echo 1 || echo 0)" \
   "stage-b-quick: a quick stage B run is accepted into results/sample/stage-b/quick; the VM it found running stays running"
+result "$(grep -qx 'VM memory: 12GiB; host memory at start (vm_stat): 8192 MB free, 8192 MB inactive, 147 MB speculative; needed: 14000 MB free, inactive or speculative, 12000 MB of it free or inactive' \
+  "$S/results/sample/stage-b/quick/host.txt" && echo 1 || echo 0)" \
+  "stage-b-quick: host.txt records the host's free, inactive and speculative memory at the start and the quick run's floor"
 rm -rf "$S/results/sample/stage-b"
-# Stage B's memory: the host must have 14 GB free or inactive (vz keeps a guest's pages),
-# and a VM found running must have its 12 GiB. Each refusal comes before the run makes
-# its private folder or touches the VM.
-for low in low fail; do
-  fullrun "stage-b-host-memory-$low" FAKE_MEM=$low MF_S1_REPO="$S1R" -- --stage b --quick
-  if [[ $low == low ]]; then msg="9830 MB of the host's memory free or inactive, under 14000 MB"; else msg="free memory could not be read"; fi
-  result "$([[ $RC == 1 && $TERM_OUT == *"refusing to run stage B: "*"$msg"* && ! -e $PRIVATE \
-    && $(grep -c '^limactl' "$FAKE/calls.log") == 0 ]] && echo 1 || echo 0)" \
-    "stage-b-host-memory-$low: under 14 GB, or unread, the host's free memory refuses stage B before anything starts"
+# Stage B's memory: a full run needs 14000 MB free or inactive (vz keeps a guest's pages);
+# a quick one 14000 MB free, inactive or speculative, 12000 MB of it free or inactive; and
+# a VM found running must have its 12 GiB. Each floor's refusal comes before the run makes
+# its private folder or touches the VM. The fake's mb: pages are 1 MB, so each case is on
+# or one MB under a bound.
+floor_refused() {  # label message
+  result "$([[ $RC == 1 && $TERM_OUT == *"refusing to run stage B: $2"* && ! -e $PRIVATE \
+    && $(grep -c '^limactl' "$FAKE/calls.log") == 0 ]] && echo 1 || echo 0)" "$1: refused (\"$2\") before anything starts"
+}
+fullrun stage-b-host-memory-fail FAKE_MEM=fail MF_S1_REPO="$S1R" -- --stage b --quick
+floor_refused stage-b-host-memory-fail "the host's free memory could not be read"
+fullrun stage-b-host-memory-full FAKE_MEM=mb:7000:6999:5000 MF_S1_REPO="$S1R" -- --stage b
+floor_refused stage-b-host-memory-full "13999 MB of the host's memory free or inactive, under 14000 MB"
+QFLOOR="under 14000 MB free, inactive or speculative, 12000 MB of it free or inactive"
+fullrun stage-b-host-memory-quick-free FAKE_MEM=mb:6000:5999:2001 MF_S1_REPO="$S1R" -- --stage b --quick
+floor_refused stage-b-host-memory-quick-free "11999 MB of the host's memory free or inactive and 2001 MB speculative, $QFLOOR"
+fullrun stage-b-host-memory-quick-total FAKE_MEM=mb:6000:6000:1999 MF_S1_REPO="$S1R" -- --stage b --quick
+floor_refused stage-b-host-memory-quick-total "12000 MB of the host's memory free or inactive and 1999 MB speculative, $QFLOOR"
+# On each bound the floor passes, and the run goes on to the VM's memory, which a VM found
+# running with 8 GiB then refuses, before it touches the VM.
+for at in "quick mb:6000:6000:2000 --quick" "full mb:7000:7000:0"; do
+  read -r name mem quick <<<"$at"
+  fullrun "stage-b-host-memory-at-$name" FAKE_VM=running FAKE_VM_MEM=8589934592 FAKE_VM_DIR="$BVM" FAKE_MEM="$mem" \
+    MF_S1_REPO="$S1R" -- --stage b ${quick:+"$quick"}
+  result "$([[ $RC == 1 && $TERM_OUT == *"mf-real-app-b runs with memory other than 12GiB"* \
+    && $TERM_OUT != *"refusing to run stage B"* ]] && echo 1 || echo 0)" \
+    "stage-b-host-memory-at-$name: memory just on the $name run's floor passes it"
 done
 fullrun stage-b-vm-memory FAKE_VM=running FAKE_VM_MEM=8589934592 FAKE_VM_DIR="$BVM" MF_S1_REPO="$S1R" -- --stage b --quick
 result "$([[ $RC == 1 && $TERM_OUT == *"mf-real-app-b runs with memory other than 12GiB"* && $VM_END == Running \

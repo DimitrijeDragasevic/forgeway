@@ -132,15 +132,26 @@ POWER_START=$(power_state)
 LOAD_START=$(host_load)
 # Stage B's VM gets 12 GiB. A full run's worst case in it is about 13.1 GiB; its real peak
 # has not been measured yet (README.md, Stage B's sizes). vz does not hand
-# a guest's pages back to the host, so the run starts only with 14 GB of the host's memory
-# free or inactive (README.md, Stage B's sizes). host.txt records the value.
+# a guest's pages back to the host, so a full run starts only with 14 GB of the host's
+# memory free or inactive. A quick run may count speculative pages (clean read-ahead,
+# reclaimed first) toward the 14 GB, with 12 GB of it free or inactive (README.md, Stage
+# B's sizes). host.txt records the three values and the floor.
 VM_MEM=''
 if [[ $STAGE == b ]]; then
   VM_MEM=12GiB
-  HOST_FREE=$(host_free_bytes)
-  [[ $HOST_FREE =~ ^[0-9]+$ ]] || die "refusing to run stage B: the host's free memory could not be read"
-  ((HOST_FREE >= 14000000000)) \
-    || die "refusing to run stage B: $((HOST_FREE / 1000000)) MB of the host's memory free or inactive, under 14000 MB"
+  read -r MEM_FREE MEM_INACTIVE MEM_SPEC <<<"$(host_memory_bytes)" || true
+  [[ ${MEM_FREE:-} =~ ^[0-9]+$ && ${MEM_INACTIVE:-} =~ ^[0-9]+$ && ${MEM_SPEC:-} =~ ^[0-9]+$ ]] \
+    || die "refusing to run stage B: the host's free memory could not be read"
+  HOST_FREE=$((MEM_FREE + MEM_INACTIVE))
+  if [[ $MODE == quick ]]; then
+    HOST_FLOOR="14000 MB free, inactive or speculative, 12000 MB of it free or inactive"
+    ((HOST_FREE + MEM_SPEC >= 14000000000 && HOST_FREE >= 12000000000)) \
+      || die "refusing to run stage B: $((HOST_FREE / 1000000)) MB of the host's memory free or inactive and $((MEM_SPEC / 1000000)) MB speculative, under $HOST_FLOOR"
+  else
+    HOST_FLOOR="14000 MB free or inactive"
+    ((HOST_FREE >= 14000000000)) \
+      || die "refusing to run stage B: $((HOST_FREE / 1000000)) MB of the host's memory free or inactive, under 14000 MB"
+  fi
 fi
 
 pj() { jq -r "$1" "$PROFILE/profile.json"; }
@@ -714,7 +725,7 @@ LOAD_END=$(host_load)
     echo "restore diagnostic: $(if [[ -n $RESTORE_DIAG ]]; then echo yes; else echo no; fi)"
     echo "uffd handler: $(if [[ -n $UFFD ]]; then echo "SHA-256 $(cut -c1-64 "$SLICE/uffd/handler.sha256")"; else echo none; fi)"
     echo "fc_both copy most seen: $(if [[ -n $FC_BOTH_KIB ]]; then echo "$FC_BOTH_KIB KiB"; else echo "none (a copy's bound is its source's memory)"; fi)"
-    echo "VM memory: $VM_MEM; host memory free or inactive at start (vm_stat): $((HOST_FREE / 1000000)) MB, 14000 MB needed"
+    echo "VM memory: $VM_MEM; host memory at start (vm_stat): $((MEM_FREE / 1000000)) MB free, $((MEM_INACTIVE / 1000000)) MB inactive, $((MEM_SPEC / 1000000)) MB speculative; needed: $HOST_FLOOR"
   fi
   echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
   echo "power: $POWER_START at start, $POWER_END at end"

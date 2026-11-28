@@ -1604,9 +1604,10 @@ the way stage A runs, with these differences:
 - the VM is `mf-real-app-b` with its data disk `mf-real-app-b-data`, made from the
   same `lima.yaml` (4 CPUs) with 12 GiB in place of its 8 GiB: `run.sh` sets the memory
   when it creates the VM and each time it starts it, and refuses a VM it finds running
-  with other memory. Before anything else it refuses to start unless the host has
-  14 GB free or inactive (`vm_stat`); `host.txt` records the VM's memory and that value
-  (see [Stage B's sizes](#stage-bs-sizes)). Stage A's VM is never touched;
+  with other memory. Before anything else it refuses to start unless the host's memory
+  (`vm_stat`) meets the run's floor; `host.txt` records the VM's memory, the host's free,
+  inactive and speculative memory and the floor (see [Stage B's sizes](#stage-bs-sizes)).
+  Stage A's VM is never touched;
 - the unit is `mf-stage-b-<run id>`, and accepted runs go to
   `results/<profile name>/stage-b/full/` and, for a quick run of the sample, to
   `results/sample/stage-b/quick/` (git-ignored);
@@ -1963,9 +1964,12 @@ method and not a starved setup.
     reservation comes up short and is refused (`huge_pool_reserved`).
 
   Stage A ran at 8 GiB and its results stay as they are; stage
-  B's VM differs only because `fc_both` was given these sizes. The host must have
-  14 GB free or inactive at the start (12 GiB and a reserve), because a vz VM does not
-  hand the pages its guest has used back to the host; `run.sh` refuses below that.
+  B's VM differs only because `fc_both` was given these sizes. A full run needs the host
+  to have 14000 MB free or inactive at the start (12 GiB and a reserve), because a vz VM
+  does not hand the pages its guest has used back to the host. A quick run may count the
+  host's speculative pages (clean read-ahead, which the kernel reclaims first) toward
+  the 14000 MB, with 12000 MB of it free or inactive. `run.sh` refuses below the run's
+  floor.
 - **What the run records.** Each source's sample records its database's fingerprint
   time (`fingerprint_ms`, timed on its own) and this VM's available memory once it
   signed in (`memavailable_mib`); each copy's sample records the available memory after
@@ -2801,9 +2805,12 @@ the run's VM held by no process and `ps` failing; a VM that ends reported withou
 stopping or rejecting the run; a quick run recording the load without being rejected;
 a change to the helper refusing a full stage B run; and stage A taking no census. Its
 stand-ins for `vm_stat` and `limactl list`'s memory prove stage B's memory: the VM
-created and started with 12 GiB and `host.txt` recording it and the host's free memory;
-a host under 14 GB free or inactive, or a `vm_stat` that fails, refusing stage B before
-anything starts; a VM found running with other memory refused and left as found; and
+created and started with 12 GiB and `host.txt` recording it, the host's free, inactive
+and speculative memory and the run's floor, for a full run and a quick one; a full run
+1 MB under 14000 MB free or inactive (however much is speculative), a quick one 1 MB
+under 12000 MB free or inactive or 1 MB under 14000 MB with speculative, or a `vm_stat`
+that fails, refusing stage B before anything starts; a full and a quick run exactly on
+their floors passing them; a VM found running with other memory refused and left as found; and
 stage A reading no host memory and keeping 8 GiB.
 
 ## Not covered
