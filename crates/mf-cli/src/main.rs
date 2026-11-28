@@ -17,13 +17,17 @@ use mf_browser::{
     prove_routes_with_live_browser, RecordedBrowserSession,
 };
 use mf_cli::{detect_and_build_config, MakefastEngine};
-use mf_cloud::{generate_cloud_plan, write_cloud_plan, CloudUpOptions};
+use mf_cloud::{
+    generate_cloud_plan, render_node_autoscaling_manifest, write_cloud_plan, CloudUpOptions,
+    NodeAutoscalingSpec,
+};
 use mf_control::{
     AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, SignedActionAuditEntry,
 };
 use mf_drift::{
     audit_catalogue_entries, builtin_stack_catalogue, detect_drift_and_generate_imports,
-    evaluate_policies, parse_cloud_inventory_json, PolicyRule,
+    evaluate_policies, execute_wasm_check, load_wasm_oci_layout, package_wasm_oci_layout,
+    parse_cloud_inventory_json, PolicyRule, WasmExtensionManifest, DEFAULT_WASM_MAX_FUEL,
 };
 use mf_forge_mcp::{
     parse_slack_interaction_payload, verify_slack_signature, MakefastPlatformExtensions, McpServer,
@@ -42,7 +46,7 @@ use mf_protocol::{
 use mf_replay::{load_corpus, prove_sqlite_migrations_under_replay, run_trifork_proof_live};
 use mf_rollout::{
     evaluate_canary_slo, ingest_focus_1_2_csv, select_impacted_tests, start_slo_webhook_server,
-    CanaryTelemetryWindow, SpeculativeMergeQueue,
+    CanaryTelemetryWindow, FlakyTestStore, SpeculativeMergeQueue,
 };
 use mf_runner::{
     detect_preferred_local_runtime, execute_workflow_job, parse_workflow_str,
@@ -101,6 +105,7 @@ impl From<ModeArg> for ApprovalMode {
 enum CloudArg {
     Aws,
     Gcp,
+    Azure,
 }
 
 impl From<CloudArg> for CloudProvider {
@@ -108,6 +113,7 @@ impl From<CloudArg> for CloudProvider {
         match val {
             CloudArg::Aws => CloudProvider::Aws,
             CloudArg::Gcp => CloudProvider::Gcp,
+            CloudArg::Azure => CloudProvider::Azure,
         }
     }
 }
@@ -315,7 +321,13 @@ enum Commands {
         input: PathBuf,
     },
 
-    /// Canary SLO analysis, speculative bisecting Merge Queue, cross-language TIA, and FOCUS FinOps.
+    /// Execute or package fuel-metered pure-Rust WebAssembly 1.0 policy check extensions.
+    WasmCheck {
+        #[command(subcommand)]
+        action: Box<WasmCommands>,
+    },
+
+    /// Canary SLO analysis, speculative bisecting Merge Queue, cross-language TIA, Flaky Quarantine, and FOCUS FinOps.
     Rollout {
         #[command(subcommand)]
         action: Box<RolloutCommands>,
@@ -341,8 +353,30 @@ enum Commands {
         height: u16,
     },
 
-    /// Generate OpenTofu (`MPL-2.0`) AWS/GCP BYOC Fork-Pool, OIDC, K8s & Flux manifests.
+    /// Generate OpenTofu (`MPL-2.0`) AWS, GCP, or Azure BYOC Fork-Pool, OIDC, K8s & Flux manifests.
     Up(Box<UpArgs>),
+
+    /// Render cross-cloud Kubernetes node autoscaling manifests (AWS Karpenter, GCP NAP, Azure Karpenter/NAP).
+    Autoscale {
+        #[arg(long, value_enum)]
+        cloud: CloudArg,
+        #[arg(long, default_value = "fork-pool")]
+        pool_name: String,
+        #[arg(long, default_value_t = 4)]
+        min_vcpus: u32,
+        #[arg(long, default_value_t = 64)]
+        max_vcpus: u32,
+        #[arg(long, value_delimiter = ',', default_value = "amd64,arm64")]
+        arch: Vec<String>,
+        #[arg(long)]
+        no_spot: bool,
+        #[arg(long)]
+        no_nvme: bool,
+        #[arg(long, default_value_t = 30)]
+        consolidate_secs: u64,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 
     /// Start the `2026-07-28` 16-tool MCP server over stdio (default) or Streamable HTTP.
     Mcp {
@@ -582,6 +616,32 @@ struct DriftArgs {
 }
 
 #[derive(Debug, Subcommand)]
+enum WasmCommands {
+    /// Execute a hermetic `.wasm` policy check module (from `--oci-dir` or `--manifest` + `--module`).
+    Exec {
+        #[arg(long)]
+        oci_dir: Option<PathBuf>,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        module: Option<PathBuf>,
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_WASM_MAX_FUEL)]
+        max_fuel: u64,
+    },
+    /// Package a verified `.wasm` check extension into an OCI Image Layout v1.0 directory.
+    PackageOci {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        module: PathBuf,
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum RolloutCommands {
     /// Evaluate a canary SLO window (`Promote` / `Hold` / `Rollback`).
     CanaryEval { window_path: PathBuf },
@@ -596,14 +656,40 @@ enum RolloutCommands {
     Tia {
         #[arg(long, value_delimiter = ',')]
         changed: Vec<String>,
+        #[arg(long)]
+        exclude_quarantined: bool,
     },
-    /// Reconcile AWS and GCP FinOps FOCUS 1.2 CSV billing exports.
+    /// Manage the SQLite WAL Flaky-Test Quarantine Store.
+    Flaky {
+        #[command(subcommand)]
+        action: FlakyCommands,
+    },
+    /// Reconcile AWS, GCP, and Azure FinOps FOCUS 1.2 CSV billing exports.
     FocusCost { csv_path: PathBuf },
     /// Enqueue or list items in the forge-agnostic Speculative Merge Queue.
     MergeQueue {
         #[command(subcommand)]
         action: MergeQueueCommands,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum FlakyCommands {
+    /// Record a test pass/fail observation on a commit (auto-quarantining same-SHA flakes).
+    Observe {
+        #[arg(long)]
+        test_id: String,
+        #[arg(long)]
+        language: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        passed: bool,
+    },
+    /// List all currently quarantined flaky tests.
+    List,
+    /// Release a test from quarantine after a deflake fix lands.
+    Release { test_id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -691,9 +777,7 @@ enum AlarmCommands {
         by: String,
     },
     /// Resolve an open alarm manually.
-    Resolve {
-        alarm_id: String,
-    },
+    Resolve { alarm_id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1765,6 +1849,69 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
+        Commands::WasmCheck { action } => match *action {
+            WasmCommands::Exec {
+                oci_dir,
+                manifest,
+                module,
+                input,
+                max_fuel,
+            } => {
+                let (ext_manifest, wasm_bytes) = if let Some(dir) = oci_dir {
+                    load_wasm_oci_layout(&dir)?
+                } else {
+                    let m_path = manifest.ok_or_else(|| {
+                        anyhow::anyhow!("provide either --oci-dir or --manifest + --module")
+                    })?;
+                    let w_path = module
+                        .ok_or_else(|| anyhow::anyhow!("provide --module alongside --manifest"))?;
+                    let ext: WasmExtensionManifest =
+                        serde_json::from_str(&fs::read_to_string(m_path)?)?;
+                    let bytes = fs::read(w_path)?;
+                    (ext, bytes)
+                };
+                let json_bytes = fs::read(input)?;
+                let outcome =
+                    execute_wasm_check(&ext_manifest, &wasm_bytes, &json_bytes, max_fuel)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&outcome)?);
+                } else {
+                    println!(
+                        "Wasm check `{}` — passed: {}, return_code: {}, fuel_consumed: {}",
+                        outcome.extension_name,
+                        outcome.passed,
+                        outcome.return_code,
+                        outcome.fuel_consumed
+                    );
+                }
+                Ok(if outcome.passed {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
+                })
+            }
+            WasmCommands::PackageOci {
+                manifest,
+                module,
+                out_dir,
+            } => {
+                let ext: WasmExtensionManifest =
+                    serde_json::from_str(&fs::read_to_string(manifest)?)?;
+                let wasm_bytes = fs::read(module)?;
+                let meta = package_wasm_oci_layout(&out_dir, &ext, &wasm_bytes)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&meta)?);
+                } else {
+                    println!(
+                        "Packaged Wasm OCI layout at {} (manifest={})",
+                        meta.root_dir.display(),
+                        meta.manifest_digest
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+
         Commands::Rollout { action } => match *action {
             RolloutCommands::CanaryEval { window_path } => {
                 let raw = fs::read_to_string(window_path)?;
@@ -1797,9 +1944,27 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 handle.shutdown().await;
                 Ok(ExitCode::SUCCESS)
             }
-            RolloutCommands::Tia { changed } => {
+            RolloutCommands::Tia {
+                changed,
+                exclude_quarantined,
+            } => {
                 let impacted = select_impacted_tests(&cli.root, &changed)?;
-                if cli.json {
+                if exclude_quarantined {
+                    let engine = MakefastEngine::open_or_default(&cli.root)?;
+                    let plan = engine
+                        .flaky_store()
+                        .filter_selected_tests_excluding_quarantined(&impacted)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&plan)?);
+                    } else {
+                        for t in &plan.must_gate_tests {
+                            println!("{t}");
+                        }
+                        for q in &plan.quarantined_non_blocking_tests {
+                            eprintln!("[quarantined-flake] {q}");
+                        }
+                    }
+                } else if cli.json {
                     println!("{}", serde_json::to_string_pretty(&impacted)?);
                 } else if impacted.is_empty() {
                     println!("No impacted test files.");
@@ -1809,6 +1974,73 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                 }
                 Ok(ExitCode::SUCCESS)
+            }
+            RolloutCommands::Flaky { action } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let store: &FlakyTestStore = engine.flaky_store();
+                match action {
+                    FlakyCommands::Observe {
+                        test_id,
+                        language,
+                        commit,
+                        passed,
+                    } => {
+                        let status =
+                            store.record_test_observation(&test_id, &language, &commit, passed)?;
+                        if cli.json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "test_id": test_id,
+                                    "commit": commit,
+                                    "passed": passed,
+                                    "status": status,
+                                }))?
+                            );
+                        } else {
+                            println!(
+                                "Recorded `{test_id}` ({commit}, passed={passed}) -> {status:?}"
+                            );
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
+                    FlakyCommands::List => {
+                        let items = store.list_quarantined_tests()?;
+                        if cli.json {
+                            println!("{}", serde_json::to_string_pretty(&items)?);
+                        } else if items.is_empty() {
+                            println!("No quarantined flaky tests.");
+                        } else {
+                            for q in items {
+                                println!(
+                                    "{}  [{}]  trigger={}  (pass={}, fail={}) — {}",
+                                    q.test_id,
+                                    q.language,
+                                    q.trigger_commit_sha,
+                                    q.pass_count,
+                                    q.fail_count,
+                                    q.reason
+                                );
+                            }
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
+                    FlakyCommands::Release { test_id } => {
+                        let released = store.release_quarantine(&test_id)?;
+                        if cli.json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "test_id": test_id,
+                                    "released": released,
+                                }))?
+                            );
+                        } else {
+                            println!("Released `{test_id}` from quarantine: {released}");
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
+                }
             }
             RolloutCommands::FocusCost { csv_path } => {
                 let raw_csv = fs::read_to_string(csv_path)?;
@@ -1920,6 +2152,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let default_region = match provider {
                 CloudProvider::Aws => "us-east-1",
                 CloudProvider::Gcp => "us-central1",
+                CloudProvider::Azure => "eastus2",
             };
             let raw_name =
                 project.unwrap_or_else(|| sanitize_cloud_name(&engine.config().project.name));
@@ -1955,6 +2188,44 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 for p in &written {
                     println!("  {}", p.display());
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Autoscale {
+            cloud,
+            pool_name,
+            min_vcpus,
+            max_vcpus,
+            arch,
+            no_spot,
+            no_nvme,
+            consolidate_secs,
+            out,
+        } => {
+            let spec = NodeAutoscalingSpec {
+                pool_name,
+                provider: cloud.into(),
+                min_vcpus,
+                max_vcpus,
+                architectures: arch,
+                spot_allowed: !no_spot,
+                local_nvme_required: !no_nvme,
+                consolidate_idle_after_secs: consolidate_secs,
+            };
+            let generated = render_node_autoscaling_manifest(&spec)?;
+            if let Some(ref out_path) = out {
+                if let Some(parent) = out_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)?;
+                    }
+                }
+                fs::write(out_path, &generated.content)?;
+            }
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&generated)?);
+            } else {
+                print!("{}", generated.content);
             }
             Ok(ExitCode::SUCCESS)
         }

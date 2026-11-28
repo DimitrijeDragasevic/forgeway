@@ -201,9 +201,9 @@ pub fn verify_oidc_jwt_at(
     })?;
     let header_val: Value = serde_json::from_slice(&header_bytes)
         .map_err(|_| ControlError::Unauthorized("invalid JSON in JWT header".to_string()))?;
-    let header_obj = header_val
-        .as_object()
-        .ok_or_else(|| ControlError::Unauthorized("JWT header must be a JSON object".to_string()))?;
+    let header_obj = header_val.as_object().ok_or_else(|| {
+        ControlError::Unauthorized("JWT header must be a JSON object".to_string())
+    })?;
 
     let alg = header_obj
         .get("alg")
@@ -299,7 +299,9 @@ pub fn verify_oidc_jwt_at(
         .get("iss")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| ControlError::Unauthorized("JWT missing non-empty 'iss' claim".to_string()))?;
+        .ok_or_else(|| {
+            ControlError::Unauthorized("JWT missing non-empty 'iss' claim".to_string())
+        })?;
     if issuer != config.expected_issuer {
         return Err(ControlError::Unauthorized(format!(
             "JWT issuer mismatch: expected '{}', got '{issuer}'",
@@ -328,7 +330,9 @@ pub fn verify_oidc_jwt_at(
         .ok_or_else(|| ControlError::Unauthorized("JWT missing integer 'exp' claim".to_string()))?;
     let skew = config.clock_skew_secs.max(0);
     if now_epoch_secs.saturating_sub(skew) >= exp {
-        return Err(ControlError::Unauthorized("JWT token has expired".to_string()));
+        return Err(ControlError::Unauthorized(
+            "JWT token has expired".to_string(),
+        ));
     }
 
     if let Some(nbf_val) = claims.get("nbf") {

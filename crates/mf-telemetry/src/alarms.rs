@@ -461,8 +461,7 @@ impl AlarmEngine {
                         open_alarm.p99_ms = summary.p99_ms;
                         open_alarm.failing_route = summary.top_failing_route.clone();
                         if open_alarm.assigned_oncall.is_none() {
-                            open_alarm.assigned_oncall =
-                                schedule.map(|s| s.primary_actor);
+                            open_alarm.assigned_oncall = schedule.map(|s| s.primary_actor);
                         }
                         open_alarm
                     }
@@ -642,7 +641,10 @@ pub fn format_cli_alarm_banner(alarms: &[ActiveAlarm]) -> Option<String> {
             oncall_suffix,
         ));
     }
-    lines.push("Run `makefast incidents` or acknowledge active alarms to silence this warning.".to_string());
+    lines.push(
+        "Run `makefast incidents` or acknowledge active alarms to silence this warning."
+            .to_string(),
+    );
 
     Some(lines.join("\n"))
 }
@@ -705,10 +707,7 @@ fn build_alarm_title(rule: &SloAlertRule, error_breached: bool, latency_breached
     }
 }
 
-fn build_alarm_summary(
-    rule: &SloAlertRule,
-    summary: &crate::store::ServiceSloSummary,
-) -> String {
+fn build_alarm_summary(rule: &SloAlertRule, summary: &crate::store::ServiceSloSummary) -> String {
     let route_info = summary
         .top_failing_route
         .as_deref()

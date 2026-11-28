@@ -326,12 +326,8 @@ async fn live_github_rest_adapter_single_comment_upsert_checks_prs_and_merge_gat
         render_pr_proof_comment_with_council(&bundle_v1, &decision_v1, None, None);
     assert_eq!(legacy_md, none_council_md);
 
-    let body_v1 = render_pr_proof_comment_with_council(
-        &bundle_v1,
-        &decision_v1,
-        None,
-        Some(&council_v1),
-    );
+    let body_v1 =
+        render_pr_proof_comment_with_council(&bundle_v1, &decision_v1, None, Some(&council_v1));
     assert!(body_v1.starts_with(PROOF_COMMENT_MARKER));
     assert!(body_v1.contains("### AI Review Council"));
 
@@ -541,17 +537,15 @@ async fn live_gitlab_rest_adapter_single_note_upsert_commit_status_mr_and_merge_
     assert_eq!(status_id, 8801);
 
     // Refuses merge when AwaitHumanApproval
-    assert!(
-        !adapter
-            .merge_pull_request_if_allowed(
-                "acme/platform/checkout",
-                77,
-                "fix: guard null currency (!77)",
-                &wait_decision
-            )
-            .await
-            .expect("refuse merge")
-    );
+    assert!(!adapter
+        .merge_pull_request_if_allowed(
+            "acme/platform/checkout",
+            77,
+            "fix: guard null currency (!77)",
+            &wait_decision
+        )
+        .await
+        .expect("refuse merge"));
     assert_eq!(state.lock().unwrap().merge_calls.len(), 0);
 
     // Second push -> PUT .../notes/901 (updates single note in place!) + AutoMergeAllowed merge
@@ -571,17 +565,15 @@ async fn live_gitlab_rest_adapter_single_note_upsert_commit_status_mr_and_merge_
     assert!(!note_2.created);
     assert_eq!(note_2.comment_id, 901);
 
-    assert!(
-        adapter
-            .merge_pull_request_if_allowed(
-                "acme/platform/checkout",
-                77,
-                "fix: guard null currency (!77)",
-                &auto_decision
-            )
-            .await
-            .expect("merge MR")
-    );
+    assert!(adapter
+        .merge_pull_request_if_allowed(
+            "acme/platform/checkout",
+            77,
+            "fix: guard null currency (!77)",
+            &auto_decision
+        )
+        .await
+        .expect("merge MR"));
 
     let st = state.lock().unwrap();
     assert_eq!(st.post_note_calls, 1);
@@ -641,10 +633,7 @@ async fn slack_chatops_signature_webhook_urlencoded_approval_and_sqlite_audit_fl
             .expect("action buttons");
         assert_eq!(actions[0]["action_id"], "approve_pr");
         assert_eq!(actions[1]["action_id"], "reject_pr");
-        assert!(sent[1].1["text"]
-            .as_str()
-            .unwrap()
-            .contains("7.35%"));
+        assert!(sent[1].1["text"].as_str().unwrap().contains("7.35%"));
     }
 
     // 2. Simulate Slack interactive button click (`application/x-www-form-urlencoded` `payload=...`)
@@ -804,7 +793,10 @@ async fn slack_chatops_signature_webhook_urlencoded_approval_and_sqlite_audit_fl
                 commit_sha: bundle.candidate_commit.clone(),
                 what_changed: "Optimized checkout query plan".to_string(),
                 why_changed: "Reduce tail latency on /v1/charge".to_string(),
-                checks_ran: vec!["tri_fork_replay".to_string(), "ai_review_council".to_string()],
+                checks_ran: vec![
+                    "tri_fork_replay".to_string(),
+                    "ai_review_council".to_string(),
+                ],
                 ai_council_passed: true,
                 approved_by: fetched.actor_handle.clone(),
                 approval_source: fetched.source.clone(),

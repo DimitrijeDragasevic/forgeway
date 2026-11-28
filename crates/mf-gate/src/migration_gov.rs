@@ -604,8 +604,7 @@ fn convert_alter_action_to_pgroll(
                 new_type,
                 using_expr,
             } => {
-                let up_expr =
-                    using_expr.unwrap_or_else(|| format!("CAST({column} AS {new_type})"));
+                let up_expr = using_expr.unwrap_or_else(|| format!("CAST({column} AS {new_type})"));
                 let down_expr = format!("{column}::text");
                 let shadow = format!("_pgroll_new_{column}");
                 let trigger = DualWriteTriggerSpec {
@@ -1120,9 +1119,11 @@ fn sanitize_migration_name(file_name: &str) -> String {
 }
 
 fn is_session_set_or_tx_control(tokens: &[GovToken]) -> bool {
-    tokens
-        .first()
-        .is_some_and(|t| t.is_any_kw(&["SET", "RESET", "BEGIN", "START", "COMMIT", "END", "ROLLBACK"]))
+    tokens.first().is_some_and(|t| {
+        t.is_any_kw(&[
+            "SET", "RESET", "BEGIN", "START", "COMMIT", "END", "ROLLBACK",
+        ])
+    })
 }
 
 fn is_concurrent_index_ddl(tokens: &[GovToken]) -> bool {

@@ -159,9 +159,7 @@ async fn spawn_s5_mock_gateway_and_forge(
     (addr, tx)
 }
 
-async fn spawn_pricing_web_server(
-    fixed: bool,
-) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
+async fn spawn_pricing_web_server(fixed: bool) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
@@ -221,7 +219,8 @@ async fn spawn_pricing_web_server(
 }
 
 #[tokio::test]
-async fn cumulative_s1_to_s5_alarm_to_sandboxed_agent_fix_workflow_replay_chrome_and_github_merge() {
+async fn cumulative_s1_to_s5_alarm_to_sandboxed_agent_fix_workflow_replay_chrome_and_github_merge()
+{
     let temp = tempfile::tempdir().unwrap();
     let repo_root = temp.path().join("pricing-service");
     fs::create_dir_all(repo_root.join("src")).unwrap();
@@ -444,7 +443,10 @@ async fn cumulative_s1_to_s5_alarm_to_sandboxed_agent_fix_workflow_replay_chrome
 
     let rec_bundle_path = temp.path().join("recorded-ci-bundle.json");
     let wf_rec_out = Command::new(bin)
-        .env("STRIPE_SECRET_KEY", "sk_live_do_not_persist_plaintext_123456")
+        .env(
+            "STRIPE_SECRET_KEY",
+            "sk_live_do_not_persist_plaintext_123456",
+        )
         .args([
             "--root",
             repo_root.to_str().unwrap(),
@@ -610,18 +612,21 @@ async fn cumulative_s1_to_s5_alarm_to_sandboxed_agent_fix_workflow_replay_chrome
     assert!(council.passed);
     assert_eq!(dec.action, GateAction::AutoMergeAllowed);
     assert!(comment_md.starts_with(PROOF_COMMENT_MARKER));
-    assert!(engine.receipt_verify(&rcpt, &engine.public_key_hex()).unwrap());
-    assert!(engine.changelog_verify(&chg, &engine.public_key_hex()).unwrap());
+    assert!(engine
+        .receipt_verify(&rcpt, &engine.public_key_hex())
+        .unwrap());
+    assert!(engine
+        .changelog_verify(&chg, &engine.public_key_hex())
+        .unwrap());
 
     let _ = gh
         .upsert_pr_proof_comment("acme/pricing", 120, &comment_md)
         .await
         .unwrap();
-    assert!(
-        gh.merge_pull_request_if_allowed("acme/pricing", 120, &auto_outcome.plan.pr_title, &dec)
-            .await
-            .unwrap()
-    );
+    assert!(gh
+        .merge_pull_request_if_allowed("acme/pricing", 120, &auto_outcome.plan.pr_title, &dec)
+        .await
+        .unwrap());
     assert_eq!(mock_state.lock().unwrap().merged_prs, vec![120]);
 
     gw_handle.shutdown().await;

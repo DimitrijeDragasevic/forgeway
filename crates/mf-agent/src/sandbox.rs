@@ -320,7 +320,9 @@ pub(crate) fn normalize_seatbelt_temp_env(env: &mut BTreeMap<String, String>, ca
     }
 }
 
-pub(crate) fn validate_and_canonicalize_worktree(worktree_dir: &Path) -> Result<String, AgentError> {
+pub(crate) fn validate_and_canonicalize_worktree(
+    worktree_dir: &Path,
+) -> Result<String, AgentError> {
     let display = worktree_dir.display().to_string();
     if display.trim().is_empty() {
         return Err(AgentError::InvalidWorktree {

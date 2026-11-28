@@ -19,9 +19,7 @@ use mf_protocol::{
     ForkHandle, ForkPolicyConfig, GateAction, MakefastConfig, ProjectConfig, ProtocolError,
     ReplayPolicyConfig, RiskLevel, StorageBackendKind,
 };
-use mf_telemetry::{
-    generate_service_observability, ActiveAlarm, AlarmState, PersesDashboardSpec,
-};
+use mf_telemetry::{generate_service_observability, ActiveAlarm, AlarmState, PersesDashboardSpec};
 use mf_ui::{
     render_snapshot_with_alarms_headless, start_interactive_ui_server, AckAlarmRequest,
     ApprovePrRequest, ConsoleExtendedSnapshot, DestroyForkRequest, InteractiveConsoleHandler,
@@ -58,12 +56,8 @@ impl MockInteractiveConsole {
             replay: ReplayPolicyConfig::default(),
             browser: BrowserPolicyConfig::default(),
         };
-        let obs_bundle = generate_service_observability(
-            &cfg,
-            &["payments-api".to_string()],
-            0.999,
-            200.0,
-        );
+        let obs_bundle =
+            generate_service_observability(&cfg, &["payments-api".to_string()], 0.999, 200.0);
         let chg = sign_changelog_entry(
             &signer,
             ChangeLogRecordInput {
@@ -72,7 +66,10 @@ impl MockInteractiveConsole {
                 commit_sha: "c0ffee42".to_string(),
                 what_changed: "Add idempotency key index".to_string(),
                 why_changed: "Prevent duplicate charge retries".to_string(),
-                checks_ran: vec!["tri-fork-replay".to_string(), "sql-migration-lint".to_string()],
+                checks_ran: vec![
+                    "tri-fork-replay".to_string(),
+                    "sql-migration-lint".to_string(),
+                ],
                 ai_council_passed: true,
                 approved_by: "staff-sre".to_string(),
                 approval_source: "console".to_string(),
@@ -224,8 +221,14 @@ async fn interactive_console_csp_air_gap_csrf_bearer_actions_and_pwa_push() {
         assert!(!asset.contains("https://"), "{name} contains https://");
     }
     assert!(!INDEX_HTML.contains("innerHTML"));
-    assert!(INDEX_HTML.contains("Alarms &amp; Dashboards") || INDEX_HTML.contains("Alarms & Dashboards"));
-    assert!(INDEX_HTML.contains("Change Log &amp; Approvals") || INDEX_HTML.contains("Change Log & Approvals"));
+    assert!(
+        INDEX_HTML.contains("Alarms &amp; Dashboards")
+            || INDEX_HTML.contains("Alarms & Dashboards")
+    );
+    assert!(
+        INDEX_HTML.contains("Change Log &amp; Approvals")
+            || INDEX_HTML.contains("Change Log & Approvals")
+    );
     assert!(INDEX_HTML.contains("active-alarm-banner"));
     assert!(SERVICE_WORKER_JS.contains("addEventListener('push'"));
     assert!(SERVICE_WORKER_JS.contains("showNotification"));
@@ -233,18 +236,13 @@ async fn interactive_console_csp_air_gap_csrf_bearer_actions_and_pwa_push() {
     let handler = Arc::new(MockInteractiveConsole::new());
     let token = "ui-secret-oidc-bearer-2026";
     let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let server = start_interactive_ui_server(
-        bind,
-        handler.clone(),
-        Some(token.to_string()),
-    )
-    .await
-    .expect("start interactive ui server");
+    let server = start_interactive_ui_server(bind, handler.clone(), Some(token.to_string()))
+        .await
+        .expect("start interactive ui server");
     let addr = server.local_addr();
 
     // 1. Public shell `/` serves strict CSP and nosniff
-    let (status, headers, html) =
-        send_req(addr, Method::GET, "/", None, None, Bytes::new()).await;
+    let (status, headers, html) = send_req(addr, Method::GET, "/", None, None, Bytes::new()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         headers

@@ -16,7 +16,9 @@ use mf_protocol::{now_utc_rfc3339, sha256_hex, DsseEnvelope, WorkflowJobRunRepor
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::executor::{execute_workflow_job_with_context, JobExecutionOverrides};
-use crate::slsa::{compute_directory_manifest_sha256, SlsaInTotoStatement, SLSA_PROVENANCE_V1_TYPE};
+use crate::slsa::{
+    compute_directory_manifest_sha256, SlsaInTotoStatement, SLSA_PROVENANCE_V1_TYPE,
+};
 use crate::workflow::parse_workflow_str;
 use crate::RunnerError;
 
@@ -234,7 +236,10 @@ pub struct SecretReference {
 impl SecretReference {
     /// Creates a [`SecretReference`] by hashing `raw_secret_value` with SHA-256 and
     /// immediately discarding the plaintext secret.
-    pub fn from_secret(name: impl Into<String>, raw_secret_value: &str) -> Result<Self, RunnerError> {
+    pub fn from_secret(
+        name: impl Into<String>,
+        raw_secret_value: &str,
+    ) -> Result<Self, RunnerError> {
         let trimmed_name = name.into().trim().to_string();
         if trimmed_name.is_empty() || trimmed_name.contains('=') || trimmed_name.contains('\0') {
             return Err(RunnerError::InvalidRecordingBundle(format!(
@@ -345,11 +350,7 @@ impl RecordedWorkflowBundle {
 
         let seq = BUNDLE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let tmp_path = parent.join(format!(
-            ".mf_bundle_tmp_{}_{}",
-            std::process::id(),
-            seq
-        ));
+        let tmp_path = parent.join(format!(".mf_bundle_tmp_{}_{}", std::process::id(), seq));
 
         let write_res = (|| -> std::io::Result<()> {
             let mut f = fs::OpenOptions::new()
@@ -599,8 +600,8 @@ pub async fn replay_recorded_workflow_job(
                     && actual.exit_code == recorded.exit_code
             });
 
-    let workspace_digest_matched =
-        !expected_workspace_sha256.is_empty() && replay_workspace_sha256 == expected_workspace_sha256;
+    let workspace_digest_matched = !expected_workspace_sha256.is_empty()
+        && replay_workspace_sha256 == expected_workspace_sha256;
 
     let slsa_subject_digest_matched = verify_slsa_parity(
         bundle.initial_report.slsa_provenance_dsse.as_ref(),
@@ -754,14 +755,28 @@ fn verify_slsa_parity(
                     .all(|(a, b)| a.name == b.name && a.digest == b.digest)
                 && rec_stmt.predicate.build_definition.build_type
                     == rep_stmt.predicate.build_definition.build_type
-                && rec_stmt.predicate.build_definition.resolved_dependencies.len()
-                    == rep_stmt.predicate.build_definition.resolved_dependencies.len()
+                && rec_stmt
+                    .predicate
+                    .build_definition
+                    .resolved_dependencies
+                    .len()
+                    == rep_stmt
+                        .predicate
+                        .build_definition
+                        .resolved_dependencies
+                        .len()
                 && rec_stmt
                     .predicate
                     .build_definition
                     .resolved_dependencies
                     .iter()
-                    .zip(rep_stmt.predicate.build_definition.resolved_dependencies.iter())
+                    .zip(
+                        rep_stmt
+                            .predicate
+                            .build_definition
+                            .resolved_dependencies
+                            .iter(),
+                    )
                     .all(|(a, b)| a.name == b.name && a.digest == b.digest);
 
             Ok(subjects_match)
@@ -769,24 +784,18 @@ fn verify_slsa_parity(
         (None, Some(rep_env)) => {
             let rep_stmt = decode_slsa_statement(rep_env)?;
             Ok(rep_stmt.predicate_type == SLSA_PROVENANCE_V1_TYPE
-                && rep_stmt
-                    .subject
-                    .first()
-                    .is_some_and(|s| {
-                        s.digest.get("sha256").map(String::as_str) == Some(replay_ws_sha256)
-                            && s.digest.get("gitCommit").map(String::as_str) == Some(commit_sha)
-                    }))
+                && rep_stmt.subject.first().is_some_and(|s| {
+                    s.digest.get("sha256").map(String::as_str) == Some(replay_ws_sha256)
+                        && s.digest.get("gitCommit").map(String::as_str) == Some(commit_sha)
+                }))
         }
         (Some(rec_env), None) => {
             let rec_stmt = decode_slsa_statement(rec_env)?;
             Ok(rec_stmt.predicate_type == SLSA_PROVENANCE_V1_TYPE
-                && rec_stmt
-                    .subject
-                    .first()
-                    .is_some_and(|s| {
-                        s.digest.get("sha256").map(String::as_str) == Some(expected_ws_sha256)
-                            && s.digest.get("gitCommit").map(String::as_str) == Some(commit_sha)
-                    }))
+                && rec_stmt.subject.first().is_some_and(|s| {
+                    s.digest.get("sha256").map(String::as_str) == Some(expected_ws_sha256)
+                        && s.digest.get("gitCommit").map(String::as_str) == Some(commit_sha)
+                }))
         }
         (None, None) => Ok(true),
     }

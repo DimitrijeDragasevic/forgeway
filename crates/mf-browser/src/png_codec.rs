@@ -349,10 +349,9 @@ pub fn render_visual_diff_png(
 
     for (b_px, c_px) in base_rgba.chunks_exact(4).zip(cand_rgba.chunks_exact(4)) {
         if b_px == c_px {
-            let luma = ((77 * u32::from(b_px[0])
-                + 150 * u32::from(b_px[1])
-                + 29 * u32::from(b_px[2]))
-                >> 8) as u8;
+            let luma =
+                ((77 * u32::from(b_px[0]) + 150 * u32::from(b_px[1]) + 29 * u32::from(b_px[2]))
+                    >> 8) as u8;
             let dimmed = ((u16::from(luma) * 2) / 5) as u8;
             heatmap.extend_from_slice(&[dimmed, dimmed, dimmed, 255]);
         } else {

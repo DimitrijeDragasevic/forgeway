@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use mf_protocol::{MaskingReport, StorageBackendKind, StorageBackendPreference};
 use regex::{Captures, Regex};
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{ params_from_iter, Connection, OpenFlags, TransactionBehavior };
+use rusqlite::{params_from_iter, Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::masker::{is_already_scrubbed, ShadowMasker, SEEDED_ADMIN_EMAIL, SEEDED_MEMBER_EMAIL};
@@ -535,7 +535,9 @@ pub fn fork_object_storage_dir(
         });
     }
     if !src_meta.is_dir() {
-        return Err(ForkError::InvalidSourceDir(source_dir.display().to_string()));
+        return Err(ForkError::InvalidSourceDir(
+            source_dir.display().to_string(),
+        ));
     }
 
     let (backend_used, _, _) = clone_tree(source_dir, target_dir, backend)?;
@@ -947,10 +949,8 @@ fn resolve_row_locator_columns(
     table: &str,
     cols: &[TableColumnMeta],
 ) -> Option<Vec<String>> {
-    let existing_lower: HashSet<String> = cols
-        .iter()
-        .map(|c| c.name.to_ascii_lowercase())
-        .collect();
+    let existing_lower: HashSet<String> =
+        cols.iter().map(|c| c.name.to_ascii_lowercase()).collect();
 
     for alias in ["_rowid_", "rowid", "oid"] {
         if !existing_lower.contains(alias) {
@@ -1049,9 +1049,7 @@ fn is_json_metadata_sidecar_path(path: &Path) -> bool {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    lower.ends_with(".meta.json")
-        || lower.ends_with(".headers.json")
-        || lower == "metadata.json"
+    lower.ends_with(".meta.json") || lower.ends_with(".headers.json") || lower == "metadata.json"
 }
 
 fn is_object_metadata_text_candidate(path: &Path) -> bool {

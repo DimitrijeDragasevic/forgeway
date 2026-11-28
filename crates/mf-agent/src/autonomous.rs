@@ -96,7 +96,9 @@ pub struct AutonomousRemediationOutcome {
 
 /// Parses an [`AgentRemediationPlan`] from `assistant_text`, cleanly stripping optional
 /// Markdown ` ```json ... ``` ` or ` ``` ... ``` ` code fences.
-pub fn parse_remediation_plan_json(assistant_text: &str) -> Result<AgentRemediationPlan, AgentError> {
+pub fn parse_remediation_plan_json(
+    assistant_text: &str,
+) -> Result<AgentRemediationPlan, AgentError> {
     let extracted = strip_markdown_json_fence(assistant_text);
     if extracted.is_empty() {
         return Err(AgentError::InvalidRemediationPlan(
@@ -157,10 +159,10 @@ pub async fn run_autonomous_remediation(
     }
 
     // 1. Resolve ApprovalMode and default_branch strictly from pinned base-branch MakefastConfig.
-    let effective_approval_mode = req.base_policy.config.resolve_approval_mode(
-        req.change_category.as_deref(),
-        req.environment.as_deref(),
-    );
+    let effective_approval_mode = req
+        .base_policy
+        .config
+        .resolve_approval_mode(req.change_category.as_deref(), req.environment.as_deref());
     let default_branch = req.base_policy.config.project.default_branch.clone();
     let guard = AgentToolGuard::new(&default_branch);
 
@@ -216,12 +218,8 @@ pub async fn run_autonomous_remediation(
 
     let verification = if let Some(cmd) = &req.verification_command {
         guard.validate_verification_command(cmd)?;
-        let sandbox_plan = build_sandbox_command(
-            req.sandbox_backend,
-            &fork_dir,
-            cmd,
-            &req.verification_env,
-        )?;
+        let sandbox_plan =
+            build_sandbox_command(req.sandbox_backend, &fork_dir, cmd, &req.verification_env)?;
         let exec_res =
             execute_sandbox_command(&sandbox_plan, &fork_dir, req.verification_timeout).await?;
         if !exec_res.succeeded() {
@@ -404,7 +402,10 @@ fn render_remediation_pr_body(
     let mut out = String::new();
     out.push_str("## Makefast Autonomous Remediation Proof\n\n");
     out.push_str(&format!("{}\n\n", plan.summary.trim()));
-    out.push_str(&format!("- **Isolated Fork**: `{}` (`{:?}`)\n", fork.fork_id, fork.backend_used));
+    out.push_str(&format!(
+        "- **Isolated Fork**: `{}` (`{:?}`)\n",
+        fork.fork_id, fork.backend_used
+    ));
     out.push_str(&format!("- **Approval Mode**: `{mode:?}`\n"));
     out.push_str(&format!("- **OTel GenAI Trace**: `{trace_id}`\n"));
     if let Some(v) = verification {

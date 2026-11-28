@@ -361,7 +361,10 @@ async fn cumulative_s1_s2_s3_live_db_fork_masking_migration_lock_proof_telemetry
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(raw_vip_count, 0, "forked SQLite DB must scrub raw PII & Stripe secrets!");
+        assert_eq!(
+            raw_vip_count, 0,
+            "forked SQLite DB must scrub raw PII & Stripe secrets!"
+        );
 
         let joined_sum: i64 = conn
             .query_row(
@@ -418,7 +421,10 @@ async fn cumulative_s1_s2_s3_live_db_fork_masking_migration_lock_proof_telemetry
             "002_drop_idx.sql".to_string(),
             "DROP INDEX idx_orders_customer_email;".to_string(),
         )],
-        &["SELECT id, total_cents FROM orders WHERE customer_email = 'test@masked.invalid'".to_string()],
+        &[
+            "SELECT id, total_cents FROM orders WHERE customer_email = 'test@masked.invalid'"
+                .to_string(),
+        ],
         250,
         4,
     )
@@ -429,14 +435,20 @@ async fn cumulative_s1_s2_s3_live_db_fork_masking_migration_lock_proof_telemetry
 
     // Now run SAFE migration on `cand-77/ledger.db` under live concurrent reader load!
     let safe_mig_sql = "SET LOCAL lock_timeout = '200ms';\nCREATE INDEX CONCURRENTLY idx_orders_total_cents ON orders (total_cents);\n";
-    let safe_files = vec![("002_add_total_idx.sql".to_string(), safe_mig_sql.to_string())];
+    let safe_files = vec![(
+        "002_add_total_idx.sql".to_string(),
+        safe_mig_sql.to_string(),
+    )];
     let sql_lint_ok = lint_sql_migrations(&safe_files);
     assert!(sql_lint_ok.passed);
 
     let live_mig_ok = prove_sqlite_migrations_under_replay(
         &cand_db,
         &safe_files,
-        &["SELECT id, total_cents FROM orders WHERE customer_email = 'test@masked.invalid'".to_string()],
+        &[
+            "SELECT id, total_cents FROM orders WHERE customer_email = 'test@masked.invalid'"
+                .to_string(),
+        ],
         250,
         4,
     )
@@ -460,7 +472,9 @@ async fn cumulative_s1_s2_s3_live_db_fork_masking_migration_lock_proof_telemetry
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
             .await
             .unwrap();
-        tokio::spawn(async move { let _ = conn.await; });
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
         let _ = sender
             .send_request(
                 Request::builder()
@@ -478,7 +492,9 @@ async fn cumulative_s1_s2_s3_live_db_fork_masking_migration_lock_proof_telemetry
         let (mut sender2, conn2) = hyper::client::conn::http1::handshake(TokioIo::new(s2))
             .await
             .unwrap();
-        tokio::spawn(async move { let _ = conn2.await; });
+        tokio::spawn(async move {
+            let _ = conn2.await;
+        });
         let _ = sender2
             .send_request(
                 Request::builder()
@@ -612,19 +628,22 @@ async fn cumulative_s1_s2_s3_live_db_fork_masking_migration_lock_proof_telemetry
     assert_eq!(dec.action, GateAction::AutoMergeAllowed);
     assert!(comment_md.starts_with(PROOF_COMMENT_MARKER));
     assert!(comment_md.contains("pg_locks"));
-    assert!(engine.receipt_verify(&rcpt, &engine.public_key_hex()).unwrap());
-    assert!(engine.changelog_verify(&chg, &engine.public_key_hex()).unwrap());
+    assert!(engine
+        .receipt_verify(&rcpt, &engine.public_key_hex())
+        .unwrap());
+    assert!(engine
+        .changelog_verify(&chg, &engine.public_key_hex())
+        .unwrap());
 
     let upsert = gh
         .upsert_pr_proof_comment("acme/ledger", 77, &comment_md)
         .await
         .unwrap();
     assert!(upsert.created);
-    assert!(
-        gh.merge_pull_request_if_allowed("acme/ledger", 77, "Add index #77", &dec)
-            .await
-            .unwrap()
-    );
+    assert!(gh
+        .merge_pull_request_if_allowed("acme/ledger", 77, "Add index #77", &dec)
+        .await
+        .unwrap());
     assert_eq!(gh_state.lock().unwrap().merged, vec![77]);
 
     // Verify OTLP spans from the SQLite-backed servers landed in TelemetryStore (S1)!

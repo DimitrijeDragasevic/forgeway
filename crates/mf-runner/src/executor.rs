@@ -400,10 +400,10 @@ async fn run_scrubbed_shell_step(
         let cache_subpath_clause = if let Some(cdir) = cache_dir {
             fs::create_dir_all(cdir)?;
             let canon_cache = fs::canonicalize(cdir)?;
-            if let Some(cstr) = canon_cache
-                .to_str()
-                .filter(|s| !s.chars().any(|c| matches!(c, '"' | '\\' | '\n' | '\r' | '\0')))
-            {
+            if let Some(cstr) = canon_cache.to_str().filter(|s| {
+                !s.chars()
+                    .any(|c| matches!(c, '"' | '\\' | '\n' | '\r' | '\0'))
+            }) {
                 format!("\n           (subpath \"{cstr}\")")
             } else {
                 String::new()

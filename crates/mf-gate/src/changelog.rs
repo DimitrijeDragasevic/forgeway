@@ -225,7 +225,9 @@ pub fn verify_changelog_entry(
     Ok(verifying_key.verify_strict(&canonical_bytes, &sig).is_ok())
 }
 
-fn serialize_canonical_payload(payload: &CanonicalChangeLogPayload<'_>) -> Result<Vec<u8>, GateError> {
+fn serialize_canonical_payload(
+    payload: &CanonicalChangeLogPayload<'_>,
+) -> Result<Vec<u8>, GateError> {
     let raw_val = serde_json::to_value(payload).map_err(|e| GateError::Json(e.to_string()))?;
     let sorted_val = canonicalize_json_value(raw_val);
     serde_json::to_vec(&sorted_val).map_err(|e| GateError::Json(e.to_string()))

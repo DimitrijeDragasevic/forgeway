@@ -68,14 +68,9 @@ fn validates_pinned_image_digest_and_isolation_runtime_spec() {
     )
     .is_err());
 
-    let valid_spec = IsolationRuntimeSpec::new(
-        IsolationRuntimeKind::CloudHypervisor,
-        digest,
-        4,
-        8192,
-        true,
-    )
-    .expect("valid IsolationRuntimeSpec");
+    let valid_spec =
+        IsolationRuntimeSpec::new(IsolationRuntimeKind::CloudHypervisor, digest, 4, 8192, true)
+            .expect("valid IsolationRuntimeSpec");
     assert!(valid_spec.network_sealed);
 
     #[cfg(target_os = "macos")]
@@ -86,8 +81,8 @@ fn validates_pinned_image_digest_and_isolation_runtime_spec() {
 }
 
 #[tokio::test]
-async fn records_workflow_scrubs_raw_secrets_and_replays_with_100_pct_deterministic_and_slsa_parity()
-{
+async fn records_workflow_scrubs_raw_secrets_and_replays_with_100_pct_deterministic_and_slsa_parity(
+) {
     let temp = tempfile::tempdir().expect("tempdir");
     let cloud_workspace = temp.path().join("cloud-workspace");
     let cloud_snapshots = temp.path().join("cloud-snapshots");
@@ -143,11 +138,17 @@ jobs:
 
     let inputs = BTreeMap::from([
         ("release_channel".to_string(), "production".to_string()),
-        ("target_arch".to_string(), "aarch64-unknown-linux-musl".to_string()),
+        (
+            "target_arch".to_string(),
+            "aarch64-unknown-linux-musl".to_string(),
+        ),
     ]);
     let env = BTreeMap::from([
         ("APP_VERSION".to_string(), "1.4.2".to_string()),
-        ("AWS_SECRET_ACCESS_KEY".to_string(), raw_aws_secret.to_string()),
+        (
+            "AWS_SECRET_ACCESS_KEY".to_string(),
+            raw_aws_secret.to_string(),
+        ),
         ("GITHUB_TOKEN".to_string(), raw_gh_token.to_string()),
     ]);
     let secrets = BTreeMap::from([
@@ -214,7 +215,10 @@ jobs:
         RecordedWorkflowBundle::load_from_file(&bundle_path).expect("load RecordedWorkflowBundle");
     assert_eq!(loaded_bundle.runtime.pinned_image_digest, image_digest);
     assert_eq!(
-        loaded_bundle.safe_env.get("APP_VERSION").map(String::as_str),
+        loaded_bundle
+            .safe_env
+            .get("APP_VERSION")
+            .map(String::as_str),
         Some("1.4.2")
     );
     assert!(!loaded_bundle.safe_env.contains_key("AWS_SECRET_ACCESS_KEY"));
@@ -348,15 +352,10 @@ jobs:
     drifted_bundle.recorded_workspace_sha256 = "0".repeat(64);
     let drifted_ws = temp.path().join("drifted-replay");
     let drifted_snaps = temp.path().join("drifted-snaps");
-    let drifted_res = replay_recorded_workflow_job(
-        &drifted_bundle,
-        &drifted_ws,
-        &drifted_snaps,
-        None,
-        None,
-    )
-    .await
-    .expect("drifted replay runs");
+    let drifted_res =
+        replay_recorded_workflow_job(&drifted_bundle, &drifted_ws, &drifted_snaps, None, None)
+            .await
+            .expect("drifted replay runs");
     assert!(!drifted_res.workspace_digest_matched);
     assert!(!drifted_res.deterministic_match);
 }

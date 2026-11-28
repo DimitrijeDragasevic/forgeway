@@ -181,14 +181,7 @@ impl ControlPlaneServer {
         self.audit_target.as_ref().map(|(store, _)| store)
     }
 
-    fn record_audit(
-        &self,
-        actor: &str,
-        action: &str,
-        target: &str,
-        allowed: bool,
-        detail: Value,
-    ) {
+    fn record_audit(&self, actor: &str, action: &str, target: &str, allowed: bool, detail: Value) {
         if let Some((store, signer)) = &self.audit_target {
             let _ = store.record_signed_action(
                 signer,

@@ -299,13 +299,16 @@ pub fn parse_external_role_findings_json(
     for (idx, item) in arr.into_iter().enumerate() {
         let raw: RawExternalFinding =
             serde_json::from_value(item).map_err(|e| GateError::Json(e.to_string()))?;
-        let blocking = raw
-            .blocking
-            .unwrap_or(matches!(raw.severity, RiskLevel::High | RiskLevel::Critical));
+        let blocking = raw.blocking.unwrap_or(matches!(
+            raw.severity,
+            RiskLevel::High | RiskLevel::Critical
+        ));
         let rule_id = raw
             .rule_id
             .filter(|r| !r.trim().is_empty())
-            .unwrap_or_else(|| format!("MF-LLM-{}-{:03}", role.slug().to_ascii_uppercase(), idx + 1));
+            .unwrap_or_else(|| {
+                format!("MF-LLM-{}-{:03}", role.slug().to_ascii_uppercase(), idx + 1)
+            });
 
         out.push(AiReviewFinding {
             role,
@@ -424,10 +427,7 @@ fn evaluate_security_role(
             .trim()
             .trim_start_matches('@')
             .to_ascii_lowercase();
-        let app_norm = approver
-            .trim()
-            .trim_start_matches('@')
-            .to_ascii_lowercase();
+        let app_norm = approver.trim().trim_start_matches('@').to_ascii_lowercase();
         if app_norm.is_empty() || (!trig_norm.is_empty() && app_norm == trig_norm) {
             findings.push(AiReviewFinding {
                 role: ReviewerRole::Security,
@@ -930,7 +930,11 @@ fn build_council_review_from_findings(
                 }
             }
         } else {
-            let titles: Vec<&str> = role_findings.iter().take(2).map(|f| f.title.as_str()).collect();
+            let titles: Vec<&str> = role_findings
+                .iter()
+                .take(2)
+                .map(|f| f.title.as_str())
+                .collect();
             if titles.is_empty() {
                 format!("Escalated to {:?} from prior council state", role_max)
             } else if role_findings.len() > 2 {

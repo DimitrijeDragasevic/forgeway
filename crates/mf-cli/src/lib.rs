@@ -1,19 +1,20 @@
-//! Unified Makefast v1.0 orchestrator merging all 16 workspace crates:
-//! - `mf-protocol` (shared `makefast.toml` & cross-subsystem contracts)
-//! - `mf-gate` (IaC blast-radius, SQL migration lint, asymmetric gate, Ed25519 DSSE receipts)
-//! - `mf-fork` (CoW directory/DB cloning, deterministic PII & secret masking)
-//! - `mf-replay` (L7 recording proxy, egress stubbing, Tri-Fork noise-calibrated proof)
-//! - `mf-browser` (stock `chrome-headless-shell` CDP controller & Twin-Fork `DeFlaker`)
-//! - `mf-forge-mcp` (SQLite WAL state store, GitHub PR single-comment adapter, `2026-07-28` MCP)
+//! Unified Makefast v1.0 orchestrator merging all 17 workspace crates:
+//! - `mf-protocol` (shared `makefast.toml` & cross-subsystem contracts across AWS, GCP & Azure)
+//! - `mf-gate` (IaC blast-radius, SQL migration governance, AI Review Council, Ed25519 DSSE & Change Log)
+//! - `mf-fork` (CoW directory/DB cloning, relational SQLite & deterministic PII/secret masking)
+//! - `mf-replay` (L7 recording proxy, egress stubbing, Tri-Fork & live SQLite migration lock proof)
+//! - `mf-browser` (supervised stock Headless Chrome CDP controller, pure-Rust PNG codec & Twin-Fork `DeFlaker`)
+//! - `mf-forge-mcp` (SQLite WAL state store, live GitHub/GitLab REST, Slack ChatOps & 16-tool `2026-07-28` MCP)
 //! - `mf-incident` (PagerDuty/Datadog/OTel alert parser, pre-incident snapshot selector, fix-prover)
-//! - `mf-control` (HTTP/SSE control plane, GitHub App webhooks, signed VPC job queue)
-//! - `mf-ui` (Air-gapped embedded Web Console + PWA & `ratatui` Terminal UI)
-//! - `mf-cloud` (OpenTofu AWS & GCP BYOC Fork-Pool, OIDC, managed K8s & Flux OCI generator)
-//! - `mf-runner` (GitHub Actions workflow runner, `${{ }}` evaluator, CoW step snapshots, SLSA v1.0)
-//! - `mf-agent` (Seatbelt/Bubblewrap sandbox, `GitInject` quarantine, PR-only guard, BYOK OTel GenAI)
+//! - `mf-control` (HTTP/SSE control plane, OpenAPI 3.1, OIDC JWT auth, signed audit log & VPC job queue)
+//! - `mf-ui` (Air-gapped interactive Web Console + PWA Web Push & `ratatui` Terminal UI)
+//! - `mf-cloud` (OpenTofu AWS, GCP & Azure BYOC Fork-Pool, OIDC, cross-cloud autoscaling & Flux OCI generator)
+//! - `mf-runner` (GitHub Actions workflow runner, deterministic record/replay bundles & SLSA v1.0)
+//! - `mf-agent` (live Seatbelt/Bubblewrap OS sandbox, autonomous remediation loop, `GitInject` & BYOK OTel GenAI)
 //! - `mf-worker` (Outbound-only VPC cluster daemon verifying Ed25519 `SignedJobEnvelope`s)
-//! - `mf-drift` (Brownfield cloud drift detector, `0-diff` OpenTofu importer, stack catalogue & CEL policy)
-//! - `mf-rollout` (Canary SLO `provider.web`, bisecting Merge Queue, cross-language TIA & FOCUS 1.2 FinOps)
+//! - `mf-drift` (AWS/GCP/Azure drift detector, `0-diff` OpenTofu importer, stack catalogue, CEL & Wasm check VM)
+//! - `mf-rollout` (Canary SLO `provider.web`, Merge Queue, cross-language TIA, Flaky Quarantine & FOCUS 1.2 FinOps)
+//! - `mf-telemetry` (OTLP Telemetry Gateway, Prometheus scraper, Perses dashboards, SLO alarms & AWS emulator)
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,7 +42,7 @@ use mf_protocol::{
     ProjectConfig, ProofBundleInput, ProofRunSummary, ProtocolError, ReplayPolicyConfig, RiskLevel,
     SignedAuditReceipt,
 };
-use mf_rollout::ReleaseFeedbackStore;
+use mf_rollout::{FlakyTestStore, ReleaseFeedbackStore};
 use mf_telemetry::{
     format_cli_alarm_banner, generate_service_observability, ActiveAlarm, AlarmEngine, AlarmStore,
     TelemetryStore,
@@ -62,6 +63,7 @@ pub struct MakefastEngine {
     telemetry_store: Arc<TelemetryStore>,
     alarm_store: Arc<AlarmStore>,
     audit_store: Arc<ActionAuditStore>,
+    flaky_store: Arc<FlakyTestStore>,
     push_registry: PushSubscriptionRegistry,
     job_queue: Arc<JobQueue>,
     signer: ReceiptSigner,
@@ -93,6 +95,7 @@ impl MakefastEngine {
         let telemetry_store = Arc::new(TelemetryStore::open(state_dir.join("telemetry.db"))?);
         let alarm_store = Arc::new(AlarmStore::open(state_dir.join("alarms.db"))?);
         let audit_store = Arc::new(ActionAuditStore::open(state_dir.join("audit.db"))?);
+        let flaky_store = Arc::new(FlakyTestStore::open(state_dir.join("flaky.db"))?);
         let push_registry = PushSubscriptionRegistry::new();
         let job_queue = Arc::new(JobQueue::open(state_dir.join("jobs.db"))?);
         let signer = load_or_create_signer(&state_dir.join("signing.seed"))?;
@@ -107,6 +110,7 @@ impl MakefastEngine {
             telemetry_store,
             alarm_store,
             audit_store,
+            flaky_store,
             push_registry,
             job_queue,
             signer,
@@ -241,8 +245,12 @@ impl MakefastEngine {
 
         let decision = evaluate_gate(&self.config, &bundle);
         let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
-        let comment_md =
-            render_pr_proof_comment_with_council(&bundle, &decision, Some(&receipt), Some(&council));
+        let comment_md = render_pr_proof_comment_with_council(
+            &bundle,
+            &decision,
+            Some(&receipt),
+            Some(&council),
+        );
 
         self.store
             .save_receipt(&receipt)
@@ -324,6 +332,10 @@ impl MakefastEngine {
 
     pub fn audit_store(&self) -> &Arc<ActionAuditStore> {
         &self.audit_store
+    }
+
+    pub fn flaky_store(&self) -> &Arc<FlakyTestStore> {
+        &self.flaky_store
     }
 
     pub fn push_registry(&self) -> &PushSubscriptionRegistry {
@@ -576,7 +588,10 @@ impl InteractiveConsoleHandler for MakefastEngine {
         Ok(removed)
     }
 
-    fn register_push_subscription(&self, sub: PushSubscriptionRequest) -> Result<(), ProtocolError> {
+    fn register_push_subscription(
+        &self,
+        sub: PushSubscriptionRequest,
+    ) -> Result<(), ProtocolError> {
         let count = self.push_registry.upsert(sub.clone());
         let _ = self.record_audit(
             AuditSurface::Console,
@@ -724,6 +739,8 @@ pub fn detect_and_build_config(
                         cloud = Some(CloudProvider::Aws);
                     } else if tf_body.contains("google_") {
                         cloud = Some(CloudProvider::Gcp);
+                    } else if tf_body.contains("azurerm_") {
+                        cloud = Some(CloudProvider::Azure);
                     }
                 }
             }

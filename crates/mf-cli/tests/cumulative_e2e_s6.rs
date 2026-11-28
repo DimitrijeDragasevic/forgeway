@@ -244,12 +244,8 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
     // =========================================================================
     // 1. S1 (`mf-telemetry`): Ingest failing OTLP spans -> trigger Firing alarm
     // =========================================================================
-    let obs_bundle = generate_service_observability(
-        engine.config(),
-        &["checkout-api".to_string()],
-        0.99,
-        250.0,
-    );
+    let obs_bundle =
+        generate_service_observability(engine.config(), &["checkout-api".to_string()], 0.99, 250.0);
     assert!(!obs_bundle.dashboards.is_empty());
     let alarm_engine = Arc::new(AlarmEngine::with_rules(
         Arc::clone(engine.alarm_store()),
@@ -420,7 +416,11 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
     )
     .await
     .expect("run command inside OS sandbox");
-    assert!(sb_exec.succeeded(), "sandbox stderr: {}", sb_exec.stderr_utf8);
+    assert!(
+        sb_exec.succeeded(),
+        "sandbox stderr: {}",
+        sb_exec.stderr_utf8
+    );
     assert!(sb_exec.stdout_utf8.contains("PATCHED_OK"));
     assert_eq!(
         fs::read_to_string(fork_worktree.join("handler.py")).expect("read patched handler"),
@@ -434,9 +434,10 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
     )];
     let sql_lint_report = lint_sql_migrations(&mig_sql);
     let workload = vec!["SELECT cents FROM orders WHERE cents >= 1000;".to_string()];
-    let db_mig_proof = prove_sqlite_migrations_under_replay(&forked_db, &mig_sql, &workload, 200, 2)
-        .await
-        .expect("prove SQLite migrations under live reader workload");
+    let db_mig_proof =
+        prove_sqlite_migrations_under_replay(&forked_db, &mig_sql, &workload, 200, 2)
+            .await
+            .expect("prove SQLite migrations under live reader workload");
     assert!(db_mig_proof.db_lock_proof.passed);
 
     // =========================================================================
@@ -515,8 +516,14 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
     .expect("start interactive UI server");
 
     // Missing Bearer token -> 401
-    let (unauth_ui_status, _) =
-        raw_http_request(ui_handle.local_addr(), "GET", "/api/extended-snapshot", &[], &[]).await;
+    let (unauth_ui_status, _) = raw_http_request(
+        ui_handle.local_addr(),
+        "GET",
+        "/api/extended-snapshot",
+        &[],
+        &[],
+    )
+    .await;
     assert_eq!(unauth_ui_status, 401);
 
     // Cross-origin CSRF attempt -> 403
@@ -872,17 +879,15 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
         .await
         .expect("publish GitHub check run");
     assert_eq!(check_id, 880601);
-    assert!(
-        gh_adapter
-            .merge_pull_request_if_allowed(
-                "acme/checkout",
-                601,
-                "fix(checkout): guard discount divisor (#601)",
-                &decision,
-            )
-            .await
-            .expect("squash-merge PR #601")
-    );
+    assert!(gh_adapter
+        .merge_pull_request_if_allowed(
+            "acme/checkout",
+            601,
+            "fix(checkout): guard discount divisor (#601)",
+            &decision,
+        )
+        .await
+        .expect("squash-merge PR #601"));
     assert_eq!(gh_calls.lock().expect("lock calls").len(), 4);
 
     // Verify `/api/v1/audit` rejects unauthenticated & `alg: none` JWTs, and serves signed entries for valid EdDSA JWT

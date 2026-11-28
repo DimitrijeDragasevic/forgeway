@@ -54,7 +54,9 @@ pub enum AgentError {
     #[error("invalid agent remediation plan: {0}")]
     InvalidRemediationPlan(String),
 
-    #[error("sandboxed verification failed (exit_code={exit_code:?}, timed_out={timed_out}): {stderr}")]
+    #[error(
+        "sandboxed verification failed (exit_code={exit_code:?}, timed_out={timed_out}): {stderr}"
+    )]
     VerificationFailed {
         exit_code: Option<i32>,
         timed_out: bool,

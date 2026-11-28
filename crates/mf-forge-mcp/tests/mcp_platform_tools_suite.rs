@@ -293,7 +293,10 @@ async fn bearer_authenticated_mcp_exposes_all_16_platform_tools_and_records_audi
     );
 
     let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let handle = server.start_http_server(bind).await.expect("start mcp http");
+    let handle = server
+        .start_http_server(bind)
+        .await
+        .expect("start mcp http");
     let addr = handle.local_addr();
 
     // 1. Missing or invalid Bearer token -> 401 Unauthorized
@@ -469,7 +472,10 @@ async fn bearer_authenticated_mcp_exposes_all_16_platform_tools_and_records_audi
     )
     .await;
     assert_eq!(ack_resp["result"]["isError"], false);
-    assert_eq!(ack_resp["result"]["structuredContent"]["state"], "acknowledged");
+    assert_eq!(
+        ack_resp["result"]["structuredContent"]["state"],
+        "acknowledged"
+    );
     assert_eq!(
         ack_resp["result"]["structuredContent"]["acknowledged_by"],
         "oncall-bob"
@@ -711,7 +717,9 @@ async fn bearer_authenticated_mcp_exposes_all_16_platform_tools_and_records_audi
     // 4. Verify tool audit observer captured all 12 tool invocations accurately
     let recorded = observed_calls.lock().unwrap().clone();
     assert_eq!(recorded.len(), 12);
-    assert!(recorded.iter().all(|ev| ev.succeeded && ev.error_message.is_none()));
+    assert!(recorded
+        .iter()
+        .all(|ev| ev.succeeded && ev.error_message.is_none()));
     let recorded_names: Vec<&str> = recorded.iter().map(|ev| ev.tool_name.as_str()).collect();
     assert_eq!(
         recorded_names,

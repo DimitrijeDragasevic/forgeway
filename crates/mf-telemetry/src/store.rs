@@ -581,7 +581,9 @@ impl TelemetryStore {
                 {
                     *failing_routes.entry(route.to_string()).or_insert(0) += 1;
                 } else if span.operation_name.starts_with('/') {
-                    *failing_routes.entry(span.operation_name.clone()).or_insert(0) += 1;
+                    *failing_routes
+                        .entry(span.operation_name.clone())
+                        .or_insert(0) += 1;
                 }
             }
         }

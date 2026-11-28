@@ -24,8 +24,7 @@ use mf_protocol::{
 };
 use mf_telemetry::{
     alarm_to_incident_alert, generate_service_observability, scrape_prometheus_endpoint,
-    AlarmEngine, AlarmState, AwsEmulatorServer, OncallSchedule, SpanRecord,
-    TelemetryGatewayServer,
+    AlarmEngine, AlarmState, AwsEmulatorServer, OncallSchedule, SpanRecord, TelemetryGatewayServer,
 };
 use tokio::net::TcpListener;
 
@@ -293,10 +292,7 @@ async fn cumulative_s1_telemetry_alarms_aws_emulator_and_incident_fork_repro() {
         firing_alarm.assigned_oncall.as_deref(),
         Some("@alice-oncall")
     );
-    assert_eq!(
-        firing_alarm.failing_route.as_deref(),
-        Some("/api/invoice")
-    );
+    assert_eq!(firing_alarm.failing_route.as_deref(), Some("/api/invoice"));
 
     // 5. Verify CLI `makefast status --json` prints valid JSON on stdout AND active-alarm warning on stderr!
     let status_out = Command::new(bin)

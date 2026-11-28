@@ -142,7 +142,10 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
     fn destroy_fork(&self, req: DestroyForkRequest) -> Result<bool, ProtocolError>;
 
     /// Optional hook notified whenever a PWA Web Push subscription is registered.
-    fn register_push_subscription(&self, _sub: PushSubscriptionRequest) -> Result<(), ProtocolError> {
+    fn register_push_subscription(
+        &self,
+        _sub: PushSubscriptionRequest,
+    ) -> Result<(), ProtocolError> {
         Ok(())
     }
 }
@@ -1601,7 +1604,10 @@ async fn handle_interactive_ui_request(
 
     match (method, path.as_str()) {
         (Method::GET, "/api/snapshot") => {
-            if !verify_bearer_header(expected_token.as_deref(), req.headers().get(header::AUTHORIZATION)) {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
                 return json_error_response(
                     StatusCode::UNAUTHORIZED,
                     "missing or invalid bearer token",
@@ -1620,7 +1626,10 @@ async fn handle_interactive_ui_request(
             }
         }
         (Method::GET, "/api/extended-snapshot") => {
-            if !verify_bearer_header(expected_token.as_deref(), req.headers().get(header::AUTHORIZATION)) {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
                 return json_error_response(
                     StatusCode::UNAUTHORIZED,
                     "missing or invalid bearer token",
@@ -1659,7 +1668,10 @@ async fn handle_interactive_ui_request(
                 }
             }
 
-            if !verify_bearer_header(expected_token.as_deref(), req.headers().get(header::AUTHORIZATION)) {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
                 return json_error_response(
                     StatusCode::UNAUTHORIZED,
                     "missing or invalid bearer token",
@@ -1727,8 +1739,7 @@ async fn handle_interactive_ui_request(
                     let meta_sha = parsed.commit_sha.clone();
                     let meta_actor = parsed.actor.clone();
                     let meta_approved = parsed.approved;
-                    let res =
-                        tokio::task::spawn_blocking(move || handler.approve_pr(parsed)).await;
+                    let res = tokio::task::spawn_blocking(move || handler.approve_pr(parsed)).await;
                     match res {
                         Ok(Ok(detail)) => serialize_json_response(&json!({
                             "recorded": true,

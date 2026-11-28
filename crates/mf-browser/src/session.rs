@@ -629,9 +629,7 @@ pub fn export_playwright_test_ts(session: &RecordedBrowserSession) -> String {
                 ));
             }
             BrowserSessionStep::Evaluate { expression } => {
-                out.push_str(&format!(
-                    "  await page.evaluate(() => ({expression}));\n"
-                ));
+                out.push_str(&format!("  await page.evaluate(() => ({expression}));\n"));
             }
             BrowserSessionStep::AssertText {
                 selector,

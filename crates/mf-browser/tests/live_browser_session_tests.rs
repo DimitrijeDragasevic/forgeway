@@ -185,7 +185,11 @@ fn encode_custom_filtered_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<
     ihdr[4..8].copy_from_slice(&height.to_be_bytes());
     ihdr[8] = 8;
     ihdr[9] = 6;
-    for (ctype, cdata) in [(b"IHDR", &ihdr[..]), (b"IDAT", &zlib[..]), (b"IEND", &[][..])] {
+    for (ctype, cdata) in [
+        (b"IHDR", &ihdr[..]),
+        (b"IDAT", &zlib[..]),
+        (b"IEND", &[][..]),
+    ] {
         png.extend_from_slice(&(cdata.len() as u32).to_be_bytes());
         png.extend_from_slice(ctype);
         png.extend_from_slice(cdata);
@@ -300,14 +304,7 @@ fn mode5_ordered_network_replayer_decouples_lanes_paces_5ms_and_exports_playwrig
     // Record `/static/hero.png` (RendererAsset) BEFORE `/api/quote` (ParserOrScript)
     // to prove Mode-5 two-lane independence: `/api/quote` must NOT block behind `/static/hero.png`!
     let entries = vec![
-        RecordedNetworkEntry::new(
-            "/favicon.ico",
-            "GET",
-            "image",
-            204,
-            "image/x-icon",
-            "",
-        ),
+        RecordedNetworkEntry::new("/favicon.ico", "GET", "image", 204, "image/x-icon", ""),
         RecordedNetworkEntry::new(
             "/static/hero.png",
             "GET",
@@ -377,9 +374,11 @@ fn mode5_ordered_network_replayer_decouples_lanes_paces_5ms_and_exports_playwrig
 
     // 4. In-order `RendererAsset` (`/static/hero.png`), `ParserOrScript` (`/api/checkout`),
     //    and `RendererAsset` (`/fonts/ui.woff2`) dequeue cleanly with 5 ms pacing!
-    let NetworkReplayMatch::Matched(r2) =
-        replayer.dequeue_matching("GET", "http://127.0.0.1:4000/static/hero.png", Some("image"))
-    else {
+    let NetworkReplayMatch::Matched(r2) = replayer.dequeue_matching(
+        "GET",
+        "http://127.0.0.1:4000/static/hero.png",
+        Some("image"),
+    ) else {
         panic!("expected hero.png match");
     };
     assert_eq!(r2.pacing_delay_ms, 5);
@@ -599,8 +598,9 @@ impl LocalTestHttpServer {
 
 #[tokio::test]
 async fn live_headless_chrome_replays_user_session_decodes_png_rgba_and_proves_ui_regressions() {
-    let chrome_bin = discover_chromium_binary(None)
-        .expect("discover_chromium_binary(None) must locate installed Chrome/Chromium on this host");
+    let chrome_bin = discover_chromium_binary(None).expect(
+        "discover_chromium_binary(None) must locate installed Chrome/Chromium on this host",
+    );
     assert!(
         chrome_bin.exists(),
         "discovered binary '{}' must exist",

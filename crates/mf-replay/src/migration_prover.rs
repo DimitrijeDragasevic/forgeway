@@ -115,57 +115,59 @@ pub async fn prove_sqlite_migrations_under_replay(
         let executed = Arc::clone(&reader_queries_counter);
         let barrier = Arc::clone(&start_barrier);
 
-        reader_handles.push(tokio::task::spawn_blocking(move || -> Result<(), ReplayError> {
-            let open_res = (|| -> Result<Connection, ReplayError> {
-                let conn = Connection::open_with_flags(
-                    &db_path,
-                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-                )?;
-                conn.execute_batch("PRAGMA query_only = ON;")?;
-                conn.busy_handler(Some(sqlite_reader_busy_callback))?;
-                Ok(conn)
-            })();
+        reader_handles.push(tokio::task::spawn_blocking(
+            move || -> Result<(), ReplayError> {
+                let open_res = (|| -> Result<Connection, ReplayError> {
+                    let conn = Connection::open_with_flags(
+                        &db_path,
+                        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    )?;
+                    conn.execute_batch("PRAGMA query_only = ON;")?;
+                    conn.busy_handler(Some(sqlite_reader_busy_callback))?;
+                    Ok(conn)
+                })();
 
-            barrier.wait();
-            let conn = open_res?;
+                barrier.wait();
+                let conn = open_res?;
 
-            let mut completed_one_pass = false;
-            while !stop.load(Ordering::Acquire) || !completed_one_pass {
-                for query in &queries {
-                    READER_LOCK_WAIT_NS.with(|c| c.set(0));
-                    let exec_res = execute_reader_probe(&conn, query);
-                    let lock_wait_ns = READER_LOCK_WAIT_NS.with(|c| c.get());
+                let mut completed_one_pass = false;
+                while !stop.load(Ordering::Acquire) || !completed_one_pass {
+                    for query in &queries {
+                        READER_LOCK_WAIT_NS.with(|c| c.set(0));
+                        let exec_res = execute_reader_probe(&conn, query);
+                        let lock_wait_ns = READER_LOCK_WAIT_NS.with(|c| c.get());
 
-                    match exec_res {
-                        Ok(()) => {
-                            executed.fetch_add(1, Ordering::Relaxed);
-                            if lock_wait_ns > 5_000_000 {
+                        match exec_res {
+                            Ok(()) => {
+                                executed.fetch_add(1, Ordering::Relaxed);
+                                if lock_wait_ns > 5_000_000 {
+                                    blocked.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                            Err(rusqlite::Error::SqliteFailure(ffi_err, _))
+                                if matches!(
+                                    ffi_err.code,
+                                    ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+                                ) =>
+                            {
                                 blocked.fetch_add(1, Ordering::Relaxed);
                             }
-                        }
-                        Err(rusqlite::Error::SqliteFailure(ffi_err, _))
-                            if matches!(
-                                ffi_err.code,
-                                ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
-                            ) =>
-                        {
-                            blocked.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Err(_) => {
-                            // Transient schema reload during concurrent DDL (`SQLITE_SCHEMA`)
-                            // is retried on the next loop pass; check if busy wait occurred.
-                            if lock_wait_ns > 5_000_000 {
-                                blocked.fetch_add(1, Ordering::Relaxed);
+                            Err(_) => {
+                                // Transient schema reload during concurrent DDL (`SQLITE_SCHEMA`)
+                                // is retried on the next loop pass; check if busy wait occurred.
+                                if lock_wait_ns > 5_000_000 {
+                                    blocked.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                         }
                     }
+                    completed_one_pass = true;
+                    std::thread::sleep(Duration::from_micros(250));
                 }
-                completed_one_pass = true;
-                std::thread::sleep(Duration::from_micros(250));
-            }
 
-            Ok(())
-        }));
+                Ok(())
+            },
+        ));
     }
 
     // 3. Apply migration_sql_files statement-by-statement on the writer connection
@@ -370,9 +372,8 @@ fn detect_plan_regressions(
             .cloned()
             .collect();
 
-        let coarse_regression = before.uses_index_search
-            && !before.has_full_table_scan
-            && after.has_full_table_scan;
+        let coarse_regression =
+            before.uses_index_search && !before.has_full_table_scan && after.has_full_table_scan;
 
         if !regressed_tables.is_empty() || coarse_regression {
             let reason = if !regressed_tables.is_empty() {

@@ -378,12 +378,18 @@ impl AwsEmulatorHandle {
     pub fn aws_env(&self) -> BTreeMap<String, String> {
         let mut env = BTreeMap::new();
         env.insert("AWS_ENDPOINT_URL".to_string(), self.base_url());
-        env.insert("AWS_ACCESS_KEY_ID".to_string(), "AKIAMakefastLocal000".to_string());
+        env.insert(
+            "AWS_ACCESS_KEY_ID".to_string(),
+            "AKIAMakefastLocal000".to_string(),
+        );
         env.insert(
             "AWS_SECRET_ACCESS_KEY".to_string(),
             "makefast-local-secret-access-key".to_string(),
         );
-        env.insert("AWS_DEFAULT_REGION".to_string(), AWS_LOCAL_REGION.to_string());
+        env.insert(
+            "AWS_DEFAULT_REGION".to_string(),
+            AWS_LOCAL_REGION.to_string(),
+        );
         env.insert("AWS_REGION".to_string(), AWS_LOCAL_REGION.to_string());
         env.insert("AWS_EC2_METADATA_DISABLED".to_string(), "true".to_string());
         env
@@ -492,7 +498,11 @@ fn handle_s3_request(
     if trimmed.is_empty() {
         if method == Method::GET {
             let Ok(guard) = server.lock_state() else {
-                return s3_error_xml(StatusCode::INTERNAL_SERVER_ERROR, "InternalError", "poisoned");
+                return s3_error_xml(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "InternalError",
+                    "poisoned",
+                );
             };
             let mut buckets_xml = String::new();
             for (name, b) in &guard.s3_buckets {
@@ -507,7 +517,11 @@ fn handle_s3_request(
             );
             return xml_response(StatusCode::OK, xml);
         }
-        return s3_error_xml(StatusCode::BAD_REQUEST, "InvalidBucketName", "missing bucket");
+        return s3_error_xml(
+            StatusCode::BAD_REQUEST,
+            "InvalidBucketName",
+            "missing bucket",
+        );
     }
 
     let (raw_bucket, raw_key_opt) = match trimmed.split_once('/') {
@@ -517,11 +531,19 @@ fn handle_s3_request(
     };
     let bucket_name = percent_decode(raw_bucket);
     if bucket_name.is_empty() {
-        return s3_error_xml(StatusCode::BAD_REQUEST, "InvalidBucketName", "empty bucket name");
+        return s3_error_xml(
+            StatusCode::BAD_REQUEST,
+            "InvalidBucketName",
+            "empty bucket name",
+        );
     }
 
     let Ok(mut guard) = server.lock_state() else {
-        return s3_error_xml(StatusCode::INTERNAL_SERVER_ERROR, "InternalError", "lock poisoned");
+        return s3_error_xml(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "InternalError",
+            "lock poisoned",
+        );
     };
 
     match (method, raw_key_opt) {
@@ -952,8 +974,8 @@ fn handle_sqs_query(
             else {
                 return sqs_error_xml(StatusCode::BAD_REQUEST, "MissingParameter", "QueueName");
             };
-            let is_fifo = q_name.ends_with(".fifo")
-                || has_sqs_query_attr(params, "FifoQueue", "true");
+            let is_fifo =
+                q_name.ends_with(".fifo") || has_sqs_query_attr(params, "FifoQueue", "true");
             let content_based_dedup =
                 has_sqs_query_attr(params, "ContentBasedDeduplication", "true");
 
@@ -1083,11 +1105,7 @@ fn handle_sqs_query(
                 return sqs_error_xml(StatusCode::BAD_REQUEST, "MissingParameter", "QueueUrl");
             };
             let Some(receipt) = params.get("ReceiptHandle") else {
-                return sqs_error_xml(
-                    StatusCode::BAD_REQUEST,
-                    "MissingParameter",
-                    "ReceiptHandle",
-                );
+                return sqs_error_xml(StatusCode::BAD_REQUEST, "MissingParameter", "ReceiptHandle");
             };
             match sqs_delete_message(&mut guard, &q_name, receipt) {
                 Ok(()) => xml_response(
@@ -1747,7 +1765,10 @@ fn extract_action_params(
     let is_form = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/x-www-form-urlencoded"));
+        .is_some_and(|ct| {
+            ct.to_ascii_lowercase()
+                .starts_with("application/x-www-form-urlencoded")
+        });
 
     if is_form || (!params.contains_key("Action") && body.starts_with(b"Action=")) {
         if let Ok(body_str) = std::str::from_utf8(body) {
@@ -1914,7 +1935,8 @@ pub(crate) fn md5_hex_digest(data: &[u8]) -> String {
         let mut m = [0u32; 16];
         for (i, word) in m.iter_mut().enumerate() {
             let off = i * 4;
-            *word = u32::from_le_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
+            *word =
+                u32::from_le_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
         }
 
         let mut a = a0;

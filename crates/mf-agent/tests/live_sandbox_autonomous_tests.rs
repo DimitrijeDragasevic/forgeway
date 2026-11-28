@@ -197,14 +197,18 @@ async fn spawn_mock_github_pulls_server() -> (SocketAddr, Arc<Mutex<Vec<Recorded
                                 Response::builder()
                                     .status(StatusCode::CREATED)
                                     .header(CONTENT_TYPE, "application/json")
-                                    .body(Full::new(Bytes::from(serde_json::to_vec(&resp).unwrap())))
+                                    .body(Full::new(Bytes::from(
+                                        serde_json::to_vec(&resp).unwrap(),
+                                    )))
                                     .unwrap(),
                             );
                         }
 
                         Ok(Response::builder()
                             .status(StatusCode::NOT_FOUND)
-                            .body(Full::new(Bytes::from_static(b"{\"message\":\"not found\"}")))
+                            .body(Full::new(Bytes::from_static(
+                                b"{\"message\":\"not found\"}",
+                            )))
                             .unwrap())
                     }
                 });
@@ -550,9 +554,10 @@ mode = "propose"
         fs::read_to_string(source_repo.join("app/pricing.py")).unwrap(),
         buggy_code
     );
-    let fork_pricing =
-        fs::read_to_string(std::path::Path::new(&propose_outcome.fork.fork_dir).join("app/pricing.py"))
-            .unwrap();
+    let fork_pricing = fs::read_to_string(
+        std::path::Path::new(&propose_outcome.fork.fork_dir).join("app/pricing.py"),
+    )
+    .unwrap();
     assert!(fork_pricing.contains("subtotal - discount"));
     if cfg!(target_os = "macos") {
         let ver = propose_outcome.verification.as_ref().expect("verification");
@@ -626,7 +631,10 @@ mode = "ask"
         assert_eq!(prs[0].path, "/repos/acme/checkout/pulls");
         assert_eq!(prs[0].head, "makefast/fix-pricing-discount");
         assert_eq!(prs[0].base, "main");
-        assert_eq!(prs[0].title, "fix(pricing): subtract discount from subtotal");
+        assert_eq!(
+            prs[0].title,
+            "fix(pricing): subtract discount from subtotal"
+        );
         assert!(prs[0].body.contains("app/pricing.py"));
     }
 

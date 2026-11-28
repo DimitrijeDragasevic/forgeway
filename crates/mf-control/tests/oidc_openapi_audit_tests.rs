@@ -299,15 +299,9 @@ async fn live_control_plane_openapi_3_1_oidc_jwt_auth_and_signed_audit_log() {
         .await
         .unwrap();
     assert_eq!(claim_resp.status(), StatusCode::OK);
-    let claimed_env: SignedJobEnvelope = serde_json::from_slice(
-        &claim_resp
-            .into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes(),
-    )
-    .unwrap();
+    let claimed_env: SignedJobEnvelope =
+        serde_json::from_slice(&claim_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
 
     let complete_resp = client
         .request(
@@ -425,10 +419,9 @@ async fn live_control_plane_openapi_3_1_oidc_jwt_auth_and_signed_audit_log() {
         .await
         .unwrap();
     assert_eq!(ok_resp.status(), StatusCode::OK);
-    let audit_body: AuditListResponse = serde_json::from_slice(
-        &ok_resp.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .expect("deserialize AuditListResponse");
+    let audit_body: AuditListResponse =
+        serde_json::from_slice(&ok_resp.into_body().collect().await.unwrap().to_bytes())
+            .expect("deserialize AuditListResponse");
 
     let principal = audit_body.principal.expect("authenticated principal");
     assert_eq!(principal.subject, "sec-auditor-1");

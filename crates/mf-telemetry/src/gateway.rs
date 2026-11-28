@@ -73,10 +73,7 @@ impl TelemetryGatewayServer {
 
     /// Constructs a gateway server writing into `store` and automatically evaluating
     /// `alarm_engine` whenever `/v1/traces` batches arrive.
-    pub fn with_alarm_engine(
-        store: Arc<TelemetryStore>,
-        alarm_engine: Arc<AlarmEngine>,
-    ) -> Self {
+    pub fn with_alarm_engine(store: Arc<TelemetryStore>, alarm_engine: Arc<AlarmEngine>) -> Self {
         Self {
             store,
             alarm_engine: Some(alarm_engine),
@@ -240,8 +237,8 @@ async fn handle_gateway_request(
             };
             let store = Arc::clone(&server.store);
             let alarm_engine = server.alarm_engine.clone();
-            let outcome = tokio::task::spawn_blocking(
-                move || -> Result<(usize, usize), TelemetryError> {
+            let outcome =
+                tokio::task::spawn_blocking(move || -> Result<(usize, usize), TelemetryError> {
                     let count = store.insert_spans(&spans)?;
                     let active_alarms = if let Some(engine) = alarm_engine {
                         engine.evaluate_registered_rules(&store)?.len()
@@ -249,9 +246,8 @@ async fn handle_gateway_request(
                         0
                     };
                     Ok((count, active_alarms))
-                },
-            )
-            .await;
+                })
+                .await;
 
             match outcome {
                 Ok(Ok((ingested, active_alarms))) => json_response(
@@ -436,9 +432,8 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
         .map_err(|e| TelemetryError::InvalidPayload(format!("invalid traces JSON: {e}")))?;
 
     if root.is_array() {
-        return serde_json::from_value::<Vec<SpanRecord>>(root).map_err(|e| {
-            TelemetryError::InvalidPayload(format!("invalid SpanRecord array: {e}"))
-        });
+        return serde_json::from_value::<Vec<SpanRecord>>(root)
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid SpanRecord array: {e}")));
     }
 
     let Some(obj) = root.as_object() else {
@@ -448,9 +443,8 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
     };
 
     if let Some(spans_val) = obj.get("spans") {
-        return serde_json::from_value::<Vec<SpanRecord>>(spans_val.clone()).map_err(|e| {
-            TelemetryError::InvalidPayload(format!("invalid `spans` array: {e}"))
-        });
+        return serde_json::from_value::<Vec<SpanRecord>>(spans_val.clone())
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid `spans` array: {e}")));
     }
 
     let Some(resource_spans) = obj
@@ -499,10 +493,8 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                 let Some(span_obj) = span_val.as_object() else {
                     continue;
                 };
-                let trace_id = extract_str(span_obj, &["traceId", "trace_id"])
-                    .unwrap_or_default();
-                let span_id = extract_str(span_obj, &["spanId", "span_id"])
-                    .unwrap_or_default();
+                let trace_id = extract_str(span_obj, &["traceId", "trace_id"]).unwrap_or_default();
+                let span_id = extract_str(span_obj, &["spanId", "span_id"]).unwrap_or_default();
                 if trace_id.is_empty() || span_id.is_empty() {
                     return Err(TelemetryError::InvalidPayload(
                         "OTLP span missing `traceId` or `spanId`".to_string(),
@@ -517,13 +509,14 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                     attributes.insert(k, v);
                 }
 
-                let http_route = extract_str(span_obj, &["http_route", "httpRoute"]).or_else(|| {
-                    attributes
-                        .get("http.route")
-                        .or_else(|| attributes.get("url.path"))
-                        .or_else(|| attributes.get("http.target"))
-                        .cloned()
-                });
+                let http_route =
+                    extract_str(span_obj, &["http_route", "httpRoute"]).or_else(|| {
+                        attributes
+                            .get("http.route")
+                            .or_else(|| attributes.get("url.path"))
+                            .or_else(|| attributes.get("http.target"))
+                            .cloned()
+                    });
 
                 let status_code = extract_u16(span_obj, &["status_code", "statusCode"])
                     .or_else(|| {
@@ -534,7 +527,8 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                     })
                     .unwrap_or(0);
 
-                let start_ns = extract_u64(span_obj, &["startTimeUnixNano", "start_time_unix_nano"]);
+                let start_ns =
+                    extract_u64(span_obj, &["startTimeUnixNano", "start_time_unix_nano"]);
                 let end_ns = extract_u64(span_obj, &["endTimeUnixNano", "end_time_unix_nano"]);
                 let duration_ms = match (start_ns, end_ns) {
                     (Some(s), Some(e)) if e >= s => ((e - s) as f64) / 1_000_000.0,
@@ -605,9 +599,8 @@ pub fn parse_otlp_metrics_json(raw: &[u8]) -> Result<Vec<MetricPoint>, Telemetry
     };
 
     if let Some(metrics_val) = obj.get("metrics") {
-        return serde_json::from_value::<Vec<MetricPoint>>(metrics_val.clone()).map_err(|e| {
-            TelemetryError::InvalidPayload(format!("invalid `metrics` array: {e}"))
-        });
+        return serde_json::from_value::<Vec<MetricPoint>>(metrics_val.clone())
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid `metrics` array: {e}")));
     }
 
     let Some(resource_metrics) = obj
@@ -710,9 +703,8 @@ pub fn parse_otlp_logs_json(raw: &[u8]) -> Result<Vec<LogRecord>, TelemetryError
         .map_err(|e| TelemetryError::InvalidPayload(format!("invalid logs JSON: {e}")))?;
 
     if root.is_array() {
-        return serde_json::from_value::<Vec<LogRecord>>(root).map_err(|e| {
-            TelemetryError::InvalidPayload(format!("invalid LogRecord array: {e}"))
-        });
+        return serde_json::from_value::<Vec<LogRecord>>(root)
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid LogRecord array: {e}")));
     }
 
     let Some(obj) = root.as_object() else {
@@ -722,9 +714,8 @@ pub fn parse_otlp_logs_json(raw: &[u8]) -> Result<Vec<LogRecord>, TelemetryError
     };
 
     if let Some(logs_val) = obj.get("logs") {
-        return serde_json::from_value::<Vec<LogRecord>>(logs_val.clone()).map_err(|e| {
-            TelemetryError::InvalidPayload(format!("invalid `logs` array: {e}"))
-        });
+        return serde_json::from_value::<Vec<LogRecord>>(logs_val.clone())
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid `logs` array: {e}")));
     }
 
     let Some(resource_logs) = obj
