@@ -8,6 +8,7 @@ use mf_protocol::{sha256_hex, CloudGenerationPlan, CloudProvider, GeneratedFile}
 use serde::{Deserialize, Serialize};
 
 use crate::aws::{render_aws_files, DEFAULT_AWS_FORK_INSTANCE_TYPE};
+use crate::azure::{render_azure_files, DEFAULT_AZURE_FORK_INSTANCE_TYPE};
 use crate::flux::render_flux_oci_sync;
 use crate::gcp::{render_gcp_files, DEFAULT_GCP_FORK_INSTANCE_TYPE};
 use crate::validator::{
@@ -37,14 +38,15 @@ pub struct CloudUpOptions {
 }
 
 impl CloudUpOptions {
-    /// Returns the effective fork VM SKU, falling back to `i4i.xlarge` on AWS and
-    /// `c3-standard-4-lssd` on GCP.
+    /// Returns the effective fork VM SKU, falling back to `i4i.xlarge` on AWS,
+    /// `c3-standard-4-lssd` on GCP, and `Standard_L8s_v3` on Azure.
     pub fn resolved_fork_instance_type(&self) -> &str {
         match self.fork_instance_type.as_deref() {
             Some(sku) => sku,
             None => match self.provider {
                 CloudProvider::Aws => DEFAULT_AWS_FORK_INSTANCE_TYPE,
                 CloudProvider::Gcp => DEFAULT_GCP_FORK_INSTANCE_TYPE,
+                CloudProvider::Azure => DEFAULT_AZURE_FORK_INSTANCE_TYPE,
             },
         }
     }
@@ -70,18 +72,21 @@ pub fn estimate_base_monthly_usd(
     let instance_monthly = match provider {
         CloudProvider::Aws => estimate_aws_sku_monthly(instance_sku),
         CloudProvider::Gcp => estimate_gcp_sku_monthly(instance_sku),
+        CloudProvider::Azure => estimate_azure_sku_monthly(instance_sku),
     };
 
     let nat_monthly = match provider {
-        CloudProvider::Aws => 32.85, // AWS NAT Gateway ~$0.045/hr * 730h
-        CloudProvider::Gcp => 32.12, // Cloud NAT ~$0.044/hr * 730h
+        CloudProvider::Aws => 32.85,   // AWS NAT Gateway ~$0.045/hr * 730h
+        CloudProvider::Gcp => 32.12,   // Cloud NAT ~$0.044/hr * 730h
+        CloudProvider::Azure => 32.85, // Azure NAT Gateway Standard ~$0.045/hr * 730h
     };
 
-    // Managed EKS / GKE Standard control plane ($0.10/hr * 730h = $73.00/mo) + baseline node.
+    // Managed EKS / GKE / AKS Standard control plane ($0.10/hr * 730h = $73.00/mo) + baseline node.
     let k8s_monthly = if include_managed_k8s {
         match provider {
             CloudProvider::Aws => 73.00,
             CloudProvider::Gcp => 170.82, // GKE control plane ($73.00) + e2-standard-4 sys node ($97.82)
+            CloudProvider::Azure => 239.44, // AKS Standard tier ($73.00) + Standard_D4ds_v5 sys node ($166.44)
         }
     } else {
         0.0
@@ -139,7 +144,30 @@ fn estimate_gcp_sku_monthly(sku: &str) -> f64 {
     }
 }
 
-/// Generates a deterministic, validated `CloudGenerationPlan` for AWS or GCP.
+fn estimate_azure_sku_monthly(sku: &str) -> f64 {
+    match sku {
+        "Standard_L8s_v3" => 455.52,
+        "Standard_L16s_v3" => 911.04,
+        "Standard_L32s_v3" => 1822.08,
+        "Standard_L8as_v3" => 405.88,
+        "Standard_L16as_v3" => 811.76,
+        "Standard_D4ds_v5" => 166.44,
+        "Standard_D8ds_v5" => 332.88,
+        "Standard_D16ds_v5" => 665.76,
+        other => {
+            let stripped = other.strip_prefix("Standard_").unwrap_or(other);
+            let digits: String = stripped
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            let vcpus = digits.parse::<u32>().unwrap_or(8);
+            (vcpus as f64) * 56.94
+        }
+    }
+}
+
+/// Generates a deterministic, validated `CloudGenerationPlan` for AWS, GCP, or Azure.
 /// Automatically runs `validate_hcl_syntax_balance` on every `.tf` file and
 /// `validate_yaml_manifest` on every `.yaml` / `.yml` file before returning.
 pub fn generate_cloud_plan(opts: &CloudUpOptions) -> Result<CloudGenerationPlan, CloudError> {
@@ -148,6 +176,7 @@ pub fn generate_cloud_plan(opts: &CloudUpOptions) -> Result<CloudGenerationPlan,
     let mut raw_files = match opts.provider {
         CloudProvider::Aws => render_aws_files(opts),
         CloudProvider::Gcp => render_gcp_files(opts),
+        CloudProvider::Azure => render_azure_files(opts),
     };
 
     if opts.include_flux_gitops {

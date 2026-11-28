@@ -73,7 +73,8 @@ pub fn validate_region(region: &str) -> Result<(), CloudError> {
     Ok(())
 }
 
-/// Validates an optional machine/instance SKU (e.g. `i4i.xlarge` or `c3-standard-4-lssd`).
+/// Validates an optional machine/instance SKU (e.g. `i4i.xlarge`, `c3-standard-4-lssd`,
+/// or `Standard_L8s_v3`).
 pub fn validate_instance_type(instance_type: &str) -> Result<(), CloudError> {
     if instance_type.is_empty() || instance_type.len() > 64 {
         return Err(CloudError::InvalidInput {
@@ -84,22 +85,20 @@ pub fn validate_instance_type(instance_type: &str) -> Result<(), CloudError> {
     let bytes = instance_type.as_bytes();
     let first = bytes[0];
     let last = bytes[bytes.len() - 1];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit())
-        || !(last.is_ascii_lowercase() || last.is_ascii_digit())
-    {
+    if !first.is_ascii_alphanumeric() || !last.is_ascii_alphanumeric() {
         return Err(CloudError::InvalidInput {
             field: "fork_instance_type",
-            reason: "must start and end with [a-z0-9]".to_string(),
+            reason: "must start and end with [A-Za-z0-9]".to_string(),
         });
     }
     if instance_type.contains("..")
         || !bytes
             .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'.')
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'.' || *b == b'_')
     {
         return Err(CloudError::InvalidInput {
             field: "fork_instance_type",
-            reason: "must match [a-z0-9.-] without consecutive dots".to_string(),
+            reason: "must match [A-Za-z0-9._-] without consecutive dots".to_string(),
         });
     }
     Ok(())

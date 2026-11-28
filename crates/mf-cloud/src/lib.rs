@@ -1,14 +1,17 @@
-//! Phase 2 Subsystem 4: OpenTofu (`MPL-2.0`) AWS & GCP BYOC Fork-Pool,
-//! OIDC workload identity, managed K8s autoscaling, and Flux OCI generator.
+//! OpenTofu (`MPL-2.0`) AWS, GCP, and Azure BYOC Fork-Pool, OIDC workload identity,
+//! cross-cloud node autoscaling adapter, and Flux OCI GitOps generator.
 
 use mf_protocol::ProtocolError;
 
+pub mod autoscaling;
 pub mod aws;
+pub mod azure;
 pub mod flux;
 pub mod gcp;
 pub mod generator;
 pub mod validator;
 
+pub use autoscaling::{render_node_autoscaling_manifest, NodeAutoscalingSpec};
 pub use generator::{
     estimate_base_monthly_usd, generate_cloud_plan, write_cloud_plan, CloudUpOptions,
 };

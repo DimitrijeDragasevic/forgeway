@@ -22,7 +22,16 @@ pub struct CloudResourceSnapshot {
 /// Read-only / provider-computed state fields that exist in `terraform.tfstate`
 /// `instances[].attributes` and should not trigger drift solely by being omitted
 /// from a live cloud inventory snapshot.
-const STATE_METADATA_KEYS: &[&str] = &["id", "arn", "self_link", "etag", "timeouts", "tags_all"];
+const STATE_METADATA_KEYS: &[&str] = &[
+    "id",
+    "arn",
+    "self_link",
+    "etag",
+    "timeouts",
+    "tags_all",
+    "provisioning_state",
+    "resource_guid",
+];
 
 /// Parses a raw brownfield cloud inventory JSON payload into normalized
 /// [`CloudResourceSnapshot`] records.
@@ -71,6 +80,16 @@ pub fn parse_cloud_inventory_json(
                 })?;
                 for (idx, asset) in arr.iter().enumerate() {
                     out.push(parse_gcp_asset_entry(asset, idx)?);
+                }
+            } else if let Some(arm_items) = obj.get("value").or_else(|| obj.get("data")) {
+                let arr = arm_items.as_array().ok_or_else(|| {
+                    DriftError::InvalidInventoryJson(
+                        "Azure Resource Graph / ARM `value`/`data` must be a JSON array"
+                            .to_string(),
+                    )
+                })?;
+                for (idx, entry) in arr.iter().enumerate() {
+                    out.push(parse_azure_arm_entry(entry, idx)?);
                 }
             } else if let Some(resources) = obj.get("resources") {
                 let arr = resources.as_array().ok_or_else(|| {
@@ -136,6 +155,11 @@ fn parse_inventory_array_item(
         return Ok(());
     }
 
+    if is_azure_arm_object(obj) {
+        out.push(parse_azure_arm_entry(item, idx)?);
+        return Ok(());
+    }
+
     if obj.contains_key("resource_type") && obj.contains_key("resource_id") {
         let snap: CloudResourceSnapshot = serde_json::from_value(item.clone()).map_err(|e| {
             DriftError::InvalidInventoryJson(format!("invalid snapshot at index #{idx}: {e}"))
@@ -145,7 +169,7 @@ fn parse_inventory_array_item(
     }
 
     Err(DriftError::InvalidInventoryJson(format!(
-        "inventory item #{idx} does not match Makefast, AWS Cloud Control, or GCP Cloud Asset shapes"
+        "inventory item #{idx} does not match Makefast, AWS Cloud Control, GCP Cloud Asset, or Azure ARM shapes"
     )))
 }
 
@@ -493,6 +517,201 @@ fn normalize_gcp_asset_name(raw_name: &str) -> String {
     raw_name.to_string()
 }
 
+fn is_azure_arm_object(obj: &Map<String, Value>) -> bool {
+    let has_arm_id = obj.get("id").and_then(Value::as_str).is_some_and(|s| {
+        s.trim_start()
+            .to_ascii_lowercase()
+            .starts_with("/subscriptions/")
+    });
+    let has_ms_type = obj.get("type").and_then(Value::as_str).is_some_and(|t| {
+        t.trim_start()
+            .to_ascii_lowercase()
+            .starts_with("microsoft.")
+    });
+    has_arm_id || has_ms_type
+}
+
+fn parse_azure_arm_entry(entry: &Value, idx: usize) -> Result<CloudResourceSnapshot, DriftError> {
+    let obj = entry.as_object().ok_or_else(|| {
+        DriftError::InvalidInventoryJson(format!("Azure ARM resource #{idx} must be a JSON object"))
+    })?;
+
+    let raw_type = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            DriftError::InvalidInventoryJson(format!("Azure ARM resource #{idx} missing `type`"))
+        })?;
+    let resource_type = normalize_azure_resource_type(raw_type);
+
+    let resource_id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            DriftError::InvalidInventoryJson(format!(
+                "Azure ARM resource #{idx} missing non-empty `id`"
+            ))
+        })?
+        .to_string();
+
+    let mut attributes = BTreeMap::new();
+    let mut suggested_name: Option<String> = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    if let Some(name_str) = &suggested_name {
+        attributes.insert("name".to_string(), Value::String(name_str.clone()));
+    }
+
+    if let Some(loc) = obj.get("location").and_then(Value::as_str) {
+        if !loc.trim().is_empty() {
+            attributes.insert(
+                "location".to_string(),
+                Value::String(loc.trim().to_string()),
+            );
+        }
+    }
+
+    if let Some(rg) = obj
+        .get("resourceGroup")
+        .or_else(|| obj.get("resource_group_name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        attributes.insert(
+            "resource_group_name".to_string(),
+            Value::String(rg.to_string()),
+        );
+    } else if let Some(rg) = extract_azure_resource_group(&resource_id) {
+        attributes.insert("resource_group_name".to_string(), Value::String(rg));
+    }
+
+    if let Some(tags) = obj.get("tags").and_then(Value::as_object) {
+        attributes.insert("tags".to_string(), Value::Object(tags.clone()));
+    }
+
+    if let Some(sku) = obj.get("sku") {
+        match sku {
+            Value::String(s) if !s.trim().is_empty() => {
+                attributes.insert("sku_name".to_string(), Value::String(s.trim().to_string()));
+            }
+            Value::Object(sku_map) => {
+                if let Some(sku_name) = sku_map.get("name").and_then(Value::as_str) {
+                    attributes.insert("sku_name".to_string(), Value::String(sku_name.to_string()));
+                }
+                if let Some(tier) = sku_map.get("tier").and_then(Value::as_str) {
+                    attributes.insert("sku_tier".to_string(), Value::String(tier.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+        for (k, v) in props {
+            let snake = to_snake_case(k);
+            if !matches!(
+                snake.as_str(),
+                "id" | "etag" | "provisioning_state" | "resource_guid"
+            ) && !snake.is_empty()
+            {
+                attributes.insert(snake, normalize_nested_keys(v));
+            }
+        }
+    }
+
+    if suggested_name.is_none() {
+        if let Some(tail) = resource_id.rsplit('/').next().filter(|s| !s.is_empty()) {
+            suggested_name = Some(tail.to_string());
+        }
+    }
+
+    Ok(CloudResourceSnapshot {
+        resource_type,
+        resource_id,
+        suggested_name,
+        attributes,
+    })
+}
+
+fn extract_azure_resource_group(arm_id: &str) -> Option<String> {
+    let segs: Vec<&str> = arm_id.split('/').collect();
+    for pair in segs.windows(2) {
+        if pair[0].eq_ignore_ascii_case("resourceGroups") && !pair[1].is_empty() {
+            return Some(pair[1].to_string());
+        }
+    }
+    None
+}
+
+/// Converts Azure Resource Manager (`Microsoft.<Provider>/<resourceType>`) type strings
+/// into OpenTofu `azurerm_*` resource types while preserving already normalized `azurerm_*` names.
+pub fn normalize_azure_resource_type(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.contains('/') {
+        return trimmed.to_string();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "microsoft.storage/storageaccounts" => return "azurerm_storage_account".to_string(),
+        "microsoft.network/virtualnetworks" => return "azurerm_virtual_network".to_string(),
+        "microsoft.network/virtualnetworks/subnets" => return "azurerm_subnet".to_string(),
+        "microsoft.network/networksecuritygroups" => {
+            return "azurerm_network_security_group".to_string()
+        }
+        "microsoft.network/natgateways" => return "azurerm_nat_gateway".to_string(),
+        "microsoft.network/publicipaddresses" => return "azurerm_public_ip".to_string(),
+        "microsoft.network/loadbalancers" => return "azurerm_lb".to_string(),
+        "microsoft.containerservice/managedclusters" => {
+            return "azurerm_kubernetes_cluster".to_string()
+        }
+        "microsoft.compute/virtualmachines" => return "azurerm_linux_virtual_machine".to_string(),
+        "microsoft.compute/virtualmachinescalesets" => {
+            return "azurerm_linux_virtual_machine_scale_set".to_string()
+        }
+        "microsoft.compute/disks" => return "azurerm_managed_disk".to_string(),
+        "microsoft.sql/servers" => return "azurerm_mssql_server".to_string(),
+        "microsoft.sql/servers/databases" => return "azurerm_mssql_database".to_string(),
+        "microsoft.dbforpostgresql/flexibleservers" => {
+            return "azurerm_postgresql_flexible_server".to_string()
+        }
+        "microsoft.managedidentity/userassignedidentities" => {
+            return "azurerm_user_assigned_identity".to_string()
+        }
+        "microsoft.keyvault/vaults" => return "azurerm_key_vault".to_string(),
+        "microsoft.containerregistry/registries" => {
+            return "azurerm_container_registry".to_string()
+        }
+        _ => {}
+    }
+
+    if let Some((provider_ns, kind_path)) = trimmed.split_once('/') {
+        let svc_raw = provider_ns
+            .strip_prefix("Microsoft.")
+            .or_else(|| provider_ns.strip_prefix("microsoft."))
+            .unwrap_or(provider_ns);
+        let svc = to_snake_case(svc_raw);
+        let last_kind = kind_path.rsplit('/').next().unwrap_or(kind_path);
+        let singular = last_kind
+            .strip_suffix("ies")
+            .map(|stem| format!("{stem}y"))
+            .or_else(|| last_kind.strip_suffix('s').map(ToOwned::to_owned))
+            .unwrap_or_else(|| last_kind.to_string());
+        let kind_snake = to_snake_case(&singular);
+        return format!("azurerm_{svc}_{kind_snake}");
+    }
+
+    to_snake_case(trimmed)
+}
+
 fn to_snake_case(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len() + 4);
@@ -805,9 +1024,18 @@ pub fn detect_drift_and_generate_imports(
                 });
             }
         } else {
-            let base_name = sanitize_hcl_identifier(
-                snap.suggested_name.as_deref().unwrap_or(&snap.resource_id),
-            );
+            let inferred_name = snap.suggested_name.as_deref().unwrap_or_else(|| {
+                if snap.resource_id.starts_with("/subscriptions/") {
+                    snap.resource_id
+                        .rsplit('/')
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&snap.resource_id)
+                } else {
+                    &snap.resource_id
+                }
+            });
+            let base_name = sanitize_hcl_identifier(inferred_name);
             let safe_name =
                 allocate_unique_hcl_name(&snap.resource_type, &base_name, &mut used_addresses);
             let address = format!("{}.{safe_name}", snap.resource_type);

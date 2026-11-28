@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use mf_protocol::{now_utc_rfc3339, FocusCostSummary, RiskLevel};
+use mf_protocol::{now_utc_rfc3339, CloudProvider, FocusCostSummary, RiskLevel};
 use rusqlite::{params, Connection};
 
 use crate::error::RolloutError;
@@ -213,7 +213,8 @@ fn normalize_file_path(raw: &str) -> String {
 
 /// Parses a **FinOps FOCUS 1.2** CSV billing export (RFC 4180 quoted fields supported;
 /// columns `ProviderName`, `ServiceName`, `BilledCost`, `EffectiveCost`, `ResourceId`,
-/// `RegionId`) across AWS and GCP into a unified [`FocusCostSummary`].
+/// `RegionId`) across AWS, GCP, and Microsoft Azure (`"Microsoft"` / `"Azure"`) into a
+/// unified [`FocusCostSummary`].
 pub fn ingest_focus_1_2_csv(csv_text: &str) -> Result<FocusCostSummary, RolloutError> {
     let trimmed_bom = csv_text.strip_prefix('\u{feff}').unwrap_or(csv_text);
     let rows = parse_rfc4180_csv(trimmed_bom)?;
@@ -311,6 +312,31 @@ pub fn ingest_focus_1_2_csv(csv_text: &str) -> Result<FocusCostSummary, RolloutE
     }
 
     Ok(summary)
+}
+
+/// Maps a FinOps FOCUS 1.2 `ProviderName` string (including `"Microsoft"`, `"Azure"`,
+/// `"Microsoft Azure"`, `"AWS"`, `"Amazon Web Services"`, `"GCP"`, `"Google Cloud"`)
+/// to its canonical [`CloudProvider`].
+pub fn canonical_cloud_provider_from_focus(provider_name: &str) -> Option<CloudProvider> {
+    match provider_name.trim().to_ascii_lowercase().as_str() {
+        "aws" | "amazon" | "amazon web services" => Some(CloudProvider::Aws),
+        "gcp" | "google" | "google cloud" | "google cloud platform" => Some(CloudProvider::Gcp),
+        "microsoft" | "azure" | "microsoft azure" => Some(CloudProvider::Azure),
+        _ => None,
+    }
+}
+
+/// Aggregates effective USD spend in `summary` for `target_provider` across all FOCUS 1.2
+/// `ProviderName` aliases (for example, summing `"Microsoft"` and `"Azure"` for [`CloudProvider::Azure`]).
+pub fn provider_spend_usd(summary: &FocusCostSummary, target_provider: CloudProvider) -> f64 {
+    summary
+        .by_provider_usd
+        .iter()
+        .filter(|(raw_name, _)| {
+            canonical_cloud_provider_from_focus(raw_name) == Some(target_provider)
+        })
+        .map(|(_, &usd)| usd)
+        .sum()
 }
 
 fn find_column_idx(header: &[String], col_name: &str) -> Result<usize, RolloutError> {
