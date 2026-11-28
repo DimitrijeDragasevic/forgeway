@@ -45,6 +45,7 @@ arm
 arms
 as
 at
+attempt
 attempts
 autovacuum
 available
@@ -369,6 +370,7 @@ late
 layer
 layers
 leads
+leaking
 least
 leave
 leaves
@@ -630,6 +632,7 @@ requested
 requests
 reserved
 reset
+resets
 resident
 resolver
 resource
@@ -643,6 +646,7 @@ restores
 results
 resumes
 retransmitting
+retried
 retries
 returns
 reused

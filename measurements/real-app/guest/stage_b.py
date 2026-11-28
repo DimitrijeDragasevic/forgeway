@@ -245,7 +245,7 @@ NO_KVM = ("the machine has no /dev/kvm", "test -c /dev/kvm")
 SOURCE_UNREAD = ("the source's database server did not answer", "psql: the no_maintenance read")
 # Where a query was not read (DbUnread's at, unread_where in the records).
 UNREAD_WHERE = {"maintenance": 1, "copy": 2, "write": 3, "fork": 4}
-FAULTS_B = ("copy_left", "copy_route_open", "microvm_left")
+FAULTS_B = ("copy_left", "copy_route_open", "microvm_left", "copy_db_stopped")
 _TOKEN = r"(?:[A-Z_]+|<copy>|<source>|=|file_copy_method|clone|copy)"
 PUBLIC_STATEMENT = re.compile(rf"{_TOKEN}(?: {_TOKEN})*")
 
@@ -335,6 +335,39 @@ def isolation(c1_before, c1_after, src_before, src_after, c2_before, c2_after, l
     ok = bool(changed) and not outside and not in_source and not in_other
     return ok, {"tables_written": len(changed), "tables_outside_login": len(outside),
                 "tables_changed_in_source": len(in_source), "tables_changed_in_other_copy": len(in_other)}
+
+
+def attempt_leaks(c1_before, c1_after, src_before, src_after, c2_before, c2_after, login_tables):
+    """One write attempt's own changes, its databases read just before and just after it:
+    the tables it changed in the first copy, those of them outside the tables logging in
+    writes, and every table that changed in the source and in the second copy. The
+    attempt leaked when any of the last three is not 0, whether it signed in or not."""
+    def changed(before, after):
+        return sorted(t for t in set(before) | set(after) if before.get(t) != after.get(t))
+    written = changed(c1_before, c1_after)
+    facts = {"tables_written": len(written),
+             "tables_outside_login": sum(1 for t in written if not table_in(t, login_tables)),
+             "tables_changed_in_source": len(changed(src_before, src_after)),
+             "tables_changed_in_other_copy": len(changed(c2_before, c2_after))}
+    return facts["tables_outside_login"] == 0 and facts["tables_changed_in_source"] == 0 \
+        and facts["tables_changed_in_other_copy"] == 0, facts
+
+
+# A write attempt's outcome (write_attempt's `outcome`).
+WRITTEN, STALE, FAILED = "written", "stale_connection", "failed"
+
+
+def stale_connection(restored_connections, restored_db_open, status, tables_written, probe_db_answered, db_resets):
+    """Whether a failed first write attempt failed on a connection the copy's restore
+    brought back dead, by evidence only, each fact read or the answer is no: the copy
+    restored at least one of the source's connections and holds none of their database
+    ends (its database was not restored with it); the failing step was answered with a
+    5xx (a request that failed has status -1); the attempt wrote no table in the copy; a
+    fresh connection from the copy reached its database (probe_db_answered 1); and the
+    copy's namespace sent at least one reset from the database's port meanwhile (db_resets,
+    -1 unread)."""
+    return (restored_connections >= 1 and restored_db_open == 0 and 500 <= status <= 599
+            and tables_written == 0 and probe_db_answered == 1 and db_resets >= 1)
 
 
 def leftovers(namespaces, entries, databases, procs, root_ns, app_uid, source_sid, images=(), source_ns=(),
@@ -1557,14 +1590,30 @@ def ss_pairs(text, port, pids=None):
     return out
 
 
-def fork_facts(source_before, source_after, copy_after, backends_before, backends_after):
+def db_end_pairs(text, port):
+    """The database ends of the connections in `ss -Htn state established` output whose
+    local port is port, each as its application end's (local, peer), so that they compare
+    with ss_pairs'."""
+    out = set()
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0].isdigit() and parts[2].rpartition(":")[2] == str(port):
+            out.add((parts[3], parts[2]))
+    return out
+
+
+def fork_facts(source_before, source_after, copy_after, backends_before, backends_after, db_side=None):
     """What the connections do across a fork of the running server (CRIU or a microVM
     snapshot): the source's connections to its database at the capture (each restored in
     the copy with the same addresses), how many of them are still open in the copy once it
-    answered and how many it opened anew, and how many connections and database backends
-    the source still has from before the capture."""
+    answered and how many it opened anew, how many have their database end open in the
+    copy (restored_db_open: db_side, the database ends' pairs as (local, peer) of the
+    application's side, when copy_after holds the application's ends; else copy_after,
+    which then holds the database's), and how many connections and database backends the
+    source still has from before the capture."""
     return {"restored_connections": len(source_before),
             "restored_still_open": len(source_before & copy_after),
+            "restored_db_open": len(source_before & (copy_after if db_side is None else db_side)),
             "new_connections": len(copy_after - source_before),
             "source_connections_kept": len(source_before & source_after),
             "source_backends_before": len(backends_before),
@@ -1618,6 +1667,32 @@ ROOT_NS = "/proc/1/ns/net"
 
 def netns(*args, check=True):
     return run(["bash", f"{HERE}/netns-b.sh", *args], capture=True, check=check)
+
+
+def stop_postmaster(datadir, wait_s=30.0):
+    """The fault test's stop of the database server of datadir: a fast shutdown of the
+    process its postmaster.pid names, waited for up to wait_s. Returns whether it ended."""
+    try:
+        with open(f"{datadir}/postmaster.pid") as f:
+            pid = int(f.readline())
+        os.kill(pid, signal.SIGINT)
+    except (OSError, ValueError):
+        note(traceback.format_exc())
+        return False
+    end = time.monotonic() + wait_s
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def resets_count(out):
+    """netns-b.sh resets's output as a count, -1 when it holds none."""
+    m = re.fullmatch(r"db_resets (\d+)\s*", out)
+    return int(m.group(1)) if m else -1
 
 
 def netns_list():
@@ -2276,6 +2351,10 @@ class Copy:
         self.handler = self.bound_kib = None   # a microVM copy's uffd handler and bound in the pool
         # A microVM copy's restore asked for (time.monotonic()) and where its console was then
         self.t_restore, self.console_at = None, 0
+        # When a restored copy's restore began (CRIU's or a microVM's), and of the source's
+        # connections it restored, how many, and how many have their database end open in
+        # the copy (fork_facts); a copy that was not restored restored none.
+        self.restored_at, self.restored_connections, self.restored_db_open = None, 0, 0
         self.fwds = []
         self.left = False
 
@@ -2298,7 +2377,7 @@ class StageB(mf.StageA):
         if mode == "quick":
             self.copy_max_kib["fc"] = None
         self.fault = fault
-        self.fault_route_done = self.fault_left_done = self.fault_vm_done = False
+        self.fault_route_done = self.fault_left_done = self.fault_vm_done = self.fault_db_done = False
         self.pairs = tuple(p for p in PAIRS if servers is None or p[0] in servers)
         self.t_start = time.monotonic()   # fork_group's times count from here
         self.live = []
@@ -3358,6 +3437,7 @@ class StageB(mf.StageA):
                                           f"{self.private}/server-{tag}.log")
                     c.server.start()
                 else:
+                    c.restored_at = t_db
                     made = self.criu_restore(c, img, f"{self.private}/server-{tag}.log")
                     c.server = made[0]
                 t_server = time.monotonic()
@@ -3384,9 +3464,10 @@ class StageB(mf.StageA):
             extra = {"capture_ms": round((t_capture - t0) * 1000, 1), "restore_ms": round((t_server - t_db) * 1000, 1),
                      "image_bytes": self.keep_criu_logs(img, tag)}
             shutil.rmtree(img, ignore_errors=True)
-            in_copy = ss_pairs(run(["ip", "netns", "exec", c.ns, "ss", "-Htn", "state", "established"],
-                                   capture=True, check=False).stdout, mf.PGPORT)
-            extra.update(fork_facts(before[0], self.src_pairs(src), in_copy, before[1], self.src_backends(src)))
+            listing = run(["ip", "netns", "exec", c.ns, "ss", "-Htn", "state", "established"],
+                          capture=True, check=False).stdout
+            extra.update(fork_facts(before[0], self.src_pairs(src), ss_pairs(listing, mf.PGPORT), before[1],
+                                    self.src_backends(src), db_side=db_end_pairs(listing, mf.PGPORT)))
         c.pg = copy_pg(c)
         return self.record_copy(c, src, where, res, base, t0, t_db, files_ms=round((t_files - t_capture) * 1000, 1),
                                 db_ms=db_ms, **extra)
@@ -3425,6 +3506,7 @@ class StageB(mf.StageA):
             c.handler = self.start_handler(c.ns, sock, f"{cdir}/vm.mem", f"{self.private}/uffd-{tag}.log")
             c.server.start()
             c.console_at, c.t_restore = console_size(c.server.console), time.monotonic()
+            c.restored_at = c.t_restore
             c.server.api("PUT", "/snapshot/load", {"snapshot_path": f"{cdir}/vm.state", "resume_vm": True,
                                                    "mem_backend": {"backend_type": "Uffd", "backend_path": sock}})
         except Exception:  # noqa: BLE001
@@ -3497,6 +3579,8 @@ class StageB(mf.StageA):
         does not answer within QUERY_S keeps the sample, with connections -1 and db_read
         0, and fails the check (unread_where copy)."""
         mem0, used0 = base
+        if "restored_connections" in timings:
+            c.restored_connections, c.restored_db_open = timings["restored_connections"], timings["restored_db_open"]
         page = {}
         if res["kept"]:
             page = {"page_ms": round((res["t"] - t0) * 1000, 1), "server_ms": round((res["t"] - t_db) * 1000, 1)}
@@ -3659,35 +3743,105 @@ class StageB(mf.StageA):
         return [int(r[0]) for r in rows]
 
     def write_test(self, src, c1, c2):
-        """A sign-in through c1, which writes, then where it wrote (write_isolated). A
-        sign-in whose request fails fails the check with sign_in_failed=1 and is recorded
-        with c1's state (session_failed); one answered with a wrong page is recorded with
-        c1's state too (failure_state); a database that fails a query or does not answer
-        within QUERY_S fails the check with db_read=0. Either way the pair goes on."""
+        """A sign-in through c1, which writes, then where it wrote (write_isolated), in
+        attempts (write_attempt). A first attempt that failed on a stale connection
+        (stale_connection) is retried once through c1, under the run's sign-in limit; any
+        other failed attempt, a failed retry, or an attempt that changed the source, the
+        second copy or a table outside those logging in writes, failed or not, fails the
+        check. The last attempt is then judged as one sign-in always was: the tables
+        changed in c1 since its fork are at least one, all written by logging in, and
+        none changed in the source or c2 (isolation). A database that fails a query or
+        does not answer within QUERY_S fails the check with db_read=0. Either way the
+        pair goes on."""
         where = {"server": c1.server_method, "method": c1.method, "rep": c1.rep}
         try:
             src_before = fingerprint(src.pg)
+            before = fingerprint(c1.pg), src_before, fingerprint(c2.pg)
         except DbUnread:
             return self.write_unread(where)
+        if self.fault == "copy_db_stopped" and not self.fault_db_done and c1.method in CLUSTER_METHODS:
+            # The fault: the first copy's own database server is stopped before the write.
+            self.fault_db_done = True
+            ended = stop_postmaster(c1.fork.datadir)
+            say(f"fault: a copy's database server is stopped before the write ({'ended' if ended else 'not ended'})")
+        attempts = []
+        while True:
+            a = self.write_attempt(c1, c2, src, where, len(attempts) + 1, before)
+            if a is None:
+                return self.write_unread(where)
+            attempts.append(a)
+            if a["outcome"] != STALE:
+                break
+            before = a["after"]
+        after = attempts[-1]["after"]
+        ok, facts = isolation(c1.fp, after[0], src_before, after[1], c2.fp, after[2], self.login_tables)
+        leaked = sum(1 for a in attempts if not a["clean"])
+        failed = [a for a in attempts if a["error"] is not None]
+        facts.update(attempts=len(attempts), stale_first=int(attempts[0]["outcome"] == STALE),
+                     attempts_leaking=leaked, sign_in_failed=int(bool(failed)))
+        if failed:
+            facts["error"] = failed[0]["error"]
+        ok = ok and not leaked and attempts[-1]["outcome"] == WRITTEN
+        self.check("write_isolated", ok, **where, **facts)
+        self.sample("isolation", **where, isolated=int(ok), **facts)
+
+    def write_attempt(self, c1, c2, src, where, n, before):
+        """Write attempt n: the sign-in through c1, with the resets c1's namespace sent
+        from the database's port meanwhile (db_resets), then the three databases read again
+        (attempt_leaks against before, read just before it). A sign-in whose request
+        fails is recorded with c1's state (session_failed), one answered with a wrong page
+        too (failure_state). Its outcome: written (every page right and a table written in
+        c1), stale_connection (a first attempt that stale_connection classifies) or
+        failed; its write_attempt sample. Returns its facts with the databases as read
+        after it (after), or None when a database could not be read."""
+        t0 = time.monotonic()
+        resets0 = self.db_resets(c1)
+        failure, error, step, status, state = None, None, "none", -1, None
         try:
             recs = self.write_sign_in(c1)
         except SessionFailed as e:
-            self.session_failed("write", {**where, "copy": c1.k}, e, self.copy_state(c1))
-            self.check("write_isolated", False, **where, sign_in_failed=1, error=e.facts["error"])
-            self.sample("isolation", **where, isolated=0, sign_in_failed=1)
-            return
-        for r in recs:
-            self.sample("sign_in_step", **where, copy=c1.k, during=DURING["write"], **step_record(r))
-        if not all(page_ok(r["status"], r["items"], r["expect_status"], r["expect_items"]) for r in recs):
-            self.sample("failure_state", **where, copy=c1.k, during=DURING["write"], **self.copy_state(c1))
+            recs, failure, error, step = None, e, e.facts["error"], e.facts["step"]
+        resets1 = self.db_resets(c1)
+        resets = resets1 - resets0 if resets0 >= 0 and resets1 >= 0 else -1
+        if failure is not None:
+            state = self.copy_state(c1)
+            self.session_failed("write", {**where, "copy": c1.k}, failure, state)
+        else:
+            for r in recs:
+                self.sample("sign_in_step", **where, copy=c1.k, during=DURING["write"], **step_record(r))
+            wrong = [r for r in recs if not page_ok(r["status"], r["items"], r["expect_status"], r["expect_items"])]
+            if wrong:
+                step, status = step_record(wrong[0])["step"] or "none", step_record(wrong[0])["status"]
+                state = self.copy_state(c1)
+                self.sample("failure_state", **where, copy=c1.k, during=DURING["write"], **state)
         time.sleep(0.3)
         try:
             after = fingerprint(c1.pg), fingerprint(src.pg), fingerprint(c2.pg)
         except DbUnread:
-            return self.write_unread(where)
-        ok, facts = isolation(c1.fp, after[0], src_before, after[1], c2.fp, after[2], self.login_tables)
-        self.check("write_isolated", ok, **where, **facts)
-        self.sample("isolation", **where, isolated=int(ok), sign_in_failed=0, **facts)
+            return None
+        clean, counts = attempt_leaks(before[0], after[0], before[1], after[1], before[2], after[2],
+                                      self.login_tables)
+        probe = state or PROBE_UNREAD
+        if state is None and counts["tables_written"] >= 1:
+            outcome = WRITTEN
+        elif n == 1 and stale_connection(c1.restored_connections, c1.restored_db_open, status,
+                                         counts["tables_written"], probe["probe_db_answered"], resets):
+            outcome = STALE
+        else:
+            outcome = FAILED
+        since = since_ms(t0, c1.restored_at)
+        self.sample("write_attempt", **where, copy=c1.k, attempt=n, outcome=outcome, step=step, status=status,
+                    since_restore_ms=-1 if since is None else round(since), db_resets=resets,
+                    restored_connections=c1.restored_connections, restored_db_open=c1.restored_db_open,
+                    probe_read=probe["probe_read"], probe_db_answered=probe["probe_db_answered"], **counts)
+        if outcome == STALE:
+            say(f"write attempt {n} failed on a stale connection; retried once")
+        return {"outcome": outcome, "clean": clean, "error": error, "after": after}
+
+    def db_resets(self, c):
+        """The resets copy c's namespace has sent from the database's port (netns-b.sh
+        resets), -1 when they cannot be read."""
+        return resets_count(netns("resets", c.ns, check=False).stdout or "")
 
     def write_sign_in(self, c1):
         """The write test's sign-in through c1 (logging in is the write); for a microVM
@@ -3981,13 +4135,18 @@ def summary_b(samples, checks, mode):
     iso = by["isolation"]
     out += ["", "## A write through one copy", "",
             "A login through the first copy, then the tables it changed are compared in the source and in the "
-            "second copy.", "",
-            "| server | database | write tests | isolated | sign-in failed | tables written in the copy (median) |",
-            "|---|---|---|---|---|---|"]
+            "second copy. A first attempt that failed on a stale connection is retried once through the same "
+            "copy; isolated counts the pairs whose every attempt changed nothing outside the copy and whose last "
+            "one wrote there.", "",
+            "| server | database | write tests | isolated | sign-in failed | stale first attempts "
+            "| tables written in the copy (median) |",
+            "|---|---|---|---|---|---|---|"]
     for sv, m, rows in pairs(iso):
         st = stats([s.get("tables_written") for s in rows])
+        first = sum(1 for s in rows if "attempts" in s)
         out.append(f"| {sv} | {m} | {len(rows)} | {sum(s['isolated'] for s in rows)} | "
-                   f"{sum(s.get('sign_in_failed', 0) for s in rows)} | {st['median'] if st else 'none'} |")
+                   f"{sum(s.get('sign_in_failed', 0) for s in rows)} | "
+                   f"{sum(s.get('stale_first', 0) for s in rows)} of {first} | {st['median'] if st else 'none'} |")
     failed = by["session_failure"]
     if failed:
         during = {v: k for k, v in DURING.items()}

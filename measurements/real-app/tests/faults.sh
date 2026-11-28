@@ -13,8 +13,10 @@
 #   tests/faults.sh --vm-b [CASE...]
 #                          also quick runs of stage B in mf-real-app-b, one per case:
 #                          copy-left (a copy left running), copy-route-open (a copy's route
-#                          left open), microvm-left (a microVM copy left running); with no
-#                          case named, all three and then the cases of --vm-reach. Each
+#                          left open), microvm-left (a microVM copy left running),
+#                          copy-db-stopped (a copy's own database server stopped before
+#                          its write); with no case named, all four and then the cases
+#                          of --vm-reach. Each
 #                          case takes 5 to 10 minutes, so a time-limited step runs one.
 #                          microvm-left needs MF_UFFD_HANDLER, as run.sh does for fc_both.
 #   tests/faults.sh --vm-reach
@@ -29,7 +31,7 @@ set -uo pipefail
 SLICE=$(cd "$(dirname "$0")/.." && pwd -P)
 # shellcheck source=../lib.sh
 . "$SLICE/lib.sh"
-VM_B_CASES=(copy-left copy-route-open microvm-left)
+VM_B_CASES=(copy-left copy-route-open microvm-left copy-db-stopped)
 # The cases --vm-b runs; any other argument is refused before a test runs.
 vm_b_cases=() vm_b_reach=0
 if [[ ${1:-} == --vm-b ]]; then
@@ -788,6 +790,10 @@ if [[ ${1:-} == --vm-b ]]; then
     result "$([[ $VM_RC == 1 ]] && echo 1 || echo 0)" "copy-left: the scrub removes what the copy left (run.sh exits 1, not 3)"
   fi
   vm_b copy-route-open && vm_fault copy-route-open copy_route_closed "$SLICE/sample/profile" MF_FAULT=copy_route_open
+  # A copy whose own database server is stopped before its write: its failed sign-in is
+  # not a stale connection (its database does not answer a fresh connection), so it is
+  # not retried and the run is rejected.
+  vm_b copy-db-stopped && vm_fault copy-db-stopped write_isolated "$SLICE/sample/profile" MF_FAULT=copy_db_stopped
 fi
 if vm_b microvm-left; then
   # A microVM copy left running, with fc_both's one pair only. Where the VM has no

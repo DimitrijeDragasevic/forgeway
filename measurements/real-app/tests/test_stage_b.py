@@ -244,6 +244,7 @@ class NetnsGuard(unittest.TestCase):
                   'esac\n',
             "nft": '#!/bin/bash\n'
                    'if [[ $1 == -f ]]; then cat > "$FAKE/$NS.loaded"; [[ ! -e $FAKE/no-load ]]; exit; fi\n'
+                   'if [[ "$*" == "list counter inet mfbresets db_resets" ]]; then cat "$FAKE/$NS.resets"; exit; fi\n'
                    '[[ "$*" == "-j list table inet mfbguard" && -f $FAKE/$NS.json ]] || exit 1\n'
                    'cat "$FAKE/$NS.json"\n',
             "timeout": '#!/bin/bash\nshift; exec "$@"\n',
@@ -269,6 +270,17 @@ class NetnsGuard(unittest.TestCase):
         guard = re.findall(r"^guard (.*)$", r.stdout, re.M)
         self.assertNotIn(": reached", r.stdout)
         return r.returncode, guard
+
+    def test_the_reset_count_is_the_counters_packets_and_unread_without_the_counter(self):
+        # write_attempt's evidence of a dead connection: nft's listing of the counter
+        env = {**os.environ, "PATH": self.d + os.pathsep + os.environ["PATH"], "FAKE": self.d}
+        script = os.path.join(SLICE, "guest", "netns-b.sh")
+        with open(os.path.join(self.d, "mfb1.resets"), "w") as f:
+            f.write("table inet mfbresets {\n\tcounter db_resets {\n\t\tpackets 3 bytes 120\n\t}\n}\n")
+        got = [subprocess.run(["bash", script, "resets", ns], capture_output=True, text=True, env=env).stdout
+               for ns in ("mfb1", "mfb2")]
+        self.assertEqual(got, ["db_resets 3\n", "db_resets \n"])
+        self.assertEqual([B.resets_count(x) for x in got + [""]], [3, -1, -1])   # "": the script did not run
 
     def test_a_rule_set_as_create_writes_it_passes(self):
         good = guard_listing()
@@ -2560,6 +2572,25 @@ class CriuCommands(unittest.TestCase):
             self.assertEqual(f.read(), "mount\n")
 
 
+class StopPostmaster(unittest.TestCase):
+    """The copy_db_stopped fault's stop of a copy's database server."""
+
+    def test_stopping_a_database_server_waits_for_the_process_its_pid_file_names(self):
+        d = tempfile.mkdtemp(prefix="mf-stage-b-pm.")
+        self.addCleanup(shutil.rmtree, d)
+        # a server process, reaped as soon as it ends (the postmaster is not stage B's child)
+        proc = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(proc.kill)
+        threading.Thread(target=proc.wait, daemon=True).start()
+        with open(f"{d}/postmaster.pid", "w") as f:
+            f.write(f"{proc.pid}\n{d}\n")
+        self.assertTrue(B.stop_postmaster(d, wait_s=10))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(proc.pid, 0)
+        with mock.patch.object(B, "note", lambda msg: None):
+            self.assertFalse(B.stop_postmaster(os.path.join(d, "absent")))
+
+
 class CriuConnections(unittest.TestCase):
     SS = ("0      0      127.0.0.1:41000   127.0.0.1:5432  users:((\"node\",pid=200,fd=21))\n"
           "0      0      127.0.0.1:41002   127.0.0.1:5432  users:((\"python3\",pid=300,fd=5))\n"
@@ -2579,9 +2610,21 @@ class CriuConnections(unittest.TestCase):
     def test_what_the_connections_do_across_the_fork(self):
         a, b, c = ("l:1", "p:5432"), ("l:2", "p:5432"), ("l:3", "p:5432")
         facts = B.fork_facts({a, b}, {a, c}, {b, c}, [10, 11], [11, 12])
-        self.assertEqual(facts, {"restored_connections": 2, "restored_still_open": 1, "new_connections": 1,
-                                 "source_connections_kept": 1, "source_backends_before": 2,
+        self.assertEqual(facts, {"restored_connections": 2, "restored_still_open": 1, "restored_db_open": 1,
+                                 "new_connections": 1, "source_connections_kept": 1, "source_backends_before": 2,
                                  "source_backends_kept": 1})
+
+    def test_a_criu_copy_counts_the_database_ends_of_its_restored_connections(self):
+        # ss's listing in the copy: the application's end of a (local port 40001, to 5432)
+        # and the database's end of b (local 5432, to port 40002); restored_still_open sees
+        # the application's ends, restored_db_open the database's only.
+        a, b = ("127.0.0.1:40001", "127.0.0.1:5432"), ("127.0.0.1:40002", "127.0.0.1:5432")
+        listing = ("0 0 127.0.0.1:40001 127.0.0.1:5432\n"
+                   "0 0 127.0.0.1:5432 127.0.0.1:40002\n"
+                   "0 0 127.0.0.1:8000 127.0.0.1:40003\n")
+        self.assertEqual(B.db_end_pairs(listing, 5432), {b})
+        facts = B.fork_facts({a, b}, set(), B.ss_pairs(listing, 5432), [], [], db_side=B.db_end_pairs(listing, 5432))
+        self.assertEqual((facts["restored_connections"], facts["restored_db_open"]), (2, 1))
 
     def test_the_first_process_of_a_namespace_is_found_by_its_inner_number(self):
         self.assertEqual(B.ns_init([(10, "Name:\tbash\nNSpid:\t10\n"), (12, "NSpid:\t12\t2\n"),
@@ -4330,7 +4373,7 @@ class TimedWaitDeadline(unittest.TestCase):
 STATE_LINE = "mfstate " + " ".join(f"{k}={i}" for i, k in enumerate(procstate.STATE_KEYS))
 PROBED = {**B.PROBE_UNREAD, "probe_read": 1, "probe_connected": 1, "probe_error": 1}
 # The strings a record of a failed session may hold, and the keys they may be under.
-STRING_KEYS = ("kind", "server", "method", "step")
+STRING_KEYS = ("kind", "server", "method", "step", "outcome")
 
 
 def unbounded_clients(tree):
@@ -4436,13 +4479,16 @@ class FailedSessions(unittest.TestCase):
 
     def setUp(self):
         self.clock, self.netns, self.probed, self.ran = Clock(), [], [], []
-        self.answers, self.timeouts = [200], []
+        # resets: the copy namespaces' reset counter (netns-b.sh resets), None for unread
+        self.answers, self.timeouts, self.resets = [200], [], None
 
         def run(cmd, **k):
             kind = ("procstate" if any(str(a).endswith("procstate.py") for a in cmd)
                     else "psql" if any(str(a).endswith("/psql") for a in cmd) else "other")
             self.ran.append((kind, k.get("timeout")))
             out = {"procstate": "a line of the kernel\n" + STATE_LINE + "\n", "psql": "3\t1\t1\t1\t0\t42\n"}.get(kind, "")
+            if any(str(a).endswith("netns-b.sh") for a in cmd) and "resets" in cmd:
+                out = "db_resets \n" if self.resets is None else f"db_resets {self.resets}\n"
             return types.SimpleNamespace(stdout=out, stderr="", returncode=0)
         self.run = run
 
@@ -4537,8 +4583,17 @@ class FailedSessions(unittest.TestCase):
         self.answers = [200, "hang"]   # the login answers, the next step never does
         st.write_test(st.sources["fc"], c1, c2)
         where = {"server": "fc", "method": "cpreflink", "rep": 1}
+        # the failed attempt is still checked for what it changed, and is not retried: no
+        # reset was counted, so it is not a stale connection
+        counts = {"tables_written": 0, "tables_outside_login": 0, "tables_changed_in_source": 0,
+                  "tables_changed_in_other_copy": 0}
+        facts = {**counts, "attempts": 1, "stale_first": 0, "attempts_leaking": 0, "sign_in_failed": 1, "error": 1}
         self.assertEqual([c for c in st.checks if c["check"] == "write_isolated"],
-                         [{"check": "write_isolated", "ok": False, **where, "sign_in_failed": 1, "error": 1}])
+                         [{"check": "write_isolated", "ok": False, **where, **facts}])
+        self.assertEqual(self.only(st, "write_attempt"),
+                         {"kind": "write_attempt", **where, "copy": 1, "attempt": 1, "outcome": B.FAILED, "step": "B",
+                          "status": -1, "since_restore_ms": -1, "db_resets": -1, "restored_connections": 0,
+                          "restored_db_open": 0, "probe_read": 1, "probe_db_answered": 0, **counts})
         self.assertEqual(self.only(st, "session_failure"),
                          {"kind": "session_failure", **where, "copy": 1, "during": B.DURING["write"], "step": "B",
                           "error": 1, "waited_ms": B.REQUEST_S * 1000, "answered": 1})
@@ -4552,12 +4607,13 @@ class FailedSessions(unittest.TestCase):
                           "db_sessions": 42, "probe_connected": 1, "probe_error": 1})
         self.assertEqual([state[f"namespace_{k}"] for k in procstate.STATE_KEYS], list(range(len(procstate.STATE_KEYS))))
         self.assertNotIn("guest_read", state)   # no console: not a microVM
-        self.assertEqual(self.only(st, "isolation"), {"kind": "isolation", **where, "isolated": 0, "sign_in_failed": 1})
+        self.assertEqual(self.only(st, "isolation"), {"kind": "isolation", **where, "isolated": 0, **facts})
         # the copy's state is read in its namespace, the database's activity in the machine's,
         # and the fresh connection from the copy's namespace last
         self.assertEqual(self.netns, [c1.ns, c1.ns, B.ROOT_NS, c1.ns])
         self.assertEqual(self.probed, [B.FC_HOST])
-        self.assertEqual(self.ran, [("procstate", 2 * B.PROBE_S), ("psql", 2 * B.PROBE_S + 2)])
+        self.assertEqual([r for r in self.ran if r[0] != "other"],
+                         [("procstate", 2 * B.PROBE_S), ("psql", 2 * B.PROBE_S + 2)])
         self.assertEqual(len(st.sign_ins), 1)
         self.assertCounted(st)
 
@@ -4701,6 +4757,156 @@ class FailedSessions(unittest.TestCase):
         self.assertEqual([s for s in st.samples if s["kind"] == "session_failure"], [])
         self.assertCounted(st)
 
+    # -- a write attempt on a stale connection
+
+    def restored_pair(self, restored=2, db_open=0, db_answers=True):
+        """A stage and a pair whose databases the test changes (self.dbs, by socket): c1
+        restored 3 s ago with `restored` of the source's connections, `db_open` of whose
+        database ends it holds; the namespaces' reset counter at 0; a fresh connection from
+        c1 reaches its database when db_answers."""
+        st, (c1, c2) = self.stage(), self.copies()
+        for c in (c1, c2):
+            c.pg = B.PgAt(f"/run/{c.name}", mf.DB)
+        c1.restored_at, c1.restored_connections, c1.restored_db_open = self.clock.t - 3.0, restored, db_open
+        self.dbs = {s: {"public.visits": (1, 1, 1), "public.items": (1, 1, 1)}
+                    for s in ("/run/fc", "/run/copy1", "/run/copy2")}
+        c1.fp, c2.fp = dict(self.dbs["/run/copy1"]), dict(self.dbs["/run/copy2"])
+        self.resets = 0
+        for name, value in (("fingerprint", lambda pg, only=None: dict(self.dbs[pg.sock])),
+                            ("probe_db", lambda host: {**PROBED, "probe_db_answered": int(db_answers)})):
+            p = mock.patch.object(B, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return st, c1, c2
+
+    def change(self, sock, table="public.visits"):
+        n = self.dbs[sock][table][0] + 1
+        self.dbs[sock][table] = (n, n, n)
+
+    def stale(self, *also):
+        """The login answered 500 on a dead connection: the namespace sends a reset, and
+        the databases in `also` change meanwhile."""
+        def answer():
+            self.resets += 1
+            for sock in also:
+                self.change(sock)
+            return 500
+        return answer
+
+    def written(self):
+        """The login answered and wrote its table in the first copy."""
+        def answer():
+            self.change("/run/copy1")
+            return 200
+        return answer
+
+    def attempts(self, st):
+        return [s for s in st.samples if s["kind"] == "write_attempt"]
+
+    def write_check(self, st):
+        return [c for c in st.checks if c["check"] == "write_isolated"]
+
+    def test_the_stale_connection_rule_refuses_when_any_one_condition_is_missing(self):
+        good = {"restored_connections": 2, "restored_db_open": 0, "status": 500, "tables_written": 0,
+                "probe_db_answered": 1, "db_resets": 1}
+        self.assertTrue(B.stale_connection(**good))
+        for label, change in (("cold: nothing restored", {"restored_connections": 0}),
+                              ("fc_both: the database restored with it", {"restored_db_open": 2}),
+                              ("a 4xx", {"status": 401}), ("a wrong 2xx page", {"status": 200}),
+                              ("a request error", {"status": -1}), ("unread evidence", {"db_resets": -1}),
+                              ("no reset", {"db_resets": 0}), ("a dead database", {"probe_db_answered": 0}),
+                              ("one table written", {"tables_written": 1})):
+            with self.subTest(label):
+                self.assertFalse(B.stale_connection(**{**good, **change}))
+
+    def test_a_stale_first_attempt_then_a_good_retry_passes_with_two_attempts(self):
+        st, c1, c2 = self.restored_pair()
+        self.answers = [self.stale(), 500, 500, self.written(), 200, 200]
+        st.write_test(st.sources["fc"], c1, c2)
+        where = {"server": "fc", "method": "cpreflink", "rep": 1}
+        self.assertEqual(self.write_check(st),
+                         [{"check": "write_isolated", "ok": True, **where, "tables_written": 1,
+                           "tables_outside_login": 0, "tables_changed_in_source": 0,
+                           "tables_changed_in_other_copy": 0, "attempts": 2, "stale_first": 1,
+                           "attempts_leaking": 0, "sign_in_failed": 0}])
+        first, retry = self.attempts(st)
+        self.assertEqual({k: first[k] for k in ("attempt", "outcome", "step", "status", "db_resets",
+                                                "restored_connections", "restored_db_open", "probe_db_answered",
+                                                "tables_written")},
+                         {"attempt": 1, "outcome": B.STALE, "step": "A", "status": 500, "db_resets": 1,
+                          "restored_connections": 2, "restored_db_open": 0, "probe_db_answered": 1,
+                          "tables_written": 0})
+        self.assertGreaterEqual(first["since_restore_ms"], 3000)
+        self.assertEqual((retry["attempt"], retry["outcome"], retry["tables_written"], retry["db_resets"]),
+                         (2, B.WRITTEN, 1, 0))
+        self.assertEqual(self.only(st, "isolation")["isolated"], 1)
+        self.assertCounted(st)
+
+    def test_a_stale_first_attempt_that_changed_the_source_fails_though_its_retry_wrote(self):
+        st, c1, c2 = self.restored_pair()
+        self.answers = [self.stale("/run/fc"), 500, 500, self.written(), 200, 200]
+        st.write_test(st.sources["fc"], c1, c2)
+        (check,) = self.write_check(st)
+        self.assertEqual((check["ok"], check["attempts"], check["attempts_leaking"], check["tables_changed_in_source"]),
+                         (False, 2, 1, 1))
+        self.assertEqual(self.attempts(st)[0]["tables_changed_in_source"], 1)
+
+    def test_a_failed_attempt_that_changed_the_second_copy_fails_and_is_not_retried(self):
+        st, c1, c2 = self.restored_pair(restored=0)
+        self.answers = [self.stale("/run/copy2"), 500, 500, self.written()]
+        st.write_test(st.sources["fc"], c1, c2)
+        (check,) = self.write_check(st)
+        self.assertEqual((check["ok"], check["attempts"], check["attempts_leaking"]), (False, 1, 1))
+        self.assertEqual([a["outcome"] for a in self.attempts(st)], [B.FAILED])
+
+    def test_a_stale_first_attempt_then_a_failed_retry_fails(self):
+        st, c1, c2 = self.restored_pair()
+        self.answers = [self.stale(), 500, 500, self.stale()]   # the retry fails the same way
+        st.write_test(st.sources["fc"], c1, c2)
+        (check,) = self.write_check(st)
+        self.assertEqual((check["ok"], check["attempts"], check["stale_first"]), (False, 2, 1))
+        self.assertEqual([a["outcome"] for a in self.attempts(st)], [B.STALE, B.FAILED])
+        self.assertEqual(self.only(st, "isolation")["isolated"], 0)
+
+    def test_a_failure_that_is_not_classified_is_not_retried(self):
+        for label, pair, answers in (("fc_both: its database restored with it", {"db_open": 2}, [self.stale()]),
+                                     ("cold: nothing restored", {"restored": 0}, [self.stale()]),
+                                     ("a dead database", {"db_answers": False}, [self.stale()]),
+                                     ("no answer", {}, [lambda: self.stale()() and "hang"])):
+            with self.subTest(label):
+                st, c1, c2 = self.restored_pair(**pair)
+                self.answers = answers + [self.written()]
+                st.write_test(st.sources["fc"], c1, c2)
+                self.assertEqual([a["outcome"] for a in self.attempts(st)], [B.FAILED])
+                self.assertEqual([c["ok"] for c in self.write_check(st)], [False])
+
+    def test_the_retry_keeps_the_runs_sign_ins_under_the_limit(self):
+        st, c1, c2 = self.restored_pair()
+        st.sign_ins.append(self.clock.t)   # a sign-in just before the write test
+        self.answers = [self.stale(), 500, 500, self.written(), 200, 200]
+        st.write_test(st.sources["fc"], c1, c2)
+        self.assertEqual(len(st.sign_ins), 3)
+        self.assertLess(B.most_in_window(st.sign_ins, B.SIGN_IN_LIMIT[1]), B.SIGN_IN_LIMIT[0])
+        self.assertEqual([c["ok"] for c in self.write_check(st)], [True])
+
+    def test_the_copy_db_stopped_fault_stops_the_first_cluster_copys_server_and_its_write_is_rejected(self):
+        stopped = []
+        for method, expect in (("dump", []), ("cpreflink", ["/d/copy1"]), ("snap", ["/d/copy1"])):
+            with self.subTest(method):
+                # its database no longer answers a fresh connection, so the failure is not stale
+                st, c1, c2 = self.restored_pair(db_answers=method == "dump")
+                st.fault, st.fault_db_done = "copy_db_stopped", method == "snap"   # snap: after the fault ran
+                c1.method, c1.fork = method, types.SimpleNamespace(datadir="/d/copy1")
+                self.answers = [self.stale(), 500, 500, self.written(), 200, 200]
+                with mock.patch.object(B, "stop_postmaster", lambda d: stopped.append(d) or True):
+                    st.write_test(st.sources["fc"], c1, c2)
+                self.assertEqual(stopped, expect)
+                if method == "cpreflink":
+                    self.assertTrue(st.fault_db_done)
+                    self.assertEqual([a["outcome"] for a in self.attempts(st)], [B.FAILED])
+                    self.assertEqual([c["ok"] for c in self.write_check(st)], [False])
+
+
     def test_a_source_whose_sign_in_gets_no_answer_fails_its_steps_with_its_state(self):
         st = self.stage()
         self.answers = [200, "hang"]
@@ -4739,9 +4945,11 @@ class FailedSessions(unittest.TestCase):
 
     def test_the_summary_counts_failed_sign_ins_and_lists_each_failed_session(self):
         lines = B.summary_b(summary_samples(), [], "full").splitlines()
-        # fc cpreflink: one write test isolated, one whose sign-in failed
-        self.assertIn("| fc | cpreflink | 2 | 1 | 1 | 1 |", lines)
-        self.assertIn("| cold | dump | 1 | 1 | 0 | 1 |", lines)
+        # fc cpreflink: one write test isolated, one whose sign-in failed, from before write
+        # tests were made in attempts; fc snap: isolated after a stale first attempt's retry
+        self.assertIn("| fc | cpreflink | 2 | 1 | 1 | 0 of 1 | 1 |", lines)
+        self.assertIn("| fc | snap | 1 | 1 | 0 | 1 of 1 | 1 |", lines)
+        self.assertIn("| cold | dump | 1 | 1 | 0 | 0 of 1 | 1 |", lines)
         self.assertIn("| fc_both | none | source | C | 1 | 30000 |", lines)
         self.assertIn("| fc | cpreflink | write | A | 3 | 12 |", lines)
 
@@ -5352,7 +5560,7 @@ def fact_sets():
     finally:
         shutil.rmtree(root)
     return (B.copy_route_facts(GOOD_NET, 0)[1], B.restored_route_facts(GOOD_NET, 0)[1], B.own_database({}, {}, [], 0)[1],
-            B.isolation({}, {}, {}, {}, {}, {}, [])[1], B.leftovers([], [], 0, [], 0, 0, 0),
+            B.isolation({}, {}, {}, {}, {}, {}, [])[1], B.attempt_leaks({}, {}, {}, {}, {}, {}, [])[1], B.leftovers([], [], 0, [], 0, 0, 0),
             B.fork_facts(set(), set(), set(), [], []), B.reflinked("btrfs", 0, 0)[1], B.own_drives([], "/", [])[1],
             B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1], B.buffers_facts(0, 0)[1],
             B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
@@ -5508,9 +5716,16 @@ def summary_samples():
             + [{"kind": "unavailable", "server": "criu", "method": "snap", "rep": 1, "copy": 1, "sqlstate": "none",
                 "reason": B.server_failure("criu", step)[0], "command": B.server_failure("criu", step)[1]}
                for step in ("dump", "restore")]
-            + [{"kind": "isolation", "server": sv, "method": m, "rep": 1, "isolated": 1, "tables_written": 1}
+            + [{"kind": "isolation", "server": sv, "method": m, "rep": 1, "isolated": 1, "tables_written": 1,
+                "attempts": 1 + int((sv, m) == ("fc", "snap")), "stale_first": int((sv, m) == ("fc", "snap")),
+                "attempts_leaking": 0, "sign_in_failed": 0}
                for sv, m in B.PAIRS]
             + [{"kind": "isolation", "server": "fc", "method": "cpreflink", "rep": 2, "isolated": 0, "sign_in_failed": 1}]
+            + [{"kind": "write_attempt", "server": "fc", "method": "snap", "rep": 1, "copy": 1, "attempt": n,
+                "outcome": outcome, "step": step, "status": status, "since_restore_ms": 2100 + n, "db_resets": resets,
+                "restored_connections": 2, "restored_db_open": 0, "probe_read": 1, "probe_db_answered": 1,
+                **B.attempt_leaks({}, {"a.t": n} if outcome == B.WRITTEN else {}, {}, {}, {}, {}, ["a.t"])[1]}
+               for n, outcome, step, status, resets in ((1, B.STALE, "A", 500, 2), (2, B.WRITTEN, "none", -1, 0))]
             + [{"kind": "session_failure", "server": "fc_both", "during": B.DURING["source"], "step": "C", "error": 1,
                 "waited_ms": 30000, "answered": 2, "vm_memavailable_mib": 3100},
                {"kind": "session_failure", "server": "fc", "method": "cpreflink", "rep": 2, "copy": 1,

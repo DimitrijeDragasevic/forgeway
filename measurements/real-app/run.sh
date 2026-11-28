@@ -37,7 +37,8 @@
 # Environment: MF_RUN_NAME names the run (default: date, time and process id); MF_FAULT,
 # for tests/faults.sh only (sample only; the run is never accepted): route_open leaves the
 # route open; in stage B, copy_left leaves a copy running, copy_route_open gives a copy
-# a route and microvm_left leaves a copy's microVM running; MF_CLEANUP_LIMIT, the seconds after which a command of the cleanup is
+# a route, microvm_left leaves a copy's microVM running and copy_db_stopped stops a
+# copy's own database server before its write; MF_CLEANUP_LIMIT, the seconds after which a command of the cleanup is
 # ended (default 300); MF_S1_REPO, for tests/fullrun.sh only, the repository stage B
 # reads slice 1's code from (default: this one).
 set -euo pipefail
@@ -176,7 +177,7 @@ fi
 
 FAULT=${MF_FAULT:-}
 if [[ -n $FAULT ]]; then
-  [[ $FAULT == route_open || ($STAGE == b && $FAULT =~ ^(copy_left|copy_route_open|microvm_left)$) ]] \
+  [[ $FAULT == route_open || ($STAGE == b && $FAULT =~ ^(copy_left|copy_route_open|microvm_left|copy_db_stopped)$) ]] \
     || die "unknown fault"
   [[ $NAME == sample ]] || die "faults run with the sample only"
   [[ -z $BOOT_DIAG && -z $RESTORE_DIAG ]] || die "faults do not run with --boot-diag or --restore-diag"

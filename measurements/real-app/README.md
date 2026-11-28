@@ -1287,7 +1287,8 @@ private list was filled.
   - the route left open (`route_closed_start`; `MF_FAULT=route_open`, which also
     removes the default routes so nothing leaves);
 - with `--vm-b`, quick runs of stage B in `mf-real-app-b`, each with one fault, all
-  three or only the cases named (`copy-left`, `copy-route-open`, `microvm-left`; any
+  four or only the cases named (`copy-left`, `copy-route-open`, `microvm-left`,
+  `copy-db-stopped`; any
   other name is refused before a test runs). A case takes 5 to 10 minutes, depending
   on what else the host runs, so a step with a time limit runs one case:
   - `copy-left`: a copy left running (`copies_cleaned`; `MF_FAULT=copy_left`), and the scrub at
@@ -1297,6 +1298,10 @@ private list was filled.
   - `microvm-left`: a copy's microVM left running (`copies_cleaned` counts it; `MF_FAULT=microvm_left`,
     run with `--servers fc_both`), and the scrub removes it (the run exits 1, not 3);
     skipped, with the reason, when the VM has no `/dev/kvm`;
+  - `copy-db-stopped`: the first copy's own database server (`snap` or `cpreflink`)
+    stopped before its write (`write_isolated`; `MF_FAULT=copy_db_stopped`): its
+    database answers no fresh connection, so the failed sign-in is not a stale
+    connection and is not retried;
 - with `--vm-reach`, and with `--vm-b` naming no case after its runs, the route probes given a way
   out (`guest/fault-reach.sh`, in `mf-real-app-b`). The way out leads to a stand-in for
   the outside, a namespace inside the VM that holds 1.1.1.1 and answers on port 443, so
@@ -1775,6 +1780,10 @@ the restore of the dump, the golden copy and the prepare hook. Then:
    output chain ending in the counted drop, and no verdict but accept and drop. A copy whose route is not closed ends the stage. A
    microVM's namespace has one more link, `tap0`, whose only other end is the
    microVM's fixed address; the rule set lets that address through and nothing else.
+   Beside it, in a table of its own (`mfbresets`) that drops nothing and that `check`
+   does not compare, a counter counts the TCP resets the namespace sends from the
+   database's port 5432 to the application, on loopback or at the microVM's address
+   (`netns-b.sh resets`, for the write test's evidence of a dead connection).
 3. **The fork.** Each copy is made by one server method and one database method:
    `cold`, `criu` and `fc` each with the six database methods below, and `fc_both`,
    whose database is in its microVM's snapshot (`in_vm`), and last `cold`, `criu` and
@@ -1827,11 +1836,26 @@ the restore of the dump, the golden copy and the prepare hook. Then:
    must equal the source's, except for the tables the profile lists as written by
    logging in, and the application must hold at least one connection to the copy's
    database (`copy_own_database`).
-6. **A write.** With two copies up, the session runs once more through the first. The
-   tables it changed must be among the tables logging in writes, at least one must
-   change, and none of them may change in the source or in the second copy
-   (`write_isolated`). A sign-in whose request fails fails the check
-   (`sign_in_failed` 1, with the error's number) and the phase goes on to the next pair.
+6. **A write.** With two copies up, the session runs once more through the first, in
+   attempts. The three databases are read just before and just after each attempt,
+   and an attempt that changed the source, the second copy, or a table of the first
+   copy outside those logging in writes fails the check, whether it signed in or not.
+   An attempt wrote when every page was right and at least one table of the first copy
+   changed. A first attempt that did not is a stale connection only when the evidence
+   says so, every fact read: the copy restored at least one of the source's
+   connections and holds none of their database ends (so neither `cold`, which
+   restores none, nor `fc_both`, whose database is restored with them), the failing
+   step was answered with a 5xx (not a request that failed, a 4xx or a wrong 2xx
+   page), it wrote no table in the copy, a fresh connection from the copy reached its
+   database (`probe_db_answered` 1), and the namespace sent at least one reset from
+   the database's port meanwhile. A stale first attempt is retried once through the
+   same copy, under the run's sign-in limit. Then the last attempt is judged as one
+   sign-in always was: the tables changed in the first copy since its fork must be
+   among the tables logging in writes, at least one must change, and none may change
+   in the source or in the second copy (`write_isolated`). Any other failed attempt,
+   or a failed retry, fails the check; a sign-in whose request failed with
+   `sign_in_failed` 1 and the error's number. Either way the phase goes on to the next
+   pair.
 7. **The source still serves.** After each method's copies, the profile's steps run
    against the source with its kept cookies, with no sign-in, and every step must pass
    (`source_still_serves`). A request that fails fails the check, and the copies are
@@ -2027,7 +2051,8 @@ isolation and the write test.
 - **What a CRIU copy reports.** Beside the times of any copy: the dump's and the
   restore's time, the images' size, and the connections: those the source held at the
   dump (each restored in the copy), those of them still open in the copy once it
-  answered, those it opened anew, those the source still has after the dump, and the
+  answered (the application's end), those whose database end is open in the copy
+  (`restored_db_open`), those it opened anew, those the source still has after the dump, and the
   source's database backends from before the dump that are still there after it.
   These show what the server's connections do after a restore and what the TCP repair
   of the dump does to the source, which keeps running with the same connections.
@@ -2545,10 +2570,25 @@ later record of the same server can see it: its closed sockets in `at_db_other`,
 when the server accepted its startup message, a session in `db_sessions`.
 
 A copy's page whose sign-in is answered but wrong records `failure_state` too, and so
-does a write test's sign-in answered with a wrong status or page. Each `isolation`
-sample has `sign_in_failed`. `summary.md` gives the medians with minimum and maximum per
+does a write test's sign-in answered with a wrong status or page. Each write attempt
+records `write_attempt`: its number (`attempt`), `outcome` (`written`,
+`stale_connection` or `failed`), the first wrong step's letter and status (`step`
+`none` and `status` -1 for an attempt with every page right; the failed step's letter
+and `status` -1 for a request that failed), the milliseconds since the copy was
+restored (`since_restore_ms`, -1 when not known), the namespace's resets from the
+database's port during it (`db_resets`, -1 when the counter could not be read),
+`restored_connections` and `restored_db_open`, `probe_read` and `probe_db_answered` of
+the `failure_state` taken after a failed or wrong sign-in (0 for an attempt with every
+page right, which takes none), and the four counts of what
+it changed: `tables_written` in the first copy, `tables_outside_login` of them,
+`tables_changed_in_source` and `tables_changed_in_other_copy`. Each `isolation` sample
+has the same counts for the pair's last attempt against the fork, with `attempts`,
+`stale_first` (1 when the first attempt was a stale connection), `attempts_leaking`
+(the attempts that changed anything outside the first copy's login tables) and
+`sign_in_failed`. `summary.md` gives the medians with minimum and maximum per
 pair of server and database method, the server forks' capture, pause and restore, the
-pairs that did not make a copy, the write tests (with the failed sign-ins), the
+pairs that did not make a copy, the write tests (with the failed sign-ins, and the
+stale first attempts over the first attempts, per server and method), the
 sessions whose request failed (step, error and wait), this VM's available memory at
 its lowest, and the bounds (see [Bounds](#bounds)).
 
@@ -2637,7 +2677,8 @@ and with a rename the declined encryption request and the renamed startup messag
 For CRIU it proves the dump's and the restore's commands (the restore's script runs
 against stand-ins for `mount` and `criu`: the copy's files bound first, no restore when
 that fails, the copy's log in the place of the source's), the connections read from
-`ss`, the facts derived from them, how the restored server is found, and `make_copy`'s
+`ss`, the facts derived from them (the restored connections' database ends open in the
+copy among them), how the restored server is found, and `make_copy`'s
 server step with the machine stubbed: each database method's path the same for every
 kind of server, the dump before the files and the database, the
 forwarder's rename for a CRIU copy only, and a failed dump or restore reported without
@@ -2712,7 +2753,16 @@ proves that a write test whose database hangs, before or after its sign-in, fail
 `write_isolated` after one bounded wait and the pair goes on, and that a copy whose
 database does not answer fails `copy_own_database`, keeps its sample, and the pair goes
 on; a live cluster that does not answer fails `no_maintenance` with its state, and the
-pairs it ends are not forked. The microVM's init runs its
+pairs it ends are not forked. For the write's attempts it proves that a failed first
+attempt is not a stale connection when any one fact is missing (a `cold` or `fc_both`
+copy, a 4xx, a wrong 2xx page, a request that failed, an unread reset counter or no
+reset, a database that does not answer, a table written) and is then not retried; that
+a stale attempt which changed the source, or a failed one which changed the second
+copy, fails; that a stale attempt and a good retry pass with both attempts recorded,
+and a failed retry fails; that the retry keeps the run under its sign-in limit; and that
+the `copy_db_stopped` fault stops the first cluster copy's server and fails its write.
+`StopPostmaster` stops a stand-in server named by its pid file and waits for it to end.
+The microVM's init runs its
 own lines against stand-ins for `python3` and `sleep`: a quick run's configuration
 drive starts the procstate loop, a full run's does not. For the
 [boot diagnostic](#stage-bs-boot-diagnostic), `BootDiagnosticRecords` proves the plan
@@ -2787,7 +2837,8 @@ check` runs with `ip`, `nft` and `timeout` replaced: a rule set as `create` writ
 policy of accept, an added accept, a rule in forward, the counted drop gone or the
 microVM's link let through without one is changed; a rule set whose reference has the
 same fault is still changed; and no rule set, no reference or a reference that did not
-load fails the check. The summary,
+load fails the check. `netns-b.sh resets` prints the reset counter's packets, and no
+number when the counter cannot be listed, which stage B reads as unread. The summary,
 with every kind of sample, goes through the vocabulary check. `setup-b.sh` does not make
 the microVMs' root filesystem while `appdata.py` finds anything, and leaves every folder
 data can lie in out of it. `sweep-b.sh`, run with Docker replaced, removes every
@@ -2845,7 +2896,7 @@ Neon setup stated, its window closed and the stage still run; its keyed marker, 
 same files skip, a marker of any other name does not, and a changed `setup-neon.sh` or
 Neon stack file sets up again), slice 1's code copied in with its hash
 recorded, stage B's scrub (and not stage A's), the refusals when slice 1's code cannot
-be read, has another hash or setup fails, an unknown fault, the three faults rejected,
+be read, has another hash or setup fails, an unknown fault, the four faults rejected,
 `--servers` reaching the stage and `host.txt` and refused for a full run, for stage A
 and with an unknown name, `--boot-diag` running quick, reaching the stage and `host.txt`
 and kept out of `results/`, and refused for stage A, with `--servers` and with a fault,

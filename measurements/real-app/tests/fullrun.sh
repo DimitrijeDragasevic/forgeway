@@ -431,7 +431,7 @@ fullrun servers-full -- --stage b --servers fc; refused servers-full "--servers 
 fullrun servers-stage-a -- --quick --servers fc; refused servers-stage-a "--servers is for a quick run of stage B only"
 fullrun servers-bad -- --stage b --quick --servers fc,other
 refused servers-bad "--servers lists cold, criu, fc or fc_both, separated by commas"
-for f in copy_left copy_route_open microvm_left; do
+for f in copy_left copy_route_open microvm_left copy_db_stopped; do
   fullrun "stage-b-${f//_/-}" MF_FAULT=$f MF_S1_REPO="$S1R" -- --stage b
   rejected "stage-b-${f//_/-}" fault_injected
   result "$([[ $(cat "$FAKE/state/stage-fault" 2>/dev/null) == "$f" ]] && echo 1 || echo 0)" "stage-b-${f//_/-}: the fault reaches the stage"

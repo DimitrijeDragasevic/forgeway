@@ -6,7 +6,10 @@
 #                               every packet not on loopback; with tap, also the link tap0
 #                               of a microVM at 172.16.0.1/30, whose only other end is the
 #                               microVM's fixed address 172.16.0.2, which the rule set lets
-#                               through and nothing else
+#                               through and nothing else; and a second rule set (table inet
+#                               mfbresets) that drops nothing and counts the resets sent from
+#                               the database's port 5432 to the copy's application, on
+#                               loopback or at the microVM's address
 #   netns-b.sh check NS [tap]   "links N", "routes N", "guard as written|changed|absent",
 #                               then one line per probe as root and as the application's
 #                               user, "probe NAME as USER: blocked|reached"; exit 0 only
@@ -19,6 +22,7 @@
 #                               to the restored server's PORT on loopback inside NS; exit 0
 #                               only when check passes and the control answers
 #   netns-b.sh counter NS       "dropped N": the packets the rule set dropped
+#   netns-b.sh resets NS        "db_resets N": the resets mfbresets counted ("db_resets " without one)
 #   netns-b.sh fault-open NS    the fault test only: removes the rule set and adds a route
 #
 # The copy answers on the source's address and port inside its namespace, so that the
@@ -29,7 +33,7 @@ ns=${2:-}
 tap=${3:-}
 port=
 if [[ $cmd == restored ]]; then port=$tap; tap=; fi
-usage() { echo "usage: netns-b.sh create|check|counter|fault-open mfbN|mfbsN [tap], or restored mfbN PORT" >&2; exit 2; }
+usage() { echo "usage: netns-b.sh create|check|counter|resets|fault-open mfbN|mfbsN [tap], or restored mfbN PORT" >&2; exit 2; }
 [[ $ns =~ ^mfbs?[0-9]+$ && ( -z $tap || $tap == tap ) && ( $cmd != restored || $port =~ ^[0-9]+$ ) ]] || usage
 in_ns() { ip netns exec "$ns" "$@"; }
 TAP_ADDR=172.16.0.1/30
@@ -55,6 +59,21 @@ table inet mfbguard {
   }
   chain forward {
     type filter hook forward priority 0; policy drop;
+  }
+}
+EOF
+}
+# The reset counter create loads beside the guard, in a table of its own so that check's
+# comparison of the guard does not see it. A reset the namespace's kernel sends for a
+# connection it holds no socket for (one a restore brought back whose database end is
+# not in the copy) leaves through the output hook; the rule only counts, the guard decides.
+reset_rules() {
+  cat <<EOF
+table inet mfbresets {
+  counter db_resets {}
+  chain output {
+    type filter hook output priority -10; policy accept;
+    ip daddr { 127.0.0.1, $GUEST_ADDR } tcp sport 5432 tcp flags & rst == rst counter name db_resets
   }
 }
 EOF
@@ -103,6 +122,7 @@ case $cmd in
       in_ns ip neigh replace "$GUEST_ADDR" lladdr "$GUEST_MAC" dev tap0 nud permanent || exit 1
     fi
     guard_rules | in_ns nft -f - || exit 1
+    reset_rules | in_ns nft -f - || exit 1
     ;;
   check|restored)
     ok=1
@@ -144,6 +164,10 @@ case $cmd in
     ;;
   counter)
     echo "dropped $(in_ns nft list counter inet mfbguard out_dropped 2>/dev/null \
+      | awk '/packets/ {for (i=1;i<=NF;i++) if ($i=="packets") print $(i+1)}')"
+    ;;
+  resets)
+    echo "db_resets $(in_ns nft list counter inet mfbresets db_resets 2>/dev/null \
       | awk '/packets/ {for (i=1;i<=NF;i++) if ($i=="packets") print $(i+1)}')"
     ;;
   fault-open)
