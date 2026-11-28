@@ -44,6 +44,7 @@ notes.
 """
 from __future__ import annotations
 
+import calendar
 import collections
 import contextlib
 import hashlib
@@ -490,9 +491,177 @@ def step_record(rec):
             "capture_failed": int(bool(rec.get("capture_failed")))}
 
 
+# ---------------------------------------------------------------- a microVM copy's timing and console
+
+def since_ms(t, t_ref):
+    """Milliseconds from t_ref to t (time.monotonic()), None when either is unknown."""
+    return None if t is None or t_ref is None else round((t - t_ref) * 1000, 1)
+
+
+PG_LOG_TIME = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(\.\d+)? ([A-Za-z]+) ")
+
+
+def pg_log_epoch(line):
+    """The time a PostgreSQL log line begins with (log_line_prefix's %m), as seconds since
+    the epoch; None for a line without one, or in a zone that is neither UTC nor this
+    VM's own (time.tzname), which a time here cannot be compared with."""
+    m = PG_LOG_TIME.match(line)
+    if not m:
+        return None
+    stamp, frac, zone = m.groups()
+    tm = time.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+    if zone in ("UTC", "GMT"):
+        sec = calendar.timegm(tm)
+    elif zone in time.tzname:
+        sec = time.mktime(tm)
+    else:
+        return None
+    return sec + (float(frac) if frac else 0.0)
+
+
+DB_LOG_EVENTS = {"db_ready": "database system is ready to accept connections", "db_redo_done": "redo done at"}
+DB_LOG_UNREAD = {"db_log_read": 0, "db_ready_ms": None, "db_redo_done_ms": None, "db_starting_up_lines": -1}
+
+
+def db_log_times(path, t_ref, wall_minus_mono=None):
+    """A copy's own PostgreSQL server's log at path, as times from t_ref (time.monotonic()):
+    when it was first ready to accept connections (db_ready_ms) and when its recovery's
+    redo was done (db_redo_done_ms; None for a server that did none), and how many of its
+    lines refused a connection while it started (db_starting_up_lines). A log that cannot
+    be read, or whose times cannot be compared with this VM's, is DB_LOG_UNREAD."""
+    try:
+        with open(path, errors="replace") as f:
+            lines = f.read().splitlines()
+    except (OSError, TypeError):
+        return dict(DB_LOG_UNREAD)
+    offset = (time.time() - time.monotonic()) if wall_minus_mono is None else wall_minus_mono
+    out = {**DB_LOG_UNREAD, "db_starting_up_lines": sum(1 for x in lines if "the database system is starting up" in x)}
+    for key, text in DB_LOG_EVENTS.items():
+        line = next((x for x in lines if text in x), None)
+        epoch = pg_log_epoch(line) if line else None
+        if line and epoch is None:
+            return dict(DB_LOG_UNREAD)
+        out[f"{key}_ms"] = since_ms(epoch - offset, t_ref) if epoch is not None else None
+    out["db_log_read"] = 1
+    return out
+
+
+def copy_timing(t_restore, t_loaded, answer, db_log, first, t_page):
+    """A microVM copy's timing, in milliseconds from its restore (the snapshot's load
+    asked for, t_restore; time.monotonic() throughout), never as times of day: the load's
+    end; its database's readiness check (slice 1's first answer, LAST_ANSWER: a fresh
+    TCP connection as the application's role, SELECT 1, every 2 ms) from its start to its
+    end, its failed tries and whether it was answered; what the database's own log says
+    (db_log_times); the copy's first answer and its page on the kept session. None for
+    a time that is not known (a copy without a server of its own has no log to read)."""
+    answer = answer or {}
+    return {"load_end_ms": since_ms(t_loaded, t_restore), "db_check_start_ms": since_ms(answer.get("start"), t_restore),
+            "db_check_end_ms": since_ms(answer.get("end"), t_restore),
+            "db_check_failed_tries": answer.get("failed_tries", -1), "db_check_answered": answer.get("answered", -1),
+            **db_log, "first_response_ms": since_ms(first, t_restore), "page_ms": since_ms(t_page, t_restore)}
+
+
+# Errors an application's log may name, from the public JavaScript, Node.js, Python and
+# database client libraries (Prisma's, node-postgres', psycopg's), and the key each is
+# counted under (error_<key>); any other ...Error or ...Exception is error_other.
+PUBLIC_ERRORS = {"Error": "base", "TypeError": "type", "RangeError": "range", "ReferenceError": "reference",
+                 "SyntaxError": "syntax", "AbortError": "abort", "AggregateError": "aggregate", "SystemError": "system",
+                 "DatabaseError": "database", "ConnectionError": "connection", "TimeoutError": "timeout",
+                 "OperationalError": "operational", "InterfaceError": "interface", "ConnectionRefusedError": "refused",
+                 "ConnectionResetError": "reset", "BrokenPipeError": "pipe", "OSError": "os", "RuntimeError": "runtime",
+                 "ValueError": "value", "KeyError": "key", "PrismaClientKnownRequestError": "orm_known",
+                 "PrismaClientUnknownRequestError": "orm_unknown", "PrismaClientInitializationError": "orm_init",
+                 "PrismaClientRustPanicError": "orm_panic", "PrismaClientValidationError": "orm_validation"}
+# Node.js's public error codes of a connection, and their keys (code_<key>).
+PUBLIC_CODES = {"ECONNREFUSED": "refused", "ECONNRESET": "reset", "EPIPE": "pipe", "ETIMEDOUT": "timed_out",
+                "ENOTFOUND": "not_found", "EHOSTUNREACH": "unreachable"}
+# PostgreSQL's and its clients' public messages of a connection lost or not yet served.
+PUBLIC_MESSAGES = {"starting_up": "the database system is starting up",
+                   "connection_ended": r"Connection terminated|terminating connection|server closed the connection"}
+ERROR_NAME = re.compile(r"\b((?:[A-Z][A-Za-z0-9]*)?(?:Error|Exception))\b")
+HTTP_LINE = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b.*?\b([1-5][0-9]{2})\b")
+STATUS_CLASSES = {2: "ok", 3: "redirect", 4: "client_error", 5: "server_error"}
+KERNEL_LINE = re.compile(r"\[\s*\d+\.\d+\]")
+FC_LOG_LINE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+ \[")
+
+
+def app_log_counts(text):
+    """A microVM's console text as counts only: its lines (but blank ones), those of its kernel, of its
+    Firecracker and of the harness (procstate, nouring), and the rest, the application's
+    (app_lines). Of the application's: those with a request and its status, by the
+    status's class (status_ok, _redirect, _client_error, _server_error, and status_500 of
+    them); those naming each public error (error_<key>, PUBLIC_ERRORS) or another
+    (error_other), each public error code (code_<key>) and public message (message_...);
+    and app_plain, those with none of these. A line counts once in each of its counts.
+    Every key is there, 0 when nothing counts in it."""
+    out = {"lines": 0, "kernel_lines": 0, "firecracker_lines": 0, "harness_lines": 0, "app_lines": 0,
+           **{f"status_{v}": 0 for v in STATUS_CLASSES.values()}, "status_500": 0,
+           **{f"error_{k}": 0 for k in PUBLIC_ERRORS.values()}, "error_other": 0,
+           **{f"code_{k}": 0 for k in PUBLIC_CODES.values()}, **{f"message_{k}": 0 for k in PUBLIC_MESSAGES},
+           "app_plain": 0}
+    harness = (procstate.PREFIX, nouring.REPORT_PREFIX)
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        out["lines"] += 1
+        if KERNEL_LINE.match(line):
+            out["kernel_lines"] += 1
+            continue
+        if FC_LOG_LINE.match(line):
+            out["firecracker_lines"] += 1
+            continue
+        if line.split(" ", 1)[0] in harness:
+            out["harness_lines"] += 1
+            continue
+        out["app_lines"] += 1
+        named = False
+        m = HTTP_LINE.search(line)
+        if m:
+            named = True
+            code = int(m.group(1))
+            if code // 100 in STATUS_CLASSES:
+                out[f"status_{STATUS_CLASSES[code // 100]}"] += 1
+            out["status_500"] += int(code == 500)
+        errors = set(ERROR_NAME.findall(line))
+        for e in errors & set(PUBLIC_ERRORS):
+            out[f"error_{PUBLIC_ERRORS[e]}"] += 1
+        out["error_other"] += int(bool(errors - set(PUBLIC_ERRORS)))
+        codes = {c for c in PUBLIC_CODES if re.search(rf"\b{c}\b", line)}
+        for c in codes:
+            out[f"code_{PUBLIC_CODES[c]}"] += 1
+        msgs = {k for k, p in PUBLIC_MESSAGES.items() if re.search(p, line)}
+        for k in msgs:
+            out[f"message_{k}"] += 1
+        named = named or bool(errors or codes or msgs)
+        out["app_plain"] += int(not named)
+    return out
+
+
+def console_from(path, offset):
+    """The console at path from byte offset on (all of it for offset 0), and its size."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            data = f.read()
+    except (OSError, TypeError):
+        return "", offset
+    return data.decode(errors="replace"), offset + len(data)
+
+
+def console_size(path):
+    try:
+        return os.path.getsize(path)
+    except (OSError, TypeError):
+        return 0
+
+
 REQUEST_ERRORS = (OSError, http.client.HTTPException)
 # What a session was doing when it failed (`during` in its records).
 DURING = {"source": 1, "page": 2, "write": 3, "steps": 4, "maintenance": 5, "ready": 6}
+# A microVM copy's console windows (app_log's window): from its restore to its page
+# (and its own checks), and its write test's sign-in.
+APP_LOG_WINDOWS = {"page": 1, "write": 2}
 
 
 def request_error(exc):
@@ -551,11 +720,11 @@ class SessionFailed(Exception):
 
 class Traced:
     """A client as run_session uses it, which keeps each answered step's letter, status
-    and time, and the step under way: between is run_session's. The cookies are the
-    client's."""
+    and time, the step under way and when each step began (starts: letter to
+    time.monotonic()): between is run_session's. The cookies are the client's."""
 
     def __init__(self, client):
-        self.client, self.letter, self.t0, self.answers = client, None, None, []
+        self.client, self.letter, self.t0, self.answers, self.starts = client, None, None, [], {}
 
     @property
     def origin(self):
@@ -572,6 +741,7 @@ class Traced:
     def between(self, letter, phase):
         if phase == "before":
             self.letter, self.t0 = letter, time.monotonic()
+            self.starts[letter] = self.t0
 
     def request(self, method, path, body=None, headers=None):
         r = self.client.request(method, path, body, headers)
@@ -1063,40 +1233,89 @@ def fill_pool(pages, tries=POOL_TRIES, proc="/proc"):
 
 
 POOL_STATE_UNREAD = {"pool_total": -1, "pool_free": -1, "pool_rsvd": -1, "pool_surp": -1,
-                     "source_hugetlb_kib": -1, "copies_hugetlb_kib": -1, "others_hugetlb_kib": -1,
-                     "unexplained_kib": -1}
+                     "source_hugetlb_kib": -1, "copies_hugetlb_kib": -1, "handler_hugetlb_kib": -1,
+                     "others_hugetlb_kib": -1, "others_postgres_kib": -1, "shared_counted_twice_kib": -1,
+                     "unexplained_kib": -1, "unexplained_distinct_kib": -1}
+SMAPS_HEADER = re.compile(r"[0-9a-f]+-[0-9a-f]+$")
 
 
-def pool_state(source_pid, copy_pids, proc="/proc"):
+def hugetlb_maps(pid, proc="/proc"):
+    """Process pid's hugetlb memory as its smaps has it: (its Private_Hugetlb KiB, {mapping:
+    its Shared_Hugetlb KiB}), a mapping named by its device and inode, which every process
+    that maps it shares (by pid and address when it has no inode); None when smaps cannot
+    be read."""
+    try:
+        with open(f"{proc}/{pid}/smaps") as f:
+            text = f.read()
+    except OSError:
+        return None
+    private, shared, key = 0, {}, None
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if SMAPS_HEADER.match(parts[0]):
+            dev, inode = (parts[3], parts[4]) if len(parts) >= 5 else ("", "0")
+            key = (dev, inode) if inode != "0" else (pid, parts[0])
+        elif parts[0] == "Private_Hugetlb:" and len(parts) >= 2 and parts[1].isdigit():
+            private += int(parts[1])
+        elif parts[0] == "Shared_Hugetlb:" and len(parts) >= 2 and parts[1].isdigit() and int(parts[1]):
+            shared[key] = shared.get(key, 0) + int(parts[1])
+    return private, shared
+
+
+def proc_comm(pid, proc="/proc"):
+    with contextlib.suppress(OSError), open(f"{proc}/{pid}/comm") as f:
+        return f.read().strip()
+    return ""
+
+
+def pool_state(source_pid, copy_pids, handler_pids=(), proc="/proc"):
     """This VM's pool of huge pages and who holds it: its HugePages_Total, _Free, _Rsvd and
-    _Surp (pool_total, pool_free, pool_rsvd, pool_surp); the hugetlb KiB (HugetlbPages)
-    of the source's Firecracker (source_pid, 0 with none), of the live copies' (copy_pids)
-    and of every other process; and unexplained_kib, the pages in use (total less free)
-    that none of them holds. -1 for what could not be read, and for unexplained_kib when
-    any of it is."""
+    _Surp (pool_total, pool_free, pool_rsvd, pool_surp); the hugetlb KiB each process
+    maps (its smaps' Private_ and Shared_Hugetlb, hugetlb_maps) of the source's Firecracker
+    (source_pid, 0 with none), of the live copies' (copy_pids), of their uffd handlers
+    (handler_pids) and of every other process (others_, of which others_postgres_ by
+    PostgreSQL's processes); shared_counted_twice_kib, what those sums count more than
+    once because more than one process maps it; unexplained_kib, the pages in use (total
+    less free) that the source, the copies and the others do not hold, a handler's
+    counted as shared with its copy; and unexplained_distinct_kib, the pages in use that
+    no process maps, each mapping counted once. -1 for what could not be read, and for
+    either unexplained when any of it is."""
     out = dict(POOL_STATE_UNREAD)
     out.update({f"pool_{k.lower()}": meminfo_value(f"HugePages_{k}", f"{proc}/meminfo")
                 for k in ("Total", "Free", "Rsvd", "Surp")})
     size = meminfo_value("Hugepagesize", f"{proc}/meminfo")
-    held = {}
+    maps = {}
     with contextlib.suppress(OSError):
         for d in os.listdir(proc):
             if d.isdigit():
-                with contextlib.suppress(OSError, ValueError, IndexError), open(f"{proc}/{d}/status") as f:
-                    for line in f:
-                        if line.startswith("HugetlbPages:"):
-                            held[int(d)] = int(line.split()[1])
-                            break
-    copies = [p for p in copy_pids if p]
+                m = hugetlb_maps(int(d), proc)
+                if m is not None:
+                    maps[int(d)] = m
+    held = {p: m[0] + sum(m[1].values()) for p, m in maps.items()}
+    copies, handlers = [p for p in copy_pids if p], [p for p in handler_pids if p]
+
+    def total(pids):
+        return -1 if any(p not in held for p in pids) else sum(held[p] for p in pids)
     out["source_hugetlb_kib"] = held.get(source_pid, -1) if source_pid else 0
-    out["copies_hugetlb_kib"] = -1 if any(p not in held for p in copies) else sum(held[p] for p in copies)
-    out["others_hugetlb_kib"] = sum(v for p, v in held.items() if p != source_pid and p not in copies)
-    parts = (out["pool_total"], out["pool_free"], size, out["source_hugetlb_kib"], out["copies_hugetlb_kib"])
+    out["copies_hugetlb_kib"], out["handler_hugetlb_kib"] = total(copies), total(handlers)
+    named = {source_pid, *copies, *handlers}
+    others = {p: v for p, v in held.items() if p not in named}
+    out["others_hugetlb_kib"] = sum(others.values())
+    out["others_postgres_kib"] = sum(v for p, v in others.items() if v and proc_comm(p, proc) == "postgres")
+    once = {}
+    for _, shared in maps.values():
+        for key, kib in shared.items():
+            once[key] = max(once.get(key, 0), kib)
+    distinct = sum(m[0] for m in maps.values()) + sum(once.values())
+    out["shared_counted_twice_kib"] = sum(held.values()) - distinct
+    parts = (out["pool_total"], out["pool_free"], size, out["source_hugetlb_kib"], out["copies_hugetlb_kib"],
+             out["handler_hugetlb_kib"])
     if min(parts) >= 0:
-        out["unexplained_kib"] = ((out["pool_total"] - out["pool_free"]) * size - out["source_hugetlb_kib"]
-                                  - out["copies_hugetlb_kib"] - out["others_hugetlb_kib"])
-    else:
-        out["unexplained_kib"] = -1
+        used = (out["pool_total"] - out["pool_free"]) * size
+        out["unexplained_kib"] = used - out["source_hugetlb_kib"] - out["copies_hugetlb_kib"] - out["others_hugetlb_kib"]
+        out["unexplained_distinct_kib"] = used - distinct
     return out
 
 
@@ -1739,9 +1958,33 @@ def app_first_answer(C, password):
         if not re.fullmatch(r"copy\d+", t.name or ""):
             return original(t, deadline_ns, alive=alive, **({} if sql is None else {"sql": sql}))
         tcp = C.Target(C.Server(t.server.port, host="127.0.0.1", user=mf.ROLE, password=password), t.db, t.name)
-        return original(tcp, deadline_ns, alive=alive, sql="SELECT 1")
+        return timed_answer(lambda counted: original(tcp, deadline_ns, alive=counted, sql="SELECT 1"), alive)
     first_answer.mf_app = True
     C.first_answer = first_answer
+
+
+# The last copy database's first answer (timed_answer): when it began and ended
+# (time.monotonic()), how many of its tries failed and whether it was answered.
+LAST_ANSWER = {}
+
+
+def timed_answer(call, alive=None):
+    """call(counted) is slice 1's first answer, which polls with fresh connections and,
+    after each that fails, asks counted whether the server still runs (alive's answer,
+    True without one); its start, end, failed tries and outcome go to LAST_ANSWER."""
+    tries = []
+
+    def counted():
+        tries.append(1)
+        return True if alive is None else alive()
+    LAST_ANSWER.clear()
+    LAST_ANSWER.update(start=time.monotonic(), end=None, failed_tries=0, answered=0)
+    try:
+        got = call(counted)
+    finally:
+        LAST_ANSWER.update(end=time.monotonic(), failed_tries=len(tries))
+    LAST_ANSWER["answered"] = int(got is not None)
+    return got
 
 
 def load_neon(password):
@@ -1983,6 +2226,8 @@ class Copy:
         self.name, self.ns = f"copy{k}", f"mfb{k}"
         self.fork = self.server = self.pg = self.fp = None
         self.handler = self.bound_kib = None   # a microVM copy's uffd handler and bound in the pool
+        # A microVM copy's restore asked for (time.monotonic()) and where its console was then
+        self.t_restore, self.console_at = None, 0
         self.fwds = []
         self.left = False
 
@@ -2012,6 +2257,7 @@ class StageB(mf.StageA):
         self.sources = {}
         self.bench = None
         self.sign_ins = []   # when each sign-in of the run ended (time.monotonic())
+        self.last_starts = {}   # when each step of the last sign-in began (sign_in)
         self.source_fp = None
         self.local_buffers = 0   # the process source's shared buffers in bytes (phase_source)
         LONGEST.update(step_ms=0, query_ms=0, fingerprint_ms=[])
@@ -2050,7 +2296,8 @@ class StageB(mf.StageA):
         (SIGN_IN_BUDGET). Every sign-in of stage B, at a source or through a copy, comes
         here; each counts from when it ended, failed or not, which is never before the
         application saw it. Every request waits REQUEST_S at most (a client given is used
-        as it is); a request that fails raises SessionFailed."""
+        as it is); a request that fails raises SessionFailed. When each step began is kept
+        (last_starts) for a copy's records (step_starts)."""
         most, window = SIGN_IN_BUDGET
         while True:
             now = time.monotonic()
@@ -2066,6 +2313,24 @@ class StageB(mf.StageA):
             raise traced.failed(e) from e
         finally:
             self.sign_ins.append(time.monotonic())
+            self.last_starts = dict(traced.starts)
+
+    def step_starts(self, c, during):
+        """When each step of the last sign-in, through microVM copy c, began, in ms from
+        c's restore (copy_step_start; nothing for a copy that was not restored)."""
+        if c.t_restore is None:
+            return
+        for letter, t in sorted(self.last_starts.items(), key=lambda kv: kv[1]):
+            self.sample("copy_step_start", server=c.server_method, method=c.method, rep=c.rep, copy=c.k,
+                        during=DURING[during], step=letter, since_restore_ms=since_ms(t, c.t_restore))
+
+    def console_counts(self, c, window, start):
+        """Microvm copy c's console from byte start on, as counts only (app_log_counts):
+        its app_log sample for window (APP_LOG_WINDOWS). Returns where the console ended."""
+        text, end = console_from(c.server.console, start)
+        self.sample("app_log", server=c.server_method, method=c.method, rep=c.rep, copy=c.k,
+                    window=APP_LOG_WINDOWS[window], **app_log_counts(text))
+        return end
 
     def session_failed(self, during, where, failure, state):
         """The records of a failed session (SessionFailed), in numbers and step letters
@@ -3092,11 +3357,13 @@ class StageB(mf.StageA):
             note(traceback.format_exc())
             return self.server_failed(c, where, "snapshot", 1)
         db_ms, t_db = None, time.monotonic()
+        LAST_ANSWER.clear()
         if c.method != IN_VM:
             ran, db_ms, err = self.fork_database(c)
             t_db = time.monotonic()
         else:
             ran, err = True, None
+        answer = dict(LAST_ANSWER)
         status = self.method_outcome(c, where, tag, ran, err)
         if status:
             return c, status
@@ -3106,15 +3373,30 @@ class StageB(mf.StageA):
         try:
             c.handler = self.start_handler(c.ns, sock, f"{cdir}/vm.mem", f"{self.private}/uffd-{tag}.log")
             c.server.start()
+            c.console_at, c.t_restore = console_size(c.server.console), time.monotonic()
             c.server.api("PUT", "/snapshot/load", {"snapshot_path": f"{cdir}/vm.state", "resume_vm": True,
                                                    "mem_backend": {"backend_type": "Uffd", "backend_path": sock}})
         except Exception:  # noqa: BLE001
             note(traceback.format_exc())
             return self.server_failed(c, where, "restore", 1)
         t_server = time.monotonic()
+        try:
+            return self.restored_fc_copy(c, src, where, before, base, t0, t_db, db_ms, answer, t_capture, t_files,
+                                         t_resumed, t_server)
+        finally:
+            c.console_at = self.console_counts(c, "page", c.console_at)
+
+    def restored_fc_copy(self, c, src, where, before, base, t0, t_db, db_ms, answer, t_capture, t_files, t_resumed,
+                         t_server):
+        """make_fc_copy's restored copy c: its page, its timing from its restore
+        (copy_timing), its checks and its sample."""
+        cdir = f"{self.prof.app_root}/{c.name}"
         self.check("server_made", True, **where, step="restore", exit=0)
         with in_netns(c.ns):
             res = self.wait_page(c, t0 + DEADLINE_S, src)
+        self.sample("copy_timing", **where, **copy_timing(
+            c.t_restore, t_server, answer, db_log_times(getattr(c.fork, "logfile", None), c.t_restore),
+            res.get("first"), res.get("t") if res.get("kept") else None))
         memory = {**prefixed("fc_", proc_memory(c.server.pid)), **prefixed("handler_", proc_memory(c.handler.pid))}
         if not self.check("copy_answered", res["answered"], **where, not_ok_responses=res.get("not_ok", 0)):
             return c, "failed"
@@ -3283,8 +3565,10 @@ class StageB(mf.StageA):
         try:
             recs = self.sign_in()
         except SessionFailed as e:
+            self.step_starts(c, "page")
             self.session_failed("page", where, e, self.copy_state(c))
             return {"answered": False, "not_ok": not_ok}
+        self.step_starts(c, "page")
         for r in recs:
             self.sample("sign_in_step", **where, during=DURING["page"], **step_record(r))
         ws = recs[self.ws_index]
@@ -3333,8 +3617,7 @@ class StageB(mf.StageA):
         except DbUnread:
             return self.write_unread(where)
         try:
-            with in_netns(c1.ns):
-                recs = self.sign_in()   # logging in is the write
+            recs = self.write_sign_in(c1)
         except SessionFailed as e:
             self.session_failed("write", {**where, "copy": c1.k}, e, self.copy_state(c1))
             self.check("write_isolated", False, **where, sign_in_failed=1, error=e.facts["error"])
@@ -3352,6 +3635,19 @@ class StageB(mf.StageA):
         ok, facts = isolation(c1.fp, after[0], src_before, after[1], c2.fp, after[2], self.login_tables)
         self.check("write_isolated", ok, **where, **facts)
         self.sample("isolation", **where, isolated=int(ok), sign_in_failed=0, **facts)
+
+    def write_sign_in(self, c1):
+        """The write test's sign-in through c1 (logging in is the write); for a microVM
+        copy, when its steps began (step_starts) and its console's counts meanwhile
+        (console_counts), whether it was answered or failed."""
+        start = console_size(c1.server.console) if c1.t_restore is not None else 0
+        try:
+            with in_netns(c1.ns):
+                return self.sign_in()
+        finally:
+            if c1.t_restore is not None:
+                self.step_starts(c1, "write")
+                c1.console_at = self.console_counts(c1, "write", start)
 
     def write_unread(self, where):
         """The write test of a pair whose database could not be read."""
@@ -3440,10 +3736,11 @@ class StageB(mf.StageA):
 
     def pool_now(self, c):
         """The pool's state (pool_state) of copy c's measured source, with the running
-        copies' Firecrackers, c's among them while it runs."""
+        copies' Firecrackers and their running uffd handlers, c's among them while they run."""
         src = self.source_of(c.server_method, c.method)
         return pool_state(src.vm.pid if src.vm else None,
-                          [x.server.pid for x in self.live if isinstance(x.server, MicroVM) and x.server.alive()])
+                          [x.server.pid for x in self.live if isinstance(x.server, MicroVM) and x.server.alive()],
+                          [x.handler.pid for x in self.live if x.handler is not None and x.handler.poll() is None])
 
     @staticmethod
     def start_handler(ns, sock, mem, log):

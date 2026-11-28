@@ -1,5 +1,6 @@
 # Every word the harness writes into a run's output and to the terminal from the VM.
 # vocab-check.sh fails a run whose output holds any other word.
+abort
 aborted
 above
 absent
@@ -15,6 +16,7 @@ after
 again
 against
 age
+aggregate
 alignment
 alive
 all
@@ -48,6 +50,7 @@ available
 averaged
 averages
 backends
+base
 bash
 battery
 be
@@ -335,6 +338,7 @@ ins
 inspect
 install
 installs
+interface
 interval
 into
 io
@@ -352,6 +356,7 @@ keep
 keeps
 kept
 kernel
+key
 keys
 kib
 kind
@@ -428,6 +433,7 @@ medians
 mem
 memavailable
 memory
+message
 messages
 method
 methods
@@ -494,11 +500,13 @@ open
 opened
 opens
 operation
+operational
 opt
 or
 order
 orders
 org
+orm
 os
 ot
 other
@@ -520,6 +528,7 @@ pages
 pageserver
 pair
 pairs
+panic
 part
 parts
 pass
@@ -536,6 +545,8 @@ peak
 per
 pg
 phase
+pipe
+plain
 plan
 planned
 playwright
@@ -575,6 +586,7 @@ query
 quick
 ran
 random
+range
 rdiag
 reached
 reaching
@@ -591,7 +603,9 @@ record
 recorded
 recording
 recordings
+redirect
 redirected
+redo
 reference
 reflink
 reflinked
@@ -719,6 +733,7 @@ standin
 standing
 start
 started
+starting
 starts
 stat
 state
@@ -744,6 +759,7 @@ summary
 summed
 surp
 syn
+syntax
 system
 systemctl
 table
@@ -777,6 +793,7 @@ time
 timed
 timeline
 timelines
+timeout
 timer
 times
 timing
@@ -816,6 +833,7 @@ unit
 units
 unknown
 unmatched
+unreachable
 unread
 unreadable
 unrecorded
@@ -831,6 +849,7 @@ used
 user
 userfaultfd
 vacuums
+validation
 value
 variable
 vary

@@ -2128,15 +2128,50 @@ once, as one snapshot of a microVM that runs both.
   for `fc_both`, the database's own backends in the microVM). And, read at its page,
   its Firecracker's and its handler's faults and memory (`fc_` and `handler_`, then
   `minflt`, `majflt`, `hwm_kib`, `rss_kib`, `hugetlb_kib`, `page_kib`; -1 unread).
+- **Each copy's times from its restore.** `copy_timing` gives, in milliseconds from when
+  the snapshot's load was asked for (never a time of day; `null` when not known): the
+  load's end (`load_end_ms`); the copy database's readiness check, slice 1's first
+  answer (a fresh TCP connection as the application's role, `SELECT 1`, every 2 ms,
+  which PostgreSQL refuses while it starts), from its start to its end
+  (`db_check_start_ms`, `db_check_end_ms`), its failed tries and whether it was answered
+  (`db_check_failed_tries`, `db_check_answered`; -1 for a copy with no check, `fc_both`);
+  what the copy's own server's log says (`db_log_read` 1 when read, `db_ready_ms` when it
+  was first ready to accept connections, `db_redo_done_ms` when its recovery's redo was
+  done, `db_starting_up_lines` the connections it refused while starting; only a
+  cluster method's copy has a log, and one whose times are in a zone neither UTC nor the
+  VM's own is not read); and the copy's first response and page on the kept session
+  (`first_response_ms`, `page_ms`). For a cluster method the database is answered
+  before the restore, so its times are negative. Each sign-in through the copy records
+  when each step began (`copy_step_start`: `step`, `during`, `since_restore_ms`).
+- **Each copy's console as counts.** `app_log` counts the copy's console lines (the
+  serial console, where the guest's application writes) in a `window`: 1 from the
+  restore to the end of the copy's own checks, 2 the write test's sign-in. Its
+  `lines`, those of the kernel, of Firecracker and of the harness (`kernel_lines`,
+  `firecracker_lines`, `harness_lines`) and the application's (`app_lines`); of the
+  application's, the requests by their status's class (`status_ok`,
+  `status_redirect`, `status_client_error`, `status_server_error`, and `status_500`),
+  the lines naming each public error of JavaScript, Node.js, Python or the database
+  clients (`error_<key>`, as `PUBLIC_ERRORS` in `guest/stage_b.py` keys them) or any
+  other (`error_other`), Node.js's connection error codes (`code_<key>`), PostgreSQL's
+  messages of a server starting or a connection ended (`message_starting_up`,
+  `message_connection_ended`), and the lines with none of these (`app_plain`). Counts
+  only: no line, name or path is recorded.
 - **Each copy in the pool.** Before a microVM copy is stopped, `copy_in_pool` reads its
   Firecracker's hugetlb KiB against its bound (`hugetlb_kib`, `bound_kib`), whether its
   Firecracker and its handler still run and how each ended (`fc_running`, `fc_signal`,
   `fc_exit`, and the same for `handler_`), and the pool's state (`pool_state`): its
   `HugePages_Total`, `_Free`, `_Rsvd` and `_Surp` (`pool_total`, `pool_free`,
-  `pool_rsvd`, `pool_surp`), the hugetlb KiB the source's Firecracker holds
-  (`source_hugetlb_kib`), the running copies' Firecrackers (`copies_hugetlb_kib`) and
-  every other process (`others_hugetlb_kib`), and what is in use that none of them
-  holds (`unexplained_kib`; -1 when any part is unread). Once the copy is removed,
+  `pool_rsvd`, `pool_surp`), and the hugetlb KiB each process maps, read from its
+  `smaps` (`Private_Hugetlb` and `Shared_Hugetlb`): the source's Firecracker
+  (`source_hugetlb_kib`), the running copies' Firecrackers (`copies_hugetlb_kib`), their
+  running uffd handlers (`handler_hugetlb_kib`) and every other process
+  (`others_hugetlb_kib`, of which PostgreSQL's processes `others_postgres_kib`). A
+  mapping several processes share (PostgreSQL's shared memory in each of its processes)
+  is in each of their sums; `shared_counted_twice_kib` is how much more than once.
+  `unexplained_kib` is what is in use that the source, the copies and the others do not
+  hold, a handler's pages counted as shared with its copy; `unexplained_distinct_kib` is
+  what is in use that no process maps, each mapping counted once (-1 for either when any
+  part is unread). Once the copy is removed,
   whether it was restored or its method made none after the snapshot, a `pool` sample
   (`at` `removed`) reads the same again. A source over its memory, pages no process
   holds, and another process's pages tell apart where pages the copies did not take

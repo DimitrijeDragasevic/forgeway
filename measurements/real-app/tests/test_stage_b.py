@@ -11,6 +11,7 @@ CRIU or snapshotted and restored by Firecracker and what is recorded of its
 connections and drives, and that every string stage B writes is in the vocabulary.
 """
 import ast
+import calendar
 import collections
 import contextlib
 import errno
@@ -711,6 +712,39 @@ class NeonRules(unittest.TestCase):
             ("127.0.0.1", 55433, "cloud_admin", "cloud_admin", mf.DB, "nsrc1", "SELECT 1"),
             ("127.0.0.1", 55433, mf.ROLE, "pw", mf.DB, "copy12", "SELECT 1")])
 
+    def test_a_copys_first_answer_is_timed_with_its_failed_tries_and_others_are_not(self):
+        # slice 1's first answer asks alive after each try that failed; a copy's is timed
+        # (LAST_ANSWER) whether or not its caller gave one
+        def first_answer(t, deadline_ns, alive=None, sql=None):
+            if t.name == "copy1":
+                return 7 if alive() and alive() and alive() else None
+            return None if alive is None else 8
+        C = types.SimpleNamespace(first_answer=first_answer, Server=lambda port, host, user, password: None,
+                                  Target=lambda server, db, name: types.SimpleNamespace(server=server, db=db, name=name))
+        B.app_first_answer(C, "pw")
+        src = types.SimpleNamespace(server=types.SimpleNamespace(port=1), db=mf.DB, name="")
+        B.LAST_ANSWER.clear()
+        self.assertEqual(C.first_answer(src, 0), None)
+        self.assertEqual(B.LAST_ANSWER, {})
+        copy = types.SimpleNamespace(server=types.SimpleNamespace(port=1), db=mf.DB, name="copy1")
+        clock = itertools.count(50.0, 0.5)
+        with mock.patch.object(B.time, "monotonic", lambda: next(clock)):
+            self.assertEqual(C.first_answer(copy, 0), 7)
+        self.assertEqual(B.LAST_ANSWER, {"start": 50.0, "end": 50.5, "failed_tries": 3, "answered": 1})
+        # the caller's alive still decides: a server that stopped ends the wait unanswered
+        stops = iter([True, False])
+        self.assertIsNone(C.first_answer(copy, 0, alive=lambda: next(stops)))
+        self.assertEqual((B.LAST_ANSWER["failed_tries"], B.LAST_ANSWER["answered"]), (2, 0))
+
+    def test_a_first_answer_that_raises_is_still_timed(self):
+        def call(counted):
+            counted()
+            raise RuntimeError("the driver broke")
+        with self.assertRaises(RuntimeError):
+            B.timed_answer(call)
+        self.assertEqual((B.LAST_ANSWER["failed_tries"], B.LAST_ANSWER["answered"]), (1, 0))
+        self.assertIsNotNone(B.LAST_ANSWER["end"])
+
     def test_a_neon_copy_comes_from_the_neon_source_of_its_kind_of_server(self):
         st = B.StageB.__new__(B.StageB)
         st.sources = {k: k for k in ("process", "fc", "fc_both", "neon-process", "neon-fc")}
@@ -1124,7 +1158,7 @@ class MeasuredPool(unittest.TestCase):
                 mock.patch.object(B.mf, "say", lambda m: None), \
                 mock.patch.object(B, "drop_caches", lambda proc="/proc": calls.append("drop") or dropped), \
                 mock.patch.object(B, "meminfo_available", lambda path="/proc/meminfo": 8958 * 2**20), \
-                mock.patch.object(B, "pool_state", lambda source_pid, copy_pids: dict(self.POOL)), \
+                mock.patch.object(B, "pool_state", lambda source_pid, copy_pids, handler_pids=(): dict(self.POOL)), \
                 mock.patch.object(B, "meminfo_value", lambda key: {"Hugepagesize": size}[key]):
             try:
                 st.reserve_pool(src, 768 if server == "fc" else 3108, 3)
@@ -1182,8 +1216,10 @@ class MeasuredPool(unittest.TestCase):
                "HugePages_Surp: 0\nHugepagesize: 2048 kB\n")
 
     def pool_proc(self, procs, meminfo=MEMINFO):
-        """A /proc with meminfo and procs as {pid: HugetlbPages KiB, None for a status
-        without it}, and a folder that is not a process."""
+        """A /proc with meminfo, procs and a folder that is not a process. procs is {pid:
+        the Private_Hugetlb KiB of one anonymous mapping, None for a process whose smaps
+        cannot be read, or {"private": KiB, "shared": {inode: Shared_Hugetlb KiB}, "comm":
+        its name}}; each smaps also has a mapping of no hugetlb memory."""
         root = tempfile.mkdtemp(prefix="mf-stage-b-poolproc.")
         self.addCleanup(shutil.rmtree, root)
         os.makedirs(os.path.join(root, "sys", "vm"))
@@ -1191,29 +1227,66 @@ class MeasuredPool(unittest.TestCase):
         if meminfo is not None:
             with open(os.path.join(root, "meminfo"), "w") as f:
                 f.write(meminfo)
-        for pid, kib in procs.items():
+
+        def mapping(start, inode, private, shared):
+            return (f"{start:x}-{start + 0x200000:x} rw-{'s' if inode else 'p'} 00000000 00:{10 if inode else 0} "
+                    f"{inode}" + (" /anon_hugepage (deleted)\n" if inode else "\n")
+                    + f"Size:               2048 kB\nRss:                   0 kB\nShared_Hugetlb:    {shared} kB\n"
+                    f"Private_Hugetlb:   {private} kB\nVmFlags: rd wr\n")
+        for pid, spec in procs.items():
             os.makedirs(os.path.join(root, str(pid)))
-            with open(os.path.join(root, str(pid), "status"), "w") as f:
-                f.write("Name:\tx\nVmRSS:\t100 kB\n" + ("" if kib is None else f"HugetlbPages:\t{kib} kB\n"))
+            if spec is None:
+                continue
+            spec = spec if isinstance(spec, dict) else {"private": spec}
+            text = mapping(0x400000, 0, 0, 0) + mapping(0x7f0000000000, 0, spec.get("private", 0), 0)
+            for k, (inode, kib) in enumerate(spec.get("shared", {}).items()):
+                text += mapping(0x7f1000000000 + k * 0x1000000, inode, 0, kib)
+            with open(os.path.join(root, str(pid), "smaps"), "w") as f:
+                f.write(text)
+            with open(os.path.join(root, str(pid), "comm"), "w") as f:
+                f.write(spec.get("comm", "x") + "\n")
         return root
 
     def test_the_pool_is_read_by_who_holds_it_and_what_none_of_them_does(self):
-        # in use: (810 - 196) x 2048 KiB; the source 768 MiB, a copy, another process 10 pages: 47 pages left
-        root = self.pool_proc({4000: 786432, 4100: 354304, 77: 20480, 78: 0, 79: None})
-        self.assertEqual(B.pool_state(4000, [4100], proc=root), {
+        # in use: (810 - 196) x 2048 KiB. The source 768 MiB; a copy, which shares 2 pages with
+        # its handler; two PostgreSQL processes sharing 10 pages; another holding 1. Counted once
+        # each, 46 pages are mapped by no process; counting what is shared in each that maps
+        # it (as HugetlbPages does), the handler's as its copy's, 36 are.
+        root = self.pool_proc({4000: 786432, 4100: {"private": 350208, "shared": {9: 4096}},
+                               4200: {"shared": {9: 4096}}, 77: {"shared": {5: 20480}, "comm": "postgres"},
+                               78: {"shared": {5: 20480}, "comm": "postgres"}, 79: None, 80: 2048, 81: 0})
+        self.assertEqual(B.pool_state(4000, [4100], [4200], proc=root), {
             "pool_total": 810, "pool_free": 196, "pool_rsvd": 3, "pool_surp": 0, "source_hugetlb_kib": 786432,
-            "copies_hugetlb_kib": 354304, "others_hugetlb_kib": 20480, "unexplained_kib": 47 * 2048})
+            "copies_hugetlb_kib": 354304, "handler_hugetlb_kib": 4096, "others_hugetlb_kib": 43008,
+            "others_postgres_kib": 40960, "shared_counted_twice_kib": 4096 + 20480, "unexplained_kib": 36 * 2048,
+            "unexplained_distinct_kib": 46 * 2048})
+
+    def test_pages_a_server_s_processes_share_count_once_in_the_distinct_reading(self):
+        # The quick run of 2026-11-28 read negative unexplained_kib: the shared memory every
+        # PostgreSQL process maps is counted in each of them by the sum of each process's.
+        root = self.pool_proc({4000: 786432, 77: {"shared": {5: 20480}, "comm": "postgres"},
+                               78: {"shared": {5: 20480}, "comm": "postgres"},
+                               79: {"shared": {5: 20480}, "comm": "postgres"}},
+                              meminfo="HugePages_Total: 394\nHugePages_Free: 0\nHugePages_Rsvd: 0\n"
+                                      "HugePages_Surp: 0\nHugepagesize: 2048 kB\n")
+        state = B.pool_state(4000, [], proc=root)
+        self.assertEqual((state["unexplained_kib"], state["unexplained_distinct_kib"], state["shared_counted_twice_kib"]),
+                         (-2 * 20480, 0, 2 * 20480))
 
     def test_a_pool_reading_counts_no_source_as_none_and_leaves_unexplained_unread_when_a_holder_is(self):
-        root = self.pool_proc({4100: 354304})
+        root = self.pool_proc({4100: 354304, 4300: None})
         none = B.pool_state(None, [], proc=root)
-        self.assertEqual([none[k] for k in ("source_hugetlb_kib", "copies_hugetlb_kib", "others_hugetlb_kib",
-                                            "unexplained_kib")], [0, 0, 354304, 614 * 2048 - 354304])
-        for label, source, copies in (("the source gone", 4000, [4100]), ("a copy gone", None, [4200])):
+        self.assertEqual([none[k] for k in ("source_hugetlb_kib", "copies_hugetlb_kib", "handler_hugetlb_kib",
+                                            "others_hugetlb_kib", "unexplained_kib", "unexplained_distinct_kib")],
+                         [0, 0, 0, 354304, 614 * 2048 - 354304, 614 * 2048 - 354304])
+        for label, source, copies, handlers, key in (
+                ("the source gone", 4000, [4100], [], "source_hugetlb_kib"),
+                ("a copy gone", None, [4200], [], "copies_hugetlb_kib"),
+                ("a copy's smaps unread", None, [4300], [], "copies_hugetlb_kib"),
+                ("a handler gone", None, [4100], [4200], "handler_hugetlb_kib")):
             with self.subTest(label):
-                state = B.pool_state(source, copies, proc=root)
-                self.assertEqual(state["unexplained_kib"], -1)
-                self.assertEqual(-1, state["source_hugetlb_kib"] if source else state["copies_hugetlb_kib"])
+                state = B.pool_state(source, copies, handlers, proc=root)
+                self.assertEqual((state[key], state["unexplained_kib"], state["unexplained_distinct_kib"]), (-1, -1, -1))
         unread = B.pool_state(None, [], proc=self.pool_proc({}, meminfo=None))
         self.assertEqual((unread["pool_total"], unread["pool_free"], unread["unexplained_kib"]), (-1, -1, -1))
 
@@ -1272,7 +1345,7 @@ class MeasuredPool(unittest.TestCase):
         read = []
         with mock.patch.object(B, "huge_pool", lambda pages: released.append(pages) or 0), \
                 mock.patch.object(B, "netns_pids", lambda ns: []), mock.patch.object(B, "remove_tree", lambda p: None), \
-                mock.patch.object(B, "pool_state", lambda s, c: read.append((s, c)) or {"pool_total": 47}), \
+                mock.patch.object(B, "pool_state", lambda s, c, h=(): read.append((s, c)) or {"pool_total": 47}), \
                 mock.patch.object(B, "run", lambda *a, **k: None):
             for bound, want, samples in ((426, [0], [{"kind": "pool", "server": "fc", "at": "stopped", "pool_total": 47}]),
                                          (None, [], [])):
@@ -1291,8 +1364,8 @@ class MeasuredPool(unittest.TestCase):
 
     def removing(self, fc_rc=None, handler_rc=None, hugetlb_kib=300000, free=500, server=None, measured=True):
         """remove_copy of fc_both's copy 3 (its Firecracker 4100) of a source whose
-        Firecracker is 4000, holding a pool when measured; st.pool_reads has each
-        pool_state call's (source pid, copy pids)."""
+        Firecracker is 4000, holding a pool when measured (its handler is 4200);
+        st.pool_reads has each pool_state call's (source pid, copy pids, handler pids)."""
         st = B.StageB.__new__(B.StageB)
         st.checks, st.samples, st.live, st.fault = [], [], [], ""
         src = B.Source("fc_both", "mfbs2")
@@ -1329,7 +1402,8 @@ class MeasuredPool(unittest.TestCase):
         mem = {4100: {**B.PROC_MEMORY_UNREAD, "hugetlb_kib": hugetlb_kib}}
         for target, name, value in (
                 (B, "proc_memory", lambda pid: events.append(("read", pid)) or mem.get(pid, B.PROC_MEMORY_UNREAD)),
-                (B, "pool_state", lambda s, cp: st.pool_reads.append((s, list(cp))) or {"pool_total": 810, "pool_free": free}),
+                (B, "pool_state", lambda s, cp, h: st.pool_reads.append((s, list(cp), list(h)))
+                 or {"pool_total": 810, "pool_free": free}),
                 (B, "FC_RUN", os.path.join(root, "fc")),
                 (B, "netns_pids", lambda ns: []), (B, "remove_tree", lambda p: None),
                 (B, "netns", lambda *a, check=True: types.SimpleNamespace(stdout="dropped 0\n")),
@@ -1357,15 +1431,16 @@ class MeasuredPool(unittest.TestCase):
 
     def test_the_pool_is_read_with_the_copy_running_and_again_once_it_is_gone(self):
         # The quick run of 2026-11-28 left 47 pages that neither the source nor a live copy
-        # was known to hold: each reading names the source's and the running copies' Firecrackers.
+        # was known to hold: each reading names the source's and the running copies' Firecrackers,
+        # and their running handlers.
         st, c, events, sock = self.removing()
-        self.assertEqual(st.pool_reads, [(4000, [4100]), (4000, [])])
+        self.assertEqual(st.pool_reads, [(4000, [4100], [4200]), (4000, [], [])])
         self.assertEqual(st.samples[-1], {"kind": "pool", "server": "fc_both", "method": B.IN_VM, "rep": 2,
                                           "copy": 3, "at": "removed", "pool_total": 810, "pool_free": 500})
 
     def test_a_copy_of_a_source_without_a_pool_records_no_pool(self):
         st, c, events, sock = self.removing(measured=False)
-        self.assertEqual(([s["kind"] for s in st.samples], st.pool_reads), (["copy_end"], [(4000, [4100])]))
+        self.assertEqual(([s["kind"] for s in st.samples], st.pool_reads), (["copy_end"], [(4000, [4100], [4200])]))
 
     def test_a_copy_over_its_bound_is_recorded_failed_and_the_copy_still_removed(self):
         st, c, events, sock = self.removing(hugetlb_kib=436226)
@@ -1392,8 +1467,9 @@ class MeasuredPool(unittest.TestCase):
                 self.assertEqual([x["ok"] for x in rec], [False])
                 self.assertEqual({k: rec[0][k] for k in want}, want)
                 self.assertEqual(rec[0]["pool_free"], kw.get("free", 500))
-                # a Firecracker that ended holds nothing, so it is not read as a copy's
-                self.assertEqual(st.pool_reads[0], (4000, [4100] if kw.get("fc_rc") is None else []))
+                # a Firecracker or handler that ended holds nothing, so it is not read as a copy's
+                self.assertEqual(st.pool_reads[0], (4000, [4100] if kw.get("fc_rc") is None else [],
+                                                    [4200] if kw.get("handler_rc") is None else []))
                 self.assertEqual(st.live, [])
                 self.assertFalse(os.path.exists(sock))
 
@@ -2490,6 +2566,97 @@ class FakeSourceVM:
                     f.write(b"\0" * size)
 
 
+class CopyTiming(unittest.TestCase):
+    """A microVM copy's times from its restore, what its database's log says, and its
+    console as counts: the records that tell whether a copy's first requests can reach a
+    database still starting."""
+
+    E = calendar.timegm((2026, 11, 28, 10, 0, 0, 0, 0, 0))   # 10:00:00 UTC, as seconds since the epoch
+
+    def log(self, text):
+        root = tempfile.mkdtemp(prefix="mf-stage-b-dblog.")
+        self.addCleanup(shutil.rmtree, root)
+        path = os.path.join(root, "copy1.log")
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    RECOVERY = ("2026-11-28 10:00:00.100 UTC [12] LOG:  starting PostgreSQL\n"
+                "2026-11-28 10:00:00.150 UTC [12] LOG:  database system was interrupted\n"
+                "2026-11-28 10:00:00.200 UTC [14] FATAL:  the database system is starting up\n"
+                "2026-11-28 10:00:00.210 UTC [15] FATAL:  the database system is starting up\n"
+                "2026-11-28 10:00:00.300 UTC [13] LOG:  redo done at 0/3000100\n"
+                "2026-11-28 10:00:00.400 UTC [12] LOG:  database system is ready to accept connections\n")
+
+    def test_a_copy_databases_log_gives_its_recovery_and_readiness_from_the_restore(self):
+        # this VM's monotonic 1000.0 is 10:00:00 UTC; the restore at 1000.25
+        got = B.db_log_times(self.log(self.RECOVERY), 1000.25, wall_minus_mono=self.E - 1000.0)
+        self.assertEqual(got, {"db_log_read": 1, "db_ready_ms": 150.0, "db_redo_done_ms": 50.0, "db_starting_up_lines": 2})
+        # a server that needed no redo
+        clean = "\n".join(x for x in self.RECOVERY.splitlines() if "redo" not in x)
+        got = B.db_log_times(self.log(clean), 1000.5, wall_minus_mono=self.E - 1000.0)
+        self.assertEqual((got["db_redo_done_ms"], got["db_ready_ms"], got["db_log_read"]), (None, -100.0, 1))
+
+    def test_a_log_that_cannot_be_read_or_placed_in_time_is_unread(self):
+        for label, path in (("none: no server of its own", None), ("absent", "/nonexistent/copy1.log"),
+                            ("another zone", self.log(self.RECOVERY.replace(" UTC ", " XYZT "))),
+                            ("no time on its lines", self.log("LOG:  database system is ready to accept connections\n"))):
+            with self.subTest(label):
+                self.assertEqual(B.db_log_times(path, 1000.0, wall_minus_mono=0.0), B.DB_LOG_UNREAD)
+
+    def test_a_log_time_is_read_in_utc_and_in_no_zone_but_utc_or_this_vms(self):
+        self.assertEqual(B.pg_log_epoch("2026-11-28 10:00:00.250 UTC [1] LOG:  x"), self.E + 0.25)
+        self.assertEqual(B.pg_log_epoch("2026-11-28 10:00:00 GMT [1] LOG:  x"), self.E)
+        self.assertIsNone(B.pg_log_epoch("2026-11-28 10:00:00.250 XYZT [1] LOG:  x"))
+        self.assertIsNone(B.pg_log_epoch("LOG:  x"))
+
+    def test_a_copys_timing_is_in_ms_from_its_restore_and_unknown_times_are_none(self):
+        answer = {"start": 99.0, "end": 99.2, "failed_tries": 4, "answered": 1}
+        log = {"db_log_read": 1, "db_ready_ms": -900.0, "db_redo_done_ms": -950.0, "db_starting_up_lines": 3}
+        self.assertEqual(B.copy_timing(100.0, 100.5, answer, log, 101.0, 101.5), {
+            "load_end_ms": 500.0, "db_check_start_ms": -1000.0, "db_check_end_ms": -800.0, "db_check_failed_tries": 4,
+            "db_check_answered": 1, **log, "first_response_ms": 1000.0, "page_ms": 1500.0})
+        none = B.copy_timing(100.0, 100.5, {}, B.DB_LOG_UNREAD, None, None)
+        self.assertEqual([none[k] for k in ("db_check_start_ms", "db_check_failed_tries", "db_check_answered",
+                                            "db_ready_ms", "first_response_ms", "page_ms")], [None, -1, -1, None, None, None])
+
+    CONSOLE = ("[    1.234567] random: crng init done\n"
+               "2026-11-28T10:00:00.123456789 [anonymous-instance:main] Running Firecracker\n"
+               f"{procstate.PREFIX} a=1\n"
+               f"{nouring.REPORT_PREFIX} b=2\n"
+               "\n"
+               " GET /a 200 in 5ms\n"
+               "POST /b 500 in 12ms\n"
+               "GET /c 302 in 1ms\n"
+               "GET /d 404 in 1ms\n"
+               "TypeError: fetch failed\n"
+               "PrismaClientKnownRequestError: x\n"
+               "SomeAppOwnError: y, then a TypeError and AnotherOwnException\n"
+               "Error: connect ECONNREFUSED 127.0.0.1:5432\n"
+               "error: the database system is starting up\n"
+               "Error: Connection terminated unexpectedly\n"
+               "ready on 3000\n")
+
+    def test_a_console_is_counted_by_whose_lines_and_what_they_name(self):
+        got = B.app_log_counts(self.CONSOLE)
+        self.assertEqual(set(got), set(B.app_log_counts("")))
+        self.assertEqual({k: v for k, v in got.items() if v}, {
+            "lines": 15, "kernel_lines": 1, "firecracker_lines": 1, "harness_lines": 2, "app_lines": 11,
+            "status_ok": 1, "status_server_error": 1, "status_500": 1, "status_redirect": 1, "status_client_error": 1,
+            "error_type": 2, "error_orm_known": 1, "error_other": 1, "error_base": 2, "code_refused": 1,
+            "message_starting_up": 1, "message_connection_ended": 1, "app_plain": 1})
+        self.assertTrue(all(type(v) is int for v in got.values()))
+
+    def test_a_console_is_read_from_where_it_was(self):
+        path = self.log("before\n")
+        self.assertEqual(B.console_size(path), 7)
+        with open(path, "a") as f:
+            f.write("after\n")
+        self.assertEqual(B.console_from(path, 7), ("after\n", 13))
+        self.assertEqual(B.console_from("/nonexistent/fc.log", 7), ("", 7))
+        self.assertEqual(B.console_size(None), 0)
+
+
 class MakeCopyServers(unittest.TestCase):
     """make_copy's server step, with the machine stubbed: what a CRIU copy dumps and a
     microVM copy snapshots, how each copy's database is reached, and how a failed step is
@@ -2511,6 +2678,9 @@ class MakeCopyServers(unittest.TestCase):
         st.server = types.SimpleNamespace(init=777, logpath="/data/private/x/server-001.log")
         st.calls = []
         st.dump_envs = []
+        # what a microVM copy's console gets as its Firecracker starts, and once it is restored
+        st.console_lines = ("2026-01-01T00:00:00.000000000 [anonymous-instance:main] Running Firecracker\n",
+                            "GET /a 500 in 12ms\nTypeError: fetch failed\n")
         fp = {"t": (1, 1, 1)}
         proc = B.Source("process")
         proc.cookies, proc.fp, proc.srv, proc.live = {"s": "1"}, fp, st.server, f"{app_root}/live"
@@ -2582,16 +2752,20 @@ class MakeCopyServers(unittest.TestCase):
 
         class FakeMicroVM:
             def __init__(vm, ns, cwd, sock, console):
-                vm.ns, vm.cwd, vm.pid = ns, cwd, 999
+                vm.ns, vm.cwd, vm.pid, vm.console = ns, cwd, 999, console
 
             def start(vm, *args):
                 st.calls.append(("microvm", vm.ns, vm.cwd) + args)
+                with open(vm.console, "a") as f:
+                    f.write(st.console_lines[0])
 
             def api(vm, method, path, body):
                 st.calls.append(("copy-api", path, body["snapshot_path"], body["mem_backend"]["backend_type"],
                                  body["mem_backend"]["backend_path"]))
                 if fc_fail == "restore":
                     raise RuntimeError("Firecracker refused a call")
+                with open(vm.console, "a") as f:
+                    f.write(st.console_lines[1])
 
             def alive(vm):
                 return True
@@ -2934,6 +3108,45 @@ class MakeCopyServers(unittest.TestCase):
                          (9980, 998, 1996))
         # the source is paused until its resume, after the snapshot and the drives' copy
         self.assertGreater(copy["paused_ms"], copy["capture_ms"] + copy["files_ms"])
+
+    def test_an_fc_copy_is_timed_from_its_restore_and_its_console_counted_from_then(self):
+        # The quick run of 2026-11-28 had fc copies answer a sign-in with 500: whether
+        # their database was still starting is told by these times from the restore
+        st = self.stage()
+        fork = types.SimpleNamespace(files=["/f"], datadir="/d", logfile=None)
+
+        def bench_fork(method, *a, **k):
+            st.calls.append(("fork", method))
+            B.timed_answer(lambda counted: (counted(), counted(), 1)[2])   # two refused tries, then the answer
+            return fork, 5e6, None
+        st.bench.fork = bench_fork
+        clock = itertools.count(1000.0, 1.0)
+        with mock.patch.object(B.time, "monotonic", lambda: next(clock)):
+            c, status = st.make_copy("fc", "snap", 1, 1)
+        self.assertEqual(status, "answered")
+        timing = [s for s in st.samples if s["kind"] == "copy_timing"]
+        self.assertEqual(len(timing), 1)
+        t = timing[0]
+        self.assertEqual((t["server"], t["method"], t["copy"]), ("fc", "snap", 1))
+        self.assertEqual((t["db_check_failed_tries"], t["db_check_answered"], t["db_log_read"]), (2, 1, 0))
+        # the database was answered before the restore was asked for; the load and the page after
+        self.assertLess(t["db_check_start_ms"], t["db_check_end_ms"])
+        self.assertLess(t["db_check_end_ms"], 0)
+        self.assertGreater(t["load_end_ms"], 0)
+        self.assertGreater(min(t["page_ms"], t["first_response_ms"]), t["load_end_ms"])
+        # the console since the restore: not Firecracker's start, but what the copy wrote once restored
+        logs = [s for s in st.samples if s["kind"] == "app_log"]
+        self.assertEqual([(s["window"], s["firecracker_lines"], s["status_500"], s["error_type"], s["app_lines"])
+                          for s in logs], [(B.APP_LOG_WINDOWS["page"], 0, 1, 1, 2)])
+        self.assertEqual(c.console_at, os.path.getsize(f"{st.private}/fc-fc-snap-1-1.log"))
+
+    def test_an_fc_copy_whose_page_fails_still_has_its_console_counted(self):
+        st = self.stage()
+        st.wait_page = lambda c, deadline, src: {"answered": False, "not_ok": 0}
+        c, status = st.make_copy("fc", "wal_log", 1, 1)
+        self.assertEqual(status, "failed")
+        self.assertEqual([s["status_500"] for s in st.samples if s["kind"] == "app_log"], [1])
+        self.assertEqual([s["page_ms"] for s in st.samples if s["kind"] == "copy_timing"], [None])
 
     def test_an_fc_copys_microvm_reaches_its_database_at_its_links_end(self):
         for method, db_fwd in (("dump", ("mfb1", "172.16.0.1:5432", "5432", f"{mf.DB}=copy1", False)),
@@ -4162,6 +4375,47 @@ class FailedSessions(unittest.TestCase):
         self.assertEqual([s for s in st.samples if s["kind"] in ("session_failure", "failure_state")], [])
         self.assertCounted(st)
 
+    def restored(self, c):
+        """c as a microVM copy restored 5 s ago, its console holding a line from before."""
+        root = tempfile.mkdtemp(prefix="mf-stage-b-console.")
+        self.addCleanup(shutil.rmtree, root)
+        c.server.console = os.path.join(root, "fc-c1.log")
+        with open(c.server.console, "w") as f:
+            f.write("GET /old 500 in 1ms\n")
+        c.t_restore = self.clock.t - 5.0
+        return c
+
+    def write_line(self, c, line, status):
+        def answer():
+            with open(c.server.console, "a") as f:
+                f.write(line)
+            return status
+        return answer
+
+    def test_a_microvm_copys_write_sign_in_is_timed_from_its_restore_with_its_console_meanwhile(self):
+        # The quick run of 2026-11-28 had the write sign-in through fc copies answered 500:
+        # when each step began after the copy's restore, and what the application logged then
+        for label, answers, letters in (("answered", [200, 200], "ABC"), ("no answer", [200, "hang"], "AB")):
+            with self.subTest(label):
+                st, (c1, c2) = self.stage(), self.copies()
+                self.restored(c1)
+                self.answers = [self.write_line(c1, "POST /in 500 in 3ms\nTypeError: x\n", answers[0])] + answers[1:]
+                st.write_test(st.sources["fc"], c1, c2)
+                starts = [s for s in st.samples if s["kind"] == "copy_step_start"]
+                self.assertEqual([(s["step"], s["copy"], s["during"]) for s in starts],
+                                 [(x, 1, B.DURING["write"]) for x in letters])
+                ms = [s["since_restore_ms"] for s in starts]
+                self.assertEqual(ms, sorted(ms))
+                self.assertGreaterEqual(ms[0], 5000.0)
+                log = self.only(st, "app_log")
+                self.assertEqual((log["window"], log["copy"], log["lines"], log["status_500"], log["error_type"]),
+                                 (B.APP_LOG_WINDOWS["write"], 1, 2, 1, 1))
+
+    def test_a_copy_that_was_not_restored_has_no_times_from_a_restore(self):
+        st, (c1, c2) = self.stage(), self.copies()
+        st.write_test(st.sources["fc"], c1, c2)
+        self.assertEqual([s for s in st.samples if s["kind"] in ("copy_step_start", "app_log")], [])
+
     def test_after_a_sign_in_with_no_answer_the_forks_phase_goes_on_to_the_next_pairs_and_neon(self):
         st = self.stage()
         st.pairs = (("fc", "cpreflink"), ("fc_both", B.IN_VM), ("cold", B.NEON))
@@ -4897,7 +5151,7 @@ def fact_sets():
                                                                  console=os.path.join(root, "absent.log"), proc=None))
             rows = B.source_rows(None, {}, {})
             uffd = B.uffd_ready(os.path.join(root, "absent"), root)
-            pool, fill = B.pool_state(None, [], root), B.fill_pool(0, tries=0, proc=root)
+            pool, fill = B.pool_state(None, [], proc=root), B.fill_pool(0, tries=0, proc=root)
     finally:
         shutil.rmtree(root)
     return (B.copy_route_facts(GOOD_NET, 0)[1], B.restored_route_facts(GOOD_NET, 0)[1], B.own_database({}, {}, [], 0)[1],
@@ -4906,7 +5160,9 @@ def fact_sets():
             B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1], B.buffers_facts(0, 0)[1],
             B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
             B.Traced(None).failed(OSError()).facts, B.ready_facts(), B.diag_facts(), uffd, B.rdiag_source_facts(),
-            B.rdiag_copy_facts(), B.copy_pool_facts(0, 0, None, None, pool)[1], pool, fill)
+            B.rdiag_copy_facts(), B.copy_pool_facts(0, 0, None, None, pool)[1], pool, fill,
+            B.app_log_counts(""), B.copy_timing(None, None, {}, B.db_log_times(None, None), None, None),
+            B.db_log_times(None, None))
 
 
 # A facts source given to check() or sample() that is no call of fact_sets(), and the
