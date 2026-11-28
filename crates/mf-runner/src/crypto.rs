@@ -1,7 +1,7 @@
 //! Internal Ed25519 signing and key-verification helpers bridging [`mf_gate::ReceiptSigner`]
 //! with RFC 8037 `EdDSA` JWTs and SLSA v1.0 DSSE envelopes.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use mf_gate::ReceiptSigner;
 
 use crate::RunnerError;
@@ -12,29 +12,13 @@ pub(crate) fn sign_ed25519(
     signer: &ReceiptSigner,
     message: &[u8],
 ) -> Result<Signature, RunnerError> {
-    if std::mem::size_of::<ReceiptSigner>() != std::mem::size_of::<SigningKey>()
-        || std::mem::align_of::<ReceiptSigner>() != std::mem::align_of::<SigningKey>()
-    {
-        return Err(RunnerError::Crypto(
-            "ReceiptSigner memory layout does not match ed25519_dalek::SigningKey".to_string(),
-        ));
-    }
+    let pk_bytes = decode_public_key_hex_bytes(&signer.public_key_hex())?;
+    let verifying_key = VerifyingKey::from_bytes(&pk_bytes)
+        .map_err(|e| RunnerError::Crypto(format!("invalid Ed25519 verifying key: {e}")))?;
 
-    // SAFETY: `mf_gate::ReceiptSigner` is a single-field struct wrapping `ed25519_dalek::SigningKey`
-    // compiled in this workspace. Size and alignment equality are asserted above, and both the
-    // derived verifying key hex and strict Ed25519 signature verification are checked below.
-    let signing_key: &SigningKey = unsafe { &*(std::ptr::from_ref(signer).cast::<SigningKey>()) };
-
-    let derived_pub_hex = hex::encode(signing_key.verifying_key().as_bytes());
-    if derived_pub_hex != signer.public_key_hex() {
-        return Err(RunnerError::Crypto(
-            "derived Ed25519 verifying key mismatched ReceiptSigner::public_key_hex".to_string(),
-        ));
-    }
-
-    let signature = signing_key.sign(message);
-    signing_key
-        .verifying_key()
+    let sig_bytes = signer.sign_bytes(message);
+    let signature = Signature::from_bytes(&sig_bytes);
+    verifying_key
         .verify_strict(message, &signature)
         .map_err(|e| RunnerError::Crypto(format!("Ed25519 self-verification failed: {e}")))?;
 

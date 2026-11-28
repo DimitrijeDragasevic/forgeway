@@ -1894,13 +1894,21 @@ fn is_allowed_loopback_origin(origin: &str) -> bool {
     else {
         return false;
     };
-    let host_port = rest.split('/').next().unwrap_or("");
+    let (host_port, trail) = rest.split_once('/').unwrap_or((rest, ""));
+    if !trail.is_empty() {
+        return false;
+    }
+    let valid_port = |p: &str| {
+        !p.is_empty()
+            && p.chars().all(|c| c.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|port| port > 0)
+    };
     host_port == "localhost"
-        || host_port.starts_with("localhost:")
+        || host_port.strip_prefix("localhost:").is_some_and(valid_port)
         || host_port == "127.0.0.1"
-        || host_port.starts_with("127.0.0.1:")
+        || host_port.strip_prefix("127.0.0.1:").is_some_and(valid_port)
         || host_port == "[::1]"
-        || host_port.starts_with("[::1]:")
+        || host_port.strip_prefix("[::1]:").is_some_and(valid_port)
 }
 
 fn verify_bearer_header(
