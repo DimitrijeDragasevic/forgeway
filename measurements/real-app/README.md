@@ -23,7 +23,8 @@ holds only timings, counts, sizes and hashes, and names the steps by letter. A
 sample application in `sample/` exercises the same harness from a clean checkout.
 
 `results/` holds the output of full runs only: stage A's is in `results/real/full/`,
-stage C's in `results/real/stage-c/full/` and stage D's in `results/real/stage-d/full/`,
+stage B's in `results/real/stage-b/full/`, stage C's in `results/real/stage-c/full/`
+and stage D's in `results/real/stage-d/full/`,
 each summarized under [Results](#results). Quick runs are for checking the harness and
 are not committed.
 
@@ -124,7 +125,7 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
   [the census](#the-census-of-the-hosts-virtual-machines)).
 
 An accepted full run replaces `results/<profile name>/full/` (stage A) or
-`results/<profile name>/stage-c/full/` and `.../stage-d/full/`. An accepted quick run
+`results/<profile name>/stage-b/full/`, `.../stage-c/full/` and `.../stage-d/full/`. An accepted quick run
 of the sample goes to `results/sample/quick/` (or `results/sample/stage-c/quick/` and
 `.../stage-d/quick/`), which git ignores; a quick run of another profile stays in its
 private folder.
@@ -834,8 +835,8 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
 
 ## Results
 
-`results/<profile>/full/` (stage A), `results/<profile>/stage-c/full/` and
-`results/<profile>/stage-d/full/` each hold:
+`results/<profile>/full/` (stage A), `results/<profile>/stage-b/full/`,
+`results/<profile>/stage-c/full/` and `results/<profile>/stage-d/full/` each hold:
 
 - `summary.md`, the tables;
 - `samples.jsonl`, every sample;
@@ -996,7 +997,50 @@ at the end: each time 14 probes were blocked, 2 found no route, and none got thr
 
 ### Stage B, real profile
 
-No full run has been accepted yet. `results/real/stage-b/rejected/<run>/` keeps a
+One full run, at commit b7f2964, on 2026-11-28 from 13:18 to 14:51 host local time.
+The host was on mains power throughout, with no sleep entries, and no other machine
+ran during the run; the census found no other VM at the start and none new during it
+(187 samples, 0 failed). All 2551 checks pass. Figures are medians, with the minimum
+to maximum, over 15 copies per server and method; `results/real/stage-b/full/summary.md`
+has every table.
+
+Fork command to the signed-in page from the copy's own database (ms). Every copy kept
+the session from before the fork:
+
+| database | `cold` | `criu` | `fc` |
+|---|---|---|---|
+| `dump` | 10,112 (9,921 to 10,468) | 9,586 (9,444 to 10,050) | 10,299 (10,074 to 10,642) |
+| `snap` | 599 (582 to 708) | 214 (191 to 316) | 803 (649 to 1,106) |
+| `cpreflink` | 1,182 (1,160 to 1,234) | 897 (771 to 946) | 1,407 (1,149 to 1,686) |
+| `neon` | 936 (902 to 1,150) | 525 (481 to 687) | 1,093 (907 to 1,305) |
+
+`fc_both`, with the database in the microVM: 2,085 (1,808 to 2,461).
+
+Each further copy's memory, as PSS plus hugetlb (MiB), and its exclusive disk (MB):
+
+| database | `cold` | `criu` | `fc` |
+|---|---|---|---|
+| `dump` | 223.5 / 1,221.9 | 201.1 / 1,221.7 | 386.6 / 2,027.2 |
+| `snap` | 221.0 / 0.4 | 223.1 / 0.4 | 403.1 / 805.7 |
+| `cpreflink` | 224.2 / 0.4 | 219.6 / 0.4 | 407.8 / 805.7 |
+| `neon` | 261.6 / 77.9 | 246.6 / 77.7 | 400.7 / 883.1 |
+
+`fc_both`: 516.2 / 3,261.1.
+
+- **Writes.** Each of the 65 write tests left the source and the second copy unchanged
+  and wrote in the first copy. `fc` on `snap` met a stale connection on its first
+  attempt in 5 of 5 and wrote on the retry; no other server and method did.
+- **Templates.** `CREATE DATABASE ... TEMPLATE` failed in every try with SQLSTATE 55006
+  (the source is in use), and `file_copy_method = clone` is not a setting in this
+  PostgreSQL (42704).
+- **Huge pages.** The pools were reserved at the first try: 1272 pages for each `fc`
+  source and 4210 for `fc_both`. Every microVM copy ran in its pool within its bound,
+  with no hugetlb memory left unexplained, and no database process used huge pages.
+- **Network.** The route was closed at the start, before the dump was copied in, and at
+  the end: each time 20 probes were blocked, 2 found no route, and none got through.
+  The install window reached 11 destinations. The copies' namespaces dropped 0 packets.
+
+`results/real/stage-b/rejected/<run>/` keeps a
 rejected full run's files as it wrote them (they passed the leak and vocabulary
 checks), with `REASON.txt`, written by hand, which the vocabulary check does not
 cover. The first full run, at 82a4142 on 2026-11-27, failed 2 of its 2100 checks: the
