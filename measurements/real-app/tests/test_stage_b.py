@@ -1147,9 +1147,9 @@ class MeasuredPool(unittest.TestCase):
     # -- sizing
 
     def test_a_copys_bound_is_the_margin_over_the_most_seen_in_whole_pages_never_over_the_source(self):
-        # the most seen of three quick runs, each from a copy that took the write test's
-        # sign-in: fc 388 MiB, 485 with the margin, 486 in pages; fc_both 1416 MiB, 1770
-        self.assertEqual(B.copy_bound_mib(768, B.COPY_HUGETLB_MAX_KIB["fc"]), 486)
+        # the most seen of every copy of four quick runs, a retried write's copy too:
+        # fc 394 MiB, 492.5 with the margin, 494 in pages; fc_both 1416 MiB, 1770
+        self.assertEqual(B.copy_bound_mib(768, B.COPY_HUGETLB_MAX_KIB["fc"]), 494)
         self.assertEqual(B.copy_bound_mib(3107, B.COPY_HUGETLB_MAX_KIB["fc_both"]), 1770)
         self.assertEqual(B.copy_bound_mib(768, 1024, margin=1.0), 2)          # 1 MiB: a whole page
         self.assertEqual(B.copy_bound_mib(768, 2048, margin=1.0), 2)          # 2 MiB: no more
@@ -1157,9 +1157,9 @@ class MeasuredPool(unittest.TestCase):
         self.assertEqual(B.copy_bound_mib(3107, None), 3108)                   # unmeasured: the source's memory
 
     def test_the_pool_holds_the_source_and_every_live_copy_at_its_bound(self):
-        self.assertEqual(B.pool_pages(768, 3, 486), (768 + 3 * 486) // 2)
+        self.assertEqual(B.pool_pages(768, 3, 494), (768 + 3 * 494) // 2)
         self.assertEqual(B.pool_pages(3107, 2, 3108), 3 * 3108 // 2)          # the source rounded up too
-        self.assertEqual(B.pool_pages(768, 0, 486), 384)
+        self.assertEqual(B.pool_pages(768, 0, 494), 384)
 
     # -- reservation and refusal
 
@@ -1197,11 +1197,11 @@ class MeasuredPool(unittest.TestCase):
 
     def test_a_reserved_pool_leaves_the_copies_bound_on_the_source(self):
         src, calls, check, short = self.reserving()
-        need = (768 + 3 * 486) // 2
-        self.assertEqual((calls, short, src.bound_mib), (["drop", need], False, 486))
+        need = (768 + 3 * 494) // 2
+        self.assertEqual((calls, short, src.bound_mib), (["drop", need], False, 494))
         self.assertEqual(check, [{"check": "huge_pool_reserved", "ok": True, "server": "fc", "needed": need,
                                   "reserved": need, "tries": 1, "cache_dropped": 1, "memavailable_mib": 8958,
-                                  "size_kib": 2048, "mem_mib": 768, "copies": 3, "bound_mib": 486, **self.POOL}])
+                                  "size_kib": 2048, "mem_mib": 768, "copies": 3, "bound_mib": 494, **self.POOL}])
 
     def test_fc_boths_bound_is_its_most_seen_with_the_margin(self):
         src, calls, check, short = self.reserving("fc_both")
@@ -1209,9 +1209,9 @@ class MeasuredPool(unittest.TestCase):
 
     def test_a_short_pool_is_tried_again_with_the_caches_dropped_until_it_is_whole(self):
         # The quick run of 2026-11-28 got 1639 of 4665 pages at one try after the fc group.
-        need = (768 + 3 * 486) // 2
+        need = (768 + 3 * 494) // 2
         src, calls, check, short = self.reserving(gives=[300, 700, need])
-        self.assertEqual((short, src.bound_mib), (False, 486))
+        self.assertEqual((short, src.bound_mib), (False, 494))
         self.assertEqual(calls, ["drop", need] * 3)
         self.assertEqual([(c["ok"], c["reserved"], c["tries"], c["cache_dropped"]) for c in check],
                          [(True, need, 3, 1)])
@@ -1219,7 +1219,7 @@ class MeasuredPool(unittest.TestCase):
     def test_a_pool_still_short_after_its_tries_is_refused_by_its_check_and_released(self):
         # fewer pages than asked at every try, or a default huge page that is not 2 MiB
         # (none asked for, no cache dropped)
-        need = (768 + 3 * 486) // 2
+        need = (768 + 3 * 494) // 2
         for label, gives, size, asked, tries in (("short", 900, 2048, ["drop", need] * 3 + [0], 3),
                                                  ("1 GiB pages", None, 1048576, [0], 0)):
             with self.subTest(label):
@@ -6918,7 +6918,7 @@ class CopyBounds(test_stage.Machine):
         for mode in ("quick", "full"):
             with self.subTest(mode):
                 st = B.StageB(prof, mode, f"r-{mode}")
-                self.assertEqual(st.copy_max_kib, {"fc": 397312, "fc_both": 1449984})
+                self.assertEqual(st.copy_max_kib, {"fc": 403456, "fc_both": 1449984})
 
 
 class DatabaseConditions(test_stage.Machine):

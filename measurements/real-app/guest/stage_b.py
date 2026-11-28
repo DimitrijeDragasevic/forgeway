@@ -184,12 +184,12 @@ CHECK_IDS_RDIAG = CHECK_IDS_B + ("diag_kvm", "diag_one_copy")
 # faults served by a UFFD_HANDLER of its own. Before a source boots, the pool (huge_pool)
 # is reserved for the source's pages and its live copies, each bounded by
 # COPY_BOUND_MARGIN times the most hugetlb memory a copy of its server was seen to take
-# (COPY_HUGETLB_MAX_KIB: the largest copy_in_pool hugetlb_kib of three quick runs, each
-# server's from a copy that took the write test's sign-in, README.md, Firecracker, The
-# pool), and never by more than the source's memory; quick and full runs alike. The
-# pool is reserved with the caches dropped first, up to POOL_TRIES times.
+# (COPY_HUGETLB_MAX_KIB: the largest copy_in_pool hugetlb_kib of every copy of four quick
+# runs, a retried write's copy too, README.md, Firecracker, The pool), and never by more
+# than the source's memory; quick and full runs alike. The pool is reserved with the
+# caches dropped first, up to POOL_TRIES times.
 COPY_BOUND_MARGIN = 1.25
-COPY_HUGETLB_MAX_KIB = {"fc": 397312, "fc_both": 1449984}
+COPY_HUGETLB_MAX_KIB = {"fc": 403456, "fc_both": 1449984}
 POOL_TRIES = 3
 POOL_SHORT = ("the huge page pool could not be reserved", "echo <pages> > /proc/sys/vm/nr_hugepages")
 UFFD_UNREADY = ("the uffd handler is not ready", "mf-uffd-handler <socket> <memory file>")

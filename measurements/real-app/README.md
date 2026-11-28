@@ -2000,7 +2000,7 @@ method and not a starved setup.
     before its source boots: the source's memory plus each live copy's bound (see
     [Firecracker](#firecracker), "The pool"). A pool page is taken from the VM's
     memory once it is reserved, whether a guest touches it or not.
-  - `fc`: 768 + 3 × 486 = 2226 MiB in a full run, 768 + 2 × 486 = 1740 MiB in a quick
+  - `fc`: 768 + 3 × 494 = 2250 MiB in a full run, 768 + 2 × 494 = 1756 MiB in a quick
     one.
   - `fc_both` (its source's memory in whole pages, 3110 MiB in the real profile's
     runs): 3110 + 3 × 1770 = 8420 MiB in a full run, 0.95 + 8.2 = 9.2 GiB with the
@@ -2126,13 +2126,13 @@ once, as one snapshot of a microVM that runs both.
   was seen to use, times `COPY_BOUND_MARGIN` (1.25), in whole 2 MiB pages, and never
   more than the source's memory. A quick run and a full run take the same bounds, so a
   full run's copies are held to bounds its quick runs ran under. The most seen
-  (`COPY_HUGETLB_MAX_KIB`) is the largest `copy_in_pool` `hugetlb_kib` of the last three
-  quick runs of 2026-11-28 with every server, each from copy 1 of a repetition, the
-  copy that takes the write test's sign-in:
-  - `fc`: 397312 KiB (the last run's `cpreflink` copy, written at its first attempt;
-    its `snap` copy, stale at the first attempt and written at the second, used
-    393216), so its bound is 486 MiB of 768;
-  - `fc_both`: 1449984 KiB (the last run and the first of the three), so its bound is
+  (`COPY_HUGETLB_MAX_KIB`) is the largest `copy_in_pool` `hugetlb_kib` of every copy,
+  a retried write's copy too, in the last four quick runs of 2026-11-28 with every
+  server. Each is from copy 1 of a repetition, the copy that takes the write test's
+  sign-in:
+  - `fc`: 403456 KiB (the last run's `snap` copy, stale at the first attempt and
+    written at the second), so its bound is 494 MiB of 768;
+  - `fc_both`: 1449984 KiB (the first and the third of the four), so its bound is
     1770 MiB of 3110.
   The pool is reserved by `fill_pool`, the same way before every measured source and
   never inside a timed window: the VM's dirty pages are written out and its page
