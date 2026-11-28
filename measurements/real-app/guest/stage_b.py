@@ -183,12 +183,13 @@ CHECK_IDS_RDIAG = CHECK_IDS_B + ("diag_kvm", "diag_one_copy")
 # huge pages, its memory rounded up to whole pages, and each copy is restored by Uffd, its
 # faults served by a UFFD_HANDLER of its own. Before a source boots, the pool (huge_pool)
 # is reserved for the source's pages and its live copies, each bounded by
-# COPY_BOUND_MARGIN times the most hugetlb memory a copy of its server was seen to take
-# (COPY_HUGETLB_MAX_KIB: the largest copy_in_pool hugetlb_kib of every copy of four quick
-# runs, a retried write's copy too, README.md, Firecracker, The pool), and never by more
-# than the source's memory; quick and full runs alike. The pool is reserved with the
-# caches dropped first, up to POOL_TRIES times.
-COPY_BOUND_MARGIN = 1.25
+# its server's COPY_BOUND_MARGIN times the most hugetlb memory a copy of its server was
+# seen to take (COPY_HUGETLB_MAX_KIB: the largest copy_in_pool hugetlb_kib of every copy
+# of four quick runs, a retried write's copy too, README.md, Firecracker, The pool), and
+# never by more than the source's memory; quick and full runs alike. fc's margin is the
+# wider, for copy 1's longer life in a full run; fc_both's copy is held by its guest's
+# memory. The pool is reserved with the caches dropped first, up to POOL_TRIES times.
+COPY_BOUND_MARGIN = {"fc": 1.5, "fc_both": 1.25}
 COPY_HUGETLB_MAX_KIB = {"fc": 403456, "fc_both": 1449984}
 POOL_TRIES = 3
 POOL_SHORT = ("the huge page pool could not be reserved", "echo <pages> > /proc/sys/vm/nr_hugepages")
@@ -1142,7 +1143,7 @@ def rdiag_pool_pages(mem_mib, page_kib=HUGE_PAGE_KIB):
     return 2 * (mib_2m(mem_mib) * 1024 // page_kib)
 
 
-def copy_bound_mib(mem_mib, max_kib, margin=COPY_BOUND_MARGIN):
+def copy_bound_mib(mem_mib, max_kib, margin):
     """A measured copy's bound in the pool, in MiB, for a source of mem_mib: margin times
     max_kib (the most hugetlb memory a copy of its server was seen to take), rounded up to
     whole 2 MiB pages and never more than the source's memory, rounded so; that memory
@@ -3000,7 +3001,7 @@ class StageB(mf.StageA):
         as huge_pool_reserved with the pool's state then (pool_state); a pool that comes up
         short is released and raises PoolShort."""
         size = meminfo_value("Hugepagesize")
-        bound = copy_bound_mib(mem_mib, self.copy_max_kib.get(src.server))
+        bound = copy_bound_mib(mem_mib, self.copy_max_kib.get(src.server), COPY_BOUND_MARGIN[src.server])
         need = pool_pages(mem_mib, copies, bound)
         if size == HUGE_PAGE_KIB:
             facts = fill_pool(need)
@@ -3760,9 +3761,13 @@ class StageB(mf.StageA):
     def record_copy(self, c, src, where, res, base, t0, t_db, **timings):
         """The copy's own database check and its sample: the page's time (only when the
         copy kept the session from before the fork, so never with a sign-in in it), its
-        cost in memory and disk, and its connections. A database that fails a query or
-        does not answer within QUERY_S keeps the sample, with connections -1 and db_read
-        0, and fails the check (unread_where copy)."""
+        cost in memory and disk, and its connections. Its PSS leaves its uffd handler out,
+        which runs in its namespace: the handler's PSS is the page cache of the snapshot's
+        memory file it reads pages from (shared, and the kernel can drop it), which the
+        guest's hugetlb pages hold again, and is recorded apart (handler_pss_mib, 0 for a
+        copy without one). A database that fails a query or does not answer within QUERY_S
+        keeps the sample, with connections -1 and db_read 0, and fails the check
+        (unread_where copy)."""
         mem0, used0 = base
         if "restored_connections" in timings:
             c.restored_connections, c.restored_db_open = timings["restored_connections"], timings["restored_db_open"]
@@ -3781,7 +3786,9 @@ class StageB(mf.StageA):
         if c.method == NEON:
             pid = run(["docker", "inspect", "-f", "{{.State.Pid}}", c.fork.container], capture=True, check=False).stdout
             pids += nouring.tree(int(pid)) if pid.strip().isdigit() and int(pid) > 0 else []
-        pss = pss_bytes(pids)
+        handler = c.handler.pid if c.handler is not None else None
+        pss = pss_bytes([p for p in pids if p != handler])
+        handler_pss = pss_bytes([handler]) if handler else 0
         mem_now = meminfo_available()
         mem_drop = mem0 - mem_now
         run(["sync"])
@@ -3807,7 +3814,8 @@ class StageB(mf.StageA):
             self.check("copy_own_database", False, **where, db_read=0, unread_where=UNREAD_WHERE["copy"])
         self.sample("copy", **where, **page, first_response_ms=round((res["first"] - t0) * 1000, 1),
                     not_ok_responses=res["not_ok"], session_kept=res["kept"], connections=conns,
-                    huge_pages_setting=huge, pss_mib=round(pss / 2**20, 1), memavailable_drop_mib=round(mem_drop / 2**20, 1),
+                    huge_pages_setting=huge, pss_mib=round(pss / 2**20, 1),
+                    handler_pss_mib=round(handler_pss / 2**20, 1), memavailable_drop_mib=round(mem_drop / 2**20, 1),
                     memavailable_mib=mem_now // 2**20, exclusive_bytes=excl, fs_used_bytes=used, **neon, **timings, **({} if read else {"db_read": 0}))
         self.db_hugetlb_check(huge, **where)
         say(f"copy {c.k} by {c.server_method} and {c.method}: "
@@ -3974,23 +3982,28 @@ class StageB(mf.StageA):
         """Write attempt n: the sign-in through c1, with the resets c1's namespace sent
         from the database's port from just before its first request (after any wait for
         the sign-in budget) to its end, toward the ports of the connections c1's restore
-        brought back (db_resets) and toward any other port (db_resets_other), each -1
-        unread; then the three databases read again (attempt_leaks against before, read
-        just before it). A sign-in whose request fails is recorded with c1's state
-        (session_failed), one answered with a wrong page too (failure_state). Its outcome:
+        brought back (db_resets) and toward any other port (db_resets_other), and those
+        toward the restored ports during that wait (db_resets_wait, recorded only and not
+        evidence), each -1 unread; then the three databases read again (attempt_leaks
+        against before, read just before it). A sign-in whose request fails is recorded
+        with c1's state (session_failed), one answered with a wrong page too
+        (failure_state). Its outcome:
         written (every page right and a table written in c1), stale_connection (a first
         attempt that stale_connection classifies, by db_resets only) or failed; its
         write_attempt sample, failed with its four counts -1 when a database could not be
         read after it. Returns its facts with the databases as read after it (after), or
         None when one could not be read."""
         t0 = time.monotonic()
+        start = self.db_resets(c1)
         read0 = []   # the reset counts as ready read them, once the budget allowed the sign-in
         failure, error, step, status, state = None, None, "none", -1, None
         try:
             recs = self.write_sign_in(c1, ready=lambda: read0.append(self.db_resets(c1)))
         except SessionFailed as e:
             recs, failure, error, step = None, e, e.facts["error"], e.facts["step"]
-        resets, resets_other = reset_deltas(read0[0] if read0 else None, self.db_resets(c1), c1.restored_ports)
+        ready = read0[0] if read0 else None
+        wait = reset_deltas(start, ready, c1.restored_ports)[0]
+        resets, resets_other = reset_deltas(ready, self.db_resets(c1), c1.restored_ports)
         if failure is not None:
             state = self.copy_state(c1)
             self.session_failed("write", {**where, "copy": c1.k}, failure, state)
@@ -4022,7 +4035,7 @@ class StageB(mf.StageA):
         since = since_ms(t0, c1.restored_at)
         self.sample("write_attempt", **where, copy=c1.k, attempt=n, outcome=outcome, step=step, status=status,
                     since_restore_ms=-1 if since is None else round(since), db_resets=resets,
-                    db_resets_other=resets_other,
+                    db_resets_other=resets_other, db_resets_wait=wait,
                     restored_connections=c1.restored_connections, restored_db_open=c1.restored_db_open,
                     probe_read=probe["probe_read"], probe_db_answered=probe["probe_db_answered"], **counts)
         if outcome == STALE:
@@ -4290,19 +4303,25 @@ def summary_b(samples, checks, mode):
                 "afresh only after its window, to tell whether it serves the page."]
     out += ["", "## Cost of each further copy", "",
             "Memory: the proportional memory (PSS) of the copy's processes, its server's backends in the source's "
-            "server included; the hugetlb memory a microVM's guest runs in, which PSS leaves out (its Firecracker's "
-            "hugetlb pages; a copy without a microVM holds none); the sum of both, the same figure for every kind of "
-            "copy; and the drop in available memory, which leaves the reserved hugetlb pool out as PSS does. Disk: the "
+            "server included and its uffd handler left out; the handler's PSS apart, the page cache of the memory "
+            "file of its snapshot that it reads its pages from (shared, and the kernel can drop it), which the "
+            "guest's hugetlb pages hold again (0 for a copy without a microVM); the hugetlb memory a microVM's guest "
+            "runs in, which PSS leaves out (its Firecracker's hugetlb pages; a copy without a microVM holds none); "
+            "the sum of the copy's PSS and its hugetlb memory, the same figure for every kind of copy; and the drop "
+            "in available memory, which leaves the reserved hugetlb pool out as PSS does. Disk: the "
             "bytes only the copy's files and data hold, and the growth of the data disk's use."
             + (" A Neon copy's exclusive disk adds its branch's own files in Neon's storage (pageserver layers, the "
                "folder standing in for remote storage, the safekeepers) and its compute container's writable layer."
                if any(s["method"] == NEON for s in cp) else ""), "",
-            "| server | database | memory (MiB, PSS) | hugetlb (MiB, a microVM's guest memory) | "
+            "| server | database | memory (MiB, PSS, the uffd handler left out) | "
+            "uffd handler (MiB, PSS: the snapshot file's page cache, shared, which the kernel can drop) | "
+            "hugetlb (MiB, a microVM's guest memory) | "
             "memory with hugetlb (MiB, PSS + hugetlb) | available memory used (MiB) | exclusive disk (MB) | "
-            "data disk used (MB) | database connections of the copy |", "|---|---|---|---|---|---|---|---|---|"]
+            "data disk used (MB) | database connections of the copy |", "|---|---|---|---|---|---|---|---|---|---|"]
     for sv, m, rows in pairs(cp):
         huge = [copy_hugetlb_mib(s) for s in rows]
         out.append(f"| {sv} | {m} | {fmt(stats([s['pss_mib'] for s in rows]), digits=1)} | "
+                   f"{fmt(stats([s['handler_pss_mib'] for s in rows]), digits=1)} | "
                    f"{fmt(stats(huge), digits=1)} | "
                    f"{fmt(stats([None if h is None else s['pss_mib'] + h for s, h in zip(rows, huge)]), digits=1)} | "
                    f"{fmt(stats([s['memavailable_drop_mib'] for s in rows]), digits=1)} | "

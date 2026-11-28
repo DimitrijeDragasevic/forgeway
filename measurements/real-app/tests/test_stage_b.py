@@ -1146,20 +1146,21 @@ class MeasuredPool(unittest.TestCase):
 
     # -- sizing
 
-    def test_a_copys_bound_is_the_margin_over_the_most_seen_in_whole_pages_never_over_the_source(self):
-        # the most seen of every copy of four quick runs, a retried write's copy too:
-        # fc 394 MiB, 492.5 with the margin, 494 in pages; fc_both 1416 MiB, 1770
-        self.assertEqual(B.copy_bound_mib(768, B.COPY_HUGETLB_MAX_KIB["fc"]), 494)
-        self.assertEqual(B.copy_bound_mib(3107, B.COPY_HUGETLB_MAX_KIB["fc_both"]), 1770)
-        self.assertEqual(B.copy_bound_mib(768, 1024, margin=1.0), 2)          # 1 MiB: a whole page
-        self.assertEqual(B.copy_bound_mib(768, 2048, margin=1.0), 2)          # 2 MiB: no more
-        self.assertEqual(B.copy_bound_mib(3107, 4 * 2**20), 3108)              # never over the source
-        self.assertEqual(B.copy_bound_mib(3107, None), 3108)                   # unmeasured: the source's memory
+    def test_a_copys_bound_is_its_servers_margin_over_the_most_seen_in_whole_pages_never_over_the_source(self):
+        # the most seen of every copy of four quick runs, a retried write's copy too: fc
+        # 394 MiB, 591 with its margin of 1.5, 592 in pages; fc_both 1416 MiB, 1770 at 1.25
+        self.assertEqual(B.copy_bound_mib(768, B.COPY_HUGETLB_MAX_KIB["fc"], B.COPY_BOUND_MARGIN["fc"]), 592)
+        self.assertEqual(B.copy_bound_mib(3107, B.COPY_HUGETLB_MAX_KIB["fc_both"], B.COPY_BOUND_MARGIN["fc_both"]),
+                         1770)
+        self.assertEqual(B.copy_bound_mib(768, 1024, 1.0), 2)          # 1 MiB: a whole page
+        self.assertEqual(B.copy_bound_mib(768, 2048, 1.0), 2)          # 2 MiB: no more
+        self.assertEqual(B.copy_bound_mib(3107, 4 * 2**20, 1.25), 3108)  # never over the source
+        self.assertEqual(B.copy_bound_mib(3107, None, 1.25), 3108)       # unmeasured: the source's memory
 
     def test_the_pool_holds_the_source_and_every_live_copy_at_its_bound(self):
-        self.assertEqual(B.pool_pages(768, 3, 494), (768 + 3 * 494) // 2)
+        self.assertEqual(B.pool_pages(768, 3, 592), (768 + 3 * 592) // 2)
         self.assertEqual(B.pool_pages(3107, 2, 3108), 3 * 3108 // 2)          # the source rounded up too
-        self.assertEqual(B.pool_pages(768, 0, 494), 384)
+        self.assertEqual(B.pool_pages(768, 0, 592), 384)
 
     # -- reservation and refusal
 
@@ -1197,11 +1198,11 @@ class MeasuredPool(unittest.TestCase):
 
     def test_a_reserved_pool_leaves_the_copies_bound_on_the_source(self):
         src, calls, check, short = self.reserving()
-        need = (768 + 3 * 494) // 2
-        self.assertEqual((calls, short, src.bound_mib), (["drop", need], False, 494))
+        need = (768 + 3 * 592) // 2
+        self.assertEqual((calls, short, src.bound_mib), (["drop", need], False, 592))
         self.assertEqual(check, [{"check": "huge_pool_reserved", "ok": True, "server": "fc", "needed": need,
                                   "reserved": need, "tries": 1, "cache_dropped": 1, "memavailable_mib": 8958,
-                                  "size_kib": 2048, "mem_mib": 768, "copies": 3, "bound_mib": 494, **self.POOL}])
+                                  "size_kib": 2048, "mem_mib": 768, "copies": 3, "bound_mib": 592, **self.POOL}])
 
     def test_fc_boths_bound_is_its_most_seen_with_the_margin(self):
         src, calls, check, short = self.reserving("fc_both")
@@ -1209,9 +1210,9 @@ class MeasuredPool(unittest.TestCase):
 
     def test_a_short_pool_is_tried_again_with_the_caches_dropped_until_it_is_whole(self):
         # The quick run of 2026-11-28 got 1639 of 4665 pages at one try after the fc group.
-        need = (768 + 3 * 494) // 2
+        need = (768 + 3 * 592) // 2
         src, calls, check, short = self.reserving(gives=[300, 700, need])
-        self.assertEqual((short, src.bound_mib), (False, 494))
+        self.assertEqual((short, src.bound_mib), (False, 592))
         self.assertEqual(calls, ["drop", need] * 3)
         self.assertEqual([(c["ok"], c["reserved"], c["tries"], c["cache_dropped"]) for c in check],
                          [(True, need, 3, 1)])
@@ -1219,7 +1220,7 @@ class MeasuredPool(unittest.TestCase):
     def test_a_pool_still_short_after_its_tries_is_refused_by_its_check_and_released(self):
         # fewer pages than asked at every try, or a default huge page that is not 2 MiB
         # (none asked for, no cache dropped)
-        need = (768 + 3 * 494) // 2
+        need = (768 + 3 * 592) // 2
         for label, gives, size, asked, tries in (("short", 900, 2048, ["drop", need] * 3 + [0], 3),
                                                  ("1 GiB pages", None, 1048576, [0], 0)):
             with self.subTest(label):
@@ -3311,6 +3312,34 @@ class MakeCopyServers(unittest.TestCase):
         self.assertEqual([(x["ok"], x["drives_outside_copy"]) for x in self.checks(st, "microvm_own_drives")],
                          [(False, 1)])
 
+    def test_a_microVM_copys_pss_leaves_its_uffd_handler_out_and_records_it_apart(self):
+        # The handler (998) runs in the copy's namespace beside its Firecracker (999); its
+        # PSS is the page cache of the snapshot's memory, which the guest's hugetlb pages
+        # hold again, so the copy's PSS that is summed with hugetlb must not hold it.
+        mib = 2**20
+        pss = {998: 300 * mib, 999: 40 * mib, 5: 10 * mib, 1: 2 * mib}   # 1: the fc copy's forwarder
+        for server, method, copy, handler in (("fc", "dump", 52.0, 300.0), ("criu", "snap", 50.0, 0.0)):
+            st = self.stage()   # which patches both, so they are patched again after it
+            with self.subTest(server), \
+                    mock.patch.object(B, "netns_pids", lambda ns: [998, 999, 5] if server == "fc" else [999, 5]), \
+                    mock.patch.object(B, "pss_bytes", lambda pids: sum(pss.get(p, 0) for p in set(pids))):
+                st.make_copy(server, method, 1, 1)
+                s = self.copy_sample(st)
+                self.assertEqual((s["pss_mib"], s["handler_pss_mib"]), (copy, handler))
+
+    def test_a_restored_copy_gets_the_ports_of_the_connections_its_restore_brought_back(self):
+        # criu restores the process's end of the source's pairs, fc's microVM is their peer;
+        # fc_both restores its database too: from before[0], through make_copy
+        pairs = {("127.0.0.1:40001", "127.0.0.1:40002")}   # (local, peer)
+        for server, method, want in (("criu", "snap", {40001}), ("fc", "dump", {40002}),
+                                     ("fc_both", B.IN_VM, set())):
+            with self.subTest(server):
+                st = self.stage()
+                st.fc_both = server == "fc_both"
+                st.src_pairs = lambda src: set(pairs)
+                c, status = st.make_copy(server, method, 1, 1)
+                self.assertEqual((status, c.restored_ports), ("answered", want))
+
     def test_a_failed_snapshot_resumes_the_source_and_forks_nothing(self):
         for step in ("/snapshot/create", "/vm"):
             with self.subTest(step):
@@ -4698,7 +4727,7 @@ class FailedSessions(unittest.TestCase):
         self.assertEqual(self.only(st, "write_attempt"),
                          {"kind": "write_attempt", **where, "copy": 1, "attempt": 1, "outcome": B.FAILED, "step": "B",
                           "status": -1, "since_restore_ms": -1, "db_resets": -1, "db_resets_other": -1,
-                          "restored_connections": 0,
+                          "db_resets_wait": -1, "restored_connections": 0,
                           "restored_db_open": 0, "probe_read": 1, "probe_db_answered": 0, **counts})
         self.assertEqual(self.only(st, "session_failure"),
                          {"kind": "session_failure", **where, "copy": 1, "during": B.DURING["write"], "step": "B",
@@ -5015,10 +5044,11 @@ class FailedSessions(unittest.TestCase):
                          (B.FAILED, resets, other))
         self.assertEqual([(c["ok"], c["attempts"], c["stale_first"]) for c in self.write_check(st)], [(False, 1, 0)])
 
-    def test_a_reset_during_the_wait_for_the_sign_in_budget_is_not_evidence(self):
+    def test_a_reset_during_the_wait_for_the_sign_in_budget_is_recorded_and_is_not_evidence(self):
         # The run's sign-ins make the write test wait for its budget; a restored connection
-        # is reset meanwhile (the application's own pool, say), then the login fails with a
-        # 500 and no reset of its own.
+        # is reset meanwhile (the application's own pool, say), and one made since the
+        # restore too, then the login fails with a 500 and no reset of its own. The wait's
+        # reset toward the restored port is recorded (db_resets_wait), the other is not.
         st, c1, c2 = self.restored_pair()
         st.sign_ins += [self.clock.t] * B.SIGN_IN_BUDGET[0]
         waits = []
@@ -5026,6 +5056,7 @@ class FailedSessions(unittest.TestCase):
         def sleep(s):
             if not waits:
                 self.reset()
+                self.reset(self.NEW_PORT)
             waits.append(s)
             self.clock.sleep(s)
         self.answers = [500, 500, 500, self.written()]
@@ -5033,6 +5064,13 @@ class FailedSessions(unittest.TestCase):
             st.write_test(st.sources["fc"], c1, c2)
         self.assertGreater(waits[0], 60)   # it did wait for the budget
         self.assertNotStale(st, 0, 0)
+        self.assertEqual(self.attempts(st)[0]["db_resets_wait"], 1)
+
+    def test_a_sign_in_with_no_wait_for_its_budget_records_no_reset_during_one(self):
+        st, c1, c2 = self.restored_pair()
+        self.answers = [self.stale(), 500, 500, self.written(), 200, 200]
+        st.write_test(st.sources["fc"], c1, c2)
+        self.assertEqual([(a["db_resets"], a["db_resets_wait"]) for a in self.attempts(st)], [(1, 0), (0, 0)])
 
     def test_a_reset_toward_a_connection_that_was_not_restored_is_not_evidence(self):
         # the reset goes to a connection made since the restore (the forwarder's, or the
@@ -5198,26 +5236,31 @@ class FailedSessions(unittest.TestCase):
                       "1166.2 MiB for its data directory.", text)
         self.assertIn("its shared buffers are 128 MiB.", text)
 
-    def test_a_further_copys_memory_counts_a_microVMs_guest_memory_which_pss_leaves_out(self):
+    def test_a_further_copys_memory_counts_a_microVMs_guest_memory_once(self):
         # fc's guest holds 356 MiB of hugetlb pages, fc_both's 544 MiB; PSS (120.5) does not
-        # count them, and a copy without a microVM holds none
+        # count them, and a copy without a microVM holds none. Each uffd handler's PSS (the
+        # page cache of the snapshot's memory, 357.5 and 545.5) is shown apart and is not
+        # in the sum, which would count the guest's memory twice.
         samples = summary_samples()
         lines = B.summary_b(samples, [], "full").splitlines()
-        head = next(line for line in lines if line.startswith("| server | database | memory (MiB, PSS) |"))
-        self.assertIn("| hugetlb (MiB, a microVM's guest memory) | memory with hugetlb (MiB, PSS + hugetlb) |", head)
+        head = next(line for line in lines
+                    if line.startswith("| server | database | memory (MiB, PSS, the uffd handler left out) |"))
+        self.assertIn("| uffd handler (MiB, PSS: the snapshot file's page cache, shared, which the kernel can drop) "
+                      "| hugetlb (MiB, a microVM's guest memory) | memory with hugetlb (MiB, PSS + hugetlb) |", head)
         row = {sv: next(line for line in lines if line.startswith(f"| {sv} | {m} | 120.5 "))
                for sv, m in (("fc", "dump"), ("fc_both", B.IN_VM), ("criu", "dump"), ("cold", "snap"))}
-        self.assertIn("| 120.5 (120.5 to 120.5, n=2) | 356.0 (356.0 to 356.0, n=2) | 476.5 (476.5 to 476.5, n=2) |",
-                      row["fc"])
-        self.assertIn("| 544.0 (544.0 to 544.0, n=2) | 664.5 (664.5 to 664.5, n=2) |", row["fc_both"])
+        self.assertIn("| 120.5 (120.5 to 120.5, n=2) | 357.5 (357.5 to 357.5, n=2) | 356.0 (356.0 to 356.0, n=2) "
+                      "| 476.5 (476.5 to 476.5, n=2) |", row["fc"])
+        self.assertIn("| 545.5 (545.5 to 545.5, n=2) | 544.0 (544.0 to 544.0, n=2) | 664.5 (664.5 to 664.5, n=2) |",
+                      row["fc_both"])
         for sv in ("criu", "cold"):
-            self.assertIn("| 0.0 (0.0 to 0.0, n=2) | 120.5 (120.5 to 120.5, n=2) |", row[sv])
+            self.assertIn("| 0.0 (0.0 to 0.0, n=2) | 0.0 (0.0 to 0.0, n=2) | 120.5 (120.5 to 120.5, n=2) |", row[sv])
         for s in samples:   # a microVM's hugetlb unread: no sum is made up
             if s["kind"] == "copy" and s["server"] == "fc":
                 s["fc_hugetlb_kib"] = -1
         unread = next(line for line in B.summary_b(samples, [], "full").splitlines()
                       if line.startswith("| fc | dump | 120.5 "))
-        self.assertIn("| 120.5 (120.5 to 120.5, n=2) | none | none |", unread)
+        self.assertIn("| 120.5 (120.5 to 120.5, n=2) | 357.5 (357.5 to 357.5, n=2) | none | none |", unread)
 
     # -- a database that does not answer
 
@@ -5965,11 +6008,12 @@ def uncovered_splats(src):
 def summary_samples():
     copy = {"page_ms": 900.0, "db_ms": 40.0, "files_ms": 3.2, "server_ms": 800.0, "session_kept": 1, "pss_mib": 120.5,
             "memavailable_drop_mib": 150.0, "memavailable_mib": 4000, "exclusive_bytes": 4e6, "fs_used_bytes": 5e6,
-            "connections": 2}
+            "connections": 2, "handler_pss_mib": 0.0}
     fork = {"capture_ms": 300.0, "restore_ms": 200.0, "image_bytes": 9e7,
             **B.fork_facts({1, 2}, {1}, {2, 3}, [10, 11], [11])}
-    extra = {"cold": {}, "criu": fork, "fc": {**fork, "paused_ms": 350.0, "fc_hugetlb_kib": 364544},
-             "fc_both": {**fork, "paused_ms": 400.0, "fc_hugetlb_kib": 557056}}
+    extra = {"cold": {}, "criu": fork,
+             "fc": {**fork, "paused_ms": 350.0, "fc_hugetlb_kib": 364544, "handler_pss_mib": 357.5},
+             "fc_both": {**fork, "paused_ms": 400.0, "fc_hugetlb_kib": 557056, "handler_pss_mib": 545.5}}
 
     def copy_of(sv, m, k):
         row = {"kind": "copy", "server": sv, "method": m, "rep": 1, "copy": k, **copy, **extra[sv]}

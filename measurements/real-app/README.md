@@ -2000,7 +2000,7 @@ method and not a starved setup.
     before its source boots: the source's memory plus each live copy's bound (see
     [Firecracker](#firecracker), "The pool"). A pool page is taken from the VM's
     memory once it is reserved, whether a guest touches it or not.
-  - `fc`: 768 + 3 × 494 = 2250 MiB in a full run, 768 + 2 × 494 = 1756 MiB in a quick
+  - `fc`: 768 + 3 × 592 = 2544 MiB in a full run, 768 + 2 × 592 = 1952 MiB in a quick
     one.
   - `fc_both` (its source's memory in whole pages, 3110 MiB in the real profile's
     runs): 3110 + 3 × 1770 = 8420 MiB in a full run, 0.95 + 8.2 = 9.2 GiB with the
@@ -2123,15 +2123,19 @@ once, as one snapshot of a microVM that runs both.
   sets `vm.nr_hugepages` to the pages of its memory plus each live copy's bound
   (`pool_pages`; the mode's copies per repetition, all live until the repetition ends).
   A copy's bound (`copy_bound_mib`) is the most huge-page memory a copy of its server
-  was seen to use, times `COPY_BOUND_MARGIN` (1.25), in whole 2 MiB pages, and never
-  more than the source's memory. A quick run and a full run take the same bounds, so a
-  full run's copies are held to bounds its quick runs ran under. The most seen
+  was seen to use, times its server's `COPY_BOUND_MARGIN`, in whole 2 MiB pages, and
+  never more than the source's memory. A quick run and a full run take the same bounds,
+  so a full run's copies are held to bounds its quick runs ran under. `fc`'s margin is
+  1.5, because copy 1 lives longer in a full run than in a quick one, and its guest's
+  pages are brought in as it touches them, so it can take more the longer it runs;
+  `fc_both`'s is 1.25, because its copy's hugetlb memory can grow no further than its
+  guest's memory. The most seen
   (`COPY_HUGETLB_MAX_KIB`) is the largest `copy_in_pool` `hugetlb_kib` of every copy,
   a retried write's copy too, in the last four quick runs of 2026-11-28 with every
   server. Each is from copy 1 of a repetition, the copy that takes the write test's
   sign-in:
   - `fc`: 403456 KiB (the last run's `snap` copy, stale at the first attempt and
-    written at the second), so its bound is 494 MiB of 768;
+    written at the second), so its bound is 592 MiB of 768;
   - `fc_both`: 1449984 KiB (the first and the third of the four), so its bound is
     1770 MiB of 3110.
   The pool is reserved by `fill_pool`, the same way before every measured source and
@@ -2460,13 +2464,20 @@ Per copy (`samples.jsonl`, kind `copy`): the time to the signed-in page and its 
 the session), the first response of any kind, the responses that were not
 the page, whether the session from before the fork was kept, the copy's connections to
 its database, the proportional memory (PSS) of its processes (its namespace, its
-forwarder and its backends in the source's server), the drop in available memory, the
-bytes only the copy's files and data hold (`btrfs filesystem du` exclusive), and the
-growth of the data disk's use. PSS and the drop in available memory both leave out
-hugetlb pages, which a microVM's guest memory is (its Firecracker's `fc_hugetlb_kib`),
-so the summary's cost of each further copy gives PSS, that hugetlb memory (0 for a copy
-without a microVM) and the two together, which compare `fc` and `fc_both` with `criu`
-and `cold` alike. Per removed copy (`copy_end`): the packets its rule set
+forwarder and its backends in the source's server; `pss_mib`) with its uffd handler
+left out, the handler's PSS apart (`handler_pss_mib`, 0 for a copy without a
+microVM), the drop in available memory, the bytes only the copy's files and data hold
+(`btrfs filesystem du` exclusive), and the growth of the data disk's use. The handler
+runs in the copy's namespace, and its PSS is the page cache of the snapshot's memory
+file it reads the guest's pages from: shared, the kernel can drop it, and the guest's
+hugetlb pages hold the same pages again, so counting it in the copy's PSS would count
+the guest's memory twice (the last quick run's handlers were 334 to 502 MiB resident,
+each within 2 MiB of its guest's hugetlb memory). PSS and the drop in available memory
+both leave out hugetlb pages, which a microVM's guest memory is (its Firecracker's
+`fc_hugetlb_kib`), so the summary's cost of each further copy gives PSS, the handler's
+PSS, that hugetlb memory (0 for a copy without a microVM) and PSS and hugetlb together,
+which compare `fc` and `fc_both` with `criu` and `cold` alike. Per removed copy
+(`copy_end`): the packets its rule set
 dropped. A CRIU copy adds what [CRIU](#criu) lists, a microVM copy what
 [Firecracker](#firecracker) lists, a Neon copy what [Neon](#neon) lists; `fc_both` has
 no database time of its own. Per source (`source`) the tables and held connections, its
@@ -2594,8 +2605,9 @@ records `write_attempt`: its number (`attempt`), `outcome` (`written`,
 and `status` -1 for a request that failed), the milliseconds since the copy was
 restored (`since_restore_ms`, -1 when not known), the namespace's resets from the
 database's port during it toward the ports of the restored connections (`db_resets`)
-and toward any other port (`db_resets_other`), each -1 when the counter could not be
-read,
+and toward any other port (`db_resets_other`), those toward the restored ports during
+any wait for the sign-in budget before it (`db_resets_wait`, recorded only, never
+evidence of a stale connection), each -1 when the counter could not be read,
 `restored_connections` and `restored_db_open`, `probe_read` and `probe_db_answered` of
 the `failure_state` taken after a failed or wrong sign-in (0 for an attempt with every
 page right, which takes none), and the four counts of what
@@ -2730,7 +2742,10 @@ file with autovacuum or `huge_pages` on or without `shared_buffers` refused), `n
 `shared_buffers` differ (the source dropped), the source each server forks,
 `make_copy` for each kind of server (the CRIU dump in the Neon source's namespace and
 from its folder, the fork outside every namespace, the forwarders to the compute's
-port, the copy's database and its reported bytes), a failed fork, the removal of a
+port, the copy's database and its reported bytes), a microVM copy's PSS without its
+uffd handler and the handler's PSS apart, a restored copy given the ports of the
+connections its restore brought back (CRIU's local ports, Firecracker's peer ports,
+none for `fc_both`), a failed fork, the removal of a
 Neon copy and the stop of a Neon source (its own server only), and the leftover counts
 of a copy's compute and branch. For failed sessions (`FailedSessions`) it runs each
 phase with a client that gets no answer or a reset: a write test whose sign-in hangs
