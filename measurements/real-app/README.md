@@ -126,9 +126,9 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
 
 An accepted full run replaces `results/<profile name>/full/` (stage A) or
 `results/<profile name>/stage-b/full/`, `.../stage-c/full/` and `.../stage-d/full/`. An accepted quick run
-of the sample goes to `results/sample/quick/` (or `results/sample/stage-c/quick/` and
-`.../stage-d/quick/`), which git ignores; a quick run of another profile stays in its
-private folder.
+of the sample goes to `results/sample/quick/` (or `results/sample/stage-b/quick/`,
+`.../stage-c/quick/` and `.../stage-d/quick/`), which git ignores; a quick run of
+another profile stays in its private folder.
 
 ## The VM and its route out
 
@@ -1016,7 +1016,20 @@ the session from before the fork:
 
 `fc_both`, with the database in the microVM: 2,085 (1,808 to 2,461).
 
-Each further copy's memory, as PSS plus hugetlb (MiB), and its exclusive disk (MB):
+Seven `fc` copies, 4 on `dump` and 3 on `neon`, answered once with a response that was
+not the page before they served it (`not_ok_responses` 1; `copy_answered` passes).
+Their time to the page includes the 58 to 130 ms between that first response and the
+page. Why they did was not established.
+
+The copies were not all made under the same conditions. `fc_both` ran in a later fork
+group than the other servers, after `fc`'s source was stopped (pairs from 194 to 3,476 s
+after the stage's start, then `fc_both`'s from 3,498 to 3,775 s), and the Neon pairs ran
+after both groups. A comparison across them includes whatever changed between those
+times.
+
+Each further copy's memory at its signed-in page, as PSS plus hugetlb (MiB), and its
+exclusive disk (MB). The PSS leaves out the copy's uffd handler, which the next table
+gives:
 
 | database | `cold` | `criu` | `fc` |
 |---|---|---|---|
@@ -1027,9 +1040,40 @@ Each further copy's memory, as PSS plus hugetlb (MiB), and its exclusive disk (M
 
 `fc_both`: 516.2 / 3,261.1.
 
+A microVM copy's memory grows after its page, as its guest touches more of its memory.
+Per copy (MiB): at the page, as above and then with the handler's PSS added (medians);
+the guest's hugetlb memory just before the copy was stopped (`copy_in_pool`, lowest to
+highest); and the bound the pool reserves for each live copy from before the source
+boots (see "The pool" under [Firecracker](#firecracker)):
+
+| server | database | at the page | at the page, with the handler | hugetlb before the stop | reserved bound |
+|---|---|---|---|---|---|
+| `fc` | `dump` | 386.6 | 747.6 | 336 to 398 | 592 |
+| `fc` | `snap` | 403.1 | 755.4 | 342 to 406 | 592 |
+| `fc` | `cpreflink` | 407.8 | 765.2 | 352 to 408 | 592 |
+| `fc` | `neon` | 400.7 | 724.8 | 314 to 366 | 592 |
+| `fc_both` | `in_vm` | 516.2 | 1,051.1 | 1,338 to 1,414 | 1,770 |
+
+A capacity estimate should use the reserved bound plus the copy's PSS. The pool holds
+the bound for every live copy whatever the guest touches, and the at-page figure
+understates what a copy reached before its stop: `fc_both`'s hugetlb memory almost
+tripled. The handler's PSS is page cache, which the kernel can drop (see [What a copy
+reports](#what-a-copy-reports)).
+
 - **Writes.** Each of the 65 write tests left the source and the second copy unchanged
   and wrote in the first copy. `fc` on `snap` met a stale connection on its first
-  attempt in 5 of 5 and wrote on the retry; no other server and method did.
+  attempt in 5 of 5 (status 500, one reset of a database connection) and wrote on the
+  retry; no other server and method's write test did. This is unexplained. It
+  coincides with the connections restored: all 15 `fc` copies on `snap` restored 9 of
+  the source's connections, and the other 45 `fc` copies restored 1 or 2. So it may
+  follow the restored connection count rather than the database method. `criu` on
+  `cpreflink` also restored 9 (2 to 9) and met no stale connection.
+- **Connections after a restore.** The source's connections restored into a copy were
+  none of them still open once the copy answered, except in `fc_both` (2, 2 to 8),
+  whose database is restored with them. Each other copy opened connections anew, a
+  median of 1 (1 to 2); `fc_both` opened none. The source kept all its connections and
+  backends through each capture, except `criu` and `fc` on `dump` (21 of 26 and 25 of
+  30) and `fc_both` (41 of 47).
 - **Templates.** `CREATE DATABASE ... TEMPLATE` failed in every try with SQLSTATE 55006
   (the source is in use), and `file_copy_method = clone` is not a setting in this
   PostgreSQL (42704).
@@ -1741,7 +1785,10 @@ in [../lib/README.md](../lib/README.md#vm-censussh-the-virtualizationframework-m
   notice of that kill goes to the private `sampler.log`, never the terminal.
 - `host.txt` gets the helper's SHA-256 and its report (`vm-census.sh report`), which
   names the run's own VM and writes every other only as "other VM 1", "other VM 2"
-  and so on, with no process ID, path or name.
+  and so on, with no process ID, path or name. The report's "RSS in MiB" column is
+  wrong: for the stage B VM of the full run of 2026-11-28 it reads 9,800 to 39,333 MiB,
+  more than the VM's 12 GiB. It is a known defect of the helper. No check or reason
+  uses the column, so the run's judgment does not depend on it.
 - A full run is rejected by the helper's reasons, written `new_vm` (another VM
   appeared after the first sample), `other_vm_cpu` (the other VMs together used more
   than the limit, 0.25 of a core, averaged over an interval) and `census_failed` (a
@@ -2513,10 +2560,14 @@ left out, the handler's PSS apart (`handler_pss_mib`, 0 for a copy without a
 microVM), the drop in available memory, the bytes only the copy's files and data hold
 (`btrfs filesystem du` exclusive), and the growth of the data disk's use. The handler
 runs in the copy's namespace, and its PSS is the page cache of the snapshot's memory
-file it reads the guest's pages from: shared, the kernel can drop it, and the guest's
-hugetlb pages hold the same pages again, so counting it in the copy's PSS would count
-the guest's memory twice (the last quick run's handlers were 334 to 502 MiB resident,
-each within 2 MiB of its guest's hugetlb memory). PSS and the drop in available memory
+file it reads the guest's pages from. Each copy has a memory file of its own, so that
+cache is not shared between copies: in the full run of 2026-11-28 a handler's PSS was
+within -1.4 to +12.8 MiB of its RSS for `fc` and -10.9 to +58.5 MiB for `fc_both`. It
+is page cache, which the kernel can drop, so the copy's PSS leaves it out and the
+summary gives it apart. It does not stand in for the guest's memory: it was 0.3 to
+14.5 MiB above the guest's hugetlb memory for `fc` copies, but -101.4 to +49.2 MiB
+from it for `fc_both`'s. The summary's wording still calls this cache shared, which it is not.
+PSS and the drop in available memory
 both leave out hugetlb pages, which a microVM's guest memory is (its Firecracker's
 `fc_hugetlb_kib`), so the summary's cost of each further copy gives PSS, the handler's
 PSS, that hugetlb memory (0 for a copy without a microVM) and PSS and hugetlb together,
