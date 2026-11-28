@@ -19,9 +19,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mf_control::{ClusterJobSigner, JobQueue};
+use mf_control::{
+    verify_action_audit_entry, ActionAuditStore, AuditSurface, ClusterJobSigner, JobQueue,
+    SignedActionAuditEntry,
+};
 use mf_forge_mcp::{
-    render_pr_proof_comment, render_pr_proof_comment_with_council, ForgeMcpError, StateStore,
+    render_pr_proof_comment, render_pr_proof_comment_with_council, ForgeMcpError,
+    MakefastPlatformExtensions, PrApprovalRecord, StateStore,
 };
 use mf_fork::ForkManager;
 use mf_gate::{
@@ -33,14 +37,21 @@ use mf_incident::IncidentStore;
 use mf_protocol::{
     now_utc_rfc3339, sha256_hex, ApprovalConfig, ApprovalMode, BrowserPolicyConfig, CloudProvider,
     DashboardSnapshot, DatabaseSpec, ExternalCheckSignal, ForkHandle, ForkPolicyConfig, ForkSpec,
-    GateDecision, IacBlastRadiusReport, MakefastConfig, MakefastOperations, ProjectConfig,
-    ProofBundleInput, ProofRunSummary, ProtocolError, ReplayPolicyConfig, RiskLevel,
+    GateDecision, IacBlastRadiusReport, IncidentReport, MakefastConfig, MakefastOperations,
+    ProjectConfig, ProofBundleInput, ProofRunSummary, ProtocolError, ReplayPolicyConfig, RiskLevel,
     SignedAuditReceipt,
 };
 use mf_rollout::ReleaseFeedbackStore;
-use mf_telemetry::{format_cli_alarm_banner, AlarmEngine, AlarmStore, TelemetryStore};
+use mf_telemetry::{
+    format_cli_alarm_banner, generate_service_observability, ActiveAlarm, AlarmEngine, AlarmStore,
+    TelemetryStore,
+};
+use mf_ui::{
+    AckAlarmRequest, ApprovePrRequest, ConsoleExtendedSnapshot, DestroyForkRequest,
+    InteractiveConsoleHandler, PushSubscriptionRegistry, PushSubscriptionRequest,
+};
 
-/// Unified runtime engine wiring forks, state store, incidents, telemetry, alarms, job queue, policy config, and DSSE signing.
+/// Unified runtime engine wiring forks, state store, incidents, telemetry, alarms, audit log, job queue, policy config, and DSSE signing.
 pub struct MakefastEngine {
     root_dir: PathBuf,
     state_dir: PathBuf,
@@ -50,6 +61,8 @@ pub struct MakefastEngine {
     incident_store: Arc<IncidentStore>,
     telemetry_store: Arc<TelemetryStore>,
     alarm_store: Arc<AlarmStore>,
+    audit_store: Arc<ActionAuditStore>,
+    push_registry: PushSubscriptionRegistry,
     job_queue: Arc<JobQueue>,
     signer: ReceiptSigner,
 }
@@ -79,6 +92,8 @@ impl MakefastEngine {
         let incident_store = Arc::new(IncidentStore::open(state_dir.join("incidents.db"))?);
         let telemetry_store = Arc::new(TelemetryStore::open(state_dir.join("telemetry.db"))?);
         let alarm_store = Arc::new(AlarmStore::open(state_dir.join("alarms.db"))?);
+        let audit_store = Arc::new(ActionAuditStore::open(state_dir.join("audit.db"))?);
+        let push_registry = PushSubscriptionRegistry::new();
         let job_queue = Arc::new(JobQueue::open(state_dir.join("jobs.db"))?);
         let signer = load_or_create_signer(&state_dir.join("signing.seed"))?;
 
@@ -91,6 +106,8 @@ impl MakefastEngine {
             incident_store,
             telemetry_store,
             alarm_store,
+            audit_store,
+            push_registry,
             job_queue,
             signer,
         })
@@ -305,6 +322,42 @@ impl MakefastEngine {
         &self.job_queue
     }
 
+    pub fn audit_store(&self) -> &Arc<ActionAuditStore> {
+        &self.audit_store
+    }
+
+    pub fn push_registry(&self) -> &PushSubscriptionRegistry {
+        &self.push_registry
+    }
+
+    pub fn record_audit(
+        &self,
+        surface: AuditSurface,
+        actor: &str,
+        action: &str,
+        target: &str,
+        allowed: bool,
+        detail: &serde_json::Value,
+    ) -> Result<SignedActionAuditEntry, ProtocolError> {
+        Ok(self.audit_store.record_signed_action(
+            &self.signer,
+            surface,
+            actor,
+            action,
+            target,
+            allowed,
+            detail,
+        )?)
+    }
+
+    pub fn audit_verify(
+        &self,
+        entry: &SignedActionAuditEntry,
+        public_key_hex: &str,
+    ) -> Result<bool, ProtocolError> {
+        Ok(verify_action_audit_entry(entry, public_key_hex)?)
+    }
+
     pub fn signer(&self) -> &ReceiptSigner {
         &self.signer
     }
@@ -434,6 +487,163 @@ impl MakefastOperations for MakefastEngine {
         public_key_hex: &str,
     ) -> Result<bool, ProtocolError> {
         Ok(verify_receipt(receipt, public_key_hex)?)
+    }
+}
+
+impl InteractiveConsoleHandler for MakefastEngine {
+    fn extended_snapshot(&self) -> Result<ConsoleExtendedSnapshot, ProtocolError> {
+        let snapshot = self.dashboard_snapshot()?;
+        let active_alarms = self
+            .alarm_store
+            .list_active_alarms()
+            .map_err(|e| ProtocolError::Operation(e.to_string()))?;
+        let discovered = self
+            .telemetry_store
+            .discovered_services()
+            .map_err(|e| ProtocolError::Operation(e.to_string()))?;
+        let obs = generate_service_observability(&self.config, &discovered, 0.99, 250.0);
+        let changelog = self
+            .store
+            .list_changelog_entries(50)
+            .map_err(forge_err_to_protocol)?;
+        Ok(ConsoleExtendedSnapshot {
+            snapshot,
+            active_alarms,
+            dashboards: obs.dashboards,
+            changelog,
+            push_subscriptions_count: self.push_registry.len(),
+        })
+    }
+
+    fn ack_alarm(&self, req: AckAlarmRequest) -> Result<ActiveAlarm, ProtocolError> {
+        let updated = self
+            .alarm_engine()
+            .acknowledge_alarm(&req.alarm_id, &req.actor)
+            .map_err(|e| ProtocolError::Operation(e.to_string()))?;
+        let _ = self.record_audit(
+            AuditSurface::Console,
+            &req.actor,
+            "alarm.ack",
+            &req.alarm_id,
+            true,
+            &serde_json::json!({ "service": updated.service }),
+        );
+        Ok(updated)
+    }
+
+    fn approve_pr(&self, req: ApprovePrRequest) -> Result<serde_json::Value, ProtocolError> {
+        let record = PrApprovalRecord {
+            repo: req.repo.clone(),
+            pr_number: req.pr_number,
+            commit_sha: req.commit_sha.clone(),
+            actor_handle: req.actor.clone(),
+            approved: req.approved,
+            source: "console".to_string(),
+            recorded_at_utc: now_utc_rfc3339(),
+        };
+        self.store
+            .record_pr_approval(&record)
+            .map_err(forge_err_to_protocol)?;
+        let target = format!("{}#{}", record.repo, record.pr_number);
+        let _ = self.record_audit(
+            AuditSurface::Console,
+            &record.actor_handle,
+            if record.approved {
+                "pr.approve"
+            } else {
+                "pr.reject"
+            },
+            &target,
+            true,
+            &serde_json::json!({
+                "commit_sha": record.commit_sha,
+                "approved": record.approved,
+            }),
+        );
+        serde_json::to_value(&record).map_err(|e| ProtocolError::Serialization(e.to_string()))
+    }
+
+    fn destroy_fork(&self, req: DestroyForkRequest) -> Result<bool, ProtocolError> {
+        let removed = MakefastOperations::fork_destroy(self, &req.fork_id)?;
+        let _ = self.record_audit(
+            AuditSurface::Console,
+            "console-operator",
+            "fork.destroy",
+            &req.fork_id,
+            true,
+            &serde_json::json!({ "removed": removed }),
+        );
+        Ok(removed)
+    }
+
+    fn register_push_subscription(&self, sub: PushSubscriptionRequest) -> Result<(), ProtocolError> {
+        let count = self.push_registry.upsert(sub.clone());
+        let _ = self.record_audit(
+            AuditSurface::Console,
+            "console-pwa",
+            "push.subscribe",
+            &sub.endpoint,
+            true,
+            &serde_json::json!({ "push_subscriptions_count": count }),
+        );
+        Ok(())
+    }
+}
+
+impl MakefastPlatformExtensions for MakefastEngine {
+    fn status_snapshot(&self) -> Result<DashboardSnapshot, ProtocolError> {
+        self.dashboard_snapshot()
+    }
+
+    fn alarm_list(&self, active_only: bool) -> Result<Vec<ActiveAlarm>, ProtocolError> {
+        if active_only {
+            self.alarm_store
+                .list_active_alarms()
+                .map_err(|e| ProtocolError::Operation(e.to_string()))
+        } else {
+            self.alarm_store
+                .list_alarms(None)
+                .map_err(|e| ProtocolError::Operation(e.to_string()))
+        }
+    }
+
+    fn alarm_ack(&self, alarm_id: &str, actor: &str) -> Result<ActiveAlarm, ProtocolError> {
+        self.alarm_engine()
+            .acknowledge_alarm(alarm_id, actor)
+            .map_err(|e| ProtocolError::Operation(e.to_string()))
+    }
+
+    fn incident_list(&self, limit: usize) -> Result<Vec<IncidentReport>, ProtocolError> {
+        Ok(self.incident_store.list_incidents(limit)?)
+    }
+
+    fn changelog_list(&self, limit: usize) -> Result<Vec<SignedChangeLogEntry>, ProtocolError> {
+        self.store
+            .list_changelog_entries(limit)
+            .map_err(forge_err_to_protocol)
+    }
+
+    fn pr_approve(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        commit_sha: &str,
+        actor: &str,
+        approved: bool,
+    ) -> Result<PrApprovalRecord, ProtocolError> {
+        let record = PrApprovalRecord {
+            repo: repo.to_string(),
+            pr_number,
+            commit_sha: commit_sha.to_string(),
+            actor_handle: actor.to_string(),
+            approved,
+            source: "mcp".to_string(),
+            recorded_at_utc: now_utc_rfc3339(),
+        };
+        self.store
+            .record_pr_approval(&record)
+            .map_err(forge_err_to_protocol)?;
+        Ok(record)
     }
 }
 

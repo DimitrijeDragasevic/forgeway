@@ -18,13 +18,16 @@ use mf_browser::{
 };
 use mf_cli::{detect_and_build_config, MakefastEngine};
 use mf_cloud::{generate_cloud_plan, write_cloud_plan, CloudUpOptions};
-use mf_control::{ControlPlaneConfig, ControlPlaneServer};
+use mf_control::{
+    AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, SignedActionAuditEntry,
+};
 use mf_drift::{
     audit_catalogue_entries, builtin_stack_catalogue, detect_drift_and_generate_imports,
     evaluate_policies, parse_cloud_inventory_json, PolicyRule,
 };
 use mf_forge_mcp::{
-    parse_slack_interaction_payload, verify_slack_signature, McpServer, PrApprovalRecord,
+    parse_slack_interaction_payload, verify_slack_signature, MakefastPlatformExtensions, McpServer,
+    PrApprovalRecord,
 };
 use mf_gate::{
     evaluate_migration_governance, generate_ghost_command_plan, generate_pgroll_migration_plan,
@@ -50,7 +53,10 @@ use mf_telemetry::{
     format_cli_alarm_banner, generate_service_observability, render_clickhouse_schema_sql,
     write_observability_bundle, AlarmEngine, AlarmStore, AwsEmulatorServer, TelemetryGatewayServer,
 };
-use mf_ui::{render_snapshot_headless, run_tui_interactive, start_ui_server, TuiTab};
+use mf_ui::{
+    render_snapshot_with_alarms_headless, run_tui_interactive, start_interactive_ui_server,
+    InteractiveConsoleHandler, TuiTab,
+};
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
 
 #[derive(Debug, Parser)]
@@ -253,7 +259,7 @@ enum Commands {
         action: Box<IncidentCommands>,
     },
 
-    /// Start the HTTP/SSE Control Plane server (GitHub webhooks + signed VPC runner job queue).
+    /// Start the HTTP/SSE Control Plane server (GitHub webhooks, OIDC JWT auth, signed audit log, VPC job queue).
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
         bind: SocketAddr,
@@ -261,6 +267,12 @@ enum Commands {
         webhook_secret: Option<String>,
         #[arg(long)]
         agent_token: Option<String>,
+        #[arg(long)]
+        oidc_issuer: Option<String>,
+        #[arg(long)]
+        oidc_audience: Option<String>,
+        #[arg(long)]
+        oidc_eddsa_pubkey: Option<String>,
     },
 
     /// Run the outbound-only VPC Cluster Agent worker verifying Ed25519 job envelopes.
@@ -309,10 +321,12 @@ enum Commands {
         action: Box<RolloutCommands>,
     },
 
-    /// Start the embedded air-gapped Web Console + PWA on localhost.
+    /// Start the embedded air-gapped interactive Web Console + PWA on localhost.
     Ui {
         #[arg(long, default_value = "127.0.0.1:8789")]
         bind: SocketAddr,
+        #[arg(long)]
+        token: Option<String>,
     },
 
     /// Launch the interactive `ratatui` Terminal UI (or render one frame with `--once`).
@@ -330,10 +344,12 @@ enum Commands {
     /// Generate OpenTofu (`MPL-2.0`) AWS/GCP BYOC Fork-Pool, OIDC, K8s & Flux manifests.
     Up(Box<UpArgs>),
 
-    /// Start the `2026-07-28` MCP tool server over stdio (default) or Streamable HTTP.
+    /// Start the `2026-07-28` 16-tool MCP server over stdio (default) or Streamable HTTP.
     Mcp {
         #[arg(long)]
         http: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
     },
 
     /// OTLP Telemetry Gateway, generated Perses dashboards/SLO rules, and ClickHouse DDL.
@@ -373,6 +389,12 @@ enum Commands {
         signature: String,
         #[arg(long, default_value_t = 300)]
         max_skew_secs: i64,
+    },
+
+    /// Inspect or verify tamper-evident Ed25519-signed operator, webhook, console, and MCP audit log entries.
+    Audit {
+        #[command(subcommand)]
+        action: Box<AuditCommands>,
     },
 
     /// Show active forks, recent proof verdicts, incidents, queued jobs, and Ed25519 pubkey.
@@ -682,6 +704,21 @@ enum ChangelogCommands {
         limit: usize,
     },
     /// Cryptographically verify a serialized `SignedChangeLogEntry` JSON file.
+    Verify {
+        entry_path: PathBuf,
+        #[arg(long)]
+        pubkey: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AuditCommands {
+    /// List recent Ed25519-signed action audit log entries across CLI, Console, Control Plane, MCP, and Slack.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Cryptographically verify a serialized `SignedActionAuditEntry` JSON file.
     Verify {
         entry_path: PathBuf,
         #[arg(long)]
@@ -1321,18 +1358,27 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             bind,
             webhook_secret,
             agent_token,
+            oidc_issuer,
+            oidc_audience,
+            oidc_eddsa_pubkey,
         } => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let cp_cfg = ControlPlaneConfig {
                 webhook_secret: webhook_secret.map(|s| s.into_bytes()),
                 agent_bearer_token: agent_token,
             };
-            let server = Arc::new(ControlPlaneServer::new(
+            let mut server = ControlPlaneServer::new(
                 Arc::clone(engine.job_queue()),
                 engine.store_arc(),
                 Arc::new(engine.cluster_job_signer()),
                 cp_cfg,
-            ));
+            )
+            .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone());
+            if let (Some(issuer), Some(audience)) = (oidc_issuer, oidc_audience) {
+                let pubkey = oidc_eddsa_pubkey.unwrap_or_else(|| engine.public_key_hex());
+                server = server.with_oidc_config(OidcConfig::eddsa(issuer, audience, pubkey));
+            }
+            let server = Arc::new(server);
             let handle = server.start_http_server(bind).await?;
             eprintln!(
                 "Makefast Control Plane listening on http://{}",
@@ -1813,14 +1859,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
         },
 
-        Commands::Ui { bind } => {
+        Commands::Ui { bind, token } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
-            let provider_engine = Arc::clone(&engine);
-            let handle =
-                start_ui_server(bind, Arc::new(move || provider_engine.dashboard_snapshot()))
-                    .await?;
+            let handler: Arc<dyn InteractiveConsoleHandler> = engine;
+            let handle = start_interactive_ui_server(bind, handler, token).await?;
             eprintln!(
-                "Makefast Web Console + PWA listening on http://{}",
+                "Makefast Interactive Web Console + PWA listening on http://{}",
                 handle.local_addr()
             );
             tokio::signal::ctrl_c().await?;
@@ -1837,7 +1881,17 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             if once {
                 let snap = engine.dashboard_snapshot()?;
-                let rendered = render_snapshot_headless(&snap, tab.into(), width, height)?;
+                let active_alarms = engine
+                    .alarm_store()
+                    .list_active_alarms()
+                    .unwrap_or_default();
+                let rendered = render_snapshot_with_alarms_headless(
+                    &snap,
+                    &active_alarms,
+                    tab.into(),
+                    width,
+                    height,
+                )?;
                 print!("{rendered}");
             } else {
                 let provider_engine = Arc::clone(&engine);
@@ -1905,9 +1959,31 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Mcp { http } => {
+        Commands::Mcp { http, token } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
-            let server = Arc::new(McpServer::new(engine));
+            let ext: Arc<dyn MakefastPlatformExtensions> =
+                Arc::clone(&engine) as Arc<dyn MakefastPlatformExtensions>;
+            let audit_engine = Arc::clone(&engine);
+            let mut server = McpServer::new(engine)
+                .with_platform_extensions(ext)
+                .with_tool_observer(move |ev| {
+                    let detail = serde_json::json!({
+                        "arguments_json": ev.arguments_json,
+                        "error_message": ev.error_message,
+                    });
+                    let _ = audit_engine.record_audit(
+                        AuditSurface::Mcp,
+                        "mcp-client",
+                        &format!("mcp.{}", ev.tool_name),
+                        &ev.tool_name,
+                        ev.succeeded,
+                        &detail,
+                    );
+                });
+            if let Some(tok) = token {
+                server = server.with_bearer_token(tok);
+            }
+            let server = Arc::new(server);
             if let Some(addr) = http {
                 let handle = server.start_http_server(addr).await?;
                 eprintln!(
@@ -2043,6 +2119,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 AlarmCommands::Ack { alarm_id, by } => {
                     let updated = engine.alarm_engine().acknowledge_alarm(&alarm_id, &by)?;
+                    let _ = engine.record_audit(
+                        AuditSurface::Cli,
+                        &by,
+                        "alarm.ack",
+                        &alarm_id,
+                        true,
+                        &serde_json::json!({ "service": updated.service }),
+                    );
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&updated)?);
                     } else {
@@ -2153,6 +2237,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let record = PrApprovalRecord::from_slack_decision(&decision);
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             engine.store().record_pr_approval(&record)?;
+            let target = format!("{}#{}", record.repo, record.pr_number);
+            let _ = engine.record_audit(
+                AuditSurface::Slack,
+                &record.actor_handle,
+                if record.approved {
+                    "pr.approve"
+                } else {
+                    "pr.reject"
+                },
+                &target,
+                true,
+                &serde_json::json!({
+                    "commit_sha": record.commit_sha,
+                    "approved": record.approved,
+                }),
+            );
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&record)?);
             } else {
@@ -2166,6 +2266,52 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 );
             }
             Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Audit { action } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            match *action {
+                AuditCommands::List { limit } => {
+                    let entries = engine.audit_store().list_entries(limit)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&entries)?);
+                    } else if entries.is_empty() {
+                        println!("No signed action audit entries.");
+                    } else {
+                        for e in entries {
+                            println!(
+                                "{}  {:?}  {} -> {} ({}, allowed={})",
+                                e.audit_id, e.surface, e.actor, e.action, e.target, e.allowed
+                            );
+                        }
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                AuditCommands::Verify { entry_path, pubkey } => {
+                    let raw = fs::read_to_string(entry_path)?;
+                    let entry: SignedActionAuditEntry = serde_json::from_str(&raw)?;
+                    let key_hex = pubkey.unwrap_or_else(|| engine.public_key_hex());
+                    let valid = engine.audit_verify(&entry, &key_hex)?;
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "audit_id": entry.audit_id,
+                                "verified": valid,
+                            }))?
+                        );
+                    } else if valid {
+                        println!("VERIFIED audit entry `{}`", entry.audit_id);
+                    } else {
+                        println!("INVALID audit entry `{}`", entry.audit_id);
+                    }
+                    Ok(if valid {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(2)
+                    })
+                }
+            }
         }
 
         Commands::Status => {
