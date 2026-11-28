@@ -1292,11 +1292,16 @@ class MeasuredPool(unittest.TestCase):
                 ok, facts = B.db_hugetlb_facts(proc=self.pool_proc(procs))
                 self.assertEqual((ok, facts["postgres_processes"], facts["postgres_hugetlb_kib"],
                                   facts["postgres_hugetlb_areas"], facts["postgres_unread"]), (*want, 0))
-        # a backend that ended between the listing and its smaps is counted, not failed on
+        # a backend that ended between the listing and its smaps is counted, not failed on,
+        # up to half of them; more than half unread fails, too little being read
         root = self.pool_proc(quiet)
         os.unlink(os.path.join(root, "78", "smaps"))
         ok, facts = B.db_hugetlb_facts(proc=root)
         self.assertEqual((ok, facts["postgres_processes"], facts["postgres_unread"]), (True, 2, 1))
+        os.unlink(os.path.join(root, "77", "smaps"))
+        ok, facts = B.db_hugetlb_facts(proc=root)
+        self.assertEqual((ok, facts["postgres_processes"], facts["postgres_unread"], facts["postgres_hugetlb_kib"]),
+                         (False, 2, 2, 0))
 
     def test_a_huge_pages_setting_that_cannot_be_read_is_recorded_as_unread_not_raised(self):
         # A source's or copy's sample is written after the read: a server that does not
@@ -3547,6 +3552,119 @@ def source_sign_ins_unrecorded(tree):
     source_sign_in's records of the database's rows and of each step."""
     return [f.name for f in source_sign_ins(tree)
             if any(c.args for c in calls(f, "sign_in")) or list(calls(f, "session_ok"))]
+
+
+class SourceSamples(unittest.TestCase):
+    """Each kind of source's sample, written once it has signed in: the process source
+    (phase_source), a microVM source (start_microvm_source) and a Neon process source
+    (start_neon_process_source) each record their own server's huge_pages setting and
+    are followed by db_no_hugetlb, whose failure is recorded and the source still used."""
+
+    HELD = {"postgres_processes": 5, "postgres_unread": 0, "postgres_hugetlb_kib": 2048, "postgres_hugetlb_areas": 1}
+
+    class Pg:
+        """A source's database, answering the huge_pages setting it was given."""
+
+        def __init__(self, answer):
+            self.answer, self.asked = answer, 0
+
+        def rows(self, sql, db=None):
+            if "huge_pages" not in sql or db != "postgres":
+                raise AssertionError("only the setting is read here")
+            self.asked += 1
+            return [[self.answer]]
+
+    class Server:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
+        def init_pid(self):
+            pass
+
+        def wait_ready(self, path):
+            pass
+
+        def pids(self):
+            return []
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="mf-stage-b-source.")
+        self.addCleanup(shutil.rmtree, self.root)
+
+        def snapshot(src, dst):
+            os.makedirs(dst)
+            for name in ("pg_hba.conf", "pg_ident.conf"):
+                with open(os.path.join(dst, name), "w") as f:
+                    f.write("")
+        for target, name, value in (
+                (B, "say", lambda msg: None), (mf, "say", lambda msg: None), (B, "note", lambda msg: None),
+                (mf, "btrfs_snapshot", snapshot), (mf, "settle", lambda: None), (B, "http_client", lambda: object()),
+                (B.nouring, "report", lambda *a: None), (B, "app_uid", lambda: 0),
+                (B, "app_user", lambda report: (True, {})), (B, "io_uring_off", lambda report: (True, {})),
+                (B, "timed_fingerprint", lambda pg: ({"a.t": (1, 1, 1)}, 1.0)),
+                (B, "shared_buffers_bytes", lambda pg: 2**27), (B, "meminfo_available", lambda: 2**31),
+                (B, "remove_tree", lambda p: None), (B, "in_netns", lambda ns: contextlib.nullcontext()),
+                (B, "netns", lambda *a, check=True: types.SimpleNamespace(stdout="", stderr="", returncode=0)),
+                (B, "copy_route_facts", lambda out, rc: (True, {})), (B, "SourceServer", self.Server),
+                (B, "db_hugetlb_facts", lambda: (False, dict(self.HELD)))):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def stage(self):
+        st = B.StageB.__new__(B.StageB)
+        st.CHECK_IDS = B.CHECK_IDS_B
+        st.checks, st.samples, st.sources, st.servers = [], [], {}, 0
+        st.prof = types.SimpleNamespace(pg_root=os.path.join(self.root, "pg"), app_root=os.path.join(self.root, "app"),
+                                        p={"ready_path": "/"})
+        st.private, st.sec, st.local_buffers = self.root, None, 2**27
+        st.pg = types.SimpleNamespace(start=lambda d: None)
+        st.new_server = self.Server
+        st.source_sign_in = lambda *a, **k: True
+        st.keep_session = lambda src, client: None
+        st.src_backends = lambda src: [1, 2]
+        st.start_forwarder = lambda *a: object()
+        return st
+
+    def assert_recorded(self, st, pg, want, where):
+        self.assertEqual(pg.asked, 1)
+        (sample,) = [s for s in st.samples if s["kind"] == "source"]
+        self.assertEqual({k: sample.get(k) for k in ("server", "method", "huge_pages_setting")},
+                         {"server": where["server"], "method": where.get("method"), "huge_pages_setting": want})
+        (chk,) = [c for c in st.checks if c["check"] == "db_no_hugetlb"]
+        self.assertEqual(chk, {"check": "db_no_hugetlb", "ok": False, **where, **self.HELD})
+
+    def test_the_process_source_records_its_servers_setting_and_is_checked_for_hugetlb(self):
+        st = self.stage()
+        pg = self.Pg("off")
+        with mock.patch.object(B, "PgAt", lambda sock, db, **k: pg if (sock, db) == (mf.SOCK, mf.DB) else None):
+            st.phase_source()
+        self.assert_recorded(st, pg, 0, {"server": "process"})
+        self.assertIs(st.sources["process"].pg, pg)   # the source is still used
+
+    def test_a_microvm_source_records_its_own_servers_setting_and_is_checked_for_hugetlb(self):
+        st = self.stage()
+        pg = self.Pg("try")
+        st.open_source_ns = lambda src: None
+        st.build_source_drives = lambda server, folder: 2**30
+        st.source_vm = lambda src, config, console: setattr(src, "vm", types.SimpleNamespace(start=lambda *a: None))
+        st.wait_ready = lambda src, pg, t0: time.monotonic()
+        st.console_report = lambda vm: None
+        src = B.Source("fc_both", "mfbs1")
+        src.dir = os.path.join(self.root, "fcsrc")
+        with mock.patch.object(B, "PgAt", lambda *a, **k: pg):   # the database in the microVM
+            self.assertTrue(st.start_microvm_source(src))
+        self.assert_recorded(st, pg, 1, {"server": "fc_both"})
+
+    def test_a_neon_process_source_records_its_computes_setting_and_is_checked_for_hugetlb(self):
+        st = self.stage()
+        src = B.Source("process", "nsrc1", neon=True)
+        src.pg = pg = self.Pg("on")
+        self.assertTrue(st.start_neon_process_source(src))
+        self.assert_recorded(st, pg, 2, {"server": "process", "method": B.NEON})
 
 
 class Sessions(unittest.TestCase):

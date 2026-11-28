@@ -1284,7 +1284,8 @@ def db_hugetlb_facts(proc="/proc"):
     each counted once and with or without a page in (postgres_hugetlb_areas). Every server
     stage B starts has huge_pages off (README.md, Database conditions), so it passes only
     with both 0. postgres_unread counts those whose smaps could not be read (a backend
-    that ended meanwhile), which the check records and does not fail on."""
+    that ended meanwhile), which the check records and does not fail on unless they are
+    more than half of them: then too little was read to say none holds any."""
     maps, unread = [], 0
     with contextlib.suppress(OSError):
         for d in os.listdir(proc):
@@ -1296,7 +1297,9 @@ def db_hugetlb_facts(proc="/proc"):
                     maps.append(m)
     facts = {"postgres_processes": len(maps) + unread, "postgres_unread": unread,
              "postgres_hugetlb_kib": distinct_kib(maps), "postgres_hugetlb_areas": len(set().union(*(m[2] for m in maps)))}
-    return facts["postgres_hugetlb_kib"] == 0 and facts["postgres_hugetlb_areas"] == 0, facts
+    ok = facts["postgres_hugetlb_kib"] == 0 and facts["postgres_hugetlb_areas"] == 0 \
+        and 2 * unread <= facts["postgres_processes"]
+    return ok, facts
 
 
 def proc_comm(pid, proc="/proc"):

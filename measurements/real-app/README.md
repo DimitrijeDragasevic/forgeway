@@ -1891,7 +1891,8 @@ Neon compute's among them), the hugetlb KiB they hold, each mapping counted once
 (`postgres_hugetlb_kib`), and their hugetlb mappings, with a page in or not
 (`postgres_hugetlb_areas`), from their `smaps`; it fails unless both are 0, and the run
 goes on. A process whose `smaps` could not be read (a backend that ended meanwhile) is
-counted in `postgres_unread` and fails nothing.
+counted in `postgres_unread` and fails nothing, unless more than half of them could not
+be read: then too little was read to say none holds any, and it fails.
 
 Stages A, C and D keep PostgreSQL's defaults (autovacuum on, the golden copy
 analysed, `ANALYZE` then `CHECKPOINT`): they replay the application on its own
@@ -2746,7 +2747,10 @@ stand-in `/proc` (the pages in use that the source, the copies and the other pro
 do not hold; unread when a holder is gone), `db_no_hugetlb` against one (a server's
 pages counted once, a mapping with no page in and private pages each failing it,
 Firecracker's pages not a server's, a backend's unread `smaps` counted and not failed
-on), a server's `huge_pages` read as unread when it does not answer, each copy's
+on up to half of them, more than half failing), a server's `huge_pages` read as unread
+when it does not answer, each kind of source's sample recording its own server's
+setting with `db_no_hugetlb` after it, a failure recorded and the source still used,
+each copy's
 sample recording its own server's setting (a cluster copy's, a database in the
 source's server, a Neon compute) with `db_no_hugetlb` after it, a failure recorded and
 the copy going on, a source's memory rounded up and the pool
