@@ -1219,7 +1219,8 @@ class MeasuredPool(unittest.TestCase):
         """A /proc with meminfo, procs and a folder that is not a process. procs is {pid:
         the Private_Hugetlb KiB of one anonymous mapping, None for a process whose smaps
         cannot be read, or {"private": KiB, "shared": {inode: Shared_Hugetlb KiB}, "comm":
-        its name}}; each smaps also has a mapping of no hugetlb memory."""
+        its name}}; each smaps also has a mapping of no hugetlb memory. A mapping with
+        hugetlb KiB, and every shared one (hugetlbfs, with a page in or not), is flagged ht."""
         root = tempfile.mkdtemp(prefix="mf-stage-b-poolproc.")
         self.addCleanup(shutil.rmtree, root)
         os.makedirs(os.path.join(root, "sys", "vm"))
@@ -1232,7 +1233,8 @@ class MeasuredPool(unittest.TestCase):
             return (f"{start:x}-{start + 0x200000:x} rw-{'s' if inode else 'p'} 00000000 00:{10 if inode else 0} "
                     f"{inode}" + (" /anon_hugepage (deleted)\n" if inode else "\n")
                     + f"Size:               2048 kB\nRss:                   0 kB\nShared_Hugetlb:    {shared} kB\n"
-                    f"Private_Hugetlb:   {private} kB\nVmFlags: rd wr\n")
+                    f"Private_Hugetlb:   {private} kB\nVmFlags: rd wr{' sh' if inode else ''}"
+                    + (" ht\n" if inode or private else "\n"))
         for pid, spec in procs.items():
             os.makedirs(os.path.join(root, str(pid)))
             if spec is None:
@@ -1272,6 +1274,39 @@ class MeasuredPool(unittest.TestCase):
         state = B.pool_state(4000, [], proc=root)
         self.assertEqual((state["unexplained_kib"], state["unexplained_distinct_kib"], state["shared_counted_twice_kib"]),
                          (-2 * 20480, 0, 2 * 20480))
+
+    def test_a_database_server_that_holds_or_maps_hugetlb_fails_db_no_hugetlb(self):
+        # A later quick run of 2026-11-28 found 70-78 MiB in use by no process for each running copy
+        # server, which huge_pages=try had put on the pool; every server stage B starts now
+        # has it off, and this check finds one that still maps it. Firecracker's pages
+        # (4000) are no database server's.
+        quiet = {4000: 786432, 77: {"comm": "postgres"}, 78: {"comm": "postgres"}}
+        for label, procs, want in (
+                ("none on huge pages", quiet, (True, 2, 0, 0)),
+                ("a server's shared memory, counted once", {**quiet, 79: {"shared": {5: 20480}, "comm": "postgres"},
+                                                            80: {"shared": {5: 20480}, "comm": "postgres"}},
+                 (False, 4, 20480, 1)),
+                ("a mapping with no page in yet", {**quiet, 79: {"shared": {5: 0}, "comm": "postgres"}}, (False, 3, 0, 1)),
+                ("private pages", {**quiet, 79: {"private": 2048, "comm": "postgres"}}, (False, 3, 2048, 1))):
+            with self.subTest(label):
+                ok, facts = B.db_hugetlb_facts(proc=self.pool_proc(procs))
+                self.assertEqual((ok, facts["postgres_processes"], facts["postgres_hugetlb_kib"],
+                                  facts["postgres_hugetlb_areas"], facts["postgres_unread"]), (*want, 0))
+        # a backend that ended between the listing and its smaps is counted, not failed on
+        root = self.pool_proc(quiet)
+        os.unlink(os.path.join(root, "78", "smaps"))
+        ok, facts = B.db_hugetlb_facts(proc=root)
+        self.assertEqual((ok, facts["postgres_processes"], facts["postgres_unread"]), (True, 2, 1))
+
+    def test_a_huge_pages_setting_that_cannot_be_read_is_recorded_as_unread_not_raised(self):
+        # A source's or copy's sample is written after the read: a server that does not
+        # answer leaves -1 there, as a failed psql of each kind of handle raises it.
+        for error in (B.DbUnread("psql did not end in time"), RuntimeError("psql failed"), OSError("no psql")):
+            with self.subTest(error=type(error).__name__):
+                def rows(sql, db=None):
+                    raise error
+                self.assertEqual(B.huge_pages_setting(types.SimpleNamespace(rows=rows)), -1)
+        self.assertEqual(B.huge_pages_setting(types.SimpleNamespace(rows=lambda sql, db=None: [])), -1)
 
     def test_a_pool_reading_counts_no_source_as_none_and_leaves_unexplained_unread_when_a_holder_is(self):
         root = self.pool_proc({4100: 354304, 4300: None})
@@ -2229,15 +2264,16 @@ class RootfsBuild(unittest.TestCase):
 def neon_config_step():
     """The python setup-neon.sh runs on the copied config.json (its heredoc)."""
     with open(os.path.join(SLICE, "guest", "setup-neon.sh")) as f:
-        m = re.search(r'^step "python3 autovacuum shared_buffers config\.json" python3 - "\$DIR/compute_wrapper/var/db/postgres/'
+        m = re.search(r'^step "python3 autovacuum huge_pages shared_buffers config\.json" python3 - '
+                      r'"\$DIR/compute_wrapper/var/db/postgres/'
                       r'configs/config\.json" <<\'EOF\'\n(.*?)^EOF$', f.read(), re.S | re.M)
     return m.group(1)
 
 
 class NeonConfig(unittest.TestCase):
-    """setup-neon.sh's step that turns autovacuum off in every Neon compute (README.md,
-    Database conditions) and gives it the process arm's shared buffers (Stage B's sizes),
-    on slice 1's config.json from the pinned commit."""
+    """setup-neon.sh's step that turns autovacuum and huge pages off in every Neon compute
+    (README.md, Database conditions) and gives it the process arm's shared buffers (Stage
+    B's sizes), on slice 1's config.json from the pinned commit."""
 
     @classmethod
     def setUpClass(cls):
@@ -2266,28 +2302,39 @@ class NeonConfig(unittest.TestCase):
         import json
         return [(s["name"], s["value"]) for s in json.loads(text)["spec"]["cluster"]["settings"]]
 
-    def test_the_entry_is_added_after_fsync_once_and_nothing_else_changes(self):
+    def test_the_entries_are_added_after_fsync_once_and_nothing_else_changes(self):
         names = [n for n, _ in self.settings(self.pinned)]
-        if "autovacuum" in names:
-            self.skipTest("the pinned slice 1 has the entry; the step leaves it as it is")
+        if "autovacuum" in names or "huge_pages" in names:
+            self.skipTest("the pinned slice 1 has an entry; the step leaves it as it is")
         rc, out = self.apply(self.pinned)
         self.assertEqual(rc, 0)
         want = [(n, "128MB" if n == "shared_buffers" else v) for n, v in self.settings(self.pinned)]
-        want.insert(names.index("fsync") + 1, ("autovacuum", "off"))
+        want[names.index("fsync") + 1:names.index("fsync") + 1] = [("autovacuum", "off"), ("huge_pages", "off")]
         self.assertEqual(self.settings(out), want)
         # slice 1's compute had 1MB, smaller than the process arm's database
         self.assertEqual(dict(self.settings(self.pinned))["shared_buffers"], "1MB")
-        # database-fork's own entry, in its layout: only those five lines are added, and
-        # the one value changed in place
+        # database-fork's own entry, in its layout: only those ten lines are added (each
+        # entry's name the one line no pinned entry has), and the one value changed in place
         added = [line for line in out.splitlines() if line not in self.pinned.splitlines()]
-        self.assertEqual(added, ['                    "name": "autovacuum",', '                    "value": "128MB",'])
-        self.assertEqual(len(out.splitlines()), len(self.pinned.splitlines()) + 5)
+        self.assertEqual(added, ['                    "name": "autovacuum",', '                    "name": "huge_pages",',
+                                 '                    "value": "128MB",'])
+        self.assertEqual(len(out.splitlines()), len(self.pinned.splitlines()) + 10)
         self.assertEqual(self.apply(out), (0, out))
 
-    def test_a_config_that_sets_autovacuum_on_or_lacks_shared_buffers_fails_the_step(self):
-        rc, out = self.apply(self.apply(self.pinned)[1].replace(
-            '"name": "autovacuum",\n                    "value": "off"', '"name": "autovacuum",\n                    "value": "on"'))
-        self.assertEqual(rc, 1)
+    def test_a_config_with_an_entry_already_keeps_it_and_adds_the_other(self):
+        # A pinned copy that came to have huge_pages off (as it came to have autovacuum's).
+        once = self.apply(self.pinned)[1]
+        start = once.index('                {\n                    "name": "autovacuum",')
+        without = once[:start] + once[once.index("},\n", start) + len("},\n"):]
+        rc, out = self.apply(without)
+        self.assertEqual((rc, out), (0, once))
+
+    def test_a_config_that_sets_autovacuum_or_huge_pages_on_or_lacks_shared_buffers_fails_the_step(self):
+        for name in ("autovacuum", "huge_pages"):
+            with self.subTest(name=name):
+                rc, out = self.apply(self.apply(self.pinned)[1].replace(
+                    f'"name": "{name}",\n                    "value": "off"', f'"name": "{name}",\n                    "value": "on"'))
+                self.assertEqual(rc, 1)
         rc, _ = self.apply(self.pinned.replace('"name": "fsync",', '"name": "fsync_off",'))
         self.assertNotEqual(rc, 0)
         rc, _ = self.apply(self.pinned.replace('"name": "shared_buffers",', '"name": "shared_buffers_x",'))
@@ -2956,6 +3003,37 @@ class MakeCopyServers(unittest.TestCase):
                          ("criu", 1000, 1, 1))
         self.assertIn("capture_ms", copy)
         self.assertNotIn("paused_ms", copy)
+
+    def test_a_copys_sample_records_its_own_servers_huge_pages_and_its_vm_is_checked_for_hugetlb(self):
+        # A cluster copy's own server (its socket), one in the source's server (its
+        # database's name) and a Neon compute (its port) are each asked; a failed
+        # db_no_hugetlb is recorded and the copy goes on.
+        for server, method, flag, asked_by, answer, want in (
+                ("criu", "snap", "-h", lambda c: f"{B.COPY_SOCK}/copy1", "off", 0),
+                ("criu", "wal_log", "-h", lambda c: mf.SOCK, "try", 1),
+                ("criu", B.NEON, "-p", lambda c: str(c.fork.target.server.port), "on", 2),
+                ("criu", "snap", "-h", lambda c: f"{B.COPY_SOCK}/copy1", "unknown", -1)):
+            with self.subTest(method=method, answer=answer):
+                st = self.stage()
+                asked = []
+
+                def rows(cmd, sql, timeout, **env):
+                    if "huge_pages" not in sql:
+                        raise AssertionError("only the setting goes through psql here")
+                    asked.append(cmd)
+                    return [[answer]]
+                held = {"postgres_processes": 3, "postgres_unread": 0, "postgres_hugetlb_kib": 2048,
+                        "postgres_hugetlb_areas": 1}
+                with mock.patch.object(B, "psql_rows", rows), \
+                        mock.patch.object(B, "db_hugetlb_facts", lambda: (answer == "off", held)):
+                    c, status = st.make_copy(server, method, 1, 1)
+                self.assertEqual(status, "answered")
+                self.assertEqual(self.copy_sample(st)["huge_pages_setting"], want)
+                (cmd,) = asked
+                self.assertEqual(cmd[cmd.index(flag) + 1], asked_by(c))
+                (chk,) = self.checks(st, "db_no_hugetlb")
+                self.assertEqual(chk, {"check": "db_no_hugetlb", "ok": answer == "off", "server": server,
+                                       "method": method, "rep": 1, "copy": 1, **held})
 
     def test_a_timed_copy_whose_database_does_not_answer_keeps_its_sample_and_fails_its_own_database(self):
         for where in ("connections", "fingerprint"):
@@ -5152,6 +5230,7 @@ def fact_sets():
             rows = B.source_rows(None, {}, {})
             uffd = B.uffd_ready(os.path.join(root, "absent"), root)
             pool, fill = B.pool_state(None, [], proc=root), B.fill_pool(0, tries=0, proc=root)
+            no_hugetlb = B.db_hugetlb_facts(proc=root)[1]
     finally:
         shutil.rmtree(root)
     return (B.copy_route_facts(GOOD_NET, 0)[1], B.restored_route_facts(GOOD_NET, 0)[1], B.own_database({}, {}, [], 0)[1],
@@ -5160,7 +5239,7 @@ def fact_sets():
             B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1], B.buffers_facts(0, 0)[1],
             B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
             B.Traced(None).failed(OSError()).facts, B.ready_facts(), B.diag_facts(), uffd, B.rdiag_source_facts(),
-            B.rdiag_copy_facts(), B.copy_pool_facts(0, 0, None, None, pool)[1], pool, fill,
+            B.rdiag_copy_facts(), B.copy_pool_facts(0, 0, None, None, pool)[1], pool, fill, no_hugetlb,
             B.app_log_counts(""), B.copy_timing(None, None, {}, B.db_log_times(None, None), None, None),
             B.db_log_times(None, None))
 
@@ -6216,11 +6295,13 @@ class DatabaseConditions(test_stage.Machine):
     """Stage B's clusters are made as database-fork makes its own (README.md, Database
     conditions); stage A's are proved unchanged in test_stage.py."""
 
-    def test_stage_b_runs_every_cluster_with_autovacuum_off_and_freezes_the_golden_copy(self):
+    def test_stage_b_runs_every_cluster_with_autovacuum_and_huge_pages_off_and_freezes_the_golden_copy(self):
+        # Every server stage B starts is golden's data directory or a copy of it, so each
+        # has these settings; huge_pages off keeps the pool for the microVMs.
         prof = test_stage.make_profile(self.root, session={"steps": [{"workspace": True}]})
         st = B.StageB(prof, "quick", "r1")
         conf, settle = test_stage.made_cluster(self.root, st.pg)
-        self.assertEqual(conf, test_stage.REPLAY_CONF + "autovacuum = off\n")
+        self.assertEqual(conf, test_stage.REPLAY_CONF + "autovacuum = off\nhuge_pages = off\n")
         self.assertEqual(settle, ["VACUUM (FREEZE, ANALYZE)", "CHECKPOINT"])
 
 

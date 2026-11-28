@@ -1877,6 +1877,22 @@ any time, and those writes are no part of what a copy costs. Neon's computes get
 same setting from slice 1's `config.json`, and the golden timeline the same settling
 (see [Neon](#neon)). `no_maintenance` checks it before each copy's measured window.
 
+Every database server stage B starts, the sources', every copy's and every arm's, also
+runs with `huge_pages = off`: the pool of huge pages is the microVMs' (see [Each copy in
+the pool](#firecracker)), and a server left at PostgreSQL's `try` takes its shared
+memory from the pool once the pool exists, so that a server started before it (the
+process source's) would hold none while its copies did. Every server is golden's data
+directory or a copy of it, so each has the setting from `mf.COPY_COST`; `fc_both`'s
+server in its microVM too, and Neon's computes get it from `guest/setup-neon.sh`. Each
+source's and copy's sample records its server's setting (`huge_pages_setting`: 0 off,
+1 try, 2 on, -1 unread). `db_no_hugetlb`, read once each source has signed in and once
+each copy is measured, counts this VM's PostgreSQL processes (`postgres_processes`, a
+Neon compute's among them), the hugetlb KiB they hold, each mapping counted once
+(`postgres_hugetlb_kib`), and their hugetlb mappings, with a page in or not
+(`postgres_hugetlb_areas`), from their `smaps`; it fails unless both are 0, and the run
+goes on. A process whose `smaps` could not be read (a backend that ended meanwhile) is
+counted in `postgres_unread` and fails nothing.
+
 Stages A, C and D keep PostgreSQL's defaults (autovacuum on, the golden copy
 analysed, `ANALYZE` then `CHECKPOINT`): they replay the application on its own
 database, and that is the setting it runs with. Stage A is measured so. The conditions
@@ -2361,10 +2377,11 @@ copies are removed and the other sources stopped.
   (`/opt/mf/s1/neon`, from the pinned commit) to `/opt/mf-neon`, points its compute
   image at Neon's PostgreSQL 16 compute and its storage at the data disk
   (`/data/neon`), pulls the storage image and builds the compute image, each by the
-  digest in the script. Every compute runs with autovacuum off (see [Database
-  conditions](#database-conditions)): the setup adds database-fork's entry for it to
-  the copied `config.json`, after `fsync` and in its layout, when the pinned copy does
-  not have it yet, and fails when the file sets autovacuum to anything else. The same
+  digest in the script. Every compute runs with autovacuum and `huge_pages` off (see
+  [Database conditions](#database-conditions)): the setup adds database-fork's entry for
+  autovacuum, and one in its layout for `huge_pages`, to the copied `config.json`, after
+  `fsync`, each when the pinned copy does not have it yet, and fails when the file sets
+  either to anything else. The same
   step sets the compute's `shared_buffers` to the process arm's 128 MB in place of
   slice 1's 1 MB (see [Stage B's sizes](#stage-bs-sizes)). That compute image is Debian 11, whose packages are now served
   only from archive.debian.org, so the build reads its packages from there. A failed
@@ -2644,9 +2661,9 @@ phase, the phase's order with the stack stubbed (up, load, a source per kind of 
 the copies, then the sources stopped and the stack down), a failed setup, step or source
 reported with its command and the other pairs untouched, the golden timeline frozen and
 checkpointed before it is settled, the setup's `config.json` step on slice 1's file from
-the pinned commit (the entry added once after `fsync`, `shared_buffers` set to 128 MB,
-nothing else changed, a second run a no-op, a file with autovacuum on or without
-`shared_buffers` refused), `neon_buffers_match` failing on a compute whose
+the pinned commit (the two entries added once after `fsync`, one the file already has
+kept, `shared_buffers` set to 128 MB, nothing else changed, a second run a no-op, a
+file with autovacuum or `huge_pages` on or without `shared_buffers` refused), `neon_buffers_match` failing on a compute whose
 `shared_buffers` differ (the source dropped), the source each server forks,
 `make_copy` for each kind of server (the CRIU dump in the Neon source's namespace and
 from its folder, the fork outside every namespace, the forwarders to the compute's
@@ -2726,7 +2743,13 @@ caches dropped before each try and a short pool tried again until it is whole, o
 still short after its tries or on another page size refused by its check and emptied,
 a drop that could not be written recorded, `fill_pool` and `pool_state` against a
 stand-in `/proc` (the pages in use that the source, the copies and the other processes
-do not hold; unread when a holder is gone), a source's memory rounded up and the pool
+do not hold; unread when a holder is gone), `db_no_hugetlb` against one (a server's
+pages counted once, a mapping with no page in and private pages each failing it,
+Firecracker's pages not a server's, a backend's unread `smaps` counted and not failed
+on), a server's `huge_pages` read as unread when it does not answer, each copy's
+sample recording its own server's setting (a cluster copy's, a database in the
+source's server, a Neon compute) with `db_no_hugetlb` after it, a failure recorded and
+the copy going on, a source's memory rounded up and the pool
 reserved before it boots, the pool emptied by a measured source's stop alone and once,
 with its state recorded once, the pool read with the copy running and again once it is
 gone (and not for a source without a pool), each copy read against its bound before it is stopped

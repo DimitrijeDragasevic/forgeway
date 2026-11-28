@@ -436,8 +436,9 @@ class Conditions(typing.NamedTuple):
 # autovacuum on, the golden copy analyzed.
 REPLAY = Conditions("", ("ANALYZE", "CHECKPOINT"))
 # Stage B measures what a copy costs, as slice 1 does (database-fork): no background
-# maintenance writes in any cluster, the golden copy settled so none is due in a copy.
-COPY_COST = Conditions("autovacuum = off\n", ("VACUUM (FREEZE, ANALYZE)", "CHECKPOINT"))
+# maintenance writes in any cluster, the golden copy settled so none is due in a copy;
+# and no cluster on huge pages, which stage B's pool keeps for its microVMs.
+COPY_COST = Conditions("autovacuum = off\nhuge_pages = off\n", ("VACUUM (FREEZE, ANALYZE)", "CHECKPOINT"))
 
 
 class Pg:

@@ -106,7 +106,7 @@ CHECK_IDS_B = (
     "source_route_closed", "uffd_ready", "huge_pool_reserved", "microvm_source_ready", "neon_buffers_match", "neon_source_ready", "source_app_user", "source_io_uring_off",
     "source_holds_connections", "no_maintenance", "copy_route_closed", "method_outcome", "server_made", "copy_answered",
     "restored_route_closed", "microvm_own_drives", "drives_reflinked", "copy_own_database",
-    "write_isolated", "source_still_serves", "copy_in_pool", "copies_cleaned", "source_session_kept", "sign_ins_under_limit",
+    "write_isolated", "source_still_serves", "copy_in_pool", "db_no_hugetlb", "copies_cleaned", "source_session_kept", "sign_ins_under_limit",
     "outbound_as_expected", "forwarded_none", "route_closed_end", "run_completed",
 )
 # Slice 1's methods, in its order; checked against its bench.py when it is loaded.
@@ -1241,15 +1241,16 @@ SMAPS_HEADER = re.compile(r"[0-9a-f]+-[0-9a-f]+$")
 
 def hugetlb_maps(pid, proc="/proc"):
     """Process pid's hugetlb memory as its smaps has it: (its Private_Hugetlb KiB, {mapping:
-    its Shared_Hugetlb KiB}), a mapping named by its device and inode, which every process
-    that maps it shares (by pid and address when it has no inode); None when smaps cannot
-    be read."""
+    its Shared_Hugetlb KiB}, {its hugetlb mappings}), a mapping named by its device and
+    inode, which every process that maps it shares (by pid and address when it has no
+    inode); the last set has every mapping smaps flags as hugetlb (VmFlags ht), whether
+    or not a page of it is in yet. None when smaps cannot be read."""
     try:
         with open(f"{proc}/{pid}/smaps") as f:
             text = f.read()
     except OSError:
         return None
-    private, shared, key = 0, {}, None
+    private, shared, areas, key = 0, {}, set(), None
     for line in text.splitlines():
         parts = line.split()
         if not parts:
@@ -1261,7 +1262,41 @@ def hugetlb_maps(pid, proc="/proc"):
             private += int(parts[1])
         elif parts[0] == "Shared_Hugetlb:" and len(parts) >= 2 and parts[1].isdigit() and int(parts[1]):
             shared[key] = shared.get(key, 0) + int(parts[1])
-    return private, shared
+        elif parts[0] == "VmFlags:" and "ht" in parts[1:]:
+            areas.add(key)
+    return private, shared, areas
+
+
+def distinct_kib(maps):
+    """The hugetlb KiB processes' maps (hugetlb_maps) hold, each mapping counted once."""
+    private, once = 0, {}
+    for m in maps:
+        private += m[0]
+        for key, kib in m[1].items():
+            once[key] = max(once.get(key, 0), kib)
+    return private + sum(once.values())
+
+
+def db_hugetlb_facts(proc="/proc"):
+    """Whether no database server in this VM holds hugetlb memory (db_no_hugetlb): every
+    PostgreSQL process's (postgres_processes, a Neon compute's among them), the KiB they
+    hold, each mapping counted once (postgres_hugetlb_kib), and their hugetlb mappings,
+    each counted once and with or without a page in (postgres_hugetlb_areas). Every server
+    stage B starts has huge_pages off (README.md, Database conditions), so it passes only
+    with both 0. postgres_unread counts those whose smaps could not be read (a backend
+    that ended meanwhile), which the check records and does not fail on."""
+    maps, unread = [], 0
+    with contextlib.suppress(OSError):
+        for d in os.listdir(proc):
+            if d.isdigit() and proc_comm(int(d), proc) == "postgres":
+                m = hugetlb_maps(int(d), proc)
+                if m is None:
+                    unread += 1
+                else:
+                    maps.append(m)
+    facts = {"postgres_processes": len(maps) + unread, "postgres_unread": unread,
+             "postgres_hugetlb_kib": distinct_kib(maps), "postgres_hugetlb_areas": len(set().union(*(m[2] for m in maps)))}
+    return facts["postgres_hugetlb_kib"] == 0 and facts["postgres_hugetlb_areas"] == 0, facts
 
 
 def proc_comm(pid, proc="/proc"):
@@ -1304,11 +1339,7 @@ def pool_state(source_pid, copy_pids, handler_pids=(), proc="/proc"):
     others = {p: v for p, v in held.items() if p not in named}
     out["others_hugetlb_kib"] = sum(others.values())
     out["others_postgres_kib"] = sum(v for p, v in others.items() if v and proc_comm(p, proc) == "postgres")
-    once = {}
-    for _, shared in maps.values():
-        for key, kib in shared.items():
-            once[key] = max(once.get(key, 0), kib)
-    distinct = sum(m[0] for m in maps.values()) + sum(once.values())
+    distinct = distinct_kib(maps.values())
     out["shared_counted_twice_kib"] = sum(held.values()) - distinct
     parts = (out["pool_total"], out["pool_free"], size, out["source_hugetlb_kib"], out["copies_hugetlb_kib"],
              out["handler_hugetlb_kib"])
@@ -1437,6 +1468,20 @@ def cluster_of(pg):
 def shared_buffers_bytes(pg):
     """The shared buffers of the server pg reaches, in bytes."""
     return int(pg.rows("SELECT pg_size_bytes(current_setting('shared_buffers'))", db="postgres")[0][0])
+
+
+# A server's huge_pages setting as its samples record it (huge_pages_setting).
+HUGE_PAGES_SETTING = {"off": 0, "try": 1, "on": 2}
+
+
+def huge_pages_setting(pg):
+    """The huge_pages setting of the server pg reaches, as HUGE_PAGES_SETTING numbers it:
+    0 (off) for every server stage B starts (README.md, Database conditions); -1 when it
+    could not be read or is none of those."""
+    try:
+        return HUGE_PAGES_SETTING.get(pg.rows("SELECT current_setting('huge_pages')", db="postgres")[0][0], -1)
+    except (RuntimeError, OSError, IndexError):   # DbUnread is a RuntimeError, as is mf.Pg's failed psql
+        return -1
 
 
 def buffers_facts(neon_bytes, local_bytes):
@@ -2515,7 +2560,8 @@ class StageB(mf.StageA):
         self.local_buffers = shared_buffers_bytes(self.src_db)
         self.sample("source", server="process", tables=len(src.fp), connections_held=len(self.src_backends(src)),
                     fingerprint_ms=fp_ms, shared_buffers_mib=self.local_buffers // 2**20,
-                    memavailable_mib=meminfo_available() // 2**20)
+                    huge_pages_setting=huge_pages_setting(src.pg), memavailable_mib=meminfo_available() // 2**20)
+        self.db_hugetlb_check(server="process")
 
     def phase_microvms(self):
         """The first fork group's microVM source (fork_groups), booted in a namespace of
@@ -2679,8 +2725,9 @@ class StageB(mf.StageA):
         self.keep_session(src, client)
         src.fp, fp_ms = timed_fingerprint(src.pg)
         self.sample("source", server=server, **key, tables=len(src.fp), connections_held=len(self.src_backends(src)),
-                    fingerprint_ms=fp_ms, vcpus=vcpus, mem_mib=mem_mib,
-                    data_mib=round(data_bytes / 2**20, 1), memavailable_mib=meminfo_available() // 2**20)
+                    fingerprint_ms=fp_ms, vcpus=vcpus, mem_mib=mem_mib, data_mib=round(data_bytes / 2**20, 1),
+                    huge_pages_setting=huge_pages_setting(src.pg), memavailable_mib=meminfo_available() // 2**20)
+        self.db_hugetlb_check(server=server, **key)
         return True
 
     def reserve_pool(self, src, mem_mib, copies):
@@ -3094,7 +3141,8 @@ class StageB(mf.StageA):
         src.fp, fp_ms = timed_fingerprint(src.pg)
         self.sample("source", server="process", **key, tables=len(src.fp),
                     connections_held=len(self.src_backends(src)), fingerprint_ms=fp_ms,
-                    memavailable_mib=meminfo_available() // 2**20)
+                    huge_pages_setting=huge_pages_setting(src.pg), memavailable_mib=meminfo_available() // 2**20)
+        self.db_hugetlb_check(server="process", **key)
         return True
 
     def fork_method(self, server, method, rep):
@@ -3455,6 +3503,7 @@ class StageB(mf.StageA):
             db_pids = self.backends(c.name) if c.method in DB_METHODS else []
         except DbUnread:
             read, conns, db_pids = False, -1, []
+        huge = huge_pages_setting(c.pg) if read else -1
         pids = netns_pids(c.ns) + [p.pid for p in c.fwds] + db_pids
         neon = {}
         if c.method == NEON:
@@ -3486,8 +3535,9 @@ class StageB(mf.StageA):
             self.check("copy_own_database", False, **where, db_read=0, unread_where=UNREAD_WHERE["copy"])
         self.sample("copy", **where, **page, first_response_ms=round((res["first"] - t0) * 1000, 1),
                     not_ok_responses=res["not_ok"], session_kept=res["kept"], connections=conns,
-                    pss_mib=round(pss / 2**20, 1), memavailable_drop_mib=round(mem_drop / 2**20, 1),
+                    huge_pages_setting=huge, pss_mib=round(pss / 2**20, 1), memavailable_drop_mib=round(mem_drop / 2**20, 1),
                     memavailable_mib=mem_now // 2**20, exclusive_bytes=excl, fs_used_bytes=used, **neon, **timings, **({} if read else {"db_read": 0}))
+        self.db_hugetlb_check(**where)
         say(f"copy {c.k} by {c.server_method} and {c.method}: "
             + (f"page {page['page_ms']:.0f} ms" if page else "the session from before the fork was not kept"))
         return c, "answered" if read else "failed"
@@ -3733,6 +3783,13 @@ class StageB(mf.StageA):
         ok, facts = copy_pool_facts(proc_memory(c.server.pid)["hugetlb_kib"], c.bound_kib, fc_rc, handler_rc,
                                     self.pool_now(c))
         self.check("copy_in_pool", ok, server=c.server_method, method=c.method, rep=c.rep, copy=c.k, **facts)
+
+    def db_hugetlb_check(self, **where):
+        """db_no_hugetlb (db_hugetlb_facts), read once a source has signed in and once a
+        copy is measured, over every database server then running in this VM; a failure is
+        recorded and the run goes on."""
+        ok, facts = db_hugetlb_facts()
+        self.check("db_no_hugetlb", ok, **where, **facts)
 
     def pool_now(self, c):
         """The pool's state (pool_state) of copy c's measured source, with the running
