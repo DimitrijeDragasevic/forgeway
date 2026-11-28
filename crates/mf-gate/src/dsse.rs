@@ -83,6 +83,11 @@ impl ReceiptSigner {
         let pub_hash = sha256_hex(self.signing_key.verifying_key().as_bytes());
         format!("mf-ed25519-{}", &pub_hash[..16])
     }
+
+    /// Signs arbitrary canonical bytes with this Ed25519 key, returning the 64-byte signature.
+    pub fn sign_bytes(&self, message: &[u8]) -> [u8; 64] {
+        self.signing_key.sign(message).to_bytes()
+    }
 }
 
 /// in-toto v1 `ResourceDescriptor` subject entry.

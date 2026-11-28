@@ -1,13 +1,18 @@
-//! Subsystem 1: IaC plan blast-radius scorer, SQL migration linter,
-//! asymmetric risk gate, and Ed25519 DSSE / in-toto audit receipts.
+//! Subsystem 1 & 2: IaC plan blast-radius scorer, SQL migration linter,
+//! multi-role AI review council, signed change log, asymmetric risk gate,
+//! and Ed25519 DSSE / in-toto audit receipts.
 
 use mf_protocol::ProtocolError;
 
+pub mod ai_review;
+pub mod changelog;
 pub mod dsse;
 pub mod iac;
 pub mod sql_lint;
 pub mod verdict;
 
+pub use ai_review::*;
+pub use changelog::*;
 pub use dsse::*;
 pub use iac::*;
 pub use sql_lint::*;
@@ -33,6 +38,9 @@ pub enum GateError {
 
     #[error("invalid cryptographic key: {0}")]
     InvalidKey(String),
+
+    #[error("invalid gate input: {0}")]
+    InvalidInput(String),
 }
 
 impl From<GateError> for ProtocolError {

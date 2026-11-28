@@ -1,7 +1,8 @@
+use mf_gate::GateError;
 use mf_protocol::ProtocolError;
 
 /// Error type for `mf-forge-mcp` operations across SQLite state persistence,
-/// GitHub PR rendering/check-runs, and MCP stdio/HTTP transports.
+/// GitHub/GitLab live REST adapters, Slack ChatOps, and MCP stdio/HTTP transports.
 #[derive(Debug, thiserror::Error)]
 pub enum ForgeMcpError {
     #[error("sqlite error: {0}")]
@@ -18,6 +19,12 @@ pub enum ForgeMcpError {
 
     #[error("http error: {0}")]
     Http(String),
+
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
+    #[error("gate error: {0}")]
+    Gate(#[from] GateError),
 
     #[error("protocol error: {0}")]
     Protocol(#[from] ProtocolError),

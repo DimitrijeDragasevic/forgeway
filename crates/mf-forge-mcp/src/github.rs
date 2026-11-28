@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use mf_gate::AiCouncilReview;
 use mf_protocol::{
     ApprovalMode, BrowserProofReport, GateAction, GateDecision, IacBlastRadiusReport,
     ProofBundleInput, RiskLevel, SignedAuditReceipt, SqlMigrationLintReport, TriForkProofReport,
@@ -28,7 +29,19 @@ pub fn render_pr_proof_comment(
     decision: &GateDecision,
     receipt: Option<&SignedAuditReceipt>,
 ) -> String {
-    let mut md = String::with_capacity(2048);
+    render_pr_proof_comment_with_council(input, decision, receipt, None)
+}
+
+/// Renders a deterministic, idempotent GitHub/GitLab-Flavored Markdown proof summary
+/// starting with [`PROOF_COMMENT_MARKER`], optionally embedding a Multi-Role
+/// [`AiCouncilReview`] section.
+pub fn render_pr_proof_comment_with_council(
+    input: &ProofBundleInput,
+    decision: &GateDecision,
+    receipt: Option<&SignedAuditReceipt>,
+    council: Option<&AiCouncilReview>,
+) -> String {
+    let mut md = String::with_capacity(2560);
     let badge = verdict_badge(decision);
     let mode = approval_mode_label(decision.effective_mode);
     let risk = risk_level_label(decision.computed_risk);
@@ -73,6 +86,17 @@ pub fn render_pr_proof_comment(
         "| **SQL Migration Lint** | `{sql_status}` | {sql_summary} |"
     );
 
+    if let Some(c) = council {
+        let c_status = if c.passed { "PASS" } else { "FAIL" };
+        let _ = writeln!(
+            md,
+            "| **AI Review Council** | `{c_status}` | `{}` role(s) evaluated, `{}` finding(s), max severity `{}` |",
+            c.role_verdicts.len(),
+            c.findings.len(),
+            risk_level_label(c.max_severity),
+        );
+    }
+
     if !input.external_signals.is_empty() {
         let all_passed = input.external_signals.iter().all(|s| s.passed);
         let status = if all_passed { "PASS" } else { "FAIL" };
@@ -98,6 +122,10 @@ pub fn render_pr_proof_comment(
         for reason in &decision.reasons {
             let _ = writeln!(md, "- {reason}");
         }
+    }
+
+    if let Some(c) = council {
+        let _ = write!(md, "\n{}", c.render_markdown_section());
     }
 
     let _ = writeln!(md, "\n### Signed DSSE Audit Receipt");
