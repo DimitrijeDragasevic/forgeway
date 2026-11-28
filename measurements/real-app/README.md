@@ -2002,8 +2002,9 @@ method and not a starved setup.
     memory once it is reserved, whether a guest touches it or not.
   - `fc`: 768 + 3 × 486 = 2226 MiB in a full run, 768 + 2 × 486 = 1740 MiB in a quick
     one.
-  - `fc_both`: 3108 + 3 × 1770 = 8418 MiB in a full run, 0.95 + 8.2 = 9.2 GiB with the
-    rest; 3108 + 2 × 1770 = 6648 MiB in a quick one. A bound above about 2394 MiB would
+  - `fc_both` (its source's memory in whole pages, 3110 MiB in the real profile's
+    runs): 3110 + 3 × 1770 = 8420 MiB in a full run, 0.95 + 8.2 = 9.2 GiB with the
+    rest; 3110 + 2 × 1770 = 6650 MiB in a quick one. A bound above about 2394 MiB would
     not fit a full run's pool in the 12 GiB with the rest and a reserve of about 1 GiB;
     its reservation would come up short and be refused (`huge_pool_reserved`).
 
@@ -2132,7 +2133,7 @@ once, as one snapshot of a microVM that runs both.
     its `snap` copy, stale at the first attempt and written at the second, used
     393216), so its bound is 486 MiB of 768;
   - `fc_both`: 1449984 KiB (the last run and the first of the three), so its bound is
-    1770 MiB of 3108.
+    1770 MiB of 3110.
   The pool is reserved by `fill_pool`, the same way before every measured source and
   never inside a timed window: the VM's dirty pages are written out and its page
   cache, dentries and inodes dropped (`sync`, `vm.drop_caches` 3), its memory
