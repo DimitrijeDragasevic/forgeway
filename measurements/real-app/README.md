@@ -1007,8 +1007,80 @@ runs after it also found `fc_both`'s source never ready:
 - on 4 vCPUs, alone;
 - on 2 vCPUs, alone, with 2 of the VM's CPUs free.
 
-The cause is not known (see [Stage B's sizes](#stage-bs-sizes), "`fc_both`'s source is
-never ready").
+The two diagnostics below found the cause: the cost of a microVM's 4 KiB guest pages at
+this stack's second level of nesting.
+
+#### The cost of 4 KiB pages under nesting
+
+- **The stack.** An arm64 Mac runs the stage B VM (4 CPUs, 12 GiB) on Apple's
+  Virtualization.framework, and Firecracker runs its microVMs inside that VM: they are
+  at the second level of nesting. `cold` and `criu` run in the VM itself, one level up,
+  and do not carry this cost.
+- **Where it was not measured.** Bare metal and x86 nested clouds were not measured, so
+  their cost is not known: it is neither shown to be zero nor shown to be this figure.
+- **The rejected run.** Its `fc` and `fc_both` figures were taken on 4 KiB pages and
+  carry this cost, so figures taken another way are not comparable with them.
+
+**The boot diagnostic** ([Stage B's boot diagnostic](#stage-bs-boot-diagnostic)): a
+quick run at 2f9ea97 on 2026-11-27, 10 boots, the cap 180 s, on AC power throughout, no
+sleep, 50 of 50 checks passed. Times are ms from the guest kernel's first console line,
+`ready_ms` from Firecracker's start:
+
+| server | MiB | pages | boot | `ready_ms` | `smp_ms` | `clocksource_ms` | `init_ms` | `last_mount_ms` |
+|---|---|---|---|---|---|---|---|---|
+| `fc_both` | 1024 | 4 KiB | 4 | 54520.0 | 130 | 648 | 1502 | 2652 |
+| `fc_both` | 1024 | 4 KiB | 9 | 49729.5 | 131 | 642 | 1469 | 2472 |
+| `fc_both` | 2048 | 4 KiB | 5 | 161920.8 | 317 | 3670 | 12710 | 14253 |
+| `fc_both` | 2048 | 4 KiB | 6 | 144084.4 | 432 | 5881 | 21042 | 23647 |
+| `fc_both` | 3108 | 4 KiB | 8 | 224002.6 | 352 | 4522 | 14821 | 16822 |
+| `fc_both` | 3108 | 4 KiB | 2 | not ready | 473 | 6572 | 21710 | 29489 |
+| `fc` | 3108 | 4 KiB | 3 | not ready | 449 | 6194 | 21382 | 28078 |
+| `fc` | 3108 | 4 KiB | 1 | not ready | 405 | 4958 | 17495 | 24956 |
+| `fc_both` | 3108 | 2 MiB | 10 | 3691.8 | 113 | 426 | 900 | 1140 |
+| `fc_both` | 3108 | 2 MiB | 7 | 3858.3 | 114 | 445 | 922 | 1175 |
+
+- Boot 8's ready time is above the cap because the run predates b43f4a7: a request
+  begun before the cap could then be answered after it. Since b43f4a7 every wait ends
+  by its deadline.
+- Firecracker's major faults were 0 in every boot. Its ticks over a boot were 8151 to
+  39082 on 4 KiB pages, and 475 and 479 on 2 MiB pages.
+- The guest's steal median was 0 to 2 ticks per line on 4 KiB pages; no procstate
+  line was read for the 2 MiB boots.
+- The 2 MiB arm's pool: 1554 pages needed, 1554 reserved, 2048 KiB each.
+
+**The restore diagnostic** ([Stage B's restore diagnostic](#stage-bs-restore-diagnostic)):
+a quick run at 6fb1d16 on 2026-11-28, 830 s, on AC power throughout, no sleep, 92 of 92
+checks passed; 18 copies, 6 per arm, each restored, answered and kept the session.
+
+| source | pages | `ready_ms` | hugetlb KiB | resident peak KiB | minor faults | major faults |
+|---|---|---|---|---|---|---|
+| 1 | 4 KiB | 48872.6 | 0 | 400416 | 99673 | 1 |
+| 2 | 2 MiB | 3655.4 | 397312 | 2984 | 515 | 0 |
+
+Source 2's pool: 768 pages needed, 768 reserved, 194 in use once it signed in. Per arm,
+the median over its 6 copies, with the lowest and highest in brackets:
+
+| | `a`: `File`, 4 KiB | `b`: `File`, 2 MiB source as 4 KiB | `c`: `Uffd`, 2 MiB |
+|---|---|---|---|
+| `restore_ms` | 9.9 [7.3, 22.3] | 7.3 [5.6, 8.4] | 10.2 [8.3, 13.1] |
+| `server_ms` | 12904.6 [8395.4, 16465.6] | 15705.2 [8254.2, 23459.7] | 378.4 [327.5, 574.5] |
+| `page_ms` | 13352.5 [8882.7, 16891.1] | 16139.9 [8682.1, 23934.6] | 839.4 [743.9, 1000.5] |
+| `capture_ms` | 443.2 [423.4, 484.8] | 442.2 [406.4, 707.5] | 457.1 [414.2, 466.8] |
+| Firecracker's minor faults | 16291.5 [11436, 22308] | 17546 [13043, 23019] | 351 [350, 352] |
+| Firecracker's major faults | 0 | 0 | 2 |
+| Firecracker's resident peak KiB | 194542 [184836, 215800] | 199892 [187260, 219336] | 3116 [3112, 3120] |
+| Firecracker's hugetlb KiB | 0 | 0 | 344064 [335872, 348160] |
+| the handler's minor faults | | | 5572 [5444, 5636] |
+| the handler's major faults | | | 0 |
+| the handler's resident peak KiB | | | 345828 [337640, 349916] |
+| the guest's and this VM's steal medians | 0 | 0 | 0 |
+| this VM's lowest available MiB | 8855.5 | 8831.5 | 8866.5 |
+
+- The snapshot was 805317241 bytes for every copy.
+- `b` restores the same 2 MiB source as `c` on 4 KiB pages and is as slow as `a`: the
+  time after the restore follows the copy's own page size, not the source's.
+- A `c` copy held 328 to 340 MiB of its 768 MiB in huge pages by its page (median
+  336 MiB).
 
 ## The leak check
 
@@ -1835,8 +1907,9 @@ method and not a starved setup.
   this source has not yet become ready at these sizes. Its vCPUs are `fc`'s 2, so the
   database it holds runs on fewer CPUs than in the process arm, where it shares the
   VM's 4 unbounded.
-- **`fc_both`'s source is never ready; the cause is not known.** Its source microVM
-  has not answered its ready page within 300 s in the real profile's first full run or
+- **`fc_both`'s source was never ready on 4 KiB pages**, for the cause under
+  [The cost of 4 KiB pages under nesting](#the-cost-of-4-kib-pages-under-nesting). Its
+  source microVM did not answer its ready page within 300 s in the real profile's first full run or
   in any of the 3 quick runs after it. Runs 1 and 2 gave it 4 vCPUs, `fc`'s 2 plus the
   database's, capped at the VM's 4 CPUs.
   - Quick run 1 (`fc` and `fc_both`, 4 vCPUs): `fc`'s source, on 2 vCPUs, was ready
@@ -2009,6 +2082,8 @@ boot (see [Stage B's sizes](#stage-bs-sizes)): microVM sources of several sizes 
 one at a time, with no forks and no sign-in. `./run.sh --stage b --boot-diag` starts it
 (see [Running it](#running-it)); the stage gets `MF_BOOT_DIAG=1` and runs `BootDiag` in
 `guest/stage_b.py`, which refuses it for a full run and with `MF_SERVERS` or `MF_FAULT`.
+Its findings are under [The cost of 4 KiB pages under
+nesting](#the-cost-of-4-kib-pages-under-nesting).
 
 - **Phases.** Stage B's phases up to the process source, as in a quick run, then
   `bootdiag`. It needs `/dev/kvm` (`diag_kvm`; without it the stage ends). Each microVM
@@ -2059,7 +2134,8 @@ on 4 KiB pages, on 2 MiB huge pages and with its memory served by a page fault h
 (Firecracker's `Uffd` backend). `MF_UFFD_HANDLER=<handler> ./run.sh --stage b
 --restore-diag` starts it (see [Running it](#running-it)); the stage gets
 `MF_RESTORE_DIAG=1` and runs `RestoreDiag` in `guest/stage_b.py`, which refuses it for a
-full run and with `MF_SERVERS`, `MF_FAULT` or `MF_BOOT_DIAG`.
+full run and with `MF_SERVERS`, `MF_FAULT` or `MF_BOOT_DIAG`. Its findings are under
+[The cost of 4 KiB pages under nesting](#the-cost-of-4-kib-pages-under-nesting).
 
 - **Phases.** Stage B's phases up to the process source, as in a quick run, then
   `restorediag`. It needs `/dev/kvm` (`diag_kvm`; without it the stage ends).
