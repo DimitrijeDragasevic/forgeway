@@ -637,6 +637,7 @@ routes
 row
 rows
 rss
+rsvd
 rule
 run
 running
@@ -740,6 +741,7 @@ such
 sum
 summary
 summed
+surp
 syn
 system
 systemctl

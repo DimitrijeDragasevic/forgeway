@@ -182,9 +182,12 @@ CHECK_IDS_RDIAG = CHECK_IDS_B + ("diag_kvm", "diag_one_copy")
 # is reserved for the source's pages and its live copies, each bounded by
 # COPY_BOUND_MARGIN times the most hugetlb memory a copy of its server was seen to take
 # (fc's: the restore diagnostic's Uffd copies; fc_both's: a quick run's, given as
-# MF_FC_BOTH_COPY_KIB), and never by more than the source's memory.
+# MF_FC_BOTH_COPY_KIB), and never by more than the source's memory. A quick run bounds
+# fc's copies by the source's memory too, until the pool's pages held by no copy are
+# explained. The pool is reserved with the caches dropped first, up to POOL_TRIES times.
 COPY_BOUND_MARGIN = 1.25
 COPY_HUGETLB_MAX_KIB = {"fc": 348160}
+POOL_TRIES = 3
 POOL_SHORT = ("the huge page pool could not be reserved", "echo <pages> > /proc/sys/vm/nr_hugepages")
 UFFD_UNREADY = ("the uffd handler is not ready", "mf-uffd-handler <socket> <memory file>")
 # Slice 1's Neon stack as setup-neon.sh sets it up for PostgreSQL 16, with its storage on
@@ -827,20 +830,22 @@ def pool_pages(mem_mib, copies, bound_mib, page_kib=HUGE_PAGE_KIB):
     return (mib_2m(mem_mib) + copies * bound_mib) * 1024 // page_kib
 
 
-def copy_pool_facts(hugetlb_kib, bound_kib, fc_rc, handler_rc, pool_free):
+def copy_pool_facts(hugetlb_kib, bound_kib, fc_rc, handler_rc, pool):
     """Whether a measured copy stayed within the pool, read as it is removed: ok when its
     Firecracker and its handler still run (their returncodes None) and Firecracker's
-    hugetlb memory was read and is within bound_kib. A copy the pool could not serve is
-    ended by its own fault: on memory mapped without reserve, Firecracker by SIGBUS
-    (fc_signal 7), or by an exit of its own when KVM's fault fails (fc_exit); the handler
-    by an exit of its own when it cannot place a page (handler_exit). pool_free is the
-    pool's free pages then (HugePages_Free), 0 when it ran out."""
+    hugetlb memory was read and is within bound_kib. A copy the pool could not serve
+    ends with its handler: the handler's UFFDIO_COPY fails (ENOMEM), it panics
+    (handler_exit 101) and its panic hook kills its Firecracker (fc_signal 9). A page
+    Firecracker faults in itself, on memory mapped without reserve, is SIGBUS
+    (fc_signal 7), and a KVM fault that fails is an exit of its own (fc_exit). pool is
+    the pool's state then (pool_state); a killed copy's pages are back in it by that
+    time, so its pool_free is not 0 after such an end."""
     def ended(rc):
         return {"running": int(rc is None), "signal": -rc if rc is not None and rc < 0 else 0,
                 "exit": rc if rc is not None and rc >= 0 else -1}
     ok = fc_rc is None and handler_rc is None and 0 <= hugetlb_kib <= bound_kib
     return ok, {"hugetlb_kib": hugetlb_kib, "bound_kib": bound_kib, **prefixed("fc_", ended(fc_rc)),
-                **prefixed("handler_", ended(handler_rc)), "pool_free": pool_free}
+                **prefixed("handler_", ended(handler_rc)), **pool}
 
 
 def rdiag_load(arm, cdir, sock):
@@ -1025,6 +1030,74 @@ def huge_pool(pages, proc="/proc"):
     with contextlib.suppress(OSError), open(f"{proc}/sys/vm/nr_hugepages", "w") as f:
         f.write(str(pages))
     return meminfo_value("HugePages_Total", f"{proc}/meminfo")
+
+
+def drop_caches(proc="/proc"):
+    """Writes this VM's dirty pages out and drops its clean page cache, dentries and inodes
+    (drop_caches 3), so that the memory they held can be compacted into huge pages.
+    Returns whether the drop was written."""
+    os.sync()
+    try:
+        with open(f"{proc}/sys/vm/drop_caches", "w") as f:
+            f.write("3")
+    except OSError:
+        return False
+    return True
+
+
+def fill_pool(pages, tries=POOL_TRIES, proc="/proc"):
+    """A measured source's pool of `pages` huge pages: before each try, the caches dropped
+    (drop_caches), then the memory compacted and the pool set (huge_pool), tried again up
+    to tries times while the pool holds fewer. Returns what huge_pool_reserved records:
+    the pages held (reserved), the tries made, whether every drop was written
+    (cache_dropped) and this VM's available memory before the first (memavailable_mib,
+    -1 unread)."""
+    facts = {"reserved": -1, "tries": 0, "cache_dropped": 1, "memavailable_mib": -1}
+    with contextlib.suppress(OSError, RuntimeError, ValueError, IndexError):
+        facts["memavailable_mib"] = meminfo_available(f"{proc}/meminfo") // 2**20
+    while facts["tries"] < tries and facts["reserved"] < pages:
+        facts["tries"] += 1
+        facts["cache_dropped"] &= int(drop_caches(proc))
+        facts["reserved"] = huge_pool(pages, proc)
+    return facts
+
+
+POOL_STATE_UNREAD = {"pool_total": -1, "pool_free": -1, "pool_rsvd": -1, "pool_surp": -1,
+                     "source_hugetlb_kib": -1, "copies_hugetlb_kib": -1, "others_hugetlb_kib": -1,
+                     "unexplained_kib": -1}
+
+
+def pool_state(source_pid, copy_pids, proc="/proc"):
+    """This VM's pool of huge pages and who holds it: its HugePages_Total, _Free, _Rsvd and
+    _Surp (pool_total, pool_free, pool_rsvd, pool_surp); the hugetlb KiB (HugetlbPages)
+    of the source's Firecracker (source_pid, 0 with none), of the live copies' (copy_pids)
+    and of every other process; and unexplained_kib, the pages in use (total less free)
+    that none of them holds. -1 for what could not be read, and for unexplained_kib when
+    any of it is."""
+    out = dict(POOL_STATE_UNREAD)
+    out.update({f"pool_{k.lower()}": meminfo_value(f"HugePages_{k}", f"{proc}/meminfo")
+                for k in ("Total", "Free", "Rsvd", "Surp")})
+    size = meminfo_value("Hugepagesize", f"{proc}/meminfo")
+    held = {}
+    with contextlib.suppress(OSError):
+        for d in os.listdir(proc):
+            if d.isdigit():
+                with contextlib.suppress(OSError, ValueError, IndexError), open(f"{proc}/{d}/status") as f:
+                    for line in f:
+                        if line.startswith("HugetlbPages:"):
+                            held[int(d)] = int(line.split()[1])
+                            break
+    copies = [p for p in copy_pids if p]
+    out["source_hugetlb_kib"] = held.get(source_pid, -1) if source_pid else 0
+    out["copies_hugetlb_kib"] = -1 if any(p not in held for p in copies) else sum(held[p] for p in copies)
+    out["others_hugetlb_kib"] = sum(v for p, v in held.items() if p != source_pid and p not in copies)
+    parts = (out["pool_total"], out["pool_free"], size, out["source_hugetlb_kib"], out["copies_hugetlb_kib"])
+    if min(parts) >= 0:
+        out["unexplained_kib"] = ((out["pool_total"] - out["pool_free"]) * size - out["source_hugetlb_kib"]
+                                  - out["copies_hugetlb_kib"] - out["others_hugetlb_kib"])
+    else:
+        out["unexplained_kib"] = -1
+    return out
 
 
 # Why a boot of the diagnostic did not start: 1 its huge pages could not be reserved,
@@ -1927,7 +2000,10 @@ class StageB(mf.StageA):
         self.n = MODES_B[mode]
         # The most hugetlb memory a copy of each microVM server was seen to take (None:
         # not measured, so its copies are bounded by the source's memory; copy_bound_mib).
+        # A quick run's fc copies are bounded by the source's memory (COPY_HUGETLB_MAX_KIB).
         self.copy_max_kib = {**COPY_HUGETLB_MAX_KIB, "fc_both": fc_both_copy_kib}
+        if mode == "quick":
+            self.copy_max_kib["fc"] = None
         self.fault = fault
         self.fault_route_done = self.fault_left_done = self.fault_vm_done = False
         self.pairs = tuple(p for p in PAIRS if servers is None or p[0] in servers)
@@ -2344,14 +2420,19 @@ class StageB(mf.StageA):
 
     def reserve_pool(self, src, mem_mib, copies):
         """The pool of huge pages for measured source src of mem_mib and copies live
-        copies of its bound (copy_bound_mib, pool_pages), checked as huge_pool_reserved;
-        a pool that comes up short is released and raises PoolShort."""
+        copies of its bound (copy_bound_mib, pool_pages), reserved by fill_pool and checked
+        as huge_pool_reserved with the pool's state then (pool_state); a pool that comes up
+        short is released and raises PoolShort."""
         size = meminfo_value("Hugepagesize")
         bound = copy_bound_mib(mem_mib, self.copy_max_kib.get(src.server))
         need = pool_pages(mem_mib, copies, bound)
-        got = huge_pool(need) if size == HUGE_PAGE_KIB else 0
-        if not self.check("huge_pool_reserved", got >= need, server=src.server, **source_key(src), needed=need,
-                          reserved=got, size_kib=size, mem_mib=mem_mib, copies=copies, bound_mib=bound):
+        if size == HUGE_PAGE_KIB:
+            facts = fill_pool(need)
+        else:
+            facts = {"reserved": 0, "tries": 0, "cache_dropped": 0, "memavailable_mib": -1}
+        if not self.check("huge_pool_reserved", facts["reserved"] >= need, server=src.server, **source_key(src),
+                          needed=need, **facts, size_kib=size, mem_mib=mem_mib, copies=copies, bound_mib=bound,
+                          **pool_state(None, [])):
             huge_pool(0)
             raise PoolShort("the huge page pool came up short")
         src.bound_mib = bound
@@ -2458,9 +2539,11 @@ class StageB(mf.StageA):
                 src.nfork.driver.close()
             self.neon.drop(src.nfork)
         if src.bound_mib is not None:
-            # A measured source's pool, released before the next group's is reserved.
+            # A measured source's pool, released before the next group's is reserved; what
+            # it still holds then (pool_total) is held by no source.
             huge_pool(0)
             src.bound_mib = None
+            self.sample("pool", server=src.server, **source_key(src), at="stopped", **pool_state(None, []))
 
     def stop_sources(self):
         for name in [n for n in self.sources if n != "process"]:
@@ -3330,6 +3413,20 @@ class StageB(mf.StageA):
         run(["ip", "netns", "delete", c.ns], check=False, capture=True)
         shutil.rmtree(f"{COPY_SOCK}/{c.name}", ignore_errors=True)
         self.live.remove(c)
+        if self.measured_copy(c):
+            # The pool once the copy is gone, whether it was restored or not (its source
+            # was snapshotted either way): what the source and the copies left hold.
+            self.sample("pool", server=c.server_method, method=c.method, rep=c.rep, copy=c.k, at="removed",
+                        **self.pool_now(c))
+
+    def measured_copy(self, c):
+        """Whether c is a copy of a measured microVM source, which holds a pool."""
+        if c.server_method not in FC_SERVERS:
+            return False
+        try:
+            return self.source_of(c.server_method, c.method).bound_mib is not None
+        except KeyError:
+            return False
 
     def copy_in_pool(self, c):
         """The copy_in_pool check of a measured microVM copy whose Firecracker was started,
@@ -3338,8 +3435,15 @@ class StageB(mf.StageA):
         fc_rc = c.server.proc.poll()
         handler_rc = c.handler.poll() if c.handler is not None else -1
         ok, facts = copy_pool_facts(proc_memory(c.server.pid)["hugetlb_kib"], c.bound_kib, fc_rc, handler_rc,
-                                    meminfo_value("HugePages_Free"))
+                                    self.pool_now(c))
         self.check("copy_in_pool", ok, server=c.server_method, method=c.method, rep=c.rep, copy=c.k, **facts)
+
+    def pool_now(self, c):
+        """The pool's state (pool_state) of copy c's measured source, with the running
+        copies' Firecrackers, c's among them while it runs."""
+        src = self.source_of(c.server_method, c.method)
+        return pool_state(src.vm.pid if src.vm else None,
+                          [x.server.pid for x in self.live if isinstance(x.server, MicroVM) and x.server.alive()])
 
     @staticmethod
     def start_handler(ns, sock, mem, log):

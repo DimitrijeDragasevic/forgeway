@@ -1102,18 +1102,29 @@ class MeasuredPool(unittest.TestCase):
 
     # -- reservation and refusal
 
-    def reserving(self, server="fc", gives=None, size=2048, max_kib=None):
+    POOL = {k: 7 for k in B.POOL_STATE_UNREAD}   # what pool_state reads, stood in for
+
+    def reserving(self, server="fc", gives=None, size=2048, max_kib=None, dropped=True):
+        """reserve_pool for 3 copies; gives is what each nr_hugepages write leaves in the
+        pool (None: what is asked; a list: one per try). calls has each cache drop ("drop")
+        and each pool size set, in order."""
         st = B.StageB.__new__(B.StageB)
         st.checks, st.samples = [], []
         st.copy_max_kib = {**B.COPY_HUGETLB_MAX_KIB, "fc_both": max_kib}
         calls = []
+        gives = list(gives) if isinstance(gives, list) else gives
 
-        def huge_pool(pages):
+        def huge_pool(pages, proc="/proc"):
             calls.append(pages)
-            return pages if gives is None or not pages else gives
+            if gives is None or not pages:
+                return pages
+            return gives.pop(0) if isinstance(gives, list) else gives
         src = B.Source(server, "mfbs1")
         with mock.patch.object(B, "huge_pool", huge_pool), mock.patch.object(B, "say", lambda m: None), \
                 mock.patch.object(B.mf, "say", lambda m: None), \
+                mock.patch.object(B, "drop_caches", lambda proc="/proc": calls.append("drop") or dropped), \
+                mock.patch.object(B, "meminfo_available", lambda path="/proc/meminfo": 8958 * 2**20), \
+                mock.patch.object(B, "pool_state", lambda source_pid, copy_pids: dict(self.POOL)), \
                 mock.patch.object(B, "meminfo_value", lambda key: {"Hugepagesize": size}[key]):
             try:
                 st.reserve_pool(src, 768 if server == "fc" else 3108, 3)
@@ -1126,27 +1137,102 @@ class MeasuredPool(unittest.TestCase):
     def test_a_reserved_pool_leaves_the_copies_bound_on_the_source(self):
         src, calls, check, short = self.reserving()
         need = (768 + 3 * 426) // 2
-        self.assertEqual((calls, short, src.bound_mib), ([need], False, 426))
+        self.assertEqual((calls, short, src.bound_mib), (["drop", need], False, 426))
         self.assertEqual(check, [{"check": "huge_pool_reserved", "ok": True, "server": "fc", "needed": need,
-                                  "reserved": need, "size_kib": 2048, "mem_mib": 768, "copies": 3, "bound_mib": 426}])
+                                  "reserved": need, "tries": 1, "cache_dropped": 1, "memavailable_mib": 8958,
+                                  "size_kib": 2048, "mem_mib": 768, "copies": 3, "bound_mib": 426, **self.POOL}])
 
     def test_fc_boths_bound_is_the_quick_runs_most_with_the_margin_or_else_its_whole_memory(self):
         for max_kib, bound in ((1500 * 1024, 1876), (None, 3108)):
             with self.subTest(max_kib=max_kib):
                 src, calls, check, short = self.reserving("fc_both", max_kib=max_kib)
-                self.assertEqual((src.bound_mib, check[0]["bound_mib"], calls), (bound, bound, [(3108 + 3 * bound) // 2]))
+                self.assertEqual((src.bound_mib, check[0]["bound_mib"], calls),
+                                 (bound, bound, ["drop", (3108 + 3 * bound) // 2]))
 
-    def test_a_short_pool_is_refused_by_its_check_and_released(self):
-        # fewer pages than asked, or a default huge page that is not 2 MiB (none asked for)
+    def test_a_short_pool_is_tried_again_with_the_caches_dropped_until_it_is_whole(self):
+        # The quick run of 2026-11-28 got 1639 of 4665 pages at one try after the fc group.
         need = (768 + 3 * 426) // 2
-        for label, gives, size, asked in (("short", 900, 2048, [need, 0]), ("1 GiB pages", None, 1048576, [0])):
+        src, calls, check, short = self.reserving(gives=[300, 700, need])
+        self.assertEqual((short, src.bound_mib), (False, 426))
+        self.assertEqual(calls, ["drop", need] * 3)
+        self.assertEqual([(c["ok"], c["reserved"], c["tries"], c["cache_dropped"]) for c in check],
+                         [(True, need, 3, 1)])
+
+    def test_a_pool_still_short_after_its_tries_is_refused_by_its_check_and_released(self):
+        # fewer pages than asked at every try, or a default huge page that is not 2 MiB
+        # (none asked for, no cache dropped)
+        need = (768 + 3 * 426) // 2
+        for label, gives, size, asked, tries in (("short", 900, 2048, ["drop", need] * 3 + [0], 3),
+                                                 ("1 GiB pages", None, 1048576, [0], 0)):
             with self.subTest(label):
                 src, calls, check, short = self.reserving(gives=gives, size=size)
                 self.assertTrue(short)
                 self.assertEqual(calls, asked)
                 self.assertIsNone(src.bound_mib)
-                self.assertEqual([(c["ok"], c["needed"], c["reserved"]) for c in check],
-                                 [(False, need, 900 if gives else 0)])
+                self.assertEqual([(c["ok"], c["needed"], c["reserved"], c["tries"]) for c in check],
+                                 [(False, need, 900 if gives else 0, tries)])
+
+    def test_a_drop_of_the_caches_that_could_not_be_written_is_recorded(self):
+        src, calls, check, short = self.reserving(dropped=False)
+        self.assertEqual((short, check[0]["cache_dropped"]), (False, 0))
+
+    # -- the pool in this VM: its reservation, and who holds it
+
+    MEMINFO = ("MemAvailable: 9175040 kB\nHugePages_Total: 810\nHugePages_Free: 196\nHugePages_Rsvd: 3\n"
+               "HugePages_Surp: 0\nHugepagesize: 2048 kB\n")
+
+    def pool_proc(self, procs, meminfo=MEMINFO):
+        """A /proc with meminfo and procs as {pid: HugetlbPages KiB, None for a status
+        without it}, and a folder that is not a process."""
+        root = tempfile.mkdtemp(prefix="mf-stage-b-poolproc.")
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(os.path.join(root, "sys", "vm"))
+        os.makedirs(os.path.join(root, "self"))
+        if meminfo is not None:
+            with open(os.path.join(root, "meminfo"), "w") as f:
+                f.write(meminfo)
+        for pid, kib in procs.items():
+            os.makedirs(os.path.join(root, str(pid)))
+            with open(os.path.join(root, str(pid), "status"), "w") as f:
+                f.write("Name:\tx\nVmRSS:\t100 kB\n" + ("" if kib is None else f"HugetlbPages:\t{kib} kB\n"))
+        return root
+
+    def test_the_pool_is_read_by_who_holds_it_and_what_none_of_them_does(self):
+        # in use: (810 - 196) x 2048 KiB; the source 768 MiB, a copy, another process 10 pages: 47 pages left
+        root = self.pool_proc({4000: 786432, 4100: 354304, 77: 20480, 78: 0, 79: None})
+        self.assertEqual(B.pool_state(4000, [4100], proc=root), {
+            "pool_total": 810, "pool_free": 196, "pool_rsvd": 3, "pool_surp": 0, "source_hugetlb_kib": 786432,
+            "copies_hugetlb_kib": 354304, "others_hugetlb_kib": 20480, "unexplained_kib": 47 * 2048})
+
+    def test_a_pool_reading_counts_no_source_as_none_and_leaves_unexplained_unread_when_a_holder_is(self):
+        root = self.pool_proc({4100: 354304})
+        none = B.pool_state(None, [], proc=root)
+        self.assertEqual([none[k] for k in ("source_hugetlb_kib", "copies_hugetlb_kib", "others_hugetlb_kib",
+                                            "unexplained_kib")], [0, 0, 354304, 614 * 2048 - 354304])
+        for label, source, copies in (("the source gone", 4000, [4100]), ("a copy gone", None, [4200])):
+            with self.subTest(label):
+                state = B.pool_state(source, copies, proc=root)
+                self.assertEqual(state["unexplained_kib"], -1)
+                self.assertEqual(-1, state["source_hugetlb_kib"] if source else state["copies_hugetlb_kib"])
+        unread = B.pool_state(None, [], proc=self.pool_proc({}, meminfo=None))
+        self.assertEqual((unread["pool_total"], unread["pool_free"], unread["unexplained_kib"]), (-1, -1, -1))
+
+    def test_the_pool_is_filled_in_this_vm_with_the_caches_dropped_before_each_try(self):
+        root = self.pool_proc({})   # its meminfo says 810 pages, whatever is asked
+        syncs = []
+        with mock.patch.object(B.os, "sync", lambda: syncs.append(1)):
+            short = B.fill_pool(1152, proc=root)
+            whole = B.fill_pool(810, proc=root)
+        self.assertEqual(short, {"reserved": 810, "tries": B.POOL_TRIES, "cache_dropped": 1, "memavailable_mib": 8960})
+        self.assertEqual((whole["tries"], len(syncs)), (1, B.POOL_TRIES + 1))
+        for name, want in (("drop_caches", "3"), ("compact_memory", "1"), ("nr_hugepages", "810")):
+            with open(os.path.join(root, "sys", "vm", name)) as f:
+                self.assertEqual(f.read(), want)
+        # a drop that cannot be written is recorded, and the pool still set
+        os.unlink(os.path.join(root, "sys", "vm", "drop_caches"))
+        os.makedirs(os.path.join(root, "sys", "vm", "drop_caches"))
+        with mock.patch.object(B.os, "sync", lambda: None):
+            self.assertEqual(B.fill_pool(810, proc=root)["cache_dropped"], 0)
 
     def test_a_measured_source_reserves_its_pool_on_its_rounded_memory_before_it_boots(self):
         st = B.StageB.__new__(B.StageB)
@@ -1179,27 +1265,39 @@ class MeasuredPool(unittest.TestCase):
     # -- release
 
     def test_stopping_a_measured_source_releases_its_pool_and_no_other_source_does(self):
+        # and records, once, what the pool holds after its release (pages no source holds)
         released = []
         st = B.StageB.__new__(B.StageB)
         st.server, st.neon = None, None
+        read = []
         with mock.patch.object(B, "huge_pool", lambda pages: released.append(pages) or 0), \
                 mock.patch.object(B, "netns_pids", lambda ns: []), mock.patch.object(B, "remove_tree", lambda p: None), \
+                mock.patch.object(B, "pool_state", lambda s, c: read.append((s, c)) or {"pool_total": 47}), \
                 mock.patch.object(B, "run", lambda *a, **k: None):
-            for bound, want in ((426, [0]), (None, [])):
+            for bound, want, samples in ((426, [0], [{"kind": "pool", "server": "fc", "at": "stopped", "pool_total": 47}]),
+                                         (None, [], [])):
                 with self.subTest(bound=bound):
                     released.clear()
+                    st.samples = []
                     src = B.Source("fc", "mfbs1")
                     src.bound_mib = bound
                     st.stop_source(src)
-                    self.assertEqual((released, src.bound_mib), (want, None))
+                    self.assertEqual((released, src.bound_mib, st.samples), (want, None, samples))
                     st.stop_source(src)   # stopped twice (a group's end, then the run's): released once
-                    self.assertEqual(released, want)
+                    self.assertEqual((released, st.samples), (want, samples))
+        self.assertEqual(read, [(None, [])])
 
     # -- each copy's place in the pool
 
-    def removing(self, fc_rc=None, handler_rc=None, hugetlb_kib=300000, free=500, server=None):
+    def removing(self, fc_rc=None, handler_rc=None, hugetlb_kib=300000, free=500, server=None, measured=True):
+        """remove_copy of fc_both's copy 3 (its Firecracker 4100) of a source whose
+        Firecracker is 4000, holding a pool when measured; st.pool_reads has each
+        pool_state call's (source pid, copy pids)."""
         st = B.StageB.__new__(B.StageB)
         st.checks, st.samples, st.live, st.fault = [], [], [], ""
+        src = B.Source("fc_both", "mfbs2")
+        src.vm, src.bound_mib = types.SimpleNamespace(pid=4000), 3108 if measured else None
+        st.sources, st.pool_reads = {"fc_both": src}, []
         root = tempfile.mkdtemp(prefix="mf-stage-b-inpool.")
         self.addCleanup(shutil.rmtree, root)
         st.prof = types.SimpleNamespace(app_root=root, pg_root=root)
@@ -1231,7 +1329,8 @@ class MeasuredPool(unittest.TestCase):
         mem = {4100: {**B.PROC_MEMORY_UNREAD, "hugetlb_kib": hugetlb_kib}}
         for target, name, value in (
                 (B, "proc_memory", lambda pid: events.append(("read", pid)) or mem.get(pid, B.PROC_MEMORY_UNREAD)),
-                (B, "meminfo_value", lambda key: {"HugePages_Free": free}[key]), (B, "FC_RUN", os.path.join(root, "fc")),
+                (B, "pool_state", lambda s, cp: st.pool_reads.append((s, list(cp))) or {"pool_total": 810, "pool_free": free}),
+                (B, "FC_RUN", os.path.join(root, "fc")),
                 (B, "netns_pids", lambda ns: []), (B, "remove_tree", lambda p: None),
                 (B, "netns", lambda *a, check=True: types.SimpleNamespace(stdout="dropped 0\n")),
                 (B, "run", lambda *a, **k: None), (B, "say", lambda m: None), (B.mf, "say", lambda m: None)):
@@ -1249,24 +1348,40 @@ class MeasuredPool(unittest.TestCase):
         self.assertEqual(self.in_pool(st), [{
             "check": "copy_in_pool", "ok": True, "server": "fc_both", "method": B.IN_VM, "rep": 2, "copy": 3,
             "hugetlb_kib": 300000, "bound_kib": 436224, "fc_running": 1, "fc_signal": 0, "fc_exit": -1,
-            "handler_running": 1, "handler_signal": 0, "handler_exit": -1, "pool_free": 500}])
+            "handler_running": 1, "handler_signal": 0, "handler_exit": -1, "pool_total": 810, "pool_free": 500}])
         self.assertLess(events.index(("read", 4100)), events.index(("kill", "firecracker")))
         # the handler stopped and reaped after its Firecracker, its socket removed
         self.assertEqual(events[-2:], [("kill", "handler"), ("wait", "handler")])
         self.assertFalse(os.path.exists(sock))
         self.assertEqual((c.handler, st.live), (None, []))
 
+    def test_the_pool_is_read_with_the_copy_running_and_again_once_it_is_gone(self):
+        # The quick run of 2026-11-28 left 47 pages that neither the source nor a live copy
+        # was known to hold: each reading names the source's and the running copies' Firecrackers.
+        st, c, events, sock = self.removing()
+        self.assertEqual(st.pool_reads, [(4000, [4100]), (4000, [])])
+        self.assertEqual(st.samples[-1], {"kind": "pool", "server": "fc_both", "method": B.IN_VM, "rep": 2,
+                                          "copy": 3, "at": "removed", "pool_total": 810, "pool_free": 500})
+
+    def test_a_copy_of_a_source_without_a_pool_records_no_pool(self):
+        st, c, events, sock = self.removing(measured=False)
+        self.assertEqual(([s["kind"] for s in st.samples], st.pool_reads), (["copy_end"], [(4000, [4100])]))
+
     def test_a_copy_over_its_bound_is_recorded_failed_and_the_copy_still_removed(self):
         st, c, events, sock = self.removing(hugetlb_kib=436226)
         self.assertEqual([(x["ok"], x["hugetlb_kib"], x["fc_running"]) for x in self.in_pool(st)],
                          [(False, 436226, 1)])
         self.assertEqual(st.live, [])
-        self.assertEqual([s["kind"] for s in st.samples], ["copy_end"])
+        self.assertEqual([s["kind"] for s in st.samples], ["copy_end", "pool"])
 
     def test_a_copy_its_pool_could_not_serve_is_recorded_failed_by_how_it_ended(self):
+        # The handler's UFFDIO_COPY failing for want of a pool page: it panics and its hook
+        # kills Firecracker, whose pages are back in the pool by the check (seen in a run);
         # SIGBUS on memory mapped without reserve; Firecracker's own exit when KVM's fault
-        # failed; the handler's exit when it could not place a page (the pool ran out)
+        # failed; the handler's exit alone
         for label, kw, want in (
+                ("handler panicked and killed Firecracker", {"fc_rc": -9, "handler_rc": 101, "hugetlb_kib": -1, "free": 196},
+                 {"fc_running": 0, "fc_signal": 9, "fc_exit": -1, "handler_running": 0, "handler_exit": 101}),
                 ("SIGBUS", {"fc_rc": -7, "hugetlb_kib": -1, "free": 0}, {"fc_running": 0, "fc_signal": 7, "fc_exit": -1}),
                 ("Firecracker exited", {"fc_rc": 1, "hugetlb_kib": -1}, {"fc_running": 0, "fc_signal": 0, "fc_exit": 1}),
                 ("handler exited", {"handler_rc": 101, "free": 0},
@@ -1277,6 +1392,8 @@ class MeasuredPool(unittest.TestCase):
                 self.assertEqual([x["ok"] for x in rec], [False])
                 self.assertEqual({k: rec[0][k] for k in want}, want)
                 self.assertEqual(rec[0]["pool_free"], kw.get("free", 500))
+                # a Firecracker that ended holds nothing, so it is not read as a copy's
+                self.assertEqual(st.pool_reads[0], (4000, [4100] if kw.get("fc_rc") is None else []))
                 self.assertEqual(st.live, [])
                 self.assertFalse(os.path.exists(sock))
 
@@ -1287,13 +1404,16 @@ class MeasuredPool(unittest.TestCase):
         self.assertEqual(st.live, [])
 
     def test_the_facts_of_a_copys_place_are_numbers_with_every_key_always_there(self):
-        keys = set(B.copy_pool_facts(0, 0, None, None, 0)[1])
-        for args in ((-1, 10, -7, 0, 0), (5, 10, 0, -9, 3), (11, 10, None, None, 0)):
-            ok, facts = B.copy_pool_facts(*args)
+        pool = dict(B.POOL_STATE_UNREAD)
+        keys = set(B.copy_pool_facts(0, 0, None, None, pool)[1])
+        for args in ((-1, 10, -7, 0), (5, 10, 0, -9), (11, 10, None, None)):
+            ok, facts = B.copy_pool_facts(*args, pool)
             self.assertEqual(set(facts), keys, args)
             self.assertFalse(ok, args)
             self.assertTrue(all(isinstance(v, int) for v in facts.values()), args)
-        self.assertTrue(B.copy_pool_facts(10, 10, None, None, 0)[0])
+        self.assertTrue(B.copy_pool_facts(10, 10, None, None, pool)[0])
+        # an unread pool has every key, as a read one does
+        self.assertEqual(set(B.pool_state(None, [], proc=self.pool_proc({}, meminfo=None))), set(pool))
 
     # -- the run's input
 
@@ -4777,6 +4897,7 @@ def fact_sets():
                                                                  console=os.path.join(root, "absent.log"), proc=None))
             rows = B.source_rows(None, {}, {})
             uffd = B.uffd_ready(os.path.join(root, "absent"), root)
+            pool, fill = B.pool_state(None, [], root), B.fill_pool(0, tries=0, proc=root)
     finally:
         shutil.rmtree(root)
     return (B.copy_route_facts(GOOD_NET, 0)[1], B.restored_route_facts(GOOD_NET, 0)[1], B.own_database({}, {}, [], 0)[1],
@@ -4785,14 +4906,14 @@ def fact_sets():
             B.io_uring_off(None)[1], B.app_user(None)[1], B.maintenance_facts([])[1], B.buffers_facts(0, 0)[1],
             B.source_key(types.SimpleNamespace(neon=True)), state, rows, B.bounds_record(), B.step_record({}),
             B.Traced(None).failed(OSError()).facts, B.ready_facts(), B.diag_facts(), uffd, B.rdiag_source_facts(),
-            B.rdiag_copy_facts(), B.copy_pool_facts(0, 0, None, None, 0)[1])
+            B.rdiag_copy_facts(), B.copy_pool_facts(0, 0, None, None, pool)[1], pool, fill)
 
 
 # A facts source given to check() or sample() that is no call of fact_sets(), and the
 # calls of fact_sets() that give its keys: a method's (cleanup_state returns leftovers',
 # copy_state and source_state failure_state's), the loop variable over the source's
 # rules, and a session failure's facts (Traced.failed makes them).
-FACT_SOURCES = {"cleanup_state": ("leftovers",), "rule": ("app_user", "io_uring_off"),
+FACT_SOURCES = {"cleanup_state": ("leftovers",), "rule": ("app_user", "io_uring_off"), "pool_now": ("pool_state",),
                 "copy_state": ("failure_state",), "source_state": ("failure_state",), "attribute facts": ("failed",)}
 
 
@@ -5822,6 +5943,17 @@ class RestoreDiagnosticRun(unittest.TestCase):
                     mock.patch.object(B.appdata, "running", lambda: collections.Counter(containers=0)), \
                     contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(B.scrub(), want)
+
+
+class CopyBounds(test_stage.Machine):
+    """Which bound a run gives each microVM server's copies (README.md, The pool)."""
+
+    def test_a_quick_run_bounds_fcs_copies_by_the_source_and_a_full_run_by_the_most_seen(self):
+        prof = test_stage.make_profile(self.root, session={"steps": [{"workspace": True}]})
+        for mode, want in (("quick", None), ("full", B.COPY_HUGETLB_MAX_KIB["fc"])):
+            with self.subTest(mode):
+                st = B.StageB(prof, mode, f"r-{mode}", fc_both_copy_kib=1500 * 1024)
+                self.assertEqual(st.copy_max_kib, {"fc": want, "fc_both": 1500 * 1024})
 
 
 class DatabaseConditions(test_stage.Machine):

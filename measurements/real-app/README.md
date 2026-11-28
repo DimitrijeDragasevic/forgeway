@@ -1953,8 +1953,8 @@ method and not a starved setup.
     before its source boots: the source's memory plus each live copy's bound (see
     [Firecracker](#firecracker), "The pool"). A pool page is taken from the VM's
     memory once it is reserved, whether a guest touches it or not.
-  - `fc`: 768 + 3 × 426 = 2046 MiB in a full run, 768 + 2 × 426 = 1620 MiB in a quick
-    one.
+  - `fc`: 768 + 3 × 426 = 2046 MiB in a full run; in a quick one, whose `fc` copies are
+    bounded by the source's memory, 768 + 2 × 768 = 2304 MiB.
   - `fc_both` in a quick run without `MF_FC_BOTH_COPY_KIB`: each copy is bounded by the
     source's whole memory, so 3 × 3108 = 9324 MiB, 0.95 + 9.1 = 10.1 GiB with the rest.
   - `fc_both` in a full run: 3108 + 3 × B MiB, where B is the bound the quick run's
@@ -2074,16 +2074,28 @@ once, as one snapshot of a microVM that runs both.
   (`pool_pages`; the mode's copies per repetition, all live until the repetition ends).
   A copy's bound (`copy_bound_mib`) is the most huge-page memory a copy of its server
   was seen to use, times `COPY_BOUND_MARGIN` (1.25), in whole 2 MiB pages, and never
-  more than the source's memory. For `fc` the most seen is the restore diagnostic's
-  (`COPY_HUGETLB_MAX_KIB`: 348160 KiB), so its bound is 426 MiB of 768. For `fc_both` it
-  is `MF_FC_BOTH_COPY_KIB` (see [Running it](#running-it)), which a full run needs;
-  without it a copy's bound is its source's whole memory. `huge_pool_reserved` records
-  the pages needed and reserved, the page size, the memory, the copies and the bound.
-  A pool that comes up short, or a default huge page that is not 2 MiB, fails it: the
-  pool is emptied, the source stopped, its pairs reported among the methods that made
-  no copy (`the huge page pool could not be reserved`), and the next group goes on. A
-  source's stop empties the pool, so each group reserves its own, and the cleanup's
-  `sweep-b.sh` empties it too.
+  more than the source's memory. For `fc` in a full run the most seen is the restore
+  diagnostic's (`COPY_HUGETLB_MAX_KIB`: 348160 KiB), so its bound is 426 MiB of 768. A
+  quick run bounds `fc`'s copies by the source's whole memory instead: its quick run of
+  2026-11-28 left 47 pages in use that neither the source nor a live copy was known to
+  hold, which starved a copy within its bound. For `fc_both` the most seen is
+  `MF_FC_BOTH_COPY_KIB` (see [Running it](#running-it)), which a full run needs;
+  without it a copy's bound is its source's whole memory.
+  The pool is reserved by `fill_pool`, the same way before every measured source and
+  never inside a timed window: the VM's dirty pages are written out and its page
+  cache, dentries and inodes dropped (`sync`, `vm.drop_caches` 3), its memory
+  compacted, and `vm.nr_hugepages` set, up to `POOL_TRIES` (3) times while the pool
+  holds fewer pages than needed. So every source boots, and the first pairs after it
+  run, with the VM's caches dropped. `huge_pool_reserved` records the pages needed and
+  reserved, the tries, whether every drop was written (`cache_dropped`), the VM's
+  available memory before the first try (`memavailable_mib`), the page size, the
+  memory, the copies, the bound and the pool's state then (see "Each copy in the
+  pool"). A pool still short after its tries, or a default huge page that is not
+  2 MiB, fails it: the pool is emptied, the source stopped, its pairs reported among
+  the methods that made no copy (`the huge page pool could not be reserved`), and the
+  next group goes on. A source's stop empties the pool, so each group reserves its
+  own, and records a `pool` sample (`at` `stopped`) of what the pool still holds; the
+  cleanup's `sweep-b.sh` empties it too.
 - **The copy.** Firecracker's API pauses the source, writes a Full snapshot (its state
   and memory files) into the copy's folder, `cp --reflink=always` copies the source's
   drives there, and the source is resumed. The copy's database is then made (`fc`), a
@@ -2115,12 +2127,23 @@ once, as one snapshot of a microVM that runs both.
 - **Each copy in the pool.** Before a microVM copy is stopped, `copy_in_pool` reads its
   Firecracker's hugetlb KiB against its bound (`hugetlb_kib`, `bound_kib`), whether its
   Firecracker and its handler still run and how each ended (`fc_running`, `fc_signal`,
-  `fc_exit`, and the same for `handler_`), and the pool's free pages (`pool_free`). It
-  passes only when both run and the copy is within its bound. Firecracker maps the
-  memory without a reserve, so a copy whose pool page cannot be had is killed by
-  SIGBUS (`fc_signal` 7); one whose fault KVM could not serve exits (`fc_exit`), and a
-  handler that could not place a page exits too (`handler_exit`); `pool_free` 0 says
-  the pool ran out. Each fails the check, which is recorded, and the copy is removed
+  `fc_exit`, and the same for `handler_`), and the pool's state (`pool_state`): its
+  `HugePages_Total`, `_Free`, `_Rsvd` and `_Surp` (`pool_total`, `pool_free`,
+  `pool_rsvd`, `pool_surp`), the hugetlb KiB the source's Firecracker holds
+  (`source_hugetlb_kib`), the running copies' Firecrackers (`copies_hugetlb_kib`) and
+  every other process (`others_hugetlb_kib`), and what is in use that none of them
+  holds (`unexplained_kib`; -1 when any part is unread). Once the copy is removed,
+  whether it was restored or its method made none after the snapshot, a `pool` sample
+  (`at` `removed`) reads the same again. A source over its memory, pages no process
+  holds, and another process's pages tell apart where pages the copies did not take
+  went. The check passes only when both run and the copy is within its bound. A copy's pages are
+  placed by its handler, so a copy whose pool page cannot be had ends with its
+  handler: the handler's copy of the page fails (ENOMEM), it exits (`handler_exit`
+  101), and on its way out it kills its Firecracker (`fc_signal` 9). Firecracker maps
+  the memory without a reserve, so a page it faults in itself without one is SIGBUS
+  (`fc_signal` 7), and one whose fault KVM could not serve exits (`fc_exit`). By the
+  time the check reads `pool_free`, a killed copy's pages are back in the pool, so it
+  is not 0 after such an end. Each fails the check, which is recorded, and the copy is removed
   as any other; a copy killed before its page also fails `copy_answered`. The run goes
   on, and is rejected for the failed check. A copy whose Firecracker never started has
   no place in the pool to check.
@@ -2659,14 +2682,21 @@ record whole whatever became of the copy, the stage's refusals of `MF_RESTORE_DI
 the scrub failing while a handler is left. For the measured microVM path,
 `MeasuredPool` proves a copy's bound (the margin over the most seen, in whole pages,
 never over the source, the source's memory when none was seen), the pool's pages for
-the source and every live copy, a reservation that leaves the bound on the source, one
-short or on another page size refused by its check and emptied, a source's memory
-rounded up and the pool reserved before it boots, the pool emptied by a measured
-source's stop alone and once, each copy read against its bound before it is stopped
-(within it passes; over it, killed by SIGBUS, Firecracker exited or the handler exited
-each fail with the copy still removed; never started, not read), the handler stopped,
+the source and every live copy, a reservation that leaves the bound on the source, the
+caches dropped before each try and a short pool tried again until it is whole, one
+still short after its tries or on another page size refused by its check and emptied,
+a drop that could not be written recorded, `fill_pool` and `pool_state` against a
+stand-in `/proc` (the pages in use that the source, the copies and the other processes
+do not hold; unread when a holder is gone), a source's memory rounded up and the pool
+reserved before it boots, the pool emptied by a measured source's stop alone and once,
+with its state recorded once, the pool read with the copy running and again once it is
+gone (and not for a source without a pool), each copy read against its bound before it is stopped
+(within it passes; over it, killed by SIGBUS, Firecracker exited, the handler exited,
+or the handler exited and killed its Firecracker each fail with the copy still removed; never started, not read), the handler stopped,
 reaped and its socket removed after its Firecracker, and the stage's refusal of a full
-run without `MF_FC_BOTH_COPY_KIB` or with a value that is not a whole number; `NeonRules`
+run without `MF_FC_BOTH_COPY_KIB` or with a value that is not a whole number;
+`CopyBounds` proves a quick run bounds `fc`'s copies by the source's memory and a full
+run by the most seen; `NeonRules`
 proves each measured source reserves its pool for the mode's copies, a short pool drops
 its server's pairs by name while the next group goes on, and a VM without a ready
 handler boots no microVM source and drops every microVM pair. Each of these was shown to
