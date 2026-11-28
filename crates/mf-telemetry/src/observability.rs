@@ -222,10 +222,9 @@ pub fn generate_service_observability(
             severity,
         };
 
-        let dash_json = serde_json::to_string_pretty(&dashboard)
-            .unwrap_or_else(|_| "{}".to_string());
-        let rule_json = serde_json::to_string_pretty(&rule)
-            .unwrap_or_else(|_| "{}".to_string());
+        let dash_json =
+            serde_json::to_string_pretty(&dashboard).unwrap_or_else(|_| "{}".to_string());
+        let rule_json = serde_json::to_string_pretty(&rule).unwrap_or_else(|_| "{}".to_string());
 
         raw_files.push((
             format!("observability/dashboards/{svc_slug}.perses.json"),
@@ -312,7 +311,8 @@ pub fn write_observability_bundle(
                 if meta.file_type().is_symlink() || !meta.is_dir() {
                     return Err(TelemetryError::UnsafePath {
                         path: cursor.display().to_string(),
-                        reason: "intermediate target path is a symlink or non-directory".to_string(),
+                        reason: "intermediate target path is a symlink or non-directory"
+                            .to_string(),
                     });
                 }
             }
@@ -475,8 +475,9 @@ fn build_perses_dashboard(
         spec: PersesGridLayoutBody {
             display: PersesDisplay {
                 name: format!("{service_name} Golden Signals & SLOs"),
-                description: "Generated automatically by Makefast from makefast.toml and OTel store"
-                    .to_string(),
+                description:
+                    "Generated automatically by Makefast from makefast.toml and OTel store"
+                        .to_string(),
             },
             items: vec![
                 PersesGridItem {

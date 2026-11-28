@@ -188,10 +188,11 @@ pub fn build_sandbox_command(
     }
 
     let canonical_wt = validate_and_canonicalize_worktree(worktree_dir)?;
-    let env = scrub_environment_for_agent(raw_env);
+    let mut env = scrub_environment_for_agent(raw_env);
 
     match backend {
         AgentSandboxBackend::MacosSeatbelt => {
+            normalize_seatbelt_temp_env(&mut env, &canonical_wt);
             let profile = render_seatbelt_profile(&canonical_wt);
             let mut args = Vec::with_capacity(3 + inner_cmd.len());
             args.push("-p".to_string());
@@ -291,7 +292,37 @@ fn is_allowed_env_key(key: &str) -> bool {
     SAFE_EXACT_ENV_VARS.contains(&upper.as_str())
 }
 
-fn validate_and_canonicalize_worktree(worktree_dir: &Path) -> Result<String, AgentError> {
+/// Selects the native network-denied OS sandbox backend for the current host platform.
+pub fn default_host_sandbox_backend() -> AgentSandboxBackend {
+    if cfg!(target_os = "macos") {
+        AgentSandboxBackend::MacosSeatbelt
+    } else if cfg!(target_os = "linux") {
+        AgentSandboxBackend::LinuxBubblewrap
+    } else {
+        AgentSandboxBackend::MicroVm
+    }
+}
+
+pub(crate) fn normalize_seatbelt_temp_env(env: &mut BTreeMap<String, String>, canonical_wt: &str) {
+    for temp_key in ["TMPDIR", "TMP", "TEMP"] {
+        if let Some(val) = env.get_mut(temp_key) {
+            let trimmed = val.trim_end_matches('/');
+            let allowed = trimmed == "/private/tmp"
+                || trimmed.starts_with("/private/tmp/")
+                || trimmed == "/tmp"
+                || trimmed.starts_with("/tmp/")
+                || trimmed == canonical_wt
+                || trimmed.starts_with(&format!("{canonical_wt}/"));
+            if !allowed {
+                *val = "/private/tmp".to_string();
+            }
+        }
+    }
+}
+
+pub(crate) fn validate_and_canonicalize_worktree(
+    worktree_dir: &Path,
+) -> Result<String, AgentError> {
     let display = worktree_dir.display().to_string();
     if display.trim().is_empty() {
         return Err(AgentError::InvalidWorktree {
@@ -399,17 +430,20 @@ fn is_macos_system_root_symlink(path: &Path) -> bool {
     matches!(path.to_str(), Some("/var") | Some("/tmp") | Some("/etc"))
 }
 
-fn render_seatbelt_profile(canonical_worktree: &str) -> String {
+pub(crate) fn render_seatbelt_profile(canonical_worktree: &str) -> String {
     format!(
         "(version 1)\n\
          (deny default)\n\
          (deny network*)\n\
          (allow process-exec* process-fork)\n\
          (allow signal (target self))\n\
-         (allow sysctl-read mach-lookup)\n\
+         (allow sysctl-read mach-lookup file-ioctl)\n\
          (allow file-read*)\n\
          (allow file-write*\n\
            (subpath \"{canonical_worktree}\")\n\
-           (subpath \"/private/tmp\"))"
+           (subpath \"/private/tmp\")\n\
+           (literal \"/dev/null\")\n\
+           (literal \"/dev/zero\")\n\
+           (literal \"/dev/dtracehelper\"))"
     )
 }

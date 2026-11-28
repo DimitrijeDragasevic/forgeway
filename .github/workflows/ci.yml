@@ -1,0 +1,42 @@
+# Makefast Dogfooded CI Workflow — compatible with both GitHub Actions and `makefast run-workflow`
+name: Makefast CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - id: checkout
+        name: Checkout repository
+        uses: actions/checkout@v4
+
+      - id: toolchain
+        name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - id: fmt
+        name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - id: clippy
+        name: Lint workspace targets with Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - id: test
+        name: Execute workspace unit and integration tests
+        run: cargo test --workspace
+
+      - id: stack_audit
+        name: Audit digest-pinned open-source stack catalogue and SPDX licenses
+        run: cargo run -p mf-cli -- stack --audit

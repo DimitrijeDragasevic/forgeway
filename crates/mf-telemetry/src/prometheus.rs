@@ -388,8 +388,14 @@ fn parse_labels_block(
     }
 }
 
-fn parse_prometheus_value(token: &str, line_num: usize) -> Result<PrometheusValueKind, TelemetryError> {
-    if token.eq_ignore_ascii_case("nan") || token.eq_ignore_ascii_case("+nan") || token.eq_ignore_ascii_case("-nan") {
+fn parse_prometheus_value(
+    token: &str,
+    line_num: usize,
+) -> Result<PrometheusValueKind, TelemetryError> {
+    if token.eq_ignore_ascii_case("nan")
+        || token.eq_ignore_ascii_case("+nan")
+        || token.eq_ignore_ascii_case("-nan")
+    {
         return Ok(PrometheusValueKind::NaN);
     }
     if token.eq_ignore_ascii_case("+inf")
@@ -476,12 +482,13 @@ async fn fetch_http1_get(raw_url: &str) -> Result<Bytes, TelemetryError> {
     } else {
         format!("http://{trimmed}")
     };
-    let uri: Uri = normalized
-        .parse()
-        .map_err(|e: http::uri::InvalidUri| TelemetryError::InvalidUri {
-            uri: raw_url.to_string(),
-            reason: e.to_string(),
-        })?;
+    let uri: Uri =
+        normalized
+            .parse()
+            .map_err(|e: http::uri::InvalidUri| TelemetryError::InvalidUri {
+                uri: raw_url.to_string(),
+                reason: e.to_string(),
+            })?;
 
     match uri.scheme_str() {
         Some("http") | None => {}

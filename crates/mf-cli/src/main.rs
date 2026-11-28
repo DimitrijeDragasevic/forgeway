@@ -8,20 +8,30 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use mf_agent::{build_sandbox_command, quarantine_untrusted_data};
+use mf_agent::{
+    build_sandbox_command, default_host_sandbox_backend, quarantine_untrusted_data,
+    run_command_in_sandbox,
+};
 use mf_browser::{
     build_deterministic_preload_js, build_headless_chromium_args, export_playwright_test_ts,
     prove_routes_with_live_browser, RecordedBrowserSession,
 };
 use mf_cli::{detect_and_build_config, MakefastEngine};
-use mf_cloud::{generate_cloud_plan, write_cloud_plan, CloudUpOptions};
-use mf_control::{ControlPlaneConfig, ControlPlaneServer};
+use mf_cloud::{
+    generate_cloud_plan, render_node_autoscaling_manifest, write_cloud_plan, CloudUpOptions,
+    NodeAutoscalingSpec,
+};
+use mf_control::{
+    AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, SignedActionAuditEntry,
+};
 use mf_drift::{
     audit_catalogue_entries, builtin_stack_catalogue, detect_drift_and_generate_imports,
-    evaluate_policies, parse_cloud_inventory_json, PolicyRule,
+    evaluate_policies, execute_wasm_check, load_wasm_oci_layout, package_wasm_oci_layout,
+    parse_cloud_inventory_json, PolicyRule, WasmExtensionManifest, DEFAULT_WASM_MAX_FUEL,
 };
 use mf_forge_mcp::{
-    parse_slack_interaction_payload, verify_slack_signature, McpServer, PrApprovalRecord,
+    parse_slack_interaction_payload, verify_slack_signature, MakefastPlatformExtensions, McpServer,
+    PrApprovalRecord,
 };
 use mf_gate::{
     evaluate_migration_governance, generate_ghost_command_plan, generate_pgroll_migration_plan,
@@ -36,14 +46,21 @@ use mf_protocol::{
 use mf_replay::{load_corpus, prove_sqlite_migrations_under_replay, run_trifork_proof_live};
 use mf_rollout::{
     evaluate_canary_slo, ingest_focus_1_2_csv, select_impacted_tests, start_slo_webhook_server,
-    CanaryTelemetryWindow, SpeculativeMergeQueue,
+    CanaryTelemetryWindow, FlakyTestStore, SpeculativeMergeQueue,
 };
-use mf_runner::{execute_workflow_job, parse_workflow_str};
+use mf_runner::{
+    detect_preferred_local_runtime, execute_workflow_job, parse_workflow_str,
+    record_workflow_job_run, replay_recorded_workflow_job, IsolationRuntimeSpec, PinnedImageDigest,
+    RecordedWorkflowBundle, WorkflowRecordRequest,
+};
 use mf_telemetry::{
     format_cli_alarm_banner, generate_service_observability, render_clickhouse_schema_sql,
     write_observability_bundle, AlarmEngine, AlarmStore, AwsEmulatorServer, TelemetryGatewayServer,
 };
-use mf_ui::{render_snapshot_headless, run_tui_interactive, start_ui_server, TuiTab};
+use mf_ui::{
+    render_snapshot_with_alarms_headless, run_tui_interactive, start_interactive_ui_server,
+    InteractiveConsoleHandler, TuiTab,
+};
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
 
 #[derive(Debug, Parser)]
@@ -88,6 +105,7 @@ impl From<ModeArg> for ApprovalMode {
 enum CloudArg {
     Aws,
     Gcp,
+    Azure,
 }
 
 impl From<CloudArg> for CloudProvider {
@@ -95,6 +113,7 @@ impl From<CloudArg> for CloudProvider {
         match val {
             CloudArg::Aws => CloudProvider::Aws,
             CloudArg::Gcp => CloudProvider::Gcp,
+            CloudArg::Azure => CloudProvider::Azure,
         }
     }
 }
@@ -246,7 +265,7 @@ enum Commands {
         action: Box<IncidentCommands>,
     },
 
-    /// Start the HTTP/SSE Control Plane server (GitHub webhooks + signed VPC runner job queue).
+    /// Start the HTTP/SSE Control Plane server (GitHub webhooks, OIDC JWT auth, signed audit log, VPC job queue).
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
         bind: SocketAddr,
@@ -254,6 +273,12 @@ enum Commands {
         webhook_secret: Option<String>,
         #[arg(long)]
         agent_token: Option<String>,
+        #[arg(long)]
+        oidc_issuer: Option<String>,
+        #[arg(long)]
+        oidc_audience: Option<String>,
+        #[arg(long)]
+        oidc_eddsa_pubkey: Option<String>,
     },
 
     /// Run the outbound-only VPC Cluster Agent worker verifying Ed25519 job envelopes.
@@ -261,6 +286,17 @@ enum Commands {
 
     /// Execute a GitHub Actions workflow locally with CoW step snapshots and SLSA v1.0 provenance.
     RunWorkflow(Box<RunWorkflowArgs>),
+
+    /// Deterministically replay a recorded cloud/CI workflow bundle on any machine.
+    ReplayWorkflow {
+        bundle_path: PathBuf,
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        #[arg(long)]
+        snapshot_root: Option<PathBuf>,
+        #[arg(long)]
+        resume_step: Option<usize>,
+    },
 
     /// Build network-denied agent sandboxes and quarantine untrusted inputs (`GitInject` defense).
     Agent {
@@ -285,16 +321,24 @@ enum Commands {
         input: PathBuf,
     },
 
-    /// Canary SLO analysis, speculative bisecting Merge Queue, cross-language TIA, and FOCUS FinOps.
+    /// Execute or package fuel-metered pure-Rust WebAssembly 1.0 policy check extensions.
+    WasmCheck {
+        #[command(subcommand)]
+        action: Box<WasmCommands>,
+    },
+
+    /// Canary SLO analysis, speculative bisecting Merge Queue, cross-language TIA, Flaky Quarantine, and FOCUS FinOps.
     Rollout {
         #[command(subcommand)]
         action: Box<RolloutCommands>,
     },
 
-    /// Start the embedded air-gapped Web Console + PWA on localhost.
+    /// Start the embedded air-gapped interactive Web Console + PWA on localhost.
     Ui {
         #[arg(long, default_value = "127.0.0.1:8789")]
         bind: SocketAddr,
+        #[arg(long)]
+        token: Option<String>,
     },
 
     /// Launch the interactive `ratatui` Terminal UI (or render one frame with `--once`).
@@ -309,13 +353,37 @@ enum Commands {
         height: u16,
     },
 
-    /// Generate OpenTofu (`MPL-2.0`) AWS/GCP BYOC Fork-Pool, OIDC, K8s & Flux manifests.
+    /// Generate OpenTofu (`MPL-2.0`) AWS, GCP, or Azure BYOC Fork-Pool, OIDC, K8s & Flux manifests.
     Up(Box<UpArgs>),
 
-    /// Start the `2026-07-28` MCP tool server over stdio (default) or Streamable HTTP.
+    /// Render cross-cloud Kubernetes node autoscaling manifests (AWS Karpenter, GCP NAP, Azure Karpenter/NAP).
+    Autoscale {
+        #[arg(long, value_enum)]
+        cloud: CloudArg,
+        #[arg(long, default_value = "fork-pool")]
+        pool_name: String,
+        #[arg(long, default_value_t = 4)]
+        min_vcpus: u32,
+        #[arg(long, default_value_t = 64)]
+        max_vcpus: u32,
+        #[arg(long, value_delimiter = ',', default_value = "amd64,arm64")]
+        arch: Vec<String>,
+        #[arg(long)]
+        no_spot: bool,
+        #[arg(long)]
+        no_nvme: bool,
+        #[arg(long, default_value_t = 30)]
+        consolidate_secs: u64,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Start the `2026-07-28` 16-tool MCP server over stdio (default) or Streamable HTTP.
     Mcp {
         #[arg(long)]
         http: Option<SocketAddr>,
+        #[arg(long)]
+        token: Option<String>,
     },
 
     /// OTLP Telemetry Gateway, generated Perses dashboards/SLO rules, and ClickHouse DDL.
@@ -355,6 +423,12 @@ enum Commands {
         signature: String,
         #[arg(long, default_value_t = 300)]
         max_skew_secs: i64,
+    },
+
+    /// Inspect or verify tamper-evident Ed25519-signed operator, webhook, console, and MCP audit log entries.
+    Audit {
+        #[command(subcommand)]
+        action: Box<AuditCommands>,
     },
 
     /// Show active forks, recent proof verdicts, incidents, queued jobs, and Ed25519 pubkey.
@@ -495,6 +569,8 @@ struct RunWorkflowArgs {
     resume_step: Option<usize>,
     #[arg(long)]
     provenance_out: Option<PathBuf>,
+    #[arg(long)]
+    record_bundle: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -505,6 +581,17 @@ enum AgentCommands {
         backend: SandboxBackendArg,
         #[arg(long)]
         worktree: PathBuf,
+        #[arg(required = true, num_args = 1..)]
+        command: Vec<String>,
+    },
+    /// Execute a command inside the live OS-level network-denied sandbox (`Seatbelt` / `bubblewrap`).
+    SandboxExec {
+        #[arg(long, value_enum)]
+        backend: Option<SandboxBackendArg>,
+        #[arg(long)]
+        worktree: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
         #[arg(required = true, num_args = 1..)]
         command: Vec<String>,
     },
@@ -529,6 +616,32 @@ struct DriftArgs {
 }
 
 #[derive(Debug, Subcommand)]
+enum WasmCommands {
+    /// Execute a hermetic `.wasm` policy check module (from `--oci-dir` or `--manifest` + `--module`).
+    Exec {
+        #[arg(long)]
+        oci_dir: Option<PathBuf>,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        module: Option<PathBuf>,
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_WASM_MAX_FUEL)]
+        max_fuel: u64,
+    },
+    /// Package a verified `.wasm` check extension into an OCI Image Layout v1.0 directory.
+    PackageOci {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        module: PathBuf,
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum RolloutCommands {
     /// Evaluate a canary SLO window (`Promote` / `Hold` / `Rollback`).
     CanaryEval { window_path: PathBuf },
@@ -543,14 +656,40 @@ enum RolloutCommands {
     Tia {
         #[arg(long, value_delimiter = ',')]
         changed: Vec<String>,
+        #[arg(long)]
+        exclude_quarantined: bool,
     },
-    /// Reconcile AWS and GCP FinOps FOCUS 1.2 CSV billing exports.
+    /// Manage the SQLite WAL Flaky-Test Quarantine Store.
+    Flaky {
+        #[command(subcommand)]
+        action: FlakyCommands,
+    },
+    /// Reconcile AWS, GCP, and Azure FinOps FOCUS 1.2 CSV billing exports.
     FocusCost { csv_path: PathBuf },
     /// Enqueue or list items in the forge-agnostic Speculative Merge Queue.
     MergeQueue {
         #[command(subcommand)]
         action: MergeQueueCommands,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum FlakyCommands {
+    /// Record a test pass/fail observation on a commit (auto-quarantining same-SHA flakes).
+    Observe {
+        #[arg(long)]
+        test_id: String,
+        #[arg(long)]
+        language: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        passed: bool,
+    },
+    /// List all currently quarantined flaky tests.
+    List,
+    /// Release a test from quarantine after a deflake fix lands.
+    Release { test_id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -638,9 +777,7 @@ enum AlarmCommands {
         by: String,
     },
     /// Resolve an open alarm manually.
-    Resolve {
-        alarm_id: String,
-    },
+    Resolve { alarm_id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -651,6 +788,21 @@ enum ChangelogCommands {
         limit: usize,
     },
     /// Cryptographically verify a serialized `SignedChangeLogEntry` JSON file.
+    Verify {
+        entry_path: PathBuf,
+        #[arg(long)]
+        pubkey: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AuditCommands {
+    /// List recent Ed25519-signed action audit log entries across CLI, Console, Control Plane, MCP, and Slack.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Cryptographically verify a serialized `SignedActionAuditEntry` JSON file.
     Verify {
         entry_path: PathBuf,
         #[arg(long)]
@@ -1290,18 +1442,27 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             bind,
             webhook_secret,
             agent_token,
+            oidc_issuer,
+            oidc_audience,
+            oidc_eddsa_pubkey,
         } => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let cp_cfg = ControlPlaneConfig {
                 webhook_secret: webhook_secret.map(|s| s.into_bytes()),
                 agent_bearer_token: agent_token,
             };
-            let server = Arc::new(ControlPlaneServer::new(
+            let mut server = ControlPlaneServer::new(
                 Arc::clone(engine.job_queue()),
                 engine.store_arc(),
                 Arc::new(engine.cluster_job_signer()),
                 cp_cfg,
-            ));
+            )
+            .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone());
+            if let (Some(issuer), Some(audience)) = (oidc_issuer, oidc_audience) {
+                let pubkey = oidc_eddsa_pubkey.unwrap_or_else(|| engine.public_key_hex());
+                server = server.with_oidc_config(OidcConfig::eddsa(issuer, audience, pubkey));
+            }
+            let server = Arc::new(server);
             let handle = server.start_http_server(bind).await?;
             eprintln!(
                 "Makefast Control Plane listening on http://{}",
@@ -1379,6 +1540,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 commit,
                 resume_step,
                 provenance_out,
+                record_bundle,
             } = *rw;
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let raw_wf = fs::read_to_string(&workflow_path)?;
@@ -1425,16 +1587,45 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             };
 
-            let report = execute_workflow_job(
-                &wf,
-                &job,
-                &ws_dir,
-                &snap_dir,
-                &commit,
-                resume_step,
-                Some(engine.signer()),
-            )
-            .await?;
+            let report = if let Some(bundle_out) = record_bundle {
+                let env_map: BTreeMap<String, String> = std::env::vars().collect();
+                let runtime = IsolationRuntimeSpec::new(
+                    detect_preferred_local_runtime(),
+                    PinnedImageDigest::from_manifest_bytes(b"makefast-runner-v1"),
+                    2,
+                    2048,
+                    true,
+                )?;
+                let (rep, bundle) = record_workflow_job_run(
+                    &WorkflowRecordRequest {
+                        workflow_yaml: raw_wf,
+                        job_id: job.clone(),
+                        commit_sha: commit.clone(),
+                        runtime,
+                        inputs: BTreeMap::new(),
+                        env: env_map,
+                        secrets: BTreeMap::new(),
+                        cache_entries: BTreeMap::new(),
+                        workspace_dir: ws_dir,
+                        snapshot_root: snap_dir,
+                    },
+                    Some(engine.signer()),
+                )
+                .await?;
+                bundle.save_to_file(&bundle_out)?;
+                rep
+            } else {
+                execute_workflow_job(
+                    &wf,
+                    &job,
+                    &ws_dir,
+                    &snap_dir,
+                    &commit,
+                    resume_step,
+                    Some(engine.signer()),
+                )
+                .await?
+            };
 
             if let (Some(out_path), Some(ref env)) = (provenance_out, &report.slsa_provenance_dsse)
             {
@@ -1453,6 +1644,46 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 );
             }
             Ok(if report.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
+        }
+
+        Commands::ReplayWorkflow {
+            bundle_path,
+            workspace,
+            snapshot_root,
+            resume_step,
+        } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let bundle = RecordedWorkflowBundle::load_from_file(&bundle_path)?;
+            let replay_ws =
+                workspace.unwrap_or_else(|| engine.state_dir().join("workflow-replay-ws"));
+            fs::create_dir_all(&replay_ws)?;
+            let snap_dir =
+                snapshot_root.unwrap_or_else(|| engine.state_dir().join("workflow-replay-snaps"));
+            fs::create_dir_all(&snap_dir)?;
+            let ver = replay_recorded_workflow_job(
+                &bundle,
+                &replay_ws,
+                &snap_dir,
+                resume_step,
+                Some(engine.signer()),
+            )
+            .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&ver)?);
+            } else {
+                println!(
+                    "Replayed workflow `{}` — deterministic_match: {}, steps_matched: {}, digest_matched: {}",
+                    ver.recording_id,
+                    ver.deterministic_match,
+                    ver.step_outcomes_matched,
+                    ver.workspace_digest_matched
+                );
+            }
+            Ok(if ver.deterministic_match && ver.replay_report.passed {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)
@@ -1479,6 +1710,40 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     );
                 }
                 Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::SandboxExec {
+                backend,
+                worktree,
+                timeout_secs,
+                command,
+            } => {
+                let env_map: BTreeMap<String, String> = std::env::vars().collect();
+                let resolved_backend = backend
+                    .map(Into::into)
+                    .unwrap_or_else(default_host_sandbox_backend);
+                let result = run_command_in_sandbox(
+                    resolved_backend,
+                    &worktree,
+                    &command,
+                    &env_map,
+                    Duration::from_secs(timeout_secs),
+                )
+                .await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    if !result.stdout_utf8.is_empty() {
+                        print!("{}", result.stdout_utf8);
+                    }
+                    if !result.stderr_utf8.is_empty() {
+                        eprint!("{}", result.stderr_utf8);
+                    }
+                }
+                Ok(if result.succeeded() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
+                })
             }
             AgentCommands::Quarantine { input_path, source } => {
                 let raw = fs::read_to_string(input_path)?;
@@ -1584,6 +1849,69 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
+        Commands::WasmCheck { action } => match *action {
+            WasmCommands::Exec {
+                oci_dir,
+                manifest,
+                module,
+                input,
+                max_fuel,
+            } => {
+                let (ext_manifest, wasm_bytes) = if let Some(dir) = oci_dir {
+                    load_wasm_oci_layout(&dir)?
+                } else {
+                    let m_path = manifest.ok_or_else(|| {
+                        anyhow::anyhow!("provide either --oci-dir or --manifest + --module")
+                    })?;
+                    let w_path = module
+                        .ok_or_else(|| anyhow::anyhow!("provide --module alongside --manifest"))?;
+                    let ext: WasmExtensionManifest =
+                        serde_json::from_str(&fs::read_to_string(m_path)?)?;
+                    let bytes = fs::read(w_path)?;
+                    (ext, bytes)
+                };
+                let json_bytes = fs::read(input)?;
+                let outcome =
+                    execute_wasm_check(&ext_manifest, &wasm_bytes, &json_bytes, max_fuel)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&outcome)?);
+                } else {
+                    println!(
+                        "Wasm check `{}` — passed: {}, return_code: {}, fuel_consumed: {}",
+                        outcome.extension_name,
+                        outcome.passed,
+                        outcome.return_code,
+                        outcome.fuel_consumed
+                    );
+                }
+                Ok(if outcome.passed {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
+                })
+            }
+            WasmCommands::PackageOci {
+                manifest,
+                module,
+                out_dir,
+            } => {
+                let ext: WasmExtensionManifest =
+                    serde_json::from_str(&fs::read_to_string(manifest)?)?;
+                let wasm_bytes = fs::read(module)?;
+                let meta = package_wasm_oci_layout(&out_dir, &ext, &wasm_bytes)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&meta)?);
+                } else {
+                    println!(
+                        "Packaged Wasm OCI layout at {} (manifest={})",
+                        meta.root_dir.display(),
+                        meta.manifest_digest
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+
         Commands::Rollout { action } => match *action {
             RolloutCommands::CanaryEval { window_path } => {
                 let raw = fs::read_to_string(window_path)?;
@@ -1616,9 +1944,27 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 handle.shutdown().await;
                 Ok(ExitCode::SUCCESS)
             }
-            RolloutCommands::Tia { changed } => {
+            RolloutCommands::Tia {
+                changed,
+                exclude_quarantined,
+            } => {
                 let impacted = select_impacted_tests(&cli.root, &changed)?;
-                if cli.json {
+                if exclude_quarantined {
+                    let engine = MakefastEngine::open_or_default(&cli.root)?;
+                    let plan = engine
+                        .flaky_store()
+                        .filter_selected_tests_excluding_quarantined(&impacted)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&plan)?);
+                    } else {
+                        for t in &plan.must_gate_tests {
+                            println!("{t}");
+                        }
+                        for q in &plan.quarantined_non_blocking_tests {
+                            eprintln!("[quarantined-flake] {q}");
+                        }
+                    }
+                } else if cli.json {
                     println!("{}", serde_json::to_string_pretty(&impacted)?);
                 } else if impacted.is_empty() {
                     println!("No impacted test files.");
@@ -1628,6 +1974,73 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                 }
                 Ok(ExitCode::SUCCESS)
+            }
+            RolloutCommands::Flaky { action } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let store: &FlakyTestStore = engine.flaky_store();
+                match action {
+                    FlakyCommands::Observe {
+                        test_id,
+                        language,
+                        commit,
+                        passed,
+                    } => {
+                        let status =
+                            store.record_test_observation(&test_id, &language, &commit, passed)?;
+                        if cli.json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "test_id": test_id,
+                                    "commit": commit,
+                                    "passed": passed,
+                                    "status": status,
+                                }))?
+                            );
+                        } else {
+                            println!(
+                                "Recorded `{test_id}` ({commit}, passed={passed}) -> {status:?}"
+                            );
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
+                    FlakyCommands::List => {
+                        let items = store.list_quarantined_tests()?;
+                        if cli.json {
+                            println!("{}", serde_json::to_string_pretty(&items)?);
+                        } else if items.is_empty() {
+                            println!("No quarantined flaky tests.");
+                        } else {
+                            for q in items {
+                                println!(
+                                    "{}  [{}]  trigger={}  (pass={}, fail={}) — {}",
+                                    q.test_id,
+                                    q.language,
+                                    q.trigger_commit_sha,
+                                    q.pass_count,
+                                    q.fail_count,
+                                    q.reason
+                                );
+                            }
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
+                    FlakyCommands::Release { test_id } => {
+                        let released = store.release_quarantine(&test_id)?;
+                        if cli.json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "test_id": test_id,
+                                    "released": released,
+                                }))?
+                            );
+                        } else {
+                            println!("Released `{test_id}` from quarantine: {released}");
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
+                }
             }
             RolloutCommands::FocusCost { csv_path } => {
                 let raw_csv = fs::read_to_string(csv_path)?;
@@ -1678,14 +2091,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
         },
 
-        Commands::Ui { bind } => {
+        Commands::Ui { bind, token } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
-            let provider_engine = Arc::clone(&engine);
-            let handle =
-                start_ui_server(bind, Arc::new(move || provider_engine.dashboard_snapshot()))
-                    .await?;
+            let handler: Arc<dyn InteractiveConsoleHandler> = engine;
+            let handle = start_interactive_ui_server(bind, handler, token).await?;
             eprintln!(
-                "Makefast Web Console + PWA listening on http://{}",
+                "Makefast Interactive Web Console + PWA listening on http://{}",
                 handle.local_addr()
             );
             tokio::signal::ctrl_c().await?;
@@ -1702,7 +2113,17 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             if once {
                 let snap = engine.dashboard_snapshot()?;
-                let rendered = render_snapshot_headless(&snap, tab.into(), width, height)?;
+                let active_alarms = engine
+                    .alarm_store()
+                    .list_active_alarms()
+                    .unwrap_or_default();
+                let rendered = render_snapshot_with_alarms_headless(
+                    &snap,
+                    &active_alarms,
+                    tab.into(),
+                    width,
+                    height,
+                )?;
                 print!("{rendered}");
             } else {
                 let provider_engine = Arc::clone(&engine);
@@ -1731,6 +2152,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let default_region = match provider {
                 CloudProvider::Aws => "us-east-1",
                 CloudProvider::Gcp => "us-central1",
+                CloudProvider::Azure => "eastus2",
             };
             let raw_name =
                 project.unwrap_or_else(|| sanitize_cloud_name(&engine.config().project.name));
@@ -1770,9 +2192,69 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Mcp { http } => {
+        Commands::Autoscale {
+            cloud,
+            pool_name,
+            min_vcpus,
+            max_vcpus,
+            arch,
+            no_spot,
+            no_nvme,
+            consolidate_secs,
+            out,
+        } => {
+            let spec = NodeAutoscalingSpec {
+                pool_name,
+                provider: cloud.into(),
+                min_vcpus,
+                max_vcpus,
+                architectures: arch,
+                spot_allowed: !no_spot,
+                local_nvme_required: !no_nvme,
+                consolidate_idle_after_secs: consolidate_secs,
+            };
+            let generated = render_node_autoscaling_manifest(&spec)?;
+            if let Some(ref out_path) = out {
+                if let Some(parent) = out_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)?;
+                    }
+                }
+                fs::write(out_path, &generated.content)?;
+            }
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&generated)?);
+            } else {
+                print!("{}", generated.content);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Mcp { http, token } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
-            let server = Arc::new(McpServer::new(engine));
+            let ext: Arc<dyn MakefastPlatformExtensions> =
+                Arc::clone(&engine) as Arc<dyn MakefastPlatformExtensions>;
+            let audit_engine = Arc::clone(&engine);
+            let mut server = McpServer::new(engine)
+                .with_platform_extensions(ext)
+                .with_tool_observer(move |ev| {
+                    let detail = serde_json::json!({
+                        "arguments_json": ev.arguments_json,
+                        "error_message": ev.error_message,
+                    });
+                    let _ = audit_engine.record_audit(
+                        AuditSurface::Mcp,
+                        "mcp-client",
+                        &format!("mcp.{}", ev.tool_name),
+                        &ev.tool_name,
+                        ev.succeeded,
+                        &detail,
+                    );
+                });
+            if let Some(tok) = token {
+                server = server.with_bearer_token(tok);
+            }
+            let server = Arc::new(server);
             if let Some(addr) = http {
                 let handle = server.start_http_server(addr).await?;
                 eprintln!(
@@ -1908,6 +2390,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 AlarmCommands::Ack { alarm_id, by } => {
                     let updated = engine.alarm_engine().acknowledge_alarm(&alarm_id, &by)?;
+                    let _ = engine.record_audit(
+                        AuditSurface::Cli,
+                        &by,
+                        "alarm.ack",
+                        &alarm_id,
+                        true,
+                        &serde_json::json!({ "service": updated.service }),
+                    );
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&updated)?);
                     } else {
@@ -2018,6 +2508,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let record = PrApprovalRecord::from_slack_decision(&decision);
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             engine.store().record_pr_approval(&record)?;
+            let target = format!("{}#{}", record.repo, record.pr_number);
+            let _ = engine.record_audit(
+                AuditSurface::Slack,
+                &record.actor_handle,
+                if record.approved {
+                    "pr.approve"
+                } else {
+                    "pr.reject"
+                },
+                &target,
+                true,
+                &serde_json::json!({
+                    "commit_sha": record.commit_sha,
+                    "approved": record.approved,
+                }),
+            );
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&record)?);
             } else {
@@ -2031,6 +2537,52 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 );
             }
             Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Audit { action } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            match *action {
+                AuditCommands::List { limit } => {
+                    let entries = engine.audit_store().list_entries(limit)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&entries)?);
+                    } else if entries.is_empty() {
+                        println!("No signed action audit entries.");
+                    } else {
+                        for e in entries {
+                            println!(
+                                "{}  {:?}  {} -> {} ({}, allowed={})",
+                                e.audit_id, e.surface, e.actor, e.action, e.target, e.allowed
+                            );
+                        }
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                AuditCommands::Verify { entry_path, pubkey } => {
+                    let raw = fs::read_to_string(entry_path)?;
+                    let entry: SignedActionAuditEntry = serde_json::from_str(&raw)?;
+                    let key_hex = pubkey.unwrap_or_else(|| engine.public_key_hex());
+                    let valid = engine.audit_verify(&entry, &key_hex)?;
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "audit_id": entry.audit_id,
+                                "verified": valid,
+                            }))?
+                        );
+                    } else if valid {
+                        println!("VERIFIED audit entry `{}`", entry.audit_id);
+                    } else {
+                        println!("INVALID audit entry `{}`", entry.audit_id);
+                    }
+                    Ok(if valid {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(2)
+                    })
+                }
+            }
         }
 
         Commands::Status => {

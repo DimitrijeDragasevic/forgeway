@@ -257,9 +257,12 @@ fn ai_council_merges_external_llm_findings_asymmetrically() {
             }
         ]
     }"#;
-    let ext_findings =
-        parse_external_role_findings_json(ReviewerRole::Security, "anthropic/claude-sonnet", llm_json)
-            .expect("parse external LLM findings");
+    let ext_findings = parse_external_role_findings_json(
+        ReviewerRole::Security,
+        "anthropic/claude-sonnet",
+        llm_json,
+    )
+    .expect("parse external LLM findings");
     assert_eq!(ext_findings.len(), 1);
 
     let escalated = merge_external_role_findings(&base_review, &ext_findings);

@@ -504,8 +504,9 @@ impl GitHubRestAdapter {
     }
 
     fn request_headers(&self) -> Result<Vec<(HeaderName, HeaderValue)>, ForgeMcpError> {
-        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.token))
-            .map_err(|e| ForgeMcpError::InvalidInput(format!("invalid GitHub token header: {e}")))?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|e| {
+            ForgeMcpError::InvalidInput(format!("invalid GitHub token header: {e}"))
+        })?;
         auth.set_sensitive(true);
 
         let ua = HeaderValue::from_str(&self.user_agent).map_err(|e| {
@@ -572,10 +573,7 @@ impl GitHubRestAdapter {
         let list_val = self.call_json(Method::GET, &list_path, None).await?;
         let raw_comments: Vec<RawCommentItem> = serde_json::from_value(list_val)?;
 
-        let pairs: Vec<(u64, String)> = raw_comments
-            .into_iter()
-            .map(|c| (c.id, c.body))
-            .collect();
+        let pairs: Vec<(u64, String)> = raw_comments.into_iter().map(|c| (c.id, c.body)).collect();
 
         match plan_pr_comment_upsert(&pairs, rendered_body) {
             CommentUpsertPlan::Create { body } => {
@@ -806,12 +804,14 @@ impl GitLabRestAdapter {
     }
 
     fn request_headers(&self) -> Result<Vec<(HeaderName, HeaderValue)>, ForgeMcpError> {
-        let mut priv_tok = HeaderValue::from_str(&self.token)
-            .map_err(|e| ForgeMcpError::InvalidInput(format!("invalid GitLab token header: {e}")))?;
+        let mut priv_tok = HeaderValue::from_str(&self.token).map_err(|e| {
+            ForgeMcpError::InvalidInput(format!("invalid GitLab token header: {e}"))
+        })?;
         priv_tok.set_sensitive(true);
 
-        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", self.token))
-            .map_err(|e| ForgeMcpError::InvalidInput(format!("invalid GitLab Bearer header: {e}")))?;
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|e| {
+            ForgeMcpError::InvalidInput(format!("invalid GitLab Bearer header: {e}"))
+        })?;
         bearer.set_sensitive(true);
 
         Ok(vec![
@@ -960,10 +960,7 @@ impl GitLabRestAdapter {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let head_sha = resp
-            .get("sha")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let head_sha = resp.get("sha").and_then(Value::as_str).map(str::to_owned);
 
         Ok(OpenedPullRequest {
             number: iid,

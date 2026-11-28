@@ -193,9 +193,8 @@ impl BrowserSupervisor {
         };
 
         // Keep draining stderr in the background so the child never blocks on a full pipe.
-        let stderr_drain_task = tokio::spawn(async move {
-            while let Ok(Some(_)) = lines.next_line().await {}
-        });
+        let stderr_drain_task =
+            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
 
         let debug_port = parse_ws_port(&browser_ws_url).ok_or_else(|| {
             let _ = child.start_kill();

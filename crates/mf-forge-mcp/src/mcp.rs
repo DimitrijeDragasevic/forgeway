@@ -1,5 +1,7 @@
 //! Stateless `2026-07-28` Model Context Protocol (MCP) server over JSON-RPC 2.0
-//! (line-delimited stdio and Streamable HTTP without stateful session IDs).
+//! (line-delimited stdio and Streamable HTTP without stateful session IDs),
+//! supporting constant-time Bearer token authentication, tool invocation audit hooks,
+//! and all 16 typed Makefast platform tools.
 
 use std::convert::Infallible;
 use std::io::{BufRead, Write};
@@ -13,16 +15,23 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
-    ForkSpec, MakefastOperations, ProofBundleInput, ProtocolError, SignedAuditReceipt,
+    CanarySloEvaluation, CloudProvider, DashboardSnapshot, DriftAndImportReport, ForkSpec,
+    IncidentReport, MakefastOperations, ProofBundleInput, ProtocolError, SignedAuditReceipt,
+    StackComponentEntry,
 };
-use serde::Deserialize;
+use mf_telemetry::ActiveAlarm;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::ForgeMcpError;
+use crate::store::PrApprovalRecord;
 
 /// Supported stateless Model Context Protocol revision.
 pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
@@ -32,21 +41,147 @@ const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
 
-/// Stateless `2026-07-28` MCP server dispatching typed tool invocations to `O`.
+/// Audit record emitted to [`McpToolObserver`] after every `tools/call` invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpToolCallEvent {
+    pub tool_name: String,
+    pub arguments_json: String,
+    pub succeeded: bool,
+    pub error_message: Option<String>,
+}
+
+/// Callback invoked synchronously after every MCP `tools/call` dispatch.
+pub type McpToolObserver = Arc<dyn Fn(&McpToolCallEvent) + Send + Sync>;
+
+/// Extended platform operations expanding [`McpServer`] from 6 core proof tools to all
+/// 16 typed Makefast platform tools (`status_snapshot`, `alarm_list`, `alarm_ack`,
+/// `incident_list`, `changelog_list`, `pr_approve`, `stack_audit`, `policy_eval`,
+/// `drift_detect`, and `canary_eval`).
+pub trait MakefastPlatformExtensions: Send + Sync {
+    /// Collects the live fleet [`DashboardSnapshot`] (`status_snapshot`).
+    fn status_snapshot(&self) -> Result<DashboardSnapshot, ProtocolError>;
+
+    /// Lists active (`active_only = true`) or all persisted [`ActiveAlarm`]s (`alarm_list`).
+    fn alarm_list(&self, active_only: bool) -> Result<Vec<ActiveAlarm>, ProtocolError>;
+
+    /// Acknowledges a firing alarm by `actor` (`alarm_ack`).
+    fn alarm_ack(&self, alarm_id: &str, actor: &str) -> Result<ActiveAlarm, ProtocolError>;
+
+    /// Lists up to `limit` recent [`IncidentReport`]s (`incident_list`).
+    fn incident_list(&self, limit: usize) -> Result<Vec<IncidentReport>, ProtocolError>;
+
+    /// Lists up to `limit` recent Ed25519-signed [`SignedChangeLogEntry`] records (`changelog_list`).
+    fn changelog_list(&self, limit: usize) -> Result<Vec<SignedChangeLogEntry>, ProtocolError>;
+
+    /// Records a human PR approval or rejection (`pr_approve`).
+    fn pr_approve(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        commit_sha: &str,
+        actor: &str,
+        approved: bool,
+    ) -> Result<PrApprovalRecord, ProtocolError>;
+
+    /// Returns and license/digest-audits the Makefast Stack Catalogue (`stack_audit`).
+    fn stack_audit(&self) -> Result<(bool, Vec<StackComponentEntry>), ProtocolError> {
+        let entries = mf_drift::builtin_stack_catalogue();
+        mf_drift::audit_catalogue_entries(&entries)?;
+        Ok((true, entries))
+    }
+
+    /// Evaluates declarative CEL-subset policy rules against a JSON input document (`policy_eval`).
+    fn policy_eval(
+        &self,
+        rules_json: &str,
+        input_json: &str,
+    ) -> Result<mf_drift::PolicyEvalReport, ProtocolError> {
+        let rules: Vec<mf_drift::PolicyRule> = serde_json::from_str(rules_json)
+            .map_err(|e| ProtocolError::Serialization(format!("invalid rules_json: {e}")))?;
+        let doc: Value = serde_json::from_str(input_json)
+            .map_err(|e| ProtocolError::Serialization(format!("invalid input_json: {e}")))?;
+        Ok(mf_drift::evaluate_policies(&rules, &doc)?)
+    }
+
+    /// Detects brownfield cloud drift and generates `0-diff` OpenTofu `import` HCL (`drift_detect`).
+    fn drift_detect(
+        &self,
+        cloud: CloudProvider,
+        inventory_json: &str,
+        tfstate_json: Option<&str>,
+    ) -> Result<DriftAndImportReport, ProtocolError> {
+        let live_resources = mf_drift::parse_cloud_inventory_json(inventory_json)?;
+        Ok(mf_drift::detect_drift_and_generate_imports(
+            cloud,
+            &live_resources,
+            tfstate_json,
+        )?)
+    }
+
+    /// Evaluates a progressive canary rollout window (`Promote` / `Hold` / `Rollback`) (`canary_eval`).
+    fn canary_eval(&self, window_json: &str) -> Result<CanarySloEvaluation, ProtocolError> {
+        let window: mf_rollout::CanaryTelemetryWindow = serde_json::from_str(window_json)
+            .map_err(|e| ProtocolError::Serialization(format!("invalid window_json: {e}")))?;
+        Ok(mf_rollout::evaluate_canary_slo(&window))
+    }
+}
+
+/// Stateless `2026-07-28` MCP server dispatching typed tool invocations to `O`
+/// (and optional [`MakefastPlatformExtensions`]).
 pub struct McpServer<O: MakefastOperations> {
     ops: Arc<O>,
+    bearer_token: Option<String>,
+    platform_extensions: Option<Arc<dyn MakefastPlatformExtensions>>,
+    tool_observer: Option<McpToolObserver>,
 }
 
 impl<O: MakefastOperations> std::fmt::Debug for McpServer<O> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("McpServer").finish_non_exhaustive()
+        f.debug_struct("McpServer")
+            .field("bearer_auth_enabled", &self.bearer_token.is_some())
+            .field(
+                "platform_extensions_enabled",
+                &self.platform_extensions.is_some(),
+            )
+            .field("tool_observer_enabled", &self.tool_observer.is_some())
+            .finish_non_exhaustive()
     }
 }
 
 impl<O: MakefastOperations> McpServer<O> {
     /// Creates a new stateless MCP server backed by `ops`.
     pub fn new(ops: Arc<O>) -> Self {
-        Self { ops }
+        Self {
+            ops,
+            bearer_token: None,
+            platform_extensions: None,
+            tool_observer: None,
+        }
+    }
+
+    /// Requires constant-time `Authorization: Bearer <token>` verification on `POST /mcp`.
+    pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
+        self.bearer_token = Some(token.into());
+        self
+    }
+
+    /// Attaches [`MakefastPlatformExtensions`], expanding `tools/list` and `tools/call`
+    /// from 6 core tools to all 16 Makefast platform tools.
+    pub fn with_platform_extensions(
+        mut self,
+        extensions: Arc<dyn MakefastPlatformExtensions>,
+    ) -> Self {
+        self.platform_extensions = Some(extensions);
+        self
+    }
+
+    /// Registers an audit observer callback invoked after every `tools/call` invocation.
+    pub fn with_tool_observer<F>(mut self, observer: F) -> Self
+    where
+        F: Fn(&McpToolCallEvent) + Send + Sync + 'static,
+    {
+        self.tool_observer = Some(Arc::new(observer));
+        self
     }
 
     /// Returns a reference to the underlying operations implementation.
@@ -163,7 +298,7 @@ impl<O: MakefastOperations> McpServer<O> {
                     },
                     "serverInfo": {
                         "name": "makefast",
-                        "version": "0.1.0"
+                        "version": "1.0.0"
                     }
                 }),
             )),
@@ -171,7 +306,7 @@ impl<O: MakefastOperations> McpServer<O> {
             "tools/list" => Some(jsonrpc_ok_response(
                 id,
                 json!({
-                    "tools": tool_definitions()
+                    "tools": tool_definitions(self.platform_extensions.is_some())
                 }),
             )),
             "tools/call" => Some(self.handle_tools_call(id, params)),
@@ -206,8 +341,25 @@ impl<O: MakefastOperations> McpServer<O> {
         let raw_args = params_obj
             .remove("arguments")
             .unwrap_or_else(|| Value::Object(Map::new()));
+        let arguments_json = serde_json::to_string(&raw_args).unwrap_or_else(|_| "{}".to_string());
 
-        match self.dispatch_tool(&tool_name, raw_args) {
+        let outcome = self.dispatch_tool(&tool_name, raw_args);
+
+        if let Some(observer) = &self.tool_observer {
+            let (succeeded, error_message) = match &outcome {
+                Ok(Ok(_)) => (true, None),
+                Ok(Err(domain_err)) => (false, Some(domain_err.to_string())),
+                Err(param_err) => (false, Some(param_err.clone())),
+            };
+            observer(&McpToolCallEvent {
+                tool_name: tool_name.clone(),
+                arguments_json,
+                succeeded,
+                error_message,
+            });
+        }
+
+        match outcome {
             Ok(Ok(structured)) => {
                 let pretty_json =
                     serde_json::to_string_pretty(&structured).unwrap_or_else(|_| "{}".to_string());
@@ -306,7 +458,128 @@ impl<O: MakefastOperations> McpServer<O> {
                     .receipt_verify(&args.receipt, &args.public_key_hex)
                     .map(|verified| json!({ "receipt_id": receipt_id, "verified": verified })))
             }
-            other => Err(format!("Unknown tool: {other}")),
+            other => {
+                let Some(ext) = &self.platform_extensions else {
+                    return Err(format!("Unknown tool: {other}"));
+                };
+                Self::dispatch_platform_tool(ext.as_ref(), other, raw_args)
+            }
+        }
+    }
+
+    fn dispatch_platform_tool(
+        ext: &dyn MakefastPlatformExtensions,
+        tool_name: &str,
+        raw_args: Value,
+    ) -> Result<Result<Value, ProtocolError>, String> {
+        match tool_name {
+            "status_snapshot" => {
+                if !raw_args.is_object() && !raw_args.is_null() {
+                    return Err(
+                        "Invalid params for 'status_snapshot': expected object or empty arguments"
+                            .to_string(),
+                    );
+                }
+                Ok(ext
+                    .status_snapshot()
+                    .and_then(|snap| to_value_or_protocol_err(&snap)))
+            }
+            "alarm_list" => {
+                let args: AlarmListArgs = if raw_args.is_null() {
+                    AlarmListArgs::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'alarm_list': {e}"))?
+                };
+                Ok(ext
+                    .alarm_list(args.active_only.unwrap_or(false))
+                    .map(|alarms| json!({ "alarms": alarms })))
+            }
+            "alarm_ack" => {
+                let args: AlarmAckArgs = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'alarm_ack': {e}"))?;
+                Ok(ext
+                    .alarm_ack(&args.alarm_id, &args.actor)
+                    .and_then(|alarm| to_value_or_protocol_err(&alarm)))
+            }
+            "incident_list" => {
+                let args: ListLimitArgs = if raw_args.is_null() {
+                    ListLimitArgs::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'incident_list': {e}"))?
+                };
+                let limit = args.limit.unwrap_or(50).min(1_000);
+                Ok(ext
+                    .incident_list(limit)
+                    .map(|incidents| json!({ "incidents": incidents })))
+            }
+            "changelog_list" => {
+                let args: ListLimitArgs = if raw_args.is_null() {
+                    ListLimitArgs::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'changelog_list': {e}"))?
+                };
+                let limit = args.limit.unwrap_or(50).min(1_000);
+                Ok(ext
+                    .changelog_list(limit)
+                    .map(|entries| json!({ "entries": entries })))
+            }
+            "pr_approve" => {
+                let args: PrApproveArgs = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'pr_approve': {e}"))?;
+                Ok(ext
+                    .pr_approve(
+                        &args.repo,
+                        args.pr_number,
+                        &args.commit_sha,
+                        &args.actor,
+                        args.approved,
+                    )
+                    .and_then(|rec| to_value_or_protocol_err(&rec)))
+            }
+            "stack_audit" => {
+                if !raw_args.is_object() && !raw_args.is_null() {
+                    return Err(
+                        "Invalid params for 'stack_audit': expected object or empty arguments"
+                            .to_string(),
+                    );
+                }
+                Ok(ext.stack_audit().map(|(passed, components)| {
+                    json!({
+                        "passed": passed,
+                        "component_count": components.len(),
+                        "components": components,
+                    })
+                }))
+            }
+            "policy_eval" => {
+                let args: PolicyEvalArgs = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'policy_eval': {e}"))?;
+                Ok(ext
+                    .policy_eval(&args.rules_json, &args.input_json)
+                    .and_then(|report| to_value_or_protocol_err(&report)))
+            }
+            "drift_detect" => {
+                let args: DriftDetectArgs = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'drift_detect': {e}"))?;
+                Ok(ext
+                    .drift_detect(
+                        args.cloud,
+                        &args.inventory_json,
+                        args.tfstate_json.as_deref(),
+                    )
+                    .and_then(|report| to_value_or_protocol_err(&report)))
+            }
+            "canary_eval" => {
+                let args: CanaryEvalArgs = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'canary_eval': {e}"))?;
+                Ok(ext
+                    .canary_eval(&args.window_json)
+                    .and_then(|eval| to_value_or_protocol_err(&eval)))
+            }
+            unknown => Err(format!("Unknown tool: {unknown}")),
         }
     }
 
@@ -472,6 +745,35 @@ fn is_allowed_loopback_origin(origin: &str) -> bool {
         || host_port.starts_with("[::1]:")
 }
 
+fn verify_mcp_bearer_auth(
+    expected_token: Option<&str>,
+    auth_header: Option<&header::HeaderValue>,
+) -> bool {
+    let Some(expected) = expected_token else {
+        return true;
+    };
+
+    let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+
+    let trimmed = raw_header.trim();
+    let Some(provided) = trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+        .map(str::trim)
+    else {
+        return false;
+    };
+
+    let expected_digest = Sha256::digest(expected.as_bytes());
+    let provided_digest = Sha256::digest(provided.as_bytes());
+
+    let digest_eq = expected_digest.as_slice().ct_eq(provided_digest.as_slice());
+    let len_eq = expected.len().ct_eq(&provided.len());
+    bool::from(digest_eq & len_eq)
+}
+
 async fn handle_http_request<O: MakefastOperations + 'static>(
     server: Arc<McpServer<O>>,
     req: Request<Incoming>,
@@ -505,6 +807,24 @@ async fn handle_http_request<O: MakefastOperations + 'static>(
                         Bytes::from(serialize_single_line(&payload)),
                     );
                 }
+            }
+
+            if !verify_mcp_bearer_auth(
+                server.bearer_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                let payload = jsonrpc_error(
+                    Value::Null,
+                    -32000,
+                    "Unauthorized: missing or invalid MCP Bearer token".to_string(),
+                );
+                let body = Bytes::from(serialize_single_line(&payload));
+                return Response::builder()
+                    .status(StatusCode::UNAUTHORIZED)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::WWW_AUTHENTICATE, "Bearer")
+                    .body(Full::new(body.clone()))
+                    .unwrap_or_else(|_| Response::new(Full::new(body)));
             }
 
             let collected = match http_body_util::Limited::new(req.into_body(), 16 * 1024 * 1024)
@@ -596,6 +916,52 @@ struct ReceiptVerifyArgs {
     public_key_hex: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct AlarmListArgs {
+    #[serde(default)]
+    active_only: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AlarmAckArgs {
+    alarm_id: String,
+    actor: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ListLimitArgs {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PrApproveArgs {
+    repo: String,
+    pr_number: u64,
+    commit_sha: String,
+    actor: String,
+    approved: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct PolicyEvalArgs {
+    rules_json: String,
+    input_json: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DriftDetectArgs {
+    cloud: CloudProvider,
+    inventory_json: String,
+    #[serde(default)]
+    tfstate_json: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CanaryEvalArgs {
+    window_json: String,
+}
+
 fn to_value_or_protocol_err<T: serde::Serialize>(val: &T) -> Result<Value, ProtocolError> {
     serde_json::to_value(val).map_err(|e| ProtocolError::Serialization(e.to_string()))
 }
@@ -626,9 +992,9 @@ fn serialize_single_line(val: &Value) -> String {
     })
 }
 
-fn tool_definitions() -> Value {
-    json!([
-        {
+fn core_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
             "name": "fork_create",
             "description": "Create an isolated copy-on-write fork from a shadow-masked golden parent.",
             "inputSchema": {
@@ -659,8 +1025,8 @@ fn tool_definitions() -> Value {
                 ],
                 "additionalProperties": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "fork_list",
             "description": "List all active Makefast CoW forks tracked in the local state store.",
             "inputSchema": {
@@ -668,8 +1034,8 @@ fn tool_definitions() -> Value {
                 "properties": {},
                 "additionalProperties": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "fork_destroy",
             "description": "Destroy an isolated CoW fork and remove it from the local state store.",
             "inputSchema": {
@@ -680,8 +1046,8 @@ fn tool_definitions() -> Value {
                 "required": ["fork_id"],
                 "additionalProperties": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "plan_score",
             "description": "Score a Terraform/OpenTofu/Pulumi JSON plan for blast radius, destructive actions, and monthly USD delta.",
             "inputSchema": {
@@ -692,8 +1058,8 @@ fn tool_definitions() -> Value {
                 "required": ["plan_json"],
                 "additionalProperties": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "prove_evaluate",
             "description": "Evaluate a full ProofBundleInput against the asymmetric risk gate, emit a signed DSSE audit receipt, and render the PR proof comment.",
             "inputSchema": {
@@ -724,8 +1090,8 @@ fn tool_definitions() -> Value {
                 ],
                 "additionalProperties": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "receipt_verify",
             "description": "Verify the Ed25519 DSSE signature and statement digest of a SignedAuditReceipt.",
             "inputSchema": {
@@ -743,6 +1109,138 @@ fn tool_definitions() -> Value {
                 "required": ["receipt", "public_key_hex"],
                 "additionalProperties": false
             }
-        }
-    ])
+        }),
+    ]
+}
+
+fn platform_extension_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "status_snapshot",
+            "description": "Return a live Makefast DashboardSnapshot across forks, proof runs, incidents, receipts, and queued jobs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alarm_list",
+            "description": "List active or all persisted Makefast SLO alarms.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "active_only": { "type": "boolean", "description": "When true, return only firing/acknowledged alarms" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alarm_ack",
+            "description": "Acknowledge a firing Makefast SLO alarm on behalf of an operator handle.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "alarm_id": { "type": "string", "description": "Identifier of the firing alarm" },
+                    "actor": { "type": "string", "description": "Operator handle acknowledging the alarm" }
+                },
+                "required": ["alarm_id", "actor"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "incident_list",
+            "description": "List recent Makefast production incident reproductions and proven fixes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "changelog_list",
+            "description": "List recent Ed25519-signed Makefast Change Log entries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "pr_approve",
+            "description": "Record a distinct human approval or rejection for a PR commit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": { "type": "string" },
+                    "pr_number": { "type": "integer" },
+                    "commit_sha": { "type": "string" },
+                    "actor": { "type": "string" },
+                    "approved": { "type": "boolean" }
+                },
+                "required": ["repo", "pr_number", "commit_sha", "actor", "approved"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "stack_audit",
+            "description": "Return and license/digest-audit the OCI-pinned Makefast Stack Catalogue.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "policy_eval",
+            "description": "Evaluate declarative CEL-subset policy rules against a JSON input document.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rules_json": { "type": "string", "description": "JSON array of PolicyRule definitions" },
+                    "input_json": { "type": "string", "description": "JSON document evaluated against CEL policies" }
+                },
+                "required": ["rules_json", "input_json"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "drift_detect",
+            "description": "Detect brownfield AWS/GCP cloud drift against OpenTofu state and synthesize 0-diff import HCL.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cloud": { "type": "string", "enum": ["aws", "gcp"] },
+                    "inventory_json": { "type": "string", "description": "Cloud inventory JSON snapshot" },
+                    "tfstate_json": { "type": ["string", "null"], "description": "Optional OpenTofu/Terraform v4 state JSON" }
+                },
+                "required": ["cloud", "inventory_json"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "canary_eval",
+            "description": "Evaluate a progressive CanaryTelemetryWindow into Promote, Hold, or Rollback.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window_json": { "type": "string", "description": "CanaryTelemetryWindow JSON payload" }
+                },
+                "required": ["window_json"],
+                "additionalProperties": false
+            }
+        }),
+    ]
+}
+
+fn tool_definitions(include_platform_extensions: bool) -> Value {
+    let mut tools = core_tool_definitions();
+    if include_platform_extensions {
+        tools.extend(platform_extension_tool_definitions());
+    }
+    Value::Array(tools)
 }

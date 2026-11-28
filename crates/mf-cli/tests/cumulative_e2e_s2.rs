@@ -499,11 +499,10 @@ async fn cumulative_s1_s2_telemetry_alarm_to_slack_ai_council_github_gitlab_and_
         .unwrap();
     assert!(gh_c2.updated());
     assert_eq!(gh_c2.comment_id, gh_c1.comment_id);
-    assert!(
-        gh.merge_pull_request_if_allowed("acme/orders", 55, "Fix #55", &dec2)
-            .await
-            .unwrap()
-    );
+    assert!(gh
+        .merge_pull_request_if_allowed("acme/orders", 55, "Fix #55", &dec2)
+        .await
+        .unwrap());
 
     let gl_c2 = gl
         .upsert_pr_proof_comment("acme/orders", 55, &comment2)
@@ -515,11 +514,10 @@ async fn cumulative_s1_s2_telemetry_alarm_to_slack_ai_council_github_gitlab_and_
         .publish_check_run("acme/orders", &bundle_unapproved, &dec2, &comment2)
         .await
         .unwrap();
-    assert!(
-        gl.merge_pull_request_if_allowed("acme/orders", 55, "Fix !55", &dec2)
-            .await
-            .unwrap()
-    );
+    assert!(gl
+        .merge_pull_request_if_allowed("acme/orders", 55, "Fix !55", &dec2)
+        .await
+        .unwrap());
 
     {
         let guard = mock_state.lock().unwrap();

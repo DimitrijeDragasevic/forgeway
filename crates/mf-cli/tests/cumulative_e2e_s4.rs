@@ -322,7 +322,10 @@ async fn cumulative_s1_s2_s3_s4_fullstack_sqlite_aws_otel_live_chrome_session_an
     let live_mig = prove_sqlite_migrations_under_replay(
         &fork_root.join("cand-safe/storefront.db"),
         &mig_files,
-        &["SELECT id, price_cents FROM cart_items WHERE buyer_email = 'x@masked.invalid'".to_string()],
+        &[
+            "SELECT id, price_cents FROM cart_items WHERE buyer_email = 'x@masked.invalid'"
+                .to_string(),
+        ],
         250,
         2,
     )
@@ -343,7 +346,9 @@ async fn cumulative_s1_s2_s3_s4_fullstack_sqlite_aws_otel_live_chrome_session_an
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
             .await
             .unwrap();
-        tokio::spawn(async move { let _ = conn.await; });
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
         let _ = sender
             .send_request(
                 Request::builder()
@@ -361,7 +366,9 @@ async fn cumulative_s1_s2_s3_s4_fullstack_sqlite_aws_otel_live_chrome_session_an
         let (mut sender2, conn2) = hyper::client::conn::http1::handshake(TokioIo::new(s2))
             .await
             .unwrap();
-        tokio::spawn(async move { let _ = conn2.await; });
+        tokio::spawn(async move {
+            let _ = conn2.await;
+        });
         let _ = sender2
             .send_request(
                 Request::builder()
@@ -566,8 +573,13 @@ async fn cumulative_s1_s2_s3_s4_fullstack_sqlite_aws_otel_live_chrome_session_an
     assert!(browser_bad.route_proofs[0].diff_pixels > 0);
 
     // Also verify visual diff heatmap PNG encoder round-trips cleanly!
-    let (hm_diff, hm_png) =
-        render_visual_diff_png(2, 1, &[0, 200, 0, 255, 10, 10, 10, 255], &[200, 0, 0, 255, 10, 10, 10, 255]).unwrap();
+    let (hm_diff, hm_png) = render_visual_diff_png(
+        2,
+        1,
+        &[0, 200, 0, 255, 10, 10, 10, 255],
+        &[200, 0, 0, 255, 10, 10, 10, 255],
+    )
+    .unwrap();
     assert_eq!(hm_diff, 1);
     assert_eq!(decode_png_to_rgba(&hm_png).unwrap().width, 2);
 
@@ -618,8 +630,12 @@ async fn cumulative_s1_s2_s3_s4_fullstack_sqlite_aws_otel_live_chrome_session_an
     assert_eq!(dec.action, GateAction::AutoMergeAllowed);
     assert!(comment_md.starts_with(PROOF_COMMENT_MARKER));
     assert!(comment_md.contains("`1/1` pixel-identical"));
-    assert!(engine.receipt_verify(&rcpt, &engine.public_key_hex()).unwrap());
-    assert!(engine.changelog_verify(&chg, &engine.public_key_hex()).unwrap());
+    assert!(engine
+        .receipt_verify(&rcpt, &engine.public_key_hex())
+        .unwrap());
+    assert!(engine
+        .changelog_verify(&chg, &engine.public_key_hex())
+        .unwrap());
 
     let gh_state = Arc::new(Mutex::new(GhS4State::default()));
     let (gh_addr, stop_gh) = spawn_s4_github(Arc::clone(&gh_state)).await;
@@ -628,11 +644,10 @@ async fn cumulative_s1_s2_s3_s4_fullstack_sqlite_aws_otel_live_chrome_session_an
         .upsert_pr_proof_comment("acme/storefront", 99, &comment_md)
         .await
         .unwrap();
-    assert!(
-        gh.merge_pull_request_if_allowed("acme/storefront", 99, "Merge #99", &dec)
-            .await
-            .unwrap()
-    );
+    assert!(gh
+        .merge_pull_request_if_allowed("acme/storefront", 99, "Merge #99", &dec)
+        .await
+        .unwrap());
     assert_eq!(gh_state.lock().unwrap().merged, vec![99]);
 
     gw_handle.shutdown().await;

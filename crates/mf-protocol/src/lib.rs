@@ -25,6 +25,7 @@ pub enum ProtocolError {
 pub enum CloudProvider {
     Aws,
     Gcp,
+    Azure,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -984,5 +985,20 @@ production = "ask"
             ApprovalMode::Ask
         );
         assert_eq!(cfg.resolve_approval_mode(None, None), ApprovalMode::Ask);
+    }
+
+    #[test]
+    fn parses_azure_cloud_provider_in_toml_and_json() {
+        let raw = r#"
+[project]
+name = "azure-ledger"
+cloud = "azure"
+"#;
+        let cfg = MakefastConfig::from_toml_str(raw).expect("valid azure config");
+        assert_eq!(cfg.project.cloud, Some(CloudProvider::Azure));
+        assert_eq!(
+            serde_json::to_string(&CloudProvider::Azure).expect("serialize azure"),
+            "\"azure\""
+        );
     }
 }

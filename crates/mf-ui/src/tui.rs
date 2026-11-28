@@ -9,6 +9,7 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use mf_protocol::{DashboardSnapshot, GateAction, IncidentReproStatus, JobStatus, RiskLevel};
+use mf_telemetry::{ActiveAlarm, AlarmState};
 use ratatui::backend::{CrosstermBackend, TestBackend};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -200,26 +201,105 @@ impl TuiApp {
 
 /// Renders the Makefast Terminal UI dashboard onto a `ratatui` [`Frame`].
 pub fn draw_dashboard(frame: &mut Frame<'_>, snapshot: &DashboardSnapshot, app: &TuiApp) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(4),
-            Constraint::Min(8),
-            Constraint::Length(1),
-        ])
-        .split(frame.area());
+    draw_dashboard_with_alarms(frame, snapshot, &[], app);
+}
 
-    draw_header(frame, chunks[0], snapshot, app);
+/// Renders the Makefast Terminal UI dashboard onto a `ratatui` [`Frame`], inserting a
+/// high-contrast `[ALARM FIRING]` top warning banner whenever one or more alarms in `alarms`
+/// are in [`AlarmState::Firing`].
+pub fn draw_dashboard_with_alarms(
+    frame: &mut Frame<'_>,
+    snapshot: &DashboardSnapshot,
+    alarms: &[ActiveAlarm],
+    app: &TuiApp,
+) {
+    let firing_alarms: Vec<&ActiveAlarm> = alarms
+        .iter()
+        .filter(|a| a.state == AlarmState::Firing)
+        .collect();
+
+    let (header_area, content_area, footer_area) = if firing_alarms.is_empty() {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(4),
+                Constraint::Min(8),
+                Constraint::Length(1),
+            ])
+            .split(frame.area());
+        (chunks[0], chunks[1], chunks[2])
+    } else {
+        let banner_height = u16::try_from(firing_alarms.len().min(2) + 2).unwrap_or(3);
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(banner_height),
+                Constraint::Length(4),
+                Constraint::Min(6),
+                Constraint::Length(1),
+            ])
+            .split(frame.area());
+        draw_alarm_banner(frame, chunks[0], &firing_alarms);
+        (chunks[1], chunks[2], chunks[3])
+    };
+
+    draw_header(frame, header_area, snapshot, app);
 
     match app.tab {
-        TuiTab::Overview => draw_overview_tab(frame, chunks[1], snapshot, app.selected),
-        TuiTab::Forks => draw_forks_tab(frame, chunks[1], snapshot, app.selected),
-        TuiTab::Runs => draw_runs_tab(frame, chunks[1], snapshot, app.selected),
-        TuiTab::Incidents => draw_incidents_tab(frame, chunks[1], snapshot, app.selected),
-        TuiTab::Receipts => draw_receipts_tab(frame, chunks[1], snapshot, app.selected),
+        TuiTab::Overview => draw_overview_tab(frame, content_area, snapshot, app.selected),
+        TuiTab::Forks => draw_forks_tab(frame, content_area, snapshot, app.selected),
+        TuiTab::Runs => draw_runs_tab(frame, content_area, snapshot, app.selected),
+        TuiTab::Incidents => draw_incidents_tab(frame, content_area, snapshot, app.selected),
+        TuiTab::Receipts => draw_receipts_tab(frame, content_area, snapshot, app.selected),
     }
 
-    draw_footer(frame, chunks[2]);
+    draw_footer(frame, footer_area);
+}
+
+fn draw_alarm_banner(frame: &mut Frame<'_>, area: Rect, firing: &[&ActiveAlarm]) {
+    let lines: Vec<Line<'_>> = firing
+        .iter()
+        .take(2)
+        .map(|alarm| {
+            let oncall_suffix = alarm
+                .assigned_oncall
+                .as_deref()
+                .map(|actor| format!(" | oncall={actor}"))
+                .unwrap_or_default();
+            Line::from(vec![
+                Span::styled(
+                    " [ALARM FIRING] ",
+                    Style::default()
+                        .fg(Color::White)
+                        .bg(Color::Red)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        " {} ({}) {:?}: {} [err={:.2}%, p99={:.1}ms{}]",
+                        alarm.service,
+                        alarm.alarm_id,
+                        alarm.severity,
+                        alarm.title,
+                        alarm.error_rate * 100.0,
+                        alarm.p99_ms,
+                        oncall_suffix,
+                    ),
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                ),
+            ])
+        })
+        .collect();
+
+    let block = Block::default()
+        .title(format!(
+            " [ALARM FIRING] {} Active SLO Breach(es) ",
+            firing.len()
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD));
+
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn draw_header(frame: &mut Frame<'_>, area: Rect, snapshot: &DashboardSnapshot, app: &TuiApp) {
@@ -780,6 +860,18 @@ pub fn render_snapshot_headless(
     width: u16,
     height: u16,
 ) -> Result<String, UiError> {
+    render_snapshot_with_alarms_headless(snapshot, &[], tab, width, height)
+}
+
+/// Renders [`draw_dashboard_with_alarms`] onto a headless [`TestBackend`] of `(width, height)`
+/// cells, displaying a prominent `[ALARM FIRING]` top banner when any alarm in `alarms` is firing.
+pub fn render_snapshot_with_alarms_headless(
+    snapshot: &DashboardSnapshot,
+    alarms: &[ActiveAlarm],
+    tab: TuiTab,
+    width: u16,
+    height: u16,
+) -> Result<String, UiError> {
     if width == 0 || height == 0 {
         return Err(UiError::Terminal(
             "headless terminal width and height must be greater than zero".to_string(),
@@ -794,7 +886,7 @@ pub fn render_snapshot_headless(
         should_quit: false,
     };
 
-    terminal.draw(|frame| draw_dashboard(frame, snapshot, &app))?;
+    terminal.draw(|frame| draw_dashboard_with_alarms(frame, snapshot, alarms, &app))?;
 
     let buffer = terminal.backend().buffer();
     let mut lines = Vec::with_capacity(usize::from(height));

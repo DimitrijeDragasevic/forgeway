@@ -18,6 +18,12 @@ pub const STATEFUL_RESOURCE_TYPES: &[&str] = &[
     "aws_dynamodb_table",
     "google_sql_database_instance",
     "google_storage_bucket",
+    "azurerm_storage_account",
+    "azurerm_mssql_server",
+    "azurerm_mssql_database",
+    "azurerm_postgresql_flexible_server",
+    "azurerm_cosmosdb_account",
+    "azurerm_managed_disk",
     "kubernetes_persistent_volume_claim",
 ];
 
@@ -88,6 +94,13 @@ pub fn is_iam_or_network_resource_type(resource_type: &str) -> bool {
         || resource_type.starts_with("aws_network_acl")
         || resource_type.starts_with("google_project_iam_")
         || resource_type.starts_with("google_compute_firewall")
+        || resource_type.starts_with("azurerm_role_assignment")
+        || resource_type.starts_with("azurerm_role_definition")
+        || resource_type.starts_with("azurerm_network_security_group")
+        || resource_type.starts_with("azurerm_network_security_rule")
+        || resource_type.starts_with("azurerm_subnet_network_security_group_association")
+        || resource_type.starts_with("azurerm_federated_identity_credential")
+        || resource_type.starts_with("azurerm_user_assigned_identity")
         || resource_type.starts_with("kubernetes_cluster_role")
         || resource_type.starts_with("kubernetes_network_policy")
 }
@@ -314,16 +327,21 @@ fn estimate_resource_monthly_usd(resource_type: &str, state: Option<&Value>) -> 
 
     // 1. Fixed baseline infrastructure services (NAT Gateway & LoadBalancers).
     match resource_type {
-        "aws_nat_gateway" | "google_compute_router_nat" => {
+        "aws_nat_gateway" | "google_compute_router_nat" | "azurerm_nat_gateway" => {
             total += 32.85;
         }
-        "aws_lb" | "aws_alb" | "aws_elb" | "google_compute_forwarding_rule" => {
+        "aws_lb" | "aws_alb" | "aws_elb" | "google_compute_forwarding_rule" | "azurerm_lb" => {
             total += 22.50;
         }
         "kubernetes_service" | "kubernetes_service_v1" if is_k8s_load_balancer(obj) => {
             total += 22.50;
         }
         _ => {}
+    }
+
+    // 1b. Azure Compute VMs, VMSS, AKS clusters, Azure SQL, and PostgreSQL Flexible Server.
+    if resource_type.starts_with("azurerm_") {
+        total += estimate_azure_resource_monthly_usd(resource_type, obj);
     }
 
     // 2. RDS / Managed Database instance classes (`instance_class` / `db_instance_class`).
@@ -567,6 +585,175 @@ fn score_gcp_sql_tier(tier: &str) -> f64 {
     }
 }
 
+fn estimate_azure_resource_monthly_usd(
+    resource_type: &str,
+    obj: &serde_json::Map<String, Value>,
+) -> f64 {
+    let mut total = 0.0_f64;
+
+    match resource_type {
+        "azurerm_linux_virtual_machine"
+        | "azurerm_windows_virtual_machine"
+        | "azurerm_virtual_machine" => {
+            let vm_size = obj
+                .get("size")
+                .or_else(|| obj.get("vm_size"))
+                .and_then(Value::as_str)
+                .unwrap_or("Standard_D2s_v5");
+            total += score_azure_vm_size(vm_size);
+        }
+        "azurerm_linux_virtual_machine_scale_set" | "azurerm_windows_virtual_machine_scale_set" => {
+            let vm_size = obj
+                .get("sku")
+                .or_else(|| obj.get("size"))
+                .and_then(Value::as_str)
+                .unwrap_or("Standard_L8s_v3");
+            let instances = obj
+                .get("instances")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1) as f64;
+            total += score_azure_vm_size(vm_size) * instances;
+        }
+        "azurerm_kubernetes_cluster" => {
+            let tier_cost = match obj.get("sku_tier").and_then(Value::as_str) {
+                Some(t) if t.eq_ignore_ascii_case("Premium") => 292.00,
+                Some(t) if t.eq_ignore_ascii_case("Free") => 0.0,
+                _ => 73.00,
+            };
+            total += tier_cost;
+
+            if let Some(pool_obj) = extract_first_object(obj.get("default_node_pool")) {
+                let vm_size = pool_obj
+                    .get("vm_size")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Standard_D4ds_v5");
+                let count = pool_obj
+                    .get("node_count")
+                    .or_else(|| pool_obj.get("min_count"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .max(1) as f64;
+                total += score_azure_vm_size(vm_size) * count;
+            }
+        }
+        "azurerm_mssql_database" => {
+            let sku = obj.get("sku_name").and_then(Value::as_str).unwrap_or("S0");
+            total += score_azure_mssql_sku(sku);
+            if let Some(gb) = extract_f64(obj.get("max_size_gb")) {
+                total += gb.max(0.0) * 0.115;
+            }
+        }
+        "azurerm_postgresql_flexible_server" => {
+            let sku = obj
+                .get("sku_name")
+                .and_then(Value::as_str)
+                .unwrap_or("GP_Standard_D2ds_v4");
+            let mut db_cost = score_azure_postgres_sku(sku);
+            if obj.get("high_availability").is_some_and(|v| match v {
+                Value::Bool(b) => *b,
+                Value::Object(m) => !m.is_empty(),
+                Value::Array(a) => !a.is_empty(),
+                _ => false,
+            }) {
+                db_cost *= 2.0;
+            }
+            total += db_cost;
+            if let Some(mb) = extract_f64(obj.get("storage_mb")) {
+                total += (mb.max(0.0) / 1024.0) * 0.115;
+            }
+        }
+        "azurerm_managed_disk" => {
+            if let Some(gb) = extract_f64(obj.get("disk_size_gb")) {
+                total += gb.max(0.0) * 0.12;
+            }
+        }
+        _ => {}
+    }
+
+    total
+}
+
+fn extract_first_object(val: Option<&Value>) -> Option<&serde_json::Map<String, Value>> {
+    match val? {
+        Value::Object(map) => Some(map),
+        Value::Array(arr) => arr.first().and_then(Value::as_object),
+        _ => None,
+    }
+}
+
+fn score_azure_vm_size(size: &str) -> f64 {
+    let trimmed = size.trim();
+    match trimmed {
+        "Standard_B1s" => 7.59,
+        "Standard_B1ms" => 15.18,
+        "Standard_B2s" => 30.37,
+        "Standard_B2ms" => 60.74,
+        "Standard_D2s_v5" | "Standard_D2ds_v5" | "Standard_D2s_v3" => 83.22,
+        "Standard_D4s_v5" | "Standard_D4ds_v5" | "Standard_D4s_v3" => 166.44,
+        "Standard_D8s_v5" | "Standard_D8ds_v5" => 332.88,
+        "Standard_L8s_v3" => 455.52,
+        "Standard_L16s_v3" => 911.04,
+        "Standard_L32s_v3" => 1822.08,
+        _ => {
+            let lower = trimmed.to_ascii_lowercase();
+            let stripped = lower.strip_prefix("standard_").unwrap_or(&lower);
+            let family_char = stripped.chars().next().unwrap_or('d');
+            let vcpus: f64 = stripped
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse()
+                .unwrap_or(2.0);
+            let per_vcpu = match family_char {
+                'b' => 15.18,
+                'f' => 31.00,
+                'e' => 52.50,
+                'l' => 56.94,
+                'n' => 220.00,
+                _ => 41.61,
+            };
+            vcpus * per_vcpu
+        }
+    }
+}
+
+fn score_azure_mssql_sku(sku: &str) -> f64 {
+    let upper = sku.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "BASIC" => 4.99,
+        "S0" => 15.03,
+        "S1" => 30.05,
+        "S2" => 75.13,
+        "S3" => 150.26,
+        "P1" => 465.00,
+        "P2" => 930.00,
+        _ => {
+            let vcores: f64 = upper
+                .rsplit('_')
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(2.0);
+            if upper.starts_with("BC_") {
+                vcores * 378.75
+            } else {
+                vcores * 186.225
+            }
+        }
+    }
+}
+
+fn score_azure_postgres_sku(sku: &str) -> f64 {
+    let trimmed = sku.trim();
+    let stripped = trimmed
+        .strip_prefix("B_")
+        .or_else(|| trimmed.strip_prefix("GP_"))
+        .or_else(|| trimmed.strip_prefix("MO_"))
+        .unwrap_or(trimmed);
+    score_azure_vm_size(stripped) * 1.45
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,5 +942,114 @@ mod tests {
         assert!(score_plan_json("", None).is_err());
         assert!(score_plan_json("[]", None).is_err());
         assert!(score_plan_json("{not-json", None).is_err());
+    }
+
+    #[test]
+    fn scores_azure_iam_nsg_and_sku_monthly_pricing_and_stateful_destruction() {
+        let plan = r#"{
+            "format_version": "1.2",
+            "terraform_version": "1.8.8 (OpenTofu)",
+            "resource_changes": [
+                {
+                    "address": "azurerm_role_assignment.oidc_reader",
+                    "type": "azurerm_role_assignment",
+                    "change": { "actions": ["create"], "before": null, "after": {} }
+                },
+                {
+                    "address": "azurerm_network_security_group.fork_nsg",
+                    "type": "azurerm_network_security_group",
+                    "change": { "actions": ["update"], "before": {}, "after": {} }
+                },
+                {
+                    "address": "azurerm_federated_identity_credential.gh_oidc",
+                    "type": "azurerm_federated_identity_credential",
+                    "change": { "actions": ["create"], "before": null, "after": {} }
+                },
+                {
+                    "address": "azurerm_linux_virtual_machine.fork_node",
+                    "type": "azurerm_linux_virtual_machine",
+                    "change": {
+                        "actions": ["create"],
+                        "before": null,
+                        "after": { "size": "Standard_L8s_v3" }
+                    }
+                },
+                {
+                    "address": "azurerm_kubernetes_cluster.main",
+                    "type": "azurerm_kubernetes_cluster",
+                    "change": {
+                        "actions": ["create"],
+                        "before": null,
+                        "after": {
+                            "sku_tier": "Standard",
+                            "default_node_pool": [{ "vm_size": "Standard_D4ds_v5", "min_count": 2 }]
+                        }
+                    }
+                },
+                {
+                    "address": "azurerm_mssql_database.orders",
+                    "type": "azurerm_mssql_database",
+                    "change": {
+                        "actions": ["create"],
+                        "before": null,
+                        "after": { "sku_name": "GP_Gen5_4", "max_size_gb": 100 }
+                    }
+                },
+                {
+                    "address": "azurerm_postgresql_flexible_server.ledger",
+                    "type": "azurerm_postgresql_flexible_server",
+                    "change": {
+                        "actions": ["create"],
+                        "before": null,
+                        "after": {
+                            "sku_name": "GP_Standard_D4ds_v5",
+                            "storage_mb": 65536,
+                            "high_availability": [{ "mode": "ZoneRedundant" }]
+                        }
+                    }
+                },
+                {
+                    "address": "azurerm_nat_gateway.egress",
+                    "type": "azurerm_nat_gateway",
+                    "change": { "actions": ["create"], "before": null, "after": {} }
+                }
+            ]
+        }"#;
+
+        let report = score_plan_json(plan, None).expect("azure plan valid");
+        assert_eq!(report.engine, "opentofu");
+        assert_eq!(report.actions.create, 7);
+        assert_eq!(report.actions.update, 1);
+        assert_eq!(
+            report.iam_or_network_changes,
+            vec![
+                "azurerm_role_assignment.oidc_reader",
+                "azurerm_network_security_group.fork_nsg",
+                "azurerm_federated_identity_credential.gh_oidc",
+            ]
+        );
+        assert_eq!(report.risk_floor, RiskLevel::High);
+        assert!(report.passed_policy);
+        assert!(report.estimated_monthly_delta_usd > 2000.0);
+
+        // Stateful Azure PostgreSQL deletion triggers Critical risk floor & blocks policy
+        let delete_plan = r#"{
+            "terraform_version": "1.8.8 (OpenTofu)",
+            "resource_changes": [
+                {
+                    "address": "azurerm_postgresql_flexible_server.ledger",
+                    "type": "azurerm_postgresql_flexible_server",
+                    "change": {
+                        "actions": ["delete"],
+                        "before": { "sku_name": "GP_Standard_D4ds_v5", "storage_mb": 32768 },
+                        "after": null
+                    }
+                }
+            ]
+        }"#;
+        let del_report = score_plan_json(delete_plan, None).expect("azure delete plan");
+        assert_eq!(del_report.risk_floor, RiskLevel::Critical);
+        assert!(!del_report.passed_policy);
+        assert!(del_report.destructive_resources[0].contains("stateful:delete"));
     }
 }

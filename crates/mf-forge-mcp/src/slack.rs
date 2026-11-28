@@ -271,7 +271,10 @@ pub async fn post_slack_webhook(webhook_url: &str, payload: &Value) -> Result<()
 
     let extra_headers: Vec<(HeaderName, HeaderValue)> = vec![
         (USER_AGENT, HeaderValue::from_static("makefast-slack/1.0")),
-        (ACCEPT, HeaderValue::from_static("application/json, text/plain, */*")),
+        (
+            ACCEPT,
+            HeaderValue::from_static("application/json, text/plain, */*"),
+        ),
     ];
 
     let body = Bytes::from(serde_json::to_vec(payload)?);
@@ -403,7 +406,10 @@ pub fn parse_slack_interaction_payload(
         .and_then(|a| a.get("action_ts"))
         .and_then(Value::as_str)
         .or_else(|| root.get("action_ts").and_then(Value::as_str))
-        .or_else(|| root.pointer("/container/message_ts").and_then(Value::as_str))
+        .or_else(|| {
+            root.pointer("/container/message_ts")
+                .and_then(Value::as_str)
+        })
         .or_else(|| root.pointer("/message/ts").and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty())

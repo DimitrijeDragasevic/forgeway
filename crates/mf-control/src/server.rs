@@ -31,7 +31,12 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::envelope::{sign_job_envelope, ClusterJobSigner};
 use crate::error::ControlError;
 use crate::github_webhook::{handle_github_webhook_event, verify_github_signature};
+use crate::oidc_audit::{
+    build_openapi_v3_1_spec, verify_oidc_jwt, ActionAuditStore, AuditSurface,
+    AuthenticatedPrincipal, OidcConfig, SignedActionAuditEntry,
+};
 use crate::queue::JobQueue;
+use mf_gate::ReceiptSigner;
 
 /// Maximum permitted HTTP POST request body size (16 MiB).
 pub const MAX_POST_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -98,13 +103,23 @@ pub struct ControlStateResponse {
     pub audit_receipts: Vec<SignedAuditReceipt>,
 }
 
+/// Response payload for `GET /api/v1/audit`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditListResponse {
+    pub entries: Vec<SignedActionAuditEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principal: Option<AuthenticatedPrincipal>,
+}
+
 /// Async HTTP/SSE control-plane server coordinating webhooks, job leases, state queries,
-/// and live `ControlEvent` broadcasts.
+/// OIDC JWT authentication, signed action audit logs, and live `ControlEvent` broadcasts.
 pub struct ControlPlaneServer {
     queue: Arc<JobQueue>,
     state_store: Arc<StateStore>,
     job_signer: Arc<ClusterJobSigner>,
     config: ControlPlaneConfig,
+    oidc_config: Option<OidcConfig>,
+    audit_target: Option<(Arc<ActionAuditStore>, ReceiptSigner)>,
     event_seq: AtomicU64,
     recent_events: Mutex<VecDeque<ControlEvent>>,
     event_tx: broadcast::Sender<ControlEvent>,
@@ -115,6 +130,8 @@ impl std::fmt::Debug for ControlPlaneServer {
         f.debug_struct("ControlPlaneServer")
             .field("public_key_hex", &self.job_signer.public_key_hex())
             .field("config", &self.config)
+            .field("oidc_enabled", &self.oidc_config.is_some())
+            .field("audit_enabled", &self.audit_target.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -133,9 +150,48 @@ impl ControlPlaneServer {
             state_store,
             job_signer,
             config,
+            oidc_config: None,
+            audit_target: None,
             event_seq: AtomicU64::new(1),
             recent_events: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
             event_tx,
+        }
+    }
+
+    /// Attaches an [`OidcConfig`] enforcing OIDC Bearer JWT verification on `/api/v1/audit`.
+    pub fn with_oidc_config(mut self, oidc_config: OidcConfig) -> Self {
+        self.oidc_config = Some(oidc_config);
+        self
+    }
+
+    /// Attaches a SQLite WAL [`ActionAuditStore`] and Ed25519 [`ReceiptSigner`] so control-plane
+    /// mutations (`webhook.github`, `job.claim`, `job.complete`) are automatically signed and persisted.
+    pub fn with_audit_store(mut self, store: Arc<ActionAuditStore>, signer: ReceiptSigner) -> Self {
+        self.audit_target = Some((store, signer));
+        self
+    }
+
+    /// Borrows the configured [`OidcConfig`], if enabled.
+    pub fn oidc_config(&self) -> Option<&OidcConfig> {
+        self.oidc_config.as_ref()
+    }
+
+    /// Borrows the attached [`ActionAuditStore`], if enabled.
+    pub fn audit_store(&self) -> Option<&Arc<ActionAuditStore>> {
+        self.audit_target.as_ref().map(|(store, _)| store)
+    }
+
+    fn record_audit(&self, actor: &str, action: &str, target: &str, allowed: bool, detail: Value) {
+        if let Some((store, signer)) = &self.audit_target {
+            let _ = store.record_signed_action(
+                signer,
+                AuditSurface::ControlPlane,
+                actor,
+                action,
+                target,
+                allowed,
+                &detail,
+            );
         }
     }
 
@@ -362,6 +418,8 @@ async fn handle_http_request(
             }),
         ),
 
+        (Method::GET, "/openapi.json") => json_response(StatusCode::OK, &build_openapi_v3_1_spec()),
+
         (Method::POST, "/webhooks/github") => handle_post_github_webhook(server, req).await,
 
         (Method::GET, "/api/v1/jobs") => {
@@ -414,7 +472,71 @@ async fn handle_http_request(
 
         (Method::GET, "/api/v1/events") => handle_get_events(server, query.as_deref(), shutdown_rx),
 
+        (Method::GET, "/api/v1/audit") => handle_get_audit(server, req, query.as_deref()).await,
+
         _ => error_response(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+async fn handle_get_audit(
+    server: Arc<ControlPlaneServer>,
+    req: Request<Incoming>,
+    query: Option<&str>,
+) -> Response<ControlBody> {
+    let principal = if let Some(oidc_cfg) = server.oidc_config() {
+        let Some(raw_auth) = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        else {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "missing OIDC Authorization Bearer header",
+            );
+        };
+        let trimmed = raw_auth.trim();
+        let Some(token) = trimmed
+            .strip_prefix("Bearer ")
+            .or_else(|| trimmed.strip_prefix("bearer "))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "malformed Authorization Bearer header",
+            );
+        };
+
+        match verify_oidc_jwt(token, oidc_cfg) {
+            Ok(p) => Some(p),
+            Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
+        }
+    } else {
+        None
+    };
+
+    let limit = parse_query_usize(query, "limit")
+        .unwrap_or(DEFAULT_LIST_LIMIT)
+        .min(MAX_LIST_LIMIT);
+
+    let Some((store, _)) = server.audit_target.as_ref() else {
+        return json_response(
+            StatusCode::OK,
+            &AuditListResponse {
+                entries: Vec::new(),
+                principal,
+            },
+        );
+    };
+
+    let store_ref = Arc::clone(store);
+    match tokio::task::spawn_blocking(move || store_ref.list_entries(limit)).await {
+        Ok(Ok(entries)) => json_response(StatusCode::OK, &AuditListResponse { entries, principal }),
+        Ok(Err(err)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(join_err) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("task join error: {join_err}"),
+        ),
     }
 }
 
@@ -440,12 +562,26 @@ async fn handle_post_github_webhook(
 
     if let Some(secret) = server.config.webhook_secret.as_deref() {
         let Some(sig) = sig_header.as_deref() else {
+            server.record_audit(
+                "github-webhook",
+                "webhook.github",
+                github_event.as_deref().unwrap_or("unknown"),
+                false,
+                json!({ "reason": "missing_signature" }),
+            );
             return error_response(
                 StatusCode::UNAUTHORIZED,
                 "missing X-Hub-Signature-256 header",
             );
         };
         if !verify_github_signature(secret, sig, &body_bytes) {
+            server.record_audit(
+                "github-webhook",
+                "webhook.github",
+                github_event.as_deref().unwrap_or("unknown"),
+                false,
+                json!({ "reason": "invalid_signature" }),
+            );
             return error_response(
                 StatusCode::UNAUTHORIZED,
                 "invalid X-Hub-Signature-256 signature",
@@ -466,6 +602,18 @@ async fn handle_post_github_webhook(
 
     match outcome {
         Ok(Ok(Some(job))) => {
+            server.record_audit(
+                "github-webhook",
+                "webhook.github",
+                &job.repo,
+                true,
+                json!({
+                    "github_event": event_name,
+                    "queued": true,
+                    "job_id": job.job_id,
+                    "commit_sha": job.commit_sha,
+                }),
+            );
             server.publish_event(
                 "job.enqueued",
                 format!(
@@ -486,14 +634,26 @@ async fn handle_post_github_webhook(
                 }),
             )
         }
-        Ok(Ok(None)) => json_response(
-            StatusCode::OK,
-            &json!({
-                "queued": false,
-                "ignored": true,
-                "github_event": event_name,
-            }),
-        ),
+        Ok(Ok(None)) => {
+            server.record_audit(
+                "github-webhook",
+                "webhook.github",
+                &event_name,
+                true,
+                json!({
+                    "github_event": event_name,
+                    "queued": false,
+                }),
+            );
+            json_response(
+                StatusCode::OK,
+                &json!({
+                    "queued": false,
+                    "ignored": true,
+                    "github_event": event_name,
+                }),
+            )
+        }
         Ok(Err(ControlError::Json(err))) => {
             error_response(StatusCode::BAD_REQUEST, format!("invalid JSON: {err}"))
         }
@@ -514,6 +674,13 @@ async fn handle_post_claim(
         server.config.agent_bearer_token.as_deref(),
         req.headers().get(header::AUTHORIZATION),
     ) {
+        server.record_audit(
+            "unauthenticated",
+            "job.claim",
+            "/api/v1/jobs/claim",
+            false,
+            json!({ "reason": "invalid_or_missing_bearer" }),
+        );
         return error_response(
             StatusCode::UNAUTHORIZED,
             "invalid or missing agent bearer token",
@@ -554,6 +721,17 @@ async fn handle_post_claim(
 
     match claim_res {
         Ok(Ok(Some(envelope))) => {
+            server.record_audit(
+                &claim_req.worker_id,
+                "job.claim",
+                &envelope.job.job_id,
+                true,
+                json!({
+                    "repo": envelope.job.repo,
+                    "kind": envelope.job.kind,
+                    "key_id": envelope.key_id,
+                }),
+            );
             server.publish_event(
                 "job.claimed",
                 format!(
@@ -590,6 +768,13 @@ async fn handle_post_complete(
         server.config.agent_bearer_token.as_deref(),
         req.headers().get(header::AUTHORIZATION),
     ) {
+        server.record_audit(
+            "unauthenticated",
+            "job.complete",
+            "/api/v1/jobs/complete",
+            false,
+            json!({ "reason": "invalid_or_missing_bearer" }),
+        );
         return error_response(
             StatusCode::UNAUTHORIZED,
             "invalid or missing agent bearer token",
@@ -627,6 +812,16 @@ async fn handle_post_complete(
 
     match complete_res {
         Ok(Ok(true)) => {
+            server.record_audit(
+                &complete_req.worker_id,
+                "job.complete",
+                &complete_req.job_id,
+                true,
+                json!({
+                    "worker_id": complete_req.worker_id,
+                    "completed": true,
+                }),
+            );
             server.publish_event(
                 "job.completed",
                 format!(
@@ -648,14 +843,26 @@ async fn handle_post_complete(
                 },
             )
         }
-        Ok(Ok(false)) => json_response(
-            StatusCode::CONFLICT,
-            &CompleteJobResponse {
-                job_id: complete_req.job_id,
-                worker_id: complete_req.worker_id,
-                completed: false,
-            },
-        ),
+        Ok(Ok(false)) => {
+            server.record_audit(
+                &complete_req.worker_id,
+                "job.complete",
+                &complete_req.job_id,
+                false,
+                json!({
+                    "worker_id": complete_req.worker_id,
+                    "completed": false,
+                }),
+            );
+            json_response(
+                StatusCode::CONFLICT,
+                &CompleteJobResponse {
+                    job_id: complete_req.job_id,
+                    worker_id: complete_req.worker_id,
+                    completed: false,
+                },
+            )
+        }
         Ok(Err(err)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
         Err(join_err) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,

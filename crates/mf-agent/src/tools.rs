@@ -1,8 +1,12 @@
 //! Typed permissioned PR-only agent tool guard (`product-plan.md §1 Rule 2, §3.3`).
 
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
 use mf_protocol::{AgentProposalReceipt, AgentSandboxBackend, OtelGenAiSpan};
 use serde::{Deserialize, Serialize};
 
+use crate::quarantine::is_instruction_or_policy_path;
 use crate::AgentError;
 
 /// Allowed prefixes for agent-proposed Git branches.
@@ -264,4 +268,223 @@ fn validate_agent_write_branch(raw_branch: &str, default_branch: &str) -> Result
 
 fn strip_refs_heads(branch: &str) -> &str {
     branch.strip_prefix("refs/heads/").unwrap_or(branch)
+}
+
+/// Stateful PR-only agent capability guard enforcing branch, path, symlink, and command
+/// write boundaries rooted at a repository's `default_branch` (`product-plan.md §1, §3.3`).
+#[derive(Debug, Clone)]
+pub struct AgentToolGuard {
+    default_branch: String,
+}
+
+impl AgentToolGuard {
+    /// Creates a new [`AgentToolGuard`] protecting `default_branch` (as well as `main`/`master`).
+    pub fn new(default_branch: impl Into<String>) -> Self {
+        let raw = default_branch.into();
+        let cleaned = strip_refs_heads(raw.trim());
+        Self {
+            default_branch: if cleaned.is_empty() {
+                "main".to_string()
+            } else {
+                cleaned.to_string()
+            },
+        }
+    }
+
+    /// Configured protected default branch name.
+    pub fn default_branch(&self) -> &str {
+        &self.default_branch
+    }
+
+    /// Authorizes an agent tool invocation under this guard's protected `default_branch`.
+    pub fn authorize_tool(
+        &self,
+        tool_name: &str,
+        target_branch: Option<&str>,
+    ) -> Result<AgentToolKind, AgentError> {
+        authorize_tool_call(tool_name, target_branch, &self.default_branch)
+    }
+
+    /// Normalizes and validates an agent-proposed branch or slug into a safe non-default
+    /// branch (`makefast/<slug>`, `fix/<slug>`, or `feat/<slug>`), rejecting protected
+    /// branch names (`main`, `master`, `default_branch`), refspec colons (`:`), `..`
+    /// traversal, and malformed Git refs.
+    pub fn validate_proposed_branch(&self, branch_or_slug: &str) -> Result<String, AgentError> {
+        let trimmed = branch_or_slug.trim();
+        if trimmed.is_empty() {
+            return Err(AgentError::ForbiddenWriteBoundary(
+                "proposed branch slug must not be empty".to_string(),
+            ));
+        }
+
+        let stripped = strip_refs_heads(trimmed);
+        if stripped.eq_ignore_ascii_case(&self.default_branch)
+            || matches!(
+                stripped.to_ascii_lowercase().as_str(),
+                "main" | "master" | "trunk" | "production" | "prod" | "head"
+            )
+        {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "direct write or push to protected/default branch `{stripped}` is forbidden"
+            )));
+        }
+
+        let candidate = if ALLOWED_AGENT_BRANCH_PREFIXES
+            .iter()
+            .any(|prefix| stripped.starts_with(prefix))
+        {
+            stripped.to_string()
+        } else if stripped.contains('/') || trimmed.starts_with("refs/") {
+            // Do not mask arbitrary non-allowlisted namespaces such as `refs/heads/main`,
+            // `origin/main`, or `release/1.0` behind `makefast/`.
+            stripped.to_string()
+        } else {
+            format!("makefast/{stripped}")
+        };
+
+        // Also reject `makefast/main`, `fix/main`, etc. if the leaf mimics a refspec or traversal.
+        validate_agent_write_branch(&candidate, &self.default_branch)?;
+        self.authorize_tool("commit_fork_branch", Some(&candidate))?;
+        self.authorize_tool("propose_pull_request", Some(&candidate))?;
+        Ok(candidate)
+    }
+
+    /// Validates that `relative_path` is a safe repository-relative file path inside
+    /// `worktree_root`, blocking:
+    /// - empty, absolute, NUL-containing, backslash-containing, or `..` traversal paths,
+    /// - `.git/*` and `.makefast/*` internal directories,
+    /// - `.claude/*`, `.cursor/*`, `.github/workflows/*`, `makefast.toml`, `AGENTS.md`,
+    ///   `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, and `copilot-instructions.md` tampering,
+    /// - symlinked ancestor directories or symlinked/directory target entries inside `worktree_root`.
+    pub fn validate_edit_path(
+        &self,
+        worktree_root: &Path,
+        relative_path: &str,
+    ) -> Result<PathBuf, AgentError> {
+        let trimmed = relative_path.trim();
+        if trimmed.is_empty() {
+            return Err(AgentError::ForbiddenWriteBoundary(
+                "proposed edit path must not be empty".to_string(),
+            ));
+        }
+        if trimmed.contains('\0') || trimmed.contains('\\') {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "proposed edit path `{relative_path}` contains forbidden path characters"
+            )));
+        }
+
+        let rel = Path::new(trimmed);
+        if rel.is_absolute() {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "proposed edit path `{relative_path}` must be relative to the fork worktree"
+            )));
+        }
+
+        let mut clean_parts: Vec<String> = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(os) => {
+                    let seg = os.to_str().ok_or_else(|| {
+                        AgentError::ForbiddenWriteBoundary(format!(
+                            "proposed edit path `{relative_path}` is not valid UTF-8"
+                        ))
+                    })?;
+                    if seg.is_empty() || seg == "." || seg == ".." {
+                        return Err(AgentError::ForbiddenWriteBoundary(format!(
+                            "invalid path segment `{seg}` in `{relative_path}`"
+                        )));
+                    }
+                    clean_parts.push(seg.to_string());
+                }
+                Component::CurDir => {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "dot path segment `.` is disallowed in `{relative_path}`"
+                    )));
+                }
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "path traversal is forbidden in `{relative_path}`"
+                    )));
+                }
+            }
+        }
+
+        if clean_parts.is_empty() {
+            return Err(AgentError::ForbiddenWriteBoundary(
+                "proposed edit path resolved to empty path".to_string(),
+            ));
+        }
+
+        let first_lower = clean_parts[0].to_ascii_lowercase();
+        if matches!(first_lower.as_str(), ".git" | ".makefast") {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "agent edits targeting `{}` are forbidden",
+                clean_parts[0]
+            )));
+        }
+
+        let normalized_rel = clean_parts.join("/");
+        if is_instruction_or_policy_path(&normalized_rel) {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "tampering with protected policy, workflow, or agent instruction path `{normalized_rel}` is forbidden"
+            )));
+        }
+
+        // Walk each component from `worktree_root` and reject any symlink along the path.
+        let mut cursor = worktree_root.to_path_buf();
+        for (idx, part) in clean_parts.iter().enumerate() {
+            cursor.push(part);
+            let is_last = idx + 1 == clean_parts.len();
+            match fs::symlink_metadata(&cursor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(AgentError::ForbiddenWriteBoundary(format!(
+                            "symlink traversal via `{}` is forbidden inside agent worktree",
+                            cursor.display()
+                        )));
+                    }
+                    if is_last && meta.file_type().is_dir() {
+                        return Err(AgentError::ForbiddenWriteBoundary(format!(
+                            "cannot overwrite directory `{normalized_rel}` with file edit"
+                        )));
+                    }
+                    if !is_last && !meta.file_type().is_dir() {
+                        return Err(AgentError::ForbiddenWriteBoundary(format!(
+                            "non-directory ancestor `{}` blocks edit to `{normalized_rel}`",
+                            cursor.display()
+                        )));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(AgentError::Io(e));
+                }
+            }
+        }
+
+        Ok(cursor)
+    }
+
+    /// Verifies that an in-fork verification command is authorized under `run_in_fork`
+    /// and does not invoke hard-blocked cloud, cluster, network, or direct-push CLIs.
+    pub fn validate_verification_command(&self, cmd: &[String]) -> Result<(), AgentError> {
+        self.authorize_tool("run_in_fork", None)?;
+        if cmd.is_empty() || cmd[0].trim().is_empty() {
+            return Err(AgentError::InvalidSandboxCommand(
+                "verification command must contain at least one executable".to_string(),
+            ));
+        }
+        let joined_lower = cmd.join(" ").to_ascii_lowercase();
+        let canonical_snake = joined_lower.replace(['-', ' '], "_");
+        let tokens: Vec<&str> = joined_lower
+            .split(|c: char| c.is_ascii_whitespace() || c == '_')
+            .filter(|s| !s.is_empty())
+            .collect();
+        if let Some(reason) =
+            detect_forbidden_cloud_or_git_write(&joined_lower, &canonical_snake, &tokens)
+        {
+            return Err(AgentError::ForbiddenWriteBoundary(reason));
+        }
+        Ok(())
+    }
 }

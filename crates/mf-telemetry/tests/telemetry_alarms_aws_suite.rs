@@ -277,13 +277,10 @@ underflow_offset -Inf
     assert_eq!(store.list_logs("checkout", 10).unwrap().len(), 1);
 
     // 4. Scrape the live Prometheus `/metrics` endpoint + ingest direct Prometheus exposition
-    let scraped_count = scrape_prometheus_endpoint(
-        &format!("http://{prom_addr}/metrics"),
-        "checkout",
-        &store,
-    )
-    .await
-    .expect("scrape live Prometheus endpoint");
+    let scraped_count =
+        scrape_prometheus_endpoint(&format!("http://{prom_addr}/metrics"), "checkout", &store)
+            .await
+            .expect("scrape live Prometheus endpoint");
     assert_eq!(scraped_count, 3);
     let _ = prom_task.await;
 
@@ -338,12 +335,8 @@ command = "./bin/payments"
 port = 8080
 "#;
     let config = MakefastConfig::from_toml_str(toml_raw).expect("parse makefast.toml");
-    let bundle = generate_service_observability(
-        &config,
-        &["settlement-worker".to_string()],
-        0.99,
-        180.0,
-    );
+    let bundle =
+        generate_service_observability(&config, &["settlement-worker".to_string()], 0.99, 180.0);
 
     assert_eq!(
         bundle.services,
@@ -536,7 +529,8 @@ async fn aws_emulator_s3_snapshot_sqs_dynamodb_and_sts_end_to_end() {
     // 1. S3: CreateBucket, PutObject, HeadObject, GetObject, ListObjectsV2,
     //        snapshot_to_dir, DeleteObject, and CoW-ready restore via load_from_dir
     // -----------------------------------------------------------------------
-    let create_bucket = send_http_request(addr, Method::PUT, "/replay-corpora", &[], Bytes::new()).await;
+    let create_bucket =
+        send_http_request(addr, Method::PUT, "/replay-corpora", &[], Bytes::new()).await;
     assert_eq!(create_bucket.status, 200);
 
     let payload_a = Bytes::from_static(b"\x00\x01\x02makefast-binary-snapshot-payload");
@@ -971,7 +965,9 @@ ignored_after_eof 123
 "#;
     let expo = parse_prometheus_exposition(raw, "edge-gateway").expect("parse exposition");
     assert_eq!(
-        expo.type_by_metric.get("api_requests_total").map(String::as_str),
+        expo.type_by_metric
+            .get("api_requests_total")
+            .map(String::as_str),
         Some("counter")
     );
     assert_eq!(expo.raw_samples.len(), 4);
@@ -990,8 +986,7 @@ ignored_after_eof 123
     );
 
     // Fallback to `config.project.name` when `services` and `discovered_services` are empty
-    let min_cfg =
-        MakefastConfig::from_toml_str("[project]\nname = \"solo-monolith\"\n").unwrap();
+    let min_cfg = MakefastConfig::from_toml_str("[project]\nname = \"solo-monolith\"\n").unwrap();
     let bundle = generate_service_observability(&min_cfg, &[], 99.9, 120.0);
     assert_eq!(bundle.services, vec!["solo-monolith".to_string()]);
     assert_eq!(bundle.alert_rules[0].severity, RiskLevel::Critical);
@@ -1031,7 +1026,9 @@ async fn alarm_auto_resolves_on_recovery_and_sqs_visibility_timeout_hides_inflig
         });
     }
     telemetry_store.insert_spans(&bad_batch).unwrap();
-    let open_alarms = engine.evaluate_service_rules(&telemetry_store, &rules).unwrap();
+    let open_alarms = engine
+        .evaluate_service_rules(&telemetry_store, &rules)
+        .unwrap();
     assert_eq!(open_alarms.len(), 1);
     let alarm_id = open_alarms[0].alarm_id.clone();
 
@@ -1051,7 +1048,9 @@ async fn alarm_auto_resolves_on_recovery_and_sqs_visibility_timeout_hides_inflig
         });
     }
     telemetry_store.insert_spans(&healthy_batch).unwrap();
-    let after_recovery = engine.evaluate_service_rules(&telemetry_store, &rules).unwrap();
+    let after_recovery = engine
+        .evaluate_service_rules(&telemetry_store, &rules)
+        .unwrap();
     assert!(after_recovery.is_empty());
     let resolved = alarm_store.get_alarm(&alarm_id).unwrap().unwrap();
     assert_eq!(resolved.state, AlarmState::Resolved);

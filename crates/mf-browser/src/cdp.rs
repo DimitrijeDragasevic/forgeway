@@ -442,8 +442,7 @@ impl CdpClient {
     ) -> Result<f64, BrowserError> {
         let nav_seq = self.navigation_epoch_seq.fetch_add(1, Ordering::SeqCst);
         let base_ticks_ms = ((nav_seq + 1) * 1_000) as f64;
-        let next_tick =
-            base_ticks_ms + (DETERMINISTIC_SETTLE_FRAMES as f64) * FRAME_INTERVAL_MS;
+        let next_tick = base_ticks_ms + (DETERMINISTIC_SETTLE_FRAMES as f64) * FRAME_INTERVAL_MS;
 
         if self.begin_frame_support.load(Ordering::SeqCst) != BEGIN_FRAME_UNSUPPORTED {
             let mut supported = true;
@@ -750,7 +749,14 @@ fn handle_cdp_event(
 
             let decision = {
                 let mut state = interceptor.lock().unwrap_or_else(|e| e.into_inner());
-                decide_fetch_action(request_id, req_method, url, resource_type, &mut state, next_id)
+                decide_fetch_action(
+                    request_id,
+                    req_method,
+                    url,
+                    resource_type,
+                    &mut state,
+                    next_id,
+                )
             };
 
             match decision {
