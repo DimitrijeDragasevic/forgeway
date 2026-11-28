@@ -5,11 +5,13 @@
 pub mod envelope;
 pub mod error;
 pub mod github_webhook;
+pub mod oidc_audit;
 pub mod queue;
 pub mod server;
 
 pub use envelope::*;
 pub use error::ControlError;
 pub use github_webhook::*;
+pub use oidc_audit::*;
 pub use queue::*;
 pub use server::*;
