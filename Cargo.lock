@@ -896,11 +896,17 @@ name = "mf-browser"
 version = "1.0.0"
 dependencies = [
  "base64",
+ "bytes",
  "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "mf-protocol",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-tungstenite",

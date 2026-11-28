@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mf_agent::{build_sandbox_command, quarantine_untrusted_data};
-use mf_browser::{build_deterministic_preload_js, build_headless_chromium_args};
+use mf_browser::{
+    build_deterministic_preload_js, build_headless_chromium_args, export_playwright_test_ts,
+    prove_routes_with_live_browser, RecordedBrowserSession,
+};
 use mf_cli::{detect_and_build_config, MakefastEngine};
 use mf_cloud::{generate_cloud_plan, write_cloud_plan, CloudUpOptions};
 use mf_control::{ControlPlaneConfig, ControlPlaneServer};
@@ -214,6 +217,27 @@ enum Commands {
         epoch_ms: i64,
         #[arg(long)]
         preload_js: bool,
+    },
+
+    /// Spawn a supervised headless Chrome/Chromium instance and run Twin-Fork pixel proof.
+    BrowserProve {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        candidate: String,
+        #[arg(long, value_delimiter = ',', default_value = "/")]
+        routes: Vec<String>,
+        #[arg(long)]
+        binary: Option<String>,
+        #[arg(long, default_value_t = 1_764_250_000_000)]
+        epoch_ms: i64,
+    },
+
+    /// Export a `RecordedBrowserSession` JSON file into a runnable `@playwright/test` `.spec.ts` file.
+    BrowserExportPlaywright {
+        session_path: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 
     /// Reproduce production alerts on pre-incident CoW snapshots and prove candidate fixes.
@@ -1080,6 +1104,67 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 } else {
                     println!("{}", args.join(" "));
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::BrowserProve {
+            base,
+            candidate,
+            routes,
+            binary,
+            epoch_ms,
+        } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let mut pol = engine.config().browser.clone();
+            if !routes.is_empty() {
+                pol.routes = routes;
+            }
+            if binary.is_some() {
+                pol.binary_path = binary;
+            }
+            let report =
+                prove_routes_with_live_browser(&pol, &base, &candidate, BTreeMap::new(), epoch_ms)
+                    .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Browser Proof — routes: {}, pixel_identical: {}, regressions: {}, flakes: {}, passed: {}",
+                    report.routes_checked,
+                    report.pixel_identical_routes,
+                    report.true_regressions,
+                    report.flakes_quarantined,
+                    report.passed
+                );
+            }
+            Ok(if report.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
+        }
+
+        Commands::BrowserExportPlaywright { session_path, out } => {
+            let raw = fs::read_to_string(session_path)?;
+            let session: RecordedBrowserSession = serde_json::from_str(&raw)?;
+            let ts_code = export_playwright_test_ts(&session);
+            if let Some(out_path) = out {
+                fs::write(&out_path, &ts_code)?;
+                if !cli.json {
+                    println!("Wrote Playwright test to {}", out_path.display());
+                }
+            } else {
+                print!("{ts_code}");
+            }
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "session_id": session.session_id,
+                        "playwright_ts": ts_code,
+                    }))?
+                );
             }
             Ok(ExitCode::SUCCESS)
         }
