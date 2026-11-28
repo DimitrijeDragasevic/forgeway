@@ -1,26 +1,151 @@
-//! Air-gapped single-binary Web Console and installable PWA (`makefast ui`).
+//! Air-gapped single-binary Web Console and installable PWA (`makefast ui`),
+//! including interactive alarm acknowledgement, PR human approval/rejection,
+//! CoW fork teardown, and PWA Web Push notification subscriptions.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http::{header, Method, Request, Response, StatusCode};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{DashboardSnapshot, ProtocolError};
-use serde_json::json;
+use mf_telemetry::{ActiveAlarm, PersesDashboardSpec};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::UiError;
 
+/// Maximum permitted HTTP POST request body size on interactive console endpoints (16 MiB).
+pub const MAX_UI_POST_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 /// Thread-safe callback supplying live [`DashboardSnapshot`] state to the Web Console and TUI.
 pub type SnapshotProvider = Arc<dyn Fn() -> Result<DashboardSnapshot, ProtocolError> + Send + Sync>;
+
+/// Extended console snapshot combining the fleet [`DashboardSnapshot`] with active SLO alarms,
+/// generated Perses observability dashboards, Ed25519-signed change-log records, and registered
+/// PWA Web Push subscription counts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConsoleExtendedSnapshot {
+    pub snapshot: DashboardSnapshot,
+    #[serde(default)]
+    pub active_alarms: Vec<ActiveAlarm>,
+    #[serde(default)]
+    pub dashboards: Vec<PersesDashboardSpec>,
+    #[serde(default)]
+    pub changelog: Vec<SignedChangeLogEntry>,
+    #[serde(default)]
+    pub push_subscriptions_count: usize,
+}
+
+/// Request payload for `POST /api/actions/ack-alarm`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AckAlarmRequest {
+    pub alarm_id: String,
+    pub actor: String,
+}
+
+/// Request payload for `POST /api/actions/approve-pr`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovePrRequest {
+    pub repo: String,
+    pub pr_number: u64,
+    pub commit_sha: String,
+    pub actor: String,
+    pub approved: bool,
+}
+
+/// Request payload for `POST /api/actions/destroy-fork`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DestroyForkRequest {
+    pub fork_id: String,
+}
+
+/// Request payload for `POST /api/push/subscribe` registering a PWA Web Push endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushSubscriptionRequest {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+}
+
+/// Thread-safe registry of active PWA Web Push subscriptions (`POST /api/push/subscribe`).
+#[derive(Debug, Default, Clone)]
+pub struct PushSubscriptionRegistry {
+    inner: Arc<Mutex<Vec<PushSubscriptionRequest>>>,
+}
+
+impl PushSubscriptionRegistry {
+    /// Creates an empty [`PushSubscriptionRegistry`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers or updates a subscription keyed by `endpoint`, returning total subscription count.
+    pub fn upsert(&self, sub: PushSubscriptionRequest) -> usize {
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(existing) = guard.iter_mut().find(|item| item.endpoint == sub.endpoint) {
+            *existing = sub;
+        } else {
+            guard.push(sub);
+        }
+        guard.len()
+    }
+
+    /// Returns the number of registered PWA Web Push endpoints.
+    pub fn len(&self) -> usize {
+        match self.inner.lock() {
+            Ok(g) => g.len(),
+            Err(poisoned) => poisoned.into_inner().len(),
+        }
+    }
+
+    /// Returns `true` when zero PWA Web Push subscriptions are registered.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Returns a cloned snapshot of all registered subscriptions.
+    pub fn list(&self) -> Vec<PushSubscriptionRequest> {
+        match self.inner.lock() {
+            Ok(g) => g.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+}
+
+/// Callback interface powering the interactive Makefast Web Console (`start_interactive_ui_server`).
+pub trait InteractiveConsoleHandler: Send + Sync + 'static {
+    /// Produces the live [`ConsoleExtendedSnapshot`] served at `/api/extended-snapshot`.
+    fn extended_snapshot(&self) -> Result<ConsoleExtendedSnapshot, ProtocolError>;
+
+    /// Acknowledges a firing alarm (`POST /api/actions/ack-alarm`).
+    fn ack_alarm(&self, req: AckAlarmRequest) -> Result<ActiveAlarm, ProtocolError>;
+
+    /// Records a human PR approval or rejection (`POST /api/actions/approve-pr`).
+    fn approve_pr(&self, req: ApprovePrRequest) -> Result<Value, ProtocolError>;
+
+    /// Tears down an active CoW fork (`POST /api/actions/destroy-fork`).
+    fn destroy_fork(&self, req: DestroyForkRequest) -> Result<bool, ProtocolError>;
+
+    /// Optional hook notified whenever a PWA Web Push subscription is registered.
+    fn register_push_subscription(&self, _sub: PushSubscriptionRequest) -> Result<(), ProtocolError> {
+        Ok(())
+    }
+}
 
 /// Strict Content-Security-Policy header enforced on the air-gapped Web Console.
 pub const CONTENT_SECURITY_POLICY: &str =
@@ -38,7 +163,7 @@ pub const ICON_SVG: &str = r##"<svg viewBox="0 0 64 64" width="64" height="64" r
 pub const MANIFEST_JSON: &str = r##"{
   "name": "Makefast Fleet & Proof Console",
   "short_name": "Makefast",
-  "description": "Air-gapped CoW system fork, deterministic replay, PR proof gate, and signed DSSE audit console.",
+  "description": "Air-gapped CoW system fork, deterministic replay, PR proof gate, active alarms, and signed DSSE audit console.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -55,10 +180,10 @@ pub const MANIFEST_JSON: &str = r##"{
 }
 "##;
 
-/// Self-contained offline-capable Service Worker served at `/sw.js`.
+/// Self-contained offline-capable Service Worker with PWA Web Push notifications served at `/sw.js`.
 pub const SERVICE_WORKER_JS: &str = r##"'use strict';
 
-const CACHE_NAME = 'makefast-ui-v1';
+const CACHE_NAME = 'makefast-ui-v2';
 const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -87,7 +212,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   const url = new URL(req.url);
-  if (url.pathname === '/api/snapshot') {
+  if (url.pathname === '/api/snapshot' || url.pathname === '/api/extended-snapshot') {
     event.respondWith(
       fetch(req)
         .then((res) => {
@@ -101,6 +226,47 @@ self.addEventListener('fetch', (event) => {
   }
   event.respondWith(
     caches.match(req).then((cached) => cached || fetch(req))
+  );
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'Makefast Alert',
+    body: 'Action required in Makefast Console',
+    tag: 'makefast-notification'
+  };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        payload = {
+          title: String(parsed.title || payload.title),
+          body: String(parsed.body || payload.body),
+          tag: String(parsed.tag || payload.tag)
+        };
+      }
+    } catch (_err) {
+      payload.body = event.data.text();
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: '/icon.svg',
+      tag: payload.tag
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      if (windowClients.length > 0) {
+        return windowClients[0].focus();
+      }
+      return self.clients.openWindow('/');
+    })
   );
 });
 "##;
@@ -133,7 +299,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       --warn: #f59e0b;
       --warn-bg: rgba(245, 158, 11, 0.16);
       --err: #ef4444;
-      --err-bg: rgba(239, 68, 68, 0.16);
+      --err-bg: rgba(239, 68, 68, 0.18);
       --info-bg: rgba(56, 189, 248, 0.16);
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -153,7 +319,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         --warn: #b45309;
         --warn-bg: rgba(180, 83, 9, 0.12);
         --err: #b91c1c;
-        --err-bg: rgba(185, 28, 28, 0.12);
+        --err-bg: rgba(185, 28, 28, 0.14);
         --info-bg: rgba(2, 132, 199, 0.12);
       }
     }
@@ -202,11 +368,12 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 
     .controls {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 0.6rem;
     }
 
-    button, select {
+    button, select, input {
       font: inherit;
       font-size: 0.875rem;
       color: var(--text);
@@ -214,11 +381,29 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 0.42rem 0.75rem;
+    }
+
+    button, select {
       cursor: pointer;
     }
 
-    button:hover, select:hover {
+    button:hover, select:hover, input:focus {
       border-color: var(--accent);
+      outline: none;
+    }
+
+    .btn-danger {
+      background: var(--err-bg);
+      border-color: var(--err);
+      color: var(--err);
+      font-weight: 600;
+    }
+
+    .btn-ok {
+      background: var(--ok-bg);
+      border-color: var(--ok);
+      color: var(--ok);
+      font-weight: 600;
     }
 
     .tabs {
@@ -252,6 +437,31 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       padding: 1.25rem 1.5rem 2.5rem;
     }
 
+    .alarm-banner {
+      margin-bottom: 1rem;
+      padding: 0.9rem 1.1rem;
+      border-radius: 10px;
+      border: 2px solid var(--err);
+      background: var(--err-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+
+    .alarm-banner-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .alarm-banner-title {
+      font-weight: 700;
+      color: var(--err);
+      font-family: var(--mono);
+    }
+
     .status-banner {
       margin-bottom: 1rem;
       padding: 0.65rem 0.9rem;
@@ -278,6 +488,13 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 1rem 1.15rem;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 0.75rem;
+      margin-bottom: 0.85rem;
     }
 
     .kpi-label {
@@ -320,6 +537,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       border: 1px solid var(--border);
       border-radius: 10px;
       overflow-x: auto;
+      margin-bottom: 1.25rem;
     }
 
     .section-title {
@@ -409,6 +627,9 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       <div class="meta-pills" id="hdr-badges"></div>
     </div>
     <div class="controls">
+      <input type="password" id="operator-token" placeholder="OIDC / Bearer token" aria-label="Bearer token" style="width:165px;">
+      <input type="text" id="operator-actor" value="console-operator" placeholder="Operator handle" aria-label="Operator handle" style="width:140px;">
+      <button type="button" id="push-subscribe-btn">Enable Push Alerts</button>
       <label for="poll-select" class="mono" style="font-size:0.78rem;color:var(--muted);">Auto-poll</label>
       <select id="poll-select" aria-label="Auto refresh interval">
         <option value="5000" selected>5s</option>
@@ -424,10 +645,14 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
     <button type="button" class="tab-btn" role="tab" data-tab="forks" aria-selected="false">CoW Forks</button>
     <button type="button" class="tab-btn" role="tab" data-tab="runs" aria-selected="false">PR Proof Runs</button>
     <button type="button" class="tab-btn" role="tab" data-tab="incidents" aria-selected="false">Incidents</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="alarms" aria-selected="false">Alarms &amp; Dashboards</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="changelog" aria-selected="false">Change Log &amp; Approvals</button>
     <button type="button" class="tab-btn" role="tab" data-tab="receipts" aria-selected="false">Signed Audit Log</button>
   </nav>
 
   <main>
+    <div id="active-alarm-banner" class="alarm-banner" role="alert" hidden></div>
+
     <div class="status-banner">
       <span id="conn-status">Connecting to local Makefast snapshot API...</span>
       <span class="mono" id="pubkey-short"></span>
@@ -437,6 +662,8 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
     <section id="view-forks" role="tabpanel" hidden></section>
     <section id="view-runs" role="tabpanel" hidden></section>
     <section id="view-incidents" role="tabpanel" hidden></section>
+    <section id="view-alarms" role="tabpanel" hidden></section>
+    <section id="view-changelog" role="tabpanel" hidden></section>
     <section id="view-receipts" role="tabpanel" hidden></section>
   </main>
 
@@ -444,9 +671,26 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
     (function () {
       'use strict';
 
+      const ALL_TABS = ['overview', 'forks', 'runs', 'incidents', 'alarms', 'changelog', 'receipts'];
       let activeTab = 'overview';
       let pollTimer = null;
-      let latestSnapshot = null;
+      let latestExtended = null;
+
+      function authHeaders(extra) {
+        const headers = Object.assign({}, extra || {});
+        const tokInput = document.getElementById('operator-token');
+        const tok = tokInput ? tokInput.value.trim() : '';
+        if (tok) {
+          headers['Authorization'] = 'Bearer ' + tok;
+        }
+        return headers;
+      }
+
+      function currentActor() {
+        const actorInput = document.getElementById('operator-actor');
+        const val = actorInput ? actorInput.value.trim() : '';
+        return val || 'console-operator';
+      }
 
       function el(tag, attrs, children) {
         const node = document.createElement(tag);
@@ -550,26 +794,93 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         return wrap;
       }
 
-      function renderHeader(snap) {
+      async function postAction(path, payload) {
+        const statusEl = document.getElementById('conn-status');
+        try {
+          const res = await fetch(path, {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(payload)
+          });
+          const body = await res.json().catch(function () { return {}; });
+          if (!res.ok) {
+            throw new Error(body.error || ('HTTP ' + res.status));
+          }
+          await refreshSnapshot();
+          return body;
+        } catch (err) {
+          statusEl.textContent = 'Action error (' + path + '): ' + String(err.message || err);
+          throw err;
+        }
+      }
+
+      function renderActiveAlarmBanner(alarms) {
+        const banner = document.getElementById('active-alarm-banner');
+        const firing = (alarms || []).filter(function (a) {
+          return String(a.state || '').toLowerCase() === 'firing';
+        });
+        if (!firing.length) {
+          banner.hidden = true;
+          banner.replaceChildren();
+          return;
+        }
+        banner.hidden = false;
+        const rows = firing.map(function (alarm) {
+          const ackBtn = el('button', {
+            type: 'button',
+            className: 'btn-danger',
+            text: 'Acknowledge'
+          });
+          ackBtn.addEventListener('click', function () {
+            postAction('/api/actions/ack-alarm', {
+              alarm_id: alarm.alarm_id,
+              actor: currentActor()
+            }).catch(function () {});
+          });
+
+          const errPct = (Number(alarm.error_rate || 0) * 100).toFixed(2) + '%';
+          const p99 = Number(alarm.p99_ms || 0).toFixed(1) + 'ms';
+          return el('div', { className: 'alarm-banner-row' }, [
+            el('div', null, [
+              el('span', {
+                className: 'alarm-banner-title',
+                text: '[ALARM FIRING] ' + String(alarm.service || '') + ' (' + String(alarm.alarm_id || '') + '): '
+              }),
+              el('span', {
+                text: String(alarm.title || '') + ' — error_rate=' + errPct + ', p99=' + p99
+              })
+            ]),
+            ackBtn
+          ]);
+        });
+        banner.replaceChildren.apply(banner, rows);
+      }
+
+      function renderHeader(ext) {
+        const snap = ext.snapshot;
         document.getElementById('hdr-project').textContent = snap.project_name || 'Makefast Console';
         const badgesNode = document.getElementById('hdr-badges');
         const mode = String(snap.approval_mode || 'ask').toUpperCase();
         const cloud = snap.cloud ? String(snap.cloud).toUpperCase() : 'LOCAL';
+        const pushCount = Number(ext.push_subscriptions_count || 0);
         badgesNode.replaceChildren(
           badge('MODE: ' + mode, mode === 'AUTO' ? 'ok' : 'warn'),
-          badge('CLOUD: ' + cloud, null)
+          badge('CLOUD: ' + cloud, null),
+          badge('PUSH SUBS: ' + pushCount, pushCount > 0 ? 'ok' : null)
         );
         const pk = String(snap.public_key_hex || '');
         document.getElementById('pubkey-short').textContent =
           pk ? 'Ed25519 Key: ' + pk.slice(0, 16) + '...' : '';
       }
 
-      function renderOverview(snap) {
+      function renderOverview(ext) {
+        const snap = ext.snapshot;
         const container = document.getElementById('view-overview');
         const forks = snap.active_forks || [];
         const runs = snap.recent_runs || [];
         const incidents = snap.recent_incidents || [];
         const jobs = snap.queued_jobs || [];
+        const alarms = ext.active_alarms || [];
 
         const kpis = el('div', { className: 'kpi-grid' }, [
           el('div', { className: 'card' }, [
@@ -583,6 +894,10 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
           el('div', { className: 'card' }, [
             el('div', { className: 'kpi-label', text: 'Incidents' }),
             el('div', { className: 'kpi-value', text: incidents.length })
+          ]),
+          el('div', { className: 'card' }, [
+            el('div', { className: 'kpi-label', text: 'Active Alarms' }),
+            el('div', { className: 'kpi-value', text: alarms.length })
           ]),
           el('div', { className: 'card' }, [
             el('div', { className: 'kpi-label', text: 'Queued Jobs' }),
@@ -634,10 +949,19 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         );
       }
 
-      function renderForks(snap) {
+      function renderForks(ext) {
+        const snap = ext.snapshot;
         const container = document.getElementById('view-forks');
         const rows = (snap.active_forks || []).map(function (f) {
           const sealed = Boolean(f.network_sealed);
+          const destroyBtn = el('button', {
+            type: 'button',
+            className: 'btn-danger',
+            text: 'Destroy'
+          });
+          destroyBtn.addEventListener('click', function () {
+            postAction('/api/actions/destroy-fork', { fork_id: f.fork_id }).catch(function () {});
+          });
           return el('tr', null, [
             el('td', { className: 'mono', text: f.fork_id }),
             el('td', null, [badge(formatBackend(f.backend_used), null)]),
@@ -649,19 +973,21 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
             el('td', null, [
               badge(sealed ? 'Network Sealed' : 'Unsealed', sealed ? 'ok' : 'err')
             ]),
-            el('td', { className: 'mono', text: f.db_port ? String(f.db_port) : '-' })
+            el('td', { className: 'mono', text: f.db_port ? String(f.db_port) : '-' }),
+            el('td', null, [destroyBtn])
           ]);
         });
         container.replaceChildren(
           buildTable(
-            ['Fork ID', 'CoW Backend', 'Duration', 'Physical Delta vs Logical', 'Isolation', 'DB Port'],
+            ['Fork ID', 'CoW Backend', 'Duration', 'Physical Delta vs Logical', 'Isolation', 'DB Port', 'Actions'],
             rows,
             'No active CoW forks.'
           )
         );
       }
 
-      function renderRuns(snap) {
+      function renderRuns(ext) {
+        const snap = ext.snapshot;
         const container = document.getElementById('view-runs');
         const rows = (snap.recent_runs || []).map(function (r) {
           const repoPr = r.pr_number ? r.repo + '#' + r.pr_number : r.repo;
@@ -686,7 +1012,8 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         );
       }
 
-      function renderIncidents(snap) {
+      function renderIncidents(ext) {
+        const snap = ext.snapshot;
         const container = document.getElementById('view-incidents');
         const rows = (snap.recent_incidents || []).map(function (inc) {
           const alertObj = inc.alert || {};
@@ -714,7 +1041,127 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         );
       }
 
-      function renderReceipts(snap) {
+      function renderAlarmsAndDashboards(ext) {
+        const container = document.getElementById('view-alarms');
+        const alarms = ext.active_alarms || [];
+        const dashboards = ext.dashboards || [];
+
+        const alarmRows = alarms.map(function (a) {
+          const stateStr = String(a.state || 'firing');
+          const stateTone = stateStr === 'firing' ? 'err' : (stateStr === 'acknowledged' ? 'warn' : 'ok');
+          const actionCell = stateStr === 'firing'
+            ? (function () {
+                const btn = el('button', { type: 'button', className: 'btn-danger', text: 'Acknowledge' });
+                btn.addEventListener('click', function () {
+                  postAction('/api/actions/ack-alarm', {
+                    alarm_id: a.alarm_id,
+                    actor: currentActor()
+                  }).catch(function () {});
+                });
+                return btn;
+              })()
+            : el('span', { className: 'mono', text: a.acknowledged_by || '-' });
+
+          return el('tr', null, [
+            el('td', { className: 'mono', text: a.alarm_id }),
+            el('td', { className: 'mono', text: a.service }),
+            el('td', null, [badge(String(a.severity || 'high').toUpperCase(), riskTone(a.severity))]),
+            el('td', null, [badge(stateStr.toUpperCase(), stateTone)]),
+            el('td', { text: a.title }),
+            el('td', {
+              className: 'mono',
+              text: (Number(a.error_rate || 0) * 100).toFixed(2) + '% / ' + Number(a.p99_ms || 0).toFixed(1) + 'ms'
+            }),
+            el('td', null, [actionCell])
+          ]);
+        });
+
+        const dashRows = dashboards.map(function (d) {
+          const meta = d.metadata || {};
+          const spec = d.spec || {};
+          const disp = spec.display || {};
+          const panelCount = spec.panels ? Object.keys(spec.panels).length : 0;
+          return el('tr', null, [
+            el('td', { className: 'mono', text: meta.name || '-' }),
+            el('td', { className: 'mono', text: meta.project || '-' }),
+            el('td', { text: disp.name || '-' }),
+            el('td', { className: 'mono', text: String(panelCount) }),
+            el('td', { className: 'mono', text: spec.duration || '1h' })
+          ]);
+        });
+
+        container.replaceChildren(
+          el('h2', { className: 'section-title', text: 'Active SLO Alarms' }),
+          buildTable(
+            ['Alarm ID', 'Service', 'Severity', 'State', 'Title', 'Error Rate / p99', 'Ack / Owner'],
+            alarmRows,
+            'No active SLO alarms.'
+          ),
+          el('h2', { className: 'section-title', text: 'Generated Perses Observability Dashboards' }),
+          buildTable(
+            ['Dashboard Name', 'Project', 'Display Title', 'Panels', 'Window'],
+            dashRows,
+            'No generated Perses dashboards.'
+          )
+        );
+      }
+
+      function renderChangelogAndApprovals(ext) {
+        const container = document.getElementById('view-changelog');
+        const entries = ext.changelog || [];
+
+        const repoIn = el('input', { type: 'text', placeholder: 'acme/service', value: 'acme/service', 'aria-label': 'Repository' });
+        const prIn = el('input', { type: 'number', placeholder: '42', value: '42', 'aria-label': 'PR Number' });
+        const shaIn = el('input', { type: 'text', placeholder: 'Commit SHA', value: 'HEAD', 'aria-label': 'Commit SHA' });
+
+        const approveBtn = el('button', { type: 'button', className: 'btn-ok', text: 'Approve PR' });
+        const rejectBtn = el('button', { type: 'button', className: 'btn-danger', text: 'Reject PR' });
+
+        function submitDecision(approvedFlag) {
+          postAction('/api/actions/approve-pr', {
+            repo: repoIn.value.trim(),
+            pr_number: Number(prIn.value || 0),
+            commit_sha: shaIn.value.trim(),
+            actor: currentActor(),
+            approved: approvedFlag
+          }).catch(function () {});
+        }
+
+        approveBtn.addEventListener('click', function () { submitDecision(true); });
+        rejectBtn.addEventListener('click', function () { submitDecision(false); });
+
+        const approvalCard = el('div', { className: 'card', style: 'margin-bottom:1.25rem;' }, [
+          el('h2', { className: 'section-title', text: 'Record Distinct Human PR Approval / Rejection' }),
+          el('div', { className: 'form-grid' }, [repoIn, prIn, shaIn]),
+          el('div', { className: 'controls' }, [approveBtn, rejectBtn])
+        ]);
+
+        const rows = entries.map(function (c) {
+          const repoPr = c.pr_number ? c.repo + '#' + c.pr_number : c.repo;
+          return el('tr', null, [
+            el('td', { className: 'mono', text: c.entry_id }),
+            el('td', { className: 'mono', text: repoPr }),
+            el('td', { className: 'mono', text: String(c.commit_sha || '').slice(0, 12) }),
+            el('td', { text: c.what_changed }),
+            el('td', null, [badge(c.ai_council_passed ? 'COUNCIL PASS' : 'COUNCIL BLOCK', c.ai_council_passed ? 'ok' : 'err')]),
+            el('td', { className: 'mono', text: String(c.approved_by || '-') + ' (' + String(c.approval_source || '-') + ')' }),
+            el('td', null, [badge(String(c.gate_action || ''), actionTone(c.gate_action))])
+          ]);
+        });
+
+        container.replaceChildren(
+          approvalCard,
+          el('h2', { className: 'section-title', text: 'Ed25519-Signed Change Log' }),
+          buildTable(
+            ['Entry ID', 'Repo / PR', 'Commit', 'What Changed', 'AI Council', 'Approved By', 'Gate Action'],
+            rows,
+            'No signed change-log entries.'
+          )
+        );
+      }
+
+      function renderReceipts(ext) {
+        const snap = ext.snapshot;
         const container = document.getElementById('view-receipts');
         const rows = (snap.recent_receipts || []).map(function (rcpt) {
           const controls = Array.isArray(rcpt.compliance_controls) ? rcpt.compliance_controls : [];
@@ -739,13 +1186,16 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         );
       }
 
-      function renderAll(snap) {
-        renderHeader(snap);
-        renderOverview(snap);
-        renderForks(snap);
-        renderRuns(snap);
-        renderIncidents(snap);
-        renderReceipts(snap);
+      function renderAll(ext) {
+        renderActiveAlarmBanner(ext.active_alarms || []);
+        renderHeader(ext);
+        renderOverview(ext);
+        renderForks(ext);
+        renderRuns(ext);
+        renderIncidents(ext);
+        renderAlarmsAndDashboards(ext);
+        renderChangelogAndApprovals(ext);
+        renderReceipts(ext);
       }
 
       function switchTab(tabName) {
@@ -755,7 +1205,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
           const isMatch = btn.getAttribute('data-tab') === tabName;
           btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
         });
-        ['overview', 'forks', 'runs', 'incidents', 'receipts'].forEach(function (name) {
+        ALL_TABS.forEach(function (name) {
           const panel = document.getElementById('view-' + name);
           if (panel) {
             panel.hidden = name !== tabName;
@@ -766,18 +1216,38 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       async function refreshSnapshot() {
         const statusEl = document.getElementById('conn-status');
         try {
-          const res = await fetch('/api/snapshot', { cache: 'no-store' });
-          if (!res.ok) {
-            throw new Error('HTTP ' + res.status);
+          let res = await fetch('/api/extended-snapshot', {
+            cache: 'no-store',
+            headers: authHeaders()
+          });
+          if (res.status === 404) {
+            res = await fetch('/api/snapshot', {
+              cache: 'no-store',
+              headers: authHeaders()
+            });
+            if (!res.ok) {
+              throw new Error('HTTP ' + res.status);
+            }
+            const baseSnap = await res.json();
+            latestExtended = {
+              snapshot: baseSnap,
+              active_alarms: [],
+              dashboards: [],
+              changelog: [],
+              push_subscriptions_count: 0
+            };
+          } else {
+            if (!res.ok) {
+              throw new Error('HTTP ' + res.status);
+            }
+            latestExtended = await res.json();
           }
-          const data = await res.json();
-          latestSnapshot = data;
-          renderAll(data);
+          renderAll(latestExtended);
           statusEl.textContent = 'Live snapshot synced at ' + new Date().toISOString();
         } catch (err) {
           statusEl.textContent = 'Offline / snapshot refresh error: ' + String(err.message || err);
-          if (latestSnapshot) {
-            renderAll(latestSnapshot);
+          if (latestExtended) {
+            renderAll(latestExtended);
           }
         }
       }
@@ -802,6 +1272,14 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 
       document.getElementById('refresh-btn').addEventListener('click', function () {
         refreshSnapshot();
+      });
+
+      document.getElementById('push-subscribe-btn').addEventListener('click', function () {
+        postAction('/api/push/subscribe', {
+          endpoint: 'local-pwa-push://' + currentActor(),
+          p256dh: 'local-p256dh-key',
+          auth: 'local-auth-secret'
+        }).catch(function () {});
       });
 
       document.getElementById('poll-select').addEventListener('change', function () {
@@ -942,6 +1420,101 @@ pub async fn start_ui_server(
     })
 }
 
+/// Starts the full interactive air-gapped Makefast Web Console + PWA server bound to `bind_addr`.
+///
+/// Serves all static PWA shell assets plus:
+/// - `GET /api/snapshot` & `GET /api/extended-snapshot`
+/// - `POST /api/actions/ack-alarm`
+/// - `POST /api/actions/approve-pr`
+/// - `POST /api/actions/destroy-fork`
+/// - `POST /api/push/subscribe`
+///
+/// Enforces loopback `Origin` CSRF validation, optional constant-time `Authorization: Bearer`
+/// authentication, and a `16 MiB` body cap on all `POST /api/*` routes.
+pub async fn start_interactive_ui_server(
+    bind_addr: SocketAddr,
+    handler: Arc<dyn InteractiveConsoleHandler>,
+    required_bearer_token: Option<String>,
+) -> Result<UiServerHandle, UiError> {
+    let listener = TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+
+    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
+    let push_registry = PushSubscriptionRegistry::new();
+    let expected_token: Option<Arc<str>> = required_bearer_token.map(Arc::from);
+
+    let join_handle = tokio::spawn(async move {
+        let mut conn_tasks = JoinSet::new();
+
+        loop {
+            tokio::select! {
+                _ = &mut shutdown_rx => {
+                    let _ = conn_shutdown_tx.send(true);
+                    break;
+                }
+                accept_res = listener.accept() => {
+                    let Ok((stream, _peer)) = accept_res else {
+                        continue;
+                    };
+                    let _ = stream.set_nodelay(true);
+                    let io = TokioIo::new(stream);
+                    let handler = Arc::clone(&handler);
+                    let push_registry = push_registry.clone();
+                    let expected_token = expected_token.clone();
+                    let mut watch_rx = conn_shutdown_rx.clone();
+
+                    conn_tasks.spawn(async move {
+                        let svc = service_fn(move |req: Request<Incoming>| {
+                            let handler = Arc::clone(&handler);
+                            let push_registry = push_registry.clone();
+                            let expected_token = expected_token.clone();
+                            async move {
+                                Ok::<_, Infallible>(
+                                    handle_interactive_ui_request(
+                                        handler,
+                                        push_registry,
+                                        expected_token,
+                                        req,
+                                    )
+                                    .await,
+                                )
+                            }
+                        });
+
+                        let conn = http1::Builder::new().serve_connection(io, svc);
+                        tokio::pin!(conn);
+
+                        loop {
+                            tokio::select! {
+                                res = conn.as_mut() => {
+                                    let _ = res;
+                                    break;
+                                }
+                                changed = watch_rx.changed() => {
+                                    if changed.is_err() || *watch_rx.borrow() {
+                                        conn.as_mut().graceful_shutdown();
+                                        let _ = conn.as_mut().await;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+
+        while conn_tasks.join_next().await.is_some() {}
+    });
+
+    Ok(UiServerHandle {
+        local_addr,
+        shutdown_tx: Some(shutdown_tx),
+        join_handle: Some(join_handle),
+    })
+}
+
 async fn handle_ui_request(
     provider: SnapshotProvider,
     req: Request<Incoming>,
@@ -957,47 +1530,16 @@ async fn handle_ui_request(
             | "/sw.js"
             | "/icon.svg"
             | "/healthz"
-            | "/api/snapshot" => Response::builder()
-                .status(StatusCode::METHOD_NOT_ALLOWED)
-                .header(header::ALLOW, "GET")
-                .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-                .body(Full::new(Bytes::new()))
-                .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()))),
-            _ => build_response(
-                StatusCode::NOT_FOUND,
-                "application/json",
-                "no-store",
-                Bytes::from_static(br#"{"error":"not found"}"#),
-            ),
+            | "/api/snapshot" => method_not_allowed_response("GET"),
+            _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
         };
     }
 
+    if let Some(static_resp) = try_serve_static_asset(&path) {
+        return static_resp;
+    }
+
     match path.as_str() {
-        "/" | "/index.html" => build_response(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
-            "no-cache",
-            Bytes::from_static(INDEX_HTML.as_bytes()),
-        ),
-        "/manifest.webmanifest" => build_response(
-            StatusCode::OK,
-            "application/manifest+json; charset=utf-8",
-            "no-cache",
-            Bytes::from_static(MANIFEST_JSON.as_bytes()),
-        ),
-        "/sw.js" => build_response(
-            StatusCode::OK,
-            "text/javascript; charset=utf-8",
-            "no-cache",
-            Bytes::from_static(SERVICE_WORKER_JS.as_bytes()),
-        ),
-        "/icon.svg" => build_response(
-            StatusCode::OK,
-            "image/svg+xml; charset=utf-8",
-            "public, max-age=3600",
-            Bytes::from_static(ICON_SVG.as_bytes()),
-        ),
         "/healthz" => build_response(
             StatusCode::OK,
             "application/json",
@@ -1013,56 +1555,423 @@ async fn handle_ui_request(
         "/api/snapshot" => {
             let snap_res = tokio::task::spawn_blocking(move || provider()).await;
             match snap_res {
-                Ok(Ok(snapshot)) => match serde_json::to_vec(&snapshot) {
-                    Ok(bytes) => build_response(
-                        StatusCode::OK,
-                        "application/json",
-                        "no-store",
-                        Bytes::from(bytes),
-                    ),
-                    Err(err) => build_response(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "application/json",
-                        "no-store",
-                        Bytes::from(
-                            json!({
-                                "error": format!("snapshot serialization error: {err}")
-                            })
-                            .to_string(),
-                        ),
-                    ),
-                },
-                Ok(Err(err)) => build_response(
+                Ok(Ok(snapshot)) => serialize_json_response(&snapshot),
+                Ok(Err(err)) => {
+                    json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => json_error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "application/json",
-                    "no-store",
-                    Bytes::from(
-                        json!({
-                            "error": err.to_string()
-                        })
-                        .to_string(),
-                    ),
-                ),
-                Err(join_err) => build_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "application/json",
-                    "no-store",
-                    Bytes::from(
-                        json!({
-                            "error": format!("snapshot task panicked: {join_err}")
-                        })
-                        .to_string(),
-                    ),
+                    format!("snapshot task panicked: {join_err}"),
                 ),
             }
         }
-        _ => build_response(
-            StatusCode::NOT_FOUND,
+        _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+async fn handle_interactive_ui_request(
+    handler: Arc<dyn InteractiveConsoleHandler>,
+    push_registry: PushSubscriptionRegistry,
+    expected_token: Option<Arc<str>>,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+
+    if method == Method::GET {
+        if let Some(static_resp) = try_serve_static_asset(&path) {
+            return static_resp;
+        }
+        if path == "/healthz" {
+            return build_response(
+                StatusCode::OK,
+                "application/json",
+                "no-store",
+                Bytes::from(
+                    json!({
+                        "status": "ok",
+                        "service": "makefast-ui",
+                        "interactive": true
+                    })
+                    .to_string(),
+                ),
+            );
+        }
+    }
+
+    match (method, path.as_str()) {
+        (Method::GET, "/api/snapshot") => {
+            if !verify_bearer_header(expected_token.as_deref(), req.headers().get(header::AUTHORIZATION)) {
+                return json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                );
+            }
+            let res = tokio::task::spawn_blocking(move || handler.extended_snapshot()).await;
+            match res {
+                Ok(Ok(ext)) => serialize_json_response(&ext.snapshot),
+                Ok(Err(err)) => {
+                    json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("snapshot task panicked: {join_err}"),
+                ),
+            }
+        }
+        (Method::GET, "/api/extended-snapshot") => {
+            if !verify_bearer_header(expected_token.as_deref(), req.headers().get(header::AUTHORIZATION)) {
+                return json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                );
+            }
+            let sub_count = push_registry.len();
+            let res = tokio::task::spawn_blocking(move || handler.extended_snapshot()).await;
+            match res {
+                Ok(Ok(mut ext)) => {
+                    ext.push_subscriptions_count = ext.push_subscriptions_count.max(sub_count);
+                    serialize_json_response(&ext)
+                }
+                Ok(Err(err)) => {
+                    json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("extended snapshot task panicked: {join_err}"),
+                ),
+            }
+        }
+        (
+            Method::POST,
+            "/api/actions/ack-alarm"
+            | "/api/actions/approve-pr"
+            | "/api/actions/destroy-fork"
+            | "/api/push/subscribe",
+        ) => {
+            if let Some(origin_val) = req.headers().get(header::ORIGIN) {
+                let origin_ok = origin_val.to_str().is_ok_and(is_allowed_loopback_origin);
+                if !origin_ok {
+                    return json_error_response(
+                        StatusCode::FORBIDDEN,
+                        "forbidden cross-origin console request",
+                    );
+                }
+            }
+
+            if !verify_bearer_header(expected_token.as_deref(), req.headers().get(header::AUTHORIZATION)) {
+                return json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                );
+            }
+
+            let body_bytes = match read_limited_ui_body(req.into_body()).await {
+                Ok(b) => b,
+                Err(resp) => return resp,
+            };
+
+            match path.as_str() {
+                "/api/actions/ack-alarm" => {
+                    let parsed: AckAlarmRequest = match serde_json::from_slice(&body_bytes) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return json_error_response(
+                                StatusCode::BAD_REQUEST,
+                                format!("invalid ack-alarm JSON: {e}"),
+                            );
+                        }
+                    };
+                    if parsed.alarm_id.trim().is_empty() || parsed.actor.trim().is_empty() {
+                        return json_error_response(
+                            StatusCode::BAD_REQUEST,
+                            "alarm_id and actor must not be empty",
+                        );
+                    }
+                    let res = tokio::task::spawn_blocking(move || handler.ack_alarm(parsed)).await;
+                    match res {
+                        Ok(Ok(alarm)) => serialize_json_response(&json!({
+                            "acknowledged": true,
+                            "alarm": alarm,
+                        })),
+                        Ok(Err(err)) => {
+                            json_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                        Err(join_err) => json_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("ack-alarm task panicked: {join_err}"),
+                        ),
+                    }
+                }
+                "/api/actions/approve-pr" => {
+                    let parsed: ApprovePrRequest = match serde_json::from_slice(&body_bytes) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return json_error_response(
+                                StatusCode::BAD_REQUEST,
+                                format!("invalid approve-pr JSON: {e}"),
+                            );
+                        }
+                    };
+                    if parsed.repo.trim().is_empty()
+                        || parsed.commit_sha.trim().is_empty()
+                        || parsed.actor.trim().is_empty()
+                    {
+                        return json_error_response(
+                            StatusCode::BAD_REQUEST,
+                            "repo, commit_sha, and actor must not be empty",
+                        );
+                    }
+                    let meta_repo = parsed.repo.clone();
+                    let meta_pr = parsed.pr_number;
+                    let meta_sha = parsed.commit_sha.clone();
+                    let meta_actor = parsed.actor.clone();
+                    let meta_approved = parsed.approved;
+                    let res =
+                        tokio::task::spawn_blocking(move || handler.approve_pr(parsed)).await;
+                    match res {
+                        Ok(Ok(detail)) => serialize_json_response(&json!({
+                            "recorded": true,
+                            "repo": meta_repo,
+                            "pr_number": meta_pr,
+                            "commit_sha": meta_sha,
+                            "actor": meta_actor,
+                            "approved": meta_approved,
+                            "detail": detail,
+                        })),
+                        Ok(Err(err)) => {
+                            json_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                        Err(join_err) => json_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("approve-pr task panicked: {join_err}"),
+                        ),
+                    }
+                }
+                "/api/actions/destroy-fork" => {
+                    let parsed: DestroyForkRequest = match serde_json::from_slice(&body_bytes) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return json_error_response(
+                                StatusCode::BAD_REQUEST,
+                                format!("invalid destroy-fork JSON: {e}"),
+                            );
+                        }
+                    };
+                    if parsed.fork_id.trim().is_empty() {
+                        return json_error_response(
+                            StatusCode::BAD_REQUEST,
+                            "fork_id must not be empty",
+                        );
+                    }
+                    let fork_id = parsed.fork_id.clone();
+                    let res =
+                        tokio::task::spawn_blocking(move || handler.destroy_fork(parsed)).await;
+                    match res {
+                        Ok(Ok(removed)) => serialize_json_response(&json!({
+                            "fork_id": fork_id,
+                            "removed": removed,
+                        })),
+                        Ok(Err(err)) => {
+                            json_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                        Err(join_err) => json_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("destroy-fork task panicked: {join_err}"),
+                        ),
+                    }
+                }
+                "/api/push/subscribe" => {
+                    let parsed: PushSubscriptionRequest = match serde_json::from_slice(&body_bytes)
+                    {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return json_error_response(
+                                StatusCode::BAD_REQUEST,
+                                format!("invalid push subscription JSON: {e}"),
+                            );
+                        }
+                    };
+                    if parsed.endpoint.trim().is_empty()
+                        || parsed.p256dh.trim().is_empty()
+                        || parsed.auth.trim().is_empty()
+                    {
+                        return json_error_response(
+                            StatusCode::BAD_REQUEST,
+                            "endpoint, p256dh, and auth must not be empty",
+                        );
+                    }
+                    let count = push_registry.upsert(parsed.clone());
+                    let res = tokio::task::spawn_blocking(move || {
+                        handler.register_push_subscription(parsed)
+                    })
+                    .await;
+                    match res {
+                        Ok(Ok(())) => serialize_json_response(&json!({
+                            "subscribed": true,
+                            "push_subscriptions_count": count,
+                        })),
+                        Ok(Err(err)) => {
+                            json_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                        Err(join_err) => json_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("push subscribe task panicked: {join_err}"),
+                        ),
+                    }
+                }
+                _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
+            }
+        }
+        (
+            _,
+            "/"
+            | "/index.html"
+            | "/manifest.webmanifest"
+            | "/sw.js"
+            | "/icon.svg"
+            | "/healthz"
+            | "/api/snapshot"
+            | "/api/extended-snapshot",
+        ) => method_not_allowed_response("GET"),
+        (
+            _,
+            "/api/actions/ack-alarm"
+            | "/api/actions/approve-pr"
+            | "/api/actions/destroy-fork"
+            | "/api/push/subscribe",
+        ) => method_not_allowed_response("POST"),
+        _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+fn try_serve_static_asset(path: &str) -> Option<Response<Full<Bytes>>> {
+    match path {
+        "/" | "/index.html" => Some(build_response(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            "no-cache",
+            Bytes::from_static(INDEX_HTML.as_bytes()),
+        )),
+        "/manifest.webmanifest" => Some(build_response(
+            StatusCode::OK,
+            "application/manifest+json; charset=utf-8",
+            "no-cache",
+            Bytes::from_static(MANIFEST_JSON.as_bytes()),
+        )),
+        "/sw.js" => Some(build_response(
+            StatusCode::OK,
+            "text/javascript; charset=utf-8",
+            "no-cache",
+            Bytes::from_static(SERVICE_WORKER_JS.as_bytes()),
+        )),
+        "/icon.svg" => Some(build_response(
+            StatusCode::OK,
+            "image/svg+xml; charset=utf-8",
+            "public, max-age=3600",
+            Bytes::from_static(ICON_SVG.as_bytes()),
+        )),
+        _ => None,
+    }
+}
+
+fn is_allowed_loopback_origin(origin: &str) -> bool {
+    let trimmed = origin.trim().to_ascii_lowercase();
+    let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    host_port == "localhost"
+        || host_port.starts_with("localhost:")
+        || host_port == "127.0.0.1"
+        || host_port.starts_with("127.0.0.1:")
+        || host_port == "[::1]"
+        || host_port.starts_with("[::1]:")
+}
+
+fn verify_bearer_header(
+    expected_token: Option<&str>,
+    auth_header: Option<&header::HeaderValue>,
+) -> bool {
+    let Some(expected) = expected_token else {
+        return true;
+    };
+
+    let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+
+    let trimmed = raw_header.trim();
+    let Some(provided) = trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+        .map(str::trim)
+    else {
+        return false;
+    };
+
+    let expected_digest = Sha256::digest(expected.as_bytes());
+    let provided_digest = Sha256::digest(provided.as_bytes());
+
+    let digest_eq = expected_digest.as_slice().ct_eq(provided_digest.as_slice());
+    let len_eq = expected.len().ct_eq(&provided.len());
+    bool::from(digest_eq & len_eq)
+}
+
+async fn read_limited_ui_body(body: Incoming) -> Result<Bytes, Response<Full<Bytes>>> {
+    match Limited::new(body, MAX_UI_POST_BODY_BYTES).collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(err) => {
+            if err.downcast_ref::<LengthLimitError>().is_some() {
+                Err(json_error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("request body exceeds {MAX_UI_POST_BODY_BYTES} byte limit"),
+                ))
+            } else {
+                Err(json_error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!("failed to read HTTP request body: {err}"),
+                ))
+            }
+        }
+    }
+}
+
+fn serialize_json_response<T: Serialize>(payload: &T) -> Response<Full<Bytes>> {
+    match serde_json::to_vec(payload) {
+        Ok(bytes) => build_response(
+            StatusCode::OK,
             "application/json",
             "no-store",
-            Bytes::from_static(br#"{"error":"not found"}"#),
+            Bytes::from(bytes),
+        ),
+        Err(err) => json_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("serialization error: {err}"),
         ),
     }
+}
+
+fn json_error_response(status: StatusCode, message: impl Into<String>) -> Response<Full<Bytes>> {
+    build_response(
+        status,
+        "application/json",
+        "no-store",
+        Bytes::from(json!({ "error": message.into() }).to_string()),
+    )
+}
+
+fn method_not_allowed_response(allow: &'static str) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(StatusCode::METHOD_NOT_ALLOWED)
+        .header(header::ALLOW, allow)
+        .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Full::new(Bytes::new()))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
 }
 
 fn build_response(

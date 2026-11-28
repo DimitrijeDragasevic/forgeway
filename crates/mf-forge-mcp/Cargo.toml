@@ -5,8 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+mf-drift.workspace = true
 mf-gate.workspace = true
 mf-protocol.workspace = true
+mf-rollout.workspace = true
+mf-telemetry.workspace = true
 bytes.workspace = true
 hex.workspace = true
 hmac.workspace = true
