@@ -17,8 +17,10 @@ use mf_drift::{
     audit_catalogue_entries, builtin_stack_catalogue, detect_drift_and_generate_imports,
     evaluate_policies, parse_cloud_inventory_json, PolicyRule,
 };
-use mf_forge_mcp::McpServer;
-use mf_gate::{lint_migrations_dir, lint_sql_migrations};
+use mf_forge_mcp::{
+    parse_slack_interaction_payload, verify_slack_signature, McpServer, PrApprovalRecord,
+};
+use mf_gate::{lint_migrations_dir, lint_sql_migrations, SignedChangeLogEntry};
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
     now_utc_rfc3339, AgentSandboxBackend, AlertSource, ApprovalMode, CanaryDecisionKind,
@@ -296,6 +298,25 @@ enum Commands {
         bind: SocketAddr,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+    },
+
+    /// Inspect or verify Ed25519-signed Makefast Change Log entries.
+    Changelog {
+        #[command(subcommand)]
+        action: Box<ChangelogCommands>,
+    },
+
+    /// Verify a Slack `v0` HMAC interactive callback and record PR human approval/rejection.
+    SlackApprove {
+        payload_path: PathBuf,
+        #[arg(long)]
+        secret: String,
+        #[arg(long)]
+        timestamp: String,
+        #[arg(long)]
+        signature: String,
+        #[arg(long, default_value_t = 300)]
+        max_skew_secs: i64,
     },
 
     /// Show active forks, recent proof verdicts, incidents, queued jobs, and Ed25519 pubkey.
@@ -577,6 +598,21 @@ enum AlarmCommands {
     /// Resolve an open alarm manually.
     Resolve {
         alarm_id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ChangelogCommands {
+    /// List recent signed Change Log entries.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Cryptographically verify a serialized `SignedChangeLogEntry` JSON file.
+    Verify {
+        entry_path: PathBuf,
+        #[arg(long)]
+        pubkey: Option<String>,
     },
 }
 
@@ -1736,6 +1772,93 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             );
             tokio::signal::ctrl_c().await?;
             handle.shutdown().await;
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Changelog { action } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            match *action {
+                ChangelogCommands::List { limit } => {
+                    let entries = engine.store().list_changelog_entries(limit)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&entries)?);
+                    } else if entries.is_empty() {
+                        println!("No signed change-log entries.");
+                    } else {
+                        for e in entries {
+                            println!(
+                                "{}  {:?}  {}  approved_by={} ({})",
+                                e.entry_id, e.gate_action, e.repo, e.approved_by, e.approval_source
+                            );
+                        }
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                ChangelogCommands::Verify { entry_path, pubkey } => {
+                    let raw = fs::read_to_string(entry_path)?;
+                    let entry: SignedChangeLogEntry = serde_json::from_str(&raw)?;
+                    let key_hex = pubkey.unwrap_or_else(|| engine.public_key_hex());
+                    let valid = engine.changelog_verify(&entry, &key_hex)?;
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "entry_id": entry.entry_id,
+                                "verified": valid,
+                            }))?
+                        );
+                    } else if valid {
+                        println!("VERIFIED changelog entry `{}`", entry.entry_id);
+                    } else {
+                        println!("INVALID changelog entry `{}`", entry.entry_id);
+                    }
+                    Ok(if valid {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(2)
+                    })
+                }
+            }
+        }
+
+        Commands::SlackApprove {
+            payload_path,
+            secret,
+            timestamp,
+            signature,
+            max_skew_secs,
+        } => {
+            let raw_body = fs::read(payload_path)?;
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if !verify_slack_signature(
+                secret.as_bytes(),
+                &timestamp,
+                &signature,
+                &raw_body,
+                now_secs,
+                max_skew_secs,
+            ) {
+                anyhow::bail!("invalid or expired X-Slack-Signature");
+            }
+            let decision = parse_slack_interaction_payload(&raw_body)?;
+            let record = PrApprovalRecord::from_slack_decision(&decision);
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            engine.store().record_pr_approval(&record)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&record)?);
+            } else {
+                println!(
+                    "Recorded Slack PR #{} decision (approved={}) by `{}` for `{}` ({})",
+                    record.pr_number,
+                    record.approved,
+                    record.actor_handle,
+                    record.repo,
+                    record.commit_sha
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
 

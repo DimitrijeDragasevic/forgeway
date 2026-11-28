@@ -912,6 +912,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "chrono",
  "clap",
  "futures-util",
  "hex",
@@ -997,14 +998,19 @@ name = "mf-forge-mcp"
 version = "1.0.0"
 dependencies = [
  "bytes",
+ "hex",
+ "hmac",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "mf-gate",
  "mf-protocol",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "tempfile",
  "thiserror",
  "tokio",
