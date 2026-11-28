@@ -20,14 +20,17 @@ use mf_drift::{
 use mf_forge_mcp::{
     parse_slack_interaction_payload, verify_slack_signature, McpServer, PrApprovalRecord,
 };
-use mf_gate::{lint_migrations_dir, lint_sql_migrations, SignedChangeLogEntry};
+use mf_gate::{
+    evaluate_migration_governance, generate_ghost_command_plan, generate_pgroll_migration_plan,
+    lint_migrations_dir, lint_sql_migrations, SignedChangeLogEntry,
+};
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
     now_utc_rfc3339, AgentSandboxBackend, AlertSource, ApprovalMode, CanaryDecisionKind,
     CloudProvider, DbLockProof, ForkSpec, GateAction, GoldenSnapshotEntry, IncidentReproStatus,
     MakefastOperations, ProofBundleInput, SignedAuditReceipt, StorageBackendPreference,
 };
-use mf_replay::{load_corpus, run_trifork_proof_live};
+use mf_replay::{load_corpus, prove_sqlite_migrations_under_replay, run_trifork_proof_live};
 use mf_rollout::{
     evaluate_canary_slo, ingest_focus_1_2_csv, select_impacted_tests, start_slo_webhook_server,
     CanaryTelemetryWindow, SpeculativeMergeQueue,
@@ -177,6 +180,17 @@ enum Commands {
 
     /// Lint PostgreSQL SQL migration file(s) for zero-downtime lock hazards.
     SqlLint { path: PathBuf },
+
+    /// Evaluate expand-contract migration governance and synthesize `pgroll` / `gh-ost` plans.
+    MigrationGov {
+        path: PathBuf,
+        #[arg(long)]
+        pgroll_out: Option<PathBuf>,
+        #[arg(long)]
+        ghost_table: Option<String>,
+        #[arg(long)]
+        ghost_alter: Option<String>,
+    },
 
     /// Run Tri-Fork replay / bundle evaluation, sign a DSSE SOC 2 receipt, and render PR proof.
     Prove(Box<ProveArgs>),
@@ -339,6 +353,10 @@ struct ProveArgs {
     plan: Option<PathBuf>,
     #[arg(long)]
     migrations: Option<PathBuf>,
+    #[arg(long)]
+    live_db: Option<PathBuf>,
+    #[arg(long, value_delimiter = ';')]
+    workload_query: Vec<String>,
     #[arg(long)]
     measured_lock_ms: Option<u64>,
     #[arg(long, default_value = "local/repo")]
@@ -820,6 +838,57 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
+        Commands::MigrationGov {
+            path,
+            pgroll_out,
+            ghost_table,
+            ghost_alter,
+        } => {
+            let files = load_sql_files(&path)?;
+            let gov = evaluate_migration_governance(&files);
+            if let Some(out_path) = pgroll_out {
+                if let Some((name, sql)) = files.first() {
+                    let spec = generate_pgroll_migration_plan(name, sql)?;
+                    fs::write(out_path, spec.to_json_pretty()?)?;
+                }
+            }
+            let ghost_plan = match (ghost_table, ghost_alter) {
+                (Some(tbl), Some(alt)) => Some(generate_ghost_command_plan(
+                    "127.0.0.1",
+                    "app",
+                    &tbl,
+                    &alt,
+                    25,
+                )),
+                _ => None,
+            };
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "governance": gov,
+                        "ghost_plan": ghost_plan,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Migration Governance — files: {}, violations: {}, requires_expand_contract: {}, passed: {}",
+                    gov.files_checked,
+                    gov.violations.len(),
+                    gov.requires_expand_contract,
+                    gov.passed
+                );
+                if let Some(gp) = ghost_plan {
+                    println!("  gh-ost: {}", gp.command_line());
+                }
+            }
+            Ok(if gov.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
+        }
+
         Commands::Prove(prove_args) => {
             let ProveArgs {
                 bundle,
@@ -829,6 +898,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 candidate,
                 plan,
                 migrations,
+                live_db,
+                workload_query,
                 measured_lock_ms,
                 repo,
                 pr,
@@ -869,11 +940,36 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
 
             let mut mig_count = 0usize;
+            let mut loaded_mig_files = Vec::new();
             if let Some(mig_path) = migrations {
-                let sql_report = load_sql_lint(&mig_path)?;
+                loaded_mig_files = load_sql_files(&mig_path)?;
+                let sql_report = lint_sql_migrations(&loaded_mig_files);
                 mig_count = sql_report.files_checked;
                 input.sql_lint = Some(sql_report);
             }
+
+            let live_lock_proof = if let Some(ref db_path) = live_db {
+                let res = prove_sqlite_migrations_under_replay(
+                    db_path,
+                    &loaded_mig_files,
+                    &workload_query,
+                    engine.config().fork.max_lock_ms,
+                    4,
+                )
+                .await?;
+                Some(res.db_lock_proof)
+            } else {
+                measured_lock_ms.map(|ms| {
+                    let max_allowed = engine.config().fork.max_lock_ms;
+                    DbLockProof {
+                        migration_files_applied: mig_count,
+                        max_access_exclusive_ms: ms,
+                        max_allowed_lock_ms: max_allowed,
+                        blocked_queries_observed: 0,
+                        passed: ms <= max_allowed,
+                    }
+                })
+            };
 
             if let Some(corpus_path) = corpus {
                 let loaded_corpus = load_corpus(&corpus_path)?;
@@ -883,23 +979,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     base_b.ok_or_else(|| anyhow::anyhow!("--base-b is required with --corpus"))?;
                 let cand = candidate
                     .ok_or_else(|| anyhow::anyhow!("--candidate is required with --corpus"))?;
-                let lock_proof = measured_lock_ms.map(|ms| {
-                    let max_allowed = engine.config().fork.max_lock_ms;
-                    DbLockProof {
-                        migration_files_applied: mig_count,
-                        max_access_exclusive_ms: ms,
-                        max_allowed_lock_ms: max_allowed,
-                        blocked_queries_observed: 0,
-                        passed: ms <= max_allowed,
-                    }
-                });
                 let tri = run_trifork_proof_live(
                     &loaded_corpus,
                     &ba,
                     &bb,
                     &cand,
                     &engine.config().replay,
-                    lock_proof,
+                    live_lock_proof,
                 )
                 .await?;
                 input.tri_fork = Some(tri);
@@ -1894,6 +1980,33 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+fn load_sql_files(path: &Path) -> anyhow::Result<Vec<(String, String)>> {
+    if path.is_dir() {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("sql") && p.is_file() {
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("migration.sql")
+                    .to_string();
+                out.push((name, fs::read_to_string(&p)?));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    } else {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("migration.sql")
+            .to_string();
+        Ok(vec![(name, fs::read_to_string(path)?)])
     }
 }
 

@@ -116,13 +116,18 @@ pub async fn prove_sqlite_migrations_under_replay(
         let barrier = Arc::clone(&start_barrier);
 
         reader_handles.push(tokio::task::spawn_blocking(move || -> Result<(), ReplayError> {
-            let conn = Connection::open_with_flags(
-                &db_path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?;
-            conn.busy_handler(Some(sqlite_reader_busy_callback))?;
+            let open_res = (|| -> Result<Connection, ReplayError> {
+                let conn = Connection::open_with_flags(
+                    &db_path,
+                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?;
+                conn.execute_batch("PRAGMA query_only = ON;")?;
+                conn.busy_handler(Some(sqlite_reader_busy_callback))?;
+                Ok(conn)
+            })();
 
             barrier.wait();
+            let conn = open_res?;
 
             let mut completed_one_pass = false;
             while !stop.load(Ordering::Acquire) || !completed_one_pass {
@@ -171,13 +176,23 @@ pub async fn prove_sqlite_migrations_under_replay(
     let writer_stop = Arc::clone(&stop_flag);
 
     let writer_res = tokio::task::spawn_blocking(move || -> Result<(usize, u64), ReplayError> {
-        let writer_conn = Connection::open_with_flags(
-            &writer_db_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        writer_conn.busy_timeout(Duration::from_secs(5))?;
+        let writer_open_res = (|| -> Result<Connection, ReplayError> {
+            let conn = Connection::open_with_flags(
+                &writer_db_path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            conn.busy_timeout(Duration::from_secs(5))?;
+            Ok(conn)
+        })();
 
         writer_barrier.wait();
+        let writer_conn = match writer_open_res {
+            Ok(c) => c,
+            Err(err) => {
+                writer_stop.store(true, Ordering::Release);
+                return Err(err);
+            }
+        };
 
         let mut statements_executed = 0usize;
         let mut max_exclusive_ms = 0u64;
@@ -219,8 +234,9 @@ pub async fn prove_sqlite_migrations_under_replay(
             let after = snapshot_query_plans(&db_path, &queries)?;
             let conn = Connection::open_with_flags(
                 &db_path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?;
+            conn.execute_batch("PRAGMA query_only = ON;")?;
             let fk_violations = count_foreign_key_violations(&conn)?;
             let integrity_check_ok = check_database_integrity(&conn)?;
             let ok = fk_violations == 0 && integrity_check_ok;
@@ -308,9 +324,10 @@ fn snapshot_query_plans(
 ) -> Result<Vec<QueryPlanSnapshot>, ReplayError> {
     let conn = Connection::open_with_flags(
         db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA query_only = ON;")?;
 
     let mut snapshots = Vec::with_capacity(select_queries.len());
     for query in select_queries {

@@ -15,7 +15,7 @@ use rusqlite::types::{Value, ValueRef};
 use rusqlite::{ params_from_iter, Connection, OpenFlags, TransactionBehavior };
 use serde::{Deserialize, Serialize};
 
-use crate::masker::{ShadowMasker, SEEDED_ADMIN_EMAIL, SEEDED_MEMBER_EMAIL};
+use crate::masker::{is_already_scrubbed, ShadowMasker, SEEDED_ADMIN_EMAIL, SEEDED_MEMBER_EMAIL};
 use crate::postgres::prepare_postgres_fork;
 use crate::storage::{
     clone_directory_cow, compute_delta_bytes_against_parent, write_file_cow_safe,
@@ -381,7 +381,15 @@ pub fn mask_sqlite_file(db_path: &Path, masker: &ShadowMasker) -> Result<Masking
                         let Ok(raw_str) = std::str::from_utf8(raw_bytes) else {
                             continue;
                         };
-                        let (masked, fields, secrets) = masker.mask_str(raw_str);
+                        let (mut masked, fields, mut secrets) = masker.mask_str(raw_str);
+                        if masked == raw_str
+                            && is_sensitive_sqlite_column_name(col_name)
+                            && !raw_str.trim().is_empty()
+                            && !is_already_scrubbed(raw_str.trim())
+                        {
+                            masked = masker.scrub_token(raw_str);
+                            secrets += 1;
+                        }
                         total_fields_masked += fields;
                         total_secrets_scrubbed += secrets;
                         if masked != raw_str {
@@ -991,6 +999,23 @@ fn value_ref_to_owned(val: ValueRef<'_>) -> Value {
         ValueRef::Text(bytes) => Value::Text(String::from_utf8_lossy(bytes).into_owned()),
         ValueRef::Blob(bytes) => Value::Blob(bytes.to_vec()),
     }
+}
+
+fn is_sensitive_sqlite_column_name(col_name: &str) -> bool {
+    let lower = col_name.trim().to_ascii_lowercase();
+    lower == "password"
+        || lower == "passwd"
+        || lower.ends_with("_password")
+        || lower.ends_with("_secret")
+        || lower == "secret"
+        || lower == "api_key"
+        || lower == "apikey"
+        || lower.ends_with("_api_key")
+        || lower == "access_token"
+        || lower == "refresh_token"
+        || lower == "auth_token"
+        || lower == "private_key"
+        || lower == "webhook_secret"
 }
 
 fn append_os_suffix(path: &Path, suffix: &str) -> PathBuf {

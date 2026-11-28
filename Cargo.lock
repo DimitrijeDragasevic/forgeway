@@ -937,6 +937,7 @@ dependencies = [
  "mf-ui",
  "mf-worker",
  "rand 0.8.8",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

@@ -58,7 +58,7 @@ static RE_AWS_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b").expect("valid AWS key regex"));
 
 static RE_STRIPE_LIVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:sk|rk)_live_[A-Za-z0-9]+\b").expect("valid Stripe live key regex")
+    Regex::new(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9_]+\b").expect("valid Stripe key regex")
 });
 
 static RE_GITHUB_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
@@ -376,7 +376,7 @@ impl ShadowMasker {
             .into_owned()
     }
 
-    fn scrub_token(&self, secret: &str) -> String {
+    pub(crate) fn scrub_token(&self, secret: &str) -> String {
         format!("SCRUBBED_{}", self.hmac_hex("secret", secret, 4))
     }
 
@@ -416,7 +416,7 @@ fn is_candidate_text_path(path: &Path) -> bool {
         .any(|candidate| ext.eq_ignore_ascii_case(candidate))
 }
 
-fn is_already_scrubbed(val: &str) -> bool {
+pub(crate) fn is_already_scrubbed(val: &str) -> bool {
     val.starts_with("SCRUBBED_")
 }
 
