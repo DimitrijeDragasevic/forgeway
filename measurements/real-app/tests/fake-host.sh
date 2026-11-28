@@ -1,6 +1,8 @@
 #!/bin/bash
 # Stand-ins for the host tools run.sh calls, for tests/fullrun.sh: limactl (with a fake
-# VM whose files live in a folder), pmset, caffeinate and sleep. tests/fullrun.sh links
+# VM whose files live in a folder), pmset, vm_stat, caffeinate, sleep, and ps, lsof and perl's
+# clock for stage B's census of the host's virtual machines (../lib/vm-census.sh, which
+# also reads limactl list). tests/fullrun.sh links
 # this file under each tool's name; it acts by the name it was called as. A VM command
 # it does not know fails with "not handled", which tests/fullrun.sh looks for.
 #
@@ -12,33 +14,77 @@
 #   FAKE_SLICE      the slice copy (for the "slice changed during the run" scenario)
 #   FAKE_VM         stopped (default), running or absent: the VM before the run
 #   FAKE_LIMA       yq_fail, edit_fail or start_fail
-#   FAKE_SETUP      done (default), needed or fail
+#   FAKE_SETUP      done (default), needed, b_needed: only stage B's setup is needed,
+#                   fail, or fail_b: stage B's setup fails
 #   FAKE_INSTALL    reuse (default): install-needed answers current; needed: it answers
-#                   needed; crash: it fails as a crash would; fail: the install fails
-#   FAKE_NET        close_fail: closing the route fails; open: the route check fails
+#                   needed; crash: it fails as a crash would; fail: the install fails;
+#                   manifest_fail: recording the install's manifest fails
+#   FAKE_NET        close_fail: closing the route fails; open: the route check fails;
+#                   open_refused: net.sh open refuses (subject data found); left_open: the
+#                   route is open until the first close (a run cut off in a window)
 #   FAKE_BUSY       yes: an earlier stage unit is active
+#   FAKE_LEFT       run_folder: an earlier run's folder is in /var/lib/mf/run (its own
+#                   cleanup failed); as appdata.py does, net.sh open refuses while any run's
+#                   folder but its own is there, and as mf.py does, the scrub removes them
 #   FAKE_STAGE      ok (default), failed, planted, word, no_names, no_exit, foreign_exit, stray,
 #                   new_name: the catalog list gains a name the sample's leak-names.txt lacks,
 #                   interrupt: the stage keeps running and run.sh gets a TERM while it waits,
 #                   or interrupt_twice: the same, and a second TERM during the cleanup's scrub,
 #                   or interrupt_hang: the same, and the cleanup's scrub hangs for 60 s
+#   FAKE_MEM        plenty (default): vm_stat counts 16384 MB free or inactive and 147 MB
+#                   speculative; low: 9830 MB and 147 MB; fail: vm_stat fails;
+#                   mb:F:I:S: F MB free, I MB inactive and S MB speculative (1 MB pages)
+#   FAKE_VM_MEM     a running VM's memory in bytes in limactl list (default 12 GiB's); a
+#                   create or edit sets it (12 GiB's when it sets .memory, else 8 GiB's)
 #   FAKE_POWER      ac (default) or battery: power at the start of the run
 #   FAKE_POWER_END  battery: power turns to battery while the stage runs
 #   FAKE_SLEEP      yes: the power log holds a sleep during the stage
 #   FAKE_SAMPLE     failed: machine samples fail; other: another machine runs;
 #                   stopped: samples show the VM stopped
+#   FAKE_CENSUS     quiet (default): the two other virtual machine processes use no CPU;
+#                   busy: they use far more than the limit; new: a third appears once the
+#                   stage starts; unfound: no process holds the running VM's disk; failed:
+#                   ps fails; ended: one other VM ends once the stage starts; slow: once the
+#                   stage starts, each sample's ps takes 10 s (its pid, its sleep's and its
+#                   caller's go to state/run-pids, as do the sampler's sleeps; one that
+#                   ran its 10 s leaves state/slow-done; on a TERM it takes 1 s more to
+#                   end), and the interrupt waits until such a sample is in progress; slow_sleep: the same with the sampler's
+#                   sleep between two samples taking 10 s; slow_end: the sample in
+#                   progress when run.sh reads the stage's exit file ends 5 s after that
+#                   read (run.sh sees the stage end only once that sample has started);
+#                   hung_end: the same, 60 s after; deaf_end: the machine sample in
+#                   progress then hangs 60 s and ignores TERM, so only a KILL ends it and
+#                   the sampler's shell
 #   FAKE_CLEANUP    scrub_fail: a scrub after the stage fails; stop_hang: stopping the VM
 #                   hangs for 60 s and leaves it running; unit_stop_fail: stopping the
 #                   stage unit fails while it still runs (a stage unit that has ended
 #                   is gone: its stop exits 5); fault_close_fail: closing the route the fault left
 #                   open fails; fetch_fail: the VM cannot say whether a folder exists
+#                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails;
+#                   window_scrub_fail: the first scrub of the run fails
 #   FAKE_SCRUB      fail: every scrub fails
-#                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails
+#   FAKE_DISK       none (default): limactl disk list lists no data disk; listed: it lists
+#                   each stage's data disk, waits, and writes more, so a reader that stopped
+#                   at the match would kill it with SIGPIPE; list_fail: the listing fails
+#   FAKE_APT        guest/aptquiet.py: quiet_fail (quiet fails, apt_busy), busy_start (an
+#                   upgrade runs at the stage's start), or the guard after the stage:
+#                   rebooted, packages, postgres (the start's postmaster gone), unreadable
+#
+# Left in FAKE/state for the test: profile-at-install and profile-at-stage, the profile
+# folder's entries when the install unit and the stage unit start.
 set -uo pipefail
 me=$(basename "$0")
 st=$FAKE/state
 VMD=${FAKE_VM_DIR:-$FAKE/vm}
 mkdir -p "$st" "$VMD"
+# perl: the census's clock (vm-census.sh reads the time with perl's Time::HiRes) moves
+# 30 s per reading from the first, as the sampler's sleep 30 would, so a fake run of a
+# second still spans intervals the census can judge; any other perl is the real one.
+if [[ $me == perl ]]; then
+  [[ $* == *Time::HiRes* ]] || exec /usr/bin/perl "$@"
+  t=$(cat "$st/census-clock" 2>/dev/null || /bin/date +%s); echo $((t + 30)) > "$st/census-clock"
+  echo "$t.000"; exit 0
+fi
 echo "$me $*" >> "$FAKE/calls.log"
 
 # The first call of a run (caffeinate) sets the VM up as the scenario says.
@@ -48,7 +94,14 @@ if [[ ! -e $st/init ]]; then
     stopped) echo Stopped > "$st/vm-status" ;;
     running) echo Running > "$st/vm-status" ;;
   esac
-  if [[ ${FAKE_SETUP:-done} == "done" ]]; then mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"; fi
+  # The Neon setup's marker is keyed by run.sh (neon_key), so a run sets Neon up once.
+  case ${FAKE_SETUP:-done} in
+    done) mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2" "$VMD/var/lib/mf/setup-b-v4" ;;
+    b_needed) mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2" ;;
+  esac
+  if [[ ${FAKE_LEFT:-} == run_folder ]]; then
+    mkdir -p "$VMD/var/lib/mf/run/an-earlier-run"; echo "phase restore" > "$VMD/var/lib/mf/run/an-earlier-run/stdout"
+  fi
 fi
 
 # A VM path in the fake VM's folder; also maps the paths inside a shell string.
@@ -63,7 +116,22 @@ case $me in
   sleep)
     # The interrupt scenario: run.sh's own wait for the stage (sleep 10, called from
     # run.sh's shell) sends that shell a TERM, as a Ctrl-C or a kill would.
-    if [[ $1 == 10 && -e $st/interrupt ]]; then rm -f "$st/interrupt"; kill -TERM "$PPID"; fi
+    if [[ $1 == 10 && -e $st/interrupt ]]; then
+      if [[ ${FAKE_CENSUS:-} == slow* ]]; then
+        for _ in $(seq 1 100); do [[ -e $st/slow-now ]] && break; /bin/sleep 0.05; done
+      fi
+      rm -f "$st/interrupt"; kill -TERM "$PPID"
+    fi
+    # slow_end, hung_end and deaf_end: the stage is seen to end only once a slow sample is in progress.
+    if [[ $1 == 10 && ${FAKE_CENSUS:-} == *_end ]]; then
+      for _ in $(seq 1 200); do [[ -e $st/slow-now ]] && break; /bin/sleep 0.05; done
+    fi
+    if [[ $1 == 30 && ${FAKE_CENSUS:-} == slow* ]]; then   # the sampler's sleep
+      echo "$$" >> "$st/run-pids"
+      if [[ $FAKE_CENSUS == slow_sleep && -e $st/stage-time ]]; then
+        touch "$st/slow-now"; /bin/sleep 10; touch "$st/slow-done"; rm -f "$st/slow-now"; exit 0
+      fi
+    fi
     exec /bin/sleep 0.2 ;;
   pmset)
     case "$*" in
@@ -76,6 +144,70 @@ case $me in
       *) echo "fake-host: pmset $* is not handled" >&2; exit 97 ;;
     esac
     exit 0 ;;
+  vm_stat)
+    [[ $# == 0 ]] || { echo "fake-host: vm_stat $* is not handled" >&2; exit 97; }
+    page=16384 spec=9000
+    case ${FAKE_MEM:-plenty} in
+      plenty) free=500000 inactive=500000 ;;
+      low) free=300000 inactive=300000 ;;
+      fail) exit 1 ;;
+      mb:*:*:*) page=1000000; IFS=: read -r _ free inactive spec <<<"$FAKE_MEM" ;;
+      *) echo "fake-host: FAKE_MEM=$FAKE_MEM is not handled" >&2; exit 97 ;;
+    esac
+    echo "Mach Virtual Memory Statistics: (page size of $page bytes)"
+    printf '%-41s %10d.\n' "Pages free:" "$free" "Pages active:" 700000 "Pages inactive:" "$inactive" "Pages speculative:" "$spec"
+    exit 0 ;;
+  lsof)
+    # lsof -t DISK: the running VM's process (101) holds its disk open; with
+    # FAKE_CENSUS=unfound none does. lsof exits 1 when none does, as the real one does.
+    [[ $1 == -t && $# == 2 ]] || { echo "fake-host: lsof $* is not handled" >&2; exit 97; }
+    [[ ${FAKE_CENSUS:-} != unfound && $(status) == Running && $2 == */"$(cat "$st/vm-name" 2>/dev/null)"/disk ]] || exit 1
+    echo 101; exit 0 ;;
+  ps)
+    # The census's ps -A: launchd, the run's VM's process (101) while the VM runs, and two
+    # others (102, 103). Each call (one per sample, 30 s apart on the census's clock) adds
+    # 1 s of CPU time to the run's VM, and with FAKE_CENSUS=busy 6 s to each other one:
+    # the two together use 0.4 of a core, over the 0.25 limit. Once the stage has started,
+    # FAKE_CENSUS=new adds a third other (104) and FAKE_CENSUS=ended drops 103.
+    [[ $* == "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ]] || { echo "fake-host: ps $* is not handled" >&2; exit 97; }
+    [[ ${FAKE_CENSUS:-} != failed ]] || exit 1
+    if [[ ${FAKE_CENSUS:-} == slow && -e $st/stage-time ]]; then
+      # A TERM finds it winding down for 1 s after it has closed its output, as a command
+      # may: it outlives the sampler's shell, and only a wait for the whole group sees it.
+      /bin/sleep 10 & echo "$$ $! $PPID" >> "$st/run-pids"
+      trap 'exec >/dev/null 2>&1; /bin/sleep 1; exit 143' TERM
+      touch "$st/slow-now"; wait $!; touch "$st/slow-done"; rm -f "$st/slow-now"
+    fi
+    # The sample in progress when the stage ends (*_end): it starts before run.sh reads the
+    # stage's exit file and ends 5 s (slow_end) or 60 s (hung_end) after, so the end of the
+    # run finds it running whatever the host's speed. A TERM ends it as slow's does.
+    if [[ ${FAKE_CENSUS:-} == slow_end || ${FAKE_CENSUS:-} == hung_end ]] \
+        && [[ -e $st/stage-time && ! -e $st/exit-read ]]; then
+      trap 'exec >/dev/null 2>&1; /bin/sleep 1; exit 143' TERM
+      touch "$st/slow-now"
+      for _ in $(seq 1 600); do
+        [[ ! -e $st/exit-read ]] || break
+        /bin/sleep 0.1 & wait $!
+      done
+      if [[ $FAKE_CENSUS == hung_end ]]; then /bin/sleep 60 & else /bin/sleep 5 & fi
+      echo "$$ $! $PPID" >> "$st/run-pids"
+      wait $!; touch "$st/slow-done"; rm -f "$st/slow-now"
+    fi
+    n=$(($(cat "$st/ps-calls" 2>/dev/null || echo 0) + 1)); echo "$n" > "$st/ps-calls"
+    vmx=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+    echo "    1 Fri Nov 13 09:00:00 2026      1:02.03   1024 /sbin/launchd"
+    pids='102 103'
+    [[ $(status) != Running ]] || pids="101 $pids"
+    if [[ -e $st/stage-time ]]; then
+      [[ ${FAKE_CENSUS:-} != new ]] || pids="$pids 104"
+      [[ ${FAKE_CENSUS:-} != ended ]] || pids=${pids/ 103/}
+    fi
+    for p in $pids; do
+      cpu=0
+      if [[ $p == 101 ]]; then cpu=$n; elif [[ ${FAKE_CENSUS:-} == busy ]]; then cpu=$((n * 6)); fi
+      printf '%5d Fri Nov 13 15:51:%02d 2026 %d:%02d.00 %6d %s\n' "$p" "$((p % 60))" "$((cpu / 60))" "$((cpu % 60))" 204800 "$vmx"
+    done
+    exit 0 ;;
   limactl) ;;
   *) echo "fake-host: $me is not handled" >&2; exit 97 ;;
 esac
@@ -83,19 +215,51 @@ esac
 case $1 in
   --version) echo "limactl version 2.3.0"; exit 0 ;;
   list)
-    if [[ $3 == *'{{.Name}}'* ]]; then
+    if [[ $3 == '{{.Name}}|{{.Status}}|{{.Dir}}' ]]; then
+      # The census's list: the run's VM, in LIMA_HOME, once it exists.
+      vm=$(cat "$st/vm-name" 2>/dev/null || echo mf-real-app)
+      [[ -z $(status) ]] || echo "$vm|$(status)|${LIMA_HOME:-$HOME/.lima}/$vm"
+    elif [[ $3 == *'{{.Name}}'* ]]; then
+      # FAKE_CENSUS=deaf_end: the machine sample in progress when run.sh reads the stage's
+      # exit file ignores TERM, as its sleep does (it inherits that), and ends 60 s after
+      # that read: only end_group's KILL ends it, and the sampler's shell waiting for it.
+      if [[ ${FAKE_CENSUS:-} == deaf_end && $3 == '{{.Name}}={{.Status}}' ]] \
+          && [[ -e $st/stage-time && ! -e $st/exit-read ]]; then
+        trap '' TERM
+        touch "$st/slow-now"
+        for _ in $(seq 1 600); do
+          [[ ! -e $st/exit-read ]] || break
+          /bin/sleep 0.1 & wait $!
+        done
+        /bin/sleep 60 & echo "$$ $! $PPID" >> "$st/run-pids"
+        wait $!; touch "$st/slow-done"; rm -f "$st/slow-now"
+      fi
       [[ ${FAKE_SAMPLE:-} != failed ]] || exit 1
-      vm_name=${FAKE_VM_NAME:-mf-real-app}
-      if [[ ${FAKE_SAMPLE:-} == stopped ]]; then echo "$vm_name=Stopped"; else echo "$vm_name=$(status)"; fi
+      vm=${FAKE_VM_NAME:-$(cat "$st/vm-name" 2>/dev/null || echo mf-real-app)}
+      if [[ ${FAKE_SAMPLE:-} == stopped ]]; then echo "$vm=Stopped"; else echo "$vm=$(status)"; fi
       [[ ${FAKE_SAMPLE:-} != other ]] || echo "mf-database-fork=Running"
+    elif [[ $3 == '{{.Memory}}' ]]; then
+      cat "$st/vm-memory" 2>/dev/null || echo "${FAKE_VM_MEM:-12884901888}"
     else
+      echo "$4" > "$st/vm-name"   # list --format '{{.Status}}' VM: the run's VM
       status
     fi
     exit 0 ;;
-  disk) exit 0 ;;
-  create) echo Stopped > "$st/vm-status"; exit 0 ;;
+  disk)
+    [[ $2 == list ]] || exit 0   # disk create
+    case ${FAKE_DISK:-none} in
+      listed) printf '%s\n' mf-real-app-data mf-real-app-b-data mf-real-app-cd-data; /bin/sleep 0.3
+              for i in $(seq 1 2000); do echo "other-disk-$i"; done ;;
+      list_fail) exit 1 ;;
+    esac
+    exit 0 ;;
+  create | edit)
+    [[ $1 == create ]] && echo Stopped > "$st/vm-status"
+    [[ $1 == edit && ${FAKE_LIMA:-} == edit_fail ]] && exit 1
+    if [[ $* == *' | .memory = "12GiB"'* ]]; then echo 12884901888 > "$st/vm-memory"
+    elif [[ $1 == create ]]; then echo 8589934592 > "$st/vm-memory"; fi
+    exit 0 ;;
   yq) [[ ${FAKE_LIMA:-} != yq_fail ]] || exit 1; echo '[]'; exit 0 ;;
-  edit) [[ ${FAKE_LIMA:-} != edit_fail ]]; exit ;;
   start) [[ ${FAKE_LIMA:-} != start_fail ]] || exit 1; echo Running > "$st/vm-status"; exit 0 ;;
   stop) [[ ${FAKE_CLEANUP:-} != stop_hang ]] || exec /bin/sleep 60; echo Stopped > "$st/vm-status"; exit 0 ;;
   shell) ;;
@@ -108,22 +272,23 @@ shift 4; [[ ${1:-} == -- ]] && shift
 [[ $1 == sudo ]] && shift
 cmd=$1; shift
 
-# The stage unit: writes what mf.py stage-a (or stage_cd.py stage-c or stage-d) leaves
-# behind; stages C and D also leave a recording, the server's, a browser command's and
-# the database's output and the page list in the run's bulk folder, which only the VM's
-# scrub removes. The planted catalog name is put together
+# The stage unit: writes what mf.py stage-a (or stage_b.py stage-b, or stage_cd.py
+# stage-c or stage-d) leaves behind; stages C and D also leave a recording, the server's,
+# a browser command's and the database's output and the page list in the run's bulk
+# folder, which only the VM's scrub removes. The planted catalog name is put together
 # here, so that no slice file holds it and the tree scan stays clean.
 stage() {
   local line=$1 vr=$2 name run mode rc=0 out priv n planted=qzx letter
-  local re='stage-([acd]) /data/profile/([a-z0-9-]+) (full|quick) ([0-9a-z-]+)'
+  local re='stage-([abcd]) /data/profile/([a-z0-9-]+) (full|quick) ([0-9a-z-]+)'
   planted+=gadget; planted+=_ledger
   [[ $line =~ $re ]] || { echo "fake-host: stage line not understood" >&2; exit 96; }
   letter=$(tr '[:lower:]' '[:upper:]' <<<"${BASH_REMATCH[1]}")
   name=${BASH_REMATCH[2]} mode=${BASH_REMATCH[3]} run=${BASH_REMATCH[4]}
   out=$VMD/data/out/$name/$run priv=$VMD/data/private/$name/$run vr=$(map "$vr")
+  ls "$VMD/data/profile/$name" > "$st/profile-at-stage"
   mkdir -p "$out" "$priv/names" "$vr"
   echo "$letter" > "$st/stage-letter"
-  if [[ $letter != A ]]; then
+  if [[ $letter == C || $letter == D ]]; then
     mkdir -p "$priv.bulk/har/A"; echo '{}' > "$priv.bulk/har/A/r1.har"; echo 'listening' > "$priv.bulk/server-001.log"
     echo 'done' > "$priv.bulk/node-discover.log"; echo '[]' > "$priv.bulk/pages.json"; echo 'ready' > "$priv.bulk/postgres.log"
   fi
@@ -169,10 +334,11 @@ stage() {
 }
 
 case $cmd in
-  mkdir|chmod|rm|test|cat|tail)
+  mkdir|chmod|rm|test|cat|tail|tee)
     [[ ${FAKE_CLEANUP:-} != fetch_fail || $cmd != test || $1 != -d ]] || exit 2
     [[ ${FAKE_CLEANUP:-} != rm_fail || $cmd != rm || ${*: -1} != /var/lib/mf/run/* ]] || exit 1
     args=(); for a in "$@"; do args+=("$(map "$a")"); done
+    [[ $cmd != cat || ${*: -1} != /var/lib/mf/run/*/exit ]] || touch "$st/exit-read"   # for FAKE_CENSUS=*_end
     "$cmd" "${args[@]}" ;;
   tar)
     dir='' x=0
@@ -182,20 +348,54 @@ case $cmd in
     [[ $1 == -c ]] || exit 97
     sh -c "$(map "$2")" ;;
   python3)
+    if [[ $2 == */aptquiet.py ]]; then
+      # quiet: masked and quiet, or (FAKE_APT=quiet_fail) an upgrade that outlasts the
+      # wait. guard: the guest's state; before the stage ran, an upgrade running
+      # (FAKE_APT=busy_start), after it, another boot (rebooted), another dpkg status
+      # (packages), the start's postmaster gone (postgres) or nothing read (unreadable).
+      if [[ $3 == quiet ]]; then
+        echo "upgrades: units masked 3 of 3, waited 0 s, dpkg finished 0"
+        [[ ${FAKE_APT:-} != quiet_fail ]] || { echo apt_busy; exit 1; }
+        exit 0
+      fi
+      [[ $3 == guard ]] || { echo "fake-host: aptquiet.py $3 is not handled" >&2; exit 97; }
+      boot=0f8e6a52-3d1c-4b7a-9e2f-5c4d3b2a1f00 dpkg=$(printf '%064d' 1) apt=0 pg=postgres\ 300:777
+      if [[ -e $st/stage-time ]]; then
+        case ${FAKE_APT:-} in
+          rebooted) boot=1a2b3c4d-0000-4000-8000-000000000000 ;;
+          packages) dpkg=$(printf '%064d' 2) ;;
+          postgres) pg='' ;;
+          unreadable) exit 1 ;;
+        esac
+      else
+        [[ ${FAKE_APT:-} != busy_start ]] || apt=1
+      fi
+      printf 'boot %s\ndpkg %s\napt %s\n%s' "$boot" "$dpkg" "$apt" "${pg:+$pg$'\n'}"
+      exit 0
+    fi
     case $3 in
       scrub)
         # The second interrupt: the scrub after the stage (the cleanup's) sends run.sh a
         # TERM. The cleanup runs it under a time limit, so run.sh is its grandparent.
         if [[ -e $st/second-signal ]]; then
           rm -f "$st/second-signal"
-          p=$PPID; [[ $(ps -o comm= -p "$p") != *perl* ]] || p=$(ps -o ppid= -p "$p" | tr -d ' ')
+          # The real ps: ps on PATH is the census's stand-in.
+          p=$PPID; [[ $(/bin/ps -o comm= -p "$p") != *perl* ]] || p=$(/bin/ps -o ppid= -p "$p" | tr -d ' ')
           kill -TERM "$p"
         fi
         # A cleanup's scrub that hangs, until its time limit ends it.
         if [[ -e $st/hang-scrub ]]; then rm -f "$st/hang-scrub"; exec /bin/sleep 60; fi
         [[ ${FAKE_CLEANUP:-} != scrub_fail || ! -e $st/stage-time ]] || exit 1
         [[ ${FAKE_SCRUB:-} != fail ]] || exit 1
+        if [[ ${FAKE_CLEANUP:-} == window_scrub_fail && ! -e $st/scrub-failed ]]; then
+          touch "$st/scrub-failed"; exit 1
+        fi
+        # As mf.py's: every run's folder goes but that of the run it is given.
+        for d in "$VMD"/var/lib/mf/run/*; do [[ ! -e $d || ${d##*/} == "${4:-}" ]] || rm -rf "$d"; done
+        echo "$(date +%H:%M:%S) scrub installs: checked 0, removed with no manifest 0, removed as changed 0, kept 0"
         exit 0 ;;
+      uninstall) rm -rf "$VMD/data/app/$(basename "$4")"; exit 0 ;;
+      manifest) [[ ${FAKE_INSTALL:-} != manifest_fail ]] || exit 1; exit 0 ;;
       install-needed)   # 10 needed, 11 current, as mf.py answers
         case ${FAKE_INSTALL:-reuse} in
           reuse) exit 11 ;;
@@ -214,13 +414,37 @@ case $cmd in
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-cd-${BASH_REMATCH[1]}"
         echo "${BASH_REMATCH[1]}" >> "$st/setup-cd"
       fi
+      if [[ $2 == *setup-b.sh* ]]; then
+        [[ $2 == *"setup-b.sh ${MF_RUN_NAME:-} "* ]] || { echo "fake-host: stage B's setup got no run" >&2; exit 95; }
+        [[ ${FAKE_SETUP:-} != fail_b ]] || exit 1
+        mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-b-v4"
+      fi
+      if [[ $2 == *setup-neon.sh* ]]; then
+        # As setup-neon.sh does: the key it is given names the marker, and another key's
+        # marker is removed before anything else.
+        [[ $2 =~ setup-neon\.sh\ ([0-9a-f]{16})\  ]] || { echo "fake-host: the Neon setup got no key" >&2; exit 95; }
+        echo "${BASH_REMATCH[1]}" > "$st/setup-neon"
+        mkdir -p "$VMD/var/lib/mf"; rm -f "$VMD"/var/lib/mf/setup-b-neon-*
+        [[ ${FAKE_SETUP:-} != fail_neon ]] || exit 1
+        touch "$VMD/var/lib/mf/setup-b-neon-${BASH_REMATCH[1]}"
+      fi
       [[ ${FAKE_CLEANUP:-} != fault_close_fail || $2 != *"net.sh close"* ]] || exit 1
       exit 0
     fi
     case $2 in
-      state) echo closed ;;
-      open) : ;;
-      close) [[ ${FAKE_NET:-} != close_fail ]] || exit 1; [[ -z ${3:-} ]] || echo "window destinations 2" ;;
+      state) if [[ ${FAKE_NET:-} == left_open && ! -e $st/closed ]]; then echo open; else echo closed; fi ;;
+      open)
+        [[ ${FAKE_NET:-} != open_refused ]] || { echo "appdata databases 1" >&2; exit 1; }
+        for d in "$VMD"/var/lib/mf/run/*; do
+          [[ ! -e $d || (${3:-} == run && ${d##*/} == "${4:-}") ]] || { echo "appdata run-folders 1" >&2; exit 1; }
+        done ;;
+      close)
+        [[ ${FAKE_NET:-} != close_fail ]] || exit 1
+        touch "$st/closed"
+        if [[ -n ${3:-} ]]; then   # the window's record, as record_window writes it
+          mkdir -p "$(map "$3")"; : > "$(map "$3")/destinations.txt"; : > "$(map "$3")/lookups.txt"
+          echo "window destinations 2"
+        fi ;;
       check) echo "route closed: probes blocked 16"; [[ ${FAKE_NET:-} != open ]] ;;
       *) echo "fake-host: net.sh $2 is not handled" >&2; exit 97 ;;
     esac ;;
@@ -247,9 +471,22 @@ case $cmd in
         [[ ${FAKE_INSTALL:-} != fail ]] || exit 1
         a=("$@"); n=${#a[@]}   # ... mf.py install /data/profile/NAME RUN_NAME COMMIT fresh|reuse
         mkdir -p "$(dirname "$(map "$outfile")")" "$VMD/data/app/$(basename "${a[n-4]}")"
+        ls "$(map "${a[n-4]}")" > "$st/profile-at-install"
         echo "${a[n-2]} ${a[n-1]}" > "$st/install-args"   # the commit and fresh|reuse
         echo "10:00:00 install done" > "$(map "$outfile")" ;;
-      mf-stage-*) stage "${*: -1}" "$(dirname "$outfile")" ;;
+      mf-stage-*)
+        # Stage B's fault, server methods, diagnostics and fc_both bound, as the unit's environment
+        # gives them; and slice 1's code, which stage B needs in the VM.
+        for a in "$@"; do
+          [[ $a != MF_FAULT=* ]] || echo "${a#MF_FAULT=}" > "$st/stage-fault"
+          [[ $a != MF_SERVERS=* ]] || echo "${a#MF_SERVERS=}" > "$st/stage-servers"
+          [[ $a != MF_BOOT_DIAG=* ]] || echo "${a#MF_BOOT_DIAG=}" > "$st/stage-boot-diag"
+          [[ $a != MF_RESTORE_DIAG=* ]] || echo "${a#MF_RESTORE_DIAG=}" > "$st/stage-restore-diag"
+          [[ $a != MF_NEON_KEY=* ]] || echo "${a#MF_NEON_KEY=}" > "$st/stage-neon-key"
+        done
+        [[ $unit != mf-stage-b-* || -s $VMD/opt/mf/s1/bench.py ]] \
+          || { echo "fake-host: stage B without slice 1's code is not understood" >&2; exit 96; }
+        stage "${*: -1}" "$(dirname "$outfile")" ;;
       *) echo "fake-host: unit $unit is not handled" >&2; exit 97 ;;
     esac ;;
   *) echo "fake-host: VM command $cmd is not handled" >&2; exit 97 ;;

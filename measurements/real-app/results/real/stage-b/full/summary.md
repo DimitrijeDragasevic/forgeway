@@ -1,0 +1,2668 @@
+# Stage B (full run)
+
+Copies of the whole running application, its server and its database, made while the source runs, is signed in and holds database connections. Medians with minimum to maximum and the number of copies. Each copy's time runs from the fork command to the signed-in page from the copy's own database, with the session from before the fork. The server is a cold start from a snapshot of the source's files (cold), the source's running server dumped by CRIU and restored in the copy's namespace (criu), or a Full snapshot of a source microVM, restored by Firecracker in the copy's namespace: fc, whose database is forked by the same methods as the others', and fc_both, whose database is in the microVM (in_vm). Last, the database by Neon (neon): the source's database loaded once into Neon, sources of their own on branches of it, and each copy a branch of its source at the source's flush LSN with a compute of its own.
+
+Checks: 2551 of 2551 pass.
+
+- The process source held 8 database connections after its session; its database's fingerprint took 3530 ms; its shared buffers are 128 MiB.
+- The fc source held 8 database connections after its session; its database's fingerprint took 3546 ms; its microVM has 2 vCPUs and 768 MiB.
+- The fc_both source held 8 database connections after its session; its database's fingerprint took 5459 ms; its microVM has 2 vCPUs and 3110 MiB, of which 2213.0 MiB for its data directory.
+- The process source on Neon held 8 database connections after its session; its database's fingerprint took 8918 ms.
+- The fc source on Neon held 8 database connections after its session; its database's fingerprint took 8878 ms; its microVM has 2 vCPUs and 768 MiB.
+- The fc source microVM answered its ready page 3579 ms after its start.
+- The fc_both source microVM answered its ready page 4173 ms after its start.
+- The fc source microVM on Neon answered its ready page 3558 ms after its start.
+- The source's database was loaded into Neon in 68167 ms, with 0 pg_restore error lines.
+- Fork group 1, with the fc source microVM: 18 pairs, their copies from 194.0 s to 3476.0 s after the stage's start.
+- Fork group 2, with the fc_both source microVM: 1 pair, their copies from 3498.0 s to 3775.4 s after the stage's start.
+- Each fork group's copies are made after the group before's, not between them, so a comparison of pairs in two groups includes whatever changed between their times.
+
+## Copies by method
+
+| server | database | copies | to the signed-in page (ms) | of which the database (ms) | of which the files (ms) | of which the server (ms) | session from before the fork kept |
+|---|---|---|---|---|---|---|---|
+| cold | dump | 15 | 10,112 (9,921 to 10,468, n=15) | 9,468 (9,286 to 9,774, n=15) | 1.9 (1.7 to 2.4, n=15) | 632 (623 to 735, n=15) | 15 of 15 |
+| cold | snap | 15 | 599 (582 to 708, n=15) | 39 (36 to 50, n=15) | 2.1 (1.8 to 2.6, n=15) | 557 (545 to 666, n=15) | 15 of 15 |
+| cold | cpreflink | 15 | 1,182 (1,160 to 1,234, n=15) | 612 (593 to 662, n=15) | 1.9 (1.7 to 2.1, n=15) | 564 (547 to 579, n=15) | 15 of 15 |
+| criu | dump | 15 | 9,586 (9,444 to 10,050, n=15) | 9,407 (9,284 to 9,825, n=15) | 3.5 (2.1 to 5.6, n=15) | 92 (83 to 144, n=15) | 15 of 15 |
+| criu | snap | 15 | 214 (191 to 316, n=15) | 41 (35 to 53, n=15) | 3.3 (2.0 to 4.3, n=15) | 95 (88 to 171, n=15) | 15 of 15 |
+| criu | cpreflink | 15 | 897 (771 to 946, n=15) | 617 (606 to 668, n=15) | 3.2 (2.0 to 4.5, n=15) | 107 (85 to 130, n=15) | 15 of 15 |
+| fc | dump | 15 | 10,299 (10,074 to 10,642, n=15) | 9,505 (9,283 to 9,840, n=15) | 1.7 (1.6 to 2.2, n=15) | 345 (256 to 466, n=15) | 15 of 15 |
+| fc | snap | 15 | 803 (649 to 1,106, n=15) | 65 (44 to 183, n=15) | 1.8 (1.7 to 2.7, n=15) | 264 (244 to 365, n=15) | 15 of 15 |
+| fc | cpreflink | 15 | 1,407 (1,149 to 1,686, n=15) | 639 (585 to 739, n=15) | 1.8 (1.6 to 2.3, n=15) | 261 (243 to 319, n=15) | 15 of 15 |
+| fc_both | in_vm | 15 | 2,085 (1,808 to 2,461, n=15) | none | 3.8 (1.8 to 11.1, n=15) | 345 (299 to 410, n=15) | 15 of 15 |
+| cold | neon | 15 | 936 (902 to 1,150, n=15) | 266 (245 to 354, n=15) | 1.9 (1.6 to 3.1, n=15) | 667 (649 to 794, n=15) | 15 of 15 |
+| criu | neon | 15 | 525 (481 to 687, n=15) | 272 (242 to 378, n=15) | 3.5 (2.4 to 5.2, n=15) | 174 (150 to 210, n=15) | 15 of 15 |
+| fc | neon | 15 | 1,093 (907 to 1,305, n=15) | 284 (262 to 301, n=15) | 1.8 (1.7 to 10.5, n=15) | 352 (311 to 563, n=15) | 15 of 15 |
+
+## Cost of each further copy
+
+Memory: the proportional memory (PSS) of the copy's processes, its server's backends in the source's server included and its uffd handler left out; the handler's PSS apart, the page cache of the memory file of its snapshot that it reads its pages from (shared, and the kernel can drop it), which the guest's hugetlb pages hold again (0 for a copy without a microVM); the hugetlb memory a microVM's guest runs in, which PSS leaves out (its Firecracker's hugetlb pages; a copy without a microVM holds none); the sum of the copy's PSS and its hugetlb memory, the same figure for every kind of copy; and the drop in available memory, which leaves the reserved hugetlb pool out as PSS does. Disk: the bytes only the copy's files and data hold, and the growth of the data disk's use. A Neon copy's exclusive disk adds its branch's own files in Neon's storage (pageserver layers, the folder standing in for remote storage, the safekeepers) and its compute container's writable layer.
+
+| server | database | memory (MiB, PSS, the uffd handler left out) | uffd handler (MiB, PSS: the snapshot file's page cache, shared, which the kernel can drop) | hugetlb (MiB, a microVM's guest memory) | memory with hugetlb (MiB, PSS + hugetlb) | available memory used (MiB) | exclusive disk (MB) | data disk used (MB) | database connections of the copy |
+|---|---|---|---|---|---|---|---|---|---|
+| cold | dump | 223.5 (205.8 to 245.8, n=15) | 0.0 (0.0 to 0.0, n=15) | 0.0 (0.0 to 0.0, n=15) | 223.5 (205.8 to 245.8, n=15) | 91.1 (-134.4 to 589.8, n=15) | 1,221.9 (1,207.6 to 1,221.9, n=15) | 1,230.7 (1,209.8 to 2,313.2, n=15) | 1 (1 to 1, n=15) |
+| cold | snap | 221.0 (211.8 to 243.8, n=15) | 0.0 (0.0 to 0.0, n=15) | 0.0 (0.0 to 0.0, n=15) | 221.0 (211.8 to 243.8, n=15) | 164.2 (117.0 to 214.5, n=15) | 0.4 (0.4 to 0.4, n=15) | 1.0 (1.0 to 1.1, n=15) | 1 (1 to 1, n=15) |
+| cold | cpreflink | 224.2 (212.6 to 241.4, n=15) | 0.0 (0.0 to 0.0, n=15) | 0.0 (0.0 to 0.0, n=15) | 224.2 (212.6 to 241.4, n=15) | 171.2 (134.4 to 209.6, n=15) | 0.4 (0.4 to 0.4, n=15) | 2.3 (2.2 to 2.5, n=15) | 1 (1 to 1, n=15) |
+| criu | dump | 201.1 (186.5 to 265.8, n=15) | 0.0 (0.0 to 0.0, n=15) | 0.0 (0.0 to 0.0, n=15) | 201.1 (186.5 to 265.8, n=15) | 229.1 (-6.7 to 851.3, n=15) | 1,221.7 (1,221.4 to 1,221.9, n=15) | 1,232.4 (1,201.4 to 1,241.4, n=15) | 1 (1 to 2, n=15) |
+| criu | snap | 223.1 (210.1 to 292.6, n=15) | 0.0 (0.0 to 0.0, n=15) | 0.0 (0.0 to 0.0, n=15) | 223.1 (210.1 to 292.6, n=15) | 370.2 (218.1 to 524.2, n=15) | 0.4 (0.4 to 0.8, n=15) | 1.8 (1.7 to 2.1, n=15) | 1 (1 to 2, n=15) |
+| criu | cpreflink | 219.6 (206.9 to 233.4, n=15) | 0.0 (0.0 to 0.0, n=15) | 0.0 (0.0 to 0.0, n=15) | 219.6 (206.9 to 233.4, n=15) | 337.9 (89.2 to 402.0, n=15) | 0.4 (0.4 to 0.4, n=15) | 3.2 (2.9 to 3.3, n=15) | 1 (1 to 1, n=15) |
+| fc | dump | 32.9 (31.3 to 65.3, n=15) | 354.3 (336.3 to 364.3, n=15) | 352.0 (336.0 to 358.0, n=15) | 386.6 (368.2 to 416.7, n=15) | 3.8 (-324.2 to 454.0, n=15) | 2,027.2 (2,011.3 to 2,027.2, n=15) | 2,038.5 (2,024.3 to 2,057.9, n=15) | 1 (1 to 2, n=15) |
+| fc | snap | 53.1 (50.0 to 55.8, n=15) | 352.3 (342.3 to 368.3, n=15) | 350.0 (340.0 to 366.0, n=15) | 403.1 (395.5 to 417.1, n=15) | 14.3 (-64.0 to 40.5, n=15) | 805.7 (805.7 to 805.7, n=15) | 808.0 (807.9 to 808.0, n=15) | 1 (1 to 1, n=15) |
+| fc | cpreflink | 53.8 (50.6 to 57.7, n=15) | 358.3 (348.5 to 368.3, n=15) | 354.0 (346.0 to 366.0, n=15) | 407.8 (400.4 to 421.9, n=15) | 21.1 (-37.2 to 40.3, n=15) | 805.7 (805.7 to 805.7, n=15) | 809.3 (809.2 to 809.4, n=15) | 1 (1 to 1, n=15) |
+| fc_both | in_vm | 13.1 (11.9 to 14.5, n=15) | 538.3 (408.6 to 563.2, n=15) | 504.0 (496.0 to 528.0, n=15) | 516.2 (510.5 to 540.7, n=15) | 4.5 (-18.4 to 19.7, n=15) | 3,261.1 (3,261.1 to 3,261.1, n=15) | 3,267.7 (3,264.6 to 3,272.2, n=15) | 2 (2 to 8, n=15) |
+| cold | neon | 261.6 (252.2 to 294.8, n=15) | 0.0 (0.0 to 0.0, n=15) | 0.0 (0.0 to 0.0, n=15) | 261.6 (252.2 to 294.8, n=15) | 238.7 (-11.6 to 307.0, n=15) | 77.9 (77.8 to 78.3, n=15) | 43.7 (43.5 to 44.2, n=15) | 1 (1 to 2, n=15) |
+| criu | neon | 246.6 (227.4 to 276.8, n=15) | 0.0 (0.0 to 0.0, n=15) | 0.0 (0.0 to 0.0, n=15) | 246.6 (227.4 to 276.8, n=15) | 355.5 (230.6 to 594.3, n=15) | 77.7 (77.7 to 78.8, n=15) | 44.3 (44.1 to 45.0, n=15) | 1 (1 to 2, n=15) |
+| fc | neon | 83.7 (80.6 to 106.9, n=15) | 318.5 (310.5 to 334.5, n=15) | 316.0 (308.0 to 334.0, n=15) | 400.7 (396.6 to 422.9, n=15) | 166.6 (107.7 to 239.7, n=15) | 883.1 (883.1 to 883.4, n=15) | 850.5 (849.3 to 852.1, n=15) | 1 (1 to 2, n=15) |
+
+This VM's available memory at its lowest: 2436 MiB, the least of 205 reads (each source once it signed in, each copy after its measurements, each failure_state).
+
+## Forks of the running server
+
+CRIU dumps the source's server while it keeps running; Firecracker pauses the source microVM, writes a Full snapshot of it, reflinks its drives and resumes it (the source's pause is shown apart). The restore puts the source's connections to its database into the copy's namespace, where the same address leads to the copy's database, which has no such connection (fc_both's database is restored with them). Connections: those of the source at the capture, those of them still open in the copy once it answered, those the copy opened anew, and those the source still has after the capture.
+
+| server | database | capture (ms) | source paused (ms) | restore (ms) | images (MB) | restored | still open in the copy | opened anew | kept by the source | database backends kept by the source |
+|---|---|---|---|---|---|---|---|---|---|---|
+| criu | dump | 76 (56 to 114, n=15) | none | 57 (50 to 95, n=15) | 176.6 (169.0 to 198.2, n=15) | 2 (1 to 2, n=15) | 0 (0 to 0, n=15) | 1 (1 to 2, n=15) | 21 of 26 | 21 of 26 |
+| criu | snap | 78 (60 to 95, n=15) | none | 51 (44 to 75, n=15) | 182.9 (177.3 to 196.5, n=15) | 2 (1 to 2, n=15) | 0 (0 to 0, n=15) | 1 (1 to 2, n=15) | 28 of 28 | 28 of 28 |
+| criu | cpreflink | 160 (70 to 180, n=15) | none | 62 (44 to 81, n=15) | 182.6 (178.2 to 198.8, n=15) | 9 (2 to 9, n=15) | 0 (0 to 0, n=15) | 1 (1 to 1, n=15) | 114 of 114 | 114 of 114 |
+| fc | dump | 466 (332 to 589, n=15) | 468 (334 to 591, n=15) | 9 (8 to 12, n=15) | 805.3 (805.3 to 805.3, n=15) | 2 (2 to 2, n=15) | 0 (0 to 0, n=15) | 1 (1 to 2, n=15) | 25 of 30 | 25 of 30 |
+| fc | snap | 490 (338 to 636, n=15) | 492 (340 to 639, n=15) | 10 (9 to 14, n=15) | 805.3 (805.3 to 805.3, n=15) | 9 (9 to 9, n=15) | 0 (0 to 0, n=15) | 1 (1 to 1, n=15) | 135 of 135 | 135 of 135 |
+| fc | cpreflink | 447 (292 to 692, n=15) | 450 (295 to 694, n=15) | 10 (8 to 11, n=15) | 805.3 (805.3 to 805.3, n=15) | 1 (1 to 2, n=15) | 0 (0 to 0, n=15) | 1 (1 to 1, n=15) | 20 of 20 | 20 of 20 |
+| fc_both | in_vm | 1,756 (1,492 to 2,103, n=15) | 1,759 (1,500 to 2,109, n=15) | 16 (12 to 30, n=15) | 3,261.1 (3,261.1 to 3,261.1, n=15) | 2 (2 to 8, n=15) | 2 (2 to 8, n=15) | 0 (0 to 0, n=15) | 41 of 47 | 41 of 47 |
+| criu | neon | 78 (63 to 160, n=15) | none | 68 (54 to 103, n=15) | 175.6 (158.1 to 181.1, n=15) | 2 (1 to 9, n=15) | 0 (0 to 0, n=15) | 1 (1 to 2, n=15) | 49 of 49 | 49 of 49 |
+| fc | neon | 417 (307 to 527, n=15) | 419 (309 to 538, n=15) | 17 (10 to 23, n=15) | 805.3 (805.3 to 805.3, n=15) | 1 (1 to 2, n=15) | 0 (0 to 0, n=15) | 1 (1 to 2, n=15) | 21 of 21 | 21 of 21 |
+
+## Methods that did not make a copy
+
+| server | database | SQLSTATE | reason | command | times |
+|---|---|---|---|---|---|
+| cold | wal_log | 55006 | the source database is in use by other sessions | `CREATE DATABASE <copy> TEMPLATE <source> STRATEGY WAL_LOG` | 5 |
+| cold | file_copy | 55006 | the source database is in use by other sessions | `CREATE DATABASE <copy> TEMPLATE <source> STRATEGY FILE_COPY` | 5 |
+| cold | file_clone | 42704 | the server has no such setting | `SET file_copy_method = clone` | 5 |
+| criu | wal_log | 55006 | the source database is in use by other sessions | `CREATE DATABASE <copy> TEMPLATE <source> STRATEGY WAL_LOG` | 5 |
+| criu | file_copy | 55006 | the source database is in use by other sessions | `CREATE DATABASE <copy> TEMPLATE <source> STRATEGY FILE_COPY` | 5 |
+| criu | file_clone | 42704 | the server has no such setting | `SET file_copy_method = clone` | 5 |
+| fc | wal_log | 55006 | the source database is in use by other sessions | `CREATE DATABASE <copy> TEMPLATE <source> STRATEGY WAL_LOG` | 5 |
+| fc | file_copy | 55006 | the source database is in use by other sessions | `CREATE DATABASE <copy> TEMPLATE <source> STRATEGY FILE_COPY` | 5 |
+| fc | file_clone | 42704 | the server has no such setting | `SET file_copy_method = clone` | 5 |
+
+## A write through one copy
+
+A login through the first copy, then the tables it changed are compared in the source and in the second copy. A first attempt that failed on a stale connection is retried once through the same copy; isolated counts the pairs whose every attempt changed nothing outside the copy and whose last one wrote there.
+
+| server | database | write tests | isolated | sign-in failed | stale first attempts | tables written in the copy (median) |
+|---|---|---|---|---|---|---|
+| cold | dump | 5 | 5 | 0 | 0 of 5 | 2 |
+| cold | snap | 5 | 5 | 0 | 0 of 5 | 2 |
+| cold | cpreflink | 5 | 5 | 0 | 0 of 5 | 2 |
+| criu | dump | 5 | 5 | 0 | 0 of 5 | 2 |
+| criu | snap | 5 | 5 | 0 | 0 of 5 | 2 |
+| criu | cpreflink | 5 | 5 | 0 | 0 of 5 | 2 |
+| fc | dump | 5 | 5 | 0 | 0 of 5 | 2 |
+| fc | snap | 5 | 5 | 0 | 5 of 5 | 2 |
+| fc | cpreflink | 5 | 5 | 0 | 0 of 5 | 2 |
+| fc_both | in_vm | 5 | 5 | 0 | 0 of 5 | 2 |
+| cold | neon | 5 | 5 | 0 | 0 of 5 | 2 |
+| criu | neon | 5 | 5 | 0 | 0 of 5 | 2 |
+| fc | neon | 5 | 5 | 0 | 0 of 5 | 2 |
+
+Packets dropped in the copies' namespaces, all copies: 0; copies whose count could not be read: 0.
+
+The run signed in 75 times, at most 2 in any 60 s (at most 2 in any 65 s by design, under a limit of 3 in 60 s); no copy's time includes a sign-in.
+
+Bounds: 104 s for each socket operation of a request (the longest answered request took 2298 ms), 300 s for a psql call's connection and each statement (the longest call took 3324 ms; the longest of 612 fingerprints 10549 ms).
+
+## Checks
+
+- PASS route_closed_start probes_blocked=20 probes_reached=0 probes_without_route=2 rule_set_closed=1
+- PASS build_measured_in_run measured=1
+- PASS dump_present 
+- PASS restore_exit rep=1 exit=0 error_lines=0
+- PASS restore_objects rep=1 types_compared=8 types_differing=0
+- PASS hook_keys_known unknown_keys=0
+- PASS schema_as_restored rep=1 exit=0 keys_differing=0
+- PASS hook_keys_known unknown_keys=0
+- PASS prepare_exit rep=1 exit=0
+- PASS hook_keys_known unknown_keys=0
+- PASS schema_after_prepare rep=1 exit=0 keys_differing=0
+- PASS prepare_applied_all rep=1 unrecorded_before=11 applied=11 unrecorded_after=0
+- PASS restore_exit rep=2 exit=0 error_lines=0
+- PASS restore_objects rep=2 types_compared=8 types_differing=0
+- PASS hook_keys_known unknown_keys=0
+- PASS schema_as_restored rep=2 exit=0 keys_differing=0
+- PASS hook_keys_known unknown_keys=0
+- PASS prepare_exit rep=2 exit=0
+- PASS hook_keys_known unknown_keys=0
+- PASS schema_after_prepare rep=2 exit=0 keys_differing=0
+- PASS prepare_applied_all rep=2 unrecorded_before=11 applied=11 unrecorded_after=0
+- PASS end_states_identical restores=2 tables=61 identical_all=60 identical_without_time=61 differing_all=1 expected_differing_all=1 catalogs_identical=2
+- PASS visitor_seeded 
+- PASS session_steps source=1 steps=6 failing=0
+- PASS source_app_user server=process root=1 user=1 other=0
+- PASS source_io_uring_off server=process processes=2 filtered=2 io_uring=0 disabled=0
+- PASS db_no_hugetlb server=process postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS uffd_ready uffd_kernel=1 uffd_handler=1
+- PASS source_route_closed server=fc links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS huge_pool_reserved server=fc needed=1272 reserved=1272 tries=1 cache_dropped=1 memavailable_mib=10690 size_kib=2048 mem_mib=768 copies=3 bound_mib=592 pool_total=1272 pool_free=1272 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=0 copies_hugetlb_kib=0 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS session_steps source=fc steps=6 failing=0
+- PASS source_app_user server=fc root=1 user=1 other=0
+- PASS source_io_uring_off server=fc processes=2 filtered=2 io_uring=0 disabled=absent
+- PASS db_no_hugetlb server=fc postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS microvm_source_ready server=fc
+- PASS copy_route_closed server=cold method=dump rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=1 copy=1
+- PASS source_holds_connections server=cold method=dump rep=1 copy=1 held=1
+- PASS method_outcome server=cold method=dump rep=1 copy=1 ran=1
+- PASS copy_answered server=cold method=dump rep=1 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=1 copy=1 postgres_processes=8 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=1 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=1 copy=2
+- PASS source_holds_connections server=cold method=dump rep=1 copy=2 held=1
+- PASS method_outcome server=cold method=dump rep=1 copy=2 ran=1
+- PASS copy_answered server=cold method=dump rep=1 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=1 copy=2 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=1 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=1 copy=3
+- PASS source_holds_connections server=cold method=dump rep=1 copy=3 held=1
+- PASS method_outcome server=cold method=dump rep=1 copy=3 ran=1
+- PASS copy_answered server=cold method=dump rep=1 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=1 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=dump rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=dump rep=1 steps=5 failing=0
+- PASS copies_cleaned server=cold method=dump rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=wal_log rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=wal_log rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=wal_log rep=1 copy=1
+- PASS source_holds_connections server=cold method=wal_log rep=1 copy=1 held=2
+- PASS method_outcome server=cold method=wal_log rep=1 copy=1 ran=0
+- PASS source_still_serves server=cold method=wal_log rep=1 steps=5 failing=0
+- PASS copies_cleaned server=cold method=wal_log rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_copy rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_copy rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_copy rep=1 copy=1
+- PASS source_holds_connections server=cold method=file_copy rep=1 copy=1 held=2
+- PASS method_outcome server=cold method=file_copy rep=1 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_copy rep=1 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_copy rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_clone rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_clone rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_clone rep=1 copy=1
+- PASS source_holds_connections server=cold method=file_clone rep=1 copy=1 held=2
+- PASS method_outcome server=cold method=file_clone rep=1 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_clone rep=1 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_clone rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=snap rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=1 copy=1
+- PASS source_holds_connections server=cold method=snap rep=1 copy=1 held=1
+- PASS method_outcome server=cold method=snap rep=1 copy=1 ran=1
+- PASS copy_answered server=cold method=snap rep=1 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=1 copy=1 postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=1 copy=2
+- PASS source_holds_connections server=cold method=snap rep=1 copy=2 held=1
+- PASS method_outcome server=cold method=snap rep=1 copy=2 ran=1
+- PASS copy_answered server=cold method=snap rep=1 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=1 copy=2 postgres_processes=19 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=1 copy=3
+- PASS source_holds_connections server=cold method=snap rep=1 copy=3 held=1
+- PASS method_outcome server=cold method=snap rep=1 copy=3 ran=1
+- PASS copy_answered server=cold method=snap rep=1 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=1 copy=3 postgres_processes=25 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=snap rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=snap rep=1 steps=5 failing=0
+- PASS copies_cleaned server=cold method=snap rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=cpreflink rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=1 copy=1
+- PASS source_holds_connections server=cold method=cpreflink rep=1 copy=1 held=2
+- PASS method_outcome server=cold method=cpreflink rep=1 copy=1 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=1 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=1 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=1 copy=2
+- PASS source_holds_connections server=cold method=cpreflink rep=1 copy=2 held=2
+- PASS method_outcome server=cold method=cpreflink rep=1 copy=2 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=1 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=1 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=1 copy=3
+- PASS source_holds_connections server=cold method=cpreflink rep=1 copy=3 held=2
+- PASS method_outcome server=cold method=cpreflink rep=1 copy=3 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=1 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=1 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=cpreflink rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=cpreflink rep=1 steps=5 failing=0
+- PASS copies_cleaned server=cold method=cpreflink rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=dump rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=1 copy=1
+- PASS source_holds_connections server=criu method=dump rep=1 copy=1 held=2
+- PASS method_outcome server=criu method=dump rep=1 copy=1 ran=1
+- PASS server_made server=criu method=dump rep=1 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=1 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=1 copy=1 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=1 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=1 copy=2
+- PASS source_holds_connections server=criu method=dump rep=1 copy=2 held=2
+- PASS method_outcome server=criu method=dump rep=1 copy=2 ran=1
+- PASS server_made server=criu method=dump rep=1 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=1 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=1 copy=2 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=1 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=1 copy=3
+- PASS source_holds_connections server=criu method=dump rep=1 copy=3 held=2
+- PASS method_outcome server=criu method=dump rep=1 copy=3 ran=1
+- PASS server_made server=criu method=dump rep=1 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=1 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=1 copy=3 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=criu method=dump rep=1 copy=3 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=dump rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=dump rep=1 steps=5 failing=0
+- PASS copies_cleaned server=criu method=dump rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=wal_log rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=wal_log rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=wal_log rep=1 copy=1
+- PASS source_holds_connections server=criu method=wal_log rep=1 copy=1 held=9
+- PASS method_outcome server=criu method=wal_log rep=1 copy=1 ran=0
+- PASS source_still_serves server=criu method=wal_log rep=1 steps=5 failing=0
+- PASS copies_cleaned server=criu method=wal_log rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_copy rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_copy rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_copy rep=1 copy=1
+- PASS source_holds_connections server=criu method=file_copy rep=1 copy=1 held=2
+- PASS method_outcome server=criu method=file_copy rep=1 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_copy rep=1 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_copy rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_clone rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_clone rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_clone rep=1 copy=1
+- PASS source_holds_connections server=criu method=file_clone rep=1 copy=1 held=2
+- PASS method_outcome server=criu method=file_clone rep=1 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_clone rep=1 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_clone rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=snap rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=1 copy=1
+- PASS source_holds_connections server=criu method=snap rep=1 copy=1 held=2
+- PASS method_outcome server=criu method=snap rep=1 copy=1 ran=1
+- PASS server_made server=criu method=snap rep=1 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=1 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=1 copy=1 postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=1 copy=2
+- PASS source_holds_connections server=criu method=snap rep=1 copy=2 held=1
+- PASS method_outcome server=criu method=snap rep=1 copy=2 ran=1
+- PASS server_made server=criu method=snap rep=1 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=1 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=1 copy=2 postgres_processes=19 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=1 copy=3
+- PASS source_holds_connections server=criu method=snap rep=1 copy=3 held=1
+- PASS method_outcome server=criu method=snap rep=1 copy=3 ran=1
+- PASS server_made server=criu method=snap rep=1 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=1 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=1 copy=3 postgres_processes=25 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=snap rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=snap rep=1 steps=5 failing=0
+- PASS copies_cleaned server=criu method=snap rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=cpreflink rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=1 copy=1
+- PASS source_holds_connections server=criu method=cpreflink rep=1 copy=1 held=2
+- PASS method_outcome server=criu method=cpreflink rep=1 copy=1 ran=1
+- PASS server_made server=criu method=cpreflink rep=1 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=1 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=1 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=1 copy=2
+- PASS source_holds_connections server=criu method=cpreflink rep=1 copy=2 held=2
+- PASS method_outcome server=criu method=cpreflink rep=1 copy=2 ran=1
+- PASS server_made server=criu method=cpreflink rep=1 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=1 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=1 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=1 copy=3
+- PASS source_holds_connections server=criu method=cpreflink rep=1 copy=3 held=2
+- PASS method_outcome server=criu method=cpreflink rep=1 copy=3 ran=1
+- PASS server_made server=criu method=cpreflink rep=1 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=1 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=1 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=cpreflink rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=cpreflink rep=1 steps=5 failing=0
+- PASS copies_cleaned server=criu method=cpreflink rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=dump rep=1 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=1 copy=1
+- PASS source_holds_connections server=fc method=dump rep=1 copy=1 held=2
+- PASS method_outcome server=fc method=dump rep=1 copy=1 ran=1
+- PASS server_made server=fc method=dump rep=1 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=1 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=1 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=1 copy=1 btrfs=1 drive_bytes=3897319424 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=1 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc method=dump rep=1 copy=1 postgres_processes=12 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=1 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=1 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=1 copy=2
+- PASS source_holds_connections server=fc method=dump rep=1 copy=2 held=2
+- PASS method_outcome server=fc method=dump rep=1 copy=2 ran=1
+- PASS server_made server=fc method=dump rep=1 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=1 copy=2 not_ok_responses=1
+- PASS microvm_own_drives server=fc method=dump rep=1 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=1 copy=2 btrfs=1 drive_bytes=3897647104 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=1 copy=2 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=1 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=1 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=1 copy=3
+- PASS source_holds_connections server=fc method=dump rep=1 copy=3 held=2
+- PASS method_outcome server=fc method=dump rep=1 copy=3 ran=1
+- PASS server_made server=fc method=dump rep=1 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=1 copy=3 not_ok_responses=1
+- PASS microvm_own_drives server=fc method=dump rep=1 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=1 copy=3 btrfs=1 drive_bytes=3897647104 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=1 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=dump rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=dump rep=1 steps=5 failing=0
+- PASS copy_in_pool server=fc method=dump rep=1 copy=3 hugetlb_kib=344064 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=352 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1097728 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=1 copy=2 hugetlb_kib=360448 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=520 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=753664 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=1 copy=1 hugetlb_kib=393216 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=696 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=393216 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=dump rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=wal_log rep=1 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=wal_log rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=wal_log rep=1 copy=1
+- PASS source_holds_connections server=fc method=wal_log rep=1 copy=1 held=9
+- PASS method_outcome server=fc method=wal_log rep=1 copy=1 ran=0
+- PASS source_still_serves server=fc method=wal_log rep=1 steps=5 failing=0
+- PASS copies_cleaned server=fc method=wal_log rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_copy rep=1 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_copy rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_copy rep=1 copy=1
+- PASS source_holds_connections server=fc method=file_copy rep=1 copy=1 held=9
+- PASS method_outcome server=fc method=file_copy rep=1 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_copy rep=1 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_copy rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_clone rep=1 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_clone rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_clone rep=1 copy=1
+- PASS source_holds_connections server=fc method=file_clone rep=1 copy=1 held=9
+- PASS method_outcome server=fc method=file_clone rep=1 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_clone rep=1 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_clone rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=snap rep=1 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=1 copy=1
+- PASS source_holds_connections server=fc method=snap rep=1 copy=1 held=9
+- PASS method_outcome server=fc method=snap rep=1 copy=1 ran=1
+- PASS server_made server=fc method=snap rep=1 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=1 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=1 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=1 copy=1 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=1 copy=1 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=1 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=1 copy=2
+- PASS source_holds_connections server=fc method=snap rep=1 copy=2 held=9
+- PASS method_outcome server=fc method=snap rep=1 copy=2 ran=1
+- PASS server_made server=fc method=snap rep=1 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=1 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=1 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=1 copy=2 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=1 copy=2 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=1 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=1 copy=3
+- PASS source_holds_connections server=fc method=snap rep=1 copy=3 held=9
+- PASS method_outcome server=fc method=snap rep=1 copy=3 ran=1
+- PASS server_made server=fc method=snap rep=1 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=1 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=1 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=1 copy=3 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=1 copy=3 postgres_processes=33 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=snap rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=2 stale_first=1 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=snap rep=1 steps=5 failing=0
+- PASS copy_in_pool server=fc method=snap rep=1 copy=3 hugetlb_kib=350208 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=354 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1093632 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=1 copy=2 hugetlb_kib=352256 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=525 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=743424 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=1 copy=1 hugetlb_kib=391168 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=697 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=391168 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=snap rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=cpreflink rep=1 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=1 copy=1
+- PASS source_holds_connections server=fc method=cpreflink rep=1 copy=1 held=2
+- PASS method_outcome server=fc method=cpreflink rep=1 copy=1 ran=1
+- PASS server_made server=fc method=cpreflink rep=1 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=1 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=1 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=1 copy=1 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=1 copy=1 postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=1 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=1 copy=2
+- PASS source_holds_connections server=fc method=cpreflink rep=1 copy=2 held=1
+- PASS method_outcome server=fc method=cpreflink rep=1 copy=2 ran=1
+- PASS server_made server=fc method=cpreflink rep=1 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=1 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=1 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=1 copy=2 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=1 copy=2 postgres_processes=19 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=1 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=1 copy=3
+- PASS source_holds_connections server=fc method=cpreflink rep=1 copy=3 held=1
+- PASS method_outcome server=fc method=cpreflink rep=1 copy=3 ran=1
+- PASS server_made server=fc method=cpreflink rep=1 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=1 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=1 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=1 copy=3 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=1 copy=3 postgres_processes=25 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=cpreflink rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=cpreflink rep=1 steps=5 failing=0
+- PASS copy_in_pool server=fc method=cpreflink rep=1 copy=3 hugetlb_kib=360448 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=341 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1120256 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=1 copy=2 hugetlb_kib=370688 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=517 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=759808 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=1 copy=1 hugetlb_kib=389120 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=698 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=389120 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=cpreflink rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=wal_log rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=wal_log rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=wal_log rep=2 copy=1
+- PASS source_holds_connections server=cold method=wal_log rep=2 copy=1 held=2
+- PASS method_outcome server=cold method=wal_log rep=2 copy=1 ran=0
+- PASS source_still_serves server=cold method=wal_log rep=2 steps=5 failing=0
+- PASS copies_cleaned server=cold method=wal_log rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_copy rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_copy rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_copy rep=2 copy=1
+- PASS source_holds_connections server=cold method=file_copy rep=2 copy=1 held=10
+- PASS method_outcome server=cold method=file_copy rep=2 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_copy rep=2 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_copy rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_clone rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_clone rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_clone rep=2 copy=1
+- PASS source_holds_connections server=cold method=file_clone rep=2 copy=1 held=9
+- PASS method_outcome server=cold method=file_clone rep=2 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_clone rep=2 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_clone rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=snap rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=2 copy=1
+- PASS source_holds_connections server=cold method=snap rep=2 copy=1 held=2
+- PASS method_outcome server=cold method=snap rep=2 copy=1 ran=1
+- PASS copy_answered server=cold method=snap rep=2 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=2 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=2 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=2 copy=2
+- PASS source_holds_connections server=cold method=snap rep=2 copy=2 held=2
+- PASS method_outcome server=cold method=snap rep=2 copy=2 ran=1
+- PASS copy_answered server=cold method=snap rep=2 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=2 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=2 copy=3
+- PASS source_holds_connections server=cold method=snap rep=2 copy=3 held=2
+- PASS method_outcome server=cold method=snap rep=2 copy=3 ran=1
+- PASS copy_answered server=cold method=snap rep=2 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=2 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=snap rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=snap rep=2 steps=5 failing=0
+- PASS copies_cleaned server=cold method=snap rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=cpreflink rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=2 copy=1
+- PASS source_holds_connections server=cold method=cpreflink rep=2 copy=1 held=2
+- PASS method_outcome server=cold method=cpreflink rep=2 copy=1 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=2 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=2 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=2 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=2 copy=2
+- PASS source_holds_connections server=cold method=cpreflink rep=2 copy=2 held=2
+- PASS method_outcome server=cold method=cpreflink rep=2 copy=2 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=2 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=2 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=2 copy=3
+- PASS source_holds_connections server=cold method=cpreflink rep=2 copy=3 held=2
+- PASS method_outcome server=cold method=cpreflink rep=2 copy=3 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=2 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=2 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=cpreflink rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=cpreflink rep=2 steps=5 failing=0
+- PASS copies_cleaned server=cold method=cpreflink rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=dump rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=2 copy=1
+- PASS source_holds_connections server=criu method=dump rep=2 copy=1 held=2
+- PASS method_outcome server=criu method=dump rep=2 copy=1 ran=1
+- PASS server_made server=criu method=dump rep=2 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=2 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=2 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=2 copy=1 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=2 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=2 copy=2
+- PASS source_holds_connections server=criu method=dump rep=2 copy=2 held=2
+- PASS method_outcome server=criu method=dump rep=2 copy=2 ran=1
+- PASS server_made server=criu method=dump rep=2 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=2 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=2 copy=2 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=2 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=2 copy=3
+- PASS source_holds_connections server=criu method=dump rep=2 copy=3 held=1
+- PASS method_outcome server=criu method=dump rep=2 copy=3 ran=1
+- PASS server_made server=criu method=dump rep=2 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=2 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=2 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=dump rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=dump rep=2 steps=5 failing=0
+- PASS copies_cleaned server=criu method=dump rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=wal_log rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=wal_log rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=wal_log rep=2 copy=1
+- PASS source_holds_connections server=criu method=wal_log rep=2 copy=1 held=2
+- PASS method_outcome server=criu method=wal_log rep=2 copy=1 ran=0
+- PASS source_still_serves server=criu method=wal_log rep=2 steps=5 failing=0
+- PASS copies_cleaned server=criu method=wal_log rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_copy rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_copy rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_copy rep=2 copy=1
+- PASS source_holds_connections server=criu method=file_copy rep=2 copy=1 held=2
+- PASS method_outcome server=criu method=file_copy rep=2 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_copy rep=2 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_copy rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_clone rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_clone rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_clone rep=2 copy=1
+- PASS source_holds_connections server=criu method=file_clone rep=2 copy=1 held=1
+- PASS method_outcome server=criu method=file_clone rep=2 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_clone rep=2 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_clone rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=snap rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=2 copy=1
+- PASS source_holds_connections server=criu method=snap rep=2 copy=1 held=2
+- PASS method_outcome server=criu method=snap rep=2 copy=1 ran=1
+- PASS server_made server=criu method=snap rep=2 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=2 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=2 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=criu method=snap rep=2 copy=1 postgres_processes=15 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=2 copy=2
+- PASS source_holds_connections server=criu method=snap rep=2 copy=2 held=2
+- PASS method_outcome server=criu method=snap rep=2 copy=2 ran=1
+- PASS server_made server=criu method=snap rep=2 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=2 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=2 copy=2 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=2 copy=3
+- PASS source_holds_connections server=criu method=snap rep=2 copy=3 held=2
+- PASS method_outcome server=criu method=snap rep=2 copy=3 ran=1
+- PASS server_made server=criu method=snap rep=2 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=2 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=2 copy=3 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=snap rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=snap rep=2 steps=5 failing=0
+- PASS copies_cleaned server=criu method=snap rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=cpreflink rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=2 copy=1
+- PASS source_holds_connections server=criu method=cpreflink rep=2 copy=1 held=9
+- PASS method_outcome server=criu method=cpreflink rep=2 copy=1 ran=1
+- PASS server_made server=criu method=cpreflink rep=2 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=2 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=2 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=2 copy=1 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=2 copy=2
+- PASS source_holds_connections server=criu method=cpreflink rep=2 copy=2 held=9
+- PASS method_outcome server=criu method=cpreflink rep=2 copy=2 ran=1
+- PASS server_made server=criu method=cpreflink rep=2 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=2 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=2 copy=2 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=2 copy=3
+- PASS source_holds_connections server=criu method=cpreflink rep=2 copy=3 held=9
+- PASS method_outcome server=criu method=cpreflink rep=2 copy=3 ran=1
+- PASS server_made server=criu method=cpreflink rep=2 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=2 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=2 copy=3 postgres_processes=33 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=cpreflink rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=cpreflink rep=2 steps=5 failing=0
+- PASS copies_cleaned server=criu method=cpreflink rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=dump rep=2 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=2 copy=1
+- PASS source_holds_connections server=fc method=dump rep=2 copy=1 held=2
+- PASS method_outcome server=fc method=dump rep=2 copy=1 ran=1
+- PASS server_made server=fc method=dump rep=2 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=2 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=2 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=2 copy=1 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=2 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc method=dump rep=2 copy=1 postgres_processes=12 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=2 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=2 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=2 copy=2
+- PASS source_holds_connections server=fc method=dump rep=2 copy=2 held=2
+- PASS method_outcome server=fc method=dump rep=2 copy=2 ran=1
+- PASS server_made server=fc method=dump rep=2 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=2 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=2 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=2 copy=2 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=2 copy=2 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=2 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=2 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=2 copy=3
+- PASS source_holds_connections server=fc method=dump rep=2 copy=3 held=2
+- PASS method_outcome server=fc method=dump rep=2 copy=3 ran=1
+- PASS server_made server=fc method=dump rep=2 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=2 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=2 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=2 copy=3 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=2 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=dump rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=dump rep=2 steps=5 failing=0
+- PASS copy_in_pool server=fc method=dump rep=2 copy=3 hugetlb_kib=358400 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=342 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1118208 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=2 copy=2 hugetlb_kib=364544 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=517 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=759808 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=2 copy=1 hugetlb_kib=395264 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=695 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=395264 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=dump rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=wal_log rep=2 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=wal_log rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=wal_log rep=2 copy=1
+- PASS source_holds_connections server=fc method=wal_log rep=2 copy=1 held=9
+- PASS method_outcome server=fc method=wal_log rep=2 copy=1 ran=0
+- PASS source_still_serves server=fc method=wal_log rep=2 steps=5 failing=0
+- PASS copies_cleaned server=fc method=wal_log rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_copy rep=2 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_copy rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_copy rep=2 copy=1
+- PASS source_holds_connections server=fc method=file_copy rep=2 copy=1 held=9
+- PASS method_outcome server=fc method=file_copy rep=2 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_copy rep=2 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_copy rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_clone rep=2 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_clone rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_clone rep=2 copy=1
+- PASS source_holds_connections server=fc method=file_clone rep=2 copy=1 held=9
+- PASS method_outcome server=fc method=file_clone rep=2 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_clone rep=2 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_clone rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=snap rep=2 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=2 copy=1
+- PASS source_holds_connections server=fc method=snap rep=2 copy=1 held=9
+- PASS method_outcome server=fc method=snap rep=2 copy=1 ran=1
+- PASS server_made server=fc method=snap rep=2 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=2 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=2 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=2 copy=1 btrfs=1 drive_bytes=3898408960 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=2 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=2 copy=1 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=2 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=2 copy=2
+- PASS source_holds_connections server=fc method=snap rep=2 copy=2 held=9
+- PASS method_outcome server=fc method=snap rep=2 copy=2 ran=1
+- PASS server_made server=fc method=snap rep=2 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=2 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=2 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=2 copy=2 btrfs=1 drive_bytes=3898408960 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=2 copy=2 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=2 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=2 copy=3
+- PASS source_holds_connections server=fc method=snap rep=2 copy=3 held=9
+- PASS method_outcome server=fc method=snap rep=2 copy=3 ran=1
+- PASS server_made server=fc method=snap rep=2 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=2 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=2 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=2 copy=3 btrfs=1 drive_bytes=3898408960 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=2 copy=3 postgres_processes=33 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=snap rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=2 stale_first=1 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=snap rep=2 steps=5 failing=0
+- PASS copy_in_pool server=fc method=snap rep=2 copy=3 hugetlb_kib=360448 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=345 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1112064 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=2 copy=2 hugetlb_kib=356352 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=521 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=751616 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=2 copy=1 hugetlb_kib=395264 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=695 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=395264 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=snap rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=cpreflink rep=2 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=2 copy=1
+- PASS source_holds_connections server=fc method=cpreflink rep=2 copy=1 held=2
+- PASS method_outcome server=fc method=cpreflink rep=2 copy=1 ran=1
+- PASS server_made server=fc method=cpreflink rep=2 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=2 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=2 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=2 copy=1 btrfs=1 drive_bytes=3898408960 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=2 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=2 copy=1 postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=2 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=2 copy=2
+- PASS source_holds_connections server=fc method=cpreflink rep=2 copy=2 held=1
+- PASS method_outcome server=fc method=cpreflink rep=2 copy=2 ran=1
+- PASS server_made server=fc method=cpreflink rep=2 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=2 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=2 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=2 copy=2 btrfs=1 drive_bytes=3898408960 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=2 copy=2 postgres_processes=19 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=2 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=2 copy=3
+- PASS source_holds_connections server=fc method=cpreflink rep=2 copy=3 held=1
+- PASS method_outcome server=fc method=cpreflink rep=2 copy=3 ran=1
+- PASS server_made server=fc method=cpreflink rep=2 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=2 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=2 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=2 copy=3 btrfs=1 drive_bytes=3898408960 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=2 copy=3 postgres_processes=25 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=cpreflink rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=cpreflink rep=2 steps=5 failing=0
+- PASS copy_in_pool server=fc method=cpreflink rep=2 copy=3 hugetlb_kib=362496 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=339 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1124352 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=2 copy=2 hugetlb_kib=362496 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=516 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=761856 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=2 copy=1 hugetlb_kib=399360 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=693 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=399360 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=cpreflink rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=dump rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=2 copy=1
+- PASS source_holds_connections server=cold method=dump rep=2 copy=1 held=1
+- PASS method_outcome server=cold method=dump rep=2 copy=1 ran=1
+- PASS copy_answered server=cold method=dump rep=2 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=2 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=2 copy=1 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=2 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=2 copy=2
+- PASS source_holds_connections server=cold method=dump rep=2 copy=2 held=2
+- PASS method_outcome server=cold method=dump rep=2 copy=2 ran=1
+- PASS copy_answered server=cold method=dump rep=2 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=2 copy=2 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=2 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=2 copy=3
+- PASS source_holds_connections server=cold method=dump rep=2 copy=3 held=2
+- PASS method_outcome server=cold method=dump rep=2 copy=3 ran=1
+- PASS copy_answered server=cold method=dump rep=2 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=2 copy=3 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=dump rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=dump rep=2 steps=5 failing=0
+- PASS copies_cleaned server=cold method=dump rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_copy rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_copy rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_copy rep=3 copy=1
+- PASS source_holds_connections server=cold method=file_copy rep=3 copy=1 held=9
+- PASS method_outcome server=cold method=file_copy rep=3 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_copy rep=3 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_copy rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_clone rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_clone rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_clone rep=3 copy=1
+- PASS source_holds_connections server=cold method=file_clone rep=3 copy=1 held=2
+- PASS method_outcome server=cold method=file_clone rep=3 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_clone rep=3 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_clone rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=snap rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=3 copy=1
+- PASS source_holds_connections server=cold method=snap rep=3 copy=1 held=2
+- PASS method_outcome server=cold method=snap rep=3 copy=1 ran=1
+- PASS copy_answered server=cold method=snap rep=3 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=3 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=3 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=3 copy=2
+- PASS source_holds_connections server=cold method=snap rep=3 copy=2 held=2
+- PASS method_outcome server=cold method=snap rep=3 copy=2 ran=1
+- PASS copy_answered server=cold method=snap rep=3 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=3 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=3 copy=3
+- PASS source_holds_connections server=cold method=snap rep=3 copy=3 held=2
+- PASS method_outcome server=cold method=snap rep=3 copy=3 ran=1
+- PASS copy_answered server=cold method=snap rep=3 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=3 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=snap rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=snap rep=3 steps=5 failing=0
+- PASS copies_cleaned server=cold method=snap rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=cpreflink rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=3 copy=1
+- PASS source_holds_connections server=cold method=cpreflink rep=3 copy=1 held=2
+- PASS method_outcome server=cold method=cpreflink rep=3 copy=1 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=3 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=3 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=3 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=3 copy=2
+- PASS source_holds_connections server=cold method=cpreflink rep=3 copy=2 held=2
+- PASS method_outcome server=cold method=cpreflink rep=3 copy=2 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=3 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=3 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=3 copy=3
+- PASS source_holds_connections server=cold method=cpreflink rep=3 copy=3 held=2
+- PASS method_outcome server=cold method=cpreflink rep=3 copy=3 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=3 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=3 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=cpreflink rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=cpreflink rep=3 steps=5 failing=0
+- PASS copies_cleaned server=cold method=cpreflink rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=dump rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=3 copy=1
+- PASS source_holds_connections server=criu method=dump rep=3 copy=1 held=2
+- PASS method_outcome server=criu method=dump rep=3 copy=1 ran=1
+- PASS server_made server=criu method=dump rep=3 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=3 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=3 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=3 copy=1 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=3 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=3 copy=2
+- PASS source_holds_connections server=criu method=dump rep=3 copy=2 held=2
+- PASS method_outcome server=criu method=dump rep=3 copy=2 ran=1
+- PASS server_made server=criu method=dump rep=3 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=3 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=3 copy=2 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=3 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=3 copy=3
+- PASS source_holds_connections server=criu method=dump rep=3 copy=3 held=1
+- PASS method_outcome server=criu method=dump rep=3 copy=3 ran=1
+- PASS server_made server=criu method=dump rep=3 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=3 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=3 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=dump rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=dump rep=3 steps=5 failing=0
+- PASS copies_cleaned server=criu method=dump rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=wal_log rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=wal_log rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=wal_log rep=3 copy=1
+- PASS source_holds_connections server=criu method=wal_log rep=3 copy=1 held=2
+- PASS method_outcome server=criu method=wal_log rep=3 copy=1 ran=0
+- PASS source_still_serves server=criu method=wal_log rep=3 steps=5 failing=0
+- PASS copies_cleaned server=criu method=wal_log rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_copy rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_copy rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_copy rep=3 copy=1
+- PASS source_holds_connections server=criu method=file_copy rep=3 copy=1 held=2
+- PASS method_outcome server=criu method=file_copy rep=3 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_copy rep=3 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_copy rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_clone rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_clone rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_clone rep=3 copy=1
+- PASS source_holds_connections server=criu method=file_clone rep=3 copy=1 held=2
+- PASS method_outcome server=criu method=file_clone rep=3 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_clone rep=3 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_clone rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=snap rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=3 copy=1
+- PASS source_holds_connections server=criu method=snap rep=3 copy=1 held=2
+- PASS method_outcome server=criu method=snap rep=3 copy=1 ran=1
+- PASS server_made server=criu method=snap rep=3 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=3 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=3 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=criu method=snap rep=3 copy=1 postgres_processes=15 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=3 copy=2
+- PASS source_holds_connections server=criu method=snap rep=3 copy=2 held=2
+- PASS method_outcome server=criu method=snap rep=3 copy=2 ran=1
+- PASS server_made server=criu method=snap rep=3 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=3 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=3 copy=2 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=3 copy=3
+- PASS source_holds_connections server=criu method=snap rep=3 copy=3 held=2
+- PASS method_outcome server=criu method=snap rep=3 copy=3 ran=1
+- PASS server_made server=criu method=snap rep=3 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=3 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=3 copy=3 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=snap rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=snap rep=3 steps=5 failing=0
+- PASS copies_cleaned server=criu method=snap rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=cpreflink rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=3 copy=1
+- PASS source_holds_connections server=criu method=cpreflink rep=3 copy=1 held=9
+- PASS method_outcome server=criu method=cpreflink rep=3 copy=1 ran=1
+- PASS server_made server=criu method=cpreflink rep=3 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=3 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=3 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=3 copy=1 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=3 copy=2
+- PASS source_holds_connections server=criu method=cpreflink rep=3 copy=2 held=9
+- PASS method_outcome server=criu method=cpreflink rep=3 copy=2 ran=1
+- PASS server_made server=criu method=cpreflink rep=3 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=3 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=3 copy=2 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=3 copy=3
+- PASS source_holds_connections server=criu method=cpreflink rep=3 copy=3 held=9
+- PASS method_outcome server=criu method=cpreflink rep=3 copy=3 ran=1
+- PASS server_made server=criu method=cpreflink rep=3 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=3 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=3 copy=3 postgres_processes=33 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=cpreflink rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=cpreflink rep=3 steps=5 failing=0
+- PASS copies_cleaned server=criu method=cpreflink rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=dump rep=3 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=3 copy=1
+- PASS source_holds_connections server=fc method=dump rep=3 copy=1 held=2
+- PASS method_outcome server=fc method=dump rep=3 copy=1 ran=1
+- PASS server_made server=fc method=dump rep=3 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=3 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=3 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=3 copy=1 btrfs=1 drive_bytes=3898408960 drive_exclusive_bytes=327680
+- PASS copy_own_database server=fc method=dump rep=3 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc method=dump rep=3 copy=1 postgres_processes=12 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=3 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=3 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=3 copy=2
+- PASS source_holds_connections server=fc method=dump rep=3 copy=2 held=2
+- PASS method_outcome server=fc method=dump rep=3 copy=2 ran=1
+- PASS server_made server=fc method=dump rep=3 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=3 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=3 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=3 copy=2 btrfs=1 drive_bytes=3898408960 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=3 copy=2 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=3 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=3 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=3 copy=3
+- PASS source_holds_connections server=fc method=dump rep=3 copy=3 held=2
+- PASS method_outcome server=fc method=dump rep=3 copy=3 ran=1
+- PASS server_made server=fc method=dump rep=3 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=3 copy=3 not_ok_responses=1
+- PASS microvm_own_drives server=fc method=dump rep=3 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=3 copy=3 btrfs=1 drive_bytes=3898408960 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=3 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=dump rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=dump rep=3 steps=5 failing=0
+- PASS copy_in_pool server=fc method=dump rep=3 copy=3 hugetlb_kib=362496 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=339 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1124352 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=3 copy=2 hugetlb_kib=360448 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=516 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=761856 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=3 copy=1 hugetlb_kib=401408 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=692 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=401408 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=dump rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=wal_log rep=3 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=wal_log rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=wal_log rep=3 copy=1
+- PASS source_holds_connections server=fc method=wal_log rep=3 copy=1 held=9
+- PASS method_outcome server=fc method=wal_log rep=3 copy=1 ran=0
+- PASS source_still_serves server=fc method=wal_log rep=3 steps=5 failing=0
+- PASS copies_cleaned server=fc method=wal_log rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_copy rep=3 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_copy rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_copy rep=3 copy=1
+- PASS source_holds_connections server=fc method=file_copy rep=3 copy=1 held=9
+- PASS method_outcome server=fc method=file_copy rep=3 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_copy rep=3 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_copy rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_clone rep=3 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_clone rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_clone rep=3 copy=1
+- PASS source_holds_connections server=fc method=file_clone rep=3 copy=1 held=9
+- PASS method_outcome server=fc method=file_clone rep=3 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_clone rep=3 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_clone rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=snap rep=3 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=3 copy=1
+- PASS source_holds_connections server=fc method=snap rep=3 copy=1 held=9
+- PASS method_outcome server=fc method=snap rep=3 copy=1 ran=1
+- PASS server_made server=fc method=snap rep=3 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=3 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=3 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=3 copy=1 btrfs=1 drive_bytes=3898413056 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=3 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=3 copy=1 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=3 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=3 copy=2
+- PASS source_holds_connections server=fc method=snap rep=3 copy=2 held=9
+- PASS method_outcome server=fc method=snap rep=3 copy=2 ran=1
+- PASS server_made server=fc method=snap rep=3 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=3 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=3 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=3 copy=2 btrfs=1 drive_bytes=3898413056 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=3 copy=2 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=3 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=3 copy=3
+- PASS source_holds_connections server=fc method=snap rep=3 copy=3 held=9
+- PASS method_outcome server=fc method=snap rep=3 copy=3 ran=1
+- PASS server_made server=fc method=snap rep=3 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=3 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=3 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=3 copy=3 btrfs=1 drive_bytes=3898413056 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=3 copy=3 postgres_processes=33 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=snap rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=2 stale_first=1 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=snap rep=3 steps=5 failing=0
+- PASS copy_in_pool server=fc method=snap rep=3 copy=3 hugetlb_kib=366592 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=322 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1159168 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=3 copy=2 hugetlb_kib=376832 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=501 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=792576 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=3 copy=1 hugetlb_kib=415744 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=685 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=415744 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=snap rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=cpreflink rep=3 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=3 copy=1
+- PASS source_holds_connections server=fc method=cpreflink rep=3 copy=1 held=2
+- PASS method_outcome server=fc method=cpreflink rep=3 copy=1 ran=1
+- PASS server_made server=fc method=cpreflink rep=3 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=3 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=3 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=3 copy=1 btrfs=1 drive_bytes=3898413056 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=3 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=3 copy=1 postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=3 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=3 copy=2
+- PASS source_holds_connections server=fc method=cpreflink rep=3 copy=2 held=1
+- PASS method_outcome server=fc method=cpreflink rep=3 copy=2 ran=1
+- PASS server_made server=fc method=cpreflink rep=3 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=3 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=3 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=3 copy=2 btrfs=1 drive_bytes=3898413056 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=3 copy=2 postgres_processes=19 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=3 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=3 copy=3
+- PASS source_holds_connections server=fc method=cpreflink rep=3 copy=3 held=1
+- PASS method_outcome server=fc method=cpreflink rep=3 copy=3 ran=1
+- PASS server_made server=fc method=cpreflink rep=3 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=3 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=3 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=3 copy=3 btrfs=1 drive_bytes=3898413056 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=3 copy=3 postgres_processes=25 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=cpreflink rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=cpreflink rep=3 steps=5 failing=0
+- PASS copy_in_pool server=fc method=cpreflink rep=3 copy=3 hugetlb_kib=364544 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=336 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1130496 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=3 copy=2 hugetlb_kib=364544 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=514 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=765952 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=3 copy=1 hugetlb_kib=401408 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=692 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=401408 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=cpreflink rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=dump rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=3 copy=1
+- PASS source_holds_connections server=cold method=dump rep=3 copy=1 held=1
+- PASS method_outcome server=cold method=dump rep=3 copy=1 ran=1
+- PASS copy_answered server=cold method=dump rep=3 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=3 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=3 copy=1 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=3 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=3 copy=2
+- PASS source_holds_connections server=cold method=dump rep=3 copy=2 held=2
+- PASS method_outcome server=cold method=dump rep=3 copy=2 ran=1
+- PASS copy_answered server=cold method=dump rep=3 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=3 copy=2 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=3 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=3 copy=3
+- PASS source_holds_connections server=cold method=dump rep=3 copy=3 held=2
+- PASS method_outcome server=cold method=dump rep=3 copy=3 ran=1
+- PASS copy_answered server=cold method=dump rep=3 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=3 copy=3 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=dump rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=dump rep=3 steps=5 failing=0
+- PASS copies_cleaned server=cold method=dump rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=wal_log rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=wal_log rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=wal_log rep=3 copy=1
+- PASS source_holds_connections server=cold method=wal_log rep=3 copy=1 held=9
+- PASS method_outcome server=cold method=wal_log rep=3 copy=1 ran=0
+- PASS source_still_serves server=cold method=wal_log rep=3 steps=5 failing=0
+- PASS copies_cleaned server=cold method=wal_log rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_clone rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_clone rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_clone rep=4 copy=1
+- PASS source_holds_connections server=cold method=file_clone rep=4 copy=1 held=2
+- PASS method_outcome server=cold method=file_clone rep=4 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_clone rep=4 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_clone rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=snap rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=4 copy=1
+- PASS source_holds_connections server=cold method=snap rep=4 copy=1 held=2
+- PASS method_outcome server=cold method=snap rep=4 copy=1 ran=1
+- PASS copy_answered server=cold method=snap rep=4 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=4 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=4 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=4 copy=2
+- PASS source_holds_connections server=cold method=snap rep=4 copy=2 held=2
+- PASS method_outcome server=cold method=snap rep=4 copy=2 ran=1
+- PASS copy_answered server=cold method=snap rep=4 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=4 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=4 copy=3
+- PASS source_holds_connections server=cold method=snap rep=4 copy=3 held=2
+- PASS method_outcome server=cold method=snap rep=4 copy=3 ran=1
+- PASS copy_answered server=cold method=snap rep=4 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=4 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=snap rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=snap rep=4 steps=5 failing=0
+- PASS copies_cleaned server=cold method=snap rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=cpreflink rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=4 copy=1
+- PASS source_holds_connections server=cold method=cpreflink rep=4 copy=1 held=2
+- PASS method_outcome server=cold method=cpreflink rep=4 copy=1 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=4 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=4 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=4 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=4 copy=2
+- PASS source_holds_connections server=cold method=cpreflink rep=4 copy=2 held=2
+- PASS method_outcome server=cold method=cpreflink rep=4 copy=2 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=4 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=4 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=4 copy=3
+- PASS source_holds_connections server=cold method=cpreflink rep=4 copy=3 held=2
+- PASS method_outcome server=cold method=cpreflink rep=4 copy=3 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=4 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=4 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=cpreflink rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=cpreflink rep=4 steps=5 failing=0
+- PASS copies_cleaned server=cold method=cpreflink rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=dump rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=4 copy=1
+- PASS source_holds_connections server=criu method=dump rep=4 copy=1 held=2
+- PASS method_outcome server=criu method=dump rep=4 copy=1 ran=1
+- PASS server_made server=criu method=dump rep=4 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=4 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=4 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=4 copy=1 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=4 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=4 copy=2
+- PASS source_holds_connections server=criu method=dump rep=4 copy=2 held=2
+- PASS method_outcome server=criu method=dump rep=4 copy=2 ran=1
+- PASS server_made server=criu method=dump rep=4 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=4 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=4 copy=2 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=4 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=4 copy=3
+- PASS source_holds_connections server=criu method=dump rep=4 copy=3 held=1
+- PASS method_outcome server=criu method=dump rep=4 copy=3 ran=1
+- PASS server_made server=criu method=dump rep=4 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=4 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=4 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=dump rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=dump rep=4 steps=5 failing=0
+- PASS copies_cleaned server=criu method=dump rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=wal_log rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=wal_log rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=wal_log rep=4 copy=1
+- PASS source_holds_connections server=criu method=wal_log rep=4 copy=1 held=2
+- PASS method_outcome server=criu method=wal_log rep=4 copy=1 ran=0
+- PASS source_still_serves server=criu method=wal_log rep=4 steps=5 failing=0
+- PASS copies_cleaned server=criu method=wal_log rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_copy rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_copy rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_copy rep=4 copy=1
+- PASS source_holds_connections server=criu method=file_copy rep=4 copy=1 held=2
+- PASS method_outcome server=criu method=file_copy rep=4 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_copy rep=4 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_copy rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_clone rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_clone rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_clone rep=4 copy=1
+- PASS source_holds_connections server=criu method=file_clone rep=4 copy=1 held=2
+- PASS method_outcome server=criu method=file_clone rep=4 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_clone rep=4 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_clone rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=snap rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=4 copy=1
+- PASS source_holds_connections server=criu method=snap rep=4 copy=1 held=2
+- PASS method_outcome server=criu method=snap rep=4 copy=1 ran=1
+- PASS server_made server=criu method=snap rep=4 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=4 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=4 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=criu method=snap rep=4 copy=1 postgres_processes=15 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=4 copy=2
+- PASS source_holds_connections server=criu method=snap rep=4 copy=2 held=2
+- PASS method_outcome server=criu method=snap rep=4 copy=2 ran=1
+- PASS server_made server=criu method=snap rep=4 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=4 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=4 copy=2 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=4 copy=3
+- PASS source_holds_connections server=criu method=snap rep=4 copy=3 held=2
+- PASS method_outcome server=criu method=snap rep=4 copy=3 ran=1
+- PASS server_made server=criu method=snap rep=4 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=4 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=4 copy=3 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=snap rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=snap rep=4 steps=5 failing=0
+- PASS copies_cleaned server=criu method=snap rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=cpreflink rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=4 copy=1
+- PASS source_holds_connections server=criu method=cpreflink rep=4 copy=1 held=9
+- PASS method_outcome server=criu method=cpreflink rep=4 copy=1 ran=1
+- PASS server_made server=criu method=cpreflink rep=4 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=4 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=4 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=4 copy=1 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=4 copy=2
+- PASS source_holds_connections server=criu method=cpreflink rep=4 copy=2 held=9
+- PASS method_outcome server=criu method=cpreflink rep=4 copy=2 ran=1
+- PASS server_made server=criu method=cpreflink rep=4 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=4 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=4 copy=2 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=4 copy=3
+- PASS source_holds_connections server=criu method=cpreflink rep=4 copy=3 held=9
+- PASS method_outcome server=criu method=cpreflink rep=4 copy=3 ran=1
+- PASS server_made server=criu method=cpreflink rep=4 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=4 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=4 copy=3 postgres_processes=33 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=cpreflink rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=cpreflink rep=4 steps=5 failing=0
+- PASS copies_cleaned server=criu method=cpreflink rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=dump rep=4 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=4 copy=1
+- PASS source_holds_connections server=fc method=dump rep=4 copy=1 held=2
+- PASS method_outcome server=fc method=dump rep=4 copy=1 ran=1
+- PASS server_made server=fc method=dump rep=4 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=4 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=4 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=4 copy=1 btrfs=1 drive_bytes=3898413056 drive_exclusive_bytes=159744
+- PASS copy_own_database server=fc method=dump rep=4 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc method=dump rep=4 copy=1 postgres_processes=12 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=4 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=4 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=4 copy=2
+- PASS source_holds_connections server=fc method=dump rep=4 copy=2 held=2
+- PASS method_outcome server=fc method=dump rep=4 copy=2 ran=1
+- PASS server_made server=fc method=dump rep=4 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=4 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=4 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=4 copy=2 btrfs=1 drive_bytes=3898515456 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=4 copy=2 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=4 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=4 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=4 copy=3
+- PASS source_holds_connections server=fc method=dump rep=4 copy=3 held=2
+- PASS method_outcome server=fc method=dump rep=4 copy=3 ran=1
+- PASS server_made server=fc method=dump rep=4 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=4 copy=3 not_ok_responses=1
+- PASS microvm_own_drives server=fc method=dump rep=4 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=4 copy=3 btrfs=1 drive_bytes=3898515456 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=4 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=dump rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=dump rep=4 steps=5 failing=0
+- PASS copy_in_pool server=fc method=dump rep=4 copy=3 hugetlb_kib=366592 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=332 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1138688 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=4 copy=2 hugetlb_kib=364544 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=511 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=772096 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=4 copy=1 hugetlb_kib=407552 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=689 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=407552 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=dump rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=wal_log rep=4 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=wal_log rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=wal_log rep=4 copy=1
+- PASS source_holds_connections server=fc method=wal_log rep=4 copy=1 held=9
+- PASS method_outcome server=fc method=wal_log rep=4 copy=1 ran=0
+- PASS source_still_serves server=fc method=wal_log rep=4 steps=5 failing=0
+- PASS copies_cleaned server=fc method=wal_log rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_copy rep=4 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_copy rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_copy rep=4 copy=1
+- PASS source_holds_connections server=fc method=file_copy rep=4 copy=1 held=9
+- PASS method_outcome server=fc method=file_copy rep=4 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_copy rep=4 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_copy rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_clone rep=4 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_clone rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_clone rep=4 copy=1
+- PASS source_holds_connections server=fc method=file_clone rep=4 copy=1 held=9
+- PASS method_outcome server=fc method=file_clone rep=4 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_clone rep=4 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_clone rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=snap rep=4 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=4 copy=1
+- PASS source_holds_connections server=fc method=snap rep=4 copy=1 held=9
+- PASS method_outcome server=fc method=snap rep=4 copy=1 ran=1
+- PASS server_made server=fc method=snap rep=4 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=4 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=4 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=4 copy=1 btrfs=1 drive_bytes=3898560512 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=4 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=4 copy=1 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=4 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=4 copy=2
+- PASS source_holds_connections server=fc method=snap rep=4 copy=2 held=9
+- PASS method_outcome server=fc method=snap rep=4 copy=2 ran=1
+- PASS server_made server=fc method=snap rep=4 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=4 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=4 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=4 copy=2 btrfs=1 drive_bytes=3898560512 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=4 copy=2 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=4 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=4 copy=3
+- PASS source_holds_connections server=fc method=snap rep=4 copy=3 held=9
+- PASS method_outcome server=fc method=snap rep=4 copy=3 ran=1
+- PASS server_made server=fc method=snap rep=4 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=4 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=4 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=4 copy=3 btrfs=1 drive_bytes=3898560512 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=4 copy=3 postgres_processes=33 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=snap rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=2 stale_first=1 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=snap rep=4 steps=5 failing=0
+- PASS copy_in_pool server=fc method=snap rep=4 copy=3 hugetlb_kib=368640 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=325 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1153024 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=4 copy=2 hugetlb_kib=376832 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=505 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=784384 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=4 copy=1 hugetlb_kib=407552 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=689 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=407552 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=snap rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=cpreflink rep=4 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=4 copy=1
+- PASS source_holds_connections server=fc method=cpreflink rep=4 copy=1 held=2
+- PASS method_outcome server=fc method=cpreflink rep=4 copy=1 ran=1
+- PASS server_made server=fc method=cpreflink rep=4 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=4 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=4 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=4 copy=1 btrfs=1 drive_bytes=3898560512 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=4 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=4 copy=1 postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=4 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=4 copy=2
+- PASS source_holds_connections server=fc method=cpreflink rep=4 copy=2 held=1
+- PASS method_outcome server=fc method=cpreflink rep=4 copy=2 ran=1
+- PASS server_made server=fc method=cpreflink rep=4 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=4 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=4 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=4 copy=2 btrfs=1 drive_bytes=3898560512 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=4 copy=2 postgres_processes=19 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=4 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=4 copy=3
+- PASS source_holds_connections server=fc method=cpreflink rep=4 copy=3 held=1
+- PASS method_outcome server=fc method=cpreflink rep=4 copy=3 ran=1
+- PASS server_made server=fc method=cpreflink rep=4 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=4 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=4 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=4 copy=3 btrfs=1 drive_bytes=3898560512 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=4 copy=3 postgres_processes=25 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=cpreflink rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=cpreflink rep=4 steps=5 failing=0
+- PASS copy_in_pool server=fc method=cpreflink rep=4 copy=3 hugetlb_kib=364544 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=325 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1153024 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=4 copy=2 hugetlb_kib=374784 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=503 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=788480 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=4 copy=1 hugetlb_kib=413696 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=686 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=413696 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=cpreflink rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=dump rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=4 copy=1
+- PASS source_holds_connections server=cold method=dump rep=4 copy=1 held=1
+- PASS method_outcome server=cold method=dump rep=4 copy=1 ran=1
+- PASS copy_answered server=cold method=dump rep=4 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=4 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=4 copy=1 postgres_processes=10 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=4 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=4 copy=2
+- PASS source_holds_connections server=cold method=dump rep=4 copy=2 held=2
+- PASS method_outcome server=cold method=dump rep=4 copy=2 ran=1
+- PASS copy_answered server=cold method=dump rep=4 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=4 copy=2 postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=4 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=4 copy=3
+- PASS source_holds_connections server=cold method=dump rep=4 copy=3 held=2
+- PASS method_outcome server=cold method=dump rep=4 copy=3 ran=1
+- PASS copy_answered server=cold method=dump rep=4 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=4 copy=3 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=dump rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=dump rep=4 steps=5 failing=0
+- PASS copies_cleaned server=cold method=dump rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=wal_log rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=wal_log rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=wal_log rep=4 copy=1
+- PASS source_holds_connections server=cold method=wal_log rep=4 copy=1 held=9
+- PASS method_outcome server=cold method=wal_log rep=4 copy=1 ran=0
+- PASS source_still_serves server=cold method=wal_log rep=4 steps=5 failing=0
+- PASS copies_cleaned server=cold method=wal_log rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_copy rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_copy rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_copy rep=4 copy=1
+- PASS source_holds_connections server=cold method=file_copy rep=4 copy=1 held=2
+- PASS method_outcome server=cold method=file_copy rep=4 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_copy rep=4 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_copy rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=snap rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=5 copy=1
+- PASS source_holds_connections server=cold method=snap rep=5 copy=1 held=2
+- PASS method_outcome server=cold method=snap rep=5 copy=1 ran=1
+- PASS copy_answered server=cold method=snap rep=5 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=5 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=5 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=5 copy=2
+- PASS source_holds_connections server=cold method=snap rep=5 copy=2 held=2
+- PASS method_outcome server=cold method=snap rep=5 copy=2 ran=1
+- PASS copy_answered server=cold method=snap rep=5 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=5 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=snap rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=snap rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=snap rep=5 copy=3
+- PASS source_holds_connections server=cold method=snap rep=5 copy=3 held=2
+- PASS method_outcome server=cold method=snap rep=5 copy=3 ran=1
+- PASS copy_answered server=cold method=snap rep=5 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=snap rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=snap rep=5 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=snap rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=snap rep=5 steps=5 failing=0
+- PASS copies_cleaned server=cold method=snap rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=cpreflink rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=5 copy=1
+- PASS source_holds_connections server=cold method=cpreflink rep=5 copy=1 held=2
+- PASS method_outcome server=cold method=cpreflink rep=5 copy=1 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=5 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=5 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=5 copy=1 postgres_processes=14 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=5 copy=2
+- PASS source_holds_connections server=cold method=cpreflink rep=5 copy=2 held=2
+- PASS method_outcome server=cold method=cpreflink rep=5 copy=2 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=5 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=5 copy=2 postgres_processes=20 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=cpreflink rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=cpreflink rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=cpreflink rep=5 copy=3
+- PASS source_holds_connections server=cold method=cpreflink rep=5 copy=3 held=2
+- PASS method_outcome server=cold method=cpreflink rep=5 copy=3 ran=1
+- PASS copy_answered server=cold method=cpreflink rep=5 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=cpreflink rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=cpreflink rep=5 copy=3 postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=cpreflink rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=cpreflink rep=5 steps=5 failing=0
+- PASS copies_cleaned server=cold method=cpreflink rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=dump rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=5 copy=1
+- PASS source_holds_connections server=criu method=dump rep=5 copy=1 held=2
+- PASS method_outcome server=criu method=dump rep=5 copy=1 ran=1
+- PASS server_made server=criu method=dump rep=5 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=5 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=5 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=5 copy=1 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=5 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=5 copy=2
+- PASS source_holds_connections server=criu method=dump rep=5 copy=2 held=2
+- PASS method_outcome server=criu method=dump rep=5 copy=2 ran=1
+- PASS server_made server=criu method=dump rep=5 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=5 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=5 copy=2 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=dump rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=dump rep=5 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=dump rep=5 copy=3
+- PASS source_holds_connections server=criu method=dump rep=5 copy=3 held=1
+- PASS method_outcome server=criu method=dump rep=5 copy=3 ran=1
+- PASS server_made server=criu method=dump rep=5 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=dump rep=5 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=dump rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=dump rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=dump rep=5 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=dump rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=dump rep=5 steps=5 failing=0
+- PASS copies_cleaned server=criu method=dump rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=wal_log rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=wal_log rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=wal_log rep=5 copy=1
+- PASS source_holds_connections server=criu method=wal_log rep=5 copy=1 held=2
+- PASS method_outcome server=criu method=wal_log rep=5 copy=1 ran=0
+- PASS source_still_serves server=criu method=wal_log rep=5 steps=5 failing=0
+- PASS copies_cleaned server=criu method=wal_log rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_copy rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_copy rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_copy rep=5 copy=1
+- PASS source_holds_connections server=criu method=file_copy rep=5 copy=1 held=2
+- PASS method_outcome server=criu method=file_copy rep=5 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_copy rep=5 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_copy rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=file_clone rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=file_clone rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=file_clone rep=5 copy=1
+- PASS source_holds_connections server=criu method=file_clone rep=5 copy=1 held=2
+- PASS method_outcome server=criu method=file_clone rep=5 copy=1 ran=0
+- PASS source_still_serves server=criu method=file_clone rep=5 steps=5 failing=0
+- PASS copies_cleaned server=criu method=file_clone rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=snap rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=5 copy=1
+- PASS source_holds_connections server=criu method=snap rep=5 copy=1 held=2
+- PASS method_outcome server=criu method=snap rep=5 copy=1 ran=1
+- PASS server_made server=criu method=snap rep=5 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=5 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=5 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=criu method=snap rep=5 copy=1 postgres_processes=15 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=5 copy=2
+- PASS source_holds_connections server=criu method=snap rep=5 copy=2 held=2
+- PASS method_outcome server=criu method=snap rep=5 copy=2 ran=1
+- PASS server_made server=criu method=snap rep=5 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=5 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=5 copy=2 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=snap rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=snap rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=snap rep=5 copy=3
+- PASS source_holds_connections server=criu method=snap rep=5 copy=3 held=2
+- PASS method_outcome server=criu method=snap rep=5 copy=3 ran=1
+- PASS server_made server=criu method=snap rep=5 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=snap rep=5 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=snap rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=snap rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=snap rep=5 copy=3 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=snap rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=snap rep=5 steps=5 failing=0
+- PASS copies_cleaned server=criu method=snap rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=cpreflink rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=5 copy=1
+- PASS source_holds_connections server=criu method=cpreflink rep=5 copy=1 held=9
+- PASS method_outcome server=criu method=cpreflink rep=5 copy=1 ran=1
+- PASS server_made server=criu method=cpreflink rep=5 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=5 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=5 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=5 copy=1 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=5 copy=2
+- PASS source_holds_connections server=criu method=cpreflink rep=5 copy=2 held=9
+- PASS method_outcome server=criu method=cpreflink rep=5 copy=2 ran=1
+- PASS server_made server=criu method=cpreflink rep=5 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=5 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=5 copy=2 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=cpreflink rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=cpreflink rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=cpreflink rep=5 copy=3
+- PASS source_holds_connections server=criu method=cpreflink rep=5 copy=3 held=9
+- PASS method_outcome server=criu method=cpreflink rep=5 copy=3 ran=1
+- PASS server_made server=criu method=cpreflink rep=5 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=cpreflink rep=5 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=cpreflink rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=cpreflink rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=cpreflink rep=5 copy=3 postgres_processes=33 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=cpreflink rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=cpreflink rep=5 steps=5 failing=0
+- PASS copies_cleaned server=criu method=cpreflink rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=dump rep=5 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=5 copy=1
+- PASS source_holds_connections server=fc method=dump rep=5 copy=1 held=2
+- PASS method_outcome server=fc method=dump rep=5 copy=1 ran=1
+- PASS server_made server=fc method=dump rep=5 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=5 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=5 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=5 copy=1 btrfs=1 drive_bytes=3898560512 drive_exclusive_bytes=327680
+- PASS copy_own_database server=fc method=dump rep=5 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc method=dump rep=5 copy=1 postgres_processes=12 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=5 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=5 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=5 copy=2
+- PASS source_holds_connections server=fc method=dump rep=5 copy=2 held=2
+- PASS method_outcome server=fc method=dump rep=5 copy=2 ran=1
+- PASS server_made server=fc method=dump rep=5 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=5 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=5 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=5 copy=2 btrfs=1 drive_bytes=3898560512 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=5 copy=2 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=dump rep=5 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=dump rep=5 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=dump rep=5 copy=3
+- PASS source_holds_connections server=fc method=dump rep=5 copy=3 held=2
+- PASS method_outcome server=fc method=dump rep=5 copy=3 ran=1
+- PASS server_made server=fc method=dump rep=5 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=dump rep=5 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=dump rep=5 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=dump rep=5 copy=3 btrfs=1 drive_bytes=3898560512 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=dump rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=dump rep=5 copy=3 postgres_processes=9 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=dump rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=dump rep=5 steps=5 failing=0
+- PASS copy_in_pool server=fc method=dump rep=5 copy=3 hugetlb_kib=372736 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=329 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1144832 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=5 copy=2 hugetlb_kib=366592 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=511 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=772096 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=dump rep=5 copy=1 hugetlb_kib=405504 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=690 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=405504 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=dump rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=wal_log rep=5 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=wal_log rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=wal_log rep=5 copy=1
+- PASS source_holds_connections server=fc method=wal_log rep=5 copy=1 held=9
+- PASS method_outcome server=fc method=wal_log rep=5 copy=1 ran=0
+- PASS source_still_serves server=fc method=wal_log rep=5 steps=5 failing=0
+- PASS copies_cleaned server=fc method=wal_log rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_copy rep=5 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_copy rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_copy rep=5 copy=1
+- PASS source_holds_connections server=fc method=file_copy rep=5 copy=1 held=9
+- PASS method_outcome server=fc method=file_copy rep=5 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_copy rep=5 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_copy rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=file_clone rep=5 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=file_clone rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=file_clone rep=5 copy=1
+- PASS source_holds_connections server=fc method=file_clone rep=5 copy=1 held=9
+- PASS method_outcome server=fc method=file_clone rep=5 copy=1 ran=0
+- PASS source_still_serves server=fc method=file_clone rep=5 steps=5 failing=0
+- PASS copies_cleaned server=fc method=file_clone rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=snap rep=5 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=5 copy=1
+- PASS source_holds_connections server=fc method=snap rep=5 copy=1 held=9
+- PASS method_outcome server=fc method=snap rep=5 copy=1 ran=1
+- PASS server_made server=fc method=snap rep=5 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=5 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=5 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=5 copy=1 btrfs=1 drive_bytes=3898564608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=5 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=5 copy=1 postgres_processes=21 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=5 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=5 copy=2
+- PASS source_holds_connections server=fc method=snap rep=5 copy=2 held=9
+- PASS method_outcome server=fc method=snap rep=5 copy=2 ran=1
+- PASS server_made server=fc method=snap rep=5 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=5 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=5 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=5 copy=2 btrfs=1 drive_bytes=3898564608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=5 copy=2 postgres_processes=27 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=snap rep=5 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=snap rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=snap rep=5 copy=3
+- PASS source_holds_connections server=fc method=snap rep=5 copy=3 held=9
+- PASS method_outcome server=fc method=snap rep=5 copy=3 ran=1
+- PASS server_made server=fc method=snap rep=5 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=snap rep=5 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=snap rep=5 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=snap rep=5 copy=3 btrfs=1 drive_bytes=3898564608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=snap rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=snap rep=5 copy=3 postgres_processes=33 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=snap rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=2 stale_first=1 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=snap rep=5 steps=5 failing=0
+- PASS copy_in_pool server=fc method=snap rep=5 copy=3 hugetlb_kib=360448 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=340 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1122304 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=5 copy=2 hugetlb_kib=360448 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=516 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=761856 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=snap rep=5 copy=1 hugetlb_kib=401408 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=692 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=401408 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=snap rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=cpreflink rep=5 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=5 copy=1
+- PASS source_holds_connections server=fc method=cpreflink rep=5 copy=1 held=2
+- PASS method_outcome server=fc method=cpreflink rep=5 copy=1 ran=1
+- PASS server_made server=fc method=cpreflink rep=5 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=5 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=5 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=5 copy=1 btrfs=1 drive_bytes=3898564608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=5 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=5 copy=1 postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=5 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=5 copy=2
+- PASS source_holds_connections server=fc method=cpreflink rep=5 copy=2 held=1
+- PASS method_outcome server=fc method=cpreflink rep=5 copy=2 ran=1
+- PASS server_made server=fc method=cpreflink rep=5 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=5 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=5 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=5 copy=2 btrfs=1 drive_bytes=3898564608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=5 copy=2 postgres_processes=19 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=cpreflink rep=5 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=cpreflink rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=cpreflink rep=5 copy=3
+- PASS source_holds_connections server=fc method=cpreflink rep=5 copy=3 held=1
+- PASS method_outcome server=fc method=cpreflink rep=5 copy=3 ran=1
+- PASS server_made server=fc method=cpreflink rep=5 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=cpreflink rep=5 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=cpreflink rep=5 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=cpreflink rep=5 copy=3 btrfs=1 drive_bytes=3898564608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=cpreflink rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=cpreflink rep=5 copy=3 postgres_processes=25 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=cpreflink rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=cpreflink rep=5 steps=5 failing=0
+- PASS copy_in_pool server=fc method=cpreflink rep=5 copy=3 hugetlb_kib=368640 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=319 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1165312 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=5 copy=2 hugetlb_kib=378880 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=499 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=796672 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=cpreflink rep=5 copy=1 hugetlb_kib=417792 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=684 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=417792 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=cpreflink rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=dump rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=5 copy=1
+- PASS source_holds_connections server=cold method=dump rep=5 copy=1 held=1
+- PASS method_outcome server=cold method=dump rep=5 copy=1 ran=1
+- PASS copy_answered server=cold method=dump rep=5 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=5 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=5 copy=1 postgres_processes=10 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=5 copy=2 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=5 copy=2
+- PASS source_holds_connections server=cold method=dump rep=5 copy=2 held=2
+- PASS method_outcome server=cold method=dump rep=5 copy=2 ran=1
+- PASS copy_answered server=cold method=dump rep=5 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=5 copy=2 postgres_processes=13 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=dump rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=dump rep=5 copy=3 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=dump rep=5 copy=3
+- PASS source_holds_connections server=cold method=dump rep=5 copy=3 held=2
+- PASS method_outcome server=cold method=dump rep=5 copy=3 ran=1
+- PASS copy_answered server=cold method=dump rep=5 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=dump rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=dump rep=5 copy=3 postgres_processes=11 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=dump rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=dump rep=5 steps=5 failing=0
+- PASS copies_cleaned server=cold method=dump rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=wal_log rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=wal_log rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=wal_log rep=5 copy=1
+- PASS source_holds_connections server=cold method=wal_log rep=5 copy=1 held=9
+- PASS method_outcome server=cold method=wal_log rep=5 copy=1 ran=0
+- PASS source_still_serves server=cold method=wal_log rep=5 steps=5 failing=0
+- PASS copies_cleaned server=cold method=wal_log rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_copy rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_copy rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_copy rep=5 copy=1
+- PASS source_holds_connections server=cold method=file_copy rep=5 copy=1 held=2
+- PASS method_outcome server=cold method=file_copy rep=5 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_copy rep=5 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_copy rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=file_clone rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=file_clone rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=file_clone rep=5 copy=1
+- PASS source_holds_connections server=cold method=file_clone rep=5 copy=1 held=2
+- PASS method_outcome server=cold method=file_clone rep=5 copy=1 ran=0
+- PASS source_still_serves server=cold method=file_clone rep=5 steps=5 failing=0
+- PASS copies_cleaned server=cold method=file_clone rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS source_route_closed server=fc_both links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS huge_pool_reserved server=fc_both needed=4210 reserved=4210 tries=1 cache_dropped=1 memavailable_mib=10520 size_kib=2048 mem_mib=3110 copies=3 bound_mib=1770 pool_total=4210 pool_free=4210 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=0 copies_hugetlb_kib=0 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS session_steps source=fc_both steps=6 failing=0
+- PASS source_app_user server=fc_both root=1 user=1 other=0
+- PASS source_io_uring_off server=fc_both processes=2 filtered=2 io_uring=0 disabled=absent
+- PASS db_no_hugetlb server=fc_both postgres_processes=8 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS microvm_source_ready server=fc_both
+- PASS copy_route_closed server=fc_both method=in_vm rep=1 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=1 copy=1
+- PASS source_holds_connections server=fc_both method=in_vm rep=1 copy=1 held=8
+- PASS method_outcome server=fc_both method=in_vm rep=1 copy=1 ran=1
+- PASS server_made server=fc_both method=in_vm rep=1 copy=1 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=1 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=1 copy=1 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=1 copy=1 btrfs=1 drive_bytes=6286159872 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=1 copy=1 tables=61 tables_differing=0 own_connections=8
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=1 copy=1 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=1 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=1 copy=2
+- PASS source_holds_connections server=fc_both method=in_vm rep=1 copy=2 held=8
+- PASS method_outcome server=fc_both method=in_vm rep=1 copy=2 ran=1
+- PASS server_made server=fc_both method=in_vm rep=1 copy=2 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=1 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=1 copy=2 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=1 copy=2 btrfs=1 drive_bytes=6286159872 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=1 copy=2 tables=61 tables_differing=0 own_connections=8
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=1 copy=2 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=1 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=1 copy=3
+- PASS source_holds_connections server=fc_both method=in_vm rep=1 copy=3 held=7
+- PASS method_outcome server=fc_both method=in_vm rep=1 copy=3 ran=1
+- PASS server_made server=fc_both method=in_vm rep=1 copy=3 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=1 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=1 copy=3 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=1 copy=3 btrfs=1 drive_bytes=6286614528 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=1 copy=3 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=1 copy=3 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS write_isolated server=fc_both method=in_vm rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc_both method=in_vm rep=1 steps=5 failing=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=1 copy=3 hugetlb_kib=1423360 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=556 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=4298752 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=1 copy=2 hugetlb_kib=1427456 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1251 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=2875392 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=1 copy=1 hugetlb_kib=1447936 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1948 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=1447936 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc_both method=in_vm rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=2 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=2 copy=1
+- PASS source_holds_connections server=fc_both method=in_vm rep=2 copy=1 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=2 copy=1 ran=1
+- PASS server_made server=fc_both method=in_vm rep=2 copy=1 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=2 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=2 copy=1 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=2 copy=1 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=2 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=2 copy=1 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=2 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=2 copy=2
+- PASS source_holds_connections server=fc_both method=in_vm rep=2 copy=2 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=2 copy=2 ran=1
+- PASS server_made server=fc_both method=in_vm rep=2 copy=2 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=2 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=2 copy=2 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=2 copy=2 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=2 copy=2 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=2 copy=2 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=2 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=2 copy=3
+- PASS source_holds_connections server=fc_both method=in_vm rep=2 copy=3 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=2 copy=3 ran=1
+- PASS server_made server=fc_both method=in_vm rep=2 copy=3 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=2 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=2 copy=3 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=2 copy=3 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=2 copy=3 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=2 copy=3 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS write_isolated server=fc_both method=in_vm rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc_both method=in_vm rep=2 steps=5 failing=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=2 copy=3 hugetlb_kib=1386496 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=603 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=4202496 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=2 copy=2 hugetlb_kib=1390592 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1280 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=2816000 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=2 copy=1 hugetlb_kib=1425408 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1959 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=1425408 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc_both method=in_vm rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=3 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=3 copy=1
+- PASS source_holds_connections server=fc_both method=in_vm rep=3 copy=1 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=3 copy=1 ran=1
+- PASS server_made server=fc_both method=in_vm rep=3 copy=1 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=3 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=3 copy=1 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=3 copy=1 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=3 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=3 copy=1 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=3 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=3 copy=2
+- PASS source_holds_connections server=fc_both method=in_vm rep=3 copy=2 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=3 copy=2 ran=1
+- PASS server_made server=fc_both method=in_vm rep=3 copy=2 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=3 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=3 copy=2 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=3 copy=2 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=3 copy=2 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=3 copy=2 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=3 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=3 copy=3
+- PASS source_holds_connections server=fc_both method=in_vm rep=3 copy=3 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=3 copy=3 ran=1
+- PASS server_made server=fc_both method=in_vm rep=3 copy=3 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=3 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=3 copy=3 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=3 copy=3 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=3 copy=3 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=3 copy=3 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS write_isolated server=fc_both method=in_vm rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc_both method=in_vm rep=3 steps=5 failing=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=3 copy=3 hugetlb_kib=1388544 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=607 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=4194304 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=3 copy=2 hugetlb_kib=1388544 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1285 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=2805760 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=3 copy=1 hugetlb_kib=1417216 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1963 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=1417216 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc_both method=in_vm rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=4 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=4 copy=1
+- PASS source_holds_connections server=fc_both method=in_vm rep=4 copy=1 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=4 copy=1 ran=1
+- PASS server_made server=fc_both method=in_vm rep=4 copy=1 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=4 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=4 copy=1 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=4 copy=1 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=4 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=4 copy=1 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=4 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=4 copy=2
+- PASS source_holds_connections server=fc_both method=in_vm rep=4 copy=2 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=4 copy=2 ran=1
+- PASS server_made server=fc_both method=in_vm rep=4 copy=2 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=4 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=4 copy=2 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=4 copy=2 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=4 copy=2 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=4 copy=2 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=4 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=4 copy=3
+- PASS source_holds_connections server=fc_both method=in_vm rep=4 copy=3 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=4 copy=3 ran=1
+- PASS server_made server=fc_both method=in_vm rep=4 copy=3 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=4 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=4 copy=3 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=4 copy=3 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=4 copy=3 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=4 copy=3 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS write_isolated server=fc_both method=in_vm rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc_both method=in_vm rep=4 steps=5 failing=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=4 copy=3 hugetlb_kib=1372160 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=626 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=4155392 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=4 copy=2 hugetlb_kib=1376256 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1296 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=2783232 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=4 copy=1 hugetlb_kib=1406976 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1968 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=1406976 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc_both method=in_vm rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=5 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=5 copy=1
+- PASS source_holds_connections server=fc_both method=in_vm rep=5 copy=1 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=5 copy=1 ran=1
+- PASS server_made server=fc_both method=in_vm rep=5 copy=1 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=5 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=5 copy=1 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=5 copy=1 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=5 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=5 copy=1 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=5 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=5 copy=2
+- PASS source_holds_connections server=fc_both method=in_vm rep=5 copy=2 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=5 copy=2 ran=1
+- PASS server_made server=fc_both method=in_vm rep=5 copy=2 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=5 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=5 copy=2 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=5 copy=2 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=5 copy=2 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=5 copy=2 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS copy_route_closed server=fc_both method=in_vm rep=5 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc_both method=in_vm rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc_both method=in_vm rep=5 copy=3
+- PASS source_holds_connections server=fc_both method=in_vm rep=5 copy=3 held=2
+- PASS method_outcome server=fc_both method=in_vm rep=5 copy=3 ran=1
+- PASS server_made server=fc_both method=in_vm rep=5 copy=3 step=restore exit=0
+- PASS copy_answered server=fc_both method=in_vm rep=5 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc_both method=in_vm rep=5 copy=3 drives_open=4 drives_outside_copy=0
+- PASS drives_reflinked server=fc_both method=in_vm rep=5 copy=3 btrfs=1 drive_bytes=6286782464 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc_both method=in_vm rep=5 copy=3 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc_both method=in_vm rep=5 copy=3 postgres_processes=6 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=0
+- PASS write_isolated server=fc_both method=in_vm rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc_both method=in_vm rep=5 steps=5 failing=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=5 copy=3 hugetlb_kib=1370112 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=621 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=4165632 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=5 copy=2 hugetlb_kib=1388544 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1290 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=2795520 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc_both method=in_vm rep=5 copy=1 hugetlb_kib=1406976 bound_kib=1812480 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=4210 pool_free=1968 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=3184640 copies_hugetlb_kib=1406976 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc_both method=in_vm rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS neon_buffers_match server=process method=neon neon_mib=128 local_mib=128
+- PASS source_route_closed server=process method=neon links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS session_steps source=process method=neon steps=6 failing=0
+- PASS source_app_user server=process method=neon root=1 user=1 other=0
+- PASS source_io_uring_off server=process method=neon processes=2 filtered=2 io_uring=0 disabled=0
+- PASS db_no_hugetlb server=process method=neon postgres_processes=26 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS neon_source_ready server=process method=neon
+- PASS neon_buffers_match server=fc method=neon neon_mib=128 local_mib=128
+- PASS source_route_closed server=fc method=neon links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS huge_pool_reserved server=fc method=neon needed=1272 reserved=1272 tries=1 cache_dropped=1 memavailable_mib=9710 size_kib=2048 mem_mib=768 copies=3 bound_mib=592 pool_total=1272 pool_free=1272 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=0 copies_hugetlb_kib=0 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS session_steps source=fc method=neon steps=6 failing=0
+- PASS source_app_user server=fc method=neon root=1 user=1 other=0
+- PASS source_io_uring_off server=fc method=neon processes=2 filtered=2 io_uring=0 disabled=absent
+- PASS db_no_hugetlb server=fc method=neon postgres_processes=38 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS neon_source_ready server=fc method=neon
+- PASS copy_route_closed server=cold method=neon rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=1 copy=1
+- PASS source_holds_connections server=cold method=neon rep=1 copy=1 held=1
+- PASS method_outcome server=cold method=neon rep=1 copy=1 ran=1
+- PASS copy_answered server=cold method=neon rep=1 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=1 copy=1 postgres_processes=51 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=1 copy=2
+- PASS source_holds_connections server=cold method=neon rep=1 copy=2 held=1
+- PASS method_outcome server=cold method=neon rep=1 copy=2 ran=1
+- PASS copy_answered server=cold method=neon rep=1 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=1 copy=2 postgres_processes=55 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=1 copy=3
+- PASS source_holds_connections server=cold method=neon rep=1 copy=3 held=1
+- PASS method_outcome server=cold method=neon rep=1 copy=3 ran=1
+- PASS copy_answered server=cold method=neon rep=1 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=1 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=neon rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=neon rep=1 steps=5 failing=0
+- PASS copies_cleaned server=cold method=neon rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=neon rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=1 copy=1
+- PASS source_holds_connections server=criu method=neon rep=1 copy=1 held=2
+- PASS method_outcome server=criu method=neon rep=1 copy=1 ran=1
+- PASS server_made server=criu method=neon rep=1 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=1 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=1 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=1 copy=1 postgres_processes=44 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=1 copy=2
+- PASS source_holds_connections server=criu method=neon rep=1 copy=2 held=2
+- PASS method_outcome server=criu method=neon rep=1 copy=2 ran=1
+- PASS server_made server=criu method=neon rep=1 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=1 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=1 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=1 copy=2 postgres_processes=56 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=1 copy=3
+- PASS source_holds_connections server=criu method=neon rep=1 copy=3 held=2
+- PASS method_outcome server=criu method=neon rep=1 copy=3 ran=1
+- PASS server_made server=criu method=neon rep=1 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=1 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=1 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=1 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=neon rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=neon rep=1 steps=5 failing=0
+- PASS copies_cleaned server=criu method=neon rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=neon rep=1 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=1 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=1 copy=1
+- PASS source_holds_connections server=fc method=neon rep=1 copy=1 held=1
+- PASS method_outcome server=fc method=neon rep=1 copy=1 ran=1
+- PASS server_made server=fc method=neon rep=1 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=1 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=1 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=1 copy=1 btrfs=1 drive_bytes=3897319424 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=1 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=1 copy=1 postgres_processes=45 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=1 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=1 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=1 copy=2
+- PASS source_holds_connections server=fc method=neon rep=1 copy=2 held=1
+- PASS method_outcome server=fc method=neon rep=1 copy=2 ran=1
+- PASS server_made server=fc method=neon rep=1 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=1 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=1 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=1 copy=2 btrfs=1 drive_bytes=3897319424 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=1 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=1 copy=2 postgres_processes=57 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=1 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=1 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=1 copy=3
+- PASS source_holds_connections server=fc method=neon rep=1 copy=3 held=1
+- PASS method_outcome server=fc method=neon rep=1 copy=3 ran=1
+- PASS server_made server=fc method=neon rep=1 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=1 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=1 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=1 copy=3 btrfs=1 drive_bytes=3897319424 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=1 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=1 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=neon rep=1 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=neon rep=1 steps=5 failing=0
+- PASS copy_in_pool server=fc method=neon rep=1 copy=3 hugetlb_kib=321536 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=395 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1009664 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=1 copy=2 hugetlb_kib=323584 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=552 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=688128 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=1 copy=1 hugetlb_kib=364544 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=710 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=364544 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=neon rep=1 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=neon rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=2 copy=1
+- PASS source_holds_connections server=criu method=neon rep=2 copy=1 held=2
+- PASS method_outcome server=criu method=neon rep=2 copy=1 ran=1
+- PASS server_made server=criu method=neon rep=2 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=2 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=2 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=criu method=neon rep=2 copy=1 postgres_processes=47 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=2 copy=2
+- PASS source_holds_connections server=criu method=neon rep=2 copy=2 held=2
+- PASS method_outcome server=criu method=neon rep=2 copy=2 ran=1
+- PASS server_made server=criu method=neon rep=2 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=2 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=2 copy=2 postgres_processes=59 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=2 copy=3
+- PASS source_holds_connections server=criu method=neon rep=2 copy=3 held=2
+- PASS method_outcome server=criu method=neon rep=2 copy=3 ran=1
+- PASS server_made server=criu method=neon rep=2 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=2 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=2 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=neon rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=neon rep=2 steps=5 failing=0
+- PASS copies_cleaned server=criu method=neon rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=neon rep=2 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=2 copy=1
+- PASS source_holds_connections server=fc method=neon rep=2 copy=1 held=2
+- PASS method_outcome server=fc method=neon rep=2 copy=1 ran=1
+- PASS server_made server=fc method=neon rep=2 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=2 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=2 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=2 copy=1 btrfs=1 drive_bytes=3897319424 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=2 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc method=neon rep=2 copy=1 postgres_processes=54 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=2 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=2 copy=2
+- PASS source_holds_connections server=fc method=neon rep=2 copy=2 held=2
+- PASS method_outcome server=fc method=neon rep=2 copy=2 ran=1
+- PASS server_made server=fc method=neon rep=2 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=2 copy=2 not_ok_responses=1
+- PASS microvm_own_drives server=fc method=neon rep=2 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=2 copy=2 btrfs=1 drive_bytes=3897647104 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=2 copy=2 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=2 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=2 copy=3
+- PASS source_holds_connections server=fc method=neon rep=2 copy=3 held=2
+- PASS method_outcome server=fc method=neon rep=2 copy=3 ran=1
+- PASS server_made server=fc method=neon rep=2 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=2 copy=3 not_ok_responses=1
+- PASS microvm_own_drives server=fc method=neon rep=2 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=2 copy=3 btrfs=1 drive_bytes=3897647104 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=2 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=neon rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=neon rep=2 steps=5 failing=0
+- PASS copy_in_pool server=fc method=neon rep=2 copy=3 hugetlb_kib=323584 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=382 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1036288 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=2 copy=2 hugetlb_kib=337920 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=540 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=712704 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=2 copy=1 hugetlb_kib=374784 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=705 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=374784 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=neon rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=neon rep=2 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=2 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=2 copy=1
+- PASS source_holds_connections server=cold method=neon rep=2 copy=1 held=1
+- PASS method_outcome server=cold method=neon rep=2 copy=1 ran=1
+- PASS copy_answered server=cold method=neon rep=2 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=2 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=2 copy=1 postgres_processes=52 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=2 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=2 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=2 copy=2
+- PASS source_holds_connections server=cold method=neon rep=2 copy=2 held=1
+- PASS method_outcome server=cold method=neon rep=2 copy=2 ran=1
+- PASS copy_answered server=cold method=neon rep=2 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=2 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=2 copy=2 postgres_processes=64 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=2 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=2 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=2 copy=3
+- PASS source_holds_connections server=cold method=neon rep=2 copy=3 held=1
+- PASS method_outcome server=cold method=neon rep=2 copy=3 ran=1
+- PASS copy_answered server=cold method=neon rep=2 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=2 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=2 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=neon rep=2 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=neon rep=2 steps=5 failing=0
+- PASS copies_cleaned server=cold method=neon rep=2 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=neon rep=3 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=3 copy=1
+- PASS source_holds_connections server=fc method=neon rep=3 copy=1 held=1
+- PASS method_outcome server=fc method=neon rep=3 copy=1 ran=1
+- PASS server_made server=fc method=neon rep=3 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=3 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=3 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=3 copy=1 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=3 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=3 copy=1 postgres_processes=45 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=3 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=3 copy=2
+- PASS source_holds_connections server=fc method=neon rep=3 copy=2 held=1
+- PASS method_outcome server=fc method=neon rep=3 copy=2 ran=1
+- PASS server_made server=fc method=neon rep=3 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=3 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=3 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=3 copy=2 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=3 copy=2 postgres_processes=57 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=3 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=3 copy=3
+- PASS source_holds_connections server=fc method=neon rep=3 copy=3 held=1
+- PASS method_outcome server=fc method=neon rep=3 copy=3 ran=1
+- PASS server_made server=fc method=neon rep=3 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=3 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=3 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=3 copy=3 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=3 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=neon rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=neon rep=3 steps=5 failing=0
+- PASS copy_in_pool server=fc method=neon rep=3 copy=3 hugetlb_kib=323584 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=392 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1015808 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=3 copy=2 hugetlb_kib=323584 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=550 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=692224 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=3 copy=1 hugetlb_kib=368640 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=708 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=368640 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=neon rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=neon rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=3 copy=1
+- PASS source_holds_connections server=cold method=neon rep=3 copy=1 held=2
+- PASS method_outcome server=cold method=neon rep=3 copy=1 ran=1
+- PASS copy_answered server=cold method=neon rep=3 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=3 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=cold method=neon rep=3 copy=1 postgres_processes=47 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=3 copy=2
+- PASS source_holds_connections server=cold method=neon rep=3 copy=2 held=2
+- PASS method_outcome server=cold method=neon rep=3 copy=2 ran=1
+- PASS copy_answered server=cold method=neon rep=3 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=3 copy=2 postgres_processes=59 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=3 copy=3
+- PASS source_holds_connections server=cold method=neon rep=3 copy=3 held=2
+- PASS method_outcome server=cold method=neon rep=3 copy=3 ran=1
+- PASS copy_answered server=cold method=neon rep=3 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=3 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=neon rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=neon rep=3 steps=5 failing=0
+- PASS copies_cleaned server=cold method=neon rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=neon rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=3 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=3 copy=1
+- PASS source_holds_connections server=criu method=neon rep=3 copy=1 held=9
+- PASS method_outcome server=criu method=neon rep=3 copy=1 ran=1
+- PASS server_made server=criu method=neon rep=3 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=3 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=3 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=3 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=3 copy=1 postgres_processes=51 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=3 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=3 copy=2
+- PASS source_holds_connections server=criu method=neon rep=3 copy=2 held=9
+- PASS method_outcome server=criu method=neon rep=3 copy=2 ran=1
+- PASS server_made server=criu method=neon rep=3 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=3 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=3 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=3 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=3 copy=2 postgres_processes=63 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=3 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=3 copy=3
+- PASS source_holds_connections server=criu method=neon rep=3 copy=3 held=9
+- PASS method_outcome server=criu method=neon rep=3 copy=3 ran=1
+- PASS server_made server=criu method=neon rep=3 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=3 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=3 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=3 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=3 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=neon rep=3 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=neon rep=3 steps=5 failing=0
+- PASS copies_cleaned server=criu method=neon rep=3 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=neon rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=4 copy=1
+- PASS source_holds_connections server=cold method=neon rep=4 copy=1 held=1
+- PASS method_outcome server=cold method=neon rep=4 copy=1 ran=1
+- PASS copy_answered server=cold method=neon rep=4 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=4 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=4 copy=1 postgres_processes=43 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=4 copy=2
+- PASS source_holds_connections server=cold method=neon rep=4 copy=2 held=1
+- PASS method_outcome server=cold method=neon rep=4 copy=2 ran=1
+- PASS copy_answered server=cold method=neon rep=4 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=4 copy=2 postgres_processes=55 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=4 copy=3
+- PASS source_holds_connections server=cold method=neon rep=4 copy=3 held=1
+- PASS method_outcome server=cold method=neon rep=4 copy=3 ran=1
+- PASS copy_answered server=cold method=neon rep=4 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=4 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=neon rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=neon rep=4 steps=5 failing=0
+- PASS copies_cleaned server=cold method=neon rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=neon rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=4 copy=1
+- PASS source_holds_connections server=criu method=neon rep=4 copy=1 held=3
+- PASS method_outcome server=criu method=neon rep=4 copy=1 ran=1
+- PASS server_made server=criu method=neon rep=4 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=4 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=4 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=4 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=criu method=neon rep=4 copy=1 postgres_processes=45 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=4 copy=2
+- PASS source_holds_connections server=criu method=neon rep=4 copy=2 held=2
+- PASS method_outcome server=criu method=neon rep=4 copy=2 ran=1
+- PASS server_made server=criu method=neon rep=4 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=4 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=4 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=4 copy=2 postgres_processes=57 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=4 copy=3
+- PASS source_holds_connections server=criu method=neon rep=4 copy=3 held=2
+- PASS method_outcome server=criu method=neon rep=4 copy=3 ran=1
+- PASS server_made server=criu method=neon rep=4 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=4 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=4 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=4 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=neon rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=neon rep=4 steps=5 failing=0
+- PASS copies_cleaned server=criu method=neon rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=neon rep=4 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=4 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=4 copy=1
+- PASS source_holds_connections server=fc method=neon rep=4 copy=1 held=2
+- PASS method_outcome server=fc method=neon rep=4 copy=1 ran=1
+- PASS server_made server=fc method=neon rep=4 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=4 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=4 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=4 copy=1 btrfs=1 drive_bytes=3898052608 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=4 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=fc method=neon rep=4 copy=1 postgres_processes=54 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=4 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=4 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=4 copy=2
+- PASS source_holds_connections server=fc method=neon rep=4 copy=2 held=2
+- PASS method_outcome server=fc method=neon rep=4 copy=2 ran=1
+- PASS server_made server=fc method=neon rep=4 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=4 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=4 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=4 copy=2 btrfs=1 drive_bytes=3898101760 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=4 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=4 copy=2 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=4 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=4 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=4 copy=3
+- PASS source_holds_connections server=fc method=neon rep=4 copy=3 held=2
+- PASS method_outcome server=fc method=neon rep=4 copy=3 ran=1
+- PASS server_made server=fc method=neon rep=4 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=4 copy=3 not_ok_responses=1
+- PASS microvm_own_drives server=fc method=neon rep=4 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=4 copy=3 btrfs=1 drive_bytes=3898101760 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=4 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=4 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=neon rep=4 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=neon rep=4 steps=5 failing=0
+- PASS copy_in_pool server=fc method=neon rep=4 copy=3 hugetlb_kib=331776 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=377 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1046528 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=4 copy=2 hugetlb_kib=342016 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=539 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=714752 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=4 copy=1 hugetlb_kib=372736 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=706 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=372736 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=neon rep=4 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=criu method=neon rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=5 copy=1
+- PASS source_holds_connections server=criu method=neon rep=5 copy=1 held=1
+- PASS method_outcome server=criu method=neon rep=5 copy=1 ran=1
+- PASS server_made server=criu method=neon rep=5 copy=1 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=5 copy=1 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=5 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=5 copy=1 postgres_processes=52 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=5 copy=2
+- PASS source_holds_connections server=criu method=neon rep=5 copy=2 held=1
+- PASS method_outcome server=criu method=neon rep=5 copy=2 ran=1
+- PASS server_made server=criu method=neon rep=5 copy=2 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=5 copy=2 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=5 copy=2 postgres_processes=64 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=criu method=neon rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=criu method=neon rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=criu method=neon rep=5 copy=3
+- PASS source_holds_connections server=criu method=neon rep=5 copy=3 held=1
+- PASS method_outcome server=criu method=neon rep=5 copy=3 ran=1
+- PASS server_made server=criu method=neon rep=5 copy=3 step=restore exit=0
+- PASS copy_answered server=criu method=neon rep=5 copy=3 not_ok_responses=0
+- PASS restored_route_closed server=criu method=neon rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0 control=1
+- PASS copy_own_database server=criu method=neon rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=criu method=neon rep=5 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=criu method=neon rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=criu method=neon rep=5 steps=5 failing=0
+- PASS copies_cleaned server=criu method=neon rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=fc method=neon rep=5 copy=1 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=5 copy=1
+- PASS source_holds_connections server=fc method=neon rep=5 copy=1 held=1
+- PASS method_outcome server=fc method=neon rep=5 copy=1 ran=1
+- PASS server_made server=fc method=neon rep=5 copy=1 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=5 copy=1 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=5 copy=1 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=5 copy=1 btrfs=1 drive_bytes=3898175488 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=5 copy=1 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=5 copy=1 postgres_processes=43 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=5 copy=2 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=5 copy=2
+- PASS source_holds_connections server=fc method=neon rep=5 copy=2 held=1
+- PASS method_outcome server=fc method=neon rep=5 copy=2 ran=1
+- PASS server_made server=fc method=neon rep=5 copy=2 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=5 copy=2 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=5 copy=2 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=5 copy=2 btrfs=1 drive_bytes=3898175488 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=5 copy=2 postgres_processes=55 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=fc method=neon rep=5 copy=3 links=2 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=fc method=neon rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=fc method=neon rep=5 copy=3
+- PASS source_holds_connections server=fc method=neon rep=5 copy=3 held=1
+- PASS method_outcome server=fc method=neon rep=5 copy=3 ran=1
+- PASS server_made server=fc method=neon rep=5 copy=3 step=restore exit=0
+- PASS copy_answered server=fc method=neon rep=5 copy=3 not_ok_responses=0
+- PASS microvm_own_drives server=fc method=neon rep=5 copy=3 drives_open=3 drives_outside_copy=0
+- PASS drives_reflinked server=fc method=neon rep=5 copy=3 btrfs=1 drive_bytes=3898175488 drive_exclusive_bytes=0
+- PASS copy_own_database server=fc method=neon rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=fc method=neon rep=5 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=fc method=neon rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=fc method=neon rep=5 steps=5 failing=0
+- PASS copy_in_pool server=fc method=neon rep=5 copy=3 hugetlb_kib=325632 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=383 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=1034240 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=5 copy=2 hugetlb_kib=339968 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=542 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=708608 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copy_in_pool server=fc method=neon rep=5 copy=1 hugetlb_kib=368640 bound_kib=606208 fc_running=1 fc_signal=0 fc_exit=-1 handler_running=1 handler_signal=0 handler_exit=-1 pool_total=1272 pool_free=708 pool_rsvd=0 pool_surp=0 source_hugetlb_kib=786432 copies_hugetlb_kib=368640 handler_hugetlb_kib=0 others_hugetlb_kib=0 others_postgres_kib=0 shared_counted_twice_kib=0 unexplained_kib=0 unexplained_distinct_kib=0
+- PASS copies_cleaned server=fc method=neon rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS copy_route_closed server=cold method=neon rep=5 copy=1 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=5 copy=1 clusters=1 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=5 copy=1
+- PASS source_holds_connections server=cold method=neon rep=5 copy=1 held=2
+- PASS method_outcome server=cold method=neon rep=5 copy=1 ran=1
+- PASS copy_answered server=cold method=neon rep=5 copy=1 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=5 copy=1 tables=61 tables_differing=0 own_connections=2
+- PASS db_no_hugetlb server=cold method=neon rep=5 copy=1 postgres_processes=47 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=5 copy=2 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=5 copy=2 clusters=2 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=5 copy=2
+- PASS source_holds_connections server=cold method=neon rep=5 copy=2 held=2
+- PASS method_outcome server=cold method=neon rep=5 copy=2 ran=1
+- PASS copy_answered server=cold method=neon rep=5 copy=2 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=5 copy=2 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=5 copy=2 postgres_processes=59 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS copy_route_closed server=cold method=neon rep=5 copy=3 links=1 routes=0 guard=1 probes_blocked=10 probes_reached=0
+- PASS no_maintenance server=cold method=neon rep=5 copy=3 clusters=3 autovacuum_on=0 autovacuum_workers=0 vacuums_running=0 analyzes_running=0
+- PASS source_session_kept server=cold method=neon rep=5 copy=3
+- PASS source_holds_connections server=cold method=neon rep=5 copy=3 held=2
+- PASS method_outcome server=cold method=neon rep=5 copy=3 ran=1
+- PASS copy_answered server=cold method=neon rep=5 copy=3 not_ok_responses=0
+- PASS copy_own_database server=cold method=neon rep=5 copy=3 tables=61 tables_differing=0 own_connections=1
+- PASS db_no_hugetlb server=cold method=neon rep=5 copy=3 postgres_processes=66 postgres_unread=0 postgres_hugetlb_kib=0 postgres_hugetlb_areas=0 huge_pages_setting=0 server_expected=1
+- PASS write_isolated server=cold method=neon rep=5 tables_written=2 tables_outside_login=0 tables_changed_in_source=0 tables_changed_in_other_copy=0 attempts=1 stale_first=0 attempts_leaking=0 sign_in_failed=0
+- PASS source_still_serves server=cold method=neon rep=5 steps=5 failing=0
+- PASS copies_cleaned server=cold method=neon rep=5 namespaces=0 trees=0 images=0 databases=0 outside_root_namespace=0 app_processes_not_source=0 microvms=0 uffd_handlers=0 forwarders=0 neon_computes=0 neon_timelines=0
+- PASS forwarded_none forwarded=0 expected_forwarded=0
+- PASS route_closed_end probes_blocked=20 probes_reached=0 probes_without_route=2 rule_set_closed=1
+- PASS run_completed phase=9
+- PASS sign_ins_under_limit sign_ins=75 most_in_window=2

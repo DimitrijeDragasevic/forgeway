@@ -9,9 +9,12 @@ stage still ends with its checks and summary written, and that every sentence th
 summary can hold and every fixed string mf.py writes is in the vocabulary.
 """
 import ast
+import contextlib
 import dis
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +26,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 SLICE = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(SLICE, "guest"))
+import appdata  # noqa: E402
 import mf  # noqa: E402
 
 
@@ -63,11 +67,21 @@ def fake_snapshot(src, dst, readonly=False):
 
 REAL_POPEN = subprocess.Popen
 REAL_INSTALL_KEY = mf.install_key
+REAL_INSTALL_UNCHANGED = mf.install_unchanged
 
 
 def fake_popen(cmd, *a, **k):
     """The stage's packet capture is not started; every other process is."""
     return mock.Mock() if cmd[0] == "tcpdump" else REAL_POPEN(cmd, *a, **k)
+
+
+def setUpModule():
+    # main turns cores off for its whole process (mf.no_cores). The tests here that call
+    # it in this process leave cores as they are, so that the processes this module
+    # starts begin with cores on and the test of no_cores proves something.
+    p = mock.patch.object(mf, "no_cores", lambda: None)
+    p.start()
+    unittest.addModuleCleanup(p.stop)
 
 
 class Machine(unittest.TestCase):
@@ -77,10 +91,15 @@ class Machine(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="mf-stage-test.")
         self.addCleanup(shutil.rmtree, self.root)
         self.exit = {"install": 0, "build": 0}
-        for name, value in (("run", fake_run), ("btrfs_delete", fake_delete), ("btrfs_snapshot", fake_snapshot),
+        self.homes = []   # (section, the home it was given) for each install or build
+        self.ran = []     # every command mf.run was given
+        for name, value in (("run", lambda cmd, **k: (self.ran.append(cmd), fake_run(cmd, **k))[1]), ("btrfs_delete", fake_delete), ("btrfs_snapshot", fake_snapshot),
                             ("route_state", lambda: "open"), ("install_key", lambda prof: ("key-1", "v22")),
                             ("du_bytes", lambda path: 1), ("say", lambda msg: None),
-                            ("timed_app_command", lambda prof, section, cwd, log: (self.exit[section], 1.0))):
+                            # appdata.py's manifest matches (one test reads the real one)
+                            ("install_unchanged", lambda prof: True),
+                            ("timed_app_command", lambda prof, section, cwd, log, home=None:
+                             (self.homes.append((section, home)), (self.exit[section], 1.0))[1])):
             p = mock.patch.object(mf, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -148,6 +167,53 @@ class InstallRecord(Machine):
         self.assertEqual(mf.cmd_install(prof, "r2", fresh=True), 0)
         self.assertEqual(os.listdir(os.path.join(prof.app_root, "home")), [])
 
+    def test_only_the_install_window_uses_the_installs_home(self):
+        # The install and a network build, in the window, fill the install's home; every
+        # other command of the application gets the run-time home, outside the install,
+        # so that what it writes never changes the install (appdata.py's manifest).
+        prof = make_profile(self.root, build={"command": "b", "network": True}, start={"command": "s"})
+        self.assertEqual(mf.cmd_install(prof, "r1", fresh=True), 0)
+        own = os.path.join(prof.app_root, "home")
+        self.assertEqual(self.homes, [("install", own), ("build", own)])
+        for section in ("start", "build", "install"):
+            self.assertEqual(mf.app_env(prof, section, {})["HOME"], prof.run_home)
+        self.assertEqual(mf.app_env(prof, "install", {}, home=own)["HOME"], own)
+        self.assertEqual(mf.Profile(prof.dir).run_home, "/data/run/t/home")
+
+    def test_every_command_of_the_application_gets_the_runs_temporary_folder(self):
+        # Its temporary files land under /data/run, which the scrub removes, not in /tmp,
+        # which appdata.py refuses; the install window makes the folder before its install.
+        prof = make_profile(self.root, build={"command": "b", "network": True}, start={"command": "s"})
+        self.assertEqual(mf.cmd_install(prof, "r1", fresh=True), 0)
+        self.assertIn(["install", "-d", "-o", "mfapp", "-g", "mfapp", "-m", "0700", prof.run_tmp], self.ran)
+        own = os.path.join(prof.app_root, "home")
+        for section in ("start", "build", "install"):
+            self.assertEqual(mf.app_env(prof, section, {})["TMPDIR"], prof.run_tmp)
+        self.assertEqual(mf.app_env(prof, "install", {}, home=own)["TMPDIR"], prof.run_tmp)
+        self.assertEqual(mf.browser_env(prof)["TMPDIR"], prof.run_tmp)
+        self.assertEqual(mf.Profile(prof.dir).run_tmp, "/data/run/t/tmp")
+
+    def test_the_stage_and_its_children_write_no_core_dump(self):
+        # A core would hold the memory of the application, a copy or a database outside
+        # /data; main turns cores off before anything starts, for every process after it.
+        code = """if 1:
+            import contextlib, importlib, io, resource, sys
+            sys.path.insert(0, sys.argv[1])
+            main = importlib.import_module(sys.argv[2]).main
+            hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+            resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+            print(hard)
+            with contextlib.redirect_stderr(io.StringIO()):
+                main(["x", "nothing"])
+            print(*resource.getrlimit(resource.RLIMIT_CORE))"""
+        for module in ("mf", "stage_b"):
+            with self.subTest(module):
+                r = subprocess.run([sys.executable, "-I", "-B", "-c", code, os.path.join(SLICE, "guest"), module],
+                                   capture_output=True, text=True)
+                before, *after = r.stdout.split()
+                self.assertNotEqual(before, "0", "cores were off before main: the test proves nothing")
+                self.assertEqual(after, ["0", "0"], r.stderr[-500:])
+
     def test_a_refused_install_keeps_the_record_of_the_one_before(self):
         # With the route closed nothing is installed, so the earlier install still holds.
         prof = make_profile(self.root)
@@ -155,6 +221,36 @@ class InstallRecord(Machine):
         with mock.patch.object(mf, "route_state", lambda: "closed"):
             self.assertEqual(mf.cmd_install(prof, "r2", fresh=True), 1)
         self.assertEqual(self.needed(prof), mf.INSTALL_CURRENT)
+
+    def test_an_install_changed_since_its_window_is_needed_again(self):
+        # Something written into it after its window (or no manifest at all) makes it
+        # untrusted: the run makes it again rather than reusing it.
+        prof = make_profile(self.root)
+        self.assertEqual(mf.cmd_install(prof, "r1", fresh=True), 0)
+        with mock.patch.object(mf, "install_unchanged", REAL_INSTALL_UNCHANGED), \
+                mock.patch.object(appdata, "ROOT", self.root):
+            self.assertEqual(self.needed(prof), mf.INSTALL_NEEDED)   # no manifest
+            os.makedirs(os.path.dirname(appdata.manifest_path(prof.name)))
+            with open(appdata.manifest_path(prof.name), "w") as f:
+                json.dump(appdata.manifest_of(prof.app_root), f)   # as the window left it
+            self.assertEqual(self.needed(prof), mf.INSTALL_CURRENT)
+            with open(os.path.join(prof.app_root, "home", "written-later"), "w") as f:
+                f.write("x\n")
+            self.assertEqual(self.needed(prof), mf.INSTALL_NEEDED)
+
+    def test_uninstall_leaves_nothing_of_the_install_nor_its_manifest(self):
+        prof = make_profile(self.root, build={"command": "b", "network": True})
+        self.assertEqual(mf.cmd_install(prof, "r1", fresh=True), 0)
+        with open(os.path.join(prof.app_root, "install-window.txt"), "w") as f:
+            f.write("install: window destinations 2\n")
+        with mock.patch.object(appdata, "ROOT", self.root):
+            appdata.write_manifest(prof.name)
+            manifest = appdata.manifest_path(prof.name)
+            self.assertTrue(os.path.exists(manifest))
+            with mock.patch.object(mf, "Profile", lambda pdir: prof):
+                self.assertEqual(mf.main(["mf.py", "uninstall", prof.dir]), 0)
+            self.assertFalse(os.path.exists(manifest))
+        self.assertEqual(os.listdir(prof.app_root), [])
 
     def test_the_install_key_decides_current(self):
         # The source, the node version and the install command each make a kept install
@@ -187,6 +283,210 @@ class InstallRecord(Machine):
             self.assertEqual(self.needed(prof), mf.INSTALL_CURRENT)
 
 
+class GuardCounters(unittest.TestCase):
+    """The stage reads its counters through net.sh, which must print every one of them."""
+
+    def test_net_sh_prints_every_counter_the_stage_reads(self):
+        # nft replaced: each counter answers with its own number, so a counter net.sh
+        # leaves out is a failed reading, and a misread number shows.
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        with open(os.path.join(tmp, "nft"), "w") as f:
+            f.write('#!/bin/bash\ncase "$5" in app_out) n=1;; app_dns) n=2;; postgres_out) n=3;; other_out) n=4;;'
+                    ' forward_out) n=5;; *) exit 1;; esac\necho "counter inet mfguard $5 { packets $n bytes 9 }"\n')
+        os.chmod(os.path.join(tmp, "nft"), 0o755)
+        with mock.patch.dict(os.environ, {"PATH": tmp + os.pathsep + os.environ["PATH"]}):
+            got = mf.StageA.counters(types.SimpleNamespace(COUNTERS=mf.StageA.COUNTERS))
+        self.assertEqual(got, {"app_out": 1, "app_dns": 2, "postgres_out": 3, "other_out": 4, "forward_out": 5})
+
+
+class InstallScrub(unittest.TestCase):
+    """The scrub removes every install in /data/app that is not exactly as its manifest
+    recorded it, one with no manifest included, and keeps one that is; after it, the
+    window's check finds nothing."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="mf-installs-test.")
+        self.addCleanup(shutil.rmtree, self.root)
+        self.app = os.path.join(self.root, "data", "app")
+        # btrfs_delete as a plain removal, and no folder is a subvolume.
+        for p in (mock.patch.object(appdata, "ROOT", self.root),
+                  mock.patch.object(mf, "btrfs_delete", self.rmtree),
+                  mock.patch.object(mf, "run", lambda cmd, **k: types.SimpleNamespace(returncode=1)),
+                  mock.patch.object(mf, "RUNS", os.path.join(self.root, "run")),
+                  mock.patch.object(appdata, "running", lambda: {})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    @staticmethod
+    def rmtree(path):
+        if os.path.exists(path):
+            shutil.rmtree(path)
+
+    def install(self, name, manifest=True):
+        d = os.path.join(self.app, name)
+        for rel, text in (("installed/node_modules/m/index.js", "code"), ("home/.npmrc", "x"),
+                          ("install.json", "{}"), ("install-window.txt", "install: 1")):
+            os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+            with open(os.path.join(d, rel), "w") as f:
+                f.write(text)
+        if manifest:
+            appdata.write_manifest(name)
+        return d
+
+    def scrub(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            n = mf.scrub_installs()
+        return n, out.getvalue()
+
+    def test_an_install_with_no_manifest_is_removed(self):
+        d = self.install("old", manifest=False)
+        n, out = self.scrub()
+        self.assertEqual(os.listdir(d), [])
+        self.assertEqual(n, {"checked": 1, "removed with no manifest": 1, "removed as changed": 0, "kept": 0})
+        self.assertRegex(out, r"\A[0-9]{2}:[0-9]{2}:[0-9]{2} scrub installs: checked 1, "
+                              r"removed with no manifest 1, removed as changed 0, kept 0\n\Z")
+
+    def test_a_changed_install_is_removed_with_its_manifest_and_anything_added(self):
+        d = self.install("changed")
+        with open(os.path.join(d, "installed/node_modules/m/index.js"), "a") as f:
+            f.write(" changed")
+        os.makedirs(os.path.join(d, "written/by/the/app"))
+        n, _ = self.scrub()
+        self.assertEqual(os.listdir(d), [])
+        self.assertFalse(os.path.lexists(appdata.manifest_path("changed")))
+        self.assertEqual(n, {"checked": 1, "removed with no manifest": 0, "removed as changed": 1, "kept": 0})
+
+    def test_a_matching_install_is_kept_as_it_is(self):
+        d = self.install("same")
+        before = appdata.manifest_of(d)
+        os.makedirs(os.path.join(self.app, "uninstalled"))   # an empty folder is no install
+        n, _ = self.scrub()
+        self.assertEqual(appdata.manifest_of(d), before)
+        self.assertTrue(appdata.install_matches("same"))
+        self.assertEqual(n, {"checked": 1, "removed with no manifest": 0, "removed as changed": 0, "kept": 1})
+
+    def test_after_the_scrub_the_window_opens(self):
+        self.install("old", manifest=False)
+        self.install("changed")
+        with open(os.path.join(self.app, "changed", "install.json"), "w") as f:
+            f.write('{"key": "other"}')
+        self.install("same")
+        self.assertEqual(appdata.found(), {"changed-installs": 2})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mf.scrub(), 0)
+        self.assertEqual(appdata.found(), {})
+        self.assertTrue(appdata.install_matches("same"))
+
+    def test_the_runs_own_trees_go_before_the_install_is_compared(self):
+        d = self.install("same")
+        os.makedirs(os.path.join(d, "live", "db"))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            mf.scrub()
+        self.assertEqual(sorted(os.listdir(d)), ["home", "install-window.txt", "install.json", "installed"])
+        self.assertIn("kept 1", out.getvalue())
+
+    def test_a_killed_databases_shared_memory_segments_go_and_the_window_opens(self):
+        shm = os.path.join(self.root, "dev", "shm")
+        os.makedirs(shm)
+        for e in ("PostgreSQL.1804289383", "PostgreSQL.846930886"):
+            open(os.path.join(shm, e), "w").close()
+        open(os.path.join(shm, "other"), "w").close()   # not a database's, not an application user's
+        self.assertEqual(appdata.found(), {"shm-segments": 2})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mf.scrub(), 0)
+        self.assertEqual(appdata.found(), {})
+        self.assertEqual(os.listdir(shm), ["other"])
+
+    def test_an_application_users_temporary_files_go_and_the_window_opens(self):
+        # What the application wrote outside its TMPDIR (or before it had one) goes; what
+        # other users own stays, and a link is removed, not followed.
+        outside = os.path.join(self.root, "outside")
+        os.makedirs(outside)
+        open(os.path.join(outside, "kept"), "w").close()
+        for rel in ("tmp/upload-1", "tmp/unpacked/part", "var/tmp/cache"):
+            os.makedirs(os.path.dirname(os.path.join(self.root, rel)), exist_ok=True)
+            open(os.path.join(self.root, rel), "w").close()
+        os.symlink(outside, os.path.join(self.root, "tmp", "linked"))
+        with mock.patch.object(appdata, "app_uids", lambda: set()), contextlib.redirect_stdout(io.StringIO()):
+            mf.scrub()
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "tmp"))), ["linked", "unpacked", "upload-1"])
+        with mock.patch.object(appdata, "app_uids", lambda: {os.getuid()}):
+            self.assertEqual(appdata.found(), {"temp-files": 5})
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(mf.scrub(), 0)
+            self.assertEqual(appdata.found(), {})
+        self.assertIn("scrub outside data: files removed 5, database memory segments removed 0", out.getvalue())
+        self.assertEqual(os.listdir(os.path.join(self.root, "tmp")), [])
+        self.assertEqual(os.listdir(outside), ["kept"])
+
+    def test_a_temporary_file_that_cannot_be_removed_fails_the_scrub(self):
+        os.makedirs(os.path.join(self.root, "tmp"))
+        open(os.path.join(self.root, "tmp", "upload-1"), "w").close()
+        with mock.patch.object(appdata, "app_uids", lambda: {os.getuid()}), \
+                mock.patch.object(mf.os, "unlink", lambda p: None), self.assertRaises(RuntimeError):
+            mf.remove_temp_files()
+
+    def test_an_install_that_cannot_be_emptied_fails_the_scrub(self):
+        d = self.install("old", manifest=False)
+        os.makedirs(os.path.join(d, "written"))
+        with mock.patch.object(mf.shutil, "rmtree", lambda p: None), self.assertRaises(RuntimeError):
+            self.scrub()
+
+
+class RunFolders(unittest.TestCase):
+    """The scrub removes every run's folder (run.sh's /var/lib/mf/run/RUN) but that of the
+    run it is given: one a run's own cleanup failed to remove is removed by the next run."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="mf-runs-test.")
+        self.addCleanup(shutil.rmtree, self.root)
+        self.runs = os.path.join(self.root, "run")
+        p = mock.patch.object(mf, "RUNS", self.runs)
+        p.start()
+        self.addCleanup(p.stop)
+        for rel in ("earlier/stdout", "earlier/window-setup/destinations.txt", "now/window-setup/lookups.txt",
+                    "stray", "../outside/kept"):
+            path = os.path.join(self.runs, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").close()
+        os.symlink(os.path.join(self.root, "outside"), os.path.join(self.runs, "linked"))
+
+    def test_every_other_runs_folder_goes_and_the_given_one_stays(self):
+        mf.remove_runs("now")
+        self.assertEqual(os.listdir(self.runs), ["now"])
+        self.assertEqual(os.listdir(os.path.join(self.runs, "now", "window-setup")), ["lookups.txt"])
+        self.assertTrue(os.path.exists(os.path.join(self.root, "outside", "kept")))   # a link is not followed
+
+    def test_without_a_run_every_runs_folder_goes(self):
+        mf.remove_runs()
+        self.assertEqual(os.listdir(self.runs), [])
+        os.rmdir(self.runs)
+        mf.remove_runs()   # no folder at all
+
+    def test_a_folder_that_cannot_be_removed_fails_the_scrub(self):
+        with mock.patch.object(mf.shutil, "rmtree", lambda p: None), self.assertRaises(RuntimeError):
+            mf.remove_runs("now")
+
+    def test_the_scrub_and_its_command_pass_on_the_run_to_keep(self):
+        calls = []
+        with mock.patch.object(mf, "run", lambda cmd, **k: types.SimpleNamespace(returncode=1)), \
+                mock.patch.object(mf.os.path, "isdir", lambda p: False), \
+                mock.patch.object(mf, "scrub_installs", lambda: None), \
+                mock.patch.object(mf, "remove_temp_files", lambda: 0), \
+                mock.patch.object(mf, "remove_pg_segments", lambda: 0), \
+                mock.patch.object(mf, "say", lambda msg: None), \
+                mock.patch.object(mf, "remove_runs", calls.append):
+            self.assertEqual(mf.scrub("now"), 0)
+            for argv, want in ((["scrub"], None), (["scrub", "r-1"], "r-1")):
+                self.assertEqual(mf.main(["mf.py", *argv]), 0)
+                self.assertEqual(calls[-1], want)
+            with mock.patch("sys.stderr", io.StringIO()):
+                for argv in (["scrub", "Bad"], ["scrub", "../x"], ["scrub", "a", "b"]):
+                    self.assertEqual(mf.main(["mf.py", *argv]), 2)
+        self.assertEqual(calls, ["now", None, "r-1"])
+
+
 class ProfileShape(unittest.TestCase):
     def test_outbound_expected_must_hold_two_counts(self):
         root = tempfile.mkdtemp(prefix="mf-stage-test.")
@@ -205,6 +505,81 @@ class Stage(Machine):
         os.makedirs(st.out, exist_ok=True)
         os.makedirs(st.private, exist_ok=True)
         return st
+
+
+def made_cluster(root, pg):
+    """What pg's clusters get: (the text init appends to postgresql.conf, the statements
+    that settle the golden copy), with initdb and the server replaced."""
+    d = os.path.join(root, "cluster")
+    statements = []
+    with mock.patch.object(pg, "start", lambda datadir=None: None), \
+            mock.patch.object(pg, "sql", lambda sql, db=mf.DB, check=True: statements.append(sql)):
+        pg.init(d, {"db_password": "pw"})
+        del statements[:]
+        pg.settle_golden()
+    with open(os.path.join(d, "postgresql.conf")) as f:
+        return f.read(), statements
+
+
+# What every cluster of stages A, C and D gets, as before stage B's conditions existed.
+REPLAY_CONF = ("\n# mf real-app\n"
+               f"listen_addresses = '127.0.0.1'\nport = {mf.PGPORT}\nunix_socket_directories = '{mf.SOCK}'\n"
+               "shared_preload_libraries = 'pg_stat_statements'\npg_stat_statements.track = 'top'\n")
+
+
+def copy_cost_choosers(sources):
+    """sources: {file name: text} of guest code. The files other than mf.py that choose
+    database conditions of their own: stage B's (COPY_COST), new ones (Conditions(...)),
+    or a stage's CONDITIONS."""
+    return sorted(n for n, text in sources.items()
+                  if n != "mf.py" and re.search(r"\bCOPY_COST\b|\bConditions\(|\bCONDITIONS\s*=", text))
+
+
+class DatabaseConditions(Stage):
+    """Stages A, C and D replay the application on its own database with PostgreSQL's
+    defaults; stage B's conditions (README.md, Database conditions) reach no other stage."""
+
+    def test_stage_a_and_a_plain_pg_keep_autovacuum_on_and_analyze_the_golden_copy(self):
+        # A plain mf.Pg is what stages C and D's database (a subclass made with a log path only) gets.
+        for pg in (self.stage().pg, mf.Pg(os.path.join(self.root, "log"))):
+            with self.subTest(pg=type(pg).__name__):
+                shutil.rmtree(os.path.join(self.root, "cluster"), ignore_errors=True)
+                self.assertEqual(made_cluster(self.root, pg), (REPLAY_CONF, ["ANALYZE", "CHECKPOINT"]))
+
+    def test_the_golden_phase_settles_the_golden_copy_by_the_stages_conditions(self):
+        st = self.stage()
+        st.prof.p["visitor"] = {"hash_command": "h", "login": "v"}
+        st.sec = {"visitor_password": "pw"}
+        for conditions in (mf.REPLAY, mf.COPY_COST):
+            with self.subTest(conditions=conditions.golden_settle):
+                st.pg.conditions = conditions
+                sent = []
+                hashed = types.SimpleNamespace(returncode=0, stdout="hash\n", stderr="")
+                with mock.patch.object(mf.subprocess, "run", lambda *a, **k: hashed), \
+                        mock.patch.object(mf, "app_env", lambda prof, section, sec: {}), \
+                        mock.patch.object(mf, "fingerprint", lambda pg: {"t": (1, 1, 1)}), \
+                        mock.patch.object(st, "seed", lambda: True), mock.patch.object(st, "write_names", lambda: None), \
+                        mock.patch.object(st.pg, "rows", lambda sql, db=mf.DB: [["1"]]), \
+                        mock.patch.object(st.pg, "stop", lambda: sent.append("stop")), \
+                        mock.patch.object(st.pg, "sql", lambda sql, db=mf.DB, check=True: sent.append(sql)):
+                    st.phase_golden()
+                self.assertEqual(sent, [*conditions.golden_settle, "stop"])
+
+    def test_only_stage_b_chooses_database_conditions(self):
+        guest = os.path.join(SLICE, "guest")
+        sources = {}
+        for name in os.listdir(guest):
+            if name.endswith(".py"):
+                with open(os.path.join(guest, name)) as f:
+                    sources[name] = f.read()
+        self.assertGreaterEqual(len(sources), 5)
+        self.assertEqual(copy_cost_choosers(sources), ["stage_b.py"])
+        # The forms a stage would use are caught.
+        for bad in ("    CONDITIONS = mf.COPY_COST\n", "pg = mf.Pg(log, mf.COPY_COST)\n",
+                    "pg = mf.Pg(log, mf.Conditions('fsync = off', ()))\n", "    CONDITIONS = mf.REPLAY\n"):
+            with self.subTest(bad=bad):
+                self.assertEqual(copy_cost_choosers({"stage_cd.py": bad}), ["stage_cd.py"])
+        self.assertEqual(copy_cost_choosers({"stage_cd.py": "pg = mf.Pg(log)\n", "mf.py": "CONDITIONS = REPLAY"}), [])
 
 
 class StageEnd(Stage):
@@ -234,8 +609,10 @@ class StageEnd(Stage):
     def counters_from(self, *outputs):
         """net.sh counters answers each output in turn; an exception is raised."""
         answers = list(outputs)
+        self.commands = []
 
         def run(cmd, check=True, capture=False, **_):
+            self.commands.append(cmd)
             if cmd[-1] == "counters":
                 a = answers.pop(0)
                 if isinstance(a, Exception):
@@ -255,14 +632,34 @@ class StageEnd(Stage):
         self.assertEqual(vocab.returncode, 0, vocab.stdout)
         return checks
 
-    ZERO = "app_out 0\napp_dns 0\npostgres_out 0\nother_out 0\n"
+    ZERO = "app_out 0\napp_dns 0\npostgres_out 0\nother_out 0\nforward_out 0\n"
 
     def test_counters_read_twice_pass(self):
         self.counters_from(self.ZERO, self.ZERO)
         self.assertEqual(self.st.run(), 0)
         checks = self.outputs()
         self.assertIn("PASS outbound_as_expected packets=0 lookups=0 expected_packets=0 expected_lookups=0", checks)
+        self.assertIn("PASS forwarded_none forwarded=0 expected_forwarded=0", checks)
         self.assertTrue(checks[-1].startswith("PASS run_completed"))
+
+    def test_a_forwarded_packet_dropped_fails_the_run_and_is_in_the_sample(self):
+        # Stage B's containers send through the VM; one that reaches for the outside is
+        # dropped by the guard's forward chain, and that is reported and fails the run.
+        self.counters_from(self.ZERO, self.ZERO.replace("forward_out 0", "forward_out 3"))
+        self.assertEqual(self.st.run(), 1)
+        checks = self.outputs()
+        self.assertIn("FAIL forwarded_none forwarded=3 expected_forwarded=0", checks)
+        self.assertIn("PASS outbound_as_expected packets=0 lookups=0 expected_packets=0 expected_lookups=0", checks)
+        out = [s for s in self.st.samples if s["kind"] == "outbound"]
+        self.assertEqual([s["forward_out"] for s in out], [3])
+        with open(os.path.join(self.st.out, "summary.md")) as f:
+            self.assertIn("dropped; expected none | 3 |", f.read())
+
+    def test_the_stage_makes_the_run_time_home_and_temporary_folder_for_the_application_user(self):
+        self.counters_from(self.ZERO, self.ZERO)
+        self.assertEqual(self.st.run(), 0)
+        for d in (self.st.prof.run_home, self.st.prof.run_tmp):
+            self.assertIn(["install", "-d", "-o", "mfapp", "-g", "mfapp", "-m", "0700", d], self.commands)
 
     def test_a_failed_first_reading_fails_the_run_with_its_outputs_written(self):
         self.counters_from(RuntimeError("nft failed"))
@@ -285,7 +682,7 @@ class StageEnd(Stage):
         self.assertTrue(self.outputs()[-1].startswith("FAIL run_completed"))
 
     def test_a_missing_counter_is_a_failed_reading(self):
-        self.counters_from(self.ZERO, "app_out 0\napp_dns 0\npostgres_out 0\n")
+        self.counters_from(self.ZERO, "app_out 0\napp_dns 0\npostgres_out 0\nother_out 0\n")
         self.assertEqual(self.st.run(), 1)
         self.assertTrue(self.outputs()[-1].startswith("FAIL run_completed"))
 
@@ -462,7 +859,7 @@ def full_samples(**over):
         "golden": [{"kind": "golden", "tables": 6}],
         "browser_step": [{"kind": "browser_step", "step": "A", "status": 200, "ms": 40.0, "bytes": 9000, "items": 4}],
         "outbound": [{"kind": "outbound", "app_out": 0, "app_destinations": 0, "app_dns": 3, "postgres_out": 0,
-                      "other_out": 2}],
+                      "other_out": 2, "forward_out": 0}],
     }
     kinds.update(over)
     return [s for v in kinds.values() for s in v]

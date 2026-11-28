@@ -8,7 +8,7 @@ Results of the measurement slices of [the plan](../docs/plans/fork-replay-measur
 | [record-replay](#record-replay) | merged |
 | [browser-determinism](#browser-determinism) | merged |
 | [real-app stage A](#real-app-stage-a-restore-and-start) | merged |
-| real-app stage B (fork of the running application) | not yet merged |
+| [real-app stage B](#real-app-stage-b-fork-of-the-running-application) | merged |
 | [real-app stage C](#real-app-stage-c-record-and-replay) | merged |
 | [real-app stage D](#real-app-stage-d-pages-in-the-browser-modes) | merged |
 | database-fork | not yet merged |
@@ -99,6 +99,34 @@ Slice README: [real-app/README.md](real-app/README.md); [Results](real-app/READM
 - The dump is 11 migration files behind the source; they are applied inside the VM as a separate timed step, so the database is not what a fresh migration would give.
 - Stage A restores the dump; it is not a fork of the running application (stage B).
 - Run conditions ([results/real/full/host.txt](real-app/results/real/full/host.txt)): 2026-11-25, 19:34 to 20:17 host local time, commit 4dd3a35, on mains power at start and end, no sleep entry, no other measurement VM running. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
+
+## real-app stage B: fork of the running application
+
+Slice README: [real-app/README.md, stage B](real-app/README.md#stage-b); [Results](real-app/README.md#stage-b-real-profile).
+
+**Question.** How long does a copy of the whole running application take, its server and its own copy of the database, made while the source runs signed in with its database connections held, from the fork command to the signed-in page answered from its own database? What does each further copy cost in memory and disk?
+
+**Headline** ([results/real/stage-b/full/summary.md](real-app/results/real/stage-b/full/summary.md); 15 copies per server and database method, medians with minimum to maximum, in ms):
+
+| database | `cold` (fresh start) | `criu` | `fc` (Firecracker restore) |
+|---|---|---|---|
+| `dump` | 10,112 (9,921 to 10,468) | 9,586 (9,444 to 10,050) | 10,299 (10,074 to 10,642) |
+| `snap` | 599 (582 to 708) | 214 (191 to 316) | 803 (649 to 1,106) |
+| `cpreflink` | 1,182 (1,160 to 1,234) | 897 (771 to 946) | 1,407 (1,149 to 1,686) |
+| `neon` | 936 (902 to 1,150) | 525 (481 to 687) | 1,093 (907 to 1,305) |
+
+- `fc_both`, with the database inside the microVM: 2,085 (1,808 to 2,461). Every copy kept the session from before the fork (195 of 195).
+- Writes: each of the 65 write tests wrote in its copy and left the source and the second copy unchanged. `fc` on `snap` met a dead restored database connection on its first attempt in 5 of 5 and wrote on the retry; no other server and method's write test did. Why is not established; those copies restored 9 of the source's connections and the other `fc` copies 1 or 2, but `criu` on `cpreflink` also restored up to 9 and met none.
+- Memory at the signed-in page, PSS plus hugetlb, the uffd handler left out: 201 to 262 MiB for `cold` and `criu`, 387 to 408 MiB for `fc`, 516 MiB for `fc_both`. A microVM copy's memory grows after its page (`fc_both` to 1,338 to 1,414 MiB of hugetlb), and the pool reserves 592 MiB per `fc` copy and 1,770 MiB per `fc_both` copy; a capacity estimate uses the reserved bound plus the copy's PSS (README, "Stage B, real profile").
+- Exclusive disk per copy: 0.4 MB on `snap` and `cpreflink` for `cold` and `criu`, about 78 MB on `neon`, about 1.2 GB on `dump`; 806 to 883 MB for `fc` outside `dump`.
+
+**Limits** (summary.md and the README's [stage B section](real-app/README.md#stage-b)).
+
+- One machine, nested under Lima on Apple silicon with 4 KiB host pages: Firecracker runs with 2 MiB hugetlbfs and Uffd restores there. Bare metal and x86 clouds were not measured.
+- `fc_both` ran in a later fork group than the other servers and the Neon pairs ran last, so comparisons across them include whatever changed between those times.
+- Seven `fc` copies (4 `dump`, 3 `neon`) answered once with a response that was not the page first; their times include that 58 to 130 ms. The cause is not established.
+- The uffd handler's PSS is page cache the kernel can drop, so the at-page memory with it (725 to 765 MiB for `fc`, 1,051 MiB for `fc_both`) is not a fixed cost.
+- Run conditions ([results/real/stage-b/full/host.txt](real-app/results/real/stage-b/full/host.txt)): 2026-11-28, 13:18 to 14:51 host local time, commit b7f2964, on mains power throughout, no sleep entry, no other VM running in 187 census samples, the guest unchanged from start to end; 2551 of 2551 checks pass. The route out was open only for the install and build (11 destinations) and closed and checked before the dump was copied in. The census's "RSS in MiB" column for the run's VM is wrong (a known harness defect; no check uses it).
 
 ## real-app stage C: record and replay
 

@@ -1,0 +1,18 @@
+guest: Ubuntu 26.04
+kernel: 7.0.0
+postgres: 16.16
+node: 22.23.4
+framework: 16.4.6
+playwright: 1.61.1
+python: 3.14.4
+btrfs: 6.17.1
+cpus: 4
+memory MiB: 11925
+criu: 4.2
+firecracker: 1.18.0
+microVM kernel: 6.1.155, sha256 e3544b10603acbf3db492cb52e000d22ba202cb4b63b9add027565683e11c591
+application io_uring: off for every server, by a seccomp filter (guest/nouring.py: io_uring_setup returns ENOSYS), not by an environment variable
+kernel.io_uring_disabled: 0
+neon storage image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
+neon PostgreSQL 16 compute image: ghcr.io/neondatabase/compute-node-v16@sha256:b3e151661bd2ee11eb2843c8926001966cb23969227e9673c5f42fc3fbe14249
+neon PostgreSQL: 16

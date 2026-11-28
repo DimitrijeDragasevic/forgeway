@@ -1,0 +1,3 @@
+#!/bin/bash
+# Slice 1's pg_dump, from the server's own version.
+exec /usr/lib/postgresql/16/bin/pg_dump "$@"

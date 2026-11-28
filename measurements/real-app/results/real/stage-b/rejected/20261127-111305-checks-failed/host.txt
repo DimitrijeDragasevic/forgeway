@@ -1,0 +1,504 @@
+host: Mac16,5, Apple M4 Max, 14 CPUs, 36 GiB
+host OS: macOS 26.6.2 (25G83); limactl 2.3.0
+run: full, 2026-11-27 11:13:05 to 2026-11-27 13:14:56 (host local time)
+commit: 82a4142cb60a19fe7a80977f55fb9ec9e09e4b80
+slice files and ../lib/vm-census.sh changed, added or untracked: 0 at start, 0 at end
+sha256 over the slice's tracked files except results and the README: 347245ba51e8cd3373e31860b3e7b61ab90cbc45624662e39605e0ee0e9a5209
+sha256 over the profile's files: 9e1417c3ee1ca8d13d5817228acdf9a199c9083ca5ba9e4309daf0c599e3e52b
+slice 1's code: commit ab724ebcb928eade56d0dc796dfd79fd0a22a417, sha256 over its guest files 82cdc85348c2bafca1d97e9dd74a8f5bff91df00cc0bfdc9c678caca31dfffc5
+server methods: all
+VM memory: 12GiB; host memory free or inactive at start (vm_stat): 15485 MB, 14000 MB needed
+power: ac at start, ac at end
+sleep entries in the power log during the run: 0
+machine samples: samples=241 failed=0 without_vm=0 other_slice_running=0 other_running=0 not_ac=0
+machine samples (host local time; the slices' machines by name, others counted):
+  11:13:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:13:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:14:13 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:14:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:15:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:15:44 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:16:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:16:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:17:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:17:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:18:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:18:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:19:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:19:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:20:18 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:20:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:21:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:21:50 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:22:20 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:22:51 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:23:21 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:23:52 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:24:22 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:24:53 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:25:23 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:25:54 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:26:24 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:26:55 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:27:25 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:27:56 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:28:26 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:28:57 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:29:27 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:29:58 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:30:28 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:30:59 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:31:29 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:32:00 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:32:30 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:33:01 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:33:31 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:34:02 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:34:32 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:35:03 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:35:33 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:36:04 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:36:34 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:37:05 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:37:35 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:38:06 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:38:36 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:39:07 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:39:37 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:40:08 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:40:38 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:41:09 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:41:39 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:42:10 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:42:40 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:43:10 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:43:41 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:44:11 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:44:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:45:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:45:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:46:13 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:46:44 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:47:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:47:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:48:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:48:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:49:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:49:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:50:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:50:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:51:18 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:51:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:52:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:52:50 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:53:20 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:53:51 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:54:21 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:54:52 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:55:22 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:55:53 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:56:23 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:56:54 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:57:25 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:57:55 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:58:26 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:58:56 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:59:27 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  11:59:57 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:00:28 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:00:58 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:01:29 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:01:59 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:02:30 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:03:00 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:03:30 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:04:01 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:04:31 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:05:02 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:05:33 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:06:03 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:06:34 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:07:04 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:07:35 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:08:05 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:08:36 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:09:06 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:09:37 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:10:07 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:10:38 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:11:08 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:11:39 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:12:09 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:12:40 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:13:10 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:13:41 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:14:11 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:14:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:15:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:15:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:16:13 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:16:44 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:17:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:17:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:18:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:18:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:19:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:19:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:20:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:20:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:21:18 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:21:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:22:20 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:22:50 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:23:21 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:23:51 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:24:22 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:24:52 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:25:23 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:25:53 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:26:24 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:26:54 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:27:25 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:27:55 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:28:26 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:28:56 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:29:27 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:29:57 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:30:28 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:30:58 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:31:29 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:31:59 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:32:30 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:33:00 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:33:31 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:34:01 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:34:32 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:35:02 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:35:33 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:36:03 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:36:34 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:37:04 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:37:35 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:38:05 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:38:36 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:39:06 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:39:37 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:40:07 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:40:38 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:41:08 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:41:39 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:42:09 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:42:40 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:43:10 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:43:41 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:44:11 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:44:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:45:12 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:45:43 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:46:14 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:46:44 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:47:15 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:47:45 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:48:16 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:48:46 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:49:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:49:47 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:50:17 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:50:48 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:51:19 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:51:49 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:52:20 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:52:50 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:53:21 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:53:51 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:54:22 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:54:52 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:55:22 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:55:53 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:56:23 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:56:54 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:57:24 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:57:55 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:58:25 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:58:56 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:59:26 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  12:59:57 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:00:27 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:00:58 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:01:28 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:01:59 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:02:29 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:03:00 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:03:30 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:04:01 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:04:31 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:05:02 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:05:32 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:06:03 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:06:33 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:07:04 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:07:35 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:08:05 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:08:36 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:09:06 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:09:37 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:10:07 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:10:38 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:11:08 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:11:39 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:12:09 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:12:40 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:13:10 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:13:41 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:14:11 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:14:42 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+  13:14:56 ok power=ac mf-browser-determinism=Stopped mf-compute-fork=Stopped mf-database-fork=Stopped mf-real-app=Stopped mf-real-app-b=Running mf-real-app-cd=Stopped mf-record-replay=Stopped other machines running=0
+census helper ../lib/vm-census.sh (not in the slice's sha256): SHA-256 389e3222da4c5444027526b700436f2aa0fc48f3b1e152bfaffef98abe03cfdd
+virtual machines on the host (Virtualization.framework processes; read-only census by the measurements lib vm-census.sh):
+  limit for the other VMs together: 0.25 core, averaged over each sample interval of at least 10 s
+  samples: 242 (0 failed), 2026-11-27 11:13:05 to 2026-11-27 13:14:56
+  at the start: other VM 1 started 2026-11-13 14:33:54, other VM 2 started 2026-11-13 15:51:38, other VM 3 started 2026-11-18 13:15:44
+  new since the start (not the own VM): none
+  other VMs together: highest 0.129 core (11:54:52..11:55:22), mean 0.108 core over 7311 s
+  per interval: core = CPU seconds per second, RSS in MiB at the interval end
+    11:13:05..11:13:42  37.3 s: others together 0.099 core; other VM 1 0.008 core 515 MiB; other VM 2 0.008 core 394 MiB; other VM 3 0.082 core 2018 MiB
+    11:13:42..11:14:13  30.5 s: others together 0.107 core; other VM 1 0.010 core 515 MiB; other VM 2 0.010 core 395 MiB; other VM 3 0.088 core 2019 MiB; mf-real-app-b 0.382 core 9496 MiB
+    11:14:13..11:14:43  30.5 s: others together 0.113 core; other VM 1 0.010 core 515 MiB; other VM 2 0.010 core 395 MiB; other VM 3 0.094 core 2021 MiB; mf-real-app-b 0.056 core 9505 MiB
+    11:14:43..11:15:14  30.4 s: others together 0.115 core; other VM 1 0.010 core 515 MiB; other VM 2 0.011 core 395 MiB; other VM 3 0.094 core 2022 MiB; mf-real-app-b 0.072 core 9505 MiB
+    11:15:14..11:15:44  30.5 s: others together 0.112 core; other VM 1 0.010 core 515 MiB; other VM 2 0.011 core 395 MiB; other VM 3 0.091 core 2022 MiB; mf-real-app-b 0.140 core 9609 MiB
+    11:15:44..11:16:14  30.5 s: others together 0.112 core; other VM 1 0.011 core 516 MiB; other VM 2 0.010 core 395 MiB; other VM 3 0.091 core 2023 MiB; mf-real-app-b 0.043 core 9646 MiB
+    11:16:14..11:16:45  30.5 s: others together 0.114 core; other VM 1 0.010 core 516 MiB; other VM 2 0.011 core 395 MiB; other VM 3 0.093 core 2024 MiB; mf-real-app-b 0.076 core 9646 MiB
+    11:16:45..11:17:15  30.5 s: others together 0.114 core; other VM 1 0.010 core 516 MiB; other VM 2 0.011 core 419 MiB; other VM 3 0.093 core 2024 MiB; mf-real-app-b 0.080 core 9647 MiB
+    11:17:15..11:17:46  30.5 s: others together 0.105 core; other VM 1 0.010 core 516 MiB; other VM 2 0.010 core 419 MiB; other VM 3 0.085 core 2025 MiB; mf-real-app-b 0.782 core 10456 MiB
+    11:17:46..11:18:16  30.5 s: others together 0.112 core; other VM 1 0.011 core 516 MiB; other VM 2 0.010 core 419 MiB; other VM 3 0.091 core 2025 MiB; mf-real-app-b 0.277 core 10483 MiB
+    11:18:16..11:18:47  30.5 s: others together 0.096 core; other VM 1 0.009 core 450 MiB; other VM 2 0.010 core 398 MiB; other VM 3 0.077 core 1971 MiB; mf-real-app-b 1.787 core 10286 MiB
+    11:18:47..11:19:17  30.5 s: others together 0.103 core; other VM 1 0.009 core 453 MiB; other VM 2 0.009 core 398 MiB; other VM 3 0.086 core 1972 MiB; mf-real-app-b 1.358 core 10434 MiB
+    11:19:17..11:19:48  30.5 s: others together 0.098 core; other VM 1 0.009 core 453 MiB; other VM 2 0.009 core 399 MiB; other VM 3 0.080 core 1974 MiB; mf-real-app-b 1.129 core 10774 MiB
+    11:19:48..11:20:18  30.5 s: others together 0.100 core; other VM 1 0.010 core 447 MiB; other VM 2 0.009 core 387 MiB; other VM 3 0.081 core 1902 MiB; mf-real-app-b 1.275 core 11902 MiB
+    11:20:18..11:20:49  30.5 s: others together 0.115 core; other VM 1 0.010 core 64 MiB; other VM 2 0.010 core 78 MiB; other VM 3 0.095 core 1198 MiB; mf-real-app-b 1.147 core 10740 MiB
+    11:20:49..11:21:19  30.5 s: others together 0.116 core; other VM 1 0.009 core 98 MiB; other VM 2 0.009 core 76 MiB; other VM 3 0.098 core 1340 MiB; mf-real-app-b 1.229 core 5620 MiB
+    11:21:19..11:21:50  30.5 s: others together 0.105 core; other VM 1 0.010 core 135 MiB; other VM 2 0.011 core 146 MiB; other VM 3 0.084 core 1439 MiB; mf-real-app-b 1.251 core 3417 MiB
+    11:21:50..11:22:20  30.5 s: others together 0.102 core; other VM 1 0.010 core 201 MiB; other VM 2 0.009 core 156 MiB; other VM 3 0.084 core 1456 MiB; mf-real-app-b 1.236 core 1899 MiB
+    11:22:20..11:22:51  30.5 s: others together 0.104 core; other VM 1 0.010 core 201 MiB; other VM 2 0.009 core 157 MiB; other VM 3 0.086 core 1497 MiB; mf-real-app-b 1.251 core 1907 MiB
+    11:22:51..11:23:21  30.5 s: others together 0.104 core; other VM 1 0.010 core 225 MiB; other VM 2 0.009 core 158 MiB; other VM 3 0.085 core 1526 MiB; mf-real-app-b 1.240 core 1168 MiB
+    11:23:21..11:23:52  30.5 s: others together 0.098 core; other VM 1 0.010 core 227 MiB; other VM 2 0.009 core 161 MiB; other VM 3 0.079 core 1551 MiB; mf-real-app-b 1.243 core 1178 MiB
+    11:23:52..11:24:22  30.5 s: others together 0.110 core; other VM 1 0.010 core 229 MiB; other VM 2 0.010 core 163 MiB; other VM 3 0.091 core 1544 MiB; mf-real-app-b 1.178 core 1189 MiB
+    11:24:22..11:24:53  30.5 s: others together 0.098 core; other VM 1 0.008 core 231 MiB; other VM 2 0.009 core 164 MiB; other VM 3 0.081 core 1579 MiB; mf-real-app-b 1.075 core 1287 MiB
+    11:24:53..11:25:23  30.5 s: others together 0.097 core; other VM 1 0.008 core 230 MiB; other VM 2 0.008 core 164 MiB; other VM 3 0.081 core 1580 MiB; mf-real-app-b 1.086 core 1262 MiB
+    11:25:23..11:25:54  30.7 s: others together 0.102 core; other VM 1 0.010 core 153 MiB; other VM 2 0.010 core 150 MiB; other VM 3 0.081 core 1366 MiB; mf-real-app-b 1.544 core 6320 MiB
+    11:25:54..11:26:24  30.5 s: others together 0.105 core; other VM 1 0.011 core 222 MiB; other VM 2 0.010 core 159 MiB; other VM 3 0.085 core 1444 MiB; mf-real-app-b 1.962 core 12446 MiB
+    11:26:24..11:26:55  30.5 s: others together 0.108 core; other VM 1 0.009 core 229 MiB; other VM 2 0.010 core 163 MiB; other VM 3 0.089 core 1563 MiB; mf-real-app-b 1.769 core 13257 MiB
+    11:26:55..11:27:25  30.5 s: others together 0.116 core; other VM 1 0.011 core 230 MiB; other VM 2 0.011 core 164 MiB; other VM 3 0.095 core 1577 MiB; mf-real-app-b 0.069 core 13292 MiB
+    11:27:25..11:27:56  30.5 s: others together 0.127 core; other VM 1 0.015 core 342 MiB; other VM 2 0.015 core 288 MiB; other VM 3 0.097 core 1621 MiB; mf-real-app-b 0.068 core 13298 MiB
+    11:27:56..11:28:26  30.5 s: others together 0.105 core; other VM 1 0.009 core 332 MiB; other VM 2 0.010 core 288 MiB; other VM 3 0.087 core 1605 MiB; mf-real-app-b 1.614 core 13843 MiB
+    11:28:26..11:28:57  30.5 s: others together 0.105 core; other VM 1 0.009 core 331 MiB; other VM 2 0.010 core 287 MiB; other VM 3 0.086 core 1599 MiB; mf-real-app-b 1.079 core 13966 MiB
+    11:28:57..11:29:27  30.5 s: others together 0.099 core; other VM 1 0.009 core 329 MiB; other VM 2 0.008 core 287 MiB; other VM 3 0.082 core 1590 MiB; mf-real-app-b 2.219 core 13960 MiB
+    11:29:27..11:29:58  30.5 s: others together 0.110 core; other VM 1 0.012 core 366 MiB; other VM 2 0.011 core 272 MiB; other VM 3 0.087 core 1590 MiB; mf-real-app-b 1.125 core 13100 MiB
+    11:29:58..11:30:28  30.5 s: others together 0.102 core; other VM 1 0.009 core 367 MiB; other VM 2 0.009 core 279 MiB; other VM 3 0.085 core 1613 MiB; mf-real-app-b 2.072 core 14374 MiB
+    11:30:28..11:30:59  30.5 s: others together 0.110 core; other VM 1 0.010 core 368 MiB; other VM 2 0.009 core 280 MiB; other VM 3 0.091 core 1625 MiB; mf-real-app-b 1.032 core 14411 MiB
+    11:30:59..11:31:29  30.5 s: others together 0.116 core; other VM 1 0.011 core 368 MiB; other VM 2 0.010 core 292 MiB; other VM 3 0.095 core 1638 MiB; mf-real-app-b 0.069 core 14414 MiB
+    11:31:29..11:32:00  30.4 s: others together 0.117 core; other VM 1 0.012 core 369 MiB; other VM 2 0.012 core 293 MiB; other VM 3 0.092 core 1649 MiB; mf-real-app-b 0.149 core 14425 MiB
+    11:32:00..11:32:30  30.5 s: others together 0.107 core; other VM 1 0.009 core 369 MiB; other VM 2 0.010 core 293 MiB; other VM 3 0.088 core 1650 MiB; mf-real-app-b 2.334 core 14500 MiB
+    11:32:30..11:33:01  30.5 s: others together 0.114 core; other VM 1 0.010 core 264 MiB; other VM 2 0.010 core 186 MiB; other VM 3 0.094 core 1568 MiB; mf-real-app-b 1.006 core 14622 MiB
+    11:33:01..11:33:31  30.5 s: others together 0.115 core; other VM 1 0.011 core 264 MiB; other VM 2 0.009 core 187 MiB; other VM 3 0.095 core 1586 MiB; mf-real-app-b 1.505 core 14584 MiB
+    11:33:31..11:34:02  30.5 s: others together 0.107 core; other VM 1 0.011 core 232 MiB; other VM 2 0.012 core 186 MiB; other VM 3 0.084 core 1550 MiB; mf-real-app-b 1.439 core 15009 MiB
+    11:34:02..11:34:32  30.7 s: others together 0.108 core; other VM 1 0.008 core 232 MiB; other VM 2 0.009 core 187 MiB; other VM 3 0.090 core 1598 MiB; mf-real-app-b 1.765 core 15142 MiB
+    11:34:32..11:35:03  30.5 s: others together 0.098 core; other VM 1 0.009 core 233 MiB; other VM 2 0.009 core 188 MiB; other VM 3 0.081 core 1610 MiB; mf-real-app-b 1.558 core 18271 MiB
+    11:35:03..11:35:33  30.5 s: others together 0.101 core; other VM 1 0.008 core 234 MiB; other VM 2 0.010 core 189 MiB; other VM 3 0.084 core 1634 MiB; mf-real-app-b 1.690 core 18565 MiB
+    11:35:33..11:36:04  30.5 s: others together 0.106 core; other VM 1 0.010 core 206 MiB; other VM 2 0.010 core 183 MiB; other VM 3 0.086 core 1607 MiB; mf-real-app-b 1.350 core 18339 MiB
+    11:36:04..11:36:34  30.5 s: others together 0.107 core; other VM 1 0.010 core 208 MiB; other VM 2 0.010 core 185 MiB; other VM 3 0.088 core 1620 MiB; mf-real-app-b 0.920 core 18412 MiB
+    11:36:34..11:37:05  30.5 s: others together 0.098 core; other VM 1 0.008 core 208 MiB; other VM 2 0.009 core 185 MiB; other VM 3 0.081 core 1613 MiB; mf-real-app-b 1.135 core 16875 MiB
+    11:37:05..11:37:35  30.5 s: others together 0.107 core; other VM 1 0.009 core 174 MiB; other VM 2 0.011 core 143 MiB; other VM 3 0.087 core 1481 MiB; mf-real-app-b 1.592 core 15021 MiB
+    11:37:35..11:38:06  30.5 s: others together 0.101 core; other VM 1 0.011 core 208 MiB; other VM 2 0.010 core 161 MiB; other VM 3 0.081 core 1540 MiB; mf-real-app-b 1.859 core 15768 MiB
+    11:38:06..11:38:36  30.5 s: others together 0.112 core; other VM 1 0.009 core 209 MiB; other VM 2 0.010 core 163 MiB; other VM 3 0.093 core 1573 MiB; mf-real-app-b 0.621 core 15838 MiB
+    11:38:36..11:39:07  30.5 s: others together 0.109 core; other VM 1 0.010 core 206 MiB; other VM 2 0.010 core 163 MiB; other VM 3 0.090 core 1571 MiB; mf-real-app-b 1.270 core 14502 MiB
+    11:39:07..11:39:37  30.5 s: others together 0.101 core; other VM 1 0.009 core 206 MiB; other VM 2 0.010 core 169 MiB; other VM 3 0.082 core 1574 MiB; mf-real-app-b 1.637 core 13146 MiB
+    11:39:37..11:40:08  30.4 s: others together 0.103 core; other VM 1 0.009 core 208 MiB; other VM 2 0.010 core 171 MiB; other VM 3 0.084 core 1587 MiB; mf-real-app-b 1.796 core 14476 MiB
+    11:40:08..11:40:38  30.5 s: others together 0.098 core; other VM 1 0.009 core 208 MiB; other VM 2 0.008 core 171 MiB; other VM 3 0.081 core 1601 MiB; mf-real-app-b 1.668 core 14551 MiB
+    11:40:38..11:41:09  30.5 s: others together 0.120 core; other VM 1 0.010 core 210 MiB; other VM 2 0.010 core 171 MiB; other VM 3 0.099 core 1614 MiB; mf-real-app-b 0.206 core 14648 MiB
+    11:41:09..11:41:39  30.4 s: others together 0.114 core; other VM 1 0.010 core 211 MiB; other VM 2 0.011 core 172 MiB; other VM 3 0.093 core 1623 MiB; mf-real-app-b 0.231 core 14677 MiB
+    11:41:39..11:42:10  30.5 s: others together 0.103 core; other VM 1 0.009 core 210 MiB; other VM 2 0.010 core 171 MiB; other VM 3 0.085 core 1577 MiB; mf-real-app-b 2.302 core 14141 MiB
+    11:42:10..11:42:40  30.5 s: others together 0.110 core; other VM 1 0.011 core 329 MiB; other VM 2 0.011 core 287 MiB; other VM 3 0.087 core 1603 MiB; mf-real-app-b 1.966 core 14653 MiB
+    11:42:40..11:43:11  30.5 s: others together 0.109 core; other VM 1 0.010 core 238 MiB; other VM 2 0.010 core 228 MiB; other VM 3 0.089 core 1518 MiB; mf-real-app-b 1.315 core 13135 MiB
+    11:43:11..11:43:41  30.5 s: others together 0.104 core; other VM 1 0.009 core 243 MiB; other VM 2 0.011 core 265 MiB; other VM 3 0.085 core 1568 MiB; mf-real-app-b 2.037 core 16310 MiB
+    11:43:41..11:44:11  30.5 s: others together 0.112 core; other VM 1 0.011 core 328 MiB; other VM 2 0.010 core 274 MiB; other VM 3 0.090 core 1590 MiB; mf-real-app-b 1.458 core 16352 MiB
+    11:44:11..11:44:42  30.5 s: others together 0.119 core; other VM 1 0.010 core 329 MiB; other VM 2 0.011 core 287 MiB; other VM 3 0.097 core 1611 MiB; mf-real-app-b 0.076 core 16355 MiB
+    11:44:42..11:45:12  30.5 s: others together 0.111 core; other VM 1 0.010 core 327 MiB; other VM 2 0.010 core 316 MiB; other VM 3 0.092 core 1587 MiB; mf-real-app-b 2.038 core 15993 MiB
+    11:45:12..11:45:43  30.5 s: others together 0.111 core; other VM 1 0.009 core 322 MiB; other VM 2 0.010 core 314 MiB; other VM 3 0.091 core 1562 MiB; mf-real-app-b 0.813 core 15515 MiB
+    11:45:43..11:46:13  30.6 s: others together 0.106 core; other VM 1 0.010 core 236 MiB; other VM 2 0.010 core 249 MiB; other VM 3 0.086 core 1561 MiB; mf-real-app-b 2.159 core 15535 MiB
+    11:46:13..11:46:44  30.5 s: others together 0.108 core; other VM 1 0.010 core 186 MiB; other VM 2 0.010 core 159 MiB; other VM 3 0.089 core 1448 MiB; mf-real-app-b 0.996 core 13109 MiB
+    11:46:44..11:47:14  30.5 s: others together 0.101 core; other VM 1 0.008 core 189 MiB; other VM 2 0.009 core 169 MiB; other VM 3 0.085 core 1528 MiB; mf-real-app-b 1.418 core 13968 MiB
+    11:47:14..11:47:45  30.5 s: others together 0.104 core; other VM 1 0.010 core 111 MiB; other VM 2 0.011 core 212 MiB; other VM 3 0.084 core 1562 MiB; mf-real-app-b 1.784 core 16480 MiB
+    11:47:45..11:48:15  30.5 s: others together 0.109 core; other VM 1 0.011 core 217 MiB; other VM 2 0.010 core 219 MiB; other VM 3 0.088 core 1546 MiB; mf-real-app-b 1.657 core 18099 MiB
+    11:48:15..11:48:46  30.5 s: others together 0.102 core; other VM 1 0.009 core 218 MiB; other VM 2 0.009 core 221 MiB; other VM 3 0.085 core 1584 MiB; mf-real-app-b 1.627 core 18304 MiB
+    11:48:46..11:49:16  30.5 s: others together 0.105 core; other VM 1 0.010 core 218 MiB; other VM 2 0.009 core 220 MiB; other VM 3 0.086 core 1557 MiB; mf-real-app-b 1.068 core 18602 MiB
+    11:49:16..11:49:47  30.6 s: others together 0.101 core; other VM 1 0.010 core 264 MiB; other VM 2 0.009 core 222 MiB; other VM 3 0.082 core 1590 MiB; mf-real-app-b 1.002 core 18477 MiB
+    11:49:47..11:50:17  30.6 s: others together 0.100 core; other VM 1 0.009 core 264 MiB; other VM 2 0.009 core 217 MiB; other VM 3 0.081 core 1573 MiB; mf-real-app-b 1.328 core 14579 MiB
+    11:50:17..11:50:48  30.6 s: others together 0.111 core; other VM 1 0.009 core 257 MiB; other VM 2 0.009 core 142 MiB; other VM 3 0.092 core 1500 MiB; mf-real-app-b 1.690 core 14215 MiB
+    11:50:48..11:51:19  30.5 s: others together 0.111 core; other VM 1 0.009 core 260 MiB; other VM 2 0.008 core 143 MiB; other VM 3 0.093 core 1551 MiB; mf-real-app-b 1.623 core 14251 MiB
+    11:51:19..11:51:49  30.5 s: others together 0.122 core; other VM 1 0.010 core 264 MiB; other VM 2 0.012 core 216 MiB; other VM 3 0.099 core 1578 MiB; mf-real-app-b 0.216 core 14286 MiB
+    11:51:49..11:52:19  30.5 s: others together 0.114 core; other VM 1 0.011 core 250 MiB; other VM 2 0.010 core 178 MiB; other VM 3 0.094 core 1532 MiB; mf-real-app-b 1.508 core 13652 MiB
+    11:52:19..11:52:50  30.5 s: others together 0.108 core; other VM 1 0.009 core 251 MiB; other VM 2 0.008 core 180 MiB; other VM 3 0.092 core 1557 MiB; mf-real-app-b 1.699 core 13939 MiB
+    11:52:50..11:53:20  30.5 s: others together 0.110 core; other VM 1 0.011 core 270 MiB; other VM 2 0.010 core 181 MiB; other VM 3 0.090 core 1579 MiB; mf-real-app-b 1.634 core 13991 MiB
+    11:53:20..11:53:51  30.5 s: others together 0.109 core; other VM 1 0.010 core 227 MiB; other VM 2 0.010 core 154 MiB; other VM 3 0.089 core 1460 MiB; mf-real-app-b 1.930 core 15313 MiB
+    11:53:51..11:54:21  30.5 s: others together 0.112 core; other VM 1 0.009 core 230 MiB; other VM 2 0.010 core 164 MiB; other VM 3 0.092 core 1500 MiB; mf-real-app-b 2.277 core 15745 MiB
+    11:54:21..11:54:52  30.5 s: others together 0.122 core; other VM 1 0.010 core 231 MiB; other VM 2 0.010 core 165 MiB; other VM 3 0.101 core 1555 MiB; mf-real-app-b 0.263 core 15834 MiB
+    11:54:52..11:55:22  30.5 s: others together 0.129 core; other VM 1 0.010 core 232 MiB; other VM 2 0.010 core 168 MiB; other VM 3 0.109 core 1568 MiB; mf-real-app-b 0.812 core 15888 MiB
+    11:55:22..11:55:53  30.5 s: others together 0.108 core; other VM 1 0.010 core 233 MiB; other VM 2 0.010 core 168 MiB; other VM 3 0.088 core 1577 MiB; mf-real-app-b 1.607 core 15910 MiB
+    11:55:53..11:56:23  30.5 s: others together 0.116 core; other VM 1 0.010 core 230 MiB; other VM 2 0.010 core 165 MiB; other VM 3 0.097 core 1542 MiB; mf-real-app-b 1.837 core 14758 MiB
+    11:56:23..11:56:54  30.6 s: others together 0.115 core; other VM 1 0.009 core 216 MiB; other VM 2 0.009 core 161 MiB; other VM 3 0.096 core 1455 MiB; mf-real-app-b 1.146 core 14575 MiB
+    11:56:54..11:57:25  30.6 s: others together 0.109 core; other VM 1 0.009 core 206 MiB; other VM 2 0.009 core 161 MiB; other VM 3 0.090 core 1500 MiB; mf-real-app-b 1.977 core 15861 MiB
+    11:57:25..11:57:55  30.5 s: others together 0.118 core; other VM 1 0.013 core 326 MiB; other VM 2 0.013 core 286 MiB; other VM 3 0.091 core 1578 MiB; mf-real-app-b 1.753 core 16152 MiB
+    11:57:55..11:58:26  30.5 s: others together 0.122 core; other VM 1 0.011 core 327 MiB; other VM 2 0.012 core 287 MiB; other VM 3 0.099 core 1597 MiB; mf-real-app-b 0.080 core 16160 MiB
+    11:58:26..11:58:56  30.5 s: others together 0.117 core; other VM 1 0.010 core 327 MiB; other VM 2 0.010 core 287 MiB; other VM 3 0.097 core 1611 MiB; mf-real-app-b 0.076 core 16161 MiB
+    11:58:56..11:59:27  30.5 s: others together 0.120 core; other VM 1 0.011 core 328 MiB; other VM 2 0.010 core 287 MiB; other VM 3 0.100 core 1620 MiB; mf-real-app-b 0.083 core 16161 MiB
+    11:59:27..11:59:57  30.5 s: others together 0.106 core; other VM 1 0.010 core 317 MiB; other VM 2 0.010 core 287 MiB; other VM 3 0.086 core 1617 MiB; mf-real-app-b 2.051 core 15568 MiB
+    11:59:57..12:00:28  30.5 s: others together 0.107 core; other VM 1 0.009 core 313 MiB; other VM 2 0.009 core 276 MiB; other VM 3 0.089 core 1586 MiB; mf-real-app-b 2.231 core 15423 MiB
+    12:00:28..12:00:58  30.5 s: others together 0.120 core; other VM 1 0.010 core 308 MiB; other VM 2 0.010 core 208 MiB; other VM 3 0.101 core 1577 MiB; mf-real-app-b 1.060 core 13954 MiB
+    12:00:58..12:01:29  30.5 s: others together 0.110 core; other VM 1 0.009 core 301 MiB; other VM 2 0.009 core 207 MiB; other VM 3 0.092 core 1557 MiB; mf-real-app-b 1.709 core 14394 MiB
+    12:01:29..12:01:59  30.5 s: others together 0.105 core; other VM 1 0.010 core 324 MiB; other VM 2 0.010 core 264 MiB; other VM 3 0.084 core 1603 MiB; mf-real-app-b 1.659 core 16615 MiB
+    12:01:59..12:02:30  30.5 s: others together 0.105 core; other VM 1 0.009 core 218 MiB; other VM 2 0.008 core 148 MiB; other VM 3 0.088 core 1507 MiB; mf-real-app-b 1.803 core 18971 MiB
+    12:02:30..12:03:00  30.5 s: others together 0.100 core; other VM 1 0.008 core 219 MiB; other VM 2 0.009 core 153 MiB; other VM 3 0.083 core 1554 MiB; mf-real-app-b 1.236 core 18948 MiB
+    12:03:00..12:03:31  30.5 s: others together 0.100 core; other VM 1 0.009 core 263 MiB; other VM 2 0.008 core 154 MiB; other VM 3 0.083 core 1566 MiB; mf-real-app-b 2.046 core 19015 MiB
+    12:03:31..12:04:01  30.5 s: others together 0.100 core; other VM 1 0.010 core 262 MiB; other VM 2 0.010 core 161 MiB; other VM 3 0.081 core 1546 MiB; mf-real-app-b 1.087 core 16745 MiB
+    12:04:01..12:04:31  30.5 s: others together 0.107 core; other VM 1 0.010 core 262 MiB; other VM 2 0.008 core 161 MiB; other VM 3 0.089 core 1571 MiB; mf-real-app-b 0.918 core 16770 MiB
+    12:04:31..12:05:02  30.8 s: others together 0.110 core; other VM 1 0.008 core 210 MiB; other VM 2 0.009 core 102 MiB; other VM 3 0.092 core 1422 MiB; mf-real-app-b 1.531 core 13890 MiB
+    12:05:02..12:05:33  30.6 s: others together 0.113 core; other VM 1 0.009 core 214 MiB; other VM 2 0.008 core 103 MiB; other VM 3 0.096 core 1491 MiB; mf-real-app-b 1.581 core 15060 MiB
+    12:05:33..12:06:03  30.5 s: others together 0.102 core; other VM 1 0.009 core 234 MiB; other VM 2 0.010 core 157 MiB; other VM 3 0.082 core 1555 MiB; mf-real-app-b 1.663 core 14810 MiB
+    12:06:03..12:06:34  30.5 s: others together 0.111 core; other VM 1 0.009 core 187 MiB; other VM 2 0.010 core 196 MiB; other VM 3 0.092 core 1464 MiB; mf-real-app-b 0.820 core 12636 MiB
+    12:06:34..12:07:04  30.5 s: others together 0.107 core; other VM 1 0.009 core 122 MiB; other VM 2 0.009 core 187 MiB; other VM 3 0.089 core 1303 MiB; mf-real-app-b 1.535 core 11234 MiB
+    12:07:04..12:07:35  30.5 s: others together 0.107 core; other VM 1 0.009 core 177 MiB; other VM 2 0.009 core 190 MiB; other VM 3 0.089 core 1428 MiB; mf-real-app-b 1.848 core 12805 MiB
+    12:07:35..12:08:05  30.5 s: others together 0.105 core; other VM 1 0.010 core 247 MiB; other VM 2 0.010 core 213 MiB; other VM 3 0.084 core 1456 MiB; mf-real-app-b 1.212 core 13153 MiB
+    12:08:05..12:08:36  30.5 s: others together 0.103 core; other VM 1 0.008 core 248 MiB; other VM 2 0.008 core 215 MiB; other VM 3 0.087 core 1540 MiB; mf-real-app-b 1.877 core 13164 MiB
+    12:08:36..12:09:06  30.5 s: others together 0.109 core; other VM 1 0.009 core 211 MiB; other VM 2 0.010 core 146 MiB; other VM 3 0.091 core 1378 MiB; mf-real-app-b 1.837 core 15966 MiB
+    12:09:06..12:09:37  30.5 s: others together 0.107 core; other VM 1 0.010 core 285 MiB; other VM 2 0.010 core 193 MiB; other VM 3 0.087 core 1472 MiB; mf-real-app-b 2.247 core 16272 MiB
+    12:09:37..12:10:07  30.5 s: others together 0.117 core; other VM 1 0.012 core 318 MiB; other VM 2 0.010 core 195 MiB; other VM 3 0.094 core 1507 MiB; mf-real-app-b 0.457 core 16342 MiB
+    12:10:07..12:10:38  30.5 s: others together 0.114 core; other VM 1 0.010 core 276 MiB; other VM 2 0.009 core 191 MiB; other VM 3 0.095 core 1507 MiB; mf-real-app-b 0.556 core 15144 MiB
+    12:10:38..12:11:08  30.5 s: others together 0.110 core; other VM 1 0.010 core 212 MiB; other VM 2 0.009 core 171 MiB; other VM 3 0.091 core 1530 MiB; mf-real-app-b 1.898 core 15196 MiB
+    12:11:08..12:11:39  30.5 s: others together 0.110 core; other VM 1 0.009 core 210 MiB; other VM 2 0.010 core 172 MiB; other VM 3 0.090 core 1513 MiB; mf-real-app-b 1.367 core 12127 MiB
+    12:11:39..12:12:09  30.5 s: others together 0.117 core; other VM 1 0.011 core 252 MiB; other VM 2 0.011 core 152 MiB; other VM 3 0.095 core 1494 MiB; mf-real-app-b 1.300 core 10848 MiB
+    12:12:09..12:12:40  30.5 s: others together 0.115 core; other VM 1 0.011 core 314 MiB; other VM 2 0.011 core 268 MiB; other VM 3 0.092 core 1502 MiB; mf-real-app-b 1.998 core 13085 MiB
+    12:12:40..12:13:10  30.5 s: others together 0.103 core; other VM 1 0.009 core 324 MiB; other VM 2 0.009 core 272 MiB; other VM 3 0.085 core 1526 MiB; mf-real-app-b 2.121 core 15163 MiB
+    12:13:10..12:13:41  30.5 s: others together 0.117 core; other VM 1 0.010 core 326 MiB; other VM 2 0.011 core 274 MiB; other VM 3 0.097 core 1553 MiB; mf-real-app-b 0.071 core 15197 MiB
+    12:13:41..12:14:11  30.5 s: others together 0.120 core; other VM 1 0.011 core 327 MiB; other VM 2 0.010 core 274 MiB; other VM 3 0.099 core 1580 MiB; mf-real-app-b 0.096 core 15220 MiB
+    12:14:11..12:14:42  30.5 s: others together 0.114 core; other VM 1 0.010 core 325 MiB; other VM 2 0.010 core 273 MiB; other VM 3 0.094 core 1578 MiB; mf-real-app-b 1.574 core 14776 MiB
+    12:14:42..12:15:12  30.5 s: others together 0.109 core; other VM 1 0.009 core 257 MiB; other VM 2 0.010 core 262 MiB; other VM 3 0.091 core 1537 MiB; mf-real-app-b 1.842 core 14182 MiB
+    12:15:12..12:15:43  30.5 s: others together 0.119 core; other VM 1 0.009 core 227 MiB; other VM 2 0.010 core 261 MiB; other VM 3 0.101 core 1548 MiB; mf-real-app-b 1.557 core 12747 MiB
+    12:15:43..12:16:13  30.5 s: others together 0.107 core; other VM 1 0.011 core 189 MiB; other VM 2 0.009 core 141 MiB; other VM 3 0.086 core 1454 MiB; mf-real-app-b 1.633 core 12972 MiB
+    12:16:13..12:16:44  30.5 s: others together 0.108 core; other VM 1 0.008 core 193 MiB; other VM 2 0.011 core 175 MiB; other VM 3 0.090 core 1500 MiB; mf-real-app-b 1.543 core 14584 MiB
+    12:16:44..12:17:14  30.5 s: others together 0.111 core; other VM 1 0.009 core 191 MiB; other VM 2 0.009 core 161 MiB; other VM 3 0.093 core 1393 MiB; mf-real-app-b 1.778 core 17241 MiB
+    12:17:14..12:17:45  30.5 s: others together 0.105 core; other VM 1 0.008 core 196 MiB; other VM 2 0.010 core 164 MiB; other VM 3 0.088 core 1492 MiB; mf-real-app-b 1.319 core 17293 MiB
+    12:17:45..12:18:15  30.5 s: others together 0.103 core; other VM 1 0.011 core 237 MiB; other VM 2 0.009 core 165 MiB; other VM 3 0.083 core 1545 MiB; mf-real-app-b 1.695 core 17501 MiB
+    12:18:15..12:18:46  30.5 s: others together 0.106 core; other VM 1 0.009 core 234 MiB; other VM 2 0.010 core 177 MiB; other VM 3 0.088 core 1556 MiB; mf-real-app-b 0.872 core 16563 MiB
+    12:18:46..12:19:16  30.5 s: others together 0.104 core; other VM 1 0.009 core 229 MiB; other VM 2 0.009 core 149 MiB; other VM 3 0.086 core 1573 MiB; mf-real-app-b 1.053 core 14712 MiB
+    12:19:16..12:19:47  30.5 s: others together 0.104 core; other VM 1 0.008 core 162 MiB; other VM 2 0.009 core 136 MiB; other VM 3 0.088 core 1215 MiB; mf-real-app-b 1.569 core 10724 MiB
+    12:19:47..12:20:17  30.5 s: others together 0.108 core; other VM 1 0.010 core 167 MiB; other VM 2 0.009 core 121 MiB; other VM 3 0.089 core 1397 MiB; mf-real-app-b 1.716 core 10706 MiB
+    12:20:17..12:20:48  30.5 s: others together 0.114 core; other VM 1 0.010 core 174 MiB; other VM 2 0.011 core 185 MiB; other VM 3 0.093 core 1472 MiB; mf-real-app-b 1.024 core 10409 MiB
+    12:20:48..12:21:18  30.6 s: others together 0.116 core; other VM 1 0.009 core 178 MiB; other VM 2 0.009 core 185 MiB; other VM 3 0.097 core 1369 MiB; mf-real-app-b 1.186 core 10824 MiB
+    12:21:18..12:21:49  30.8 s: others together 0.108 core; other VM 1 0.009 core 146 MiB; other VM 2 0.012 core 187 MiB; other VM 3 0.087 core 1199 MiB; mf-real-app-b 1.735 core 12331 MiB
+    12:21:49..12:22:20  30.6 s: others together 0.109 core; other VM 1 0.011 core 178 MiB; other VM 2 0.009 core 126 MiB; other VM 3 0.089 core 1360 MiB; mf-real-app-b 1.741 core 12273 MiB
+    12:22:20..12:22:50  30.5 s: others together 0.103 core; other VM 1 0.009 core 169 MiB; other VM 2 0.009 core 132 MiB; other VM 3 0.086 core 1420 MiB; mf-real-app-b 1.582 core 11447 MiB
+    12:22:50..12:23:21  30.5 s: others together 0.105 core; other VM 1 0.010 core 189 MiB; other VM 2 0.009 core 118 MiB; other VM 3 0.086 core 1399 MiB; mf-real-app-b 1.960 core 13432 MiB
+    12:23:21..12:23:51  30.8 s: others together 0.108 core; other VM 1 0.009 core 193 MiB; other VM 2 0.010 core 157 MiB; other VM 3 0.088 core 1505 MiB; mf-real-app-b 1.971 core 15314 MiB
+    12:23:51..12:24:22  30.5 s: others together 0.118 core; other VM 1 0.011 core 195 MiB; other VM 2 0.011 core 159 MiB; other VM 3 0.096 core 1535 MiB; mf-real-app-b 0.071 core 15366 MiB
+    12:24:22..12:24:52  30.4 s: others together 0.112 core; other VM 1 0.010 core 193 MiB; other VM 2 0.010 core 157 MiB; other VM 3 0.093 core 1519 MiB; mf-real-app-b 1.331 core 14602 MiB
+    12:24:52..12:25:23  30.5 s: others together 0.122 core; other VM 1 0.010 core 207 MiB; other VM 2 0.011 core 172 MiB; other VM 3 0.100 core 1484 MiB; mf-real-app-b 1.227 core 11746 MiB
+    12:25:23..12:25:53  30.5 s: others together 0.104 core; other VM 1 0.010 core 203 MiB; other VM 2 0.010 core 174 MiB; other VM 3 0.084 core 1486 MiB; mf-real-app-b 2.355 core 11565 MiB
+    12:25:53..12:26:24  30.5 s: others together 0.115 core; other VM 1 0.011 core 171 MiB; other VM 2 0.010 core 129 MiB; other VM 3 0.094 core 1304 MiB; mf-real-app-b 1.127 core 11288 MiB
+    12:26:24..12:26:54  30.5 s: others together 0.103 core; other VM 1 0.009 core 177 MiB; other VM 2 0.010 core 157 MiB; other VM 3 0.083 core 1455 MiB; mf-real-app-b 1.985 core 14650 MiB
+    12:26:54..12:27:25  30.5 s: others together 0.108 core; other VM 1 0.010 core 183 MiB; other VM 2 0.010 core 161 MiB; other VM 3 0.088 core 1500 MiB; mf-real-app-b 1.313 core 14698 MiB
+    12:27:25..12:27:55  30.5 s: others together 0.126 core; other VM 1 0.014 core 328 MiB; other VM 2 0.016 core 291 MiB; other VM 3 0.096 core 1542 MiB; mf-real-app-b 0.083 core 14719 MiB
+    12:27:55..12:28:26  30.5 s: others together 0.118 core; other VM 1 0.011 core 329 MiB; other VM 2 0.011 core 292 MiB; other VM 3 0.096 core 1565 MiB; mf-real-app-b 0.084 core 14727 MiB
+    12:28:26..12:28:56  30.4 s: others together 0.115 core; other VM 1 0.010 core 329 MiB; other VM 2 0.010 core 294 MiB; other VM 3 0.094 core 1590 MiB; mf-real-app-b 0.116 core 14659 MiB
+    12:28:56..12:29:27  30.5 s: others together 0.105 core; other VM 1 0.009 core 256 MiB; other VM 2 0.009 core 274 MiB; other VM 3 0.087 core 1515 MiB; mf-real-app-b 2.375 core 14000 MiB
+    12:29:27..12:29:57  30.6 s: others together 0.104 core; other VM 1 0.010 core 325 MiB; other VM 2 0.011 core 289 MiB; other VM 3 0.083 core 1480 MiB; mf-real-app-b 2.377 core 11997 MiB
+    12:29:57..12:30:28  30.5 s: others together 0.114 core; other VM 1 0.012 core 203 MiB; other VM 2 0.010 core 166 MiB; other VM 3 0.092 core 1385 MiB; mf-real-app-b 0.841 core 11789 MiB
+    12:30:28..12:30:58  30.5 s: others together 0.102 core; other VM 1 0.008 core 204 MiB; other VM 2 0.009 core 173 MiB; other VM 3 0.085 core 1480 MiB; mf-real-app-b 1.464 core 12586 MiB
+    12:30:58..12:31:29  30.5 s: others together 0.104 core; other VM 1 0.010 core 202 MiB; other VM 2 0.009 core 181 MiB; other VM 3 0.085 core 1440 MiB; mf-real-app-b 1.788 core 15404 MiB
+    12:31:29..12:31:59  30.5 s: others together 0.109 core; other VM 1 0.012 core 217 MiB; other VM 2 0.011 core 215 MiB; other VM 3 0.086 core 1468 MiB; mf-real-app-b 1.771 core 16605 MiB
+    12:31:59..12:32:30  30.5 s: others together 0.101 core; other VM 1 0.009 core 218 MiB; other VM 2 0.010 core 218 MiB; other VM 3 0.082 core 1515 MiB; mf-real-app-b 1.540 core 16848 MiB
+    12:32:30..12:33:00  30.5 s: others together 0.107 core; other VM 1 0.010 core 197 MiB; other VM 2 0.010 core 209 MiB; other VM 3 0.087 core 1431 MiB; mf-real-app-b 1.148 core 14860 MiB
+    12:33:00..12:33:31  30.5 s: others together 0.110 core; other VM 1 0.010 core 213 MiB; other VM 2 0.010 core 167 MiB; other VM 3 0.089 core 1485 MiB; mf-real-app-b 1.053 core 12717 MiB
+    12:33:31..12:34:01  30.5 s: others together 0.107 core; other VM 1 0.012 core 246 MiB; other VM 2 0.011 core 118 MiB; other VM 3 0.084 core 1281 MiB; mf-real-app-b 1.561 core 9662 MiB
+    12:34:01..12:34:32  30.5 s: others together 0.110 core; other VM 1 0.009 core 235 MiB; other VM 2 0.010 core 102 MiB; other VM 3 0.091 core 1420 MiB; mf-real-app-b 1.561 core 11720 MiB
+    12:34:32..12:35:02  30.5 s: others together 0.102 core; other VM 1 0.008 core 204 MiB; other VM 2 0.010 core 99 MiB; other VM 3 0.084 core 1386 MiB; mf-real-app-b 1.650 core 11747 MiB
+    12:35:02..12:35:33  30.6 s: others together 0.114 core; other VM 1 0.011 core 215 MiB; other VM 2 0.009 core 80 MiB; other VM 3 0.094 core 1344 MiB; mf-real-app-b 1.628 core 12625 MiB
+    12:35:33..12:36:03  30.5 s: others together 0.109 core; other VM 1 0.011 core 198 MiB; other VM 2 0.012 core 157 MiB; other VM 3 0.086 core 1384 MiB; mf-real-app-b 1.544 core 11989 MiB
+    12:36:03..12:36:34  30.5 s: others together 0.107 core; other VM 1 0.009 core 200 MiB; other VM 2 0.009 core 159 MiB; other VM 3 0.089 core 1463 MiB; mf-real-app-b 1.659 core 12213 MiB
+    12:36:34..12:37:04  30.5 s: others together 0.105 core; other VM 1 0.009 core 159 MiB; other VM 2 0.010 core 152 MiB; other VM 3 0.087 core 1389 MiB; mf-real-app-b 1.733 core 13931 MiB
+    12:37:04..12:37:35  30.5 s: others together 0.106 core; other VM 1 0.010 core 199 MiB; other VM 2 0.011 core 151 MiB; other VM 3 0.085 core 1410 MiB; mf-real-app-b 1.995 core 15313 MiB
+    12:37:35..12:38:05  30.5 s: others together 0.111 core; other VM 1 0.012 core 204 MiB; other VM 2 0.011 core 214 MiB; other VM 3 0.088 core 1484 MiB; mf-real-app-b 1.312 core 15470 MiB
+    12:38:05..12:38:36  30.5 s: others together 0.120 core; other VM 1 0.011 core 205 MiB; other VM 2 0.011 core 215 MiB; other VM 3 0.098 core 1520 MiB; mf-real-app-b 0.062 core 15474 MiB
+    12:38:36..12:39:06  30.5 s: others together 0.126 core; other VM 1 0.012 core 82 MiB; other VM 2 0.011 core 81 MiB; other VM 3 0.102 core 834 MiB; mf-real-app-b 2.555 core 13560 MiB
+    12:39:06..12:39:37  30.6 s: others together 0.119 core; other VM 1 0.010 core 70 MiB; other VM 2 0.015 core 192 MiB; other VM 3 0.095 core 1002 MiB; mf-real-app-b 2.542 core 10018 MiB
+    12:39:37..12:40:07  30.5 s: others together 0.118 core; other VM 1 0.012 core 154 MiB; other VM 2 0.010 core 192 MiB; other VM 3 0.096 core 1158 MiB; mf-real-app-b 1.376 core 9191 MiB
+    12:40:07..12:40:38  30.5 s: others together 0.114 core; other VM 1 0.011 core 152 MiB; other VM 2 0.010 core 81 MiB; other VM 3 0.093 core 1225 MiB; mf-real-app-b 1.652 core 7782 MiB
+    12:40:38..12:41:08  30.5 s: others together 0.119 core; other VM 1 0.011 core 103 MiB; other VM 2 0.011 core 104 MiB; other VM 3 0.097 core 1257 MiB; mf-real-app-b 1.279 core 4535 MiB
+    12:41:08..12:41:39  30.5 s: others together 0.107 core; other VM 1 0.009 core 106 MiB; other VM 2 0.012 core 214 MiB; other VM 3 0.086 core 1407 MiB; mf-real-app-b 1.276 core 2904 MiB
+    12:41:39..12:42:09  30.5 s: others together 0.101 core; other VM 1 0.011 core 204 MiB; other VM 2 0.009 core 217 MiB; other VM 3 0.081 core 1443 MiB; mf-real-app-b 1.160 core 3320 MiB
+    12:42:09..12:42:40  30.5 s: others together 0.109 core; other VM 1 0.012 core 313 MiB; other VM 2 0.013 core 319 MiB; other VM 3 0.085 core 1473 MiB; mf-real-app-b 1.607 core 3444 MiB
+    12:42:40..12:43:10  30.5 s: others together 0.114 core; other VM 1 0.010 core 309 MiB; other VM 2 0.010 core 261 MiB; other VM 3 0.093 core 1384 MiB; mf-real-app-b 2.532 core 4926 MiB
+    12:43:10..12:43:41  30.5 s: others together 0.105 core; other VM 1 0.010 core 313 MiB; other VM 2 0.010 core 263 MiB; other VM 3 0.086 core 1530 MiB; mf-real-app-b 2.600 core 6086 MiB
+    12:43:41..12:44:12  30.5 s: others together 0.107 core; other VM 1 0.012 core 285 MiB; other VM 2 0.010 core 246 MiB; other VM 3 0.085 core 1508 MiB; mf-real-app-b 1.978 core 5815 MiB
+    12:44:12..12:44:42  30.5 s: others together 0.107 core; other VM 1 0.009 core 184 MiB; other VM 2 0.011 core 175 MiB; other VM 3 0.087 core 1536 MiB; mf-real-app-b 2.348 core 6276 MiB
+    12:44:42..12:45:12  30.5 s: others together 0.103 core; other VM 1 0.010 core 187 MiB; other VM 2 0.010 core 177 MiB; other VM 3 0.084 core 1578 MiB; mf-real-app-b 2.613 core 6308 MiB
+    12:45:12..12:45:43  30.5 s: others together 0.115 core; other VM 1 0.010 core 185 MiB; other VM 2 0.010 core 179 MiB; other VM 3 0.095 core 1589 MiB; mf-real-app-b 1.536 core 6144 MiB
+    12:45:43..12:46:14  30.6 s: others together 0.110 core; other VM 1 0.011 core 201 MiB; other VM 2 0.009 core 166 MiB; other VM 3 0.089 core 1421 MiB; mf-real-app-b 1.646 core 5580 MiB
+    12:46:14..12:46:44  30.5 s: others together 0.110 core; other VM 1 0.010 core 159 MiB; other VM 2 0.010 core 106 MiB; other VM 3 0.090 core 1307 MiB; mf-real-app-b 1.539 core 6174 MiB
+    12:46:44..12:47:15  30.5 s: others together 0.108 core; other VM 1 0.010 core 171 MiB; other VM 2 0.010 core 134 MiB; other VM 3 0.089 core 1452 MiB; mf-real-app-b 1.905 core 8089 MiB
+    12:47:15..12:47:45  30.5 s: others together 0.095 core; other VM 1 0.007 core 143 MiB; other VM 2 0.009 core 178 MiB; other VM 3 0.079 core 1380 MiB; mf-real-app-b 2.224 core 7793 MiB
+    12:47:45..12:48:16  30.5 s: others together 0.103 core; other VM 1 0.012 core 208 MiB; other VM 2 0.009 core 180 MiB; other VM 3 0.082 core 1468 MiB; mf-real-app-b 1.366 core 7907 MiB
+    12:48:16..12:48:46  30.5 s: others together 0.101 core; other VM 1 0.009 core 212 MiB; other VM 2 0.010 core 184 MiB; other VM 3 0.082 core 1517 MiB; mf-real-app-b 2.499 core 7988 MiB
+    12:48:46..12:49:17  30.5 s: others together 0.100 core; other VM 1 0.009 core 213 MiB; other VM 2 0.009 core 186 MiB; other VM 3 0.082 core 1546 MiB; mf-real-app-b 1.522 core 7719 MiB
+    12:49:17..12:49:47  30.5 s: others together 0.104 core; other VM 1 0.010 core 213 MiB; other VM 2 0.010 core 168 MiB; other VM 3 0.084 core 1519 MiB; mf-real-app-b 2.604 core 8646 MiB
+    12:49:47..12:50:17  30.5 s: others together 0.105 core; other VM 1 0.010 core 204 MiB; other VM 2 0.010 core 168 MiB; other VM 3 0.085 core 1519 MiB; mf-real-app-b 2.600 core 8282 MiB
+    12:50:17..12:50:48  30.5 s: others together 0.108 core; other VM 1 0.010 core 205 MiB; other VM 2 0.011 core 169 MiB; other VM 3 0.087 core 1537 MiB; mf-real-app-b 1.206 core 8763 MiB
+    12:50:48..12:51:19  30.7 s: others together 0.102 core; other VM 1 0.010 core 125 MiB; other VM 2 0.009 core 122 MiB; other VM 3 0.082 core 1534 MiB; mf-real-app-b 1.830 core 8483 MiB
+    12:51:19..12:51:49  30.5 s: others together 0.102 core; other VM 1 0.010 core 143 MiB; other VM 2 0.010 core 163 MiB; other VM 3 0.081 core 1498 MiB; mf-real-app-b 1.699 core 10578 MiB
+    12:51:49..12:52:20  30.5 s: others together 0.102 core; other VM 1 0.011 core 207 MiB; other VM 2 0.009 core 166 MiB; other VM 3 0.082 core 1513 MiB; mf-real-app-b 2.115 core 10952 MiB
+    12:52:20..12:52:50  30.5 s: others together 0.101 core; other VM 1 0.009 core 208 MiB; other VM 2 0.010 core 168 MiB; other VM 3 0.082 core 1529 MiB; mf-real-app-b 2.099 core 10986 MiB
+    12:52:50..12:53:21  30.5 s: others together 0.107 core; other VM 1 0.010 core 215 MiB; other VM 2 0.010 core 162 MiB; other VM 3 0.087 core 1547 MiB; mf-real-app-b 2.137 core 9871 MiB
+    12:53:21..12:53:51  30.5 s: others together 0.101 core; other VM 1 0.009 core 216 MiB; other VM 2 0.011 core 163 MiB; other VM 3 0.081 core 1562 MiB; mf-real-app-b 2.513 core 10224 MiB
+    12:53:51..12:54:22  30.5 s: others together 0.101 core; other VM 1 0.010 core 217 MiB; other VM 2 0.009 core 164 MiB; other VM 3 0.082 core 1577 MiB; mf-real-app-b 2.681 core 10242 MiB
+    12:54:22..12:54:52  30.5 s: others together 0.108 core; other VM 1 0.010 core 189 MiB; other VM 2 0.011 core 162 MiB; other VM 3 0.087 core 1366 MiB; mf-real-app-b 0.988 core 10151 MiB
+    12:54:52..12:55:23  30.5 s: others together 0.104 core; other VM 1 0.010 core 215 MiB; other VM 2 0.009 core 165 MiB; other VM 3 0.085 core 1496 MiB; mf-real-app-b 1.821 core 10161 MiB
+    12:55:23..12:55:53  30.5 s: others together 0.110 core; other VM 1 0.010 core 155 MiB; other VM 2 0.011 core 160 MiB; other VM 3 0.089 core 1464 MiB; mf-real-app-b 1.849 core 10405 MiB
+    12:55:53..12:56:23  30.5 s: others together 0.101 core; other VM 1 0.011 core 213 MiB; other VM 2 0.009 core 162 MiB; other VM 3 0.080 core 1508 MiB; mf-real-app-b 2.123 core 10552 MiB
+    12:56:23..12:56:54  30.5 s: others together 0.099 core; other VM 1 0.010 core 214 MiB; other VM 2 0.009 core 165 MiB; other VM 3 0.081 core 1546 MiB; mf-real-app-b 1.891 core 10686 MiB
+    12:56:54..12:57:24  30.5 s: others together 0.106 core; other VM 1 0.010 core 208 MiB; other VM 2 0.010 core 165 MiB; other VM 3 0.085 core 1529 MiB; mf-real-app-b 1.886 core 9872 MiB
+    12:57:24..12:57:55  30.5 s: others together 0.111 core; other VM 1 0.014 core 331 MiB; other VM 2 0.014 core 281 MiB; other VM 3 0.083 core 1550 MiB; mf-real-app-b 2.317 core 10246 MiB
+    12:57:55..12:58:25  30.5 s: others together 0.102 core; other VM 1 0.010 core 321 MiB; other VM 2 0.009 core 280 MiB; other VM 3 0.083 core 1488 MiB; mf-real-app-b 2.599 core 9765 MiB
+    12:58:25..12:58:56  30.5 s: others together 0.104 core; other VM 1 0.009 core 224 MiB; other VM 2 0.010 core 218 MiB; other VM 3 0.086 core 1497 MiB; mf-real-app-b 1.863 core 6583 MiB
+    12:58:56..12:59:26  30.5 s: others together 0.107 core; other VM 1 0.010 core 71 MiB; other VM 2 0.009 core 79 MiB; other VM 3 0.089 core 959 MiB; mf-real-app-b 2.420 core 4648 MiB
+    12:59:26..12:59:57  30.5 s: others together 0.107 core; other VM 1 0.010 core 196 MiB; other VM 2 0.011 core 166 MiB; other VM 3 0.085 core 1127 MiB; mf-real-app-b 2.662 core 4951 MiB
+    12:59:57..13:00:27  30.5 s: others together 0.103 core; other VM 1 0.009 core 191 MiB; other VM 2 0.009 core 162 MiB; other VM 3 0.085 core 1369 MiB; mf-real-app-b 1.832 core 5289 MiB
+    13:00:27..13:00:58  30.5 s: others together 0.111 core; other VM 1 0.010 core 194 MiB; other VM 2 0.009 core 170 MiB; other VM 3 0.091 core 1475 MiB; mf-real-app-b 2.510 core 5962 MiB
+    13:00:58..13:01:28  30.5 s: others together 0.104 core; other VM 1 0.009 core 159 MiB; other VM 2 0.009 core 83 MiB; other VM 3 0.086 core 1371 MiB; mf-real-app-b 2.595 core 4901 MiB
+    13:01:28..13:01:59  30.5 s: others together 0.115 core; other VM 1 0.013 core 192 MiB; other VM 2 0.012 core 144 MiB; other VM 3 0.090 core 973 MiB; mf-real-app-b 1.930 core 3509 MiB
+    13:01:59..13:02:29  30.5 s: others together 0.103 core; other VM 1 0.008 core 193 MiB; other VM 2 0.009 core 84 MiB; other VM 3 0.087 core 1212 MiB; mf-real-app-b 2.560 core 4739 MiB
+    13:02:29..13:03:00  30.5 s: others together 0.102 core; other VM 1 0.008 core 176 MiB; other VM 2 0.009 core 97 MiB; other VM 3 0.086 core 1410 MiB; mf-real-app-b 2.574 core 4849 MiB
+    13:03:00..13:03:30  30.5 s: others together 0.097 core; other VM 1 0.008 core 171 MiB; other VM 2 0.008 core 97 MiB; other VM 3 0.082 core 1441 MiB; mf-real-app-b 1.795 core 4875 MiB
+    13:03:30..13:04:01  30.5 s: others together 0.107 core; other VM 1 0.011 core 204 MiB; other VM 2 0.010 core 164 MiB; other VM 3 0.086 core 1452 MiB; mf-real-app-b 1.890 core 6060 MiB
+    13:04:01..13:04:31  30.5 s: others together 0.102 core; other VM 1 0.008 core 200 MiB; other VM 2 0.008 core 136 MiB; other VM 3 0.086 core 1372 MiB; mf-real-app-b 1.560 core 6437 MiB
+    13:04:31..13:05:02  30.5 s: others together 0.108 core; other VM 1 0.009 core 100 MiB; other VM 2 0.010 core 90 MiB; other VM 3 0.089 core 1326 MiB; mf-real-app-b 2.337 core 7591 MiB
+    13:05:02..13:05:32  30.5 s: others together 0.101 core; other VM 1 0.008 core 105 MiB; other VM 2 0.009 core 149 MiB; other VM 3 0.085 core 1432 MiB; mf-real-app-b 1.193 core 6750 MiB
+    13:05:32..13:06:03  30.5 s: others together 0.103 core; other VM 1 0.010 core 203 MiB; other VM 2 0.010 core 215 MiB; other VM 3 0.082 core 1469 MiB; mf-real-app-b 2.591 core 6093 MiB
+    13:06:03..13:06:33  30.5 s: others together 0.105 core; other VM 1 0.008 core 207 MiB; other VM 2 0.008 core 216 MiB; other VM 3 0.090 core 1506 MiB; mf-real-app-b 1.712 core 5879 MiB
+    13:06:33..13:07:04  30.5 s: others together 0.103 core; other VM 1 0.009 core 206 MiB; other VM 2 0.009 core 215 MiB; other VM 3 0.085 core 1486 MiB; mf-real-app-b 2.355 core 5401 MiB
+    13:07:04..13:07:35  30.6 s: others together 0.102 core; other VM 1 0.008 core 102 MiB; other VM 2 0.010 core 152 MiB; other VM 3 0.084 core 1342 MiB; mf-real-app-b 2.582 core 5503 MiB
+    13:07:35..13:08:05  30.5 s: others together 0.097 core; other VM 1 0.009 core 200 MiB; other VM 2 0.008 core 158 MiB; other VM 3 0.080 core 1342 MiB; mf-real-app-b 2.457 core 5494 MiB
+    13:08:05..13:08:36  30.5 s: others together 0.104 core; other VM 1 0.008 core 200 MiB; other VM 2 0.009 core 155 MiB; other VM 3 0.087 core 1424 MiB; mf-real-app-b 1.565 core 6234 MiB
+    13:08:36..13:09:06  30.5 s: others together 0.099 core; other VM 1 0.009 core 199 MiB; other VM 2 0.009 core 157 MiB; other VM 3 0.082 core 1379 MiB; mf-real-app-b 1.804 core 6802 MiB
+    13:09:06..13:09:37  30.5 s: others together 0.108 core; other VM 1 0.007 core 97 MiB; other VM 2 0.012 core 155 MiB; other VM 3 0.088 core 1187 MiB; mf-real-app-b 1.890 core 6720 MiB
+    13:09:37..13:10:07  30.5 s: others together 0.101 core; other VM 1 0.010 core 201 MiB; other VM 2 0.008 core 164 MiB; other VM 3 0.083 core 1377 MiB; mf-real-app-b 2.154 core 6446 MiB
+    13:10:07..13:10:38  30.5 s: others together 0.099 core; other VM 1 0.008 core 192 MiB; other VM 2 0.008 core 162 MiB; other VM 3 0.082 core 1466 MiB; mf-real-app-b 1.579 core 5976 MiB
+    13:10:38..13:11:08  30.6 s: others together 0.097 core; other VM 1 0.008 core 200 MiB; other VM 2 0.008 core 157 MiB; other VM 3 0.081 core 1351 MiB; mf-real-app-b 2.459 core 5687 MiB
+    13:11:08..13:11:39  30.5 s: others together 0.101 core; other VM 1 0.009 core 205 MiB; other VM 2 0.010 core 162 MiB; other VM 3 0.082 core 1462 MiB; mf-real-app-b 1.708 core 4758 MiB
+    13:11:39..13:12:09  30.5 s: others together 0.108 core; other VM 1 0.010 core 180 MiB; other VM 2 0.008 core 104 MiB; other VM 3 0.090 core 972 MiB; mf-real-app-b 2.500 core 3668 MiB
+    13:12:09..13:12:40  30.5 s: others together 0.122 core; other VM 1 0.013 core 287 MiB; other VM 2 0.013 core 232 MiB; other VM 3 0.096 core 1393 MiB; mf-real-app-b 2.656 core 3688 MiB
+    13:12:40..13:13:10  30.5 s: others together 0.116 core; other VM 1 0.011 core 259 MiB; other VM 2 0.011 core 241 MiB; other VM 3 0.094 core 1471 MiB; mf-real-app-b 0.727 core 4483 MiB
+    13:13:10..13:13:41  30.5 s: others together 0.114 core; other VM 1 0.011 core 287 MiB; other VM 2 0.012 core 276 MiB; other VM 3 0.090 core 1501 MiB; mf-real-app-b 0.050 core 4530 MiB
+    13:13:41..13:14:11  30.5 s: others together 0.114 core; other VM 1 0.012 core 329 MiB; other VM 2 0.010 core 278 MiB; other VM 3 0.091 core 1528 MiB; mf-real-app-b 0.078 core 4273 MiB
+    13:14:11..13:14:42  30.5 s: others together 0.113 core; other VM 1 0.010 core 328 MiB; other VM 2 0.011 core 279 MiB; other VM 3 0.093 core 1567 MiB; mf-real-app-b 0.076 core 3950 MiB
+    13:14:42..13:14:56  14.5 s: others together 0.121 core; other VM 1 0.010 core 329 MiB; other VM 2 0.011 core 280 MiB; other VM 3 0.100 core 1569 MiB; mf-real-app-b 0.211 core 3645 MiB
+  census verdict: pass

@@ -1,0 +1,18 @@
+#!/bin/bash
+# Slice 1 starts a copy's server as "postgres -D DIR -p PORT" from root. Here it runs as
+# the postgres user, with a socket directory of its own (/run/mfb-pg/<copy>), so that it
+# does not take the source's socket lock; it listens on the source's address and port
+# inside the copy's network namespace.
+set -euo pipefail
+d=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [[ ${args[i]} == -D ]] && d=${args[i + 1]:-}
+done
+[[ -n $d ]] || { echo "pgb16/postgres: no -D" >&2; exit 2; }
+sock=/run/mfb-pg/$(basename "$d")
+mkdir -p "$sock"
+chown postgres:postgres "$sock" "$d"
+chmod 700 "$d"
+exec setpriv --reuid=postgres --regid=postgres --init-groups -- \
+  /usr/lib/postgresql/16/bin/postgres "$@" -c "unix_socket_directories=$sock"

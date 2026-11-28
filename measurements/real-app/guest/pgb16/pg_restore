@@ -1,0 +1,5 @@
+#!/bin/bash
+# Slice 1's pg_restore, from the server's own version: the restored objects belong to
+# the application's role, which owns the copy's database, so that the application uses
+# them as it uses the source's.
+exec /usr/lib/postgresql/16/bin/pg_restore --role=app "$@"

@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import io
 import json
 import re
+import socket
 import sys
 import time
 import urllib.parse
@@ -74,6 +76,44 @@ def count_items(spec: dict | None, body: bytes) -> int | None:
     raise ValueError("items needs json or regex")
 
 
+class _Bounded:
+    """A connected socket whose every operation (each send, each read) waits at most
+    the client's timeout and never past the request's deadline: a server that trickles
+    its answer cannot hold a request longer than that."""
+
+    def __init__(self, sock, timeout: float, deadline: float):
+        self.sock, self.timeout, self.deadline = sock, timeout, deadline
+
+    def cap(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("timed out")
+        self.sock.settimeout(min(self.timeout, left))
+
+    def sendall(self, data):
+        self.cap()
+        return self.sock.sendall(data)
+
+    def makefile(self, mode="rb"):
+        return io.BufferedReader(_BoundedReader(self))
+
+    def close(self):
+        """Nothing: http.client closes the connection once the headers say it will close,
+        before the body is read; Client.request closes the socket after the read."""
+
+
+class _BoundedReader(io.RawIOBase):
+    def __init__(self, owner: _Bounded):
+        self.owner = owner
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        self.owner.cap()
+        return self.owner.sock.recv_into(b)
+
+
 class Client:
     """One HTTP/1.1 connection per request (as a browser's first request on a fresh
     connection would be), a cookie jar, and a monotonic clock around each exchange."""
@@ -86,21 +126,34 @@ class Client:
         self.cookies: dict[str, str] = {}
 
     def request(self, method: str, path: str, body: bytes | None = None,
-                headers: dict[str, str] | None = None):
-        """Returns (status, headers, body, ms)."""
+                headers: dict[str, str] | None = None, deadline: float | None = None):
+        """Returns (status, headers, body, ms). Each socket operation (the connection,
+        each send, each read) waits at most `timeout`; with a `deadline` (a
+        time.monotonic() value) each also waits at most the time left to it, so the
+        whole request ends by then (socket.timeout)."""
         h = {"Accept-Encoding": "identity"}
         if self.cookies:
             h["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
         h.update(headers or {})
-        conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+        deadline = float("inf") if deadline is None else deadline
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("timed out")
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=min(self.timeout, left))
         t0 = time.monotonic()
+        sock = None
         try:
+            conn.connect()
+            sock = conn.sock
+            conn.sock = _Bounded(sock, self.timeout, deadline)
             conn.request(method, path, body=body, headers=h)
             resp = conn.getresponse()
             data = resp.read()
             t1 = time.monotonic()
         finally:
             conn.close()
+            if sock is not None:
+                sock.close()
         got = resp.getheaders()
         for name, value in got:
             if name.lower() == "set-cookie":
@@ -114,16 +167,19 @@ class Client:
         return resp.status, got, data, (t1 - t0) * 1000.0
 
 
-def run_session(profile: dict, base_url: str, creds: dict[str, str], between=None) -> list[dict]:
-    """Runs the session once. Returns one record per step, login first:
+def run_session(profile: dict, base_url: str, creds: dict[str, str], between=None, client=None,
+                login=True) -> list[dict]:
+    """Runs the session once. Returns one record per step, login first (without login,
+    the steps alone, on the cookies of the `client` given):
     {step, status, ms, t_end, expect_status, expect_items, items, bytes, sha256,
      headers, body}, where t_end is the time.monotonic() at which the response was
     complete. `between(letter, phase)` is called before each step ("before") and after
     it ("after"), and what it returns after the step is stored as `between`; it is for
-    an untimed pass and is never given in a timed one."""
+    an untimed pass and is never given in a timed one. A `client` given is used, and
+    keeps the session's cookies for the caller; by default a new one."""
     session = profile["session"]
     values = {"BASE_URL": base_url, **creds}
-    client = Client(base_url)
+    client = client or Client(base_url)
     raw = []
 
     def one(letter, method, path, body, headers, spec, capture, expect_status):
@@ -142,16 +198,17 @@ def run_session(profile: dict, base_url: str, creds: dict[str, str], between=Non
                 rec["capture_failed"] = True
         raw.append(rec)
 
-    s = substitute_tree(session["login"]["http"], values)
-    body = s.get("json")
-    headers = {"Origin": client.origin, **s.get("headers", {})}
-    if body is not None:
-        body = json.dumps(body).encode()
-        headers.setdefault("Content-Type", "application/json")
-    elif "form" in s:
-        body = urllib.parse.urlencode(s["form"]).encode()
-        headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
-    one(LETTERS[0], s.get("method", "POST"), s["path"], body, headers, None, None, s.get("expect_status", 200))
+    if login:
+        s = substitute_tree(session["login"]["http"], values)
+        body = s.get("json")
+        headers = {"Origin": client.origin, **s.get("headers", {})}
+        if body is not None:
+            body = json.dumps(body).encode()
+            headers.setdefault("Content-Type", "application/json")
+        elif "form" in s:
+            body = urllib.parse.urlencode(s["form"]).encode()
+            headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        one(LETTERS[0], s.get("method", "POST"), s["path"], body, headers, None, None, s.get("expect_status", 200))
 
     for i, step in enumerate(session["steps"], start=1):
         try:

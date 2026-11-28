@@ -6,6 +6,8 @@
                                      when the profile says the build needs the network);
                                      only while the route out is open; reuse keeps a
                                      current install, fresh makes a new one
+  mf.py uninstall PROFILE_DIR        remove the profile's install and its manifest, so that
+                                     its install window opens with nothing of it on disk
   mf.py install-needed PROFILE_DIR   exit 10 when an install is needed, 11 when it is
                                      current; any other exit is a failure of the check
   mf.py stage-a PROFILE_DIR MODE RUN_NAME
@@ -21,6 +23,10 @@ application's source as PROFILE_DIR/source(.tar.gz). Layout on the btrfs data di
   /data/app/<name>/built       read-only: the build, only when the build needs the network
   /data/app/<name>/golden      read-only: the build the server runs from
   /data/app/<name>/live        writable snapshot of golden for one run of the server
+  /data/app/<name>/home        the application user's home in the install window only: the
+                               package manager's cache
+  /data/run/<name>/home        the application user's home for everything else (builds,
+                               servers, the visitor's hash); emptied by the scrub
   /data/pg/<name>/golden       read-only: the restored, prepared database with the visitor
   /data/pg/<name>/live         writable snapshot of golden for one run of the server
   /data/dumps/<name>.dump      the dump (copied in by run.sh after the route is closed)
@@ -39,6 +45,7 @@ import json
 import os
 import pwd
 import re
+import resource
 import secrets
 import shutil
 import signal
@@ -47,8 +54,10 @@ import subprocess
 import sys
 import time
 import traceback
+import typing
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import appdata  # noqa: E402
 import diffclass  # noqa: E402
 import session_http  # noqa: E402
 
@@ -77,7 +86,8 @@ CHECK_IDS = (
     "route_closed_start", "build_measured_in_run", "build_exit", "dump_present", "restore_exit", "restore_objects",
     "schema_as_restored", "prepare_exit", "schema_after_prepare", "prepare_applied_all", "hook_keys_known",
     "end_states_identical", "visitor_seeded", "session_steps", "writes_login_only", "state_matches_golden",
-    "browser_steps", "browser_not_redirected", "outbound_as_expected", "route_closed_end", "run_completed",
+    "browser_steps", "browser_not_redirected", "outbound_as_expected", "forwarded_none", "route_closed_end",
+    "run_completed",
 )
 PHASES = ("start", "build", "dump", "restore", "golden", "control", "reps", "pairs", "browser", "end")
 # install-needed's answers: apart from 0, 1 and 2, so that a crash or a usage error is
@@ -187,6 +197,8 @@ class Profile:
         if not re.fullmatch(r"[a-z0-9-]+", self.name):
             raise ValueError("profile name must be lower-case letters, digits and dashes")
         self.app_root = f"/data/app/{self.name}"
+        self.run_home = f"/data/run/{self.name}/home"
+        self.run_tmp = f"/data/run/{self.name}/tmp"
         self.pg_root = f"/data/pg/{self.name}"
         self.dump = f"/data/dumps/{self.name}.dump"
         self.network_build = bool(self.p["build"].get("network"))
@@ -222,17 +234,25 @@ def load_secrets(prof: Profile):
     return s
 
 
-def app_env(prof: Profile, section: str, sec: dict, port=APP_PORT, pgport=PGPORT):
+def app_env(prof: Profile, section: str, sec: dict, port=APP_PORT, pgport=PGPORT, db: str = DB,
+            db_host: str = "127.0.0.1", home=None):
     """The section's environment. port is where the application listens, pgport where it
-    reaches the database (stage C puts its recording boundary between them)."""
+    reaches the database (stage C puts its recording boundary between them); db and
+    db_host name the database a stage B copy reaches. HOME is the run-time home
+    (prof.run_home) unless the install window gives the install's own: nothing the
+    application writes while it runs may land in the install, which appdata.py holds to
+    its manifest. TMPDIR is always prof.run_tmp, which the scrub removes with the run
+    homes, so that no temporary file of the application is left in /tmp (appdata.py
+    refuses one there)."""
     values = {
-        "PORT": str(port), "BASE_URL": f"http://127.0.0.1:{port}", "PGHOST": "127.0.0.1", "PGPORT": str(pgport),
-        "PGDATABASE": DB, "PGUSER": ROLE, "PGPASSWORD": sec.get("db_password", ""),
-        "DATABASE_URL": f"postgresql://{ROLE}:{sec.get('db_password', '')}@127.0.0.1:{pgport}/{DB}",
+        "PORT": str(port), "BASE_URL": f"http://127.0.0.1:{port}", "PGHOST": db_host, "PGPORT": str(pgport),
+        "PGDATABASE": db, "PGUSER": ROLE, "PGPASSWORD": sec.get("db_password", ""),
+        "DATABASE_URL": f"postgresql://{ROLE}:{sec.get('db_password', '')}@{db_host}:{pgport}/{db}",
     }
     for k, v in sec.items():
         values[f"SECRET_{k}"] = v
-    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": f"{prof.app_root}/home", "LANG": "C.UTF-8", "TZ": "UTC"}
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home or prof.run_home, "TMPDIR": prof.run_tmp,
+           "LANG": "C.UTF-8", "TZ": "UTC"}
     for k, v in prof.p[section].get("env", {}).items():
         env[k] = session_http.substitute(v, values)
     return env
@@ -242,6 +262,27 @@ def app_command(prof: Profile, section: str, port=APP_PORT):
     """The section's command with {PORT} and {BASE_URL} filled in. Secrets are not
     offered here: a command line is visible to every process; they go through env."""
     return session_http.substitute(prof.p[section]["command"], {"PORT": str(port), "BASE_URL": f"http://127.0.0.1:{port}"})
+
+
+def make_run_dirs(*dirs):
+    """The application user's run-time folders (app_env's HOME and TMPDIR), under
+    /data/run, which the scrub empties."""
+    for d in dirs:
+        run(["install", "-d", "-o", "mfapp", "-g", "mfapp", "-m", "0700", d])
+
+
+def browser_env(prof: Profile):
+    """The browser's environment. Its profile and cache hold the pages, so its temporary
+    folder is the run's, which the scrub removes."""
+    return {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root", "TMPDIR": prof.run_tmp,
+            "PLAYWRIGHT_BROWSERS_PATH": "/opt/mf-browsers"}
+
+
+def no_cores():
+    """No process of the stage, and so none of the application, its copies or its
+    databases, writes a core dump: one would hold their memory outside /data (appdata.py
+    refuses any core dump)."""
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 def as_app_user(command):
@@ -271,20 +312,45 @@ def install_key(prof: Profile):
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest(), node
 
 
+def install_unchanged(prof: Profile):
+    """Whether the install is exactly as its window left it (appdata.py's manifest)."""
+    return appdata.install_matches(prof.name, prof.app_root)
+
+
 def install_current(prof: Profile, key):
+    """An install is reused only when its key is current and nothing changed it since its
+    window: one that changed (or has no manifest) is made again, never trusted."""
     info = f"{prof.app_root}/install.json"
     if not (os.path.exists(info) and os.path.exists(f"{prof.app_root}/installed")):
         return False
     if prof.network_build and not os.path.exists(f"{prof.app_root}/built"):
         return False
     with open(info) as f:
-        return json.load(f).get("key") == key
+        return json.load(f).get("key") == key and install_unchanged(prof)
 
 
-def timed_app_command(prof: Profile, section: str, cwd: str, logpath: str):
+def remove_install(prof: Profile):
+    remove_install_at(prof.name, prof.app_root)
+
+
+def remove_install_at(name, root):
+    """The records go before any tree, so that an install cut off at any point leaves no
+    record; then the trees, the install's home and the manifest."""
+    for rec in INSTALL_RECORDS:
+        if os.path.lexists(f"{root}/{rec}"):
+            os.unlink(f"{root}/{rec}")
+    for sub in ("live", "golden", "buildrep", "built", "installed"):
+        btrfs_delete(f"{root}/{sub}")
+    if os.path.isdir(f"{root}/home"):
+        shutil.rmtree(f"{root}/home")
+    if os.path.lexists(appdata.manifest_path(name)):
+        os.unlink(appdata.manifest_path(name))
+
+
+def timed_app_command(prof: Profile, section: str, cwd: str, logpath: str, home=None):
     with open(logpath, "a") as logf:
         t0 = time.monotonic()
-        r = subprocess.run(as_app_user(app_command(prof, section)), cwd=cwd, env=app_env(prof, section, {}),
+        r = subprocess.run(as_app_user(app_command(prof, section)), cwd=cwd, env=app_env(prof, section, {}, home=home),
                            stdout=logf, stderr=subprocess.STDOUT)
         return r.returncode, time.monotonic() - t0
 
@@ -315,20 +381,14 @@ def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only
         return 1
     root = prof.app_root
     os.makedirs(root, exist_ok=True)
-    # The records go before any tree changes, and the new record is written only once
-    # everything it describes is complete: an install that fails or is cut off at any
-    # point leaves no record, so the next run installs again.
-    for rec in INSTALL_RECORDS:
-        if os.path.lexists(f"{root}/{rec}"):
-            os.unlink(f"{root}/{rec}")
-    for sub in ("live", "golden", "buildrep", "built", "installed"):
-        btrfs_delete(f"{root}/{sub}")
-    # The application user's home holds the package manager's cache; emptied, so that an
-    # install's time and window do not depend on what earlier runs fetched. The harness's
-    # own tools are under /opt, not here.
+    # The new record is written only once everything it describes is complete: an
+    # install that fails or is cut off at any point leaves no record, so the next run
+    # installs again.
+    remove_install(prof)
+    # The application user's home in the window holds the package manager's cache; made
+    # empty, so that an install's time and window do not depend on what earlier runs
+    # fetched. The harness's own tools are under /opt, not here.
     home = f"{root}/home"
-    if os.path.isdir(home):
-        shutil.rmtree(home)
     os.makedirs(home)
     installed = f"{root}/installed"
     run(["btrfs", "subvolume", "create", installed], capture=True)
@@ -338,8 +398,9 @@ def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only
     else:
         run(["cp", "-a", os.path.join(prof.dir, "source") + "/.", installed])
     run(["chown", "-R", "mfapp:mfapp", installed, home])
+    make_run_dirs(prof.run_tmp)
     say("install: running")
-    rc, seconds = timed_app_command(prof, "install", installed, f"{private}/install.log")
+    rc, seconds = timed_app_command(prof, "install", installed, f"{private}/install.log", home=home)
     if rc != 0:
         say(f"install: failed, exit {rc}")
         return 1
@@ -350,7 +411,7 @@ def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only
         built = f"{root}/built"
         btrfs_snapshot(installed, built)
         say("build: running with the route open")
-        rc, b_seconds = timed_app_command(prof, "build", built, f"{private}/build.log")
+        rc, b_seconds = timed_app_command(prof, "build", built, f"{private}/build.log", home=home)
         if rc != 0:
             say(f"build: failed, exit {rc}")
             return 1
@@ -365,10 +426,30 @@ def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only
 
 # ---------------------------------------------------------------- PostgreSQL
 
+class Conditions(typing.NamedTuple):
+    """The database conditions of a stage (README.md, Database conditions)."""
+    cluster_settings: str     # appended to the postgresql.conf of every cluster the stage makes
+    golden_settle: tuple      # the statements that settle the golden copy, in order
+
+
+# Stages A, C and D replay the application on its own database: PostgreSQL's defaults,
+# autovacuum on, the golden copy analyzed.
+REPLAY = Conditions("", ("ANALYZE", "CHECKPOINT"))
+# Stage B measures what a copy costs, as slice 1 does (database-fork): no background
+# maintenance writes in any cluster, the golden copy settled so none is due in a copy;
+# and no cluster on huge pages, which stage B's pool keeps for its microVMs.
+COPY_COST = Conditions("autovacuum = off\nhuge_pages = off\n", ("VACUUM (FREEZE, ANALYZE)", "CHECKPOINT"))
+
+
 class Pg:
-    def __init__(self, logfile):
+    def __init__(self, logfile, conditions=REPLAY):
         self.datadir = None
         self.logfile = logfile
+        self.conditions = conditions
+
+    def settle_golden(self):
+        for statement in self.conditions.golden_settle:
+            self.sql(statement)
 
     def init(self, datadir, sec):
         btrfs_delete(datadir)
@@ -385,7 +466,8 @@ class Pg:
         with open(f"{datadir}/postgresql.conf", "a") as f:
             f.write("\n# mf real-app\n"
                     f"listen_addresses = '127.0.0.1'\nport = {PGPORT}\nunix_socket_directories = '{SOCK}'\n"
-                    "shared_preload_libraries = 'pg_stat_statements'\npg_stat_statements.track = 'top'\n")
+                    "shared_preload_libraries = 'pg_stat_statements'\npg_stat_statements.track = 'top'\n"
+                    + self.conditions.cluster_settings)
         self.datadir = datadir
         self.start()
         self.sql(f"CREATE ROLE {ROLE} LOGIN PASSWORD '{sec['db_password']}'", db="postgres")
@@ -546,12 +628,14 @@ TIME_COLUMNS = """SELECT a.attnum, format('%I', a.attname),
                   WHERE a.attrelid = '{rel}'::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY 1"""
 
 
-def fingerprint(pg: Pg):
-    """Per table (schema.name): (row count, sum of a 60-bit hash of every row's text,
-    the same sum with the date and time columns left out)."""
+def fingerprint(pg: Pg, only=None):
+    """Per table (schema.name), or per table in only: (row count, sum of a 60-bit hash of
+    every row's text, the same sum with the date and time columns left out)."""
     h = "coalesce(sum(('x' || substr(md5({}), 1, 15))::bit(60)::bigint::numeric), 0)"
     out = {}
     for plain, quoted in user_tables(pg):
+        if only is not None and plain not in only:
+            continue
         kept = [r[1] for r in pg.rows(TIME_COLUMNS.format(rel=quoted.replace("'", "''"))) if r[2] != "t"]
         without_time = f"ROW({', '.join('x.' + c for c in kept)})::text" if kept else "''"
         r = pg.rows(f"SELECT count(*), {h.format('x::text')}, {h.format(without_time)} FROM ONLY {quoted} x")[0]
@@ -626,8 +710,12 @@ class Server:
 
     @staticmethod
     def pids():
-        """Every process of the application's user: the server and whatever it started."""
-        uid = pwd.getpwnam("mfapp").pw_uid
+        """Every process of the application's user: the server and whatever it started.
+        Empty where the user does not exist yet (a VM before setup.sh makes it)."""
+        try:
+            uid = pwd.getpwnam("mfapp").pw_uid
+        except KeyError:
+            return []
         out = []
         for d in os.listdir("/proc"):
             if d.isdigit():
@@ -674,11 +762,12 @@ class Server:
 # ---------------------------------------------------------------- stage A
 
 class StageA:
-    # A stage built on this one (stage_cd.py) names its own checks, phases and summary,
-    # and the Playwright it runs (versions.txt).
+    # A stage built on this one (stage_b.py, stage_cd.py) names its own checks, phases,
+    # summary and database conditions, and the Playwright it runs (versions.txt).
     CHECK_IDS = CHECK_IDS
     PHASES = PHASES
     PLAYWRIGHT_DIR = "/opt/mf-tools"
+    CONDITIONS = REPLAY
 
     def __init__(self, prof: Profile, mode: str, run_name: str):
         self.prof, self.mode, self.n = prof, mode, MODES[mode]
@@ -686,7 +775,7 @@ class StageA:
         self.out, self.private = prof.run_dirs(run_name)
         self.checks = []
         self.samples = []
-        self.pg = Pg(f"{self.private}/postgres.log")
+        self.pg = Pg(f"{self.private}/postgres.log", self.CONDITIONS)
         self.sec = None
         self.server = None
         self.servers = 0
@@ -886,11 +975,13 @@ class StageA:
             self.pg.init(scratch, self.sec)
             run(["runuser", "-u", "postgres", "--", f"{PGBIN}/psql", "-h", SOCK, "-p", str(PGPORT), "-d", DB, "-XAtq",
                  "-v", "ON_ERROR_STOP=1", "-c", f"SET ROLE {ROLE}", "-f", self.prof.path(self.prof.p["dump_sql"])], capture=True)
+            # Into the scratch cluster's folder, which the scrub removes, not /tmp.
+            made = f"{scratch}/mf-sample.dump"
             run(["runuser", "-u", "postgres", "--", f"{PGBIN}/pg_dump", "-h", SOCK, "-p", str(PGPORT), "-Fc", "-d", DB,
-                 "-f", "/tmp/mf-sample.dump"], capture=True)
+                 "-f", made], capture=True)
             self.pg.stop()
+            shutil.move(made, self.prof.dump)
             btrfs_delete(scratch)
-            shutil.move("/tmp/mf-sample.dump", self.prof.dump)
         present = os.path.exists(self.prof.dump)
         self.check("dump_present", present)
         if not present:
@@ -983,8 +1074,7 @@ class StageA:
         self.golden_fp = fingerprint(self.pg)
         self.sample("golden", tables=len(self.golden_fp), rows=sum(v[0] for v in self.golden_fp.values()),
                     database_bytes=int(self.pg.rows(f"SELECT pg_database_size('{DB}')")[0][0]))
-        self.pg.sql("ANALYZE")
-        self.pg.sql("CHECKPOINT")
+        self.pg.settle_golden()
         self.pg.stop()
         d = f"{self.prof.pg_root}/restore"
         btrfs_delete(f"{self.prof.pg_root}/live")
@@ -993,11 +1083,16 @@ class StageA:
         run(["btrfs", "property", "set", "-ts", f"{self.prof.pg_root}/golden", "ro", "true"])
         self.pg.datadir = None
 
-    def seed(self):
-        seed = open(self.prof.path(self.prof.p["visitor"]["seed_sql"])).read()
+    def seed_sql(self):
+        """The visitor's seed, its values set as psql variables before it."""
+        with open(self.prof.path(self.prof.p["visitor"]["seed_sql"])) as f:
+            seed = f.read()
         pre = (f"\\set visitor_id '{VISITOR_ID}'\n\\set visitor_login '{self.prof.p['visitor']['login']}'\n"
                f"\\set visitor_secret_hash '{self.visitor_hash}'\n")
-        return self.pg.sql(pre + seed, check=False).returncode == 0
+        return pre + seed
+
+    def seed(self):
+        return self.pg.sql(self.seed_sql(), check=False).returncode == 0
 
     def write_names(self):
         d = f"{self.private}/names"
@@ -1119,9 +1214,9 @@ class StageA:
                 srv = self.new_server()
                 srv.start()
                 srv.wait_ready(self.prof.p["ready_path"])
-                env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root", "PLAYWRIGHT_BROWSERS_PATH": "/opt/mf-browsers"}
                 r = subprocess.run(["node", f"{HERE}/session_browser.cjs", os.path.join(self.prof.dir, "profile.json"),
-                                    BASE_URL, creds_path], capture_output=True, text=True, env=env, timeout=900)
+                                    BASE_URL, creds_path], capture_output=True, text=True, env=browser_env(self.prof),
+                                   timeout=900)
                 with open(f"{self.private}/browser-{i}.txt", "w") as f:
                     f.write(r.stdout + r.stderr)
                 brecs = [json.loads(x) for x in r.stdout.splitlines() if x.startswith("{")]
@@ -1157,10 +1252,10 @@ class StageA:
         return self.check(cid, state == "closed" and net.returncode == 0, probes_blocked=blocked, probes_reached=reached,
                           probes_without_route=no_route, rule_set_closed=int(state == "closed"))
 
-    COUNTERS = ("app_out", "app_dns", "postgres_out", "other_out")
+    COUNTERS = ("app_out", "app_dns", "postgres_out", "other_out", "forward_out")
 
     def counters(self):
-        """The guard's four counters. A counter that is missing or not a number (nft could
+        """The guard's five counters. A counter that is missing or not a number (nft could
         not read it) raises, so that it is never taken for zero."""
         out = run(["bash", f"{HERE}/net.sh", "counters"], capture=True).stdout
         counts = {}
@@ -1192,6 +1287,11 @@ class StageA:
         with open(f"{self.private}/outbound-destinations.txt", "w") as f:
             f.write("".join(" ".join(x or "" for x in d) + "\n" for d in sorted(dests, key=str)))
         self.sample("outbound", **diff, app_destinations=len(dests))
+        # Nothing in the VM is meant to send through it toward the outside (stage B's
+        # containers included), whatever the profile states, so a forwarded packet dropped
+        # is a finding.
+        self.check("forwarded_none", diff.get("forward_out") == 0, forwarded=diff.get("forward_out"),
+                   expected_forwarded=0)
         expected = self.prof.p.get("outbound_expected")
         if expected is not None:
             self.check("outbound_as_expected", diff.get("app_out") == expected["packets"]
@@ -1209,6 +1309,9 @@ class StageA:
             self.sec = load_secrets(self.prof)
             if not self.route_check("route_closed_start", "net-start.txt"):
                 raise Abort()
+            # The run-time home and temporary folder (app_env), which the scrub before
+            # the stage emptied.
+            make_run_dirs(self.prof.run_home, self.prof.run_tmp)
             started = True
             # The log's time is read to the second: a pause, so that no line of the
             # start check's probes falls in the window.
@@ -1276,7 +1379,8 @@ class StageA:
         if not cmd or not os.path.isdir(golden):
             return "not recorded"
         # A plain environment: the version command needs no secret and no database.
-        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": f"{self.prof.app_root}/home", "LANG": "C.UTF-8"}
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": self.prof.run_home, "TMPDIR": self.prof.run_tmp,
+               "LANG": "C.UTF-8"}
         try:
             r = subprocess.run(as_app_user(cmd), cwd=golden, env=env, capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.SubprocessError):
@@ -1303,6 +1407,9 @@ class StageA:
             with open(f"{self.out}/versions.txt", "w") as f:
                 f.write("versions: not recorded\n")
             raise
+
+    def summary(self):
+        return summary_md(self.samples, self.checks, self.mode, self.prof.network_build)
 
     def write_versions(self):
         def cmd_out(cmd):
@@ -1468,19 +1575,106 @@ def summary_md(samples, checks, mode, network_build):
             f"| {o.get('app_dns', 'none')} |",
             f"| packets from the database, dropped | {o.get('postgres_out', 'none')} |",
             f"| packets from everything else in the machine (the browser and the resolver included), dropped "
-            f"| {o.get('other_out', 'none')} |", ""]
+            f"| {o.get('other_out', 'none')} |",
+            f"| packets forwarded through the machine toward the outside (stage B's containers included), "
+            f"dropped; expected none | {o.get('forward_out', 'none')} |", ""]
     out += ["## Checks", ""] + [f"- {'PASS' if c['ok'] else 'FAIL'} {c['check']} "
                                 + " ".join(f"{k}={v}" for k, v in c.items() if k not in ("check", "ok")) for c in checks]
     return "\n".join(out) + "\n"
 
 
-def scrub():
+RUNS = "/var/lib/mf/run"   # run.sh's folder for each run: its windows' records, the stage's output
+RUN_NAME = re.compile(r"[a-z0-9-]+")
+
+
+def remove_runs(keep=None):
+    """Removes every run's folder in RUNS but keep's (the run that is going on), and fails
+    when any other is still there. A run's own cleanup can fail to remove its folder (the
+    VM stopping under it); nothing else would."""
+    for entry in os.listdir(RUNS) if os.path.isdir(RUNS) else []:
+        p = os.path.join(RUNS, entry)
+        if entry != keep:
+            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+    if any(e != keep for e in (os.listdir(RUNS) if os.path.isdir(RUNS) else [])):
+        raise RuntimeError("scrub: another run's folder is still there")
+
+
+def scrub_installs():
+    """Removes every install in /data/app that is not exactly as its manifest recorded it
+    (one with no manifest included: made before installs had one), which the window's
+    check would refuse; the run makes it again in its own window. The folder is left
+    empty, as an uninstall leaves it. An empty folder is no install, and an entry that is
+    no folder is left to the window's check. Returns the counts it prints."""
+    n = {"checked": 0, "removed with no manifest": 0, "removed as changed": 0, "kept": 0}
+    app_dir = appdata.at("data", "app")
+    for name in sorted(os.listdir(app_dir)) if os.path.isdir(app_dir) else []:
+        root = os.path.join(app_dir, name)
+        if os.path.islink(root) or not os.path.isdir(root) or not os.listdir(root):
+            continue
+        n["checked"] += 1
+        if appdata.install_matches(name, root):
+            n["kept"] += 1
+            continue
+        n["removed as changed" if os.path.lexists(appdata.manifest_path(name)) else "removed with no manifest"] += 1
+        remove_install_at(name, root)
+        for e in os.listdir(root):
+            p = os.path.join(root, e)
+            if os.path.isdir(p) and not os.path.islink(p):
+                if run(["btrfs", "subvolume", "show", p], check=False, capture=True).returncode == 0:
+                    btrfs_delete(p)
+                else:
+                    shutil.rmtree(p)
+            else:
+                os.unlink(p)
+        if os.listdir(root):
+            raise RuntimeError("scrub: an install that does not match its manifest is still there")
+    say("scrub installs: " + ", ".join(f"{k} {v}" for k, v in n.items()))
+    return n
+
+
+def remove_pg_segments():
+    """Removes the shared memory segments a database killed while it ran left in /dev/shm
+    (no database runs: the scrub's caller checked). Returns how many."""
+    shm = appdata.at(appdata.SHM)
+    segments = [e for e in sorted(os.listdir(shm)) if e.startswith(appdata.PG_SEGMENT)] if os.path.isdir(shm) else []
+    for e in segments:
+        p = os.path.join(shm, e)
+        shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+    return len(segments)
+
+
+def remove_temp_files():
+    """Removes what an application user owns in the temporary folders (written by a
+    program that ignored its TMPDIR, before it had one, or by a database), no link
+    followed; what other users own stays. Returns how many entries it removed."""
+    uids, n = appdata.app_uids(), 0
+    for top in (appdata.at(d) for d in appdata.TEMP_DIRS):
+        for d, dirs, files in os.walk(top):
+            for name in list(dirs) + files:
+                p = os.path.join(d, name)
+                if os.lstat(p).st_uid not in uids:
+                    continue
+                n += appdata.owned(p, uids)
+                shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+                if name in dirs:
+                    dirs.remove(name)
+    if sum(appdata.owned(appdata.at(d, e), uids) for d in appdata.TEMP_DIRS for e in appdata.entries(appdata.at(d))):
+        raise RuntimeError("scrub: an application user's temporary file is still there")
+    return n
+
+
+def scrub(keep_run=None):
     """Removes every copy of subject data: dumps, database directories, builds, notes
-    and outputs. Keeps installed dependencies. Nothing may be running."""
+    and outputs, the run homes and temporary folders, a killed database's shared memory
+    segments, a run's files beside the secrets, and every run's folder but keep_run's. Keeps installed dependencies
+    that are exactly as their manifest recorded them, and removes every other install.
+    Nothing may be running."""
     if run(["pgrep", "-x", "postgres"], check=False, capture=True).returncode == 0:
         raise RuntimeError("postgres is running")
     run(["pkill", "-KILL", "-u", "mfapp"], check=False)
-    for root in ("/data/pg", "/data/private", "/data/out", "/data/dumps", "/data/profile"):
+    files, segments = remove_temp_files(), remove_pg_segments()
+    say(f"scrub outside data: files removed {files}, database memory segments removed {segments}")
+    for root in ("/data/pg", "/data/private", "/data/out", "/data/dumps", "/data/profile", "/data/run"):
         if not os.path.isdir(root):
             continue
         for entry in os.listdir(root):
@@ -1491,23 +1685,33 @@ def scrub():
                     if run(["btrfs", "subvolume", "show", q], check=False, capture=True).returncode == 0:
                         btrfs_delete(q)
             shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
-    for name in os.listdir("/data/app") if os.path.isdir("/data/app") else []:
+    # The run's own trees go first: an install's manifest is taken without them.
+    app_dir = appdata.at("data", "app")
+    for name in os.listdir(app_dir) if os.path.isdir(app_dir) else []:
         for sub in ("live", "golden", "buildrep"):
-            btrfs_delete(f"/data/app/{name}/{sub}")
+            btrfs_delete(os.path.join(app_dir, name, sub))
     # A run's files beside the generated secrets: the visitor's login (stage A's browser
     # phase) and stage D's config, which holds the login and the pages' paths. The
     # generated secrets stay; they are random and hold no subject data.
     for name in SECRETS_RUN_FILES:
         if os.path.lexists(f"{SECRETS_DIR}/{name}"):
             os.unlink(f"{SECRETS_DIR}/{name}")
+    scrub_installs()
+    remove_runs(keep_run)
     return 0
 
 
 def main(argv):
     global LOG
-    if len(argv) == 2 and argv[1] == "scrub":
-        return scrub()
+    no_cores()
+    # scrub [RUN]: RUN is the run that is going on, whose folder stays; without it, every
+    # run's folder goes (the run's own cleanup, once its files are fetched).
+    if argv[1:2] == ["scrub"] and (len(argv) == 2 or (len(argv) == 3 and RUN_NAME.fullmatch(argv[2]))):
+        return scrub(argv[2] if len(argv) == 3 else None)
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "uninstall" and len(argv) == 3:
+        remove_install(Profile(argv[2]))
+        return 0
     if cmd == "install-needed" and len(argv) == 3:
         return cmd_install(Profile(argv[2]), "", check_only=True)
     if cmd == "install" and len(argv) == 6 and argv[5] in ("fresh", "reuse"):

@@ -1,28 +1,45 @@
 #!/usr/bin/env bash
 # The real-app measurement. Stage A: restore an application's database, start the
 # application with no route out of the VM, and time a scripted logged-in session.
-# Stage C: record that session at the boundary and replay it against a fresh copy and
-# against the recording alone. Stage D: the session's pages under each browser mode.
+# Stage B: copies of that running application, its server and its database, each timed
+# to the signed-in page. Stage C: record that session at the boundary and replay it
+# against a fresh copy and against the recording alone. Stage D: the session's pages
+# under each browser mode.
 #
-#   ./run.sh [--stage a|c|d] [--quick] [--profile DIR]
+#   ./run.sh [--stage a|b|c|d] [--quick] [--servers LIST] [--boot-diag | --restore-diag] [--profile DIR]
 #
-# --stage picks the stage (default a); stage A runs in the VM mf-real-app, stages C and
-# D in mf-real-app-cd. --profile names a profile directory (default: sample/profile,
-# the sample application in this directory). --quick makes two of every loop a full run
-# repeats. See README.md.
+# --stage picks the stage (default a); stage A runs in the VM mf-real-app, stage B in
+# mf-real-app-b, stages C and D in mf-real-app-cd. --profile names a profile directory
+# (default: sample/profile, the sample application in this directory). --quick makes two
+# of every loop a full run repeats; without it, stage B repeats every timing 5 times and
+# runs 20 pairs of its sameness check. --servers, for a quick run of stage B only, limits
+# it to the server methods listed (comma-separated from cold, criu, fc, fc_both), so that
+# a quick run can be split in two steps; a full run always makes every pair.
+# --boot-diag, for stage B only and without --servers, makes the run a quick run of
+# stage B's boot diagnostic in place of its measurement (README.md, Stage B's boot
+# diagnostic); an accepted one stays in its private folder, never in results/.
+# --restore-diag does the same for stage B's restore diagnostic (README.md, Stage B's
+# restore diagnostic). The restore diagnostic and every stage B run with fc or fc_both
+# but the boot diagnostic need the uffd handler uffd/build.sh built at MF_UFFD_HANDLER;
+# the handler is refused unless its sha256 is the one uffd/handler.sha256 records. See
+# README.md.
 #
 # Each run has an id and a private folder: <notes_dir>/<run id> for a profile that
 # names one (required outside this directory; for stages C and D, outside the
 # repository), .runs/<run id> (git-ignored) for the sample. Everything the run produces
 # stays there; recordings, screenshots and page dumps of stages C and D stay in the VM
 # and are removed by its scrub. An accepted full run is copied to
-# results/<profile name>/full (stage A) or results/<profile name>/stage-<c|d>/full; an
+# results/<profile name>/full (stage A) or results/<profile name>/stage-<b|c|d>/full; an
 # accepted quick run of the sample to the same place under quick, which git ignores.
 # Only fixed messages and numbers reach the terminal.
 #
-# Environment: MF_RUN_NAME names the run (default: date, time and process id); MF_FAULT=route_open,
-# for tests/faults.sh only, leaves the route open (sample only; the run is never accepted);
-# MF_CLEANUP_LIMIT, the seconds after which a command of the cleanup is ended (default 300).
+# Environment: MF_RUN_NAME names the run (default: date, time and process id); MF_FAULT,
+# for tests/faults.sh only (sample only; the run is never accepted): route_open leaves the
+# route open; in stage B, copy_left leaves a copy running, copy_route_open gives a copy
+# a route, microvm_left leaves a copy's microVM running and copy_db_stopped stops a
+# copy's own database server before its write; MF_CLEANUP_LIMIT, the seconds after which a command of the cleanup is
+# ended (default 300); MF_S1_REPO, for tests/fullrun.sh only, the repository stage B
+# reads slice 1's code from (default: this one).
 set -euo pipefail
 
 SLICE=$(cd "$(dirname "$0")" && pwd -P)
@@ -32,31 +49,74 @@ REPO=$(git -C "$SLICE" rev-parse --show-toplevel)
 MODE=full
 STAGE=a
 PROFILE=$SLICE/sample/profile
+SERVERS=''
+BOOT_DIAG=''
+RESTORE_DIAG=''
+USAGE="usage: $0 [--stage a|b|c|d] [--quick] [--servers LIST] [--boot-diag | --restore-diag] [--profile DIR]"
 
 while (($#)); do
   case $1 in
     --quick) MODE=quick ;;
     --profile) PROFILE=${2:?--profile needs a directory}; shift ;;
-    --stage) STAGE=${2:?--stage needs a, c or d}; shift ;;
-    *) echo "usage: $0 [--stage a|c|d] [--quick] [--profile DIR]" >&2; exit 2 ;;
+    --stage) STAGE=${2:?--stage needs a, b, c or d}; shift ;;
+    --servers) SERVERS=${2:?--servers needs a list}; shift ;;
+    --boot-diag) BOOT_DIAG=1 ;;
+    --restore-diag) RESTORE_DIAG=1 ;;
+    *) echo "$USAGE" >&2; exit 2 ;;
   esac
   shift
 done
 case $STAGE in
   a) VM=mf-real-app DATA_DISK=mf-real-app-data ;;
+  b) VM=mf-real-app-b DATA_DISK=mf-real-app-b-data ;;
   c|d) VM=mf-real-app-cd DATA_DISK=mf-real-app-cd-data ;;
-  *) echo "usage: $0 [--stage a|c|d] [--quick] [--profile DIR]" >&2; exit 2 ;;
+  *) echo "$USAGE" >&2; exit 2 ;;
 esac
 STAGE_UC=$(tr '[:lower:]' '[:upper:]' <<<"$STAGE")
 PROFILE=$(cd "$PROFILE" && pwd -P)
+# Stage B's database methods are slice 1's code (measurements/database-fork/guest), read
+# from this commit; a copy whose files do not have this hash is refused.
+S1_COMMIT=ab724ebcb928eade56d0dc796dfd79fd0a22a417
+S1_SHA=82cdc85348c2bafca1d97e9dd74a8f5bff91df00cc0bfdc9c678caca31dfffc5
 
 say() { echo "[run] $*"; }
 die() { echo "[run] $*" >&2; exit 1; }
+
+# A full run's results cover every pair, so only a quick run of stage B is split.
+if [[ -n $SERVERS ]]; then
+  [[ $STAGE == b && $MODE == quick ]] || die "--servers is for a quick run of stage B only"
+  [[ $SERVERS =~ ^(cold|criu|fc|fc_both)(,(cold|criu|fc|fc_both))*$ ]] \
+    || die "--servers lists cold, criu, fc or fc_both, separated by commas"
+fi
+# The boot diagnostic is never a measured run: always quick, always every microVM arm.
+if [[ -n $BOOT_DIAG ]]; then
+  [[ $STAGE == b && -z $SERVERS ]] || die "--boot-diag is for stage B only, without --servers"
+  [[ -z $RESTORE_DIAG ]] || die "--boot-diag and --restore-diag do not run together"
+  MODE=quick
+fi
+UFFD=''
+if [[ -n $RESTORE_DIAG ]]; then
+  [[ $STAGE == b && -z $SERVERS ]] || die "--restore-diag is for stage B only, without --servers"
+  MODE=quick
+  UFFD=${MF_UFFD_HANDLER:-}
+  [[ -n $UFFD && -f $UFFD ]] || die "--restore-diag needs MF_UFFD_HANDLER, the handler uffd/build.sh built"
+elif [[ $STAGE == b && -z $BOOT_DIAG && ( -z $SERVERS || ,$SERVERS, == *,fc,* || ,$SERVERS, == *,fc_both,* ) ]]; then
+  # The measured microVM copies restore by Uffd, each with a handler of its own.
+  UFFD=${MF_UFFD_HANDLER:-}
+  [[ -n $UFFD && -f $UFFD ]] || die "stage B's fc and fc_both need MF_UFFD_HANDLER, the handler uffd/build.sh built"
+fi
+if [[ -n $UFFD ]]; then
+  [[ $(shasum -a 256 "$UFFD" | cut -c1-64) == $(cut -c1-64 "$SLICE/uffd/handler.sha256") ]] \
+    || die "the uffd handler's sha256 is not the one uffd/handler.sha256 records"
+fi
 
 # Keep the Mac from idle-sleeping while the run lasts; a sleep pauses the VM.
 if [[ -z ${MF_CAFFEINATED:-} ]]; then
   again=(--stage "$STAGE" --profile "$PROFILE")
   [[ $MODE != quick ]] || again+=(--quick)
+  [[ -z $SERVERS ]] || again+=(--servers "$SERVERS")
+  [[ -z $BOOT_DIAG ]] || again+=(--boot-diag)
+  [[ -z $RESTORE_DIAG ]] || again+=(--restore-diag)
   MF_CAFFEINATED=1 exec caffeinate -i "$0" "${again[@]}"
 fi
 
@@ -64,6 +124,30 @@ command -v limactl >/dev/null || die "limactl not found"
 command -v jq >/dev/null || die "jq not found"
 POWER_START=$(power_state)
 [[ $POWER_START == ac ]] || die "refusing to run: not on AC power"
+LOAD_START=$(host_load)
+# Stage B's VM gets 12 GiB. A full run's worst case in it is about 13.1 GiB; its real peak
+# has not been measured yet (README.md, Stage B's sizes). vz does not hand
+# a guest's pages back to the host, so a full run starts only with 14 GB of the host's
+# memory free or inactive. A quick run may count speculative pages (clean read-ahead,
+# reclaimed first) toward the 14 GB, with 12 GB of it free or inactive (README.md, Stage
+# B's sizes). host.txt records the three values and the floor.
+VM_MEM=''
+if [[ $STAGE == b ]]; then
+  VM_MEM=12GiB
+  read -r MEM_FREE MEM_INACTIVE MEM_SPEC <<<"$(host_memory_bytes)" || true
+  [[ ${MEM_FREE:-} =~ ^[0-9]+$ && ${MEM_INACTIVE:-} =~ ^[0-9]+$ && ${MEM_SPEC:-} =~ ^[0-9]+$ ]] \
+    || die "refusing to run stage B: the host's free memory could not be read"
+  HOST_FREE=$((MEM_FREE + MEM_INACTIVE))
+  if [[ $MODE == quick ]]; then
+    HOST_FLOOR="14000 MB free, inactive or speculative, 12000 MB of it free or inactive"
+    ((HOST_FREE + MEM_SPEC >= 14000000000 && HOST_FREE >= 12000000000)) \
+      || die "refusing to run stage B: $((HOST_FREE / 1000000)) MB of the host's memory free or inactive and $((MEM_SPEC / 1000000)) MB speculative, under $HOST_FLOOR"
+  else
+    HOST_FLOOR="14000 MB free or inactive"
+    ((HOST_FREE >= 14000000000)) \
+      || die "refusing to run stage B: $((HOST_FREE / 1000000)) MB of the host's memory free or inactive, under 14000 MB"
+  fi
+fi
 
 pj() { jq -r "$1" "$PROFILE/profile.json"; }
 NAME=$(pj .name)
@@ -76,7 +160,7 @@ SOURCE=$(cd "$(dirname "$SOURCE")" && pwd -P)/$(basename "$SOURCE")
 [[ -z $DUMP || -f $DUMP ]] || die "the profile's dump does not exist"
 [[ -n $DUMP || -n $(pj '.dump_sql // empty') ]] || die "the profile names neither dump nor dump_sql"
 [[ -n $NOTES || $PROFILE == "$SLICE"/* ]] || die "a profile outside this directory must name notes_dir"
-if [[ $STAGE != a && -n $NOTES ]]; then
+if [[ ($STAGE == c || $STAGE == d) && -n $NOTES ]]; then
   # The folder's physical path, from its nearest existing parent: nothing is made
   # before the refusal.
   have=$NOTES rest=''
@@ -87,18 +171,30 @@ fi
 
 FAULT=${MF_FAULT:-}
 if [[ -n $FAULT ]]; then
-  [[ $FAULT == route_open ]] || die "unknown fault"
+  [[ $FAULT == route_open || ($STAGE == b && $FAULT =~ ^(copy_left|copy_route_open|microvm_left|copy_db_stopped)$) ]] \
+    || die "unknown fault"
   [[ $NAME == sample ]] || die "faults run with the sample only"
+  [[ -z $BOOT_DIAG && -z $RESTORE_DIAG ]] || die "faults do not run with --boot-diag or --restore-diag"
 fi
 RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 [[ $RUN_NAME =~ ^[0-9a-z-]+$ ]] || die "the run id must be lower-case letters, digits and dashes"
 CLEANUP_LIMIT=${MF_CLEANUP_LIMIT:-300}
 [[ $CLEANUP_LIMIT =~ ^[1-9][0-9]*$ ]] || die "MF_CLEANUP_LIMIT must be a number of seconds"
 
-# Stages C and D count the other slices' tools they copy with the slice's files.
-dirty() { if [[ $STAGE == a ]]; then slice_dirty; else echo $(($(slice_dirty) + $(tools_dirty))); fi; }
+# Stages C and D count the other slices' tools they copy with the slice's files, and
+# stage B the census helper it runs.
+dirty() {
+  case $STAGE in
+    c | d) echo $(($(slice_dirty) + $(tools_dirty))) ;;
+    b) echo $(($(slice_dirty) + $(helper_dirty))) ;;
+    *) slice_dirty ;;
+  esac
+}
 DIRTY_START=$(dirty)
-[[ $MODE == quick || $DIRTY_START == 0 ]] || die "refusing a full run: the slice has uncommitted changes"
+if [[ $MODE != quick && $DIRTY_START != 0 ]]; then
+  [[ $STAGE != b ]] || die "refusing a full run: the slice or ../lib/vm-census.sh has uncommitted changes"
+  die "refusing a full run: the slice has uncommitted changes"
+fi
 
 if [[ -n $NOTES ]]; then PRIV=$NOTES/$RUN_NAME; else PRIV=$SLICE/.runs/$RUN_NAME; fi
 [[ ! -e $PRIV ]] || die "the run's private folder exists already"
@@ -106,6 +202,17 @@ mkdir -p "$PRIV"; chmod 700 "$PRIV"
 OUT=$PRIV/out
 mkdir "$OUT"
 say "profile $NAME, $MODE run $RUN_NAME"
+SCRUB=(python3 -I /opt/mf/mf.py scrub)
+if [[ $STAGE == b ]]; then
+  SCRUB=(python3 -I /opt/mf/stage_b.py scrub)
+  S1=$PRIV/s1
+  mkdir "$S1"
+  git -C "${MF_S1_REPO:-$REPO}" archive "$S1_COMMIT" measurements/database-fork/guest 2>>"$PRIV/git.log" \
+    | tar -C "$S1" -xf - 2>>"$PRIV/git.log" || die "slice 1's code could not be read from its commit"
+  S1=$S1/measurements/database-fork/guest
+  [[ $(tree_hash "$S1") == "$S1_SHA" ]] || die "refusing to run: slice 1's code does not have the recorded hash"
+  NEON_KEY=$(neon_key "$S1")
+fi
 
 # limited SECONDS COMMAND...: runs COMMAND in a process group of its own, with no input,
 # and kills that group after SECONDS. The cleanup ignores INT and TERM, and so do its
@@ -120,6 +227,60 @@ limited() {
     1 while waitpid($pid, 0) == -1 && $!{EINTR};
     exit($? & 127 ? 128 + ($? & 127) : $? >> 8);' "$@" </dev/null
 }
+# end_group PID: ends the process group that PID leads (the sampler's), with the sample in
+# progress and whatever that sample runs, and waits until no process of it is left: a
+# kill of PID alone would leave the sample's commands running past run.sh, or keep the
+# shell waiting for them. PID is signalled by itself too, in case it leads no group. What
+# is still there after 5 s is killed, and the wait for PID comes only once it is gone, so
+# that nothing in the group can keep it waiting. The shell states a job ended by a signal
+# (its "Killed: 9") on its own stderr, after whichever command reaped it, so that no
+# redirection of a single command catches it: the whole function's stderr goes to the
+# private sampler.log, never the terminal.
+end_group() {
+  kill -TERM -- "-$1" "$1" 2>/dev/null || true
+  kill -CONT -- "-$1" 2>/dev/null || true
+  local i=0
+  while { kill -0 "$1" || kill -0 -- "-$1"; } 2>/dev/null && ((i < 60)); do
+    ((i != 50)) || kill -KILL -- "-$1" "$1" 2>/dev/null || true
+    sleep 0.1
+    i=$((i + 1))
+  done
+  wait "$1" 2>/dev/null || true
+} 2>>"$PRIV/sampler.log"
+# The sampler: a machine sample and, for stage B, a census sample every 30 s. A TERM to
+# its shell alone ends it after the pair in progress, never between the two samples: bash
+# runs the trap once the command in progress has ended, and the trap ends the sleep
+# between two pairs at once. (A TERM to the whole group, end_group's, ends the sample in
+# progress too.)
+sampler() {
+  local stop=0 s=''
+  trap 'stop=1; [[ -z $s ]] || kill "$s" 2>/dev/null || true' TERM
+  while ((!stop)); do
+    machine_sample; census_sample
+    ((!stop)) || break
+    sleep 30 & s=$!
+    ((!stop)) || kill "$s" 2>/dev/null || true
+    wait "$s" 2>/dev/null || true
+  done
+}
+# end_sampler PID: the end of a run that went to the end. The sampler finishes the pair in
+# progress, so that each machine sample has its census sample; a pair still unfinished
+# after SAMPLE_PAIR_S is hung, and end_group ends it, with a failed census sample in its
+# place, which rejects a full run. end_group also ends what is left of the group. Its
+# stderr goes to sampler.log, as end_group's does, for the same notice.
+SAMPLE_PAIR_S=30
+end_sampler() {
+  kill -TERM "$1" 2>/dev/null || true
+  local until=$((SECONDS + SAMPLE_PAIR_S))
+  while kill -0 "$1" 2>/dev/null && ((SECONDS < until)); do sleep 0.1; done
+  if kill -0 "$1" 2>/dev/null; then
+    end_group "$1"
+    [[ -z $CENSUS ]] \
+      || echo "census $(date +%s) $(date '+%Y-%m-%d %H:%M:%S') failed sample aborted after $SAMPLE_PAIR_S s" >> "$CENSUS"
+  else
+    end_group "$1"
+  fi
+} 2>>"$PRIV/sampler.log"
 # LIMIT is set during the cleanup only.
 LIMIT=''
 vm() {
@@ -141,13 +302,30 @@ PROFILE_SHA=$(tree_hash "$PROFILE")
 
 # ------------------------------------------------------------------ the VM
 status=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)
-if [[ -z $status ]]; then
-  if ! limactl disk list --format '{{.Name}}' 2>/dev/null | grep -qx "$DATA_DISK"; then
-    limactl disk create "$DATA_DISK" --size 60GiB --format raw >>"$PRIV/limactl.log" 2>&1
+# Stage B's memory (VM_MEM) is set on the VM when it is created and each time the run
+# starts it; a VM found running must have it already.
+MEM_SET=''
+if [[ -n $VM_MEM ]]; then
+  MEM_SET=" | .memory = \"$VM_MEM\""
+  if [[ $status == Running ]]; then
+    [[ $(limactl list --format '{{.Memory}}' "$VM" 2>/dev/null) == $((${VM_MEM%GiB} * 1073741824)) ]] \
+      || die "refusing to run: $VM runs with memory other than $VM_MEM; stop it, and the run sets it"
   fi
+fi
+# Stage B's census of every virtual machine on the host (../lib/vm-census.sh): a sample
+# here, before the run starts its VM, one with each machine sample and one at the end
+# (lib.sh census_sample). A failed sample is in the file, where it rejects a full run,
+# and the run goes on.
+CENSUS=''
+[[ $STAGE != b ]] || CENSUS=$PRIV/vm-census.txt
+census_sample
+if [[ -z $status ]]; then
+  listed=0; data_disk_listed || listed=$?
+  ((listed != 2)) || die "refusing to create the VM: limactl disk list failed, so whether $DATA_DISK exists is unknown"
+  ((listed == 0)) || limactl disk create "$DATA_DISK" --size 60GiB --format raw >>"$PRIV/limactl.log" 2>&1
   say "creating the VM"
-  # lima.yaml names stage A's data disk; stages C and D attach their own.
-  limactl create --name "$VM" --tty=false --set ".additionalDisks[0].name = \"$DATA_DISK\"" "$SLICE/lima.yaml" \
+  # lima.yaml names stage A's data disk; stages B, C and D attach their own.
+  limactl create --name "$VM" --tty=false --set ".additionalDisks[0].name = \"$DATA_DISK\"$MEM_SET" "$SLICE/lima.yaml" \
     >>"$PRIV/limactl.log" 2>&1
   status=Stopped
 fi
@@ -191,12 +369,26 @@ close_route() {
   OPEN=0
 }
 
+# open_route [install NAME]: net.sh open refuses while anything of a subject application
+# but its unchanged installs is on disk or running, or any run's folder but this run's
+# with its earlier windows' records (guest/appdata.py); the install window's form also
+# allows profile NAME's profile.json and source. A route found open (a run cut off in a
+# window) is closed first, so that the check runs before every window.
 open_route() {
   vm sudo mkdir -p "$VR"
-  if [[ $(vm sudo bash /opt/mf/net.sh state 2>/dev/null || echo open) == closed ]]; then
-    vm sudo bash /opt/mf/net.sh open || die "opening the route was refused"
+  if [[ $(vm sudo bash /opt/mf/net.sh state 2>/dev/null || echo open) != closed ]]; then
+    vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed"
   fi
+  vm sudo bash /opt/mf/net.sh open run "$RUN_NAME" "$@" || die "opening the route was refused; it stays closed"
   OPEN=1
+}
+# The scrub before a window: one that fails stops the run, with the route closed. It keeps
+# this run's folder and removes every other run's, which that run's own cleanup may have
+# left (the VM stopped under it), and every install not exactly as its manifest recorded
+# it; it prints the installs' counts.
+window_scrub() {
+  vm sudo "${SCRUB[@]}" "$RUN_NAME" 2>>"$PRIV/vm-stderr.log" | show \
+    || die "the scrub before the $1 window failed; the route stays closed"
 }
 
 # unfinished STEP EXIT AFTERMATH: a step of the cleanup that did not complete (EXIT 137 is
@@ -244,14 +436,14 @@ finish() {
       r=0; fetch_outputs 2>>"$PRIV/vm-stderr.log" || r=$?
       ((r == 0)) || unfinished "fetching the run's files from the VM" "$r" "some of them may be missing from its private folder"
     fi
-    r=0; vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null || r=$?
+    # Without a run to keep, the scrub removes every run's folder, this one's included.
+    r=0; vm sudo "${SCRUB[@]}" >/dev/null || r=$?
     ((r == 0)) || unfinished "the scrub in the VM" "$r" \
       "the subject's data may stay on the VM's disks until the next run's first scrub"
     r=0; vm sudo rm -rf "$VR" || r=$?
     ((r == 0)) || unfinished "removing the run's folder in the VM" "$r" "its files stay in the VM; remove them with: limactl shell $VM sudo rm -rf $VR"
   fi
-  # Waited for, so that the shell prints no job notice for it.
-  if [[ -n $SAMPLER ]]; then kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; fi
+  [[ -z $SAMPLER ]] || end_group "$SAMPLER"
   if ((STARTED_HERE)); then
     say "stopping the VM"
     r=0; limited "$LIMIT" limactl stop "$VM" >>"$PRIV/limactl.log" 2>&1 || r=$?
@@ -272,29 +464,73 @@ trap 'exit 130' INT TERM
 
 if [[ $status != Running ]]; then
   say "starting the VM"
-  # A VM created from an earlier lima.yaml gets the current boot provision (see lima.yaml).
+  # A VM created from an earlier lima.yaml gets the current boot provision (see lima.yaml),
+  # and stage B's VM its memory.
   prov=$(limactl yq -o json -I0 '.provision' "$SLICE/lima.yaml") || die "reading lima.yaml failed"
-  limactl edit --tty=false "$VM" --set ".provision = $prov" \
+  limactl edit --tty=false "$VM" --set ".provision = $prov$MEM_SET" \
     >>"$PRIV/limactl.log" 2>&1 || die "updating the VM's boot provision failed"
   STARTED_HERE=1
   limactl start --tty=false --timeout 5m "$VM" >>"$PRIV/limactl.log" 2>&1 || die "the VM did not start"
 fi
-# Which machines run, every 30 s from here to the end of the run.
-(while :; do machine_sample; sleep 30; done) > "$PRIV/machine-samples.txt" &
+# Which machines run, every 30 s from here to the end of the run, and for stage B the
+# census with each sample. The sampler runs in a process group of its own (set -m), so
+# that the cleanup's end_group can end it together with the sample in progress, and the
+# end of the run (end_sampler) can end what is left after its last pair; job control
+# gives a background job no /dev/null input of its own, hence the redirection, and its
+# stderr (the shell's notice of a command ended by the signal) goes to the private folder.
+set -m
+sampler < /dev/null > "$PRIV/machine-samples.txt" 2>>"$PRIV/sampler.log" &
 SAMPLER=$!
+set +m
 
 TOUCHED=1
 say "copying the harness"
 vm sudo mkdir -p /opt/mf
 tar -C "$SLICE/guest" --exclude __pycache__ -cf - . | untar /opt/mf
+if [[ $STAGE == b ]]; then
+  vm sudo rm -rf /opt/mf/s1
+  vm sudo mkdir /opt/mf/s1
+  tar -C "$S1" --exclude __pycache__ -cf - . | untar /opt/mf/s1
+fi
+if [[ -n $UFFD ]]; then
+  # The uffd handler (the measured copies' and the restore diagnostic's), beside the
+  # sha256 stage_b.py checks it against.
+  vm sudo rm -rf /opt/mf-uffd
+  vm sudo mkdir -p /opt/mf-uffd
+  vm sudo tee /opt/mf-uffd/mf-uffd-handler < "$UFFD" > /dev/null
+  vm sudo tee /opt/mf-uffd/mf-uffd-handler.sha256 < "$SLICE/uffd/handler.sha256" > /dev/null
+  vm sudo chmod 755 /opt/mf-uffd/mf-uffd-handler
+fi
+# Before anything else runs in the VM: Ubuntu's own upgrades masked, one that runs waited
+# for, a package change that was cut off finished (README, "Ubuntu's own upgrades").
+say "masking the VM's own upgrades"
+if ! vm sudo python3 -I /opt/mf/aptquiet.py quiet > "$PRIV/apt-quiet.txt" 2>>"$PRIV/vm-stderr.log"; then
+  r=$(awk 'NR > 1 && /^(not_masked|apt_busy|dpkg_unfinished)$/' "$PRIV/apt-quiet.txt" | paste -sd ' ' -)
+  die "the VM's own upgrades are not quiet: ${r:-for a reason not stated}"
+fi
 if ! vm sudo test -e /var/lib/mf/setup-v2; then
   say "setup, with the route open"
-  vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || die "the scrub before the setup failed; the route stays closed"
+  window_scrub setup
   open_route
   vm sudo bash -c 'bash /opt/mf/setup.sh > /var/log/mf-setup.log 2>&1' || die "setup failed; its log is in the VM"
   close_route setup
 fi
-if [[ $STAGE != a ]]; then
+if [[ $STAGE == b ]] && ! vm sudo test -e /var/lib/mf/setup-b-v4; then
+  say "stage B setup, with the route open"
+  window_scrub "stage B setup"
+  open_route
+  vm sudo bash -c "bash /opt/mf/setup-b.sh $RUN_NAME > /var/log/mf-setup-b.log 2>&1" || die "stage B setup failed; its log is in the VM"
+  close_route setup-b
+fi
+if [[ $STAGE == b ]] && ! vm sudo test -e "/var/lib/mf/setup-b-neon-$NEON_KEY"; then
+  say "stage B Neon setup, with the route open"
+  window_scrub "Neon setup"
+  open_route
+  vm sudo bash -c "bash /opt/mf/setup-neon.sh $NEON_KEY > /var/log/mf-setup-neon.log 2>&1" \
+    || say "the Neon setup failed; stage B reports Neon as unavailable"
+  close_route setup-neon
+fi
+if [[ $STAGE == c || $STAGE == d ]]; then
   # Stages C and D use slice 3's boundary, clock and random control and its comparison
   # of database messages (measurements/record-replay), and slice 4's browser harness
   # (measurements/browser-determinism/harness), as those slices have them. The
@@ -323,16 +559,18 @@ if [[ $STAGE != a ]]; then
   CD_KEY=$(cat "$SLICE/guest/setup-cd.sh" <(echo "$RR_SHA") | shasum -a 256 | cut -c1-16)
   if ! vm sudo test -e "/var/lib/mf/setup-cd-$CD_KEY"; then
     say "setup of stages C and D, with the route open"
-    vm sudo python3 -I /opt/mf/mf.py scrub >/dev/null 2>&1 || die "the scrub before the setup failed; the route stays closed"
+    window_scrub "setup of stages C and D"
     open_route
     vm sudo bash -c "bash /opt/mf/setup-cd.sh $CD_KEY > /var/log/mf-setup-cd.log 2>&1" \
       || die "setup of stages C and D failed; its log is in the VM"
     close_route setup-cd
   fi
 fi
-vm sudo python3 -I /opt/mf/mf.py scrub
+vm sudo "${SCRUB[@]}" "$RUN_NAME" | show
 vm sudo mkdir -p "$GP" "$VR"
-tar -C "$PROFILE" -cf - . | untar "$GP"
+# Only what the install needs is in the VM before its window: profile.json and the
+# source. The rest of the profile comes in once the route is closed and checked.
+tar -C "$PROFILE" -cf - ./profile.json | untar "$GP"
 if [[ -d $SOURCE ]]; then
   vm sudo mkdir -p "$GP/source"
   tar -C "$SOURCE" --exclude ./node_modules -cf - . | untar "$GP/source"
@@ -358,7 +596,11 @@ else
 fi
 if [[ -n $fresh ]]; then
   say "install, with the route open"
-  open_route
+  # The earlier install goes first, with the route closed: the window's check allows
+  # nothing of this profile's install but what the window makes.
+  vm sudo python3 -I /opt/mf/mf.py uninstall "$GP" >/dev/null 2>>"$PRIV/vm-stderr.log" \
+    || die "removing the earlier install failed"
+  open_route install "$NAME"
   install_rc=0
   vm sudo systemd-run --quiet --wait --collect --unit=mf-netwin-install -p "StandardOutput=file:$VR/install.out" \
     -p "StandardError=file:$VR/install.err" python3 -I /opt/mf/mf.py install "$GP" "$RUN_NAME" "$COMMIT" "$fresh" \
@@ -369,6 +611,9 @@ if [[ -n $fresh ]]; then
   ((install_rc == 0)) || die "install failed"
   # Kept beside the install, so that a later run that reuses it reports the same window.
   tail -n 1 "$OUT/route-windows.txt" | vm sudo sh -c "cat > '/data/app/$NAME/install-window.txt'"
+  # The install as its window left it: every later window, and every later run's reuse,
+  # refuses it unless it is still exactly this (appdata.py).
+  vm sudo python3 -I /opt/mf/appdata.py manifest "$NAME" || die "recording the install's manifest failed"
 else
   w=$(vm sudo cat "/data/app/$NAME/install-window.txt" 2>/dev/null) || w=""
   w=${w#install: }
@@ -378,6 +623,8 @@ close_route
 if ! vm sudo bash /opt/mf/net.sh check > "$OUT/net-before-dump.txt"; then
   die "the route out is not closed; refusing to copy the dump or start anything"
 fi
+tar -C "$PROFILE" --exclude ./profile.json -cf - . | untar "$GP"
+vm sudo chmod -R a+rX /data/profile
 if [[ -n $DUMP ]]; then
   say "copying the dump in, with the route closed"
   vm sudo sh -c "umask 077; mkdir -p /data/dumps; cat > /data/dumps/$NAME.dump" < "$DUMP"
@@ -389,14 +636,30 @@ if [[ $FAULT == route_open ]]; then
   vm sudo bash -c 'ip route del default; ip -6 route del default; nft delete table inet mfguard' >/dev/null 2>&1 || true
 fi
 
-# ------------------------------------------------------------------ stage A, detached from this ssh session
+# ------------------------------------------------------------------ the stage, detached from this ssh session
 if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') ]]; then
   die "an earlier stage is still running in the VM"
 fi
+# The guest's state at the stage's start, compared with its end's (guard_reasons). An
+# upgrade running now refuses the run.
+GUARD_START=$PRIV/guard-start.txt GUARD_END=$PRIV/guard-end.txt
+vm sudo python3 -I /opt/mf/aptquiet.py guard > "$GUARD_START" 2>>"$PRIV/vm-stderr.log" || true
+case $(awk '$1 == "apt" { print $2 }' "$GUARD_START") in
+  0) ;;
+  '') die "reading the guest's state before the stage failed" ;;
+  *) die "an upgrade is running in the VM at the stage's start (apt_running_at_start)" ;;
+esac
 UNIT=mf-stage-$STAGE-$RUN_NAME
-if [[ $STAGE == a ]]; then STAGE_PY=/opt/mf/mf.py; else STAGE_PY=/opt/mf/stage_cd.py; fi
-vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
-  bash -c "python3 -I $STAGE_PY stage-$STAGE $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+if [[ $STAGE == b ]]; then
+  # The stage's own faults go in through its environment; route_open is the harness's.
+  sfault=$FAULT; [[ $sfault != route_open ]] || sfault=''
+  vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
+    -E "MF_FAULT=$sfault" -E "MF_SERVERS=$SERVERS" -E "MF_BOOT_DIAG=$BOOT_DIAG" -E "MF_RESTORE_DIAG=$RESTORE_DIAG" -E "MF_NEON_KEY=$NEON_KEY" bash -c "python3 -I /opt/mf/stage_b.py stage-b $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+else
+  if [[ $STAGE == a ]]; then STAGE_PY=/opt/mf/mf.py; else STAGE_PY=/opt/mf/stage_cd.py; fi
+  vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
+    bash -c "python3 -I $STAGE_PY stage-$STAGE $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+fi
 say "stage $STAGE_UC running in the VM"
 shown=0
 while :; do
@@ -413,12 +676,14 @@ read -r exit_id STAGE_RC < <(vm sudo cat "$VR/exit")
 [[ $exit_id == "$RUN_NAME" ]] || die "the exit file belongs to another run"
 UNIT=''
 say "stage $STAGE_UC exited $STAGE_RC"
+vm sudo python3 -I /opt/mf/aptquiet.py guard > "$GUARD_END" 2>>"$PRIV/vm-stderr.log" || true
+GUARD=$(guard_reasons "$GUARD_START" "$GUARD_END")
 fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
-kill "$SAMPLER" 2>/dev/null || true
-wait "$SAMPLER" 2>/dev/null || true
+end_sampler "$SAMPLER"
 SAMPLER=''
 machine_sample >> "$PRIV/machine-samples.txt"
+census_sample
 SAMPLES=$PRIV/machine-samples.txt
 DIRTY_END=$(dirty)
 
@@ -430,20 +695,35 @@ else
   n_sleep=unknown SLEPT=unknown
 fi
 POWER_END=$(power_state)
+LOAD_END=$(host_load)
 {
   echo "host: $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) CPUs, $(($(sysctl -n hw.memsize) / 1073741824)) GiB"
-  echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)); limactl $(limactl --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
+  echo "host OS: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)); limactl $(limactl --version | grep -oE '[0-9]+(\.[0-9]+)+' | sed -n 1p)"
   echo "run: $MODE, $T_START to $T_END (host local time)"
   echo "commit: $COMMIT"
-  echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+  if [[ $STAGE == b ]]; then
+    echo "slice files and ../lib/vm-census.sh changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+  else
+    echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+  fi
   echo "sha256 over the slice's tracked files except results and the README: $SLICE_SHA"
   echo "sha256 over the profile's files: $PROFILE_SHA"
-  if [[ $STAGE != a ]]; then
+  if [[ $STAGE == c || $STAGE == d ]]; then
     echo "stage: $STAGE_UC"
     echo "sha256 over slice 3's tools as copied: $RR_SHA"
     echo "sha256 over slice 4's harness as copied: $HARNESS_SHA"
   fi
+  if [[ $STAGE == b ]]; then
+    echo "slice 1's code: commit $S1_COMMIT, sha256 over its guest files $S1_SHA"
+    echo "server methods: ${SERVERS:-all}"
+    echo "boot diagnostic: $(if [[ -n $BOOT_DIAG ]]; then echo yes; else echo no; fi)"
+    echo "restore diagnostic: $(if [[ -n $RESTORE_DIAG ]]; then echo yes; else echo no; fi)"
+    echo "uffd handler: $(if [[ -n $UFFD ]]; then echo "SHA-256 $(cut -c1-64 "$SLICE/uffd/handler.sha256")"; else echo none; fi)"
+    echo "VM memory: $VM_MEM; host memory at start (vm_stat): $((MEM_FREE / 1000000)) MB free, $((MEM_INACTIVE / 1000000)) MB inactive, $((MEM_SPEC / 1000000)) MB speculative; needed: $HOST_FLOOR"
+  fi
+  echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
   echo "power: $POWER_START at start, $POWER_END at end"
+  echo "host load averages (1, 5 and 15 minutes): $LOAD_START at start, $LOAD_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"
   echo "machine samples: $(judge_samples "$SAMPLES" "$VM")"
   echo "machine samples (host local time; the slices' machines by name, others counted):"
@@ -451,6 +731,10 @@ POWER_END=$(power_state)
       line = "  " $1 " " $2 " " $3; others = 0
       for (i = 4; i <= NF; i++) { split($i, kv, "="); if (index(slice, " " kv[1] " ")) line = line " " $i; else if (kv[2] == "Running") others++ }
       print line " other machines running=" others }' "$SAMPLES"
+  if [[ -n $CENSUS ]]; then
+    echo "census helper ../lib/vm-census.sh (not in the slice's sha256): SHA-256 $(shasum -a 256 "$VM_CENSUS" | cut -c1-64)"
+    bash "$VM_CENSUS" report "$VM" "$CENSUS" 2>/dev/null || true
+  fi
 } > "$OUT/host.txt"
 
 # ------------------------------------------------------------------ leak and vocabulary checks
@@ -479,7 +763,7 @@ fi
 # ------------------------------------------------------------------ accept or reject
 reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
   SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT NAMES_CHANGED=$NAMES_CHANGED \
-  reject_reasons)
+  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END reject_reasons)
 DONE=1
 # After a real profile's run: the gate before every commit of the slice, with this
 # run's names lists; finish prints it as the run's last message.
@@ -499,7 +783,11 @@ if [[ -n $reasons ]]; then
   exit 1
 fi
 echo "accepted" > "$PRIV/acceptance.txt"
-if [[ $MODE == full || -z $NOTES ]]; then
+if [[ -n $BOOT_DIAG ]]; then
+  say "accepted; a boot diagnostic stays in its private folder"
+elif [[ -n $RESTORE_DIAG ]]; then
+  say "accepted; a restore diagnostic stays in its private folder"
+elif [[ $MODE == full || -z $NOTES ]]; then
   if [[ $STAGE == a ]]; then REL=results/$NAME/$MODE; else REL=results/$NAME/stage-$STAGE/$MODE; fi
   DEST=$SLICE/$REL
   rm -rf "$DEST"; mkdir -p "$DEST"

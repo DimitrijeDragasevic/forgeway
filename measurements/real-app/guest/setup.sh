@@ -64,7 +64,7 @@ if ! blkid -L mfdata >/dev/null 2>&1; then
   # A whole disk that is not the root disk, carries no filesystem (the cloud-init
   # disk carries iso9660) and has no partitions.
   data_disk=$(lsblk -dno NAME,TYPE,FSTYPE | awk -v r="$root_disk" '$2=="disk" && $1!=r && NF==2 {print $1}' \
-    | while read -r d; do [ "$(lsblk -no NAME "/dev/$d" | wc -l)" = 1 ] && echo "$d"; done | head -1)
+    | while read -r d; do [ "$(lsblk -no NAME "/dev/$d" | wc -l)" = 1 ] && echo "$d"; done | sed -n 1p)
   [ -n "$data_disk" ] || { echo "[setup] no data disk found" >&2; exit 1; }
   # Refuse a disk that already holds a filesystem or partitions.
   [ -z "$(lsblk -no FSTYPE "/dev/$data_disk" | tr -d '[:space:]')" ] || { echo "[setup] /dev/$data_disk is not empty" >&2; exit 1; }
