@@ -65,6 +65,40 @@ pub struct TrustedAgentPolicy {
     pub base_commit: String,
 }
 
+impl TrustedAgentPolicy {
+    /// Constructs a [`TrustedAgentPolicy`] from an already-parsed base-branch [`MakefastConfig`],
+    /// validating that `base_commit` is an immutable 7..=64 hex commit SHA and `base_instructions`
+    /// contains no NUL bytes or untrusted delimiter tags.
+    pub fn from_explicit_config(
+        base_commit: &str,
+        config: MakefastConfig,
+        base_instructions: &str,
+    ) -> Result<Self, AgentError> {
+        let commit = base_commit.trim();
+        if commit.len() < 7 || commit.len() > 64 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(AgentError::InvalidBasePolicy(format!(
+                "base_commit `{base_commit}` must be an immutable 7..=64 hex commit SHA (never a mutable PR ref)"
+            )));
+        }
+        if base_instructions.contains('\0') {
+            return Err(AgentError::InvalidBasePolicy(
+                "base_instructions must not contain NUL bytes".to_string(),
+            ));
+        }
+        let lower_instr = base_instructions.to_ascii_lowercase();
+        if lower_instr.contains("<untrusted_data") || lower_instr.contains("</untrusted_data") {
+            return Err(AgentError::InvalidBasePolicy(
+                "base_instructions must not embed untrusted_data blocks".to_string(),
+            ));
+        }
+        Ok(Self {
+            config,
+            system_instructions: base_instructions.trim().to_string(),
+            base_commit: commit.to_string(),
+        })
+    }
+}
+
 /// Sanitized, PII-scrubbed, and nonce-fenced untrusted input block safe to pass as
 /// passive data alongside a model prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +148,17 @@ pub fn load_trusted_policy_from_base(
         system_instructions: base_instructions.trim().to_string(),
         base_commit: commit.to_string(),
     })
+}
+
+/// Alias for [`load_trusted_policy_from_base`] pinning `makefast.toml` and agent
+/// instructions strictly to an immutable base-branch commit SHA so untrusted PR files
+/// cannot escalate [`mf_protocol::ApprovalMode`].
+pub fn load_pinned_base_policy(
+    base_commit: &str,
+    base_makefast_toml: &str,
+    base_instructions: &str,
+) -> Result<TrustedAgentPolicy, AgentError> {
+    load_trusted_policy_from_base(base_commit, base_makefast_toml, base_instructions)
 }
 
 /// Returns `true` when `relative_path` points to a repository policy or agent
