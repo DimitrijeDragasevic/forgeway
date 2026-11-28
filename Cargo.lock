@@ -1140,6 +1140,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "mf-telemetry"
+version = "1.0.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "chrono",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mf-protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "mf-ui"
 version = "1.0.0"
 dependencies = [
