@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use mf_agent::{build_sandbox_command, quarantine_untrusted_data};
+use mf_agent::{
+    build_sandbox_command, default_host_sandbox_backend, quarantine_untrusted_data,
+    run_command_in_sandbox,
+};
 use mf_browser::{
     build_deterministic_preload_js, build_headless_chromium_args, export_playwright_test_ts,
     prove_routes_with_live_browser, RecordedBrowserSession,
@@ -38,7 +41,11 @@ use mf_rollout::{
     evaluate_canary_slo, ingest_focus_1_2_csv, select_impacted_tests, start_slo_webhook_server,
     CanaryTelemetryWindow, SpeculativeMergeQueue,
 };
-use mf_runner::{execute_workflow_job, parse_workflow_str};
+use mf_runner::{
+    detect_preferred_local_runtime, execute_workflow_job, parse_workflow_str,
+    record_workflow_job_run, replay_recorded_workflow_job, IsolationRuntimeSpec, PinnedImageDigest,
+    RecordedWorkflowBundle, WorkflowRecordRequest,
+};
 use mf_telemetry::{
     format_cli_alarm_banner, generate_service_observability, render_clickhouse_schema_sql,
     write_observability_bundle, AlarmEngine, AlarmStore, AwsEmulatorServer, TelemetryGatewayServer,
@@ -261,6 +268,17 @@ enum Commands {
 
     /// Execute a GitHub Actions workflow locally with CoW step snapshots and SLSA v1.0 provenance.
     RunWorkflow(Box<RunWorkflowArgs>),
+
+    /// Deterministically replay a recorded cloud/CI workflow bundle on any machine.
+    ReplayWorkflow {
+        bundle_path: PathBuf,
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        #[arg(long)]
+        snapshot_root: Option<PathBuf>,
+        #[arg(long)]
+        resume_step: Option<usize>,
+    },
 
     /// Build network-denied agent sandboxes and quarantine untrusted inputs (`GitInject` defense).
     Agent {
@@ -495,6 +513,8 @@ struct RunWorkflowArgs {
     resume_step: Option<usize>,
     #[arg(long)]
     provenance_out: Option<PathBuf>,
+    #[arg(long)]
+    record_bundle: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -505,6 +525,17 @@ enum AgentCommands {
         backend: SandboxBackendArg,
         #[arg(long)]
         worktree: PathBuf,
+        #[arg(required = true, num_args = 1..)]
+        command: Vec<String>,
+    },
+    /// Execute a command inside the live OS-level network-denied sandbox (`Seatbelt` / `bubblewrap`).
+    SandboxExec {
+        #[arg(long, value_enum)]
+        backend: Option<SandboxBackendArg>,
+        #[arg(long)]
+        worktree: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
         #[arg(required = true, num_args = 1..)]
         command: Vec<String>,
     },
@@ -1379,6 +1410,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 commit,
                 resume_step,
                 provenance_out,
+                record_bundle,
             } = *rw;
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let raw_wf = fs::read_to_string(&workflow_path)?;
@@ -1425,16 +1457,45 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             };
 
-            let report = execute_workflow_job(
-                &wf,
-                &job,
-                &ws_dir,
-                &snap_dir,
-                &commit,
-                resume_step,
-                Some(engine.signer()),
-            )
-            .await?;
+            let report = if let Some(bundle_out) = record_bundle {
+                let env_map: BTreeMap<String, String> = std::env::vars().collect();
+                let runtime = IsolationRuntimeSpec::new(
+                    detect_preferred_local_runtime(),
+                    PinnedImageDigest::from_manifest_bytes(b"makefast-runner-v1"),
+                    2,
+                    2048,
+                    true,
+                )?;
+                let (rep, bundle) = record_workflow_job_run(
+                    &WorkflowRecordRequest {
+                        workflow_yaml: raw_wf,
+                        job_id: job.clone(),
+                        commit_sha: commit.clone(),
+                        runtime,
+                        inputs: BTreeMap::new(),
+                        env: env_map,
+                        secrets: BTreeMap::new(),
+                        cache_entries: BTreeMap::new(),
+                        workspace_dir: ws_dir,
+                        snapshot_root: snap_dir,
+                    },
+                    Some(engine.signer()),
+                )
+                .await?;
+                bundle.save_to_file(&bundle_out)?;
+                rep
+            } else {
+                execute_workflow_job(
+                    &wf,
+                    &job,
+                    &ws_dir,
+                    &snap_dir,
+                    &commit,
+                    resume_step,
+                    Some(engine.signer()),
+                )
+                .await?
+            };
 
             if let (Some(out_path), Some(ref env)) = (provenance_out, &report.slsa_provenance_dsse)
             {
@@ -1453,6 +1514,46 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 );
             }
             Ok(if report.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
+        }
+
+        Commands::ReplayWorkflow {
+            bundle_path,
+            workspace,
+            snapshot_root,
+            resume_step,
+        } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let bundle = RecordedWorkflowBundle::load_from_file(&bundle_path)?;
+            let replay_ws =
+                workspace.unwrap_or_else(|| engine.state_dir().join("workflow-replay-ws"));
+            fs::create_dir_all(&replay_ws)?;
+            let snap_dir =
+                snapshot_root.unwrap_or_else(|| engine.state_dir().join("workflow-replay-snaps"));
+            fs::create_dir_all(&snap_dir)?;
+            let ver = replay_recorded_workflow_job(
+                &bundle,
+                &replay_ws,
+                &snap_dir,
+                resume_step,
+                Some(engine.signer()),
+            )
+            .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&ver)?);
+            } else {
+                println!(
+                    "Replayed workflow `{}` — deterministic_match: {}, steps_matched: {}, digest_matched: {}",
+                    ver.recording_id,
+                    ver.deterministic_match,
+                    ver.step_outcomes_matched,
+                    ver.workspace_digest_matched
+                );
+            }
+            Ok(if ver.deterministic_match && ver.replay_report.passed {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)
@@ -1479,6 +1580,40 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     );
                 }
                 Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::SandboxExec {
+                backend,
+                worktree,
+                timeout_secs,
+                command,
+            } => {
+                let env_map: BTreeMap<String, String> = std::env::vars().collect();
+                let resolved_backend = backend
+                    .map(Into::into)
+                    .unwrap_or_else(default_host_sandbox_backend);
+                let result = run_command_in_sandbox(
+                    resolved_backend,
+                    &worktree,
+                    &command,
+                    &env_map,
+                    Duration::from_secs(timeout_secs),
+                )
+                .await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    if !result.stdout_utf8.is_empty() {
+                        print!("{}", result.stdout_utf8);
+                    }
+                    if !result.stderr_utf8.is_empty() {
+                        eprint!("{}", result.stderr_utf8);
+                    }
+                }
+                Ok(if result.succeeded() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
+                })
             }
             AgentCommands::Quarantine { input_path, source } => {
                 let raw = fs::read_to_string(input_path)?;

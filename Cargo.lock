@@ -879,6 +879,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "mf-forge-mcp",
  "mf-fork",
  "mf-protocol",
  "rand 0.8.8",
