@@ -1589,26 +1589,44 @@ else:
     guard_case("neon: docker that cannot list the stack stops the run",
                lambda: neon_run([ps_, None]), "neon: docker could not list the stack's containers")
 
-    def neon_series_run(stacks, ooms, killed=(), ids=None, reps=1):
+    def neon_series_run(stacks, ooms, killed=(), ids=None, reps=1, answers=None, events=None):
         """run_subject with `reps` repetitions, its units stubbed: stacks are each stack it reads: after the golden
         copy, before the series, after each series (fan_stopped, chain, fan_running at rep 1; chain, fan_running,
         fan_stopped at rep 2) and each read while waiting for an excused service to run again (2 s apart on a clock
-        that only those waits move); ooms the OomGuard stop of each series; killed the containers whose task an
-        oom-kill since the series began killed (by its task_memcg; a name twice: two kills; or a function of the
-        fake clock giving them, for kills logged during the wait); ids the stack's
-        container ids (id-<name> each by default; None: docker could not be asked). Returns (the Stop's text or
+        that only the waits move; the last stack is read again once the list ends); ooms the OomGuard stop of each
+        series; killed the containers whose task an oom-kill since the series began killed (by its task_memcg; a name
+        twice: two kills; or a function of (the fake clock, the stack reads so far) giving them, for kills logged
+        later); ids the stack's container ids (id-<name> each by default; None: docker could not be asked); answers
+        whether a probe of a URL at a clock time is answered (always by default); events, a list that gets each
+        series ("series", mode, rep) and each probe ("probe", url, answered) in order. Returns (the Stop's text or
         "no stop", the stack_restarts rows)."""
-        seen, rows, clock = iter(stacks), [], [0.0]
+        rows, clock, reads, events = [], [0.0], [0], [] if events is None else events
+
+        def read_stack(run=None):
+            reads[0] += 1
+            return stacks[min(reads[0], len(stacks)) - 1]
+
+        def get(url):
+            ok = answers is None or answers(url, clock[0])
+            events.append(("probe", url, ok))
+            if not ok:
+                raise ConnectionRefusedError(url)
+
+        def series(b_, mode, r):
+            events.append(("series", mode, r))
+            return ooms.get(mode)
         saved, saved_rows = (G.containers, G.container_ids, C.oom_container_ids), neon._rows
-        saved_clock = getattr(neon, "_sleep", None), getattr(neon, "_clock", None)     # absent before the wait
-        neon._sleep, neon._clock = (lambda s: clock.__setitem__(0, clock[0] + s)), (lambda: clock[0])
-        G.containers, neon._rows = (lambda run=None: next(seen)), (lambda b_: [])
+        saved_clock = (getattr(neon, "_sleep", None), getattr(neon, "_clock", None),     # absent before the waits
+                       getattr(neon, "_get", None))
+        neon._sleep, neon._clock, neon._get = (lambda s: clock.__setitem__(0, clock[0] + s)), (lambda: clock[0]), get
+        G.containers, neon._rows = read_stack, (lambda b_: [])
         G.container_ids = lambda run=None: ({n: f"id-{n}" for n in ps_} if ids is None else ids or None)
         C.oom_container_ids = lambda since: collections.Counter(
-            f"id-{n}" for n in (killed(clock[0]) if callable(killed) else killed))
+            f"id-{n}" for n in (killed(clock[0], reads[0]) if callable(killed) else killed))
         env = neon.NeonEnv(d, {"reps": reps})
+        env.tenant, env.golden = "tn", "gl"
         env.up, env.load_golden, env.down = (lambda b_: None), (lambda b_, m: None), (lambda: None)
-        env.baseline, env.series = (lambda b_, r: None), (lambda b_, mode, r: ooms.get(mode))
+        env.baseline, env.series = (lambda b_, r: None), series
         bb = types.SimpleNamespace(subject="t", rec=lambda *a, **k: rows.append(a), last_L={},
                                    clocked=lambda *a, **k: None)
         try:
@@ -1618,7 +1636,7 @@ else:
             got = str(e)
         finally:
             (G.containers, G.container_ids, C.oom_container_ids), neon._rows = saved, saved_rows
-            neon._sleep, neon._clock = saved_clock
+            neon._sleep, neon._clock, neon._get = saved_clock
         return got, [r for r in rows if r[3] == "stack_restarts"]
     re_ = {**ps_, "mfneon-pageserver-1": "pid 901 started 90100, restarts 1"}
     # only fan_running has a memory limit (OomGuard); at rep 1 it is the third series
@@ -1694,8 +1712,8 @@ else:
                lambda got: got[0] == "no stop" and len(got[1]) == 1)
     guard_case("neon: an oom-kill logged during the wait, naming the container of a service that crashed again then, "
                "answers for that crash",
-               lambda: neon_series_run([ps_, ps_, ps_, ps_, restarting, again, again, again, again], oom,
-                                       killed=lambda at: ["mfneon-pageserver-1"] * (2 if at else 1), reps=2),
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, restarting, restarting, again], oom,
+                                       killed=lambda at, reads: ["mfneon-pageserver-1"] * (2 if at else 1), reps=2),
                lambda got: got[0] == "no stop" and len(got[1]) == 1)
     guard_case("neon: an excused service whose restart count fell or cannot be read stops the run",
                lambda: [neon_series_run([{**ps_, "mfneon-pageserver-1": "pid 1 started 1, restarts 3"}] * 4 + [re_],
@@ -1705,6 +1723,57 @@ else:
                lambda got: got[0].endswith("the restart count of mfneon-pageserver-1 fell (restarts 3, then 1)")
                and got[1].startswith("neon stack, after series fan_running rep 1: the restart count of "
                                      "mfneon-pageserver-1 could not be read"))
+    guard_case("neon: the oom-kills are read before the restart count they must explain: a second crash in the stack "
+               "read after them, its kill logged only after that read, stops the run",
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, re_, again], oom,
+                                       killed=lambda at, reads: ["mfneon-pageserver-1"] * (2 if reads >= 6 else 1))[0],
+               "neon stack, after series fan_running rep 1: mfneon-pageserver-1 restarted 2 time(s) (restarts 0, then "
+               "2), but 1 oom-kill(s) named its container")
+    guard_case("neon: a service gone while the run waits for its excused restart stops the run, named",
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, restarting,
+                                        {n: s for n, s in ps_.items() if n != "mfneon-pageserver-1"}], oom,
+                                       killed=["mfneon-pageserver-1"], reps=2)[0],
+               "neon stack, after series fan_running rep 1, waiting for mfneon-pageserver-1 to run again: container "
+               "mfneon-pageserver-1 is gone")
+
+    def late_answer():
+        ev = []
+        got = neon_series_run([ps_, ps_, ps_, ps_, restarting, back], oom, killed=["mfneon-pageserver-1"], reps=2,
+                              answers=lambda url, at: at >= 10, events=ev)
+        return got, ev[ev.index(("series", "fan_running", 1)) + 1:][:7]
+    guard_case("neon: a service that runs again but answers its probe only later, within ANSWER_WAIT_S, passes, and "
+               "the next series starts only after it answered",
+               late_answer,
+               lambda got: got[0][0] == "no stop" and len(got[0][1]) == 1
+               and got[1] == [("probe", "http://127.0.0.1:9898/v1/tenant/tn/timeline/gl", False)] * 5
+               + [("probe", "http://127.0.0.1:9898/v1/tenant/tn/timeline/gl", True), ("series", "chain", 2)])
+
+    def never_answers():
+        ev = []
+        got = neon_series_run([ps_, ps_, ps_, ps_, restarting, back], oom, killed=["mfneon-pageserver-1"], reps=2,
+                              answers=lambda url, at: False, events=ev)
+        return got, [e for e in ev if e[0] == "series"][-1]
+    guard_case("neon: a service that runs again but never answers its probe stops the run, named, before the next "
+               "series",
+               never_answers,
+               lambda got: got[0] == ("neon stack, after series fan_running rep 1: mfneon-pageserver-1 runs again but "
+                                      "did not answer within 120 s (ConnectionRefusedError)", [])
+               and got[1] == ("series", "fan_running", 1))
+
+    def probes():
+        env = neon.NeonEnv(d, {"reps": 1})
+        env.tenant, env.golden = "tn", "gl"
+        return [env.probe(f"mfneon-{s}-1") for s in ("pageserver", "safekeeper2", "storage_broker", "other")]
+    guard_case("neon: each stack service is probed on its own port (pageserver: the golden timeline; safekeeper N: "
+               "its status on its port; the broker: its status), and a service without a probe has none",
+               probes, ["http://127.0.0.1:9898/v1/tenant/tn/timeline/gl", "http://127.0.0.1:7672/v1/status",
+                        "http://127.0.0.1:50051/status", None])
+    guard_case("neon: an excused restart of a service without a probe stops the run, named",
+               lambda: neon_series_run([{**ps_, "mfneon-other-1": "pid 5 started 5, restarts 0"}] * 4
+                                       + [{**ps_, "mfneon-other-1": "pid 6 started 6, restarts 1"}], oom,
+                                       killed=["mfneon-other-1"],
+                                       ids={n: f"id-{n}" for n in [*ps_, "mfneon-other-1"]})[0],
+               "neon stack, after series fan_running rep 1: no request is known that shows mfneon-other-1 answering")
     guard_case("neon: a stack service that restarted in a series without an oom-kill stops the run after that series",
                lambda: neon_series_run([ps_, ps_, re_, re_, re_], {})[0],
                lambda got: got.startswith("neon stack, after series fan_stopped rep 1: container mfneon-pageserver-1 "

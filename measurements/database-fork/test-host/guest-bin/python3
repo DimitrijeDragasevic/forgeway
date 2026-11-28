@@ -2,7 +2,8 @@
 # Stand-in for the guest benchmark (python3 ~/mf/bench.py OUT SPEC [flags]) and guest/sysguard.py in test.sh's
 # full-run proofs. The benchmark records its arguments (home directory as ~), runs MF_STUB_GUEST_S seconds and exits
 # MF_STUB_GUEST_RC. While it runs, $MF_STUB_DIR/bench.alive holds MF_STUB_BENCH (how it answers limactl's stand-in
-# pkill) and bench.pids its processes; it removes bench.alive when it exits, unless MF_STUB_BENCH=immortal.
+# pkill) and bench.pids its processes; it removes bench.alive when it exits, unless MF_STUB_BENCH is immortal or
+# outlives-kill.
 # MF_STUB_BENCH_IN=NAME applies MF_STUB_BENCH to subject NAME only (by default to every subject).
 # MF_STUB_PLANT=1 writes into the output, one file each: the host user name after a byte that is not UTF-8 (p1.txt), the guest's (p1-guest.txt, as
 # limactl's stand-in answers it), the host's LocalHostName in lower case (p2.txt), a /Users/ path after a NUL byte
@@ -12,13 +13,13 @@
 # whose run records N kernel oom-kills (no raw.csv without it).
 set -u
 # guest/sysguard.py: clean prints MF_STUB_LEFT as left after the clean; snap FILE writes a stand-in snapshot; start FILE
-# names MF_STUB_PKG_PROC as an apt or dpkg process running; compare A B prints MF_STUB_SYS_CHANGE as a change (exit 1
-# each), and passes otherwise
+# names MF_STUB_PKG_PROC as an apt or dpkg process running (for subject MF_STUB_PKG_PROC_IN only, when set); compare
+# A B prints MF_STUB_SYS_CHANGE as a change (exit 1 each), and passes otherwise
 case ${1:-} in */sysguard.py)
   case $2 in
     clean) [ -z "${MF_STUB_LEFT:-}" ] || { echo "still there after the clean: $MF_STUB_LEFT"; exit 1; } ;;
     snap) echo '{"stub": true}' > "$3" ;;
-    start) [ -z "${MF_STUB_PKG_PROC:-}" ] || { echo "an apt or dpkg process is running at the start: $MF_STUB_PKG_PROC"; exit 1; } ;;
+    start) [ -z "${MF_STUB_PKG_PROC:-}" ] || { [ -n "${MF_STUB_PKG_PROC_IN:-}" ] && [ "$(basename "$3")" != "$MF_STUB_PKG_PROC_IN.sys-start.json" ]; } || { echo "an apt or dpkg process is running at the start: $MF_STUB_PKG_PROC"; exit 1; } ;;
     compare) [ -f "$3" ] && [ -f "$4" ] || { echo "a snapshot could not be read"; exit 1; }
       [ -z "${MF_STUB_SYS_CHANGE:-}" ] || { echo "$MF_STUB_SYS_CHANGE"; exit 1; } ;;
   esac
@@ -29,7 +30,7 @@ mkdir -p "$OUT"
 MODE=${MF_STUB_BENCH:-}
 [ -z "${MF_STUB_BENCH_IN:-}" ] || [ "$(basename "$OUT")" = "$MF_STUB_BENCH_IN" ] || MODE=
 echo "$MODE" > "$MF_STUB_DIR/bench.alive"
-[ "$MODE" = immortal ] || trap 'rm -f "$MF_STUB_DIR/bench.alive"' EXIT
+case $MODE in immortal|outlives-kill) ;; *) trap 'rm -f "$MF_STUB_DIR/bench.alive"' EXIT ;; esac
 for a in "${@:2}"; do case $a in "$HOME"*) a="~${a#"$HOME"}" ;; esac; echo "$a"; done > "$OUT/argv.txt"
 [ "${MF_STUB_PLANT:-0}" = 1 ] && {
   z=$(readlink /etc/localtime); z=${z##*zoneinfo/}

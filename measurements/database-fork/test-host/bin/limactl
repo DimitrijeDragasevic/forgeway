@@ -17,7 +17,8 @@
 #                                           MF_STUB_BENCH_UNREADABLE_FROM: exit 255, as ssh's when the answer is lost),
 #                                           and pkill -SIG -f mf/bench ends it when its mode dies of SIG (by
 #                                           default any; ignores-int: TERM or KILL; needs-kill: KILL; immortal:
-#                                           KILL ends its processes, but bench.alive stays). When the
+#                                           KILL ends its processes, but bench.alive stays; outlives-kill: as
+#                                           immortal until the results are copied out, when bench.alive goes). When the
 #                                           guest code is copied in, MF_STUB_HASH_MISMATCH=1 changes a copied file
 #                                           and MF_STUB_EDIT_AT_COPY=PATH creates PATH on the host. When results
 #                                           are copied out (tar -C mf-out/...), MF_STUB_COPY=fail fails and
@@ -29,10 +30,10 @@ bench_signal() { # $1: -INT, -TERM or -KILL, sent to the benchmark stand-in
   local mode dies=0
   [ -e "$MF_STUB_DIR/bench.alive" ] || return 0
   mode=$(cat "$MF_STUB_DIR/bench.alive")
-  case "$mode:$1" in :*|ignores-int:-TERM|ignores-int:-KILL|needs-kill:-KILL|immortal:-KILL) dies=1 ;; esac
+  case "$mode:$1" in :*|ignores-int:-TERM|ignores-int:-KILL|needs-kill:-KILL|immortal:-KILL|outlives-kill:-KILL) dies=1 ;; esac
   [ $dies = 1 ] || return 0
   kill -KILL $(cat "$MF_STUB_DIR/bench.pids" 2>/dev/null) 2>/dev/null
-  [ "$mode" = immortal ] || rm -f "$MF_STUB_DIR/bench.alive"
+  case $mode in immortal|outlives-kill) ;; *) rm -f "$MF_STUB_DIR/bench.alive" ;; esac
 }
 echo "$*" >> "$MF_STUB_DIR/limactl-calls.txt"
 case "${1:-}" in
@@ -64,6 +65,7 @@ case "${1:-}" in
       pkill) case "$*" in *mf/bench*) bench_signal "$2" ;; esac; exit 0 ;;
       id) [ -t 0 ] || cat > /dev/null; echo mfguest; exit 0 ;; esac
     if [ "${1:-}" = tar ] && [ "${2:-}" = -C ] && [ "${4:-}" = -cf ]; then
+      [ "$(cat "$MF_STUB_DIR/bench.alive" 2>/dev/null)" = outlives-kill ] && rm -f "$MF_STUB_DIR/bench.alive"
       case ${MF_STUB_COPY:-} in
         fail) echo "stub: copy failed" >&2; exit 1 ;;
         partial) cd "$MF_STUB_DIR/home" && exec tar -C "$3" --exclude ./checks.txt -cf - . ;;

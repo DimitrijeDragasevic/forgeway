@@ -225,6 +225,13 @@ full reject-deadline-bench-immortal-last 4 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=
     ! sed -n '/pkill -KILL -f mf\/bench/,$p' "$FP/stub/limactl-calls.txt" | grep -qE '^stop |sudo' &&
       ok "$CASE: no sudo and no stop after the benchmark survived KILL" || bad "$CASE: after KILL: $(sed -n '/pkill -KILL -f mf\/bench/,$p' "$FP/stub/limactl-calls.txt" | grep -E '^stop |sudo' | tr '\n' ';')"
     no_samples_left; }
+# subject 1's benchmark survives KILL but has exited by subject 2's check; subject 2 is then refused at its start:
+# the run ends as a refusal (the dump's copy removed, the VM stopped), not as a benchmark still running
+full refuse-after-bench-left-exited 4 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=300 MF_STUB_BENCH=outlives-kill MF_STUB_BENCH_IN=pgbench-1gb MF_STUB_PKG_PROC=apt MF_STUB_PKG_PROC_IN=dump MF_TEST_STOP_POLL_S=0 -- --sizes 1gb --dump "$FP/a dump.dump" &&
+  { has "refusing to run dump: an apt or dpkg process is running at the start: apt"
+    ! grep -q "a benchmark is still running in mf-database-fork after the last subject" "$FP/$CASE.out" && ok "$CASE: no stale report of a benchmark still running" || bad "$CASE: reported the benchmark that had exited"
+    sed -n '/sysguard.py start ~\/mf-out\/dump/,$p' "$FP/stub/limactl-calls.txt" | grep -q 'sudo rm -rf /var/tmp/mf-dump' &&
+      [ "$(tail -n 1 "$FP/stub/limactl-calls.txt" | cut -d' ' -f1)" = stop ] && ok "$CASE: the dump's copy is removed and the VM stopped" || bad "$CASE: after the refusal: $(sed -n '/sysguard.py start/,$p' "$FP/stub/limactl-calls.txt" | tail -n 3 | tr '\n' ';')"; }
 full reject-copy-out-failed 3 MF_STUB_COPY=fail -- --sizes 1gb --no-dump && { has "REJECTED (the copy out of the VM failed (exit 1))"; sentinel; }
 full reject-copy-out-partial 3 MF_STUB_COPY=partial -- --sizes 1gb --no-dump &&
   { has "REJECTED (the files that arrived differ from the guest's (6 written, 5 arrived, 1 differ))"; sentinel; }

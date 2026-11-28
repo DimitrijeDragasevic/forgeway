@@ -118,7 +118,7 @@ stop_bench() { # INT (bench.py's cleanup runs), then TERM, then KILL, each follo
 # no change to the guest while a benchmark may run in it (one that cannot be ruled out counts as running): nothing
 # below is done, and the VM is left as it was found (stopped again only when this run started it)
 bench_alive; [ $? = 1 ] || { echo "refusing to run: a benchmark is already running in $VM, or that could not be read; the VM is left as it was" >&2; [ "$STATUS" = Running ] || stop_vm; exit 4; }
-: > "$LIMALOG"   # not before: a refused run leaves the log of the run it found as it was
+: > "$LIMALOG"   # not before: a refused run keeps the log it found (with this run's create or start output appended)
 on_signal() {
   echo "interrupted: stopping the guest run" >&2
   sh_vm pkill -INT -f 'mf/bench\.py' >/dev/null 2>&1
@@ -251,6 +251,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   # no subject starts while a benchmark runs (one that cannot be ruled out counts as running); the VM is then left as
   # it is, running, with nothing more done in it
   bench_alive; [ $? = 1 ] || { echo "refusing to run $NAME: a benchmark is still running in $VM, or that could not be read; the VM is left running" >&2; exit 4; }
+  BENCH_LEFT=   # none runs now: one an earlier subject left has exited, and a refusal below must not report it
   # the guest system at the start (sysguard.py), compared with the one at the end below. What an interrupted run left
   # (servers, a Neon stack whose services restart on their own) is stopped first, as bench.py's clean would stop it
   # later, so that the start records only what the run will find at its end; then every value must have been read, and

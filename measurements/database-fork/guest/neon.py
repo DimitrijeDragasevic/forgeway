@@ -26,7 +26,8 @@ PS = "http://127.0.0.1:9898"
 SK_PORTS = (7671, 7672, 7673)
 PROJECT = "mfneon"
 RESTART_WAIT_S = 120     # how long a service whose restart a series' oom-kill excused may take to run again
-_sleep, _clock = time.sleep, time.monotonic     # the wait's clock, replaced in test-host/guest_units.py
+ANSWER_WAIT_S = 120      # and then how long it may take to answer a request
+_sleep, _clock = time.sleep, time.monotonic     # the waits' clock, replaced in test-host/guest_units.py
 MAIN_PORT = 55433
 FORK_PORTS = (55500, 57999)     # host ports of fork computes; a full run uses about 1520
 # Host ports the stack and the computes publish that lie in Linux's ephemeral range (32768-60999): reserved, or an
@@ -480,9 +481,10 @@ class NeonEnv:
         memory limit found an oom-kill (oom: its OomGuard's "limit: memory: ..." stop) and an oom-kill since the
         series started (`since`) named that service's own container (its task_memcg), was killed by that limit: the
         restart is recorded on the series (stack_restarts) and the run goes on, from the stack once those services
-        run again (back), if no service restarted more often than oom-kills named its container (beyond). Any other
-        restart (one whose container no oom-kill named, or whose container id could not be read), and a service gone,
-        stops the run (README.md "Guest system")."""
+        run again (back), if no service restarted more often than oom-kills named its container (beyond), once each
+        of them answers a request (answered). Any other restart (one whose container no oom-kill named, or whose
+        container id could not be read), and a service gone, stops the run (README.md "Guest system"). Called only
+        between series, outside every timed window."""
         now = self.stack()
         changed = sysguard.compare_containers(stack, now)
         if not changed:
@@ -496,23 +498,29 @@ class NeonEnv:
                 changed.append(f"no oom-kill of this series named the container of {', '.join(untied)}")
         if untied or len(restarted) != len(changed):
             raise C.Stop(f"neon stack, {where}: " + "; ".join(changed))
-        now = self.back(stack, now, restarted, where)
-        more = beyond(stack, now, restarted, ids, C.oom_container_ids(since))   # kills during the wait count too
+        now, killed = self.back(stack, restarted, where, since)
+        more = beyond(stack, now, restarted, ids, killed)
         if more:
             raise C.Stop(f"neon stack, {where}: " + "; ".join(more))
+        self.answered(restarted, where)
         services = ", ".join(service(n) for n in restarted)
         b.rec("neon", f"series_{mode}", rep, "stack_restarts", len(restarted), "count",
               f"services {services}: " + "; ".join(changed)
               + "; part of this series' memory limit (an oom-kill of the series named the container)")
         return now
 
-    def back(self, stack, now, restarted, where):
-        """The stack once each of the `restarted` services runs again. docker shows a service between its crash and
-        its restart as restarting, with no process: a baseline taken then would make the next check see the restart
-        just excused. So wait, up to RESTART_WAIT_S, until none of them is restarting; a service still restarting
-        then, or gone, and any other service that changed from `stack` meanwhile, stops the run."""
+    def back(self, stack, restarted, where, since):
+        """(the stack once each of the `restarted` services runs again, the oom-kills since `since` read just before
+        that stack). docker shows a service between its crash and its restart as restarting, with no process: a
+        baseline taken then would make the next check see the restart just excused. So wait, up to RESTART_WAIT_S,
+        until none of them is restarting; a service still restarting then, or gone, and any other service that changed
+        from `stack` meanwhile, stops the run. The kills are read before the stack whose restart counts they must
+        explain (beyond): a crash and its kill logged between the two reads then shows as one restart too many and
+        stops the run, rather than a kill logged after the stack read pairing with a crash it did not cause."""
         end = _clock() + RESTART_WAIT_S
         while True:
+            killed = C.oom_container_ids(since)
+            now = self.stack()
             others = sysguard.compare_containers({n: v for n, v in stack.items() if n not in restarted}, now)
             gone = [n for n in restarted if n not in now]
             if others or gone:
@@ -520,12 +528,44 @@ class NeonEnv:
                              + "; ".join(others + [f"container {n} is gone" for n in gone]))
             waiting = [n for n in restarted if now[n].startswith("restarting")]
             if not waiting:
-                return now
+                return now, killed
             if _clock() >= end:
                 raise C.Stop(f"neon stack, {where}: {', '.join(waiting)} did not run again within {RESTART_WAIT_S} s "
                              "of its restart excused by the series' oom-kill")
             _sleep(2)
-            now = self.stack()
+
+    def probe(self, container):
+        """The URL of the lightest request that shows a stack service answering on its own port, or None: the
+        pageserver's answer for the golden timeline (what the series ask it for), a safekeeper's status, the storage
+        broker's status."""
+        s = service(container)
+        if s == "pageserver":
+            return f"{PS}/v1/tenant/{self.tenant}/timeline/{self.golden}"
+        if s.startswith("safekeeper") and s[len("safekeeper"):] in ("1", "2", "3"):
+            return f"http://127.0.0.1:{SK_PORTS[int(s[len('safekeeper'):]) - 1]}/v1/status"
+        if s == "storage_broker":
+            return "http://127.0.0.1:50051/status"
+        return None
+
+    def answered(self, restarted, where):
+        """Wait, up to ANSWER_WAIT_S, until each of the `restarted` services answers its probe: docker shows a
+        service as running once its process runs, before it serves. One that does not answer in time, or has no
+        probe, stops the run, named; the error is named by its kind only."""
+        end = _clock() + ANSWER_WAIT_S
+        for n in restarted:
+            url = self.probe(n)
+            if url is None:
+                raise C.Stop(f"neon stack, {where}: no request is known that shows {n} answering")
+            while True:
+                try:
+                    _get(url)
+                    break
+                except Exception as e:
+                    if _clock() >= end:
+                        why = f"HTTP {e.code}" if isinstance(e, HTTPFail) else type(e).__name__
+                        raise C.Stop(f"neon stack, {where}: {n} runs again but did not answer within "
+                                     f"{ANSWER_WAIT_S} s ({why})") from None
+                    _sleep(2)
 
     def run_subject(self, b):
         try:
@@ -564,6 +604,11 @@ class NeonEnv:
                     stack = self.check_stack(b, stack, f"after series {mode} rep {r}", mode, r, oom, since)
         finally:
             self.down()
+
+
+def _get(url):
+    """One request of a probe (replaced in test-host/guest_units.py)."""
+    return http("GET", url, timeout=10)
 
 
 def restarts(state):
