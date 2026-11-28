@@ -85,7 +85,32 @@ The binary works alone on a laptop with an embedded SQLite store. The control pl
 
 ### 3.1 Fork, replay and proof
 
-The three capabilities the rest of the product is built on. None is proven yet; the first measurements are planned in `fork-replay-measurements.md`, and their results settle the design below.
+The three capabilities the rest of the product is built on. The measurements of `fork-replay-measurements.md` ran on one host, an Apple M4 Max, inside a Lima VM with Firecracker nested under it, so no timing below is for bare metal or an x86 cloud. Figures are medians. What they show:
+
+- **Fork, measured.**
+  - **Restore against cold start.** A restored copy answers far sooner than a cold start: Firecracker in 192 ms against 11,615 ms ([compute-fork](../../measurements/README.md#compute-fork)).
+  - **The whole real application.** A copy of the running application, its server and its own database, reaches the signed-in page fastest with CRIU on a filesystem snapshot of the database, in 214 ms (191 to 316). The same copy takes 803 ms with Firecracker, 2,085 ms with the database inside the microVM, and about 10 s from a dump. Every copy kept its session, and every write stayed in its copy ([stage B](../../measurements/README.md#real-app-stage-b-fork-of-the-running-application)).
+  - **Shared storage.** The first answer comes in 41.4 ms on a Btrfs snapshot, 60.5 and 66.4 ms on ZFS clones, 83.3 ms on an XFS reflink copy and 304.9 ms on a Btrfs reflink copy ([fork-filesystems](../../measurements/fork-filesystems/README.md#results)).
+  - **What this supports.** These results support restoring compute from snapshots and copying data so that it shares storage. They count against restoring a dump for each fork.
+  - **The microVM was Firecracker.** Section 3.5 names Cloud Hypervisor, which was not measured.
+- **Fork, limits.**
+  - **Copy counts.** CRIU stopped at 13 or 14 copies in a 4 GiB VM, where Firecracker reached 50. Each further copy added 202.4 MiB with CRIU and 4.3 MiB with Firecracker ([compute-fork](../../measurements/README.md#compute-fork)).
+  - **Held connections.** A held database connection is reset in the copy. One retry, or a database inside the snapshot, fixes it.
+  - **Go under CRIU.** CRIU can checkpoint a Go service only when its listener uses plain TCP, which `GODEBUG=multipathtcp=0` sets.
+  - **Network setup.** A cold network setup costs 24.79 ms, and claiming a prepared one costs 0.01 ms ([restore-network](../../measurements/restore-network/README.md#results)).
+  - **Load.** The first answer stays at 195 to 208 ms with up to 2 of the restore VM's 4 vCPUs busy, or with a memory load of up to about 80%. It reaches 453 ms with all 4 busy ([restore-load](../../measurements/restore-load/README.md#results)).
+  - **database-fork.** This measurement is not merged yet, and its results are pending.
+- **Replay, measured.**
+  - **Backend, one request in flight.** A byte-identical replay was reached only for the Python build with one request in flight, 100 of 100 ([record-replay](../../measurements/README.md#record-replay)).
+  - **Backend, concurrency.** The Go build gave 0 of 100 in every cell, and Python at 16 clients gave 0 of 100. At 16 in flight, a log per client plus `random.SystemRandom` made every create and every database match except for `seq`, yet 0 of 50 replays were identical. Go startup replays differed in 35 to 38 of 40 recordings ([replay-concurrency](../../measurements/replay-concurrency/README.md#results)).
+  - **The real application.** Replayed against a fresh copy with the clock and random control, the application gave 50 of 60 identical responses. Without the control it gave 0 of 60, and against the recording alone with no database it also gave 0 of 60. The clock control accounts for the gain, and the random control had no visible effect ([stage C](../../measurements/README.md#real-app-stage-c-record-and-replay)).
+  - **The browser.** Virtual time with frame control gives one outcome in 100 runs, and pages that use random numbers also need the injected random sources ([browser-determinism](../../measurements/README.md#browser-determinism)). With these controls the real application's pages gave one outcome in all 16 cells ([stage D](../../measurements/README.md#real-app-stage-d-pages-in-the-browser-modes)).
+  - **What this supports.** These results support replaying against a fork rather than against the recording alone, a controlled clock, and the test browser's virtual time and fixed randomness (section 3.9).
+- **Replay, limits.**
+  - **Exact only in one case.** "The same result on every run" (Replay) and "replay is exact" (Tests from real use) hold here only with one request in flight. No method measured makes a concurrent replay identical.
+  - **Animations.** The stepped animation controls each gave one screenshot, but different ones, so which to build on is unanswered ([browser-animation](../../measurements/browser-animation/README.md#results)).
+  - **Recording cost.** Recording took the Python build at 1 client from 2,602 to 1,531 requests per second, and the Go build at 16 clients from 17,385 to 10,168 ([record-replay](../../measurements/README.md#record-replay)).
+- **Proof.** No measurement produced a before and after for a change. Proof rests on fork and exact replay, so it carries the replay limits above.
 
 - **Fork.** `makefast fork` gives a full copy of a running system: every service and its databases with their data. Compute is restored from snapshots, and data is copied so that it shares storage with the original until something changes. Every pull request gets a fork, and so does every agent.
 - **Isolation.** A fork has no route to real customers or third parties. Calls that leave the system are answered from recordings or from stand-ins such as the AWS emulator (section 3.8).
