@@ -17,9 +17,18 @@ use tokio::process::Command;
 use crate::expr::{
     evaluate_if_condition, expression_mentions_status_fn, interpolate_string, EvalContext,
 };
+use crate::runtime::IsolationRuntimeSpec;
 use crate::slsa::{sign_slsa_provenance, SlsaProvenanceInput};
 use crate::workflow::WorkflowSpec;
 use crate::RunnerError;
+
+/// Optional recorded-run / replay execution context threaded into [`execute_workflow_job_with_context`].
+pub(crate) struct JobExecutionOverrides<'a> {
+    pub inputs: &'a BTreeMap<String, String>,
+    pub safe_env: &'a BTreeMap<String, String>,
+    pub runtime: Option<&'a IsolationRuntimeSpec>,
+    pub cache_dir: Option<&'a Path>,
+}
 
 /// Executes `job_id` from `spec` inside `workspace_dir`, snapshotting each executed step
 /// into `<snapshot_root>/step-<i>` via [`mf_fork::clone_directory_cow`], optionally resuming
@@ -32,6 +41,37 @@ pub async fn execute_workflow_job(
     commit_sha: &str,
     resume_from_step: Option<usize>,
     signer: Option<&ReceiptSigner>,
+) -> Result<WorkflowJobRunReport, RunnerError> {
+    let empty_inputs = BTreeMap::new();
+    let empty_env = BTreeMap::new();
+    execute_workflow_job_with_context(
+        spec,
+        job_id,
+        workspace_dir,
+        snapshot_root,
+        commit_sha,
+        resume_from_step,
+        signer,
+        JobExecutionOverrides {
+            inputs: &empty_inputs,
+            safe_env: &empty_env,
+            runtime: None,
+            cache_dir: None,
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_workflow_job_with_context(
+    spec: &WorkflowSpec,
+    job_id: &str,
+    workspace_dir: &Path,
+    snapshot_root: &Path,
+    commit_sha: &str,
+    resume_from_step: Option<usize>,
+    signer: Option<&ReceiptSigner>,
+    overrides: JobExecutionOverrides<'_>,
 ) -> Result<WorkflowJobRunReport, RunnerError> {
     let job = spec
         .jobs
@@ -90,8 +130,8 @@ pub async fn execute_workflow_job(
             "workspace": workspace_dir.display().to_string(),
             "run_id": run_id,
         }),
-        env: BTreeMap::new(),
-        inputs: BTreeMap::new(),
+        env: overrides.safe_env.clone(),
+        inputs: overrides.inputs.clone(),
         matrix: json!({}),
         needs: job
             .needs
@@ -102,6 +142,19 @@ pub async fn execute_workflow_job(
         job_status: "success".to_string(),
         workspace_root: Some(workspace_dir.to_path_buf()),
     };
+
+    if let Some(cache_dir) = overrides.cache_dir {
+        eval_ctx.env.insert(
+            "MAKEFAST_CACHE_DIR".to_string(),
+            cache_dir.display().to_string(),
+        );
+    }
+    if let Some(rt) = overrides.runtime {
+        eval_ctx.env.insert(
+            "MAKEFAST_IMAGE_DIGEST".to_string(),
+            rt.pinned_image_digest.as_str().to_string(),
+        );
+    }
 
     for (k, v) in &spec.env {
         let val = interpolate_string(v, &eval_ctx)?;
@@ -197,6 +250,8 @@ pub async fn execute_workflow_job(
                 job_id,
                 &scrubbed_host_env,
                 &step_ctx.env,
+                overrides.runtime,
+                overrides.cache_dir,
             )
             .await?
         } else if let Some(raw_uses) = &step.uses {
@@ -308,6 +363,7 @@ fn collect_scrubbed_host_env() -> BTreeMap<String, String> {
     clean
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_scrubbed_shell_step(
     script: &str,
     workspace_dir: &Path,
@@ -316,23 +372,100 @@ async fn run_scrubbed_shell_step(
     job_id: &str,
     scrubbed_host_env: &BTreeMap<String, String>,
     step_env: &BTreeMap<String, String>,
+    runtime: Option<&IsolationRuntimeSpec>,
+    cache_dir: Option<&Path>,
 ) -> Result<i32, RunnerError> {
-    let mut cmd = Command::new("sh");
-    cmd.arg("-e")
-        .arg("-c")
-        .arg(script)
-        .current_dir(workspace_dir)
-        .env_clear();
+    let use_macos_seatbelt = cfg!(target_os = "macos")
+        && matches!(
+            runtime.map(|r| r.kind),
+            Some(crate::runtime::IsolationRuntimeKind::MacosSeatbelt)
+        )
+        && Path::new("/usr/bin/sandbox-exec").exists();
+
+    let canonical_ws = fs::canonicalize(workspace_dir)?;
+    let mut cmd = if use_macos_seatbelt {
+        let rt = runtime.expect("checked Some above");
+        let ws_str = canonical_ws.to_str().ok_or_else(|| {
+            RunnerError::InvalidRuntimeSpec("workspace path must be valid UTF-8".to_string())
+        })?;
+        if ws_str
+            .chars()
+            .any(|c| matches!(c, '"' | '\\' | '\n' | '\r' | '\0'))
+        {
+            return Err(RunnerError::InvalidRuntimeSpec(
+                "workspace path contains characters disallowed in Seatbelt profile".to_string(),
+            ));
+        }
+
+        let cache_subpath_clause = if let Some(cdir) = cache_dir {
+            fs::create_dir_all(cdir)?;
+            let canon_cache = fs::canonicalize(cdir)?;
+            if let Some(cstr) = canon_cache
+                .to_str()
+                .filter(|s| !s.chars().any(|c| matches!(c, '"' | '\\' | '\n' | '\r' | '\0')))
+            {
+                format!("\n           (subpath \"{cstr}\")")
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        let net_clause = if rt.network_sealed {
+            "(deny network*)"
+        } else {
+            "(allow network*)"
+        };
+
+        let profile = format!(
+            "(version 1)\n\
+             (deny default)\n\
+             {net_clause}\n\
+             (allow process-exec* process-fork)\n\
+             (allow signal (target self))\n\
+             (allow sysctl-read mach-lookup file-ioctl)\n\
+             (allow file-read*)\n\
+             (allow file-write*\n\
+               (subpath \"{ws_str}\"){cache_subpath_clause}\n\
+               (subpath \"/private/tmp\")\n\
+               (literal \"/dev/null\")\n\
+               (literal \"/dev/zero\")\n\
+               (literal \"/dev/dtracehelper\"))"
+        );
+
+        let mut sb = Command::new("/usr/bin/sandbox-exec");
+        sb.arg("-p")
+            .arg(profile)
+            .arg("--")
+            .arg("/bin/sh")
+            .arg("-e")
+            .arg("-c")
+            .arg(script);
+        sb
+    } else {
+        let mut sh = Command::new("sh");
+        sh.arg("-e").arg("-c").arg(script);
+        sh
+    };
+
+    cmd.current_dir(&canonical_ws)
+        .env_clear()
+        .kill_on_drop(true);
 
     for (k, v) in scrubbed_host_env {
-        cmd.env(k, v);
+        if use_macos_seatbelt && k == "TMPDIR" {
+            cmd.env("TMPDIR", "/private/tmp");
+        } else {
+            cmd.env(k, v);
+        }
     }
     cmd.env("CI", "true");
     cmd.env("GITHUB_ACTIONS", "true");
     cmd.env("GITHUB_SHA", commit_sha);
     cmd.env("GITHUB_WORKFLOW", workflow_name);
     cmd.env("GITHUB_JOB", job_id);
-    cmd.env("GITHUB_WORKSPACE", workspace_dir.as_os_str());
+    cmd.env("GITHUB_WORKSPACE", canonical_ws.as_os_str());
 
     for (k, v) in step_env {
         if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {

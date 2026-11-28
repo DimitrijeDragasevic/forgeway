@@ -1,19 +1,24 @@
-//! Phase 3 Subsystem 2: Network-denied agent sandbox builder (`Seatbelt` /
-//! `bubblewrap` / microVM), base-branch policy & untrusted input quarantine,
-//! PR-only tool guard, and BYOK Model Gateway with OTel GenAI telemetry.
+//! Phase 3 Subsystem 2 & 5: Network-denied agent sandbox builder & live OS
+//! process executor (`Seatbelt` / `bubblewrap` / microVM), base-branch policy &
+//! untrusted input quarantine, PR-only tool guard, BYOK Model Gateway with OTel
+//! GenAI telemetry, and autonomous Fork-Fix-Prove-PR remediation loop.
 
+pub mod autonomous;
+pub mod executor;
 pub mod gateway;
 pub mod quarantine;
 pub mod sandbox;
 pub mod tools;
 
+pub use autonomous::*;
+pub use executor::*;
 pub use gateway::*;
 pub use quarantine::*;
 pub use sandbox::*;
 pub use tools::*;
 
-/// Errors emitted by the Makefast agent sandbox, quarantine pipeline, tool guard,
-/// and BYOK model gateway.
+/// Errors emitted by the Makefast agent sandbox, live executor, quarantine pipeline,
+/// tool guard, BYOK model gateway, and autonomous remediation loop.
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
     #[error("invalid sandbox worktree `{path}`: {reason}")]
@@ -45,6 +50,23 @@ pub enum AgentError {
 
     #[error("invalid model provider payload ({provider}): {reason}")]
     InvalidProviderPayload { provider: String, reason: String },
+
+    #[error("invalid agent remediation plan: {0}")]
+    InvalidRemediationPlan(String),
+
+    #[error("sandboxed verification failed (exit_code={exit_code:?}, timed_out={timed_out}): {stderr}")]
+    VerificationFailed {
+        exit_code: Option<i32>,
+        timed_out: bool,
+        stdout: String,
+        stderr: String,
+    },
+
+    #[error("fork error: {0}")]
+    Fork(#[from] mf_fork::ForkError),
+
+    #[error("forge error: {0}")]
+    Forge(#[from] mf_forge_mcp::ForgeMcpError),
 
     #[error("protocol error: {0}")]
     Protocol(#[from] mf_protocol::ProtocolError),

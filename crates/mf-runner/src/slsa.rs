@@ -300,7 +300,7 @@ pub fn verify_slsa_provenance(
     Ok(any_valid)
 }
 
-fn compute_directory_manifest_sha256(root: &Path) -> Result<String, RunnerError> {
+pub(crate) fn compute_directory_manifest_sha256(root: &Path) -> Result<String, RunnerError> {
     if !root.exists() {
         return Ok(sha256_hex(b""));
     }

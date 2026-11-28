@@ -1,22 +1,26 @@
-//! Phase 3 Subsystem 1: GitHub Actions workflow parser & complete `${{ }}`
+//! Phase 3 Subsystem 1 & 5: GitHub Actions workflow parser & complete `${{ }}`
 //! expression evaluator, CoW step-snapshot runner, local OIDC/cache stand-in
-//! server, and SLSA v1.0 provenance attestation generator.
+//! server, SLSA v1.0 provenance attestation generator, and recorded workflow
+//! replay + isolation runtime driver.
 
 mod crypto;
 pub mod executor;
 pub mod expr;
+pub mod runtime;
 pub mod slsa;
 pub mod standin;
 pub mod workflow;
 
 pub use executor::*;
 pub use expr::*;
+pub use runtime::*;
 pub use slsa::*;
 pub use standin::*;
 pub use workflow::*;
 
 /// Errors returned by the `mf-runner` workflow parser, expression evaluator,
-/// local Actions stand-in server, job executor, and SLSA provenance verifier.
+/// local Actions stand-in server, job executor, SLSA provenance verifier, and
+/// recorded workflow replay driver.
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
     #[error("expression syntax error: {0}")]
@@ -46,6 +50,12 @@ pub enum RunnerError {
 
     #[error("actions stand-in server error: {0}")]
     StandinServer(String),
+
+    #[error("invalid isolation runtime specification: {0}")]
+    InvalidRuntimeSpec(String),
+
+    #[error("invalid recorded workflow bundle: {0}")]
+    InvalidRecordingBundle(String),
 
     #[error("cryptographic error: {0}")]
     Crypto(String),
