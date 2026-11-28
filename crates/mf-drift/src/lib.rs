@@ -1,19 +1,21 @@
-//! Phase 3 Subsystem 4: Brownfield AWS/GCP cloud discovery, drift detector,
-//! `0-diff` OpenTofu `import` HCL codifier, digest-pinned Stack Catalogue, and
-//! CEL-subset declarative policy check evaluator.
+//! Brownfield AWS/GCP/Azure cloud discovery, drift detector, `0-diff` OpenTofu
+//! `import` HCL codifier, digest-pinned Stack Catalogue, CEL-subset declarative
+//! policy evaluator, and fuel-metered pure-Rust WebAssembly check runtime.
 
 use mf_protocol::ProtocolError;
 
 pub mod catalogue;
 pub mod drift;
 pub mod policy;
+pub mod wasm_runtime;
 
 pub use catalogue::*;
 pub use drift::*;
 pub use policy::*;
+pub use wasm_runtime::*;
 
 /// Errors returned by the `mf-drift` brownfield discovery, stack catalogue,
-/// CEL policy engine, and Wasm extension verification subsystem.
+/// CEL policy engine, and Wasm extension runtime subsystem.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DriftError {
     #[error("invalid cloud inventory JSON: {0}")]
@@ -36,6 +38,15 @@ pub enum DriftError {
 
     #[error("Wasm extension verification failed for `{extension}`: {reason}")]
     WasmVerificationFailed { extension: String, reason: String },
+
+    #[error("Wasm module decode error: {0}")]
+    WasmDecode(String),
+
+    #[error("Wasm runtime trap: {0}")]
+    WasmTrap(String),
+
+    #[error("Wasm OCI layout error: {0}")]
+    OciLayout(String),
 }
 
 impl From<DriftError> for ProtocolError {
