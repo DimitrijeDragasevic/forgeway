@@ -71,7 +71,7 @@ From `controls.json` of each run; "first / repeat" where the two differ.
 | `HeadlessExperimental.beginFrame` with a screenshot | not found, with every flag set tried | works only with `--enable-begin-frame-control` and `--run-all-compositor-stages-before-draw` together, or `--deterministic-mode`; refused otherwise |
 | `page.screenshot()` | returns with every flag set tried | does not return in 10 s whenever `--enable-begin-frame-control` is set (alone, with the other flag, or through `--deterministic-mode`) |
 | unforced click under `--deterministic-mode`: frames every 16 ms of real time; virtual time with frames only between actions | lands; `beginFrame` not found | lands; `page.click` times out after 5000 ms |
-| `--js-flags=--random-seed=42`, 3 launches: `Math.random()`; `crypto.getRandomValues()` | the same value in all 3; a different value in each | the same |
+| `--js-flags=--random-seed=42`, 3 launches: `Math.random()`; `crypto.getRandomValues()` | the same value in all 3; a different value in each | the same value in all 3; a different value in each |
 | `app`, `bg.png` answered third, virtual time with frame control: one total order; separate orders | — | 10 of 10 stalled on `bg.png`; 0 of 10 stalled |
 | `app`, `learn.json` answered right after `base.js`: modes 2os, 4v, 4 | — | 0, 10 and 10 of 10 stalled, the stalls on `learn.json` |
 | `app` recorded 5 times under virtual time without frame control | — | every recording class R; 0 of 45 replays in 4v, 4 and 5 stalled |
