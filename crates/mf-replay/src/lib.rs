@@ -2,11 +2,13 @@
 //! and Tri-Fork (`Base-A`, `Base-B`, `Candidate`) differential proof engine.
 
 mod http_client;
+pub mod migration_prover;
 pub mod recorder;
 pub mod scrub;
 pub mod stub_server;
 pub mod trifork;
 
+pub use migration_prover::*;
 pub use recorder::*;
 pub use scrub::*;
 pub use stub_server::*;
@@ -21,6 +23,9 @@ pub enum ReplayError {
 
     #[error("JSON serialization error: {0}")]
     Json(#[from] serde_json::Error),
+
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
 
     #[error("invalid URI `{uri}`: {reason}")]
     InvalidUri { uri: String, reason: String },

@@ -10,6 +10,7 @@ use mf_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::live_db::mask_sqlite_databases_in_fork;
 use crate::masker::ShadowMasker;
 use crate::postgres::{is_pgdata_dir, prepare_postgres_fork};
 use crate::storage::{
@@ -124,7 +125,13 @@ impl ForkManager {
             }
 
             let masking = if spec.mask_pii {
-                Some(ShadowMasker::new(&spec.mask_salt).mask_directory_in_place(&fork_dir)?)
+                let masker = ShadowMasker::new(&spec.mask_salt);
+                let mut report = masker.mask_directory_in_place(&fork_dir)?;
+                let sqlite_report = mask_sqlite_databases_in_fork(&fork_dir, &masker)?;
+                report.files_scanned += sqlite_report.files_scanned;
+                report.fields_masked += sqlite_report.fields_masked;
+                report.secrets_scrubbed += sqlite_report.secrets_scrubbed;
+                Some(report)
             } else {
                 None
             };

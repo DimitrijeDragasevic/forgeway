@@ -1,11 +1,13 @@
 //! Subsystem 2: Copy-on-Write storage driver, Shadow-Masked PII stream
 //! transformer, and network-sealed Postgres/service fork lifecycle.
 
+pub mod live_db;
 pub mod manager;
 pub mod masker;
 pub mod postgres;
 pub mod storage;
 
+pub use live_db::*;
 pub use manager::*;
 pub use masker::*;
 pub use postgres::*;
@@ -32,6 +34,12 @@ pub enum ForkError {
 
     #[error("postgres configuration failed at `{path}`: {reason}")]
     PostgresConfig { path: String, reason: String },
+
+    #[error("symlink rejected at `{path}`: {reason}")]
+    SymlinkRejected { path: String, reason: String },
+
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
 
     #[error("I/O error at `{path}`: {source}")]
     IoPath {

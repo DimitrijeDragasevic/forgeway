@@ -8,6 +8,7 @@ pub mod ai_review;
 pub mod changelog;
 pub mod dsse;
 pub mod iac;
+pub mod migration_gov;
 pub mod sql_lint;
 pub mod verdict;
 
@@ -15,6 +16,7 @@ pub use ai_review::*;
 pub use changelog::*;
 pub use dsse::*;
 pub use iac::*;
+pub use migration_gov::*;
 pub use sql_lint::*;
 pub use verdict::*;
 
@@ -23,6 +25,9 @@ pub use verdict::*;
 pub enum GateError {
     #[error("invalid IaC plan JSON: {0}")]
     InvalidPlanJson(String),
+
+    #[error("invalid SQL migration governance input: {0}")]
+    InvalidMigration(String),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
