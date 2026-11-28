@@ -3792,8 +3792,9 @@ class StageB(mf.StageA):
         fails is recorded with c1's state (session_failed), one answered with a wrong page
         too (failure_state). Its outcome: written (every page right and a table written in
         c1), stale_connection (a first attempt that stale_connection classifies) or
-        failed; its write_attempt sample. Returns its facts with the databases as read
-        after it (after), or None when a database could not be read."""
+        failed; its write_attempt sample, failed with its four counts -1 when a database
+        could not be read after it. Returns its facts with the databases as read after it
+        (after), or None when one could not be read."""
         t0 = time.monotonic()
         resets0 = self.db_resets(c1)
         failure, error, step, status, state = None, None, "none", -1, None
@@ -3817,12 +3818,14 @@ class StageB(mf.StageA):
         time.sleep(0.3)
         try:
             after = fingerprint(c1.pg), fingerprint(src.pg), fingerprint(c2.pg)
+            clean, counts = attempt_leaks(before[0], after[0], before[1], after[1], before[2], after[2],
+                                          self.login_tables)
         except DbUnread:
-            return None
-        clean, counts = attempt_leaks(before[0], after[0], before[1], after[1], before[2], after[2],
-                                      self.login_tables)
+            after, clean, counts = None, False, dict.fromkeys(attempt_leaks({}, {}, {}, {}, {}, {}, [])[1], -1)
         probe = state or PROBE_UNREAD
-        if state is None and counts["tables_written"] >= 1:
+        if after is None:
+            outcome = FAILED
+        elif state is None and counts["tables_written"] >= 1:
             outcome = WRITTEN
         elif n == 1 and stale_connection(c1.restored_connections, c1.restored_db_open, status,
                                          counts["tables_written"], probe["probe_db_answered"], resets):
@@ -3836,6 +3839,8 @@ class StageB(mf.StageA):
                     probe_read=probe["probe_read"], probe_db_answered=probe["probe_db_answered"], **counts)
         if outcome == STALE:
             say(f"write attempt {n} failed on a stale connection; retried once")
+        if after is None:
+            return None
         return {"outcome": outcome, "clean": clean, "error": error, "after": after}
 
     def db_resets(self, c):

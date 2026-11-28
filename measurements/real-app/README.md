@@ -1289,7 +1289,8 @@ private list was filled.
 - with `--vm-b`, quick runs of stage B in `mf-real-app-b`, each with one fault, all
   four or only the cases named (`copy-left`, `copy-route-open`, `microvm-left`,
   `copy-db-stopped`; any
-  other name is refused before a test runs). A case takes 5 to 10 minutes, depending
+  other name is refused before a test runs). Every case runs `fc` or `fc_both`, so it
+  needs `MF_UFFD_HANDLER` as `run.sh` does. A case takes 5 to 10 minutes, depending
   on what else the host runs, so a step with a time limit runs one case:
   - `copy-left`: a copy left running (`copies_cleaned`; `MF_FAULT=copy_left`), and the scrub at
     the run's end removes it (the run exits 1, not 3);
@@ -1300,8 +1301,9 @@ private list was filled.
     skipped, with the reason, when the VM has no `/dev/kvm`;
   - `copy-db-stopped`: the first copy's own database server (`snap` or `cpreflink`)
     stopped before its write (`write_isolated`; `MF_FAULT=copy_db_stopped`): its
-    database answers no fresh connection, so the failed sign-in is not a stale
-    connection and is not retried;
+    database cannot be read after the sign-in, so that first attempt is recorded
+    failed, its database not answering, and is not retried, and the write fails as
+    not read;
 - with `--vm-reach`, and with `--vm-b` naming no case after its runs, the route probes given a way
   out (`guest/fault-reach.sh`, in `mf-real-app-b`). The way out leads to a stand-in for
   the outside, a namespace inside the VM that holds 1.1.1.1 and answers on port 443, so
@@ -2581,7 +2583,8 @@ database's port during it (`db_resets`, -1 when the counter could not be read),
 the `failure_state` taken after a failed or wrong sign-in (0 for an attempt with every
 page right, which takes none), and the four counts of what
 it changed: `tables_written` in the first copy, `tables_outside_login` of them,
-`tables_changed_in_source` and `tables_changed_in_other_copy`. Each `isolation` sample
+`tables_changed_in_source` and `tables_changed_in_other_copy` (-1 each, and the
+outcome `failed`, when a database could not be read after it). Each `isolation` sample
 has the same counts for the pair's last attempt against the fork, with `attempts`,
 `stale_first` (1 when the first attempt was a stale connection), `attempts_leaking`
 (the attempts that changed anything outside the first copy's login tables) and
@@ -2605,7 +2608,8 @@ anywhere else in a copy), and the first one ends that check's reads:
   its page's time, `connections` -1 when they were not read, and `db_read` 0, and the
   pair goes on to its write test (if two copies answered), the source's steps and its
   cleanup. Elsewhere in the copy, `copy_own_database` with `unread_where` 4;
-- in the write test, `write_isolated` (`unread_where` 3; its `isolation` sample too);
+- in the write test, `write_isolated` (`unread_where` 3; its `isolation` sample too,
+  and the attempt's `write_attempt` when the read after a sign-in failed);
 - a live cluster, `no_maintenance` with the counts read before it, `unread_where` 1 and
   `source_cluster` (1 the source's server, 0 an earlier copy's), and a `failure_state`
   (`during` 5) of that source or copy. An earlier copy's cluster fails this copy only.
@@ -2760,7 +2764,8 @@ reset, a database that does not answer, a table written) and is then not retried
 a stale attempt which changed the source, or a failed one which changed the second
 copy, fails; that a stale attempt and a good retry pass with both attempts recorded,
 and a failed retry fails; that the retry keeps the run under its sign-in limit; and that
-the `copy_db_stopped` fault stops the first cluster copy's server and fails its write.
+the `copy_db_stopped` fault stops the first cluster copy's server, whose attempt is then
+recorded failed and not retried, and fails its write as not read.
 `StopPostmaster` stops a stand-in server named by its pid file and waits for it to end.
 The microVM's init runs its
 own lines against stand-ins for `python3` and `sleep`: a quick run's configuration

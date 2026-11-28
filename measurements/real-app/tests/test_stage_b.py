@@ -4893,18 +4893,36 @@ class FailedSessions(unittest.TestCase):
         stopped = []
         for method, expect in (("dump", []), ("cpreflink", ["/d/copy1"]), ("snap", ["/d/copy1"])):
             with self.subTest(method):
-                # its database no longer answers a fresh connection, so the failure is not stale
-                st, c1, c2 = self.restored_pair(db_answers=method == "dump")
+                st, c1, c2 = self.restored_pair()
                 st.fault, st.fault_db_done = "copy_db_stopped", method == "snap"   # snap: after the fault ran
                 c1.method, c1.fork = method, types.SimpleNamespace(datadir="/d/copy1")
                 self.answers = [self.stale(), 500, 500, self.written(), 200, 200]
-                with mock.patch.object(B, "stop_postmaster", lambda d: stopped.append(d) or True):
+                read, down = B.fingerprint, []
+
+                def fingerprint(pg, only=None):
+                    if down and pg.sock == "/run/copy1":
+                        raise B.DbUnread("psql failed")
+                    return read(pg, only)
+
+                def stop(datadir):
+                    # as on the VM: the stopped server answers neither a fresh connection
+                    # nor the fingerprint after the sign-in
+                    stopped.append(datadir)
+                    down.append(datadir)
+                    return True
+                with mock.patch.object(B, "stop_postmaster", stop), mock.patch.object(B, "fingerprint", fingerprint), \
+                        mock.patch.object(B, "probe_db", lambda host: {**PROBED, "probe_db_answered": int(not down)}):
                     st.write_test(st.sources["fc"], c1, c2)
                 self.assertEqual(stopped, expect)
                 if method == "cpreflink":
                     self.assertTrue(st.fault_db_done)
-                    self.assertEqual([a["outcome"] for a in self.attempts(st)], [B.FAILED])
-                    self.assertEqual([c["ok"] for c in self.write_check(st)], [False])
+                    attempt = self.only(st, "write_attempt")
+                    self.assertEqual((attempt["attempt"], attempt["outcome"], attempt["probe_db_answered"],
+                                      attempt["tables_written"]), (1, B.FAILED, 0, -1))
+                    where = {"server": "fc", "method": "cpreflink", "rep": 1}
+                    self.assertEqual(self.write_check(st), [{"check": "write_isolated", "ok": False, **where,
+                                                             "sign_in_failed": 0, "db_read": 0,
+                                                             "unread_where": B.UNREAD_WHERE["write"]}])
 
 
     def test_a_source_whose_sign_in_gets_no_answer_fails_its_steps_with_its_state(self):

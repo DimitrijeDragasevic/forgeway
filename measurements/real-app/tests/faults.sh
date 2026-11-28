@@ -18,7 +18,7 @@
 #                          its write); with no case named, all four and then the cases
 #                          of --vm-reach. Each
 #                          case takes 5 to 10 minutes, so a time-limited step runs one.
-#                          microvm-left needs MF_UFFD_HANDLER, as run.sh does for fc_both.
+#                          Every case needs MF_UFFD_HANDLER, as run.sh does for fc and fc_both.
 #   tests/faults.sh --vm-reach
 #                          only the route probes given a way out, in mf-real-app-b
 #                          (guest/fault-reach.sh): from a container on each of Docker's
@@ -790,10 +790,21 @@ if [[ ${1:-} == --vm-b ]]; then
     result "$([[ $VM_RC == 1 ]] && echo 1 || echo 0)" "copy-left: the scrub removes what the copy left (run.sh exits 1, not 3)"
   fi
   vm_b copy-route-open && vm_fault copy-route-open copy_route_closed "$SLICE/sample/profile" MF_FAULT=copy_route_open
-  # A copy whose own database server is stopped before its write: its failed sign-in is
-  # not a stale connection (its database does not answer a fresh connection), so it is
-  # not retried and the run is rejected.
-  vm_b copy-db-stopped && vm_fault copy-db-stopped write_isolated "$SLICE/sample/profile" MF_FAULT=copy_db_stopped
+  # A copy whose own database server is stopped before its write: its database cannot be
+  # read after the sign-in, so the attempt is recorded failed (its database answering no
+  # fresh connection) and not retried, and the run is rejected.
+  if vm_b copy-db-stopped; then
+    vm_fault copy-db-stopped write_isolated "$SLICE/sample/profile" MF_FAULT=copy_db_stopped
+    # The stopped server's pair: a first attempt that failed with no answer from its
+    # database, and no second attempt for that pair.
+    unretried=$(jq -s '[.[] | select(.kind == "write_attempt")] as $w
+      | [$w[] | select(.attempt == 1 and .outcome == "failed" and .probe_db_answered == 0) | . as $a
+         | select([$w[] | select(.server == $a.server and .method == $a.method and .rep == $a.rep
+                                 and .attempt == 2)] | length == 0)] | length' \
+      "$SLICE/.runs/fault-copy-db-stopped-$stamp/out/samples.jsonl" 2>/dev/null)
+    result "$([[ $unretried == 1 ]] && echo 1 || echo 0)" \
+      "copy-db-stopped: one first attempt failed with its database not answering, and it was not retried"
+  fi
 fi
 if vm_b microvm-left; then
   # A microVM copy left running, with fc_both's one pair only. Where the VM has no
