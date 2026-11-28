@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mf_agent::{build_sandbox_command, quarantine_untrusted_data};
-use mf_browser::{build_deterministic_preload_js, build_headless_chromium_args};
+use mf_browser::{
+    build_deterministic_preload_js, build_headless_chromium_args, export_playwright_test_ts,
+    prove_routes_with_live_browser, RecordedBrowserSession,
+};
 use mf_cli::{detect_and_build_config, MakefastEngine};
 use mf_cloud::{generate_cloud_plan, write_cloud_plan, CloudUpOptions};
 use mf_control::{ControlPlaneConfig, ControlPlaneServer};
@@ -17,20 +20,29 @@ use mf_drift::{
     audit_catalogue_entries, builtin_stack_catalogue, detect_drift_and_generate_imports,
     evaluate_policies, parse_cloud_inventory_json, PolicyRule,
 };
-use mf_forge_mcp::McpServer;
-use mf_gate::{lint_migrations_dir, lint_sql_migrations};
+use mf_forge_mcp::{
+    parse_slack_interaction_payload, verify_slack_signature, McpServer, PrApprovalRecord,
+};
+use mf_gate::{
+    evaluate_migration_governance, generate_ghost_command_plan, generate_pgroll_migration_plan,
+    lint_migrations_dir, lint_sql_migrations, SignedChangeLogEntry,
+};
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
     now_utc_rfc3339, AgentSandboxBackend, AlertSource, ApprovalMode, CanaryDecisionKind,
     CloudProvider, DbLockProof, ForkSpec, GateAction, GoldenSnapshotEntry, IncidentReproStatus,
     MakefastOperations, ProofBundleInput, SignedAuditReceipt, StorageBackendPreference,
 };
-use mf_replay::{load_corpus, run_trifork_proof_live};
+use mf_replay::{load_corpus, prove_sqlite_migrations_under_replay, run_trifork_proof_live};
 use mf_rollout::{
     evaluate_canary_slo, ingest_focus_1_2_csv, select_impacted_tests, start_slo_webhook_server,
     CanaryTelemetryWindow, SpeculativeMergeQueue,
 };
 use mf_runner::{execute_workflow_job, parse_workflow_str};
+use mf_telemetry::{
+    format_cli_alarm_banner, generate_service_observability, render_clickhouse_schema_sql,
+    write_observability_bundle, AlarmEngine, AlarmStore, AwsEmulatorServer, TelemetryGatewayServer,
+};
 use mf_ui::{render_snapshot_headless, run_tui_interactive, start_ui_server, TuiTab};
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
 
@@ -172,6 +184,17 @@ enum Commands {
     /// Lint PostgreSQL SQL migration file(s) for zero-downtime lock hazards.
     SqlLint { path: PathBuf },
 
+    /// Evaluate expand-contract migration governance and synthesize `pgroll` / `gh-ost` plans.
+    MigrationGov {
+        path: PathBuf,
+        #[arg(long)]
+        pgroll_out: Option<PathBuf>,
+        #[arg(long)]
+        ghost_table: Option<String>,
+        #[arg(long)]
+        ghost_alter: Option<String>,
+    },
+
     /// Run Tri-Fork replay / bundle evaluation, sign a DSSE SOC 2 receipt, and render PR proof.
     Prove(Box<ProveArgs>),
 
@@ -194,6 +217,27 @@ enum Commands {
         epoch_ms: i64,
         #[arg(long)]
         preload_js: bool,
+    },
+
+    /// Spawn a supervised headless Chrome/Chromium instance and run Twin-Fork pixel proof.
+    BrowserProve {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        candidate: String,
+        #[arg(long, value_delimiter = ',', default_value = "/")]
+        routes: Vec<String>,
+        #[arg(long)]
+        binary: Option<String>,
+        #[arg(long, default_value_t = 1_764_250_000_000)]
+        epoch_ms: i64,
+    },
+
+    /// Export a `RecordedBrowserSession` JSON file into a runnable `@playwright/test` `.spec.ts` file.
+    BrowserExportPlaywright {
+        session_path: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 
     /// Reproduce production alerts on pre-incident CoW snapshots and prove candidate fixes.
@@ -274,6 +318,45 @@ enum Commands {
         http: Option<SocketAddr>,
     },
 
+    /// OTLP Telemetry Gateway, generated Perses dashboards/SLO rules, and ClickHouse DDL.
+    Telemetry {
+        #[command(subcommand)]
+        action: Box<TelemetryCommands>,
+    },
+
+    /// Inspect, evaluate, acknowledge, or resolve active service alarms.
+    Alarm {
+        #[command(subcommand)]
+        action: Box<AlarmCommands>,
+    },
+
+    /// Start the local AWS S3/SQS/DynamoDB/STS stand-in emulator (zero cloud account needed).
+    AwsEmulator {
+        #[arg(long, default_value = "127.0.0.1:4566")]
+        bind: SocketAddr,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+
+    /// Inspect or verify Ed25519-signed Makefast Change Log entries.
+    Changelog {
+        #[command(subcommand)]
+        action: Box<ChangelogCommands>,
+    },
+
+    /// Verify a Slack `v0` HMAC interactive callback and record PR human approval/rejection.
+    SlackApprove {
+        payload_path: PathBuf,
+        #[arg(long)]
+        secret: String,
+        #[arg(long)]
+        timestamp: String,
+        #[arg(long)]
+        signature: String,
+        #[arg(long, default_value_t = 300)]
+        max_skew_secs: i64,
+    },
+
     /// Show active forks, recent proof verdicts, incidents, queued jobs, and Ed25519 pubkey.
     Status,
 }
@@ -294,6 +377,10 @@ struct ProveArgs {
     plan: Option<PathBuf>,
     #[arg(long)]
     migrations: Option<PathBuf>,
+    #[arg(long)]
+    live_db: Option<PathBuf>,
+    #[arg(long, value_delimiter = ';')]
+    workload_query: Vec<String>,
     #[arg(long)]
     measured_lock_ms: Option<u64>,
     #[arg(long, default_value = "local/repo")]
@@ -501,6 +588,76 @@ struct UpArgs {
     overwrite: bool,
 }
 
+#[derive(Debug, Subcommand)]
+enum TelemetryCommands {
+    /// Start the HTTP/1.1 OTLP Telemetry Gateway (`/v1/traces`, `/v1/metrics`, `/v1/logs`, `/api/v1/query`).
+    Gateway {
+        #[arg(long, default_value = "127.0.0.1:4318")]
+        bind: SocketAddr,
+    },
+    /// Generate zero-config Perses dashboards and SLO alert rules from `makefast.toml` & live spans.
+    Generate {
+        #[arg(long, default_value_t = 0.99)]
+        slo: f64,
+        #[arg(long, default_value_t = 250.0)]
+        p99_ms: f64,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Query SLO availability, latency percentiles, and metrics for a service.
+    Query {
+        #[arg(long)]
+        service: String,
+        #[arg(long, default_value_t = 500)]
+        window: usize,
+    },
+    /// Print the production ClickHouse `MergeTree` schema DDL for unified OTel storage.
+    ClickhouseDdl,
+}
+
+#[derive(Debug, Subcommand)]
+enum AlarmCommands {
+    /// List active (`Firing` / `Acknowledged`) or all persisted alarms.
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Evaluate generated SLO alert rules against the local telemetry store.
+    Eval {
+        #[arg(long, default_value_t = 0.99)]
+        slo: f64,
+        #[arg(long, default_value_t = 250.0)]
+        p99_ms: f64,
+    },
+    /// Acknowledge a firing alarm by actor handle.
+    Ack {
+        alarm_id: String,
+        #[arg(long)]
+        by: String,
+    },
+    /// Resolve an open alarm manually.
+    Resolve {
+        alarm_id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ChangelogCommands {
+    /// List recent signed Change Log entries.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Cryptographically verify a serialized `SignedChangeLogEntry` JSON file.
+    Verify {
+        entry_path: PathBuf,
+        #[arg(long)]
+        pubkey: Option<String>,
+    },
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -513,7 +670,26 @@ async fn main() -> ExitCode {
     }
 }
 
+fn emit_active_alarm_warning_if_any(root: &Path) {
+    let alarms_db = root.join(".makefast").join("alarms.db");
+    if !alarms_db.is_file() {
+        return;
+    }
+    if let Ok(store) = AlarmStore::open(&alarms_db) {
+        if let Ok(active) = store.list_active_alarms() {
+            if let Some(banner) = format_cli_alarm_banner(&active) {
+                eprintln!("{banner}");
+            }
+        }
+    }
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    if !matches!(&cli.command, Commands::Alarm { action } if matches!(**action, AlarmCommands::Ack { .. } | AlarmCommands::Resolve { .. }))
+    {
+        emit_active_alarm_warning_if_any(&cli.root);
+    }
+
     match cli.command {
         Commands::Init { name, mode, force } => {
             fs::create_dir_all(&cli.root)?;
@@ -686,6 +862,57 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
+        Commands::MigrationGov {
+            path,
+            pgroll_out,
+            ghost_table,
+            ghost_alter,
+        } => {
+            let files = load_sql_files(&path)?;
+            let gov = evaluate_migration_governance(&files);
+            if let Some(out_path) = pgroll_out {
+                if let Some((name, sql)) = files.first() {
+                    let spec = generate_pgroll_migration_plan(name, sql)?;
+                    fs::write(out_path, spec.to_json_pretty()?)?;
+                }
+            }
+            let ghost_plan = match (ghost_table, ghost_alter) {
+                (Some(tbl), Some(alt)) => Some(generate_ghost_command_plan(
+                    "127.0.0.1",
+                    "app",
+                    &tbl,
+                    &alt,
+                    25,
+                )),
+                _ => None,
+            };
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "governance": gov,
+                        "ghost_plan": ghost_plan,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Migration Governance — files: {}, violations: {}, requires_expand_contract: {}, passed: {}",
+                    gov.files_checked,
+                    gov.violations.len(),
+                    gov.requires_expand_contract,
+                    gov.passed
+                );
+                if let Some(gp) = ghost_plan {
+                    println!("  gh-ost: {}", gp.command_line());
+                }
+            }
+            Ok(if gov.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
+        }
+
         Commands::Prove(prove_args) => {
             let ProveArgs {
                 bundle,
@@ -695,6 +922,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 candidate,
                 plan,
                 migrations,
+                live_db,
+                workload_query,
                 measured_lock_ms,
                 repo,
                 pr,
@@ -735,11 +964,36 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
 
             let mut mig_count = 0usize;
+            let mut loaded_mig_files = Vec::new();
             if let Some(mig_path) = migrations {
-                let sql_report = load_sql_lint(&mig_path)?;
+                loaded_mig_files = load_sql_files(&mig_path)?;
+                let sql_report = lint_sql_migrations(&loaded_mig_files);
                 mig_count = sql_report.files_checked;
                 input.sql_lint = Some(sql_report);
             }
+
+            let live_lock_proof = if let Some(ref db_path) = live_db {
+                let res = prove_sqlite_migrations_under_replay(
+                    db_path,
+                    &loaded_mig_files,
+                    &workload_query,
+                    engine.config().fork.max_lock_ms,
+                    4,
+                )
+                .await?;
+                Some(res.db_lock_proof)
+            } else {
+                measured_lock_ms.map(|ms| {
+                    let max_allowed = engine.config().fork.max_lock_ms;
+                    DbLockProof {
+                        migration_files_applied: mig_count,
+                        max_access_exclusive_ms: ms,
+                        max_allowed_lock_ms: max_allowed,
+                        blocked_queries_observed: 0,
+                        passed: ms <= max_allowed,
+                    }
+                })
+            };
 
             if let Some(corpus_path) = corpus {
                 let loaded_corpus = load_corpus(&corpus_path)?;
@@ -749,23 +1003,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     base_b.ok_or_else(|| anyhow::anyhow!("--base-b is required with --corpus"))?;
                 let cand = candidate
                     .ok_or_else(|| anyhow::anyhow!("--candidate is required with --corpus"))?;
-                let lock_proof = measured_lock_ms.map(|ms| {
-                    let max_allowed = engine.config().fork.max_lock_ms;
-                    DbLockProof {
-                        migration_files_applied: mig_count,
-                        max_access_exclusive_ms: ms,
-                        max_allowed_lock_ms: max_allowed,
-                        blocked_queries_observed: 0,
-                        passed: ms <= max_allowed,
-                    }
-                });
                 let tri = run_trifork_proof_live(
                     &loaded_corpus,
                     &ba,
                     &bb,
                     &cand,
                     &engine.config().replay,
-                    lock_proof,
+                    live_lock_proof,
                 )
                 .await?;
                 input.tri_fork = Some(tri);
@@ -860,6 +1104,67 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 } else {
                     println!("{}", args.join(" "));
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::BrowserProve {
+            base,
+            candidate,
+            routes,
+            binary,
+            epoch_ms,
+        } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let mut pol = engine.config().browser.clone();
+            if !routes.is_empty() {
+                pol.routes = routes;
+            }
+            if binary.is_some() {
+                pol.binary_path = binary;
+            }
+            let report =
+                prove_routes_with_live_browser(&pol, &base, &candidate, BTreeMap::new(), epoch_ms)
+                    .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Browser Proof — routes: {}, pixel_identical: {}, regressions: {}, flakes: {}, passed: {}",
+                    report.routes_checked,
+                    report.pixel_identical_routes,
+                    report.true_regressions,
+                    report.flakes_quarantined,
+                    report.passed
+                );
+            }
+            Ok(if report.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
+        }
+
+        Commands::BrowserExportPlaywright { session_path, out } => {
+            let raw = fs::read_to_string(session_path)?;
+            let session: RecordedBrowserSession = serde_json::from_str(&raw)?;
+            let ts_code = export_playwright_test_ts(&session);
+            if let Some(out_path) = out {
+                fs::write(&out_path, &ts_code)?;
+                if !cli.json {
+                    println!("Wrote Playwright test to {}", out_path.display());
+                }
+            } else {
+                print!("{ts_code}");
+            }
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "session_id": session.session_id,
+                        "playwright_ts": ts_code,
+                    }))?
+                );
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1484,6 +1789,250 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
+        Commands::Telemetry { action } => match *action {
+            TelemetryCommands::Gateway { bind } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let discovered = engine.telemetry_store().discovered_services()?;
+                let obs = generate_service_observability(engine.config(), &discovered, 0.99, 250.0);
+                let alarm_engine = Arc::new(AlarmEngine::with_rules(
+                    Arc::clone(engine.alarm_store()),
+                    obs.alert_rules,
+                ));
+                let gw = Arc::new(TelemetryGatewayServer::with_alarm_engine(
+                    Arc::clone(engine.telemetry_store()),
+                    alarm_engine,
+                ));
+                let handle = gw.start_http_server(bind).await?;
+                eprintln!(
+                    "Makefast OTLP Telemetry Gateway listening on http://{}",
+                    handle.local_addr()
+                );
+                tokio::signal::ctrl_c().await?;
+                handle.shutdown().await;
+                Ok(ExitCode::SUCCESS)
+            }
+            TelemetryCommands::Generate {
+                slo,
+                p99_ms,
+                out,
+                overwrite,
+            } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let discovered = engine.telemetry_store().discovered_services()?;
+                let bundle =
+                    generate_service_observability(engine.config(), &discovered, slo, p99_ms);
+                let out_dir = out.unwrap_or_else(|| cli.root.clone());
+                let written = write_observability_bundle(&bundle, &out_dir, overwrite)?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "bundle": bundle,
+                            "written_paths": written,
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "Generated Perses dashboards & SLO alerts for {} service(s):",
+                        bundle.services.len()
+                    );
+                    for p in &written {
+                        println!("  {}", p.display());
+                    }
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            TelemetryCommands::Query { service, window } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let summary = engine
+                    .telemetry_store()
+                    .service_slo_summary(&service, window)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&summary)?);
+                } else {
+                    println!(
+                        "Service `{}` — spans: {}, errors: {} ({:.2}%), p50: {:.1}ms, p95: {:.1}ms, p99: {:.1}ms",
+                        summary.service_name,
+                        summary.total_spans,
+                        summary.error_spans,
+                        summary.error_rate * 100.0,
+                        summary.p50_ms,
+                        summary.p95_ms,
+                        summary.p99_ms
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            TelemetryCommands::ClickhouseDdl => {
+                print!("{}", render_clickhouse_schema_sql());
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+
+        Commands::Alarm { action } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            match *action {
+                AlarmCommands::List { all } => {
+                    let alarms = if all {
+                        engine.alarm_store().list_alarms(None)?
+                    } else {
+                        engine.alarm_store().list_active_alarms()?
+                    };
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&alarms)?);
+                    } else if alarms.is_empty() {
+                        println!("No active alarms.");
+                    } else {
+                        for a in alarms {
+                            println!(
+                                "{}  {:?}  [{:?}] {} — {}",
+                                a.alarm_id, a.state, a.severity, a.service, a.title
+                            );
+                        }
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                AlarmCommands::Eval { slo, p99_ms } => {
+                    let discovered = engine.telemetry_store().discovered_services()?;
+                    let obs =
+                        generate_service_observability(engine.config(), &discovered, slo, p99_ms);
+                    let active = engine
+                        .alarm_engine()
+                        .evaluate_service_rules(engine.telemetry_store(), &obs.alert_rules)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&active)?);
+                    } else {
+                        println!("Evaluated SLO rules: {} active alarm(s).", active.len());
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                AlarmCommands::Ack { alarm_id, by } => {
+                    let updated = engine.alarm_engine().acknowledge_alarm(&alarm_id, &by)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&updated)?);
+                    } else {
+                        println!(
+                            "Acknowledged alarm `{}` by `{}`.",
+                            updated.alarm_id,
+                            updated.acknowledged_by.as_deref().unwrap_or(&by)
+                        );
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                AlarmCommands::Resolve { alarm_id } => {
+                    let updated = engine.alarm_engine().resolve_alarm(&alarm_id)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&updated)?);
+                    } else {
+                        println!("Resolved alarm `{}`.", updated.alarm_id);
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+            }
+        }
+
+        Commands::AwsEmulator { bind, state_dir } => {
+            let emu = match state_dir {
+                Some(dir) if dir.exists() => Arc::new(AwsEmulatorServer::open_from_dir(dir)?),
+                _ => Arc::new(AwsEmulatorServer::new()),
+            };
+            let handle = emu.start_http_server(bind).await?;
+            eprintln!(
+                "Makefast Local AWS Emulator (S3/SQS/DynamoDB/STS) listening on http://{}",
+                handle.local_addr()
+            );
+            tokio::signal::ctrl_c().await?;
+            handle.shutdown().await;
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Changelog { action } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            match *action {
+                ChangelogCommands::List { limit } => {
+                    let entries = engine.store().list_changelog_entries(limit)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&entries)?);
+                    } else if entries.is_empty() {
+                        println!("No signed change-log entries.");
+                    } else {
+                        for e in entries {
+                            println!(
+                                "{}  {:?}  {}  approved_by={} ({})",
+                                e.entry_id, e.gate_action, e.repo, e.approved_by, e.approval_source
+                            );
+                        }
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                ChangelogCommands::Verify { entry_path, pubkey } => {
+                    let raw = fs::read_to_string(entry_path)?;
+                    let entry: SignedChangeLogEntry = serde_json::from_str(&raw)?;
+                    let key_hex = pubkey.unwrap_or_else(|| engine.public_key_hex());
+                    let valid = engine.changelog_verify(&entry, &key_hex)?;
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "entry_id": entry.entry_id,
+                                "verified": valid,
+                            }))?
+                        );
+                    } else if valid {
+                        println!("VERIFIED changelog entry `{}`", entry.entry_id);
+                    } else {
+                        println!("INVALID changelog entry `{}`", entry.entry_id);
+                    }
+                    Ok(if valid {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(2)
+                    })
+                }
+            }
+        }
+
+        Commands::SlackApprove {
+            payload_path,
+            secret,
+            timestamp,
+            signature,
+            max_skew_secs,
+        } => {
+            let raw_body = fs::read(payload_path)?;
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if !verify_slack_signature(
+                secret.as_bytes(),
+                &timestamp,
+                &signature,
+                &raw_body,
+                now_secs,
+                max_skew_secs,
+            ) {
+                anyhow::bail!("invalid or expired X-Slack-Signature");
+            }
+            let decision = parse_slack_interaction_payload(&raw_body)?;
+            let record = PrApprovalRecord::from_slack_decision(&decision);
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            engine.store().record_pr_approval(&record)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&record)?);
+            } else {
+                println!(
+                    "Recorded Slack PR #{} decision (approved={}) by `{}` for `{}` ({})",
+                    record.pr_number,
+                    record.approved,
+                    record.actor_handle,
+                    record.repo,
+                    record.commit_sha
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
         Commands::Status => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let snap = engine.dashboard_snapshot()?;
@@ -1516,6 +2065,33 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+fn load_sql_files(path: &Path) -> anyhow::Result<Vec<(String, String)>> {
+    if path.is_dir() {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("sql") && p.is_file() {
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("migration.sql")
+                    .to_string();
+                out.push((name, fs::read_to_string(&p)?));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    } else {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("migration.sql")
+            .to_string();
+        Ok(vec![(name, fs::read_to_string(path)?)])
     }
 }
 

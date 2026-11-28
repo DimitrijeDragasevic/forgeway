@@ -1,13 +1,56 @@
-//! Embedded offline-first SQLite state & DSSE audit store.
+//! Embedded offline-first SQLite state, DSSE receipt, signed change-log, and
+//! PR approval store.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{ForkHandle, ProofRunSummary, SignedAuditReceipt};
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
 use crate::error::ForgeMcpError;
+use crate::slack::SlackApprovalDecision;
+
+/// Recorded human approval or rejection decision linked to a specific `(repo, pr_number, commit_sha)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrApprovalRecord {
+    pub repo: String,
+    pub pr_number: u64,
+    pub commit_sha: String,
+    pub actor_handle: String,
+    pub approved: bool,
+    pub source: String,
+    pub recorded_at_utc: String,
+}
+
+impl PrApprovalRecord {
+    /// Converts a parsed [`SlackApprovalDecision`] into a persistable [`PrApprovalRecord`].
+    pub fn from_slack_decision(decision: &SlackApprovalDecision) -> Self {
+        Self {
+            repo: decision.repo.clone(),
+            pr_number: decision.pr_number,
+            commit_sha: decision.commit_sha.clone(),
+            actor_handle: decision.actor_handle.clone(),
+            approved: decision.approved,
+            source: "slack".to_string(),
+            recorded_at_utc: decision.action_ts.clone(),
+        }
+    }
+}
+
+impl From<&SlackApprovalDecision> for PrApprovalRecord {
+    fn from(decision: &SlackApprovalDecision) -> Self {
+        Self::from_slack_decision(decision)
+    }
+}
+
+impl From<SlackApprovalDecision> for PrApprovalRecord {
+    fn from(decision: SlackApprovalDecision) -> Self {
+        Self::from_slack_decision(&decision)
+    }
+}
 
 /// Thread-safe local SQLite state and audit receipt store backed by WAL mode.
 pub struct StateStore {
@@ -90,7 +133,40 @@ impl StateStore {
              );
 
              CREATE INDEX IF NOT EXISTS idx_audit_receipts_created_at
-                 ON audit_receipts(created_at_utc DESC);",
+                 ON audit_receipts(created_at_utc DESC);
+
+             CREATE TABLE IF NOT EXISTS changelog_entries (
+                 entry_id          TEXT PRIMARY KEY,
+                 created_at_utc    TEXT NOT NULL,
+                 repo              TEXT NOT NULL,
+                 pr_number         INTEGER,
+                 commit_sha        TEXT NOT NULL,
+                 approved_by       TEXT NOT NULL,
+                 approval_source   TEXT NOT NULL,
+                 gate_action       TEXT NOT NULL,
+                 ai_council_passed INTEGER NOT NULL,
+                 receipt_id        TEXT,
+                 payload_sha256    TEXT NOT NULL,
+                 payload_json      TEXT NOT NULL
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_changelog_entries_created_at
+                 ON changelog_entries(created_at_utc DESC);
+
+             CREATE TABLE IF NOT EXISTS pr_approvals (
+                 repo            TEXT NOT NULL,
+                 pr_number       INTEGER NOT NULL,
+                 commit_sha      TEXT NOT NULL,
+                 actor_handle    TEXT NOT NULL,
+                 approved        INTEGER NOT NULL,
+                 source          TEXT NOT NULL,
+                 recorded_at_utc TEXT NOT NULL,
+                 payload_json    TEXT NOT NULL,
+                 PRIMARY KEY (repo, pr_number, commit_sha)
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_pr_approvals_repo_pr
+                 ON pr_approvals(repo, pr_number);",
         )?;
 
         Ok(Self {
@@ -334,6 +410,191 @@ impl StateStore {
         for row in rows {
             let raw = row?;
             out.push(serde_json::from_str::<SignedAuditReceipt>(&raw)?);
+        }
+        Ok(out)
+    }
+
+    /// Saves (or updates) a signed change-log entry in `changelog_entries`.
+    pub fn save_changelog_entry(&self, entry: &SignedChangeLogEntry) -> Result<(), ForgeMcpError> {
+        let action_json = serde_json::to_string(&entry.gate_action)?;
+        let action_clean = action_json.trim_matches('"');
+        let pr_number = entry.pr_number.map(u64_to_sql_i64);
+        let ai_passed = i64::from(entry.ai_council_passed);
+        let payload_json = serde_json::to_string(entry)?;
+
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO changelog_entries (
+                 entry_id,
+                 created_at_utc,
+                 repo,
+                 pr_number,
+                 commit_sha,
+                 approved_by,
+                 approval_source,
+                 gate_action,
+                 ai_council_passed,
+                 receipt_id,
+                 payload_sha256,
+                 payload_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(entry_id) DO UPDATE SET
+                 created_at_utc    = excluded.created_at_utc,
+                 repo              = excluded.repo,
+                 pr_number         = excluded.pr_number,
+                 commit_sha        = excluded.commit_sha,
+                 approved_by       = excluded.approved_by,
+                 approval_source   = excluded.approval_source,
+                 gate_action       = excluded.gate_action,
+                 ai_council_passed = excluded.ai_council_passed,
+                 receipt_id        = excluded.receipt_id,
+                 payload_sha256    = excluded.payload_sha256,
+                 payload_json      = excluded.payload_json",
+            params![
+                entry.entry_id,
+                entry.created_at_utc,
+                entry.repo,
+                pr_number,
+                entry.commit_sha,
+                entry.approved_by,
+                entry.approval_source,
+                action_clean,
+                ai_passed,
+                entry.receipt_id,
+                entry.payload_sha256,
+                payload_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Retrieves a [`SignedChangeLogEntry`] by `entry_id` if present.
+    pub fn get_changelog_entry(
+        &self,
+        entry_id: &str,
+    ) -> Result<Option<SignedChangeLogEntry>, ForgeMcpError> {
+        let conn = self.lock_conn()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT payload_json FROM changelog_entries WHERE entry_id = ?1",
+                params![entry_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(json) => Ok(Some(serde_json::from_str::<SignedChangeLogEntry>(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Lists up to `limit` most recent signed change-log entries (newest first).
+    pub fn list_changelog_entries(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<SignedChangeLogEntry>, ForgeMcpError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let sql_limit = usize_to_sql_i64(limit);
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT payload_json
+             FROM changelog_entries
+             ORDER BY created_at_utc DESC, rowid DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![sql_limit], |row| row.get::<_, String>(0))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let raw = row?;
+            out.push(serde_json::from_str::<SignedChangeLogEntry>(&raw)?);
+        }
+        Ok(out)
+    }
+
+    /// Records (or updates) a human approval/rejection decision for `(repo, pr_number, commit_sha)`.
+    pub fn record_pr_approval(&self, approval: &PrApprovalRecord) -> Result<(), ForgeMcpError> {
+        let pr_sql = u64_to_sql_i64(approval.pr_number);
+        let approved_sql = i64::from(approval.approved);
+        let payload_json = serde_json::to_string(approval)?;
+
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO pr_approvals (
+                 repo,
+                 pr_number,
+                 commit_sha,
+                 actor_handle,
+                 approved,
+                 source,
+                 recorded_at_utc,
+                 payload_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(repo, pr_number, commit_sha) DO UPDATE SET
+                 actor_handle    = excluded.actor_handle,
+                 approved        = excluded.approved,
+                 source          = excluded.source,
+                 recorded_at_utc = excluded.recorded_at_utc,
+                 payload_json    = excluded.payload_json",
+            params![
+                approval.repo,
+                pr_sql,
+                approval.commit_sha,
+                approval.actor_handle,
+                approved_sql,
+                approval.source,
+                approval.recorded_at_utc,
+                payload_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Retrieves the recorded approval decision for `(repo, pr_number, commit_sha)` if present.
+    pub fn get_pr_approval(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        commit_sha: &str,
+    ) -> Result<Option<PrApprovalRecord>, ForgeMcpError> {
+        let pr_sql = u64_to_sql_i64(pr_number);
+        let conn = self.lock_conn()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT payload_json
+                 FROM pr_approvals
+                 WHERE repo = ?1 AND pr_number = ?2 AND commit_sha = ?3",
+                params![repo, pr_sql, commit_sha],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(json) => Ok(Some(serde_json::from_str::<PrApprovalRecord>(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Lists all recorded approval decisions across commits for `(repo, pr_number)`.
+    pub fn list_pr_approvals(
+        &self,
+        repo: &str,
+        pr_number: u64,
+    ) -> Result<Vec<PrApprovalRecord>, ForgeMcpError> {
+        let pr_sql = u64_to_sql_i64(pr_number);
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT payload_json
+             FROM pr_approvals
+             WHERE repo = ?1 AND pr_number = ?2
+             ORDER BY recorded_at_utc DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![repo, pr_sql], |row| row.get::<_, String>(0))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let raw = row?;
+            out.push(serde_json::from_str::<PrApprovalRecord>(&raw)?);
         }
         Ok(out)
     }

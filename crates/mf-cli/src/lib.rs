@@ -20,18 +20,27 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mf_control::{ClusterJobSigner, JobQueue};
-use mf_forge_mcp::{render_pr_proof_comment, ForgeMcpError, StateStore};
+use mf_forge_mcp::{
+    render_pr_proof_comment, render_pr_proof_comment_with_council, ForgeMcpError, StateStore,
+};
 use mf_fork::ForkManager;
-use mf_gate::{evaluate_gate, score_plan_json, sign_receipt, verify_receipt, ReceiptSigner};
+use mf_gate::{
+    evaluate_ai_council, evaluate_gate, score_plan_json, sign_changelog_entry, sign_receipt,
+    verify_changelog_entry, verify_receipt, AiCouncilReview, AiReviewInput, ChangeLogRecordInput,
+    ReceiptSigner, SignedChangeLogEntry,
+};
 use mf_incident::IncidentStore;
 use mf_protocol::{
     now_utc_rfc3339, sha256_hex, ApprovalConfig, ApprovalMode, BrowserPolicyConfig, CloudProvider,
-    DashboardSnapshot, DatabaseSpec, ForkHandle, ForkPolicyConfig, ForkSpec, GateDecision,
-    IacBlastRadiusReport, MakefastConfig, MakefastOperations, ProjectConfig, ProofBundleInput,
-    ProofRunSummary, ProtocolError, ReplayPolicyConfig, SignedAuditReceipt,
+    DashboardSnapshot, DatabaseSpec, ExternalCheckSignal, ForkHandle, ForkPolicyConfig, ForkSpec,
+    GateDecision, IacBlastRadiusReport, MakefastConfig, MakefastOperations, ProjectConfig,
+    ProofBundleInput, ProofRunSummary, ProtocolError, ReplayPolicyConfig, RiskLevel,
+    SignedAuditReceipt,
 };
+use mf_rollout::ReleaseFeedbackStore;
+use mf_telemetry::{format_cli_alarm_banner, AlarmEngine, AlarmStore, TelemetryStore};
 
-/// Unified runtime engine wiring forks, state store, incidents, job queue, policy config, and DSSE signing.
+/// Unified runtime engine wiring forks, state store, incidents, telemetry, alarms, job queue, policy config, and DSSE signing.
 pub struct MakefastEngine {
     root_dir: PathBuf,
     state_dir: PathBuf,
@@ -39,6 +48,8 @@ pub struct MakefastEngine {
     fork_manager: ForkManager,
     store: Arc<StateStore>,
     incident_store: Arc<IncidentStore>,
+    telemetry_store: Arc<TelemetryStore>,
+    alarm_store: Arc<AlarmStore>,
     job_queue: Arc<JobQueue>,
     signer: ReceiptSigner,
 }
@@ -66,6 +77,8 @@ impl MakefastEngine {
         let fork_manager = ForkManager::new(state_dir.join("fork-meta"))?;
         let store = Arc::new(StateStore::open(state_dir.join("state.db"))?);
         let incident_store = Arc::new(IncidentStore::open(state_dir.join("incidents.db"))?);
+        let telemetry_store = Arc::new(TelemetryStore::open(state_dir.join("telemetry.db"))?);
+        let alarm_store = Arc::new(AlarmStore::open(state_dir.join("alarms.db"))?);
         let job_queue = Arc::new(JobQueue::open(state_dir.join("jobs.db"))?);
         let signer = load_or_create_signer(&state_dir.join("signing.seed"))?;
 
@@ -76,6 +89,8 @@ impl MakefastEngine {
             fork_manager,
             store,
             incident_store,
+            telemetry_store,
+            alarm_store,
             job_queue,
             signer,
         })
@@ -107,6 +122,183 @@ impl MakefastEngine {
 
     pub fn incident_store(&self) -> &Arc<IncidentStore> {
         &self.incident_store
+    }
+
+    pub fn telemetry_store(&self) -> &Arc<TelemetryStore> {
+        &self.telemetry_store
+    }
+
+    pub fn alarm_store(&self) -> &Arc<AlarmStore> {
+        &self.alarm_store
+    }
+
+    pub fn alarm_engine(&self) -> AlarmEngine {
+        AlarmEngine::new(Arc::clone(&self.alarm_store))
+    }
+
+    /// Formats a CLI warning banner when one or more alarms are currently `Firing`.
+    pub fn active_alarm_banner(&self) -> Option<String> {
+        self.alarm_store
+            .list_active_alarms()
+            .ok()
+            .and_then(|alarms| format_cli_alarm_banner(&alarms))
+    }
+
+    /// Evaluates a proof bundle together with the 3-role AI Review Council, resolves any
+    /// stored Slack/Forge human approvals, emits a signed DSSE receipt, renders the single
+    /// PR Proof Comment (with council table), and appends an Ed25519 `SignedChangeLogEntry`.
+    pub fn prove_evaluate_with_council(
+        &self,
+        mut bundle: ProofBundleInput,
+        diff_patch: Option<&str>,
+        what_changed: &str,
+        why_changed: &str,
+    ) -> Result<
+        (
+            GateDecision,
+            SignedAuditReceipt,
+            AiCouncilReview,
+            SignedChangeLogEntry,
+            String,
+        ),
+        ProtocolError,
+    > {
+        let mut approval_source = if bundle.approving_actor.is_some() {
+            "explicit".to_string()
+        } else {
+            "policy".to_string()
+        };
+
+        if bundle.approving_actor.is_none() {
+            if let Some(pr) = bundle.pr_number {
+                if let Some(rec) = self
+                    .store
+                    .get_pr_approval(&bundle.repo, pr, &bundle.candidate_commit)
+                    .map_err(forge_err_to_protocol)?
+                {
+                    approval_source = rec.source.clone();
+                    if rec.approved {
+                        bundle.approving_actor = Some(rec.actor_handle);
+                    } else {
+                        bundle.external_signals.push(ExternalCheckSignal {
+                            source: format!("human-rejection:{}", rec.source),
+                            passed: false,
+                            raised_risk: Some(RiskLevel::High),
+                            summary: format!("Rejected by {}", rec.actor_handle),
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut prior_rollbacks = Vec::new();
+        let fb_db = self.state_dir.join("release-feedback.db");
+        if fb_db.is_file() {
+            if let Some(patch) = diff_patch {
+                let touched: Vec<String> = patch
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("+++ b/"))
+                    .map(|s| s.trim().to_string())
+                    .collect();
+                if !touched.is_empty() {
+                    if let Ok(fb_store) = ReleaseFeedbackStore::open(&fb_db) {
+                        if let Ok((_risk, prs)) = fb_store.historical_risk_floor_for_files(&touched)
+                        {
+                            prior_rollbacks = prs;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut rev_input = AiReviewInput::new(&bundle).with_prior_rollback_prs(&prior_rollbacks);
+        if let Some(patch) = diff_patch {
+            rev_input = rev_input.with_diff_patch(patch);
+        }
+        let council = evaluate_ai_council(&rev_input);
+        if !council.passed || council.max_severity > RiskLevel::Low {
+            bundle
+                .external_signals
+                .push(council.to_external_check_signal());
+        }
+
+        let decision = evaluate_gate(&self.config, &bundle);
+        let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
+        let comment_md =
+            render_pr_proof_comment_with_council(&bundle, &decision, Some(&receipt), Some(&council));
+
+        self.store
+            .save_receipt(&receipt)
+            .map_err(forge_err_to_protocol)?;
+
+        let run_id_seed = format!(
+            "{}:{}:{}:{}",
+            bundle.repo,
+            bundle.pr_number.unwrap_or(0),
+            bundle.candidate_commit,
+            receipt.receipt_id
+        );
+        let run_id = format!("run-{}", &sha256_hex(run_id_seed.as_bytes())[..12]);
+        let summary = ProofRunSummary {
+            run_id,
+            created_at_utc: now_utc_rfc3339(),
+            repo: bundle.repo.clone(),
+            pr_number: bundle.pr_number,
+            candidate_commit: bundle.candidate_commit.clone(),
+            decision: decision.clone(),
+            receipt_id: Some(receipt.receipt_id.clone()),
+        };
+        self.store
+            .record_proof_run(&summary)
+            .map_err(forge_err_to_protocol)?;
+
+        let mut checks_ran = vec!["ai-review-council".to_string()];
+        if bundle.tri_fork.is_some() {
+            checks_ran.push("tri-fork-replay".to_string());
+        }
+        if bundle.browser.is_some() {
+            checks_ran.push("deterministic-browser".to_string());
+        }
+        if bundle.iac.is_some() {
+            checks_ran.push("iac-blast-radius".to_string());
+        }
+        if bundle.sql_lint.is_some() {
+            checks_ran.push("sql-migration-lint".to_string());
+        }
+
+        let approved_by = bundle
+            .approving_actor
+            .clone()
+            .unwrap_or_else(|| format!("mode:{:?}", decision.effective_mode));
+        let changelog_entry = sign_changelog_entry(
+            &self.signer,
+            ChangeLogRecordInput {
+                repo: bundle.repo,
+                pr_number: bundle.pr_number,
+                commit_sha: bundle.candidate_commit,
+                what_changed: what_changed.to_string(),
+                why_changed: why_changed.to_string(),
+                checks_ran,
+                ai_council_passed: council.passed,
+                approved_by,
+                approval_source,
+                gate_action: decision.action,
+                receipt_id: Some(receipt.receipt_id.clone()),
+            },
+        )?;
+        self.store
+            .save_changelog_entry(&changelog_entry)
+            .map_err(forge_err_to_protocol)?;
+
+        Ok((decision, receipt, council, changelog_entry, comment_md))
+    }
+
+    pub fn changelog_verify(
+        &self,
+        entry: &SignedChangeLogEntry,
+        public_key_hex: &str,
+    ) -> Result<bool, ProtocolError> {
+        Ok(verify_changelog_entry(entry, public_key_hex)?)
     }
 
     pub fn job_queue(&self) -> &Arc<JobQueue> {
@@ -182,8 +374,28 @@ impl MakefastOperations for MakefastEngine {
 
     fn prove_evaluate(
         &self,
-        bundle: ProofBundleInput,
+        mut bundle: ProofBundleInput,
     ) -> Result<(GateDecision, SignedAuditReceipt, String), ProtocolError> {
+        if bundle.approving_actor.is_none() {
+            if let Some(pr) = bundle.pr_number {
+                if let Some(rec) = self
+                    .store
+                    .get_pr_approval(&bundle.repo, pr, &bundle.candidate_commit)
+                    .map_err(forge_err_to_protocol)?
+                {
+                    if rec.approved {
+                        bundle.approving_actor = Some(rec.actor_handle);
+                    } else {
+                        bundle.external_signals.push(ExternalCheckSignal {
+                            source: format!("human-rejection:{}", rec.source),
+                            passed: false,
+                            raised_risk: Some(RiskLevel::High),
+                            summary: format!("Rejected by {}", rec.actor_handle),
+                        });
+                    }
+                }
+            }
+        }
         let decision = evaluate_gate(&self.config, &bundle);
         let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
         let comment_md = render_pr_proof_comment(&bundle, &decision, Some(&receipt));

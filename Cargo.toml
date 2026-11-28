@@ -16,6 +16,7 @@ members = [
   "crates/mf-worker",
   "crates/mf-drift",
   "crates/mf-rollout",
+  "crates/mf-telemetry",
   "crates/mf-cli",
 ]
 
@@ -41,6 +42,7 @@ mf-agent = { path = "crates/mf-agent" }
 mf-worker = { path = "crates/mf-worker" }
 mf-drift = { path = "crates/mf-drift" }
 mf-rollout = { path = "crates/mf-rollout" }
+mf-telemetry = { path = "crates/mf-telemetry" }
 
 anyhow = "1"
 base64 = "0.22"

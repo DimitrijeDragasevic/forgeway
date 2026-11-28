@@ -28,6 +28,7 @@ mf-agent.workspace = true
 mf-worker.workspace = true
 mf-drift.workspace = true
 mf-rollout.workspace = true
+mf-telemetry.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 hex.workspace = true
@@ -38,10 +39,12 @@ tokio.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
+chrono.workspace = true
 futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true

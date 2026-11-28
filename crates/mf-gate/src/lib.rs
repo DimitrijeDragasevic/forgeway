@@ -1,15 +1,22 @@
-//! Subsystem 1: IaC plan blast-radius scorer, SQL migration linter,
-//! asymmetric risk gate, and Ed25519 DSSE / in-toto audit receipts.
+//! Subsystem 1 & 2: IaC plan blast-radius scorer, SQL migration linter,
+//! multi-role AI review council, signed change log, asymmetric risk gate,
+//! and Ed25519 DSSE / in-toto audit receipts.
 
 use mf_protocol::ProtocolError;
 
+pub mod ai_review;
+pub mod changelog;
 pub mod dsse;
 pub mod iac;
+pub mod migration_gov;
 pub mod sql_lint;
 pub mod verdict;
 
+pub use ai_review::*;
+pub use changelog::*;
 pub use dsse::*;
 pub use iac::*;
+pub use migration_gov::*;
 pub use sql_lint::*;
 pub use verdict::*;
 
@@ -18,6 +25,9 @@ pub use verdict::*;
 pub enum GateError {
     #[error("invalid IaC plan JSON: {0}")]
     InvalidPlanJson(String),
+
+    #[error("invalid SQL migration governance input: {0}")]
+    InvalidMigration(String),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -33,6 +43,9 @@ pub enum GateError {
 
     #[error("invalid cryptographic key: {0}")]
     InvalidKey(String),
+
+    #[error("invalid gate input: {0}")]
+    InvalidInput(String),
 }
 
 impl From<GateError> for ProtocolError {

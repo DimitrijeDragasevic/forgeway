@@ -2,7 +2,7 @@
 //! deterministic route capturer.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,17 +12,24 @@ use futures_util::{SinkExt, StreamExt};
 use mf_protocol::{sha256_hex, BrowserPolicyConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::injection::build_deterministic_preload_js;
+use crate::png_codec::{decode_png_to_rgba, PNG_SIGNATURE};
+use crate::session::{NetworkReplayMatch, OrderedNetworkReplayer};
 use crate::BrowserError;
 
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const SCREENSHOT_COMPOSITOR_PUMP_DELAY: Duration = Duration::from_millis(250);
+const STOCK_CHROME_LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 const DETERMINISTIC_SETTLE_FRAMES: usize = 3;
 const FRAME_INTERVAL_MS: f64 = 16.0;
+
+const BEGIN_FRAME_UNKNOWN: u8 = 0;
+const BEGIN_FRAME_SUPPORTED: u8 = 1;
+const BEGIN_FRAME_UNSUPPORTED: u8 = 2;
 
 /// Artifact captured from a deterministic browser route render.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,8 +48,15 @@ pub struct RouteCapture {
 struct InterceptorState {
     allowed_origin: Option<String>,
     stubs: BTreeMap<String, (u16, String)>,
+    ordered_replayer: Option<OrderedNetworkReplayer>,
     console_errors: Vec<String>,
     unmatched_network_requests: usize,
+    network_responses_replayed: usize,
+}
+
+enum FetchDecision {
+    Immediate(Value),
+    Paced { delay_ms: u64, payload: Value },
 }
 
 type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, BrowserError>>>;
@@ -60,6 +74,9 @@ pub struct CdpClient {
     interceptor: Arc<Mutex<InterceptorState>>,
     next_id: Arc<AtomicU64>,
     navigation_epoch_seq: AtomicU64,
+    load_events: Arc<AtomicU64>,
+    load_notify: Arc<Notify>,
+    begin_frame_support: AtomicU8,
     command_timeout: Duration,
     reader_task: JoinHandle<()>,
     writer_task: JoinHandle<()>,
@@ -84,10 +101,14 @@ impl CdpClient {
         let interceptor = Arc::new(Mutex::new(InterceptorState {
             allowed_origin: None,
             stubs,
+            ordered_replayer: None,
             console_errors: Vec::new(),
             unmatched_network_requests: 0,
+            network_responses_replayed: 0,
         }));
         let next_id = Arc::new(AtomicU64::new(1));
+        let load_events = Arc::new(AtomicU64::new(0));
+        let load_notify = Arc::new(Notify::new());
 
         let writer_task = tokio::spawn(async move {
             while let Some(msg) = outbound_rx.recv().await {
@@ -102,6 +123,8 @@ impl CdpClient {
         let interceptor_reader = Arc::clone(&interceptor);
         let outbound_reader = outbound_tx.clone();
         let next_id_reader = Arc::clone(&next_id);
+        let load_events_reader = Arc::clone(&load_events);
+        let load_notify_reader = Arc::clone(&load_notify);
 
         let reader_task = tokio::spawn(async move {
             while let Some(frame_res) = ws_source.next().await {
@@ -154,6 +177,8 @@ impl CdpClient {
                         &interceptor_reader,
                         &outbound_reader,
                         &next_id_reader,
+                        &load_events_reader,
+                        &load_notify_reader,
                     );
                 }
             }
@@ -171,6 +196,9 @@ impl CdpClient {
             interceptor,
             next_id,
             navigation_epoch_seq: AtomicU64::new(0),
+            load_events,
+            load_notify,
+            begin_frame_support: AtomicU8::new(BEGIN_FRAME_UNKNOWN),
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
             reader_task,
             writer_task,
@@ -188,6 +216,12 @@ impl CdpClient {
     pub fn set_stubs(&self, stubs: BTreeMap<String, (u16, String)>) {
         let mut guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
         guard.stubs = stubs;
+    }
+
+    /// Installs or clears a Mode-5 [`OrderedNetworkReplayer`] for ordered two-lane session replay.
+    pub fn set_ordered_replayer(&self, replayer: Option<OrderedNetworkReplayer>) {
+        let mut guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
+        guard.ordered_replayer = replayer;
     }
 
     /// Sets the target origin allowed to continue over the local loopback network.
@@ -266,15 +300,10 @@ impl CdpClient {
         })?;
         let target_url = join_base_and_route(base_url, route);
 
-        {
-            let mut guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
-            guard.allowed_origin = Some(target_origin);
-            guard.console_errors.clear();
-            guard.unmatched_network_requests = 0;
-        }
+        self.reset_session_telemetry(Some(target_origin));
 
-        // Best-effort domain activation for real chrome-headless-shell; non-fatal if a
-        // minimal mock server omits Page.enable / Runtime.enable handlers.
+        // Best-effort domain activation for real Chromium; non-fatal if a minimal
+        // mock server omits Page.enable / Runtime.enable handlers.
         let _ = self.send_command("Page.enable", json!({})).await;
         let _ = self.send_command("Runtime.enable", json!({})).await;
 
@@ -316,6 +345,7 @@ impl CdpClient {
         )
         .await?;
 
+        let pre_nav_loads = self.load_event_count();
         let nav_res = self
             .send_command(
                 "Page.navigate",
@@ -333,55 +363,17 @@ impl CdpClient {
             }
         }
 
-        // Navigation-anchored deterministic virtual frame ticks (strictly monotonic
-        // across routes on the same target while 100% independent of host wall clock).
-        let nav_seq = self.navigation_epoch_seq.fetch_add(1, Ordering::SeqCst);
-        let base_ticks_ms = ((nav_seq + 1) * 1_000) as f64;
-        for step in 0..DETERMINISTIC_SETTLE_FRAMES {
-            let frame_time_ticks = base_ticks_ms + (step as f64) * FRAME_INTERVAL_MS;
-            self.send_command(
-                "HeadlessExperimental.beginFrame",
-                json!({
-                    "frameTimeTicks": frame_time_ticks,
-                    "interval": FRAME_INTERVAL_MS,
-                    "noDisplayUpdates": false,
-                }),
-            )
-            .await?;
-        }
-
-        let eval_res = self
-            .send_command(
-                "Runtime.evaluate",
-                json!({
-                    "expression": "document.documentElement.outerHTML",
-                    "returnByValue": true,
-                }),
-            )
-            .await?;
-
-        let dom_html = eval_res
-            .get("result")
-            .and_then(|r| r.get("value"))
-            .and_then(Value::as_str)
-            .or_else(|| eval_res.get("value").and_then(Value::as_str))
-            .unwrap_or_default()
-            .to_string();
+        let pump_tick_ms = self.settle_after_navigation(pre_nav_loads).await?;
+        let dom_html = self.capture_dom_outer_html().await?;
         let dom_sha256 = sha256_hex(dom_html.as_bytes());
 
-        let pump_tick_ms = base_ticks_ms + (DETERMINISTIC_SETTLE_FRAMES as f64) * FRAME_INTERVAL_MS;
-        let screenshot_res = self.capture_png_with_compositor_pump(pump_tick_ms).await?;
-
-        let png_b64 = screenshot_res
-            .get("data")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                BrowserError::CdpProtocol(
-                    "Page.captureScreenshot response missing base64 'data' field".to_string(),
-                )
-            })?;
-        let screenshot_bytes = BASE64_STANDARD.decode(png_b64)?;
+        let screenshot_bytes = self.capture_png_bytes_at_tick(pump_tick_ms).await?;
         let png_sha256 = sha256_hex(&screenshot_bytes);
+        let rgba_pixels = if screenshot_bytes.starts_with(&PNG_SIGNATURE) {
+            decode_png_to_rgba(&screenshot_bytes).ok().map(|d| d.rgba)
+        } else {
+            None
+        };
 
         if let Some(id_str) = preload_identifier {
             let _ = self
@@ -392,13 +384,7 @@ impl CdpClient {
                 .await;
         }
 
-        let (console_errors, unmatched_network_requests) = {
-            let guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                guard.console_errors.clone(),
-                guard.unmatched_network_requests,
-            )
-        };
+        let (console_errors, unmatched_network_requests, _) = self.session_telemetry();
 
         Ok(RouteCapture {
             route: route.to_string(),
@@ -406,7 +392,7 @@ impl CdpClient {
             dom_sha256,
             screenshot_bytes,
             png_sha256,
-            rgba_pixels: None,
+            rgba_pixels,
             console_errors,
             unmatched_network_requests,
         })
@@ -427,6 +413,220 @@ impl CdpClient {
             );
         }
         Ok(captures)
+    }
+
+    pub(crate) fn reset_session_telemetry(&self, allowed_origin: Option<String>) {
+        let mut guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
+        guard.allowed_origin = allowed_origin.map(|o| normalize_origin_str(&o));
+        guard.console_errors.clear();
+        guard.unmatched_network_requests = 0;
+        guard.network_responses_replayed = 0;
+    }
+
+    pub(crate) fn session_telemetry(&self) -> (Vec<String>, usize, usize) {
+        let guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.console_errors.clone(),
+            guard.unmatched_network_requests,
+            guard.network_responses_replayed,
+        )
+    }
+
+    pub(crate) fn load_event_count(&self) -> u64 {
+        self.load_events.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn settle_after_navigation(
+        &self,
+        pre_nav_loads: u64,
+    ) -> Result<f64, BrowserError> {
+        let nav_seq = self.navigation_epoch_seq.fetch_add(1, Ordering::SeqCst);
+        let base_ticks_ms = ((nav_seq + 1) * 1_000) as f64;
+        let next_tick =
+            base_ticks_ms + (DETERMINISTIC_SETTLE_FRAMES as f64) * FRAME_INTERVAL_MS;
+
+        if self.begin_frame_support.load(Ordering::SeqCst) != BEGIN_FRAME_UNSUPPORTED {
+            let mut supported = true;
+            for step in 0..DETERMINISTIC_SETTLE_FRAMES {
+                let frame_time_ticks = base_ticks_ms + (step as f64) * FRAME_INTERVAL_MS;
+                match self
+                    .send_command(
+                        "HeadlessExperimental.beginFrame",
+                        json!({
+                            "frameTimeTicks": frame_time_ticks,
+                            "interval": FRAME_INTERVAL_MS,
+                            "noDisplayUpdates": false,
+                        }),
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        self.begin_frame_support
+                            .store(BEGIN_FRAME_SUPPORTED, Ordering::SeqCst);
+                    }
+                    Err(BrowserError::CdpCommand { .. }) => {
+                        // Stock full Google Chrome (`--headless=new`) omits HeadlessExperimental.beginFrame.
+                        self.begin_frame_support
+                            .store(BEGIN_FRAME_UNSUPPORTED, Ordering::SeqCst);
+                        supported = false;
+                        break;
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+            if supported {
+                return Ok(next_tick);
+            }
+        }
+
+        // Graceful fallback for stock Google Chrome (`--headless=new`):
+        // await `Page.loadEventFired` / `document.readyState === 'complete'` + two compositor frames.
+        self.wait_for_stock_chrome_load_and_paint(pre_nav_loads)
+            .await?;
+        Ok(next_tick)
+    }
+
+    pub(crate) async fn settle_interactive_step(&self) -> Result<(), BrowserError> {
+        let nav_seq = self.navigation_epoch_seq.fetch_add(1, Ordering::SeqCst);
+        let frame_time_ticks = ((nav_seq + 1) * 1_000) as f64;
+
+        if self.begin_frame_support.load(Ordering::SeqCst) != BEGIN_FRAME_UNSUPPORTED {
+            match self
+                .send_command(
+                    "HeadlessExperimental.beginFrame",
+                    json!({
+                        "frameTimeTicks": frame_time_ticks,
+                        "interval": FRAME_INTERVAL_MS,
+                        "noDisplayUpdates": false,
+                    }),
+                )
+                .await
+            {
+                Ok(_) => {
+                    self.begin_frame_support
+                        .store(BEGIN_FRAME_SUPPORTED, Ordering::SeqCst);
+                    return Ok(());
+                }
+                Err(BrowserError::CdpCommand { .. }) => {
+                    self.begin_frame_support
+                        .store(BEGIN_FRAME_UNSUPPORTED, Ordering::SeqCst);
+                }
+                Err(other) => return Err(other),
+            }
+        }
+
+        let _ = self
+            .send_command(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))",
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                }),
+            )
+            .await;
+        Ok(())
+    }
+
+    pub(crate) async fn capture_dom_outer_html(&self) -> Result<String, BrowserError> {
+        let eval_res = self
+            .send_command(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "document.documentElement ? document.documentElement.outerHTML : ''",
+                    "returnByValue": true,
+                }),
+            )
+            .await?;
+
+        Ok(eval_res
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .and_then(Value::as_str)
+            .or_else(|| eval_res.get("value").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    pub(crate) async fn capture_screenshot_png_bytes(&self) -> Result<Vec<u8>, BrowserError> {
+        let nav_seq = self.navigation_epoch_seq.fetch_add(1, Ordering::SeqCst);
+        let pump_tick_ms = ((nav_seq + 1) * 1_000) as f64;
+        self.capture_png_bytes_at_tick(pump_tick_ms).await
+    }
+
+    async fn capture_png_bytes_at_tick(&self, pump_tick_ms: f64) -> Result<Vec<u8>, BrowserError> {
+        let screenshot_res = self.capture_png_with_compositor_pump(pump_tick_ms).await?;
+        let png_b64 = screenshot_res
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                BrowserError::CdpProtocol(
+                    "Page.captureScreenshot response missing base64 'data' field".to_string(),
+                )
+            })?;
+        Ok(BASE64_STANDARD.decode(png_b64)?)
+    }
+
+    async fn wait_for_stock_chrome_load_and_paint(
+        &self,
+        pre_nav_loads: u64,
+    ) -> Result<(), BrowserError> {
+        let deadline = tokio::time::Instant::now() + STOCK_CHROME_LOAD_TIMEOUT;
+        while self.load_event_count() <= pre_nav_loads {
+            let notified = self.load_notify.notified();
+            if self.load_event_count() > pre_nav_loads {
+                break;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let wait_slice = (deadline - now).min(Duration::from_millis(120));
+            if tokio::time::timeout(wait_slice, notified).await.is_ok() {
+                break;
+            }
+            // Also check `document.readyState === 'complete'` in case load fired inline.
+            if let Ok(res) = self
+                .send_command(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": "document.readyState",
+                        "returnByValue": true,
+                    }),
+                )
+                .await
+            {
+                let state = res
+                    .get("result")
+                    .and_then(|r| r.get("value"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if state == "complete" {
+                    break;
+                }
+            }
+        }
+
+        let settle_js = r#"new Promise((resolve) => {
+  const flush = () => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+  if (document.readyState === "complete") {
+    flush();
+  } else {
+    window.addEventListener("load", flush, { once: true });
+    setTimeout(flush, 1000);
+  }
+})"#;
+        let _ = self
+            .send_command(
+                "Runtime.evaluate",
+                json!({
+                    "expression": settle_js,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                }),
+            )
+            .await;
+        Ok(())
     }
 
     async fn capture_png_with_compositor_pump(
@@ -465,16 +665,18 @@ impl CdpClient {
             () = tokio::time::sleep(SCREENSHOT_COMPOSITOR_PUMP_DELAY) => {}
         }
 
-        let _ = self
-            .send_command(
-                "HeadlessExperimental.beginFrame",
-                json!({
-                    "frameTimeTicks": pump_tick_ms,
-                    "interval": FRAME_INTERVAL_MS,
-                    "noDisplayUpdates": false,
-                }),
-            )
-            .await;
+        if self.begin_frame_support.load(Ordering::SeqCst) != BEGIN_FRAME_UNSUPPORTED {
+            let _ = self
+                .send_command(
+                    "HeadlessExperimental.beginFrame",
+                    json!({
+                        "frameTimeTicks": pump_tick_ms,
+                        "interval": FRAME_INTERVAL_MS,
+                        "noDisplayUpdates": false,
+                    }),
+                )
+                .await;
+        }
 
         match tokio::time::timeout(self.command_timeout, rx).await {
             Ok(res) => map_oneshot_result("Page.captureScreenshot", res),
@@ -521,8 +723,14 @@ fn handle_cdp_event(
     interceptor: &Arc<Mutex<InterceptorState>>,
     outbound_tx: &mpsc::UnboundedSender<Message>,
     next_id: &Arc<AtomicU64>,
+    load_events: &Arc<AtomicU64>,
+    load_notify: &Arc<Notify>,
 ) {
     match method {
+        "Page.loadEventFired" => {
+            load_events.fetch_add(1, Ordering::SeqCst);
+            load_notify.notify_waiters();
+        }
         "Fetch.requestPaused" => {
             let Some(request_id) = params.get("requestId").and_then(Value::as_str) else {
                 return;
@@ -533,14 +741,33 @@ fn handle_cdp_event(
                 .and_then(Value::as_str)
                 .or_else(|| params.get("url").and_then(Value::as_str))
                 .unwrap_or_default();
+            let req_method = params
+                .get("request")
+                .and_then(|r| r.get("method"))
+                .and_then(Value::as_str)
+                .unwrap_or("GET");
+            let resource_type = params.get("resourceType").and_then(Value::as_str);
 
-            let action_cmd = {
+            let decision = {
                 let mut state = interceptor.lock().unwrap_or_else(|e| e.into_inner());
-                decide_fetch_action(request_id, url, &mut state, next_id)
+                decide_fetch_action(request_id, req_method, url, resource_type, &mut state, next_id)
             };
 
-            if let Ok(raw) = serde_json::to_string(&action_cmd) {
-                let _ = outbound_tx.send(Message::Text(raw.into()));
+            match decision {
+                FetchDecision::Immediate(cmd) => {
+                    if let Ok(raw) = serde_json::to_string(&cmd) {
+                        let _ = outbound_tx.send(Message::Text(raw.into()));
+                    }
+                }
+                FetchDecision::Paced { delay_ms, payload } => {
+                    if let Ok(raw) = serde_json::to_string(&payload) {
+                        let tx = outbound_tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                            let _ = tx.send(Message::Text(raw.into()));
+                        });
+                    }
+                }
             }
         }
         "Runtime.exceptionThrown" => {
@@ -565,17 +792,19 @@ fn handle_cdp_event(
 
 fn decide_fetch_action(
     request_id: &str,
+    req_method: &str,
     url: &str,
+    resource_type: Option<&str>,
     state: &mut InterceptorState,
     next_id: &AtomicU64,
-) -> Value {
+) -> FetchDecision {
     let id = next_id.fetch_add(1, Ordering::SeqCst);
     let (path, path_and_query) = extract_path_and_query(url);
 
     // 1. Immediately fulfill `/favicon.ico` with 204 empty body so pending favicon
     //    requests never stall deterministic virtual time.
-    if path == "/favicon.ico" {
-        return json!({
+    if path.eq_ignore_ascii_case("/favicon.ico") {
+        return FetchDecision::Immediate(json!({
             "id": id,
             "method": "Fetch.fulfillRequest",
             "params": {
@@ -584,10 +813,40 @@ fn decide_fetch_action(
                 "responseHeaders": [],
                 "body": ""
             }
-        });
+        }));
     }
 
-    // 2. Check recorded L7 stub map (exact URL, fragment-stripped URL, or target-origin path).
+    // 2. Check Mode-5 two-lane OrderedNetworkReplayer when active.
+    if let Some(replayer) = &mut state.ordered_replayer {
+        if let NetworkReplayMatch::Matched(sched) =
+            replayer.dequeue_matching(req_method, url, resource_type)
+        {
+            state.network_responses_replayed += 1;
+            let encoded_body = BASE64_STANDARD.encode(sched.body_utf8.as_bytes());
+            let cmd = json!({
+                "id": id,
+                "method": "Fetch.fulfillRequest",
+                "params": {
+                    "requestId": request_id,
+                    "responseCode": sched.status,
+                    "responseHeaders": [
+                        { "name": "content-type", "value": sched.content_type },
+                        { "name": "access-control-allow-origin", "value": "*" }
+                    ],
+                    "body": encoded_body
+                }
+            });
+            if sched.pacing_delay_ms > 0 {
+                return FetchDecision::Paced {
+                    delay_ms: sched.pacing_delay_ms,
+                    payload: cmd,
+                };
+            }
+            return FetchDecision::Immediate(cmd);
+        }
+    }
+
+    // 3. Check recorded L7 stub map (exact URL, fragment-stripped URL, or target-origin path).
     let url_no_frag = url.split('#').next().unwrap_or(url);
     let is_target_origin = is_allowed_target_url(url, state.allowed_origin.as_deref());
 
@@ -615,7 +874,7 @@ fn decide_fetch_action(
             "text/plain; charset=utf-8"
         };
         let encoded_body = BASE64_STANDARD.encode(body_utf8.as_bytes());
-        return json!({
+        return FetchDecision::Immediate(json!({
             "id": id,
             "method": "Fetch.fulfillRequest",
             "params": {
@@ -627,30 +886,30 @@ fn decide_fetch_action(
                 ],
                 "body": encoded_body
             }
-        });
+        }));
     }
 
-    // 3. Continue target-origin / inline document requests.
+    // 4. Continue target-origin / inline document requests.
     if is_target_origin {
-        return json!({
+        return FetchDecision::Immediate(json!({
             "id": id,
             "method": "Fetch.continueRequest",
             "params": {
                 "requestId": request_id
             }
-        });
+        }));
     }
 
-    // 4. Block unrecorded external third-party egress and count the violation.
+    // 5. Block unrecorded external third-party egress and count the violation.
     state.unmatched_network_requests += 1;
-    json!({
+    FetchDecision::Immediate(json!({
         "id": id,
         "method": "Fetch.failRequest",
         "params": {
             "requestId": request_id,
             "errorReason": "BlockedByClient"
         }
-    })
+    }))
 }
 
 fn is_allowed_target_url(url: &str, allowed_origin: Option<&str>) -> bool {
@@ -670,7 +929,7 @@ fn normalize_origin_str(raw: &str) -> String {
     extract_origin(raw).unwrap_or_else(|| raw.trim_end_matches('/').to_ascii_lowercase())
 }
 
-fn extract_origin(url: &str) -> Option<String> {
+pub(crate) fn extract_origin(url: &str) -> Option<String> {
     let scheme_sep = url.find("://")?;
     let scheme = url[..scheme_sep].to_ascii_lowercase();
     let rest = &url[scheme_sep + 3..];
@@ -682,7 +941,7 @@ fn extract_origin(url: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
-fn extract_path_and_query(url: &str) -> (String, String) {
+pub(crate) fn extract_path_and_query(url: &str) -> (String, String) {
     let no_frag = url.split('#').next().unwrap_or(url);
     if let Some(scheme_sep) = no_frag.find("://") {
         let rest = &no_frag[scheme_sep + 3..];
@@ -706,7 +965,7 @@ fn extract_path_and_query(url: &str) -> (String, String) {
     (no_frag.to_string(), no_frag.to_string())
 }
 
-fn join_base_and_route(base_url: &str, route: &str) -> String {
+pub(crate) fn join_base_and_route(base_url: &str, route: &str) -> String {
     let trimmed_base = base_url.trim_end_matches('/');
     if route.is_empty() || route == "/" {
         format!("{trimmed_base}/")
