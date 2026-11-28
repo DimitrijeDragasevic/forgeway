@@ -95,7 +95,7 @@ results_consistent() { # DIR: every subject in it was accepted at one commit wit
 full() {
   CASE=$1; local want=$2; shift 2
   local vars=(); while [ "$1" != -- ]; do vars+=("$1"); shift; done; shift
-  rm -rf "$FP/stub"; mkdir -p "$FP/stub"
+  rm -rf "$FP/stub" "$FP/tmp"/mf-database-fork-samples.*; mkdir -p "$FP/stub"
   env MF_STUB_DIR="$FP/stub" TMPDIR="$FP/tmp" PATH="$HERE/test-host/bin:$PATH" ${vars[@]+"${vars[@]}"} \
     /bin/bash "$REPO/run.sh" "$@" > "$FP/$CASE.out" 2>&1
   RC=$?
@@ -108,6 +108,11 @@ has() { grep -q -- "$1" "$FP/$CASE.out" && ok "$CASE${2:+: $2}" || bad "$CASE: n
 vm_untouched() { ! grep -qE '^(create|start|shell)' "$FP/stub/limactl-calls.txt" 2>/dev/null && ok "$CASE: refused before the VM was created, started or used" || bad "$CASE: the VM was touched"; }
 last_rejected() { ls -d "$REPO"/rejected/*-"$1" 2>/dev/null | tail -1; }
 sentinel() { [ "$(cat "$RES/pgbench-1gb/sentinel" 2>/dev/null)" = "accepted before the test" ] && ok "$CASE: accepted results left in place" || bad "$CASE: accepted results changed"; }
+# a VM found running, as a benchmark in it needs: only read in (the listings and pgrep), never started, stopped or
+# changed (no sudo, mask, snap, apt, dpkg, ntp or docker command, no copy)
+only_read() { local w; w=$(grep -vE '^(--version|disk ls|list |shell mf-database-fork -- pgrep -f mf/bench)' "$FP/stub/limactl-calls.txt")
+  [ -z "$w" ] && ok "$CASE: the VM was only read, not started, stopped or changed" || bad "$CASE: calls that change or stop the VM: $(printf '%s' "$w" | tr '\n' ';')"; }
+no_samples_left() { ls "$FP/tmp"/mf-database-fork-samples.* >/dev/null 2>&1 && bad "$CASE: a samples file was left in TMPDIR" || ok "$CASE: no samples file left in TMPDIR"; }
 
 full refuse-battery 4 "MF_STUB_POWER=Battery Power" -- --sizes 1gb --no-dump && { has "refusing a full run: the host draws from 'Battery Power'"; vm_untouched; }
 touch "$REPO/guest/uncommitted.py"
@@ -142,14 +147,22 @@ full refuse-snap-hold-near 4 "MF_STUB_SNAP_HOLD=$(date -u -v+1y +%Y-%m-%dT%H:%M:
   { has "refusing to run: snap refreshes could not be held in the VM" "a hold that ends within 10 years refuses"; nothing_measured; }
 full accept-snap-hold-far 0 "MF_STUB_SNAP_HOLD=$(date -v+11y +%Y-%m-%dT%H:%M:%S.123456789%z | sed -E 's/([0-9]{2})$/:\1/')" -- --sizes 1gb --no-dump &&
   has "accepted: " "a hold that ends 11 years ahead (with fractions and an offset) is accepted"
-full refuse-bench-running-at-start 4 MF_STUB_BENCH_ALIVE_AT_START=1 -- --sizes 1gb --no-dump &&
-  { has "refusing to run: a benchmark is already running in mf-database-fork"; nothing_measured; sentinel; }
+full refuse-bench-running-at-start 4 MF_STUB_VM_RUNNING=1 MF_STUB_BENCH_ALIVE_AT_START=1 -- --sizes 1gb --no-dump &&
+  { has "refusing to run: a benchmark is already running in mf-database-fork"; nothing_measured; sentinel; only_read; }
+# pgrep's answer lost (exit 255, as from ssh): a benchmark that cannot be ruled out counts as running
+full refuse-bench-unreadable-at-start 4 MF_STUB_VM_RUNNING=1 MF_STUB_BENCH_UNREADABLE=1 -- --sizes 1gb --no-dump &&
+  { has "refusing to run: a benchmark is already running in mf-database-fork, or that could not be read"; nothing_measured; only_read; }
+# a VM this run started is stopped again after the refusal, as it was found
+full refuse-bench-unreadable-vm-was-stopped 4 MF_STUB_BENCH_UNREADABLE=1 -- --sizes 1gb --no-dump &&
+  { has "the VM is left as it was"; nothing_measured
+    [ "$(grep -cE '^(start|stop) ' "$FP/stub/limactl-calls.txt")" = 2 ] && ! grep -q 'sudo' "$FP/stub/limactl-calls.txt" &&
+      ok "$CASE: started and stopped again, nothing changed in it" || bad "$CASE: $(grep -E '^(start|stop) |sudo' "$FP/stub/limactl-calls.txt" | tr '\n' ';')"; }
 full refuse-left-after-clean 4 "MF_STUB_LEFT=1 container(s)" -- --sizes "1gb 10gb" --no-dump &&
-  { has "refusing to run pgbench-1gb: still there after the clean: 1 container(s)"; sentinel
+  { has "refusing to run pgbench-1gb: still there after the clean: 1 container(s)"; sentinel; no_samples_left
     [ ! -e "$FP/stub/home/mf-out/pgbench-1gb" ] && ! grep -q "== pgbench-10gb" "$FP/$CASE.out" &&
       ok "$CASE: nothing was measured and no further subject ran" || bad "$CASE: a guest run was started"; }
 full refuse-apt-running-at-start 4 MF_STUB_PKG_PROC=unattended-upgr -- --sizes "1gb 10gb" --no-dump &&
-  { has "refusing to run pgbench-1gb: an apt or dpkg process is running at the start: unattended-upgr"; sentinel
+  { has "refusing to run pgbench-1gb: an apt or dpkg process is running at the start: unattended-upgr"; sentinel; no_samples_left
     [ ! -e "$FP/stub/home/mf-out/pgbench-1gb" ] && ! grep -q "== pgbench-10gb" "$FP/$CASE.out" &&
       ok "$CASE: nothing was measured and no further subject ran" || bad "$CASE: a guest run was started"; }
 full reject-guest-system-changed 3 "MF_STUB_SYS_CHANGE=the guest rebooted during the run (boot id changed)" -- --sizes 1gb --no-dump &&
@@ -187,7 +200,10 @@ full reject-deadline-bench-immortal 4 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=300 M
   { has "REJECTED (the deadline of 1 s passed; a benchmark process still ran in the guest after INT, TERM and KILL, or that could not be read)"
     has "refusing to run pgbench-10gb: a benchmark is still running in mf-database-fork" "the next subject is refused while a benchmark runs"
     [ ! -e "$FP/stub/home/mf-out/pgbench-10gb" ] && [ ! -e "$(last_rejected pgbench-1gb)/sys-end.json" ] &&
-      ok "$CASE: no end snapshot taken and the next subject not started" || bad "$CASE: an end snapshot or the next subject"; sentinel; }
+      ok "$CASE: no end snapshot taken and the next subject not started" || bad "$CASE: an end snapshot or the next subject"; sentinel
+    ! grep -qE '^stop ' "$FP/stub/limactl-calls.txt" && [ "$(tail -1 "$FP/stub/limactl-calls.txt")" = "shell mf-database-fork -- pgrep -f mf/bench\.py" ] &&
+      ok "$CASE: the VM is left running under the benchmark, nothing done after the refusal" || bad "$CASE: after the refusal: $(tail -2 "$FP/stub/limactl-calls.txt" | tr '\n' ';')"
+    no_samples_left; }
 full reject-copy-out-failed 3 MF_STUB_COPY=fail -- --sizes 1gb --no-dump && { has "REJECTED (the copy out of the VM failed (exit 1))"; sentinel; }
 full reject-copy-out-partial 3 MF_STUB_COPY=partial -- --sizes 1gb --no-dump &&
   { has "REJECTED (the files that arrived differ from the guest's (6 written, 5 arrived, 1 differ))"; sentinel; }

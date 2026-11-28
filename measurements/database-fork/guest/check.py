@@ -188,6 +188,15 @@ def oom_notes(rows):
             for r in rows if r["experiment"] == "run" and r["metric"] == "oom_kill"]
 
 
+def stack_notes(rows):
+    """One line per series whose memory limit excused a restart of a Neon stack service (neon.py check_stack): the
+    count and the services."""
+    return [f"{r['method']} {r['experiment']} rep {r['rep']}: {r['value']} stack service restart(s) excused as part of "
+            f"the series' memory limit (an oom-kill named the container): "
+            f"{r['note'][len('services '):].partition(':')[0] if r['note'].startswith('services ') else 'service not named'}"
+            for r in rows if r["metric"] == "stack_restarts"]
+
+
 def read(path):
     with open(path) as f:
         return list(csv.DictReader(f))
@@ -332,6 +341,10 @@ def selftest():
             setv({"method": "snap", "experiment": "series_fan_running", "metric": "forks_made"},
                  note="limit: memory: the kernel killed 1 process(es) (oom-kill), found at the verify of fork 2 with 3 "
                       "forks running")),
+        "a stack service restart excused by its series' oom-kill is a run condition, not a failure": mutated(
+            append(method="neon", experiment="series_fan_running", metric="stack_restarts", value="1", unit="count",
+                   note="services pageserver: container mfneon-pageserver-1 restarted during the run (started pid 1, "
+                        "then pid 2); part of this series' memory limit (an oom-kill of the series named the container)")),
     }
     ok = True
     for name, rows in must_fail.items():
@@ -351,6 +364,13 @@ def selftest():
                        "snap series_fan_running rep 1, found at the verify of fork 2 with 3 forks running"]
     print(f"{'ok  ' if good_oom else 'MISS'} an oom-kill is printed as a note with the series it stopped: {oom}")
     ok &= good_oom
+    stack = stack_notes(must_pass["a stack service restart excused by its series' oom-kill is a run condition, not a "
+                                  "failure"])
+    good_stack = stack == ["neon series_fan_running rep 1: 1 stack service restart(s) excused as part of the series' "
+                           "memory limit (an oom-kill named the container): pageserver"]
+    print(f"{'ok  ' if good_stack else 'MISS'} an excused stack restart is printed as a note with its count and service: "
+          f"{stack}")
+    ok &= good_stack
     outcomes = {   # (answered, fork made, error): outcome under load
         "an answer": ((True, True, None), "answered"),
         "PostgreSQL's refusal, no fork made": ((False, False, refusal), "refused"),
@@ -376,7 +396,7 @@ def main():
     bad = check(rows, min_n, neon="--no-neon" not in args)
     for b in bad:
         print("CHECK FAILED:", b)
-    for k in kept_stops(rows) + oom_notes(rows):
+    for k in kept_stops(rows) + oom_notes(rows) + stack_notes(rows):
         print("NOTE:", k)
     if not bad:
         print("all checks passed")

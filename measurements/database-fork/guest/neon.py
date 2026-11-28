@@ -473,18 +473,30 @@ class NeonEnv:
             raise C.Stop("neon: docker could not list the stack's containers")
         return {n: t for n, t in got.items() if n.startswith(PROJECT + "-")}
 
-    def check_stack(self, b, stack, where, mode=None, rep=None, oom=None):
-        """The stack now, after comparing it with `stack`. A service that restarted while the series just run recorded
-        an oom-kill (oom: its OomGuard's "limit: memory: ..." stop) was killed by that memory limit: the restart is
-        recorded on the series (stack_restarts) and the run goes on. Any other restart, and a service gone, stops
-        the run (README.md "Guest system")."""
+    def check_stack(self, b, stack, where, mode=None, rep=None, oom=None, since=None):
+        """The stack now, after comparing it with `stack`. A service that restarted in the series just run, while its
+        memory limit found an oom-kill (oom: its OomGuard's "limit: memory: ..." stop) and an oom-kill since the
+        series started (`since`) named that service's own container (its task_memcg), was killed by that limit: the
+        restart is recorded on the series (stack_restarts) and the run goes on. Any other restart (one whose
+        container no oom-kill named, or whose container id could not be read), and a service gone, stops the run
+        (README.md "Guest system")."""
         now = self.stack()
         changed = sysguard.compare_containers(stack, now)
-        if changed and (oom is None or any(n not in now for n in stack)):
+        if not changed:
+            return now
+        restarted = sorted(n for n in stack if n in now and now[n] != stack[n])
+        untied = restarted
+        if oom is not None and since is not None and len(restarted) == len(changed):
+            ids, killed = sysguard.container_ids(), C.oom_container_ids(since)
+            untied = [n for n in restarted if ids is None or ids.get(n) not in killed]
+            if untied:
+                changed.append(f"no oom-kill of this series named the container of {', '.join(untied)}")
+        if untied or len(restarted) != len(changed):
             raise C.Stop(f"neon stack, {where}: " + "; ".join(changed))
-        if changed:
-            b.rec("neon", f"series_{mode}", rep, "stack_restarts", len(changed), "count",
-                  "; ".join(changed) + "; part of this series' memory limit (an oom-kill was found in it)")
+        services = ", ".join(service(n) for n in restarted)
+        b.rec("neon", f"series_{mode}", rep, "stack_restarts", len(restarted), "count",
+              f"services {services}: " + "; ".join(changed)
+              + "; part of this series' memory limit (an oom-kill of the series named the container)")
         return now
 
     def run_subject(self, b):
@@ -519,10 +531,16 @@ class NeonEnv:
             for r in range(1, R + 1):
                 for mode in ("fan_running", "fan_stopped", "chain")[r % 3:] + ("fan_running", "fan_stopped", "chain")[:r % 3]:
                     log(f"{b.subject}: neon series {mode} {r}/{R}")
+                    since = time.time()
                     oom = self.series(b, mode, r)
-                    stack = self.check_stack(b, stack, f"after series {mode} rep {r}", mode, r, oom)
+                    stack = self.check_stack(b, stack, f"after series {mode} rep {r}", mode, r, oom, since)
         finally:
             self.down()
+
+
+def service(container):
+    """The compose service of a stack container (mfneon-pageserver-1: pageserver)."""
+    return container[len(PROJECT) + 1:].rsplit("-", 1)[0]
 
 
 def _rows(b):

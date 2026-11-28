@@ -731,6 +731,36 @@ def oom_kills(since):
     return kills
 
 
+# the kernel's first line of each kill names the memory cgroup of the killed task; a container's is docker-<id>.scope
+# (systemd's cgroup driver) or /docker/<id> (cgroupfs), or a cgroup below it
+OOM_MEMCG_RE = re.compile(r"oom-kill:.*\btask_memcg=([^,\s]*)")
+CONTAINER_MEMCG_RE = re.compile(r"docker[-/]([0-9a-f]{64})(?![0-9a-f])")
+
+
+def oom_kill_containers(text, since):
+    """From kernel log text: the id of each container whose task an oom-kill from `since` on killed. A kill whose
+    line names no container's memory cgroup (the host's, or no task_memcg at all) adds none."""
+    ids = set()
+    for line in text.splitlines():
+        m = OOM_MEMCG_RE.search(line)
+        if not m:
+            continue
+        try:
+            if datetime.datetime.fromisoformat(line.split()[0]).timestamp() < since:
+                continue
+        except ValueError:
+            pass
+        c = CONTAINER_MEMCG_RE.search(m.group(1))
+        if c:
+            ids.add(c.group(1))
+    return ids
+
+
+def oom_container_ids(since):
+    """The ids of the containers an oom-kill hit since `since` (seconds since the epoch)."""
+    return oom_kill_containers(kernel_log(since), since)
+
+
 # ---------------------------------------------------------------- pgbench
 def pgbench(t, args, logfile, timeout=None):
     """Run pgbench against a target; returns (tps or None, output text)."""

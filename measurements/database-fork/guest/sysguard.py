@@ -10,14 +10,17 @@ snap refreshes; this module proves, per subject, that nothing of the kind happen
                             there is one
   sysguard.py compare A B   the reasons snapshot B (end) differs from A (start), one per line; exit 1 when there is one
 
-A snapshot holds the boot id, the sha256 of /var/lib/dpkg/status, the state, start time and invocation id of each
-systemd unit in UNITS, APT_SERVICES and each postgresql* unit, the size and modification time of the apt, dpkg and
-unattended-upgrades logs and of the apt periodic stamps, a hash of the installed snaps, the start time of each
-postgres server (a postgres process whose parent is not postgres), the start time of each running container, and the
-apt and dpkg processes running (not the unattended-upgrade-shutdown helper). A value that could not be read is None,
-and start and compare name it as a reason: a guard that cannot see is not a pass. A run starts only from a snapshot
-with every value read, no apt or dpkg process, no postgres server and no container (start_problems): run.sh runs
-clean first, so what is still there was not left by a run and would change under it.
+A snapshot holds the time it was taken, the boot id, the sha256 of /var/lib/dpkg/status, the state, start time and
+invocation id of each systemd unit in UNITS, APT_SERVICES and each postgresql* unit, the size and modification time of
+the apt, dpkg and unattended-upgrades logs and of the apt periodic stamps, a hash of the installed snaps, the start
+time of each postgres server (a postgres process whose parent is not postgres), the start of each running container,
+and the apt and dpkg processes running (not the unattended-upgrade-shutdown helper). A value that could not be read is
+None, and start and compare name it as a reason: a guard that cannot see is not a pass. A run starts only from a
+snapshot with every value read, no apt or dpkg process, no postgres server and no container (start_problems): run.sh
+runs clean first, so what is still there was not left by a run and would change under it, and the run's own servers
+and containers are not compared at its end. compare also counts the journal lines of APT_JOURNAL_UNITS since the
+start snapshot was taken: a oneshot service that ran and was unloaded again leaves no trace in its unit state, but its
+lines stay in the journal.
 Standard library only: run.sh runs it before and after the guest's own code."""
 import hashlib
 import json
@@ -31,6 +34,9 @@ import time
 UNITS = ("containerd.service", "docker.service", "postgresql.service", "systemd-journald.service")
 # the services apt-daily.timer and apt-daily-upgrade.timer start: a new invocation id means one ran
 APT_SERVICES = ("apt-daily.service", "apt-daily-upgrade.service")
+# the units whose journal lines since the start mean an apt job ran (unattended-upgrades.service runs the shutdown
+# helper, which writes a line only when it starts or at a shutdown)
+APT_JOURNAL_UNITS = APT_SERVICES + ("unattended-upgrades.service",)
 PKG_PROCS = {"apt", "apt-get", "aptitude", "apt-helper", "dpkg", "dpkg-deb", "unattended-upgr", "apt.systemd.dai",
              "needrestart"}
 # unattended-upgrades.service starts this helper, under the process name unattended-upgr too, and it waits for a
@@ -111,10 +117,13 @@ def _containers(run, read):
     if not ids:
         return {}
     out = {}
-    for line in run(["docker", "inspect", "-f", "{{.Name}} {{.State.Pid}} {{.RestartCount}}", *ids]).splitlines():
+    for line in run(["docker", "inspect", "-f", "{{.Name}} {{.State.Status}} {{.State.Pid}} {{.RestartCount}}",
+                     *ids]).splitlines():
         if line:
-            name, pid, restarts = line.split()
-            out[name.lstrip("/")] = f"pid {pid} started {_stat(read, pid)[2]}, restarts {restarts}"
+            name, status, pid, restarts = line.split()
+            # between a crash and its restart (restart: always) docker has no process for it: pid 0
+            out[name.lstrip("/")] = (f"restarting, restarts {restarts}" if status == "restarting" else
+                                     f"pid {pid} started {_stat(read, pid)[2]}, restarts {restarts}")
     return out
 
 
@@ -148,8 +157,34 @@ def containers(run=_run, read=_read):
         return None
 
 
-def snapshot(read=_read, run=_run, pids=_pids, sha256=_sha256, which=shutil.which):
-    s = {}
+def container_ids(run=_run):
+    """Name -> full id of each running container (an oom-kill's task_memcg names the id); None when docker could not
+    be asked."""
+    try:
+        ids = run(["docker", "ps", "-q", "--no-trunc"]).split()
+        if not ids:
+            return {}
+        return {name.lstrip("/"): cid for name, cid in
+                (line.split() for line in run(["docker", "inspect", "-f", "{{.Name}} {{.Id}}", *ids]).splitlines() if line)}
+    except Exception:
+        return None
+
+
+def apt_journal_lines(since, run=_run):
+    """The number of journal lines APT_JOURNAL_UNITS wrote from `since` (whole seconds since the epoch, the start
+    snapshot's time) on; None when the journal could not be read or there is no start time. Read as root."""
+    if not isinstance(since, int):
+        return None
+    try:
+        out = run(["sudo", "-n", "journalctl", "-q", "--no-pager", "-o", "cat", f"--since=@{since}",
+                   *[a for u in APT_JOURNAL_UNITS for a in ("-u", u)]])
+    except Exception:
+        return None
+    return len([line for line in out.splitlines() if line.strip()])
+
+
+def snapshot(read=_read, run=_run, pids=_pids, sha256=_sha256, which=shutil.which, now=time.time):
+    s = {"time": int(now())}
 
     def take(key, fn):
         try:
@@ -193,6 +228,7 @@ def unreadable(a, b):
 
 
 def compare_containers(a, b):
+    """A line for each container in a that is gone or restarted in b (neon.py's check of its stack)."""
     out = []
     for name, started in sorted(a.items()):
         if name not in b:
@@ -202,9 +238,16 @@ def compare_containers(a, b):
     return out
 
 
-def compare(a, b):
-    """The reasons the guest system at the end (b) is not the one at the start (a); [] when it is the same."""
+def compare(a, b, journal):
+    """The reasons the guest system at the end (b) is not the one at the start (a); [] when it is the same. journal:
+    apt_journal_lines since the start (None when it could not be read). The postgres servers and containers are not
+    compared: the start has none (start_problems), and those at the end are the run's own."""
     out = unreadable(a, b)
+    if journal is None:
+        out.append("the journal of the apt services could not be read")
+    elif journal:
+        out.append(f"the apt services ({', '.join(APT_JOURNAL_UNITS)}) wrote {journal} journal line(s) during the "
+                   "run: one of them ran")
     bad = {key for key, _ in FIELDS if a.get(key) is None or b.get(key) is None}
     if "boot_id" not in bad and a["boot_id"] != b["boot_id"]:
         out.append("the guest rebooted during the run (boot id changed)")
@@ -238,14 +281,6 @@ def compare(a, b):
                 out.append(f"{p} changed during the run ({was}, then {now})")
     if "snaps" not in bad and a["snaps"] != b["snaps"]:
         out.append("the installed snaps changed during the run (a snap was refreshed, installed or removed)")
-    if "postgres" not in bad:
-        for pid, started in sorted(a["postgres"].items()):
-            if pid not in b["postgres"]:
-                out.append(f"postgres server pid {pid} running at the start is gone at the end")
-            elif b["postgres"][pid] != started:
-                out.append(f"postgres server pid {pid} restarted during the run (a new process with the same pid)")
-    if "containers" not in bad:
-        out += compare_containers(a["containers"], b["containers"])
     if "pkg_procs" not in bad and b["pkg_procs"]:
         out.append(f"an apt or dpkg process is running at the end: {', '.join(b['pkg_procs'])}")
     return out
@@ -329,7 +364,7 @@ def main(argv):
     elif len(argv) == 4 and argv[1] == "compare":
         a, b = _load(argv[2]), _load(argv[3])
         reasons = [f"the {end} snapshot could not be read" for end, s in (("start", a), ("end", b)) if s is None] \
-            or compare(a, b)
+            or compare(a, b, apt_journal_lines(a.get("time")))
     else:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2

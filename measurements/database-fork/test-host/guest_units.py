@@ -1114,6 +1114,28 @@ finally:
 report("the run records each kernel oom-kill since it began and their count, and fails when the kernel log cannot be read",
        got == [("oom_kill", "4242"), ("oom_kill", "4343"), ("oom_kills", "2"), ("failed", "1")], got)
 
+# the containers an oom-kill hit, from the kernel's oom-kill: line (its task_memcg; not the cpuset or oom_memcg, which
+# name the cgroup whose limit was hit), with systemd's cgroup driver and with cgroupfs; a kill of a task outside any
+# container, a line without task_memcg, and a kill before `since` add none
+def memcg_line(memcg, at, cpuset="/"):
+    t = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat(timespec="microseconds")
+    return (f"{t} vm kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset={cpuset},mems_allowed=0,"
+            + (f"oom_memcg={memcg},task_memcg={memcg}," if memcg else "") + "task=postgres,pid=4242,uid=999\n")
+
+
+try:
+    now_ = time.time()
+    ids_ = {x: x * 64 for x in "abcde"}
+    text = (memcg_line(f"/system.slice/docker-{ids_['a']}.scope", now_) + memcg_line(f"/docker/{ids_['b']}", now_)
+            + memcg_line("/user.slice/user-1000.slice/session-1.scope", now_, cpuset=f"docker-{ids_['c']}.scope")
+            + memcg_line(None, now_, cpuset=f"docker-{ids_['c']}.scope")
+            + memcg_line(f"/system.slice/docker-{ids_['d']}.scope", now_ - 5) + oom_line(4242, now_))
+    got = C.oom_kill_containers(text, now_ - 1)
+except Exception as ex:
+    got = f"raised {type(ex).__name__}: {ex}"
+report("an oom-kill names its container by task_memcg (docker-<id>.scope or /docker/<id>); a kill outside a container, "
+       "one without task_memcg and one before the series add none", got == {ids_["a"], ids_["b"]}, got)
+
 # summarize.py: the count, each kill with the series it stopped, and no pid among the series' figures
 out = io.StringIO()
 try:
@@ -1144,6 +1166,24 @@ report("the summary counts the run's oom-kills and marks each with the series it
                      "fan_running rep 1, found at the verify of fork 2 with 3 forks running"]
        and lines[3:4] == ["- 2026-11-27T01:02:00Z: process 4343 (postgres) killed; no series stopped by it"]
        and pid_figure is False, (lines, pid_figure))
+
+# summarize.py: an excused restart of a Neon stack service shows its count and service; none shows no such line
+out = io.StringIO()
+try:
+    with contextlib.redirect_stdout(out):
+        summarize.oom_kills([row("-", "run", "-", "oom_kills", 1),
+                             row("neon", "series_fan_running", 2, "stack_restarts", 2, "services pageserver, safekeeper1: "
+                                 "container mfneon-pageserver-1 restarted; part of this series' memory limit")])
+        mark = len(out.getvalue())
+        summarize.oom_kills([row("-", "run", "-", "oom_kills", 0)])
+    stack_lines, quiet = out.getvalue()[:mark].splitlines(), out.getvalue()[mark:]
+except Exception as ex:
+    stack_lines, quiet = [f"raised {type(ex).__name__}: {ex}"], ""
+report("the summary shows excused stack restarts with their count and services, and no such line without one",
+       stack_lines[2:5] == ["Neon stack service restarts excused as part of a series' memory limit: 2", "",
+                            "- neon series_fan_running rep 2: 2 stack service restart(s) excused as part of the series' "
+                            "memory limit (an oom-kill named the container): pageserver, safekeeper1"]
+       and "stack" not in quiet, (stack_lines, quiet))
 
 # Bench on an empty data disk (clean_data_disk leaves nothing on it): it makes the subject's base folder, the parent
 # that `btrfs subvolume create` needs for the golden copy. HOME points at a temporary folder, so that the logs folder
@@ -1212,70 +1252,77 @@ def mentions(*words):
     return lambda got: isinstance(got, list) and len(got) == 1 and all(w in got[0] for w in words)
 
 
+def compare(a, b, journal=0):
+    """sysguard.compare with the apt services' journal lines since the start (none unless a case says)."""
+    return G.compare(a, b, journal)
+
+
 if G is None:
     report("sysguard.py imports", False, guard_import)
 else:
-    guard_case("sysguard: the same state at start and end gives no reason", lambda: G.compare(snap(), snap()), [])
+    guard_case("sysguard: the same state at start and end gives no reason", lambda: compare(snap(), snap()), [])
     guard_case("sysguard: a changed boot id is named as a reboot",
-               lambda: G.compare(snap(), snap(boot_id="b2")), mentions("reboot", "boot id"))
+               lambda: compare(snap(), snap(boot_id="b2")), mentions("reboot", "boot id"))
     guard_case("sysguard: a changed dpkg status hash is named as a package change",
-               lambda: G.compare(snap(), snap(dpkg_status_sha256="d2")), mentions("dpkg status"))
+               lambda: compare(snap(), snap(dpkg_status_sha256="d2")), mentions("dpkg status"))
     guard_case("sysguard: a unit restarted (new start time and invocation) is named",
-               lambda: G.compare(snap(), changed("docker.service", InvocationID="i9",
+               lambda: compare(snap(), changed("docker.service", InvocationID="i9",
                                                  ActiveEnterTimestamp="Thu 2026-11-27 02:00:00 UTC")),
                mentions("docker.service", "restarted"))
     guard_case("sysguard: a unit restarted with only its invocation id changed is named",
-               lambda: G.compare(snap(), changed("containerd.service", InvocationID="i9")),
+               lambda: compare(snap(), changed("containerd.service", InvocationID="i9")),
                mentions("containerd.service", "restarted"))
     guard_case("sysguard: a unit that stopped is named",
-               lambda: G.compare(snap(), changed("docker.service", ActiveState="inactive")),
+               lambda: compare(snap(), changed("docker.service", ActiveState="inactive")),
                mentions("docker.service", "inactive"))
     guard_case("sysguard: a unit that appeared during the run is named",
-               lambda: G.compare(snap(), snap(units={**snap()["units"], "postgresql@18-main.service": {
+               lambda: compare(snap(), snap(units={**snap()["units"], "postgresql@18-main.service": {
                    "ActiveState": "active", "ActiveEnterTimestamp": "x", "InvocationID": "i5"}})),
                mentions("postgresql@18-main.service"))
-    guard_case("sysguard: a postgres server running at the start that restarted is named",
-               lambda: G.compare(snap(), snap(postgres={"700": "9000"})), mentions("postgres", "700"))
-    guard_case("sysguard: a postgres server running at the start that is gone at the end is named",
-               lambda: G.compare(snap(), snap(postgres={})), mentions("postgres", "700"))
-    guard_case("sysguard: a postgres server started by the run itself is not a change",
-               lambda: G.compare(snap(), snap(postgres={"700": "5000", "800": "7000"})), [])
-    guard_case("sysguard: a container running at both ends with a new start time is named",
-               lambda: G.compare(snap(), snap(containers={"mfneon-pageserver-1": "2026-11-27T02:00:00Z"})),
-               mentions("mfneon-pageserver-1", "restarted"))
-    guard_case("sysguard: a container running at the start and gone at the end is named",
-               lambda: G.compare(snap(), snap(containers={})), mentions("mfneon-pageserver-1"))
     guard_case("sysguard: a field that could not be read at either end is a reason, never a pass",
-               lambda: (G.compare(snap(), snap(dpkg_status_sha256=None)), G.compare(snap(boot_id=None), snap()),
-                        G.compare(snap(units=None), snap())),
+               lambda: (compare(snap(), snap(dpkg_status_sha256=None)), compare(snap(boot_id=None), snap()),
+                        compare(snap(units=None), snap())),
                lambda got: isinstance(got, tuple) and all(len(r) == 1 and "could not be read" in r[0] for r in got))
     guard_case("sysguard: several changes are all named",
-               lambda: len(G.compare(snap(), snap(boot_id="b2", dpkg_status_sha256="d2"))), 2)
+               lambda: len(compare(snap(), snap(boot_id="b2", dpkg_status_sha256="d2"))), 2)
     guard_case("sysguard: an apt or dpkg log that grew during the run is named",
-               lambda: G.compare(snap(), apt_file("/var/log/dpkg.log", "4800 2026-11-27 02:00:00.000000000 +0000")),
+               lambda: compare(snap(), apt_file("/var/log/dpkg.log", "4800 2026-11-27 02:00:00.000000000 +0000")),
                mentions("/var/log/dpkg.log", "changed"))
     guard_case("sysguard: an apt periodic stamp touched during the run is named",
-               lambda: G.compare(snap(), apt_file("/var/lib/apt/periodic/upgrade-stamp",
+               lambda: compare(snap(), apt_file("/var/lib/apt/periodic/upgrade-stamp",
                                                   "0 2026-11-27 06:00:00.000000000 +0000")),
                mentions("upgrade-stamp", "changed"))
     guard_case("sysguard: an apt log that appeared during the run is named",
-               lambda: G.compare(snap(), apt_file("/var/log/apt/term.log", "300 2026-11-27 02:00:00.000000000 +0000")),
+               lambda: compare(snap(), apt_file("/var/log/apt/term.log", "300 2026-11-27 02:00:00.000000000 +0000")),
                mentions("/var/log/apt/term.log", "absent"))
     guard_case("sysguard: a log rotated away or emptied and not written since is no change; one written since is",
-               lambda: (G.compare(snap(), apt_file("/var/log/dpkg.log", "absent")),
-                        G.compare(snap(), apt_file("/var/log/apt/history.log",
+               lambda: (compare(snap(), apt_file("/var/log/dpkg.log", "absent")),
+                        compare(snap(), apt_file("/var/log/apt/history.log",
                                                    "0 2026-11-27 02:00:00.000000000 +0000")),
-                        G.compare(snap(), apt_file("/var/log/apt/history.log",
+                        compare(snap(), apt_file("/var/log/apt/history.log",
                                                    "120 2026-11-27 02:00:00.000000000 +0000"))),
                lambda got: got[0] == [] and got[1] == [] and mentions("/var/log/apt/history.log")(got[2]))
-    guard_case("sysguard: apt-daily.service started during the run (a new invocation id) is named",
-               lambda: G.compare(snap(units={**snap()["units"], "apt-daily.service": {
-                   "ActiveState": "inactive", "ActiveEnterTimestamp": "", "InvocationID": ""}}),
-                   snap(units={**snap()["units"], "apt-daily.service": {
-                       "ActiveState": "inactive", "ActiveEnterTimestamp": "@1795000000", "InvocationID": "i7"}})),
-               mentions("apt-daily.service", "ran during the run"))
+    # apt-daily.service is a oneshot: once its run ends it is inactive again. While systemd keeps it loaded, its
+    # invocation id and start time (systemctl show --timestamp=unix) are the run's; once systemd unloads it, they read
+    # empty again, as before it ran, and only the journal keeps its lines
+    never_ran = {"ActiveState": "inactive", "ActiveEnterTimestamp": "", "InvocationID": ""}
+    guard_case("sysguard: apt-daily.service that ran during the run and is still loaded at the end (its invocation id "
+               "and start time) is named",
+               lambda: compare(snap(units={**snap()["units"], "apt-daily.service": never_ran}),
+                               snap(units={**snap()["units"], "apt-daily.service": {
+                                   "ActiveState": "inactive", "ActiveEnterTimestamp": "@1795000000",
+                                   "InvocationID": "0f3c2a9d8e7b4c1a9f6e5d4c3b2a1908"}}), journal=4),
+               lambda got: len(got) == 2 and any("apt-daily.service" in r and "ran during the run" in r for r in got)
+               and any("journal" in r and "4" in r for r in got))
+    guard_case("sysguard: an apt service that ran and was unloaded again (the same unit state at both ends) is named by "
+               "its journal lines since the start",
+               lambda: compare(snap(units={**snap()["units"], "apt-daily.service": never_ran}),
+                               snap(units={**snap()["units"], "apt-daily.service": never_ran}), journal=3),
+               mentions("apt services", "3 journal line"))
+    guard_case("sysguard: a journal of the apt services that could not be read is a reason, never a pass",
+               lambda: compare(snap(), snap(), journal=None), mentions("journal", "could not be read"))
     guard_case("sysguard: a snap refreshed during the run is named",
-               lambda: G.compare(snap(), snap(snaps="s2")), mentions("snaps"))
+               lambda: compare(snap(), snap(snaps="s2")), mentions("snaps"))
     guard_case("sysguard: an apt or dpkg process at the start is named; none is no reason",
                lambda: (G.start_problems(quiet(pkg_procs=["unattended-upgr", "dpkg"])), G.start_problems(quiet())),
                lambda got: len(got[0]) == 1 and "unattended-upgr" in got[0][0] and "dpkg" in got[0][0]
@@ -1347,7 +1394,9 @@ else:
         if cmd[:2] == ["docker", "ps"]:
             return "c1\n"
         if cmd[:2] == ["docker", "inspect"]:
-            return "/mfneon-pageserver-1 4242 0\n"
+            fields = {"{{.Name}}": "/mfneon-pageserver-1", "{{.State.Status}}": "running", "{{.State.Pid}}": "4242",
+                      "{{.RestartCount}}": "0"}
+            return " ".join(fields[f] for f in cmd[3].split()) + "\n"
         if cmd[:4] == ["sudo", "-n", "sh", "-c"] and cmd[4] == G.STAT_SH and cmd[5] == "sh":
             return "".join(f"{p} absent\n" if "unattended" in p else f"{p} 10 2026-11-27 01:00:00.000000000 +0000\n"
                            for p in [*cmd[6:], "/var/lib/apt/periodic/update-success-stamp"])
@@ -1358,18 +1407,22 @@ else:
     def fake_hash(path):
         return "h-" + path
 
+    def failing_run(cmd):
+        raise OSError(cmd)
+
     def has_snap(name):
         return "/usr/bin/snap" if name == "snap" else None
 
     def taken():
-        s = G.snapshot(read=fake_read, run=fake_run, pids=lambda: list(proc), sha256=fake_hash, which=has_snap)
-        return (s["boot_id"], s["dpkg_status_sha256"], sorted(s["units"]),
+        s = G.snapshot(read=fake_read, run=fake_run, pids=lambda: list(proc), sha256=fake_hash, which=has_snap,
+                       now=lambda: 1795000000.7)
+        return (s["time"], s["boot_id"], s["dpkg_status_sha256"], sorted(s["units"]),
                 s["units"]["docker.service"]["InvocationID"], s["apt_files"], len(s["snaps"]), s["postgres"],
                 s["containers"], sorted(s["pkg_procs"]))
-    guard_case("sysguard: snapshot reads the boot id, dpkg status hash, units (the apt services too), apt and dpkg logs "
+    guard_case("sysguard: snapshot reads the time it was taken, the boot id, dpkg status hash, units (the apt services too), apt and dpkg logs "
                "and stamps, snaps, postgres servers, containers and apt/dpkg processes (one whose command line "
                "cannot be read included)", taken,
-               ("b-77", "h-/var/lib/dpkg/status",
+               (1795000000, "b-77", "h-/var/lib/dpkg/status",
                 ["apt-daily-upgrade.service", "apt-daily.service", "containerd.service", "docker.service",
                  "postgresql.service", "postgresql@18-main.service", "systemd-journald.service"],
                 "inv-docker.service",
@@ -1381,6 +1434,53 @@ else:
                  "/var/lib/apt/periodic/update-success-stamp": "10 2026-11-27 01:00:00.000000000 +0000"},
                 64, {"700": "5000"}, {"mfneon-pageserver-1": "pid 4242 started 7000, restarts 0"},
                 ["apt-get", "unattended-upgr"]))
+    # between a crash and its restart (restart: always) docker shows a container as restarting, with pid 0
+    def docker_two(cmd):
+        if cmd[:2] == ["docker", "ps"]:
+            return "c1\nc2\n"
+        if cmd[:2] == ["docker", "inspect"]:
+            rows = [{"{{.Name}}": "/mfneon-pageserver-1", "{{.State.Status}}": "running", "{{.State.Pid}}": "4242",
+                     "{{.RestartCount}}": "0"},
+                    {"{{.Name}}": "/mfneon-safekeeper1-1", "{{.State.Status}}": "restarting", "{{.State.Pid}}": "0",
+                     "{{.RestartCount}}": "2"}]
+            return "".join(" ".join(r[f] for f in cmd[3].split()) + "\n" for r in rows)
+        raise OSError(cmd)
+    guard_case("sysguard: a container docker shows as restarting (pid 0) is read as restarting, not as a stack that "
+               "could not be listed",
+               lambda: G.containers(run=docker_two, read=fake_read),
+               {"mfneon-pageserver-1": "pid 4242 started 7000, restarts 0", "mfneon-safekeeper1-1": "restarting, restarts 2"})
+
+    def docker_ids(cmd):
+        calls.append(cmd)
+        if cmd[:2] == ["docker", "ps"]:
+            return "a" * 64 + "\n" + "b" * 64 + "\n"
+        if cmd[:2] == ["docker", "inspect"] and cmd[3] == "{{.Name}} {{.Id}}":
+            return f"/mfneon-pageserver-1 {'a' * 64}\n/mfneon_c_f1 {'b' * 64}\n"
+        raise OSError(cmd)
+    calls = []
+    guard_case("sysguard: container_ids gives each running container's full id (docker ps --no-trunc), and None when "
+               "docker could not be asked",
+               lambda: (G.container_ids(run=docker_ids), "--no-trunc" in calls[0], G.container_ids(run=failing_run)),
+               ({"mfneon-pageserver-1": "a" * 64, "mfneon_c_f1": "b" * 64}, True, None))
+
+    def journal_of(answer):
+        def run(cmd):
+            calls.append(cmd)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return run
+    calls = []
+    guard_case("sysguard: apt_journal_lines counts the lines of the three apt units since the start (as root, from its "
+               "second on), and is None when the journal could not be read or no start time was recorded",
+               lambda: (G.apt_journal_lines(1795000000, run=journal_of("")),
+                        G.apt_journal_lines(1795000000, run=journal_of("Starting apt-daily.service...\nsome line\n\n")),
+                        calls[0][:3], "--since=@1795000000" in calls[0],
+                        sorted(calls[0][i + 1] for i, a in enumerate(calls[0]) if a == "-u"),
+                        G.apt_journal_lines(1795000000, run=journal_of(subprocess.CalledProcessError(1, "journalctl"))),
+                        G.apt_journal_lines(None, run=journal_of(""))),
+               (0, 2, ["sudo", "-n", "journalctl"], True,
+                ["apt-daily-upgrade.service", "apt-daily.service", "unattended-upgrades.service"], None, None))
     guard_case("sysguard: a /proc/PID/stat whose comm holds a space and a closing parenthesis is read whole",
                lambda: G._stat(fake_read, "950"), ("a) b", "1", "6100"))
     guard_case("sysguard: without snapd the snaps are recorded as absent; a stat answer without every log is None",
@@ -1405,8 +1505,6 @@ else:
     guard_case("sysguard: the always-running unattended-upgrade-shutdown helper is not an apt or dpkg process",
                helper_only, ([], []))
 
-    def failing_run(cmd):
-        raise OSError(cmd)
     guard_case("sysguard: snapshot records what it could not read as None, so compare names it",
                lambda: (lambda s: (s["units"], s["containers"]))(
                    G.snapshot(read=fake_read, run=failing_run, pids=lambda: list(proc), sha256=fake_hash)),
@@ -1417,19 +1515,31 @@ else:
     import json
     a, bfile = f"{d}/sys-a.json", f"{d}/sys-b.json"
     with open(a, "w") as f:
-        json.dump(snap(), f)
+        json.dump(snap(time=1795000000), f)
     with open(bfile, "w") as f:
-        json.dump(snap(dpkg_status_sha256="d2"), f)
+        json.dump(snap(time=1795000100, dpkg_status_sha256="d2"), f)
     guard_py = G.__file__      # sys.argv was replaced above, for summarize.main
-    same = subprocess.run([sys.executable, guard_py, "compare", a, a], capture_output=True, text=True)
-    diff = subprocess.run([sys.executable, guard_py, "compare", a, bfile], capture_output=True, text=True)
-    gone = subprocess.run([sys.executable, guard_py, "compare", a, f"{d}/missing.json"], capture_output=True,
-                          text=True)
-    report("sysguard compare: exit 0 and no output when unchanged; exit 1 with one line per reason when changed; "
-           "exit 1 with a named reason when a snapshot file is missing",
-           (same.returncode, same.stdout, diff.returncode, len(diff.stdout.splitlines()), gone.returncode,
-            "could not be read" in gone.stdout) == (0, "", 1, 1, 1, True),
-           (same.returncode, same.stdout, diff.returncode, diff.stdout, gone.returncode, gone.stdout))
+
+    def guard_main(*args, journal=0):
+        """sysguard's command line in this process, the apt services' journal answering `journal` lines (the host has
+        no guest journal); (exit status, stdout, the start time the journal was asked from)."""
+        saved_j, asked, out = G.apt_journal_lines, [], io.StringIO()
+        G.apt_journal_lines = lambda since: asked.append(since) or journal
+        try:
+            with contextlib.redirect_stdout(out):
+                rc = G.main(["sysguard.py", *args])
+        finally:
+            G.apt_journal_lines = saved_j
+        return rc, out.getvalue(), asked
+    same, diff, gone = guard_main("compare", a, a), guard_main("compare", a, bfile), \
+        guard_main("compare", a, f"{d}/missing.json")
+    ran = guard_main("compare", a, a, journal=2)
+    report("sysguard compare: exit 0 and no output when unchanged; exit 1 with one line per reason when changed or when "
+           "the apt services wrote journal lines since the start snapshot's time; exit 1 with a named reason when a "
+           "snapshot file is missing",
+           (same[:2], diff[0], len(diff[1].splitlines()), gone[0], "could not be read" in gone[1], ran[0],
+            "journal" in ran[1], same[2]) == ((0, ""), 1, 1, 1, True, 1, True, [1795000000]),
+           (same, diff, gone, ran))
     with open(f"{d}/sys-q.json", "w") as f:
         json.dump(quiet(), f)
     starts = [subprocess.run([sys.executable, guard_py, "start", x], capture_output=True, text=True)
@@ -1465,13 +1575,17 @@ else:
     guard_case("neon: docker that cannot list the stack stops the run",
                lambda: neon_run([ps_, None]), "neon: docker could not list the stack's containers")
 
-    def neon_series_run(stacks, ooms):
+    def neon_series_run(stacks, ooms, killed=(), ids=None):
         """run_subject with one repetition, its units stubbed: stacks are the stack after the golden copy, before the
         series and after each series (fan_stopped, chain, fan_running at rep 1); ooms the OomGuard stop of each
-        series. Returns (the Stop's text or "no stop", the stack_restarts rows)."""
+        series; killed the containers whose task an oom-kill since the series began killed (by its task_memcg);
+        ids the stack's container ids (id-<name> each by default; None: docker could not be asked). Returns (the
+        Stop's text or "no stop", the stack_restarts rows)."""
         seen, rows = iter(stacks), []
-        saved, saved_rows = G.containers, neon._rows
+        saved, saved_rows = (G.containers, G.container_ids, C.oom_container_ids), neon._rows
         G.containers, neon._rows = (lambda run=None: next(seen)), (lambda b_: [])
+        G.container_ids = lambda run=None: ({n: f"id-{n}" for n in ps_} if ids is None else ids or None)
+        C.oom_container_ids = lambda since: {f"id-{n}" for n in killed}
         env = neon.NeonEnv(d, {"reps": 1})
         env.up, env.load_golden, env.down = (lambda b_: None), (lambda b_, m: None), (lambda: None)
         env.baseline, env.series = (lambda b_, r: None), (lambda b_, mode, r: ooms.get(mode))
@@ -1483,17 +1597,37 @@ else:
         except C.Stop as e:
             got = str(e)
         finally:
-            G.containers, neon._rows = saved, saved_rows
+            (G.containers, G.container_ids, C.oom_container_ids), neon._rows = saved, saved_rows
         return got, [r for r in rows if r[3] == "stack_restarts"]
     re_ = {**ps_, "mfneon-pageserver-1": "t2"}
     # only fan_running has a memory limit (OomGuard); at rep 1 it is the third series
-    oom = {"fan_running": "limit: memory: 1 oom-kill(s) (postgres)"}
-    guard_case("neon: a stack service that restarted in a series that found an oom-kill is part of its memory limit: "
-               "recorded on that series, and the run goes on",
-               lambda: neon_series_run([ps_, ps_, ps_, ps_, re_], oom),
+    oom = {"fan_running": "limit: memory: 1 oom-kill(s)"}
+    guard_case("neon: a stack service that restarted in a series whose oom-kill named its own container is part of the "
+               "memory limit: recorded on that series with its service, and the run goes on",
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, re_], oom, killed=["mfneon-pageserver-1"]),
                lambda got: got[0] == "no stop" and len(got[1]) == 1
                and got[1][0][:5] == ("neon", "series_fan_running", 1, "stack_restarts", 1)
-               and "mfneon-pageserver-1" in got[1][0][6])
+               and got[1][0][6].startswith("services pageserver: container mfneon-pageserver-1 restarted"))
+    guard_case("neon: a postgres oom-kill (a compute's container) and an unrelated pageserver restart in the same series "
+               "stops the run",
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, re_], oom, killed=["mfneon_c_f1"]),
+               lambda got: got[0].startswith("neon stack, after series fan_running rep 1: container mfneon-pageserver-1 "
+                                             "restarted") and "no oom-kill of this series named the container of "
+               "mfneon-pageserver-1" in got[0] and got[1] == [])
+    guard_case("neon: a restart in a series whose oom-kill named no container (no task_memcg) stops the run",
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, re_], oom, killed=[])[0],
+               lambda got: "no oom-kill of this series named the container of mfneon-pageserver-1" in got)
+    guard_case("neon: a restart in a series with an oom-kill stops the run when the containers' ids could not be read",
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, re_], oom, killed=["mfneon-pageserver-1"], ids={})[0],
+               lambda got: "no oom-kill of this series named the container of mfneon-pageserver-1" in got)
+    restarting = {**ps_, "mfneon-pageserver-1": "restarting, restarts 1"}
+    guard_case("neon: a stack service docker shows as restarting after a series takes the restart path: excused only "
+               "with an oom-kill naming its container",
+               lambda: (neon_series_run([ps_, ps_, ps_, ps_, restarting], oom, killed=["mfneon-pageserver-1"]),
+                        neon_series_run([ps_, ps_, ps_, ps_, restarting], oom, killed=["mfneon_c_f1"])[0]),
+               lambda got: got[0][0] == "no stop" and len(got[0][1]) == 1
+               and "restarting, restarts 1" in got[0][1][0][6]
+               and "no oom-kill of this series named the container of mfneon-pageserver-1" in got[1])
     guard_case("neon: a stack service that restarted in a series without an oom-kill stops the run after that series",
                lambda: neon_series_run([ps_, ps_, re_, re_, re_], {})[0],
                lambda got: got.startswith("neon stack, after series fan_stopped rep 1: container mfneon-pageserver-1 "

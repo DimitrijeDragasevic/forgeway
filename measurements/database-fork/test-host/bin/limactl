@@ -3,7 +3,8 @@
 #   list --format '{{.Name}} {{.Status}}'   the machine listing run.sh samples; call n (counted in $MF_STUB_DIR/list.n)
 #                                           fails when n is in MF_STUB_LIST_FAIL_AT and lists mf-other as Running
 #                                           when n is in MF_STUB_RUNNING_AT
-#   list --format '{{.Status}}'             Stopped, or nothing (no such VM, so run.sh creates it) with MF_STUB_NO_VM=1
+#   list --format '{{.Status}}'             Stopped; Running with MF_STUB_VM_RUNNING=1; nothing (no such VM, so run.sh
+#                                           creates it) with MF_STUB_NO_VM=1
 #   list --format '{{.Config.Plain}}'       MF_STUB_PLAIN (true by default)
 #   shell VM -- CMD...                      runs CMD on the host in a stand-in guest home ($MF_STUB_DIR/home) with
 #                                           test-host/guest-bin first on PATH; package installs are not run, id -un
@@ -11,7 +12,8 @@
 #                                           (MF_STUB_APT_BUSY=1: it times out). pgrep and pkill act only on the
 #                                           benchmark stand-in (guest-bin/python3), through $MF_STUB_DIR/bench.alive
 #                                           (its mode, MF_STUB_BENCH) and bench.pids: pgrep -f mf/bench finds it
-#                                           while bench.alive exists (always with MF_STUB_BENCH_ALIVE_AT_START=1),
+#                                           while bench.alive exists (always with MF_STUB_BENCH_ALIVE_AT_START=1;
+#                                           MF_STUB_BENCH_UNREADABLE=1: exit 255, as ssh's when the answer is lost),
 #                                           and pkill -SIG -f mf/bench ends it when its mode dies of SIG (by
 #                                           default any; ignores-int: TERM or KILL; needs-kill: KILL; immortal:
 #                                           KILL ends its processes, but bench.alive stays). When the
@@ -43,7 +45,7 @@ case "${1:-}" in
         in_list $n "${MF_STUB_LIST_FAIL_AT:-}" && { echo "stub: listing failed" >&2; exit 1; }
         echo "default Running"; echo "mf-database-fork Running"; echo "mf-idle Stopped"
         if in_list $n "${MF_STUB_RUNNING_AT:-}"; then echo "mf-other Running"; fi ;;
-      '{{.Status}}') [ "${MF_STUB_NO_VM:-0}" = 1 ] || echo Stopped ;;
+      '{{.Status}}') [ "${MF_STUB_NO_VM:-0}" = 1 ] || { [ "${MF_STUB_VM_RUNNING:-0}" = 1 ] && echo Running || echo Stopped; } ;;
       '{{.Config.Plain}}') echo "${MF_STUB_PLAIN:-true}" ;;
       *) echo "mf-database-fork Running cpus=4 memory=4GiB" ;;
     esac ;;
@@ -55,6 +57,7 @@ case "${1:-}" in
     # limactl shell passes its stdin into the VM: the id stand-in reads it, as the real one would take it
     case "${1:-}" in
       pgrep) case "$*" in *mf/bench*)
+          [ "${MF_STUB_BENCH_UNREADABLE:-0}" = 1 ] && exit 255
           [ "${MF_STUB_BENCH_ALIVE_AT_START:-0}" = 1 ] || [ -e "$MF_STUB_DIR/bench.alive" ] && exit 0 ;; esac; exit 1 ;;
       pkill) case "$*" in *mf/bench*) bench_signal "$2" ;; esac; exit 0 ;;
       id) [ -t 0 ] || cat > /dev/null; echo mfguest; exit 0 ;; esac

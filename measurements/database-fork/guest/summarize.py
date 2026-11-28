@@ -8,7 +8,7 @@ import statistics
 import sys
 from collections import defaultdict
 
-from check import CONTROL_BOUND, floors, quantity
+from check import CONTROL_BOUND, floors, quantity, stack_notes
 
 HELD = "held_wal_"      # rows on removed WAL segments still open: summarized on their own line (held_wal), not in the tables
 
@@ -145,6 +145,13 @@ def oom_kills(rows):
             t, _, comm = r["note"].partition(" ")
             print(f"- {t}: process {r['value']} ({comm}) killed; {stopped.get(r['value'], 'no series stopped by it')}")
     if any(r["experiment"] == "run" and r["metric"] == "oom_kill" for r in rows):
+        print()
+    excused = stack_notes(rows)
+    if excused:
+        print(f"Neon stack service restarts excused as part of a series' memory limit: "
+              f"{sum(int(r['value']) for r in rows if r['metric'] == 'stack_restarts')}\n")
+        for n in excused:
+            print(f"- {n}")
         print()
 
 

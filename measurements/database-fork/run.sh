@@ -115,10 +115,13 @@ stop_bench() { # INT (bench.py's cleanup runs), then TERM, then KILL, each follo
   done
   return 1
 }
+# no change to the guest while a benchmark may run in it (one that cannot be ruled out counts as running): nothing
+# below is done, and the VM is left as it was found (stopped again only when this run started it)
+bench_alive; [ $? = 1 ] || { echo "refusing to run: a benchmark is already running in $VM, or that could not be read; the VM is left as it was" >&2; [ "$STATUS" = Running ] || stop_vm; exit 4; }
 on_signal() {
   echo "interrupted: stopping the guest run" >&2
   sh_vm pkill -INT -f 'mf/bench\.py' >/dev/null 2>&1
-  stop_vm; exit 130
+  rm -f "${SAMPLES:-}"; stop_vm; exit 130
 }
 trap on_signal INT TERM
 
@@ -174,8 +177,6 @@ AUDIT=$(sh_vm dpkg --audit < /dev/null 2>>"$LIMALOG"); ARC=$?
 # clock-steps.csv, README.md "Clock").
 sh_vm sudo timedatectl set-ntp false || { echo "could not turn off NTP in the VM" >&2; stop_vm; exit 1; }
 sh_vm bash -c 'sudo systemctl start docker &&sudo chmod 666 /var/run/docker.sock && { [ ! -d ~/.docker ] || sudo chown -R "$(id -u):$(id -g)" ~/.docker; }' || { echo "docker did not start in the VM" >&2; stop_vm; exit 1; }
-# the code is replaced next: no benchmark may run (one that cannot be ruled out counts as running)
-bench_alive; [ $? = 1 ] || { echo "refusing to run: a benchmark is already running in $VM, or that could not be read" >&2; stop_vm; exit 4; }
 
 # ---- copy the guest code in and hash it as synced
 src_hash() { (cd "$1" && find . -type f ! -name '.DS_Store' ! -path '*/__pycache__/*' | LC_ALL=C sort | while IFS= read -r f; do shasum -a 256 "$f"; done | shasum -a 256 | cut -c1-64); }
@@ -240,26 +241,28 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   echo "== $NAME"
   START=$(date '+%Y-%m-%d %H:%M:%S'); START_Z=$(date +%z); START_S=$(date +%s)   # local time and its UTC offset
   POWER_START="$(power_source); $(power_line)"; LIST_START=$(vm_list)
-  SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-database-fork-samples.XXXXXX"); NOT_ALONE=; LIST_FAILED=0; NOT_MAINS=; NEXT_SAMPLE=0
+  NOT_ALONE=; LIST_FAILED=0; NOT_MAINS=; NEXT_SAMPLE=0
   ARGS=(python3 "~/mf/bench.py" "~/mf-out/$NAME" "$SPEC")
   [ $QUICK = 1 ] && ARGS+=(--quick)
   [ $NONEON = 1 ] && ARGS+=(--no-neon)
   [ "${MF_TEST_GUEST_FAIL:-0}" = 1 ] && ARGS+=(--test-fail)
   CMD=$(printf '%q ' ${ARGS[@]+"${ARGS[@]}"} | sed 's/\\~/~/g')
-  # no subject starts while a benchmark runs (one that cannot be ruled out counts as running)
-  bench_alive; [ $? = 1 ] || { echo "refusing to run $NAME: a benchmark is still running in $VM, or that could not be read" >&2; RC=4; break; }
+  # no subject starts while a benchmark runs (one that cannot be ruled out counts as running); the VM is then left as
+  # it is, running, with nothing more done in it
+  bench_alive; [ $? = 1 ] || { echo "refusing to run $NAME: a benchmark is still running in $VM, or that could not be read; the VM is left running" >&2; exit 4; }
   # the guest system at the start (sysguard.py), compared with the one at the end below. What an interrupted run left
   # (servers, a Neon stack whose services restart on their own) is stopped first, as bench.py's clean would stop it
   # later, so that the start records only what the run will find at its end; then every value must have been read, and
   # no apt or dpkg process, postgres server or container may run
   GS=$(sh_vm bash -c 'rm -f ~/mf-out/'"$NAME"'.sys-*.json; mkdir -p ~/mf-out && python3 ~/mf/sysguard.py clean && python3 ~/mf/sysguard.py snap ~/mf-out/'"$NAME"'.sys-start.json && python3 ~/mf/sysguard.py start ~/mf-out/'"$NAME"'.sys-start.json' < /dev/null 2>&1) ||
     { echo "refusing to run $NAME: $(printf '%s\n' "${GS:-the guest system could not be recorded}" | grep . | paste -sd ';' - | sed 's/;/; /g')" >&2; RC=4; break; }
+  SAMPLES=$(mktemp "${TMPDIR:-/tmp}/mf-database-fork-samples.XXXXXX")
   # the launcher is written into the VM through stdin, so no argument passes through a second shell unquoted
   printf 'rm -rf ~/mf-out/%s; mkdir -p ~/mf-out/%s\n(%s > ~/mf-out/%s/run.log 2>&1; echo $? > ~/mf-out/%s.status) </dev/null >/dev/null 2>&1 &\n' \
     "$NAME" "$NAME" "$CMD" "$NAME" "$NAME" | sh_vm bash -c 'rm -f ~/mf-out/'"$NAME"'.status; cat > ~/mf-launch.sh || exit 1; nohup setsid bash ~/mf-launch.sh >/dev/null 2>&1 &' ||
-    { echo "could not start the guest run" >&2; RC=1; break; }
+    { echo "could not start the guest run" >&2; rm -f "$SAMPLES"; RC=1; break; }
   for i in $(seq 12); do sh_vm test -e "mf-out/$NAME/run.log" && break; sleep 5; done
-  sh_vm test -e "mf-out/$NAME/run.log" || { echo "the guest run did not start" >&2; RC=1; break; }
+  sh_vm test -e "mf-out/$NAME/run.log" || { echo "the guest run did not start" >&2; rm -f "$SAMPLES"; RC=1; break; }
   echo "running in $VM; follow with: limactl shell $VM -- tail -f mf-out/$NAME/run.log"
   GUEST_RC=; SLEPT=; READS=0; READ_FAIL=0; LAST=; NEXT_READ=0
   while :; do
@@ -330,7 +333,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
     else echo "guest clock steps: no record (clock-steps.csv missing); the run is not accepted"; fi
     echo "kernel oom-kills in the guest during the run (raw.csv, oom_kills; each one is a note in checks.txt): ${OOMS:-no record}"
     echo "copy out of the VM: ${COPY_BAD:-every file arrived with the hash the guest computed}"
-    echo "guest system between start and end (sysguard.py; sys-start.json, sys-end.json): ${SYS_BAD:-unchanged (boot id, dpkg status hash, systemd units, apt and dpkg logs and stamps, snaps, postgres servers, containers), no apt or dpkg process at either end}"
+    echo "guest system between start and end (sysguard.py; sys-start.json, sys-end.json): ${SYS_BAD:-unchanged (boot id, dpkg status hash, systemd units, apt and dpkg logs and stamps, snaps, no apt service journal line), no apt or dpkg process at either end}"
     echo "guest exit status: ${GUEST_RC:-none}"
   } > "$STAGE/run-info.txt"
   mv "$SAMPLES" "$STAGE/vm-samples.txt"
