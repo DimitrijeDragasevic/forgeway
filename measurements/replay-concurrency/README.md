@@ -172,7 +172,7 @@ keyed read from that client's own sequence. Reads of other threads stay in
 the global sequence. The port base moves on by 36 with every load run and
 never returns, so no run starts from a port an earlier run's connection may
 still hold in `TIME_WAIT`; the ports stay below Linux's ephemeral range, which
-leaves room for 630 load runs (a full run makes 208), and the bench fails past
+leaves room for 632 load runs (a full run makes 208; `vm/bench.py:307-309`), and the bench fails past
 that. Within a run, a client whose connection is closed reconnects from the
 same port to the same service, so the same four-tuple: the bind succeeds
 (`SO_REUSEADDR`), and whether the connect does is the kernel's choice; a
@@ -237,7 +237,7 @@ which no offline test runs (see the last section).
   concurrency it reports (at the client, or because the service took the
   requests one by one), more that a client sent two at a time.
   The two ends count different windows of the same request, and the service's is the shorter:
-  - **Load tool** (`boundary load`, `max_in_flight`). Each client times a request from just before
+  - **Load tool** (`boundary load` records the times, and `max_in_flight` in `vm/analysis.py` counts them). Each client times a request from just before
     `Client.Do` to the end of reading the body. The window includes sending the request, the service reading
     and parsing its headers, and delivering and reading the reply. A client's first request also includes the
     connect, and the service's one accepting thread starting a thread for that connection. Later requests reuse
@@ -253,8 +253,7 @@ which no offline test runs (see the last section).
     15 are in their handlers.
   - **The quick gate fails this check now and then.** It failed in 2 of the 4 quick runs not disturbed on
     purpose (below, under Results), each time with 15 at the service against 16 at the load tool. No output of
-    those two runs was kept. The check stays as it is for the final runs, and a change to it is planned for
-    after them.
+    those two runs was kept. The final runs used the check unchanged, and it has not changed since.
   - **Run size.** Recordings with 16 clients in the three full runs that kept recordings (`responses.jsonl` in
     `recordings.tar.gz` of `results/`, `superseded/20261127-105111-job1-four-recordings/` and
     `rejected/20261127-104721-host-tests-beside-run/`) give these load-tool figures:

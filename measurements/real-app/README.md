@@ -25,8 +25,10 @@ sample application in `sample/` exercises the same harness from a clean checkout
 `results/` holds the output of full runs only: stage A's is in `results/real/full/`,
 stage B's in `results/real/stage-b/full/`, stage C's in `results/real/stage-c/full/`
 and stage D's in `results/real/stage-d/full/`,
-each summarized under [Results](#results). Quick runs are for checking the harness and
-are not committed.
+each summarized under [Results](#results). A rejected stage B full run is kept in
+`results/real/stage-b/rejected/` with its reason ([Stage B, real
+profile](#stage-b-real-profile)). Quick runs are for checking the harness and are not
+committed.
 
 ## How to run
 
@@ -466,7 +468,9 @@ a route window, builds slice 3's boundary (Go) and its clock and random preload
 library (C), and installs the Playwright version slice 4 measured with (1.65.1) and
 its Chromium builds. Its marker names a hash of `setup-cd.sh` and slice 3's tools, so
 a change to either runs it again. The stage checks that every tool is there
-(`tools_present`).
+(`tools_present`). Stage C uses no browser, and the `playwright` line of its
+`versions.txt` reads stage A's tools folder (`/opt/mf-tools`, 1.61.1). Only stage D
+reads the folder `setup-cd.sh` fills (`PLAYWRIGHT_DIR`, `guest/stage_cd.py:890`).
 
 **Fresh copies.** Every server run starts from a fresh copy of the reference state:
 the database and the application's directory as the golden snapshots hold them
@@ -2050,9 +2054,10 @@ method and not a starved setup.
   arm's `shared_buffers` (128 MiB), plus the golden data directory's size, which the
   process arm's database has in the VM's page cache. The last two are read at run time,
   and the microVM source's sample records the vCPUs, the memory and the data
-  directory's MiB (`vcpus`, `mem_mib`, `data_mib`). With the real profile's data
-  directory that is about 3.1 GiB: the guest kernel reports 3108 MiB of memory in
-  quick runs 1 to 3. Every measured microVM's memory is rounded up to whole 2 MiB
+  directory's MiB (`vcpus`, `mem_mib`, `data_mib`). With the real profile, the
+  microVM's memory is 3110 MiB, of which 2213.0 MiB is for the data directory
+  (`results/real/stage-b/full/summary.md`). The guest kernel reported 3108 MiB of
+  memory in quick runs 1 to 3. Every measured microVM's memory is rounded up to whole 2 MiB
   pages, since it boots on huge pages ([Firecracker](#firecracker)). Its vCPUs are `fc`'s 2, so the
   database it holds runs on fewer CPUs than in the process arm, where it shares the
   VM's 4 unbounded.

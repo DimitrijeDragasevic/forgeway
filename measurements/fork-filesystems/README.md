@@ -1,6 +1,6 @@
 # fork-filesystems
 
-Status: complete. One full run has been accepted, on 2026-11-27; its figures are in `results/` (below, "Results"). The first full run failed its checks and is kept, unchanged, in `rejected/20261127-065642-checks-failed/` with its reason: a ZFS control of -589,824 bytes failed the single ZFS bound of the time. The same move recurred, at the same unit, in the accepted run (below, "Noise floor"). It is attributed to the pool's own metadata: that run recorded only the pool's allocated and the root's used, and in the 108 control pairs of the probe and the quick run that did record the split, the datasets moved by at most 8,192. The ZFS reading has since been split into its parts (below, "Figures" and "Noise floor"). Specification: `docs/plans/fork-replay-measurements.md`, slice 10.
+Status: complete. One full run has been accepted, on 2026-11-27; its figures are in `results/` (below, "Results"). The first full run failed its checks and is kept, unchanged, in `rejected/20261127-065642-checks-failed/` with its reason. A ZFS control reading moved by -589,824 bytes, above the 131,072-byte bound that then applied to the whole pool reading, before it was split into parts (`rejected/20261127-065642-checks-failed/checks.txt`, line 1). The same move recurred, at the same unit, in the accepted run (below, "Noise floor"). It is attributed to the pool's own metadata: that run recorded only the pool's allocated and the root's used, and in the 108 control pairs of the probe and the quick run that did record the split, the datasets moved by at most 8,192. The ZFS reading has since been split into its parts (below, "Figures" and "Noise floor"). Specification: `docs/plans/fork-replay-measurements.md`, slice 10.
 
 ## Results
 
@@ -111,15 +111,15 @@ Before it makes anything, the provisioning (`vm/provision.sh`) installs `zfsutil
 
 ### ZFS, XFS and Btrfs on this VM's image
 
-Found without a VM, from the package archive and the image manifests, and **not verified on a VM**:
-- The VM uses Lima's `_images/ubuntu-24.04` template, the image database-fork uses. Its arm64 cloud image (release 20261017) runs kernel `6.8.0-147-generic` (`https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.manifest`).
+Found before the first run from the package archive and the image manifests. The accepted run's `results/versions.txt` records what the VM actually ran:
+- The VM uses Lima's `_images/ubuntu-24.04` template, the image database-fork uses. The manifest of its arm64 cloud image (release 20261017) lists kernel `6.8.0-147-generic` (`https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.manifest`). The accepted run ran `6.8.0-151-generic` (`versions.txt`, line 2).
 - That kernel's module package ships the ZFS module: `linux-modules-6.8.0-147-generic` for arm64 lists `zfs.ko.zst` (`https://packages.ubuntu.com/noble-updates/arm64/linux-modules-6.8.0-147-generic/filelist`). So nothing is built in the VM and no `dkms` is installed.
 - `zfsutils-linux` 2.2.2-0ubuntu9.5 is in noble-updates for arm64 (`https://packages.ubuntu.com/noble-updates/zfsutils-linux`); it is the userland of OpenZFS 2.2.2, the release the kernel's module is built from, which is what the version check requires.
 - `xfsprogs` 6.6 is in noble, and the 6.8 kernel has XFS reflink (`reflink=1` has been `mkfs.xfs`'s default since xfsprogs 5.1).
 - Btrfs is database-fork's own filesystem on this image; the `btrfs-progs` version is recorded in `versions.txt` and was not looked up for this slice.
 - Lima's default template is Ubuntu 26.10 (kernel 7.3, `https://cloud-images.ubuntu.com/releases/stonking/release-20261025/ubuntu-26.10-server-cloudimg-arm64.manifest`); it is not used, to keep database-fork's image.
 
-Whether `modprobe zfs` succeeds in a `vz` guest of that image is the first thing a run shows: when it does not, the provisioning prints the reason and the run is refused (exit 10).
+In the accepted run the ZFS module loaded in the `vz` guest. `versions.txt` reports `zfs-kmod-2.2.2-0ubuntu9.5` with the userland `zfs-2.2.2-0ubuntu9.5`, `mkfs.xfs` 6.6.0 and `btrfs-progs` v6.6.3. When the module does not load, provisioning prints the reason and the run is refused (exit 10).
 
 ## Figures
 
