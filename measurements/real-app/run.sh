@@ -21,9 +21,8 @@
 # --restore-diag does the same for stage B's restore diagnostic (README.md, Stage B's
 # restore diagnostic). The restore diagnostic and every stage B run with fc or fc_both
 # but the boot diagnostic need the uffd handler uffd/build.sh built at MF_UFFD_HANDLER;
-# the handler is refused unless its sha256 is the one uffd/handler.sha256 records. A full
-# run of stage B needs MF_FC_BOTH_COPY_KIB, the most huge-page memory (KiB) a quick run's
-# fc_both copy used, which sets that copy's bound in the pool. See README.md.
+# the handler is refused unless its sha256 is the one uffd/handler.sha256 records. See
+# README.md.
 #
 # Each run has an id and a private folder: <notes_dir>/<run id> for a profile that
 # names one (required outside this directory; for stages C and D, outside the
@@ -110,11 +109,6 @@ if [[ -n $UFFD ]]; then
   [[ $(shasum -a 256 "$UFFD" | cut -c1-64) == $(cut -c1-64 "$SLICE/uffd/handler.sha256") ]] \
     || die "the uffd handler's sha256 is not the one uffd/handler.sha256 records"
 fi
-# fc_both's per-copy bound: the most huge-page memory a copy of it used in a quick run.
-FC_BOTH_KIB=${MF_FC_BOTH_COPY_KIB:-}
-[[ -z $FC_BOTH_KIB || $FC_BOTH_KIB =~ ^[1-9][0-9]*$ ]] || die "MF_FC_BOTH_COPY_KIB is a whole number of KiB"
-[[ $STAGE != b || $MODE != full || -n $FC_BOTH_KIB ]] \
-  || die "a full run of stage B needs MF_FC_BOTH_COPY_KIB, the most a quick run's fc_both copy used"
 
 # Keep the Mac from idle-sleeping while the run lasts; a sleep pauses the VM.
 if [[ -z ${MF_CAFFEINATED:-} ]]; then
@@ -660,7 +654,7 @@ if [[ $STAGE == b ]]; then
   # The stage's own faults go in through its environment; route_open is the harness's.
   sfault=$FAULT; [[ $sfault != route_open ]] || sfault=''
   vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
-    -E "MF_FAULT=$sfault" -E "MF_SERVERS=$SERVERS" -E "MF_BOOT_DIAG=$BOOT_DIAG" -E "MF_RESTORE_DIAG=$RESTORE_DIAG" -E "MF_NEON_KEY=$NEON_KEY" -E "MF_FC_BOTH_COPY_KIB=$FC_BOTH_KIB" bash -c "python3 -I /opt/mf/stage_b.py stage-b $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
+    -E "MF_FAULT=$sfault" -E "MF_SERVERS=$SERVERS" -E "MF_BOOT_DIAG=$BOOT_DIAG" -E "MF_RESTORE_DIAG=$RESTORE_DIAG" -E "MF_NEON_KEY=$NEON_KEY" bash -c "python3 -I /opt/mf/stage_b.py stage-b $GP $MODE $RUN_NAME; echo $RUN_NAME \$? > $VR/exit"
 else
   if [[ $STAGE == a ]]; then STAGE_PY=/opt/mf/mf.py; else STAGE_PY=/opt/mf/stage_cd.py; fi
   vm sudo systemd-run --quiet --collect --unit="$UNIT" -p "StandardOutput=file:$VR/stdout" -p "StandardError=file:$VR/stderr" \
@@ -725,7 +719,6 @@ LOAD_END=$(host_load)
     echo "boot diagnostic: $(if [[ -n $BOOT_DIAG ]]; then echo yes; else echo no; fi)"
     echo "restore diagnostic: $(if [[ -n $RESTORE_DIAG ]]; then echo yes; else echo no; fi)"
     echo "uffd handler: $(if [[ -n $UFFD ]]; then echo "SHA-256 $(cut -c1-64 "$SLICE/uffd/handler.sha256")"; else echo none; fi)"
-    echo "fc_both copy most seen: $(if [[ -n $FC_BOTH_KIB ]]; then echo "$FC_BOTH_KIB KiB"; else echo "none (a copy's bound is its source's memory)"; fi)"
     echo "VM memory: $VM_MEM; host memory at start (vm_stat): $((MEM_FREE / 1000000)) MB free, $((MEM_INACTIVE / 1000000)) MB inactive, $((MEM_SPEC / 1000000)) MB speculative; needed: $HOST_FLOOR"
   fi
   echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"

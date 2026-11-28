@@ -81,9 +81,9 @@ fullrun() {
   if (($#)); then shift; args=("$@"); fi
   FAKE=$WORK/fake/$label
   mkdir -p "$FAKE"
-  # Every run is given the stand-in handler and an fc_both bound, unless its scenario's own differ.
+  # Every run is given the stand-in handler, unless its scenario's own differs.
   env PATH="$WORK/bin:$PATH" FAKE="$FAKE" FAKE_SLICE="$S" MF_RUN_NAME="$label" MF_UFFD_HANDLER="$UF" \
-    MF_FC_BOTH_COPY_KIB=1536000 ${vars[@]+"${vars[@]}"} \
+    ${vars[@]+"${vars[@]}"} \
     /bin/bash "$S/run.sh" ${args[@]+"${args[@]}"} > "$FAKE/terminal.txt" 2>&1
   RC=$?
   TERM_OUT=$(cat "$FAKE/terminal.txt")
@@ -242,11 +242,9 @@ result "$([[ $(grep -c 'stage_b\.py scrub' "$FAKE/calls.log") -ge 2 && $(grep -c
   && $(grep -c 'systemd-run .*--unit=mf-stage-b-stage-b-created .*stage_b\.py stage-b ' "$FAKE/calls.log") == 1 \
   && $(cat "$FAKE/state/stage-fault" 2>/dev/null) == "" && -e $FAKE/state/stage-fault ]] && echo 1 || echo 0)" \
   "stage-b-created: the stage runs as unit mf-stage-b-*, with no fault, and every scrub is stage B's"
-result "$([[ $(cat "$FAKE/state/stage-fc-both-copy-kib" 2>/dev/null) == 1536000 \
-  && $(grep -c "^uffd handler: SHA-256 $UF_SHA\$" "$S/results/sample/stage-b/full/host.txt") == 1 \
-  && $(grep -c '^fc_both copy most seen: 1536000 KiB$' "$S/results/sample/stage-b/full/host.txt") == 1 \
+result "$([[ $(grep -c "^uffd handler: SHA-256 $UF_SHA\$" "$S/results/sample/stage-b/full/host.txt") == 1 \
   && $(cmp -s "$UF" "$FAKE/vm/opt/mf-uffd/mf-uffd-handler" && echo same) == same ]] && echo 1 || echo 0)" \
-  "stage-b-created: the handler reaches the VM and the fc_both bound the stage, and host.txt records both"
+  "stage-b-created: the handler reaches the VM, and host.txt records it"
 host=$S/results/sample/stage-b/full/host.txt
 oks=$(grep -c '^census [0-9.]* [0-9-]* [0-9:]* ok$' "$PRIVATE/vm-census.txt" 2>/dev/null)
 first=$(awk '/^census / { n++ } n == 1' "$PRIVATE/vm-census.txt" 2>/dev/null)
@@ -368,18 +366,11 @@ for sv in all fc fc_both; do
 done
 fullrun stage-b-handler-sha MF_UFFD_HANDLER="$UF2" -- --stage b --quick
 refused stage-b-handler-sha "the uffd handler's sha256 is not the one uffd/handler.sha256 records"
-fullrun stage-b-no-microvm FAKE_VM=running MF_S1_REPO="$S1R" MF_UFFD_HANDLER= MF_FC_BOTH_COPY_KIB= -- --stage b --quick --servers cold,criu
+fullrun stage-b-no-microvm FAKE_VM=running MF_S1_REPO="$S1R" MF_UFFD_HANDLER= -- --stage b --quick --servers cold,criu
 result "$([[ $RC == 0 && $(grep -c '^uffd handler: none$' "$S/results/sample/stage-b/quick/host.txt" 2>/dev/null) == 1 \
-  && $(grep -c "^fc_both copy most seen: none (a copy's bound is its source's memory)\$" "$S/results/sample/stage-b/quick/host.txt") == 1 \
   && ! -e $FAKE/vm/opt/mf-uffd ]] && echo 1 || echo 0)" \
-  "stage-b-no-microvm: a quick run of cold and criu needs neither the handler nor a bound, and host.txt says so"
+  "stage-b-no-microvm: a quick run of cold and criu needs no handler, and host.txt says so"
 rm -rf "$S/results/sample/stage-b"
-fullrun stage-b-full-no-bound MF_FC_BOTH_COPY_KIB= -- --stage b
-refused stage-b-full-no-bound "a full run of stage B needs MF_FC_BOTH_COPY_KIB, the most a quick run's fc_both copy used"
-for bad in 0 x 12k -5; do
-  fullrun "stage-b-bad-bound-$bad" MF_FC_BOTH_COPY_KIB="$bad" -- --stage b --quick
-  refused "stage-b-bad-bound-$bad" "MF_FC_BOTH_COPY_KIB is a whole number of KiB"
-done
 fullrun stage-b-servers FAKE_VM=running MF_S1_REPO="$S1R" -- --stage b --quick --servers criu,fc_both
 result "$([[ $RC == 0 && $(cat "$FAKE/state/stage-servers" 2>/dev/null) == criu,fc_both \
   && $(grep -c '^server methods: criu,fc_both$' "$S/results/sample/stage-b/quick/host.txt" 2>/dev/null) == 1 \

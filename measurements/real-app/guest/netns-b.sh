@@ -9,7 +9,8 @@
 #                               through and nothing else; and a second rule set (table inet
 #                               mfbresets) that drops nothing and counts the resets sent from
 #                               the database's port 5432 to the copy's application, on
-#                               loopback or at the microVM's address
+#                               loopback or at the microVM's address, per port of the
+#                               application's end
 #   netns-b.sh check NS [tap]   "links N", "routes N", "guard as written|changed|absent",
 #                               then one line per probe as root and as the application's
 #                               user, "probe NAME as USER: blocked|reached"; exit 0 only
@@ -22,7 +23,10 @@
 #                               to the restored server's PORT on loopback inside NS; exit 0
 #                               only when check passes and the control answers
 #   netns-b.sh counter NS       "dropped N": the packets the rule set dropped
-#   netns-b.sh resets NS        "db_resets N": the resets mfbresets counted ("db_resets " without one)
+#   netns-b.sh resets NS        "resets read", then "port P N" for each port P of the
+#                               application's end that mfbresets counted N resets toward
+#                               (N -1 when an element holds no count); "resets unread"
+#                               when the set cannot be listed
 #   netns-b.sh fault-open NS    the fault test only: removes the rule set and adds a route
 #
 # The copy answers on the source's address and port inside its namespace, so that the
@@ -67,17 +71,24 @@ EOF
 # comparison of the guard does not see it. A reset the namespace's kernel sends for a
 # connection it holds no socket for (one a restore brought back whose database end is
 # not in the copy) leaves through the output hook; the rule only counts, the guard decides.
+# Each reset is counted under its destination port, the application's end, so that a
+# reset toward a restored connection is told from one toward a connection made since.
 reset_rules() {
   cat <<EOF
 table inet mfbresets {
-  counter db_resets {}
+  set db_resets {
+    type inet_service; size 65535; flags dynamic;
+  }
   chain output {
     type filter hook output priority -10; policy accept;
-    ip daddr { 127.0.0.1, $GUEST_ADDR } tcp sport 5432 tcp flags & rst == rst counter name db_resets
+    ip daddr { 127.0.0.1, $GUEST_ADDR } tcp sport 5432 tcp flags & rst == rst update @db_resets { tcp dport counter }
   }
 }
 EOF
 }
+# The set's elements as "port P N" lines (N -1 for an element without a count).
+RESETS_PORTS='.nftables[] | .set? // empty | (.elem // [])[]
+  | if type == "object" then "port \(.elem.val) \(.elem.counter.packets // -1)" else "port \(.) -1" end'
 # nft's JSON listing of the rule set, without what changes as it runs (handles, counts).
 GUARD_NORM='[.nftables[] | select(has("chain") or has("rule") or has("counter"))
   | walk(if type == "object" then del(.handle, .packets, .bytes) else . end)]'
@@ -167,8 +178,13 @@ case $cmd in
       | awk '/packets/ {for (i=1;i<=NF;i++) if ($i=="packets") print $(i+1)}')"
     ;;
   resets)
-    echo "db_resets $(in_ns nft list counter inet mfbresets db_resets 2>/dev/null \
-      | awk '/packets/ {for (i=1;i<=NF;i++) if ($i=="packets") print $(i+1)}')"
+    if listing=$(in_ns nft -j list set inet mfbresets db_resets 2>/dev/null) \
+        && ports=$(jq -r "$RESETS_PORTS" <<<"$listing" 2>/dev/null); then
+      echo "resets read"
+      [[ -z $ports ]] || echo "$ports"
+    else
+      echo "resets unread"
+    fi
     ;;
   fault-open)
     in_ns nft delete table inet mfbguard

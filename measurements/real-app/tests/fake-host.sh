@@ -483,7 +483,6 @@ case $cmd in
           [[ $a != MF_BOOT_DIAG=* ]] || echo "${a#MF_BOOT_DIAG=}" > "$st/stage-boot-diag"
           [[ $a != MF_RESTORE_DIAG=* ]] || echo "${a#MF_RESTORE_DIAG=}" > "$st/stage-restore-diag"
           [[ $a != MF_NEON_KEY=* ]] || echo "${a#MF_NEON_KEY=}" > "$st/stage-neon-key"
-          [[ $a != MF_FC_BOTH_COPY_KIB=* ]] || echo "${a#MF_FC_BOTH_COPY_KIB=}" > "$st/stage-fc-both-copy-kib"
         done
         [[ $unit != mf-stage-b-* || -s $VMD/opt/mf/s1/bench.py ]] \
           || { echo "fake-host: stage B without slice 1's code is not understood" >&2; exit 96; }

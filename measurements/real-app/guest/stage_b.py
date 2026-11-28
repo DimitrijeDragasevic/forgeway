@@ -44,10 +44,12 @@ notes.
 """
 from __future__ import annotations
 
+import base64
 import calendar
 import collections
 import contextlib
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -182,12 +184,12 @@ CHECK_IDS_RDIAG = CHECK_IDS_B + ("diag_kvm", "diag_one_copy")
 # faults served by a UFFD_HANDLER of its own. Before a source boots, the pool (huge_pool)
 # is reserved for the source's pages and its live copies, each bounded by
 # COPY_BOUND_MARGIN times the most hugetlb memory a copy of its server was seen to take
-# (fc's: the restore diagnostic's Uffd copies; fc_both's: a quick run's, given as
-# MF_FC_BOTH_COPY_KIB), and never by more than the source's memory. A quick run bounds
-# fc's copies by the source's memory too, until the pool's pages held by no copy are
-# explained. The pool is reserved with the caches dropped first, up to POOL_TRIES times.
+# (COPY_HUGETLB_MAX_KIB: the largest copy_in_pool hugetlb_kib of three quick runs, each
+# server's from a copy that took the write test's sign-in, README.md, Firecracker, The
+# pool), and never by more than the source's memory; quick and full runs alike. The
+# pool is reserved with the caches dropped first, up to POOL_TRIES times.
 COPY_BOUND_MARGIN = 1.25
-COPY_HUGETLB_MAX_KIB = {"fc": 348160}
+COPY_HUGETLB_MAX_KIB = {"fc": 397312, "fc_both": 1449984}
 POOL_TRIES = 3
 POOL_SHORT = ("the huge page pool could not be reserved", "echo <pages> > /proc/sys/vm/nr_hugepages")
 UFFD_UNREADY = ("the uffd handler is not ready", "mf-uffd-handler <socket> <memory file>")
@@ -363,9 +365,9 @@ def stale_connection(restored_connections, restored_db_open, status, tables_writ
     restored at least one of the source's connections and holds none of their database
     ends (its database was not restored with it); the failing step was answered with a
     5xx (a request that failed has status -1); the attempt wrote no table in the copy; a
-    fresh connection from the copy reached its database (probe_db_answered 1); and the
-    copy's namespace sent at least one reset from the database's port meanwhile (db_resets,
-    -1 unread)."""
+    fresh connection from the copy completed a query in its database (probe_db_answered
+    1); and, during the attempt, the copy's namespace sent at least one reset from the
+    database's port toward a port of a restored connection (db_resets, -1 unread)."""
     return (restored_connections >= 1 and restored_db_open == 0 and 500 <= status <= 599
             and tables_written == 0 and probe_db_answered == 1 and db_resets >= 1)
 
@@ -806,25 +808,145 @@ def probe_host(server):
 
 
 SSL_REQUEST = struct.pack("!ii", 8, 80877103)
-# A startup message (protocol 3.0) for database mf.DB, which a renaming forwarder renames;
-# a database's server answers it (R: its authentication, E: an error such as no such
-# role, v: another protocol version), a forwarder never does.
-_STARTUP = b"user\0probe\0database\0" + mf.DB.encode() + b"\0\0"
-STARTUP = struct.pack("!ii", 8 + len(_STARTUP), 196608) + _STARTUP
 # probe_db's record when it could not run (probe_read 0).
 PROBE_UNREAD = {"probe_read": 0, "probe_connected": 0, "probe_answered": 0, "probe_ms": -1, "probe_error": 0,
                 "probe_db_answered": 0, "probe_db_ms": -1, "probe_db_error": 0}
+# probe_db_error's number for a database that answered with an error (E: starting up,
+# too many clients, a login refused...), beside request_error's.
+PROBE_DB_REFUSED = 6
+PROBE_QUERY = b"SELECT 1\0"
 
 
-def probe_db(host, port=mf.PGPORT, wait_s=PROBE_S):
+def startup_message(user, database):
+    """A startup message (protocol 3.0) for user and database; a renaming forwarder
+    renames the database."""
+    body = b"user\0" + user.encode() + b"\0database\0" + database.encode() + b"\0\0"
+    return struct.pack("!ii", 8 + len(body), 196608) + body
+
+
+def scram_client_final(password, client_first_bare, server_first, client_final_without_proof):
+    """SCRAM-SHA-256's client proof and the server signature it expects (RFC 5802 and
+    7677), both base64, for an ASCII password."""
+    attrs = dict(a.split("=", 1) for a in server_first.split(","))
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode(), base64.b64decode(attrs["s"]), int(attrs["i"]))
+    client_key = hmac.new(salted, b"Client Key", "sha256").digest()
+    auth = ",".join((client_first_bare, server_first, client_final_without_proof)).encode()
+    signature = hmac.new(hashlib.sha256(client_key).digest(), auth, "sha256").digest()
+    proof = bytes(a ^ b for a, b in zip(client_key, signature))
+    server_sig = hmac.new(hmac.new(salted, b"Server Key", "sha256").digest(), auth, "sha256").digest()
+    return base64.b64encode(proof).decode(), base64.b64encode(server_sig).decode()
+
+
+class ProbeRefused(Exception):
+    """The database's server answered probe_db with an error (E)."""
+
+
+class ProbeUnexpected(Exception):
+    """What probe_db read is not what a database's server answers at that point."""
+
+
+def _probe_recv(s, n, deadline):
+    """n bytes from s, by deadline (time.monotonic())."""
+    data = b""
+    while len(data) < n:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("timed out")
+        s.settimeout(left)
+        chunk = s.recv(n - len(data))
+        if not chunk:
+            raise ConnectionResetError("the database's side closed the connection")
+        data += chunk
+    return data
+
+
+def _probe_message(s, deadline):
+    """The next message from the database's server as (type, body); an error raises
+    ProbeRefused."""
+    head = _probe_recv(s, 5, deadline)
+    n = struct.unpack("!i", head[1:])[0]
+    if not 4 <= n <= 1 << 20:
+        raise ProbeUnexpected(f"a message of {n} bytes")
+    body = _probe_recv(s, n - 4, deadline)
+    if head[:1] == b"E":
+        raise ProbeRefused()
+    return head[:1], body
+
+
+def _probe_send(s, kind, body):
+    s.sendall(kind + struct.pack("!i", 4 + len(body)) + body)
+
+
+def _probe_sign_in(s, user, password, deadline):
+    """Authentication as the server asks for it (none, a cleartext or md5 password, or
+    SCRAM-SHA-256, whose server signature is checked), to its ready for a query."""
+    while True:
+        kind, body = _probe_message(s, deadline)
+        if kind == b"Z":
+            return
+        if kind in (b"S", b"K", b"N"):   # parameters, the key to cancel with, a notice
+            continue
+        if kind != b"R" or len(body) < 4:
+            raise ProbeUnexpected(f"a {kind!r} while signing in")
+        code = struct.unpack("!i", body[:4])[0]
+        if code == 0:
+            continue
+        if code == 3:
+            _probe_send(s, b"p", password.encode() + b"\0")
+        elif code == 5:
+            inner = hashlib.md5((password + user).encode()).hexdigest().encode()
+            _probe_send(s, b"p", b"md5" + hashlib.md5(inner + body[4:8]).hexdigest().encode() + b"\0")
+        elif code == 10 and b"SCRAM-SHA-256" in body[4:].split(b"\0"):
+            nonce = base64.b64encode(os.urandom(18)).decode()
+            first_bare = f"n=,r={nonce}"
+            first = ("n,," + first_bare).encode()
+            _probe_send(s, b"p", b"SCRAM-SHA-256\0" + struct.pack("!i", len(first)) + first)
+            kind, body = _probe_message(s, deadline)
+            if kind != b"R" or struct.unpack("!i", body[:4])[0] != 11:
+                raise ProbeUnexpected("no SCRAM challenge")
+            server_first = body[4:].decode()
+            combined = dict(a.split("=", 1) for a in server_first.split(","))["r"]
+            if not combined.startswith(nonce):
+                raise ProbeUnexpected("a SCRAM nonce that is not the client's")
+            final = f"c=biws,r={combined}"
+            proof, server_sig = scram_client_final(password, first_bare, server_first, final)
+            _probe_send(s, b"p", f"{final},p={proof}".encode())
+            kind, body = _probe_message(s, deadline)
+            if kind != b"R" or struct.unpack("!i", body[:4])[0] != 12 or body[4:].decode() != f"v={server_sig}":
+                raise ProbeUnexpected("a SCRAM server signature that does not check")
+        else:
+            raise ProbeUnexpected(f"authentication {code}")
+
+
+def _probe_query(s, deadline):
+    """PROBE_QUERY sent and answered in full: a row, its completion and the server
+    ready again."""
+    _probe_send(s, b"Q", PROBE_QUERY)
+    seen = set()
+    while True:
+        kind, _ = _probe_message(s, deadline)
+        if kind == b"Z":
+            break
+        seen.add(kind)
+    if not {b"D", b"C"} <= seen:
+        raise ProbeUnexpected("a query answered without its row")
+    _probe_send(s, b"X", b"")
+
+
+def probe_db(host, login, port=mf.PGPORT, wait_s=PROBE_S):
     """A fresh connection to a database's address from the calling thread's namespace,
-    within wait_s, in two answers (probe_read 1). probe_: whether it connected, whether
-    what listens answered PostgreSQL's SSL request (one byte, N or S; a renaming
-    forwarder answers it itself), the milliseconds to that answer (-1 without one) and
-    request_error's number for a failure (0 for none). probe_db_: after an N, whether the
-    database's server answered a startup message (1; -1 after an S, which a startup
-    message cannot follow unencrypted), its milliseconds and failure the same way."""
+    within wait_s (probe_read 1). probe_: whether it connected, whether what listens
+    answered PostgreSQL's SSL request (one byte, N or S; a renaming forwarder answers it
+    itself), the milliseconds to that answer (-1 without one) and request_error's number
+    for a failure (0 for none). probe_db_: after an N, whether the database's server
+    completed a query: signed in as login (user, password, database), answered
+    PROBE_QUERY with its row and was ready again (1; -1 after an S, which a startup
+    message cannot follow unencrypted); its milliseconds to that, and its failure the
+    same way, PROBE_DB_REFUSED for an error answer (a server starting up, out of
+    connections, or refusing the login answered, but not a query), 5 for anything else
+    a server does not answer."""
     out = {**PROBE_UNREAD, "probe_read": 1}
+    user, password, database = login
     t0 = time.monotonic()
     step = "probe"
     try:
@@ -842,15 +964,19 @@ def probe_db(host, port=mf.PGPORT, wait_s=PROBE_S):
                 return out
             step = "probe_db"
             s.settimeout(max(0.1, wait_s - (time.monotonic() - t0)))
-            s.sendall(STARTUP)
-            answer = s.recv(1)
+            s.sendall(startup_message(user, database))
+            _probe_sign_in(s, user, password, t0 + wait_s)
+            _probe_query(s, t0 + wait_s)
+    except ProbeRefused:
+        out["probe_db_error"] = PROBE_DB_REFUSED
+        return out
     except REQUEST_ERRORS as e:
         out[f"{step}_error"] = request_error(e)
         return out
-    if answer in (b"R", b"E", b"v"):
-        out.update(probe_db_answered=1, probe_db_ms=round((time.monotonic() - t0) * 1000))
-    else:
-        out["probe_db_error"] = 3 if not answer else 5
+    except (ProbeUnexpected, ValueError, KeyError, IndexError, struct.error):
+        out["probe_db_error"] = 5
+        return out
+    out.update(probe_db_answered=1, probe_db_ms=round((time.monotonic() - t0) * 1000))
     return out
 
 
@@ -1310,15 +1436,19 @@ def distinct_kib(maps):
     return private + sum(once.values())
 
 
-def db_hugetlb_facts(proc="/proc"):
+def db_hugetlb_facts(setting, server_expected, proc="/proc"):
     """Whether no database server in this VM holds hugetlb memory (db_no_hugetlb): every
     PostgreSQL process's (postgres_processes, a Neon compute's among them), the KiB they
     hold, each mapping counted once (postgres_hugetlb_kib), and their hugetlb mappings,
     each counted once and with or without a page in (postgres_hugetlb_areas). Every server
     stage B starts has huge_pages off (README.md, Database conditions), so it passes only
-    with both 0. postgres_unread counts those whose smaps could not be read (a backend
-    that ended meanwhile), which the check records and does not fail on unless they are
-    more than half of them: then too little was read to say none holds any."""
+    with both 0 and with setting, the huge_pages_setting of the server just read, 0 (off):
+    the setting is what covers fc_both's server, whose processes are in its microVM, not
+    this VM. With server_expected (every server but fc_both's) it fails on no PostgreSQL
+    process, as a listing that found none says nothing of a server that runs.
+    postgres_unread counts those whose smaps could not be read (a backend that ended
+    meanwhile), which the check records and does not fail on unless they are more than
+    half of them: then too little was read to say none holds any."""
     maps, unread = [], 0
     with contextlib.suppress(OSError):
         for d in os.listdir(proc):
@@ -1329,9 +1459,11 @@ def db_hugetlb_facts(proc="/proc"):
                 else:
                     maps.append(m)
     facts = {"postgres_processes": len(maps) + unread, "postgres_unread": unread,
-             "postgres_hugetlb_kib": distinct_kib(maps), "postgres_hugetlb_areas": len(set().union(*(m[2] for m in maps)))}
+             "postgres_hugetlb_kib": distinct_kib(maps), "postgres_hugetlb_areas": len(set().union(*(m[2] for m in maps))),
+             "huge_pages_setting": setting, "server_expected": int(server_expected)}
     ok = facts["postgres_hugetlb_kib"] == 0 and facts["postgres_hugetlb_areas"] == 0 \
-        and 2 * unread <= facts["postgres_processes"]
+        and 2 * unread <= facts["postgres_processes"] and setting == 0 \
+        and (facts["postgres_processes"] > 0 or not server_expected)
     return ok, facts
 
 
@@ -1690,9 +1822,42 @@ def stop_postmaster(datadir, wait_s=30.0):
 
 
 def resets_count(out):
-    """netns-b.sh resets's output as a count, -1 when it holds none."""
-    m = re.fullmatch(r"db_resets (\d+)\s*", out)
-    return int(m.group(1)) if m else -1
+    """netns-b.sh resets's output as {port of the application's end: resets toward it},
+    None when it was not read or any port's count is missing (-1)."""
+    lines = out.splitlines()
+    if not lines or lines[0].strip() != "resets read":
+        return None
+    got = {}
+    for line in lines[1:]:
+        m = re.fullmatch(r"port (\d+) (-?\d+)\s*", line)
+        if not m or int(m.group(2)) < 0:
+            return None
+        got[int(m.group(1))] = int(m.group(2))
+    return got
+
+
+def reset_deltas(before, after, ports):
+    """The resets counted between two reads of resets_count (before, after), as (toward
+    ports, toward any other port); (-1, -1) when either read is None."""
+    if before is None or after is None:
+        return -1, -1
+    delta = {p: n - before.get(p, 0) for p, n in after.items()}
+    return sum(n for p, n in delta.items() if p in ports), sum(n for p, n in delta.items() if p not in ports)
+
+
+def restored_ports(server, pairs):
+    """The application's ports of the source's connections (pairs, as (local, peer)) that
+    a copy of server's restore brought back: toward these, and no others, a reset is
+    evidence of a dead connection. CRIU restores the application's end, the local of the
+    process source's pairs; fc's microVM is the peer of its namespace's end; fc_both's
+    database is restored with it, so it has none."""
+    if server == "criu":
+        ends = [local for local, _ in pairs]
+    elif server == "fc":
+        ends = [peer for _, peer in pairs]
+    else:
+        return frozenset()
+    return frozenset(int(e.rpartition(":")[2]) for e in ends if e.rpartition(":")[2].isdigit())
 
 
 def netns_list():
@@ -2353,8 +2518,10 @@ class Copy:
         self.t_restore, self.console_at = None, 0
         # When a restored copy's restore began (CRIU's or a microVM's), and of the source's
         # connections it restored, how many, and how many have their database end open in
-        # the copy (fork_facts); a copy that was not restored restored none.
+        # the copy (fork_facts), and their application ports (restored_ports); a copy that
+        # was not restored restored none.
         self.restored_at, self.restored_connections, self.restored_db_open = None, 0, 0
+        self.restored_ports = frozenset()
         self.fwds = []
         self.left = False
 
@@ -2367,15 +2534,12 @@ class StageB(mf.StageA):
     CONDITIONS = mf.COPY_COST
     neon = None   # slice 1's Neon stack, while the Neon phase runs
 
-    def __init__(self, prof, mode, run_name, fault="", servers=None, fc_both_copy_kib=None):
+    def __init__(self, prof, mode, run_name, fault="", servers=None):
         super().__init__(prof, mode, run_name)
         self.n = MODES_B[mode]
-        # The most hugetlb memory a copy of each microVM server was seen to take (None:
-        # not measured, so its copies are bounded by the source's memory; copy_bound_mib).
-        # A quick run's fc copies are bounded by the source's memory (COPY_HUGETLB_MAX_KIB).
-        self.copy_max_kib = {**COPY_HUGETLB_MAX_KIB, "fc_both": fc_both_copy_kib}
-        if mode == "quick":
-            self.copy_max_kib["fc"] = None
+        # The most hugetlb memory a copy of each microVM server was seen to take, which
+        # bounds its copies in the pool (copy_bound_mib).
+        self.copy_max_kib = dict(COPY_HUGETLB_MAX_KIB)
         self.fault = fault
         self.fault_route_done = self.fault_left_done = self.fault_vm_done = self.fault_db_done = False
         self.pairs = tuple(p for p in PAIRS if servers is None or p[0] in servers)
@@ -2418,13 +2582,14 @@ class StageB(mf.StageA):
             self.sample("fingerprint_time", ms=ms)
         super().write_outputs()
 
-    def sign_in(self, client=None):
+    def sign_in(self, client=None, ready=None):
         """The profile's session, login first, once the run's sign-ins allow one more
         (SIGN_IN_BUDGET). Every sign-in of stage B, at a source or through a copy, comes
         here; each counts from when it ended, failed or not, which is never before the
         application saw it. Every request waits REQUEST_S at most (a client given is used
-        as it is); a request that fails raises SessionFailed. When each step began is kept
-        (last_starts) for a copy's records (step_starts)."""
+        as it is); a request that fails raises SessionFailed. ready, if given, is called
+        once the budget allows the sign-in, just before its first request. When each step
+        began is kept (last_starts) for a copy's records (step_starts)."""
         most, window = SIGN_IN_BUDGET
         while True:
             now = time.monotonic()
@@ -2432,6 +2597,8 @@ class StageB(mf.StageA):
             if len(recent) < most:
                 break
             time.sleep(window - (now - recent[-most]) + 0.05)
+        if ready is not None:
+            ready()
         traced = Traced(client or http_client())
         try:
             return session_http.run_session(self.prof.p, mf.BASE_URL, self.creds, between=traced.between,
@@ -2470,7 +2637,16 @@ class StageB(mf.StageA):
         say(f"a session failed at step {failure.facts['step']} (error {failure.facts['error']}, "
             f"{failure.facts['waited_ms']} ms)")
 
-    def failure_state(self, ns, server, pg, alive, vm=None):
+    def db_login(self, server, database=mf.DB):
+        """What probe_db signs in with to a database of server, as (user, password,
+        database): fc_both's server in its microVM trusts postgres from the namespace's
+        end of the link (make_pg_drive); every other database is reached as the
+        application is, with its role and password."""
+        if server == "fc_both":
+            return "postgres", "", mf.DB
+        return mf.ROLE, self.sec.get("db_password", ""), database
+
+    def failure_state(self, ns, server, pg, alive, vm=None, login=None):
         """How a server that failed a session stands, as counts and states only: whether
         its server runs; this VM's load and available memory (vm_state); in its namespace
         ns (None: the machine's own), its application's processes by state, the sockets
@@ -2479,7 +2655,8 @@ class StageB(mf.StageA):
         read); for a microVM vm (its console and Firecracker's process), its guest as its
         console shows it and its Firecracker as this VM sees it (guest_state: guest_...,
         fc_...); its database's backends and accepted sessions (db_activity); and a fresh
-        connection to the database from ns (probe_db, at probe_host), last, so that the
+        connection to the database from ns (probe_db, at probe_host, as login, by default
+        db_login's for server and mf.DB), last, so that the
         reads before it do not count its connection. Each part is bounded by PROBE_S
         (procstate's two reads PROCSTATE_AGAIN_S apart within it), and each that cannot be
         read, for whatever reason, a namespace that is gone among them, is recorded as
@@ -2504,7 +2681,7 @@ class StageB(mf.StageA):
                  at(ns or ROOT_NS, procstate_counts)]
         parts += [lambda: guest_state(vm.console, fc_pid())] if vm else []
         parts += [at(ROOT_NS, lambda: db_activity(bounded(pg) if pg is not None else None)),
-                  at(ns or ROOT_NS, lambda: probe_db(probe_host(server)))]
+                  at(ns or ROOT_NS, lambda: probe_db(probe_host(server), login or self.db_login(server)))]
         for part in parts:
             try:
                 out.update(part())
@@ -2513,13 +2690,16 @@ class StageB(mf.StageA):
         return out
 
     def copy_state(self, c):
-        """failure_state of copy c."""
+        """failure_state of copy c; a cold copy's database in the source's server is the
+        copy's by its own name (its forwarder renames nothing)."""
         try:
             pg = copy_pg(c)
         except Exception:  # noqa: BLE001
             pg = None
         vm = c.server if isinstance(c.server, MicroVM) else None
-        return self.failure_state(c.ns, c.server_method, pg, lambda: running(c.server), vm)
+        database = c.name if c.server_method == "cold" and c.method in DB_METHODS else mf.DB
+        return self.failure_state(c.ns, c.server_method, pg, lambda: running(c.server), vm,
+                                  self.db_login(c.server_method, database))
 
     def source_state(self, src):
         """failure_state of source src."""
@@ -2640,10 +2820,11 @@ class StageB(mf.StageA):
         src.fp, fp_ms = timed_fingerprint(src.pg)
         self.source_fp = src.fp
         self.local_buffers = shared_buffers_bytes(self.src_db)
+        huge = huge_pages_setting(src.pg)
         self.sample("source", server="process", tables=len(src.fp), connections_held=len(self.src_backends(src)),
                     fingerprint_ms=fp_ms, shared_buffers_mib=self.local_buffers // 2**20,
-                    huge_pages_setting=huge_pages_setting(src.pg), memavailable_mib=meminfo_available() // 2**20)
-        self.db_hugetlb_check(server="process")
+                    huge_pages_setting=huge, memavailable_mib=meminfo_available() // 2**20)
+        self.db_hugetlb_check(huge, server="process")
 
     def phase_microvms(self):
         """The first fork group's microVM source (fork_groups), booted in a namespace of
@@ -2806,10 +2987,11 @@ class StageB(mf.StageA):
         src.pg = pg
         self.keep_session(src, client)
         src.fp, fp_ms = timed_fingerprint(src.pg)
+        huge = huge_pages_setting(src.pg)
         self.sample("source", server=server, **key, tables=len(src.fp), connections_held=len(self.src_backends(src)),
                     fingerprint_ms=fp_ms, vcpus=vcpus, mem_mib=mem_mib, data_mib=round(data_bytes / 2**20, 1),
-                    huge_pages_setting=huge_pages_setting(src.pg), memavailable_mib=meminfo_available() // 2**20)
-        self.db_hugetlb_check(server=server, **key)
+                    huge_pages_setting=huge, memavailable_mib=meminfo_available() // 2**20)
+        self.db_hugetlb_check(huge, server=server, **key)
         return True
 
     def reserve_pool(self, src, mem_mib, copies):
@@ -3221,10 +3403,11 @@ class StageB(mf.StageA):
                 return False
         self.keep_session(src, client)
         src.fp, fp_ms = timed_fingerprint(src.pg)
+        huge = huge_pages_setting(src.pg)
         self.sample("source", server="process", **key, tables=len(src.fp),
                     connections_held=len(self.src_backends(src)), fingerprint_ms=fp_ms,
-                    huge_pages_setting=huge_pages_setting(src.pg), memavailable_mib=meminfo_available() // 2**20)
-        self.db_hugetlb_check(server="process", **key)
+                    huge_pages_setting=huge, memavailable_mib=meminfo_available() // 2**20)
+        self.db_hugetlb_check(huge, server="process", **key)
         return True
 
     def fork_method(self, server, method, rep):
@@ -3468,6 +3651,7 @@ class StageB(mf.StageA):
                           capture=True, check=False).stdout
             extra.update(fork_facts(before[0], self.src_pairs(src), ss_pairs(listing, mf.PGPORT), before[1],
                                     self.src_backends(src), db_side=db_end_pairs(listing, mf.PGPORT)))
+            c.restored_ports = restored_ports(c.server_method, before[0])
         c.pg = copy_pg(c)
         return self.record_copy(c, src, where, res, base, t0, t_db, files_ms=round((t_files - t_capture) * 1000, 1),
                                 db_ms=db_ms, **extra)
@@ -3551,6 +3735,7 @@ class StageB(mf.StageA):
                  **fork_facts(before[0], self.src_pairs(src), in_copy, before[1], self.src_backends(src)), **memory}
         if db_ms is not None:
             extra["db_ms"] = db_ms
+        c.restored_ports = restored_ports(c.server_method, before[0])
         return self.record_copy(c, src, where, res, base, t0, t_db, files_ms=round((t_files - t_capture) * 1000, 1),
                                 **extra)
 
@@ -3624,7 +3809,7 @@ class StageB(mf.StageA):
                     not_ok_responses=res["not_ok"], session_kept=res["kept"], connections=conns,
                     huge_pages_setting=huge, pss_mib=round(pss / 2**20, 1), memavailable_drop_mib=round(mem_drop / 2**20, 1),
                     memavailable_mib=mem_now // 2**20, exclusive_bytes=excl, fs_used_bytes=used, **neon, **timings, **({} if read else {"db_read": 0}))
-        self.db_hugetlb_check(**where)
+        self.db_hugetlb_check(huge, **where)
         say(f"copy {c.k} by {c.server_method} and {c.method}: "
             + (f"page {page['page_ms']:.0f} ms" if page else "the session from before the fork was not kept"))
         return c, "answered" if read else "failed"
@@ -3787,23 +3972,25 @@ class StageB(mf.StageA):
 
     def write_attempt(self, c1, c2, src, where, n, before):
         """Write attempt n: the sign-in through c1, with the resets c1's namespace sent
-        from the database's port meanwhile (db_resets), then the three databases read again
-        (attempt_leaks against before, read just before it). A sign-in whose request
-        fails is recorded with c1's state (session_failed), one answered with a wrong page
-        too (failure_state). Its outcome: written (every page right and a table written in
-        c1), stale_connection (a first attempt that stale_connection classifies) or
-        failed; its write_attempt sample, failed with its four counts -1 when a database
-        could not be read after it. Returns its facts with the databases as read after it
-        (after), or None when one could not be read."""
+        from the database's port from just before its first request (after any wait for
+        the sign-in budget) to its end, toward the ports of the connections c1's restore
+        brought back (db_resets) and toward any other port (db_resets_other), each -1
+        unread; then the three databases read again (attempt_leaks against before, read
+        just before it). A sign-in whose request fails is recorded with c1's state
+        (session_failed), one answered with a wrong page too (failure_state). Its outcome:
+        written (every page right and a table written in c1), stale_connection (a first
+        attempt that stale_connection classifies, by db_resets only) or failed; its
+        write_attempt sample, failed with its four counts -1 when a database could not be
+        read after it. Returns its facts with the databases as read after it (after), or
+        None when one could not be read."""
         t0 = time.monotonic()
-        resets0 = self.db_resets(c1)
+        read0 = []   # the reset counts as ready read them, once the budget allowed the sign-in
         failure, error, step, status, state = None, None, "none", -1, None
         try:
-            recs = self.write_sign_in(c1)
+            recs = self.write_sign_in(c1, ready=lambda: read0.append(self.db_resets(c1)))
         except SessionFailed as e:
             recs, failure, error, step = None, e, e.facts["error"], e.facts["step"]
-        resets1 = self.db_resets(c1)
-        resets = resets1 - resets0 if resets0 >= 0 and resets1 >= 0 else -1
+        resets, resets_other = reset_deltas(read0[0] if read0 else None, self.db_resets(c1), c1.restored_ports)
         if failure is not None:
             state = self.copy_state(c1)
             self.session_failed("write", {**where, "copy": c1.k}, failure, state)
@@ -3835,6 +4022,7 @@ class StageB(mf.StageA):
         since = since_ms(t0, c1.restored_at)
         self.sample("write_attempt", **where, copy=c1.k, attempt=n, outcome=outcome, step=step, status=status,
                     since_restore_ms=-1 if since is None else round(since), db_resets=resets,
+                    db_resets_other=resets_other,
                     restored_connections=c1.restored_connections, restored_db_open=c1.restored_db_open,
                     probe_read=probe["probe_read"], probe_db_answered=probe["probe_db_answered"], **counts)
         if outcome == STALE:
@@ -3844,18 +4032,18 @@ class StageB(mf.StageA):
         return {"outcome": outcome, "clean": clean, "error": error, "after": after}
 
     def db_resets(self, c):
-        """The resets copy c's namespace has sent from the database's port (netns-b.sh
-        resets), -1 when they cannot be read."""
+        """The resets copy c's namespace has sent from the database's port, per port of the
+        application's end (netns-b.sh resets, resets_count), None when they cannot be read."""
         return resets_count(netns("resets", c.ns, check=False).stdout or "")
 
-    def write_sign_in(self, c1):
-        """The write test's sign-in through c1 (logging in is the write); for a microVM
-        copy, when its steps began (step_starts) and its console's counts meanwhile
-        (console_counts), whether it was answered or failed."""
+    def write_sign_in(self, c1, ready=None):
+        """The write test's sign-in through c1 (logging in is the write; ready as sign_in
+        has it); for a microVM copy, when its steps began (step_starts) and its console's
+        counts meanwhile (console_counts), whether it was answered or failed."""
         start = console_size(c1.server.console) if c1.t_restore is not None else 0
         try:
             with in_netns(c1.ns):
-                return self.sign_in()
+                return self.sign_in(ready=ready)
         finally:
             if c1.t_restore is not None:
                 self.step_starts(c1, "write")
@@ -3946,11 +4134,12 @@ class StageB(mf.StageA):
                                     self.pool_now(c))
         self.check("copy_in_pool", ok, server=c.server_method, method=c.method, rep=c.rep, copy=c.k, **facts)
 
-    def db_hugetlb_check(self, **where):
+    def db_hugetlb_check(self, setting, **where):
         """db_no_hugetlb (db_hugetlb_facts), read once a source has signed in and once a
-        copy is measured, over every database server then running in this VM; a failure is
-        recorded and the run goes on."""
-        ok, facts = db_hugetlb_facts()
+        copy is measured, over every database server then running in this VM and setting,
+        the huge_pages setting of the source's or copy's own server; a server is expected
+        in this VM unless it is fc_both's. A failure is recorded and the run goes on."""
+        ok, facts = db_hugetlb_facts(setting, where["server"] != "fc_both")
         self.check("db_no_hugetlb", ok, **where, **facts)
 
     def pool_now(self, c):
@@ -4025,6 +4214,16 @@ def memory_low(samples):
     return (min(got), len(got)) if got else None
 
 
+def copy_hugetlb_mib(s):
+    """A copy sample's hugetlb memory in MiB, which its PSS leaves out: its microVM's
+    Firecracker's hugetlbfs pages (fc_hugetlb_kib), 0 for a copy without a microVM,
+    None when a microVM's was not read."""
+    if s["server"] not in FC_SERVERS:
+        return 0
+    kib = s.get("fc_hugetlb_kib", -1)
+    return kib / 1024 if isinstance(kib, int) and kib >= 0 else None
+
+
 def summary_b(samples, checks, mode):
     by = collections.defaultdict(list)
     for s in samples:
@@ -4090,16 +4289,22 @@ def summary_b(samples, checks, mode):
         out += ["", "A copy that did not keep the session from before the fork has no page time: it was signed in "
                 "afresh only after its window, to tell whether it serves the page."]
     out += ["", "## Cost of each further copy", "",
-            "Memory: the proportional memory of the copy's processes, its server's backends in the source's server "
-            "included, and the drop in available memory. Disk: the bytes only the copy's files and data hold, and "
-            "the growth of the data disk's use."
+            "Memory: the proportional memory (PSS) of the copy's processes, its server's backends in the source's "
+            "server included; the hugetlb memory a microVM's guest runs in, which PSS leaves out (its Firecracker's "
+            "hugetlb pages; a copy without a microVM holds none); the sum of both, the same figure for every kind of "
+            "copy; and the drop in available memory, which leaves the reserved hugetlb pool out as PSS does. Disk: the "
+            "bytes only the copy's files and data hold, and the growth of the data disk's use."
             + (" A Neon copy's exclusive disk adds its branch's own files in Neon's storage (pageserver layers, the "
                "folder standing in for remote storage, the safekeepers) and its compute container's writable layer."
                if any(s["method"] == NEON for s in cp) else ""), "",
-            "| server | database | memory (MiB, PSS) | available memory used (MiB) | exclusive disk (MB) | "
-            "data disk used (MB) | database connections of the copy |", "|---|---|---|---|---|---|---|"]
+            "| server | database | memory (MiB, PSS) | hugetlb (MiB, a microVM's guest memory) | "
+            "memory with hugetlb (MiB, PSS + hugetlb) | available memory used (MiB) | exclusive disk (MB) | "
+            "data disk used (MB) | database connections of the copy |", "|---|---|---|---|---|---|---|---|---|"]
     for sv, m, rows in pairs(cp):
+        huge = [copy_hugetlb_mib(s) for s in rows]
         out.append(f"| {sv} | {m} | {fmt(stats([s['pss_mib'] for s in rows]), digits=1)} | "
+                   f"{fmt(stats(huge), digits=1)} | "
+                   f"{fmt(stats([None if h is None else s['pss_mib'] + h for s, h in zip(rows, huge)]), digits=1)} | "
                    f"{fmt(stats([s['memavailable_drop_mib'] for s in rows]), digits=1)} | "
                    f"{fmt(stats([s['exclusive_bytes'] for s in rows]), 1e-6, 1)} | "
                    f"{fmt(stats([s['fs_used_bytes'] for s in rows]), 1e-6, 1)} | "
@@ -4642,12 +4847,6 @@ def main(argv):
             print("stage-b: MF_RESTORE_DIAG=1 is for a quick run with neither MF_SERVERS, MF_FAULT nor MF_BOOT_DIAG",
                   file=sys.stderr)
             return 2
-        # The most hugetlb memory an fc_both copy of a quick run took: a full run's
-        # fc_both copies are bounded by it (copy_bound_mib), so a full run needs it.
-        copy_kib = os.environ.get("MF_FC_BOTH_COPY_KIB", "")
-        if not re.fullmatch(r"([1-9][0-9]*)?", copy_kib) or (argv[3] == "full" and not copy_kib):
-            print("stage-b: MF_FC_BOTH_COPY_KIB is a whole number of KiB, and a full run needs it", file=sys.stderr)
-            return 2
         prof = mf.Profile(argv[2])
         out, private = prof.run_dirs(argv[4])
         os.makedirs(out, exist_ok=True)
@@ -4662,7 +4861,7 @@ def main(argv):
             return BootDiag(prof, argv[4]).run()
         if rdiag:
             return RestoreDiag(prof, argv[4]).run()
-        return StageB(prof, argv[3], argv[4], fault, servers, int(copy_kib) if copy_kib else None).run()
+        return StageB(prof, argv[3], argv[4], fault, servers).run()
     print(__doc__, file=sys.stderr)
     return 2
 

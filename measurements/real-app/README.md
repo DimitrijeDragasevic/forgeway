@@ -1640,12 +1640,6 @@ the way stage A runs, with these differences:
   `run.sh` refuses a handler whose sha256 is not the one `uffd/handler.sha256` records,
   copies it with that file to `/opt/mf-uffd` in the VM, and `host.txt` records
   `uffd handler: SHA-256 <sha256>` (`none` when the run needs none);
-- a full run needs `MF_FC_BOTH_COPY_KIB`, the most huge-page memory in KiB an `fc_both`
-  copy used in a quick run (its `copy_in_pool` check's `hugetlb_kib`), which sets that
-  copy's bound in the pool ([Firecracker](#firecracker)). A quick run takes it too, and
-  without it bounds an `fc_both` copy by its source's whole memory. `run.sh` refuses a
-  value that is not a whole number above 0, and `host.txt` records it
-  (`fc_both copy most seen:`);
 - after stage A's setup, `guest/setup-b.sh` installs, in its own window with the route
   open (marker `/var/lib/mf/setup-b-v4`): the PostgreSQL driver for Python that slice
   1's code uses, CRIU with iptables (its network lock), Firecracker and its kernel (see
@@ -1783,9 +1777,10 @@ the restore of the dump, the golden copy and the prepare hook. Then:
    microVM's namespace has one more link, `tap0`, whose only other end is the
    microVM's fixed address; the rule set lets that address through and nothing else.
    Beside it, in a table of its own (`mfbresets`) that drops nothing and that `check`
-   does not compare, a counter counts the TCP resets the namespace sends from the
-   database's port 5432 to the application, on loopback or at the microVM's address
-   (`netns-b.sh resets`, for the write test's evidence of a dead connection).
+   does not compare, a set counts the TCP resets the namespace sends from the
+   database's port 5432 to the application, on loopback or at the microVM's address,
+   one count per port of the application's end (`netns-b.sh resets`, for the write
+   test's evidence of a dead connection).
 3. **The fork.** Each copy is made by one server method and one database method:
    `cold`, `criu` and `fc` each with the six database methods below, and `fc_both`,
    whose database is in its microVM's snapshot (`in_vm`), and last `cold`, `criu` and
@@ -1848,9 +1843,13 @@ the restore of the dump, the golden copy and the prepare hook. Then:
    connections and holds none of their database ends (so neither `cold`, which
    restores none, nor `fc_both`, whose database is restored with them), the failing
    step was answered with a 5xx (not a request that failed, a 4xx or a wrong 2xx
-   page), it wrote no table in the copy, a fresh connection from the copy reached its
-   database (`probe_db_answered` 1), and the namespace sent at least one reset from
-   the database's port meanwhile. A stale first attempt is retried once through the
+   page), it wrote no table in the copy, a fresh connection from the copy signed in to
+   its database and completed a query (`probe_db_answered` 1), and the namespace sent
+   at least one reset from the database's port toward the port of a restored
+   connection during the attempt. The counter is read once the attempt's sign-in has
+   waited for the run's sign-in limit, just before its first request, and again after
+   it; resets toward any other port (a connection made since the restore, such as a
+   forwarder's own) are recorded apart and are not evidence. A stale first attempt is retried once through the
    same copy, under the run's sign-in limit. Then the last attempt is judged as one
    sign-in always was: the tables changed in the first copy since its fork must be
    among the tables logging in writes, at least one must change, and none may change
@@ -1915,10 +1914,14 @@ source's and copy's sample records its server's setting (`huge_pages_setting`: 0
 each copy is measured, counts this VM's PostgreSQL processes (`postgres_processes`, a
 Neon compute's among them), the hugetlb KiB they hold, each mapping counted once
 (`postgres_hugetlb_kib`), and their hugetlb mappings, with a page in or not
-(`postgres_hugetlb_areas`), from their `smaps`; it fails unless both are 0, and the run
-goes on. A process whose `smaps` could not be read (a backend that ended meanwhile) is
-counted in `postgres_unread` and fails nothing, unless more than half of them could not
-be read: then too little was read to say none holds any, and it fails.
+(`postgres_hugetlb_areas`), from their `smaps`, with the setting of the source's or
+copy's own server just read (`huge_pages_setting`); it fails unless both counts are 0
+and the setting is 0, and the run goes on. The setting is what covers `fc_both`'s
+server, whose processes are in its microVM, not this VM. For every other server one is
+expected here (`server_expected` 1), and a count of no PostgreSQL process fails. A
+process whose `smaps` could not be read (a backend that ended meanwhile) is counted in
+`postgres_unread` and fails nothing, unless more than half of them could not be read:
+then too little was read to say none holds any, and it fails.
 
 Stages A, C and D keep PostgreSQL's defaults (autovacuum on, the golden copy
 analysed, `ANALYZE` then `CHECKPOINT`): they replay the application on its own
@@ -1997,14 +2000,12 @@ method and not a starved setup.
     before its source boots: the source's memory plus each live copy's bound (see
     [Firecracker](#firecracker), "The pool"). A pool page is taken from the VM's
     memory once it is reserved, whether a guest touches it or not.
-  - `fc`: 768 + 3 × 426 = 2046 MiB in a full run; in a quick one, whose `fc` copies are
-    bounded by the source's memory, 768 + 2 × 768 = 2304 MiB.
-  - `fc_both` in a quick run without `MF_FC_BOTH_COPY_KIB`: each copy is bounded by the
-    source's whole memory, so 3 × 3108 = 9324 MiB, 0.95 + 9.1 = 10.1 GiB with the rest.
-  - `fc_both` in a full run: 3108 + 3 × B MiB, where B is the bound the quick run's
-    figure gives. With the rest and a reserve of about 1 GiB, the 12 GiB fit B up to
-    about 2394 MiB, a copy's most seen up to about 1915 MiB. Above that, a full run's
-    reservation comes up short and is refused (`huge_pool_reserved`).
+  - `fc`: 768 + 3 × 486 = 2226 MiB in a full run, 768 + 2 × 486 = 1740 MiB in a quick
+    one.
+  - `fc_both`: 3108 + 3 × 1770 = 8418 MiB in a full run, 0.95 + 8.2 = 9.2 GiB with the
+    rest; 3108 + 2 × 1770 = 6648 MiB in a quick one. A bound above about 2394 MiB would
+    not fit a full run's pool in the 12 GiB with the rest and a reserve of about 1 GiB;
+    its reservation would come up short and be refused (`huge_pool_reserved`).
 
   Stage A ran at 8 GiB and its results stay as they are; stage
   B's VM differs only because `fc_both` was given these sizes. A full run needs the host
@@ -2122,13 +2123,16 @@ once, as one snapshot of a microVM that runs both.
   (`pool_pages`; the mode's copies per repetition, all live until the repetition ends).
   A copy's bound (`copy_bound_mib`) is the most huge-page memory a copy of its server
   was seen to use, times `COPY_BOUND_MARGIN` (1.25), in whole 2 MiB pages, and never
-  more than the source's memory. For `fc` in a full run the most seen is the restore
-  diagnostic's (`COPY_HUGETLB_MAX_KIB`: 348160 KiB), so its bound is 426 MiB of 768. A
-  quick run bounds `fc`'s copies by the source's whole memory instead: its quick run of
-  2026-11-28 left 47 pages in use that neither the source nor a live copy was known to
-  hold, which starved a copy within its bound. For `fc_both` the most seen is
-  `MF_FC_BOTH_COPY_KIB` (see [Running it](#running-it)), which a full run needs;
-  without it a copy's bound is its source's whole memory.
+  more than the source's memory. A quick run and a full run take the same bounds, so a
+  full run's copies are held to bounds its quick runs ran under. The most seen
+  (`COPY_HUGETLB_MAX_KIB`) is the largest `copy_in_pool` `hugetlb_kib` of the last three
+  quick runs of 2026-11-28 with every server, each from copy 1 of a repetition, the
+  copy that takes the write test's sign-in:
+  - `fc`: 397312 KiB (the last run's `cpreflink` copy, written at its first attempt;
+    its `snap` copy, stale at the first attempt and written at the second, used
+    393216), so its bound is 486 MiB of 768;
+  - `fc_both`: 1449984 KiB (the last run and the first of the three), so its bound is
+    1770 MiB of 3108.
   The pool is reserved by `fill_pool`, the same way before every measured source and
   never inside a timed window: the VM's dirty pages are written out and its page
   cache, dentries and inodes dropped (`sync`, `vm.drop_caches` 3), its memory
@@ -2457,7 +2461,11 @@ the page, whether the session from before the fork was kept, the copy's connecti
 its database, the proportional memory (PSS) of its processes (its namespace, its
 forwarder and its backends in the source's server), the drop in available memory, the
 bytes only the copy's files and data hold (`btrfs filesystem du` exclusive), and the
-growth of the data disk's use. Per removed copy (`copy_end`): the packets its rule set
+growth of the data disk's use. PSS and the drop in available memory both leave out
+hugetlb pages, which a microVM's guest memory is (its Firecracker's `fc_hugetlb_kib`),
+so the summary's cost of each further copy gives PSS, that hugetlb memory (0 for a copy
+without a microVM) and the two together, which compare `fc` and `fc_both` with `criu`
+and `cold` alike. Per removed copy (`copy_end`): the packets its rule set
 dropped. A CRIU copy adds what [CRIU](#criu) lists, a microVM copy what
 [Firecracker](#firecracker) lists, a Neon copy what [Neon](#neon) lists; `fc_both` has
 no database time of its own. Per source (`source`) the tables and held connections, its
@@ -2543,10 +2551,16 @@ stage. Its parts, in order:
   for it (`db_sessions`);
 - last, a fresh connection to the database from the namespace (`probe_read`,
   `probe_connected`; `probe_answered` and `probe_ms` for an answer to PostgreSQL's SSL
-  request; then `probe_db_answered` and `probe_db_ms` for the database server's answer
-  to a startup message, -1 after an S). A renaming forwarder answers the SSL request
-  itself, so only `probe_db_answered` shows that the database answered. Failures are
-  numbered as `error` (`probe_error`, `probe_db_error`).
+  request; then `probe_db_answered` and `probe_db_ms` for a completed query, -1 after
+  an S). The probe signs in as the application does, with the application's role and
+  password (trust, cleartext, MD5 or SCRAM-SHA-256, whose server signature it checks)
+  to the copy's database (`fc_both`'s server in its microVM as `postgres`, which it
+  trusts from the namespace's end), sends `SELECT 1` and needs its row, its completion
+  and the server ready again. A renaming forwarder answers the SSL request itself, so
+  only `probe_db_answered` shows that the database answered. Failures are numbered as
+  `error` (`probe_error`, `probe_db_error`), with 6 for a server that answered with an
+  error (starting up, out of connections, the login refused): it answered, but would
+  not serve the application.
 
 Read `to_db_` against `at_db_` per connection. An application socket that is
 ESTABLISHED with no `at_db_` one in the namespace has its other end outside it (the
@@ -2578,7 +2592,9 @@ records `write_attempt`: its number (`attempt`), `outcome` (`written`,
 `none` and `status` -1 for an attempt with every page right; the failed step's letter
 and `status` -1 for a request that failed), the milliseconds since the copy was
 restored (`since_restore_ms`, -1 when not known), the namespace's resets from the
-database's port during it (`db_resets`, -1 when the counter could not be read),
+database's port during it toward the ports of the restored connections (`db_resets`)
+and toward any other port (`db_resets_other`), each -1 when the counter could not be
+read,
 `restored_connections` and `restored_db_open`, `probe_read` and `probe_db_answered` of
 the `failure_state` taken after a failed or wrong sign-in (0 for an attempt with every
 page right, which takes none), and the four counts of what
@@ -2741,6 +2757,10 @@ activity read and unread, the queries' 5 s bound, a state that cannot be read at
 (a namespace path that is gone, a server's handle that fails) recorded whole as unread,
 and the fresh connection against local listeners that answer, hang, close or refuse,
 and through a renaming `nsfwd.py`, which tells a stuck database from one that answers.
+Against a stand-in server that checks each way of signing in (SCRAM-SHA-256 by RFC
+7677's example too), it proves that only a completed query counts as answered: an
+error at startup, at sign-in or to the query, a query without its row, a query never
+answered and a SCRAM server signature that does not check do not.
 `StuckDatabase` runs a fingerprint against a database that never answers (stand-ins
 for `psql` and `runuser`, which keeps psql as its child): it ends at its bound as
 unread, and psql and its own process are gone after it. It proves that a forwarder that
@@ -2760,7 +2780,9 @@ on; a live cluster that does not answer fails `no_maintenance` with its state, a
 pairs it ends are not forked. For the write's attempts it proves that a failed first
 attempt is not a stale connection when any one fact is missing (a `cold` or `fc_both`
 copy, a 4xx, a wrong 2xx page, a request that failed, an unread reset counter or no
-reset, a database that does not answer, a table written) and is then not retried; that
+reset, a reset only while the sign-in waited for its limit, a reset only toward a
+connection made since the restore, a database that does not answer or answers its probe
+with an error, a table written) and is then not retried; that
 a stale attempt which changed the source, or a failed one which changed the second
 copy, fails; that a stale attempt and a good retry pass with both attempts recorded,
 and a failed retry fails; that the retry keeps the run under its sign-in limit; and that
@@ -2802,9 +2824,11 @@ stand-in `/proc` (the pages in use that the source, the copies and the other pro
 do not hold; unread when a holder is gone), `db_no_hugetlb` against one (a server's
 pages counted once, a mapping with no page in and private pages each failing it,
 Firecracker's pages not a server's, a backend's unread `smaps` counted and not failed
-on up to half of them, more than half failing), a server's `huge_pages` read as unread
-when it does not answer, each kind of source's sample recording its own server's
-setting with `db_no_hugetlb` after it, a failure recorded and the source still used,
+on up to half of them, more than half failing, no server where one is expected failing
+and none for `fc_both` passing, a setting of try, on or unread failing), a server's
+`huge_pages` read as unread when it does not answer, each kind of source's sample
+recording its own server's setting with `db_no_hugetlb` after it, checked against that
+setting, a failure recorded and the source still used,
 each copy's
 sample recording its own server's setting (a cluster copy's, a database in the
 source's server, a Neon compute) with `db_no_hugetlb` after it, a failure recorded and
@@ -2814,10 +2838,9 @@ with its state recorded once, the pool read with the copy running and again once
 gone (and not for a source without a pool), each copy read against its bound before it is stopped
 (within it passes; over it, killed by SIGBUS, Firecracker exited, the handler exited,
 or the handler exited and killed its Firecracker each fail with the copy still removed; never started, not read), the handler stopped,
-reaped and its socket removed after its Firecracker, and the stage's refusal of a full
-run without `MF_FC_BOTH_COPY_KIB` or with a value that is not a whole number;
-`CopyBounds` proves a quick run bounds `fc`'s copies by the source's memory and a full
-run by the most seen; `NeonRules`
+reaped and its socket removed after its Firecracker;
+`CopyBounds` proves a quick run bounds its copies by the same most seen as a full run;
+`NeonRules`
 proves each measured source reserves its pool for the mode's copies, a short pool drops
 its server's pairs by name while the next group goes on, and a VM without a ready
 handler boots no microVM source and drops every microVM pair. Each of these was shown to
@@ -2842,8 +2865,9 @@ check` runs with `ip`, `nft` and `timeout` replaced: a rule set as `create` writ
 policy of accept, an added accept, a rule in forward, the counted drop gone or the
 microVM's link let through without one is changed; a rule set whose reference has the
 same fault is still changed; and no rule set, no reference or a reference that did not
-load fails the check. `netns-b.sh resets` prints the reset counter's packets, and no
-number when the counter cannot be listed, which stage B reads as unread. The summary,
+load fails the check. `netns-b.sh resets` prints the reset counts per port, and
+`resets unread` when the set cannot be listed; stage B reads that, or a port without a
+count, as unread. The summary,
 with every kind of sample, goes through the vocabulary check. `setup-b.sh` does not make
 the microVMs' root filesystem while `appdata.py` finds anything, and leaves every folder
 data can lie in out of it. `sweep-b.sh`, run with Docker replaced, removes every
@@ -2910,9 +2934,8 @@ and its sha256 into the VM and kept out of `results/`, and refused without
 `MF_UFFD_HANDLER`, for a handler or a recorded sha256 that differ, for stage A, with
 `--servers`, with `--boot-diag` and with a fault; the handler needed by every run with
 `fc` or `fc_both` but the boot diagnostic, refused when it is missing or its sha256
-differs, and not needed for `cold` and `criu` alone; `MF_FC_BOTH_COPY_KIB` reaching the
-stage and `host.txt` with the handler's sha256, needed by a full run and refused when it
-is not a whole number above 0;
+differs, and not needed for `cold` and `criu` alone; the handler's sha256 reaching
+`host.txt`;
 and an interrupt that stops stage B's unit, runs its scrub
 and then stops the VM. Its stand-ins for `lsof`, `ps`, `limactl list` and the census's
 clock (perl's, 30 s per sample) prove the census: a sample before the VM starts, one

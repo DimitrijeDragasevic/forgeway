@@ -11,11 +11,14 @@ CRIU or snapshotted and restored by Firecracker and what is recorded of its
 connections and drives, and that every string stage B writes is in the vocabulary.
 """
 import ast
+import base64
 import calendar
 import collections
 import contextlib
 import errno
 import functools
+import hashlib
+import hmac
 import http.client
 import inspect
 import io
@@ -244,7 +247,7 @@ class NetnsGuard(unittest.TestCase):
                   'esac\n',
             "nft": '#!/bin/bash\n'
                    'if [[ $1 == -f ]]; then cat > "$FAKE/$NS.loaded"; [[ ! -e $FAKE/no-load ]]; exit; fi\n'
-                   'if [[ "$*" == "list counter inet mfbresets db_resets" ]]; then cat "$FAKE/$NS.resets"; exit; fi\n'
+                   'if [[ "$*" == "-j list set inet mfbresets db_resets" ]]; then cat "$FAKE/$NS.resets"; exit; fi\n'
                    '[[ "$*" == "-j list table inet mfbguard" && -f $FAKE/$NS.json ]] || exit 1\n'
                    'cat "$FAKE/$NS.json"\n',
             "timeout": '#!/bin/bash\nshift; exec "$@"\n',
@@ -271,17 +274,27 @@ class NetnsGuard(unittest.TestCase):
         self.assertNotIn(": reached", r.stdout)
         return r.returncode, guard
 
-    def test_the_reset_count_is_the_counters_packets_and_unread_without_the_counter(self):
-        # write_attempt's evidence of a dead connection: nft's listing of the counter
+    def test_the_resets_are_counted_per_port_and_unread_without_the_set(self):
+        # write_attempt's evidence of a dead connection: nft's JSON listing of the set, one
+        # element per port of the application's end, as nft 1.0.9 lists a dynamic set
+        # whose elements hold counters
         env = {**os.environ, "PATH": self.d + os.pathsep + os.environ["PATH"], "FAKE": self.d}
         script = os.path.join(SLICE, "guest", "netns-b.sh")
-        with open(os.path.join(self.d, "mfb1.resets"), "w") as f:
-            f.write("table inet mfbresets {\n\tcounter db_resets {\n\t\tpackets 3 bytes 120\n\t}\n}\n")
+        t = {"family": "inet", "name": "db_resets", "table": "mfbresets", "type": "inet_service", "handle": 2,
+             "size": 65535, "flags": ["dynamic"]}
+        listings = {"mfb1": {**t, "elem": [{"elem": {"val": 40001, "counter": {"packets": 3, "bytes": 120}}},
+                                           {"elem": {"val": 51000, "counter": {"packets": 1, "bytes": 40}}}]},
+                    "mfb3": t,                                  # no reset yet: no element
+                    "mfb4": {**t, "elem": [40001]}}            # an element without its count
+        for ns, s in listings.items():
+            with open(os.path.join(self.d, f"{ns}.resets"), "w") as f:
+                json.dump({"nftables": [{"metainfo": {"version": "1.0.9"}}, {"set": s}]}, f)
         got = [subprocess.run(["bash", script, "resets", ns], capture_output=True, text=True, env=env).stdout
-               for ns in ("mfb1", "mfb2")]
-        self.assertEqual(got, ["db_resets 3\n", "db_resets \n"])
-        self.assertEqual([B.resets_count(x) for x in got + [""]], [3, -1, -1])   # "": the script did not run
-
+               for ns in ("mfb1", "mfb2", "mfb3", "mfb4")]
+        self.assertEqual(got, ["resets read\nport 40001 3\nport 51000 1\n", "resets unread\n", "resets read\n",
+                               "resets read\nport 40001 -1\n"])
+        self.assertEqual([B.resets_count(x) for x in got + [""]],
+                         [{40001: 3, 51000: 1}, None, {}, None, None])   # "": the script did not run
     def test_a_rule_set_as_create_writes_it_passes(self):
         good = guard_listing()
         self.assertEqual(self.check(good, good), (0, ["as written"]))
@@ -1134,29 +1147,31 @@ class MeasuredPool(unittest.TestCase):
     # -- sizing
 
     def test_a_copys_bound_is_the_margin_over_the_most_seen_in_whole_pages_never_over_the_source(self):
-        # fc: 340 MiB seen (the restore diagnostic's Uffd copies), 425 MiB with the margin, 426 in pages
-        self.assertEqual(B.copy_bound_mib(768, B.COPY_HUGETLB_MAX_KIB["fc"]), 426)
+        # the most seen of three quick runs, each from a copy that took the write test's
+        # sign-in: fc 388 MiB, 485 with the margin, 486 in pages; fc_both 1416 MiB, 1770
+        self.assertEqual(B.copy_bound_mib(768, B.COPY_HUGETLB_MAX_KIB["fc"]), 486)
+        self.assertEqual(B.copy_bound_mib(3107, B.COPY_HUGETLB_MAX_KIB["fc_both"]), 1770)
         self.assertEqual(B.copy_bound_mib(768, 1024, margin=1.0), 2)          # 1 MiB: a whole page
         self.assertEqual(B.copy_bound_mib(768, 2048, margin=1.0), 2)          # 2 MiB: no more
         self.assertEqual(B.copy_bound_mib(3107, 4 * 2**20), 3108)              # never over the source
         self.assertEqual(B.copy_bound_mib(3107, None), 3108)                   # unmeasured: the source's memory
 
     def test_the_pool_holds_the_source_and_every_live_copy_at_its_bound(self):
-        self.assertEqual(B.pool_pages(768, 3, 426), (768 + 3 * 426) // 2)
+        self.assertEqual(B.pool_pages(768, 3, 486), (768 + 3 * 486) // 2)
         self.assertEqual(B.pool_pages(3107, 2, 3108), 3 * 3108 // 2)          # the source rounded up too
-        self.assertEqual(B.pool_pages(768, 0, 426), 384)
+        self.assertEqual(B.pool_pages(768, 0, 486), 384)
 
     # -- reservation and refusal
 
     POOL = {k: 7 for k in B.POOL_STATE_UNREAD}   # what pool_state reads, stood in for
 
-    def reserving(self, server="fc", gives=None, size=2048, max_kib=None, dropped=True):
+    def reserving(self, server="fc", gives=None, size=2048, dropped=True):
         """reserve_pool for 3 copies; gives is what each nr_hugepages write leaves in the
         pool (None: what is asked; a list: one per try). calls has each cache drop ("drop")
         and each pool size set, in order."""
         st = B.StageB.__new__(B.StageB)
         st.checks, st.samples = [], []
-        st.copy_max_kib = {**B.COPY_HUGETLB_MAX_KIB, "fc_both": max_kib}
+        st.copy_max_kib = dict(B.COPY_HUGETLB_MAX_KIB)
         calls = []
         gives = list(gives) if isinstance(gives, list) else gives
 
@@ -1182,24 +1197,21 @@ class MeasuredPool(unittest.TestCase):
 
     def test_a_reserved_pool_leaves_the_copies_bound_on_the_source(self):
         src, calls, check, short = self.reserving()
-        need = (768 + 3 * 426) // 2
-        self.assertEqual((calls, short, src.bound_mib), (["drop", need], False, 426))
+        need = (768 + 3 * 486) // 2
+        self.assertEqual((calls, short, src.bound_mib), (["drop", need], False, 486))
         self.assertEqual(check, [{"check": "huge_pool_reserved", "ok": True, "server": "fc", "needed": need,
                                   "reserved": need, "tries": 1, "cache_dropped": 1, "memavailable_mib": 8958,
-                                  "size_kib": 2048, "mem_mib": 768, "copies": 3, "bound_mib": 426, **self.POOL}])
+                                  "size_kib": 2048, "mem_mib": 768, "copies": 3, "bound_mib": 486, **self.POOL}])
 
-    def test_fc_boths_bound_is_the_quick_runs_most_with_the_margin_or_else_its_whole_memory(self):
-        for max_kib, bound in ((1500 * 1024, 1876), (None, 3108)):
-            with self.subTest(max_kib=max_kib):
-                src, calls, check, short = self.reserving("fc_both", max_kib=max_kib)
-                self.assertEqual((src.bound_mib, check[0]["bound_mib"], calls),
-                                 (bound, bound, ["drop", (3108 + 3 * bound) // 2]))
+    def test_fc_boths_bound_is_its_most_seen_with_the_margin(self):
+        src, calls, check, short = self.reserving("fc_both")
+        self.assertEqual((src.bound_mib, check[0]["bound_mib"], calls), (1770, 1770, ["drop", (3108 + 3 * 1770) // 2]))
 
     def test_a_short_pool_is_tried_again_with_the_caches_dropped_until_it_is_whole(self):
         # The quick run of 2026-11-28 got 1639 of 4665 pages at one try after the fc group.
-        need = (768 + 3 * 426) // 2
+        need = (768 + 3 * 486) // 2
         src, calls, check, short = self.reserving(gives=[300, 700, need])
-        self.assertEqual((short, src.bound_mib), (False, 426))
+        self.assertEqual((short, src.bound_mib), (False, 486))
         self.assertEqual(calls, ["drop", need] * 3)
         self.assertEqual([(c["ok"], c["reserved"], c["tries"], c["cache_dropped"]) for c in check],
                          [(True, need, 3, 1)])
@@ -1207,7 +1219,7 @@ class MeasuredPool(unittest.TestCase):
     def test_a_pool_still_short_after_its_tries_is_refused_by_its_check_and_released(self):
         # fewer pages than asked at every try, or a default huge page that is not 2 MiB
         # (none asked for, no cache dropped)
-        need = (768 + 3 * 426) // 2
+        need = (768 + 3 * 486) // 2
         for label, gives, size, asked, tries in (("short", 900, 2048, ["drop", need] * 3 + [0], 3),
                                                  ("1 GiB pages", None, 1048576, [0], 0)):
             with self.subTest(label):
@@ -1301,19 +1313,34 @@ class MeasuredPool(unittest.TestCase):
                 ("a mapping with no page in yet", {**quiet, 79: {"shared": {5: 0}, "comm": "postgres"}}, (False, 3, 0, 1)),
                 ("private pages", {**quiet, 79: {"private": 2048, "comm": "postgres"}}, (False, 3, 2048, 1))):
             with self.subTest(label):
-                ok, facts = B.db_hugetlb_facts(proc=self.pool_proc(procs))
+                ok, facts = B.db_hugetlb_facts(0, True, proc=self.pool_proc(procs))
                 self.assertEqual((ok, facts["postgres_processes"], facts["postgres_hugetlb_kib"],
                                   facts["postgres_hugetlb_areas"], facts["postgres_unread"]), (*want, 0))
         # a backend that ended between the listing and its smaps is counted, not failed on,
         # up to half of them; more than half unread fails, too little being read
         root = self.pool_proc(quiet)
         os.unlink(os.path.join(root, "78", "smaps"))
-        ok, facts = B.db_hugetlb_facts(proc=root)
+        ok, facts = B.db_hugetlb_facts(0, True, proc=root)
         self.assertEqual((ok, facts["postgres_processes"], facts["postgres_unread"]), (True, 2, 1))
         os.unlink(os.path.join(root, "77", "smaps"))
-        ok, facts = B.db_hugetlb_facts(proc=root)
+        ok, facts = B.db_hugetlb_facts(0, True, proc=root)
         self.assertEqual((ok, facts["postgres_processes"], facts["postgres_unread"], facts["postgres_hugetlb_kib"]),
                          (False, 2, 2, 0))
+
+    def test_no_server_where_one_is_expected_or_a_setting_not_off_fails_db_no_hugetlb(self):
+        # A listing that found no PostgreSQL process says nothing of a server that runs;
+        # fc_both's server is in its microVM, so none is expected here, and its setting,
+        # like every other server's, must read off (0), not try, on or unread.
+        quiet = {4000: 786432, 77: {"comm": "postgres"}}
+        for label, procs, setting, expected, ok in (
+                ("a server, off", quiet, 0, True, True),
+                ("no server where one is expected", {4000: 786432}, 0, True, False),
+                ("no server where none is (fc_both's)", {4000: 786432}, 0, False, True),
+                ("try", quiet, 1, True, False), ("on", quiet, 2, True, False), ("unread", quiet, -1, True, False),
+                ("fc_both's server on try", {4000: 786432}, 1, False, False)):
+            with self.subTest(label):
+                got, facts = B.db_hugetlb_facts(setting, expected, proc=self.pool_proc(procs))
+                self.assertEqual((got, facts["huge_pages_setting"], facts["server_expected"]), (ok, setting, int(expected)))
 
     def test_a_huge_pages_setting_that_cannot_be_read_is_recorded_as_unread_not_raised(self):
         # A source's or copy's sample is written after the read: a server that does not
@@ -1542,35 +1569,6 @@ class MeasuredPool(unittest.TestCase):
         self.assertTrue(B.copy_pool_facts(10, 10, None, None, pool)[0])
         # an unread pool has every key, as a read one does
         self.assertEqual(set(B.pool_state(None, [], proc=self.pool_proc({}, meminfo=None))), set(pool))
-
-    # -- the run's input
-
-    def test_stage_b_takes_fc_boths_most_seen_and_a_full_run_needs_it(self):
-        made = []
-
-        class Run:
-            def __init__(r, prof, mode, name, fault, servers, copy_kib):
-                made.append((mode, copy_kib))
-
-            def run(r):
-                return 0
-        self.out = tempfile.mkdtemp(prefix="mf-stage-b-main.")
-        self.addCleanup(shutil.rmtree, self.out)
-        prof = types.SimpleNamespace(run_dirs=lambda name: (self.out, self.out), pg_root=self.out)
-        for mode, value, want in (("full", "", 2), ("full", "0", 2), ("quick", "x", 2), ("quick", "-5", 2),
-                                  ("full", "1536000", 0), ("quick", "", 0), ("quick", "1536000", 0)):
-            with self.subTest(mode=mode, value=value), mock.patch.dict(os.environ, {"MF_FC_BOTH_COPY_KIB": value}), \
-                    mock.patch.object(B.mf, "no_cores", lambda: None), mock.patch.object(B.mf, "Profile", lambda d: prof), \
-                    mock.patch.object(B, "StageB", Run), mock.patch.object(B, "run", lambda *a, **k: None), \
-                    mock.patch.object(B.os, "chmod", lambda *a: None), mock.patch.object(B.mf, "LOG", None), \
-                    mock.patch("builtins.open", mock.mock_open()), contextlib.redirect_stderr(io.StringIO()) as err:
-                made.clear()
-                self.assertEqual(B.main(["stage_b.py", "stage-b", "/data/profile/x", mode, "r1"]), want)
-                if want:
-                    self.assertIn("MF_FC_BOTH_COPY_KIB", err.getvalue())
-                    self.assertEqual(made, [])
-                else:
-                    self.assertEqual(made, [(mode, int(value) if value else None)])
 
 
 class Small(unittest.TestCase):
@@ -2480,12 +2478,10 @@ class Forwarder(unittest.TestCase):
                     c, _ = upstream.accept()
                     with c:
                         c.settimeout(10)
-                        data = b""
-                        while len(data) < 4 or len(data) < struct.unpack("!I", data[:4])[0]:
-                            data += c.recv(65536)
-                        got.append(data)
                         if backend == "answers":
-                            c.sendall(b"R")
+                            got.append(pg_session(c, auth="scram")[0])
+                        else:
+                            got.append(pg_read_startup(c))
                         done.wait(10)
                 t = threading.Thread(target=serve, daemon=True)
                 t.start()
@@ -2496,7 +2492,7 @@ class Forwarder(unittest.TestCase):
                 self.addCleanup(p.wait)
                 self.addCleanup(p.kill)
                 self.assertEqual(p.stdout.readline().strip(), "ready")
-                probe = B.probe_db("127.0.0.1", listen, 1.0)
+                probe = B.probe_db("127.0.0.1", (mf.ROLE, "pw", mf.DB), listen, 1.0)
                 done.set()
                 t.join(10)
                 self.assertEqual({k: probe[k] for k in ("probe_read", "probe_connected", "probe_answered",
@@ -3072,10 +3068,13 @@ class MakeCopyServers(unittest.TestCase):
                     return [[answer]]
                 held = {"postgres_processes": 3, "postgres_unread": 0, "postgres_hugetlb_kib": 2048,
                         "postgres_hugetlb_areas": 1}
+                given = []
                 with mock.patch.object(B, "psql_rows", rows), \
-                        mock.patch.object(B, "db_hugetlb_facts", lambda: (answer == "off", held)):
+                        mock.patch.object(B, "db_hugetlb_facts",
+                                          lambda setting, expected: given.append((setting, expected)) or (answer == "off", held)):
                     c, status = st.make_copy(server, method, 1, 1)
                 self.assertEqual(status, "answered")
+                self.assertEqual(given, [(want, True)])
                 self.assertEqual(self.copy_sample(st)["huge_pages_setting"], want)
                 (cmd,) = asked
                 self.assertEqual(cmd[cmd.index(flag) + 1], asked_by(c))
@@ -3636,6 +3635,7 @@ class SourceSamples(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="mf-stage-b-source.")
         self.addCleanup(shutil.rmtree, self.root)
+        self.given = []
 
         def snapshot(src, dst):
             os.makedirs(dst)
@@ -3652,7 +3652,8 @@ class SourceSamples(unittest.TestCase):
                 (B, "remove_tree", lambda p: None), (B, "in_netns", lambda ns: contextlib.nullcontext()),
                 (B, "netns", lambda *a, check=True: types.SimpleNamespace(stdout="", stderr="", returncode=0)),
                 (B, "copy_route_facts", lambda out, rc: (True, {})), (B, "SourceServer", self.Server),
-                (B, "db_hugetlb_facts", lambda: (False, dict(self.HELD)))):
+                (B, "db_hugetlb_facts", lambda setting, expected: self.given.append((setting, expected))
+                 or (False, dict(self.HELD)))):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -3679,6 +3680,8 @@ class SourceSamples(unittest.TestCase):
                          {"server": where["server"], "method": where.get("method"), "huge_pages_setting": want})
         (chk,) = [c for c in st.checks if c["check"] == "db_no_hugetlb"]
         self.assertEqual(chk, {"check": "db_no_hugetlb", "ok": False, **where, **self.HELD})
+        # checked against the setting just read; a server in this VM unless it is fc_both's
+        self.assertEqual(self.given, [(want, where["server"] != "fc_both")])
 
     def test_the_process_source_records_its_servers_setting_and_is_checked_for_hugetlb(self):
         st = self.stage()
@@ -3728,7 +3731,7 @@ class Sessions(unittest.TestCase):
         st.checks, st.samples, st.sign_ins, st.sources = [], [], [], {}
         st.prof = types.SimpleNamespace(p={"session": {"login": {"http": {"path": "/in", "json": {"u": "x"}}},
                                                        "steps": [{"path": "/a"}, {"path": "/w", "workspace": True}]}})
-        st.creds = {}
+        st.creds, st.sec = {}, {}
         st.ws_index, st.ws_step = 2, {"path": "/w", "workspace": True}
         return st
 
@@ -4372,6 +4375,105 @@ class TimedWaitDeadline(unittest.TestCase):
 
 STATE_LINE = "mfstate " + " ".join(f"{k}={i}" for i, k in enumerate(procstate.STATE_KEYS))
 PROBED = {**B.PROBE_UNREAD, "probe_read": 1, "probe_connected": 1, "probe_error": 1}
+REAL_PROBE_DB = B.probe_db   # FailedSessions replaces B.probe_db in its setUp
+
+
+# A database's server, as much of PostgreSQL's protocol 3.0 as probe_db meets.
+def pg_msg(kind, body=b""):
+    return kind + struct.pack("!i", 4 + len(body)) + body
+
+
+def pg_error(code):
+    return pg_msg(b"E", b"SFATAL\0C" + code.encode() + b"\0Mrefused\0\0")
+
+
+PG_READY = pg_msg(b"Z", b"I")
+
+
+def pg_recv(conn, n):
+    data = b""
+    while len(data) < n:
+        chunk = conn.recv(n - len(data))
+        if not chunk:
+            raise ConnectionResetError("the client closed")
+        data += chunk
+    return data
+
+
+def pg_read_startup(conn):
+    head = pg_recv(conn, 4)
+    return head + pg_recv(conn, struct.unpack("!i", head)[0] - 4)
+
+
+def pg_read(conn):
+    head = pg_recv(conn, 5)
+    return head[:1], pg_recv(conn, struct.unpack("!i", head[1:])[0] - 4)
+
+
+def pg_scram(conn, password, signature_ok=True):
+    """SCRAM-SHA-256 as a server checks it (RFC 5802): whether the client's proof holds,
+    with the server's signature sent (a wrong one unless signature_ok)."""
+    salt, iterations = b"a salt of 16 b.", 4096
+    conn.sendall(pg_msg(b"R", struct.pack("!i", 10) + b"SCRAM-SHA-256\0\0"))
+    _, body = pg_read(conn)
+    rest = body.split(b"\0", 1)[1]
+    first_bare = rest[4:4 + struct.unpack("!i", rest[:4])[0]].decode()[3:]   # after "n,,"
+    nonce = dict(a.split("=", 1) for a in first_bare.split(","))["r"] + "server"
+    server_first = f"r={nonce},s={base64.b64encode(salt).decode()},i={iterations}"
+    conn.sendall(pg_msg(b"R", struct.pack("!i", 11) + server_first.encode()))
+    _, body = pg_read(conn)
+    without_proof, _, proof = body.decode().rpartition(",p=")
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    stored = hashlib.sha256(hmac.new(salted, b"Client Key", "sha256").digest()).digest()
+    auth = f"{first_bare},{server_first},{without_proof}".encode()
+    signature = hmac.new(stored, auth, "sha256").digest()
+    client_key = bytes(a ^ b for a, b in zip(base64.b64decode(proof), signature))
+    if without_proof != f"c=biws,r={nonce}" or hashlib.sha256(client_key).digest() != stored:
+        return False
+    server_sig = hmac.new(hmac.new(salted, b"Server Key", "sha256").digest(), auth, "sha256").digest()
+    conn.sendall(pg_msg(b"R", struct.pack("!i", 12) + b"v=" + base64.b64encode(server_sig if signature_ok else
+                                                                               bytes(32))))
+    return True
+
+
+def pg_session(conn, auth="trust", user="app", password="pw", refuse=None, row=True, signature_ok=True):
+    """A database's server once it answered the SSL request: reads the startup, signs the
+    client in by auth (trust, password, md5 or scram, checking user's password), answers
+    its query (with its row unless not row) and reads its terminate. refuse: an error
+    instead, at "startup" (starting up), "auth" (a wrong password gets it too) or "query"
+    (out of connections). Returns what the client sent: the startup, then each
+    message's type."""
+    sent = [pg_read_startup(conn)]
+    if refuse == "startup":
+        conn.sendall(pg_error("57P03"))
+        return sent
+    ok = True
+    if auth == "password":
+        conn.sendall(pg_msg(b"R", struct.pack("!i", 3)))
+        ok = pg_read(conn)[1] == password.encode() + b"\0"
+    elif auth == "md5":
+        salt = b"\x01\x02\x03\x04"
+        conn.sendall(pg_msg(b"R", struct.pack("!i", 5) + salt))
+        inner = hashlib.md5((password + user).encode()).hexdigest().encode()
+        ok = pg_read(conn)[1] == b"md5" + hashlib.md5(inner + salt).hexdigest().encode() + b"\0"
+    elif auth == "scram":
+        ok = pg_scram(conn, password, signature_ok)
+    if not ok or refuse == "auth":
+        conn.sendall(pg_error("28P01"))
+        return sent
+    conn.sendall(pg_msg(b"R", struct.pack("!i", 0)) + pg_msg(b"S", b"server_version\x0016\0")
+                 + pg_msg(b"K", bytes(8)) + PG_READY)
+    kind, body = pg_read(conn)
+    sent.append(kind)
+    if refuse == "query":
+        conn.sendall(pg_error("53300") + PG_READY)
+        return sent
+    conn.sendall(pg_msg(b"T", b"\0\x01?column?\0" + bytes(18)) + (pg_msg(b"D", b"\0\x01\0\0\0\x011") if row else b"")
+                 + pg_msg(b"C", b"SELECT 1\0") + PG_READY)
+    sent.append(pg_read(conn)[0])
+    return sent
+
+
 # The strings a record of a failed session may hold, and the keys they may be under.
 STRING_KEYS = ("kind", "server", "method", "step", "outcome")
 
@@ -4478,8 +4580,8 @@ class FailedSessions(unittest.TestCase):
     fc_both and Neon pairs, to one sign-in through an fc copy that never answered."""
 
     def setUp(self):
-        self.clock, self.netns, self.probed, self.ran = Clock(), [], [], []
-        # resets: the copy namespaces' reset counter (netns-b.sh resets), None for unread
+        self.clock, self.netns, self.probed, self.logins, self.ran = Clock(), [], [], [], []
+        # resets: the copy namespaces' resets per port (netns-b.sh resets), None for unread
         self.answers, self.timeouts, self.resets = [200], [], None
 
         def run(cmd, **k):
@@ -4488,7 +4590,8 @@ class FailedSessions(unittest.TestCase):
             self.ran.append((kind, k.get("timeout")))
             out = {"procstate": "a line of the kernel\n" + STATE_LINE + "\n", "psql": "3\t1\t1\t1\t0\t42\n"}.get(kind, "")
             if any(str(a).endswith("netns-b.sh") for a in cmd) and "resets" in cmd:
-                out = "db_resets \n" if self.resets is None else f"db_resets {self.resets}\n"
+                out = ("resets unread\n" if self.resets is None else
+                       "resets read\n" + "".join(f"port {p} {n}\n" for p, n in sorted(self.resets.items())))
             return types.SimpleNamespace(stdout=out, stderr="", returncode=0)
         self.run = run
 
@@ -4524,7 +4627,8 @@ class FailedSessions(unittest.TestCase):
                                     (B, "note", lambda msg: None), (B, "run", run), (B, "in_netns", in_netns),
                                     (B, "run_group", lambda cmd, input=None, env=None, timeout=None:
                                         run(cmd, timeout=timeout)),
-                                    (B, "probe_db", lambda host: self.probed.append(host) or dict(PROBED)),
+                                    (B, "probe_db", lambda host, login: self.probed.append(host)
+                                        or self.logins.append(login) or dict(PROBED)),
                                     (B, "fingerprint", lambda pg, only=None: {"a.t": (1, 1, 1)}),
                                     (B, "source_rows", lambda *a: {"read": 1}),
                                     (B.session_http, "Client", FakeClient)):
@@ -4538,6 +4642,7 @@ class FailedSessions(unittest.TestCase):
         st.prof = types.SimpleNamespace(p={"session": {"login": {"http": {"path": "/in", "json": {"u": "x"}}},
                                                        "steps": [{"path": "/a"}, {"path": "/w", "workspace": True}]}})
         st.creds, st.ws_index, st.ws_step, st.login_tables = {}, 2, {"path": "/w", "workspace": True}, LOGIN
+        st.sec = {"db_password": "pw"}
         st.fault, st.fault_left_done = "", False
         st.golden_fp = st.pre_seed_fp = {}
         st.n, st.t_start = {"reps": 1, "copies": 2}, time.monotonic()
@@ -4592,7 +4697,8 @@ class FailedSessions(unittest.TestCase):
                          [{"check": "write_isolated", "ok": False, **where, **facts}])
         self.assertEqual(self.only(st, "write_attempt"),
                          {"kind": "write_attempt", **where, "copy": 1, "attempt": 1, "outcome": B.FAILED, "step": "B",
-                          "status": -1, "since_restore_ms": -1, "db_resets": -1, "restored_connections": 0,
+                          "status": -1, "since_restore_ms": -1, "db_resets": -1, "db_resets_other": -1,
+                          "restored_connections": 0,
                           "restored_db_open": 0, "probe_read": 1, "probe_db_answered": 0, **counts})
         self.assertEqual(self.only(st, "session_failure"),
                          {"kind": "session_failure", **where, "copy": 1, "during": B.DURING["write"], "step": "B",
@@ -4759,21 +4865,24 @@ class FailedSessions(unittest.TestCase):
 
     # -- a write attempt on a stale connection
 
+    RESTORED_PORT, NEW_PORT = 40001, 51000   # a restored connection's port, and a new one's
+
     def restored_pair(self, restored=2, db_open=0, db_answers=True):
         """A stage and a pair whose databases the test changes (self.dbs, by socket): c1
-        restored 3 s ago with `restored` of the source's connections, `db_open` of whose
-        database ends it holds; the namespaces' reset counter at 0; a fresh connection from
-        c1 reaches its database when db_answers."""
+        restored 3 s ago with `restored` of the source's connections (on RESTORED_PORT
+        when any), `db_open` of whose database ends it holds; no reset counted yet; a fresh
+        connection from c1 completes a query in its database when db_answers."""
         st, (c1, c2) = self.stage(), self.copies()
         for c in (c1, c2):
             c.pg = B.PgAt(f"/run/{c.name}", mf.DB)
         c1.restored_at, c1.restored_connections, c1.restored_db_open = self.clock.t - 3.0, restored, db_open
+        c1.restored_ports = frozenset({self.RESTORED_PORT} if restored else ())
         self.dbs = {s: {"public.visits": (1, 1, 1), "public.items": (1, 1, 1)}
                     for s in ("/run/fc", "/run/copy1", "/run/copy2")}
         c1.fp, c2.fp = dict(self.dbs["/run/copy1"]), dict(self.dbs["/run/copy2"])
-        self.resets = 0
+        self.resets = {}
         for name, value in (("fingerprint", lambda pg, only=None: dict(self.dbs[pg.sock])),
-                            ("probe_db", lambda host: {**PROBED, "probe_db_answered": int(db_answers)})):
+                            ("probe_db", lambda host, login: {**PROBED, "probe_db_answered": int(db_answers)})):
             p = mock.patch.object(B, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -4783,11 +4892,17 @@ class FailedSessions(unittest.TestCase):
         n = self.dbs[sock][table][0] + 1
         self.dbs[sock][table] = (n, n, n)
 
-    def stale(self, *also):
-        """The login answered 500 on a dead connection: the namespace sends a reset, and
-        the databases in `also` change meanwhile."""
+    def reset(self, port=None):
+        """The namespace sends a reset from the database's port toward port."""
+        port = self.RESTORED_PORT if port is None else port
+        self.resets[port] = self.resets.get(port, 0) + 1
+
+    def stale(self, *also, port=None):
+        """The login answered 500 on a dead connection: the namespace sends a reset toward
+        port (a restored connection's by default), and the databases in `also` change
+        meanwhile."""
         def answer():
-            self.resets += 1
+            self.reset(port)
             for sock in also:
                 self.change(sock)
             return 500
@@ -4831,11 +4946,11 @@ class FailedSessions(unittest.TestCase):
                            "attempts_leaking": 0, "sign_in_failed": 0}])
         first, retry = self.attempts(st)
         self.assertEqual({k: first[k] for k in ("attempt", "outcome", "step", "status", "db_resets",
-                                                "restored_connections", "restored_db_open", "probe_db_answered",
-                                                "tables_written")},
+                                                "db_resets_other", "restored_connections", "restored_db_open",
+                                                "probe_db_answered", "tables_written")},
                          {"attempt": 1, "outcome": B.STALE, "step": "A", "status": 500, "db_resets": 1,
-                          "restored_connections": 2, "restored_db_open": 0, "probe_db_answered": 1,
-                          "tables_written": 0})
+                          "db_resets_other": 0, "restored_connections": 2, "restored_db_open": 0,
+                          "probe_db_answered": 1, "tables_written": 0})
         self.assertGreaterEqual(first["since_restore_ms"], 3000)
         self.assertEqual((retry["attempt"], retry["outcome"], retry["tables_written"], retry["db_resets"]),
                          (2, B.WRITTEN, 1, 0))
@@ -4880,6 +4995,99 @@ class FailedSessions(unittest.TestCase):
                 self.assertEqual([a["outcome"] for a in self.attempts(st)], [B.FAILED])
                 self.assertEqual([c["ok"] for c in self.write_check(st)], [False])
 
+    def test_only_resets_toward_a_restored_connections_application_end_are_evidence(self):
+        # criu restores the process's own end (the local of its pairs); fc's microVM is the
+        # peer of its namespace's end; cold restores nothing, fc_both its database too
+        process = {("127.0.0.1:40001", "127.0.0.1:5432"), ("127.0.0.1:40003", "127.0.0.1:5432")}
+        microvm = {("172.16.0.1:5432", "172.16.0.2:40002")}
+        self.assertEqual(B.restored_ports("criu", process), {40001, 40003})
+        self.assertEqual(B.restored_ports("fc", microvm), {40002})
+        self.assertEqual((B.restored_ports("cold", process), B.restored_ports("fc_both", microvm)), (set(), set()))
+        # counted since the first read; a port first seen in the second read counts whole
+        self.assertEqual(B.reset_deltas({40001: 2, 51000: 1}, {40001: 3, 51000: 1, 51001: 2}, {40001}), (1, 2))
+        self.assertEqual(B.reset_deltas({}, {40001: 1}, frozenset()), (0, 1))
+        self.assertEqual((B.reset_deltas(None, {}, {1}), B.reset_deltas({}, None, {1})), ((-1, -1), (-1, -1)))
+
+    def assertNotStale(self, st, resets, other):
+        """The attempt failed unclassified with these counts, and the write test fails."""
+        (attempt,) = self.attempts(st)
+        self.assertEqual((attempt["outcome"], attempt["db_resets"], attempt["db_resets_other"]),
+                         (B.FAILED, resets, other))
+        self.assertEqual([(c["ok"], c["attempts"], c["stale_first"]) for c in self.write_check(st)], [(False, 1, 0)])
+
+    def test_a_reset_during_the_wait_for_the_sign_in_budget_is_not_evidence(self):
+        # The run's sign-ins make the write test wait for its budget; a restored connection
+        # is reset meanwhile (the application's own pool, say), then the login fails with a
+        # 500 and no reset of its own.
+        st, c1, c2 = self.restored_pair()
+        st.sign_ins += [self.clock.t] * B.SIGN_IN_BUDGET[0]
+        waits = []
+
+        def sleep(s):
+            if not waits:
+                self.reset()
+            waits.append(s)
+            self.clock.sleep(s)
+        self.answers = [500, 500, 500, self.written()]
+        with mock.patch.object(B.time, "sleep", sleep):
+            st.write_test(st.sources["fc"], c1, c2)
+        self.assertGreater(waits[0], 60)   # it did wait for the budget
+        self.assertNotStale(st, 0, 0)
+
+    def test_a_reset_toward_a_connection_that_was_not_restored_is_not_evidence(self):
+        # the reset goes to a connection made since the restore (the forwarder's, or the
+        # application's new one), not to a restored one
+        st, c1, c2 = self.restored_pair()
+        self.answers = [self.stale(port=self.NEW_PORT), 500, 500, self.written()]
+        st.write_test(st.sources["fc"], c1, c2)
+        self.assertNotStale(st, 0, 1)
+
+    def test_a_probe_answered_with_an_error_is_not_a_database_that_answers(self):
+        # The fresh connection's database answers its startup with E (still starting up,
+        # out of connections): the real probe, against a server that does so.
+        st, c1, c2 = self.restored_pair()
+        port, _ = self.pg_listener(lambda conn: (pg_read_startup(conn), conn.sendall(pg_error("57P03"))))
+        self.answers = [self.stale(), 500, 500, self.written()]
+        with mock.patch.object(B, "probe_db", lambda host, login: REAL_PROBE_DB("127.0.0.1", login, port, 2)):
+            st.write_test(st.sources["fc"], c1, c2)
+        self.assertEqual(self.only(st, "failure_state")["probe_db_error"], B.PROBE_DB_REFUSED)
+        self.assertEqual(self.attempts(st)[0]["probe_db_answered"], 0)
+        self.assertNotStale(st, 1, 0)
+
+    def pg_listener(self, serve):
+        """A local port whose server answers the SSL request with N, then runs
+        serve(connection) once."""
+        srv = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(srv.close)
+
+        def one():
+            conn, _ = srv.accept()
+            with conn:
+                conn.settimeout(5)
+                conn.recv(8)
+                conn.sendall(b"N")
+                serve(conn)
+        t = threading.Thread(target=one, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 5)
+        return srv.getsockname()[1], t
+
+    def test_the_probe_signs_in_as_the_copy_of_each_kind_is_reached(self):
+        # fc_both's server in its microVM trusts postgres from the namespace's end; a cold
+        # copy's database in the source's server goes by the copy's name; every other copy
+        # by the source's database's, which a forwarder renames
+        st = self.stage()
+        for server, method, database in (("fc_both", B.IN_VM, None), ("cold", "dump", "copy1"),
+                                         ("cold", "cpreflink", mf.DB), ("criu", "dump", mf.DB),
+                                         ("fc", "dump", mf.DB)):
+            with self.subTest(server=server, method=method):
+                self.logins.clear()
+                c = B.Copy(server, method, 1, 1)
+                c.server = types.SimpleNamespace(alive=lambda: True)
+                st.copy_state(c)
+                self.assertEqual(self.logins, [("postgres", "", mf.DB) if database is None
+                                               else (mf.ROLE, "pw", database)])
+
     def test_the_retry_keeps_the_runs_sign_ins_under_the_limit(self):
         st, c1, c2 = self.restored_pair()
         st.sign_ins.append(self.clock.t)   # a sign-in just before the write test
@@ -4911,7 +5119,8 @@ class FailedSessions(unittest.TestCase):
                     down.append(datadir)
                     return True
                 with mock.patch.object(B, "stop_postmaster", stop), mock.patch.object(B, "fingerprint", fingerprint), \
-                        mock.patch.object(B, "probe_db", lambda host: {**PROBED, "probe_db_answered": int(not down)}):
+                        mock.patch.object(B, "probe_db",
+                                          lambda host, login: {**PROBED, "probe_db_answered": int(not down)}):
                     st.write_test(st.sources["fc"], c1, c2)
                 self.assertEqual(stopped, expect)
                 if method == "cpreflink":
@@ -4988,6 +5197,27 @@ class FailedSessions(unittest.TestCase):
         self.assertIn("its database's fingerprint took 2100 ms; its microVM has 4 vCPUs and 2063 MiB, of which "
                       "1166.2 MiB for its data directory.", text)
         self.assertIn("its shared buffers are 128 MiB.", text)
+
+    def test_a_further_copys_memory_counts_a_microVMs_guest_memory_which_pss_leaves_out(self):
+        # fc's guest holds 356 MiB of hugetlb pages, fc_both's 544 MiB; PSS (120.5) does not
+        # count them, and a copy without a microVM holds none
+        samples = summary_samples()
+        lines = B.summary_b(samples, [], "full").splitlines()
+        head = next(line for line in lines if line.startswith("| server | database | memory (MiB, PSS) |"))
+        self.assertIn("| hugetlb (MiB, a microVM's guest memory) | memory with hugetlb (MiB, PSS + hugetlb) |", head)
+        row = {sv: next(line for line in lines if line.startswith(f"| {sv} | {m} | 120.5 "))
+               for sv, m in (("fc", "dump"), ("fc_both", B.IN_VM), ("criu", "dump"), ("cold", "snap"))}
+        self.assertIn("| 120.5 (120.5 to 120.5, n=2) | 356.0 (356.0 to 356.0, n=2) | 476.5 (476.5 to 476.5, n=2) |",
+                      row["fc"])
+        self.assertIn("| 544.0 (544.0 to 544.0, n=2) | 664.5 (664.5 to 664.5, n=2) |", row["fc_both"])
+        for sv in ("criu", "cold"):
+            self.assertIn("| 0.0 (0.0 to 0.0, n=2) | 120.5 (120.5 to 120.5, n=2) |", row[sv])
+        for s in samples:   # a microVM's hugetlb unread: no sum is made up
+            if s["kind"] == "copy" and s["server"] == "fc":
+                s["fc_hugetlb_kib"] = -1
+        unread = next(line for line in B.summary_b(samples, [], "full").splitlines()
+                      if line.startswith("| fc | dump | 120.5 "))
+        self.assertIn("| 120.5 (120.5 to 120.5, n=2) | none | none |", unread)
 
     # -- a database that does not answer
 
@@ -5266,12 +5496,13 @@ class FailureState(unittest.TestCase):
 
     def test_a_failure_state_reads_this_vm_and_a_microVMs_firecracker_by_its_process(self):
         st, asked = B.StageB.__new__(B.StageB), []
+        st.sec = {}
         vm = types.SimpleNamespace(console="/c.log", proc=types.SimpleNamespace(pid=41))
         with mock.patch.object(B, "vm_state", lambda: {"vm_load1_x100": 157, "vm_memavailable_mib": 2000}), \
                 mock.patch.object(B, "guest_state", lambda console, pid: asked.append((console, pid)) or {"fc_ticks": 7}), \
                 mock.patch.object(B, "in_netns", lambda name: contextlib.nullcontext()), \
                 mock.patch.object(B, "run", lambda *a, **k: types.SimpleNamespace(stdout="")), \
-                mock.patch.object(B, "db_activity", lambda pg: {}), mock.patch.object(B, "probe_db", lambda h: {}), \
+                mock.patch.object(B, "db_activity", lambda pg: {}), mock.patch.object(B, "probe_db", lambda h, l: {}), \
                 mock.patch.object(B, "probe_host", lambda s: None), mock.patch.object(B, "note", lambda t: None):
             got = st.failure_state("mfb1", "fc", None, True, vm)
             plain = st.failure_state("mfb1", "process", None, True)
@@ -5431,7 +5662,8 @@ class FailureState(unittest.TestCase):
         self.assertIsNone(B.psql_limit(None))
 
     def listener(self, serve):
-        """A local port whose server runs serve(connection) once; the port."""
+        """A local port whose server runs serve(connection) once; the port. A client that
+        gives up and closes ends serve quietly."""
         srv = socket.socket()
         srv.bind(("127.0.0.1", 0))
         srv.listen(1)
@@ -5440,7 +5672,7 @@ class FailureState(unittest.TestCase):
 
         def one():
             conn, _ = srv.accept()
-            with conn:
+            with conn, contextlib.suppress(ConnectionError):
                 got.append(conn.recv(8))
                 serve(conn)
         t = threading.Thread(target=one, daemon=True)
@@ -5448,15 +5680,17 @@ class FailureState(unittest.TestCase):
         self.addCleanup(t.join, 5)
         return srv.getsockname()[1], got
 
-    def test_a_fresh_connection_to_the_database_is_answered_hangs_closes_or_is_refused(self):
-        startups = []
+    LOGIN = ("app", "pw", "app")
 
-        def server(conn):   # a database's server: N to the SSL request, R to the startup
-            conn.sendall(b"N")
-            startups.append(conn.recv(1024))
-            conn.sendall(b"R")
-        port, got = self.listener(server)
-        answered = B.probe_db("127.0.0.1", port, 2)
+    def probe(self, port, wait_s=2, login=LOGIN):
+        return B.probe_db("127.0.0.1", login, port, wait_s)
+
+    def test_a_fresh_connection_to_the_database_is_answered_hangs_closes_or_is_refused(self):
+        sent, served = [], threading.Event()
+        port, got = self.listener(lambda conn: (conn.sendall(b"N"), sent.extend(pg_session(conn, auth="scram")),
+                                                served.set()))
+        answered = self.probe(port)
+        self.assertTrue(served.wait(5))
         self.assertEqual({k: answered[k] for k in ("probe_read", "probe_connected", "probe_answered", "probe_error",
                                                    "probe_db_answered", "probe_db_error")},
                          {"probe_read": 1, "probe_connected": 1, "probe_answered": 1, "probe_error": 0,
@@ -5464,27 +5698,70 @@ class FailureState(unittest.TestCase):
         self.assertGreaterEqual(answered["probe_db_ms"], answered["probe_ms"])
         self.assertGreaterEqual(answered["probe_ms"], 0)
         self.assertEqual(struct.unpack("!ii", got[0]), (8, 80877103))   # PostgreSQL's SSL request
-        self.assertEqual(startups, [B.STARTUP])
-        self.assertEqual(struct.unpack("!ii", B.STARTUP[:8]), (len(B.STARTUP), 196608))
+        self.assertEqual(sent, [B.startup_message("app", "app"), b"Q", b"X"])   # the query, then the goodbye
+        self.assertEqual(struct.unpack("!ii", sent[0][:8]), (len(sent[0]), 196608))
         read = {**B.PROBE_UNREAD, "probe_read": 1}
         done = threading.Event()
         port, _ = self.listener(lambda conn: done.wait(5))
-        self.assertEqual(B.probe_db("127.0.0.1", port, 0.3), {**read, "probe_connected": 1, "probe_error": 1})
+        self.assertEqual(self.probe(port, 0.3), {**read, "probe_connected": 1, "probe_error": 1})
         done.set()
         port, _ = self.listener(lambda conn: None)
-        self.assertEqual(B.probe_db("127.0.0.1", port, 2)["probe_error"], 3)
-        for answer, error in ((b"", 3), (b"X", 5)):   # after the N: closed, or not a server's answer
-            port, _ = self.listener(lambda conn, answer=answer: (conn.sendall(b"N"), conn.recv(1024),
+        self.assertEqual(self.probe(port)["probe_error"], 3)
+        for answer, error in ((b"", 3), (pg_msg(b"X"), 5), (b"R\0\0\0\x02", 5)):
+            # after the N: closed, a message no server sends at sign-in, a broken length
+            port, _ = self.listener(lambda conn, answer=answer: (conn.sendall(b"N"), pg_read_startup(conn),
                                                                  conn.sendall(answer)))
-            got = B.probe_db("127.0.0.1", port, 2)
+            got = self.probe(port)
             self.assertEqual((got["probe_answered"], got["probe_db_answered"], got["probe_db_error"]), (1, 0, error))
         port, _ = self.listener(lambda conn: conn.sendall(b"S"))   # encryption offered: no startup can follow
-        self.assertEqual(B.probe_db("127.0.0.1", port, 2)["probe_db_answered"], -1)
+        self.assertEqual(self.probe(port)["probe_db_answered"], -1)
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         free = s.getsockname()[1]
         s.close()
-        self.assertEqual(B.probe_db("127.0.0.1", free, 2), {**read, "probe_error": 2})
+        self.assertEqual(self.probe(free), {**read, "probe_error": 2})
+
+    def test_the_database_answers_only_when_it_completes_the_query(self):
+        # a server that answers but cannot serve the application is not one that answers:
+        # starting up, a refused login, an error to the query (out of connections, say), a
+        # query without its row, a stuck query, a SCRAM signature that does not check
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def stuck(conn):
+            pg_read_startup(conn)
+            conn.sendall(pg_msg(b"R", struct.pack("!i", 0)) + PG_READY)
+            done.wait(5)
+        for label, serve, error in (("starting up", lambda c: pg_session(c, refuse="startup"), B.PROBE_DB_REFUSED),
+                                    ("a wrong password", lambda c: pg_session(c, auth="md5", password="other"),
+                                     B.PROBE_DB_REFUSED),
+                                    ("an error to the query", lambda c: pg_session(c, refuse="query"),
+                                     B.PROBE_DB_REFUSED),
+                                    ("no row", lambda c: pg_session(c, row=False), 5),
+                                    ("no answer to the query", stuck, 1),
+                                    ("a forged signature", lambda c: pg_session(c, auth="scram", signature_ok=False), 5)):
+            with self.subTest(label):
+                port, _ = self.listener(lambda conn, serve=serve: (conn.sendall(b"N"), serve(conn)))
+                got = self.probe(port, 0.5 if error == 1 else 2)
+                self.assertEqual((got["probe_answered"], got["probe_db_answered"], got["probe_db_error"],
+                                  got["probe_db_ms"]), (1, 0, error, -1))
+
+    def test_the_probe_signs_in_by_each_way_the_server_asks(self):
+        for auth, login in (("trust", ("postgres", "", "app")), ("password", self.LOGIN), ("md5", self.LOGIN),
+                            ("scram", self.LOGIN)):
+            with self.subTest(auth):
+                port, _ = self.listener(lambda conn, auth=auth, login=login: (
+                    conn.sendall(b"N"), pg_session(conn, auth=auth, user=login[0], password=login[1])))
+                self.assertEqual(self.probe(port, login=login)["probe_db_answered"], 1)
+
+    def test_the_scram_proof_is_rfc_7677s(self):
+        # RFC 7677's example exchange, user "user", password "pencil"
+        first_bare = "n=user,r=rOprNGfwEbeRWgbNEkqO"
+        server_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+        final = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0"
+        self.assertEqual(B.scram_client_final("pencil", first_bare, server_first, final),
+                         ("dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=",
+                          "6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="))
 
 
 # ---------------------------------------------------------------- the words stage B writes
@@ -5574,7 +5851,7 @@ def fact_sets():
             rows = B.source_rows(None, {}, {})
             uffd = B.uffd_ready(os.path.join(root, "absent"), root)
             pool, fill = B.pool_state(None, [], proc=root), B.fill_pool(0, tries=0, proc=root)
-            no_hugetlb = B.db_hugetlb_facts(proc=root)[1]
+            no_hugetlb = B.db_hugetlb_facts(-1, True, proc=root)[1]
     finally:
         shutil.rmtree(root)
     return (B.copy_route_facts(GOOD_NET, 0)[1], B.restored_route_facts(GOOD_NET, 0)[1], B.own_database({}, {}, [], 0)[1],
@@ -5691,7 +5968,8 @@ def summary_samples():
             "connections": 2}
     fork = {"capture_ms": 300.0, "restore_ms": 200.0, "image_bytes": 9e7,
             **B.fork_facts({1, 2}, {1}, {2, 3}, [10, 11], [11])}
-    extra = {"cold": {}, "criu": fork, "fc": {**fork, "paused_ms": 350.0}, "fc_both": {**fork, "paused_ms": 400.0}}
+    extra = {"cold": {}, "criu": fork, "fc": {**fork, "paused_ms": 350.0, "fc_hugetlb_kib": 364544},
+             "fc_both": {**fork, "paused_ms": 400.0, "fc_hugetlb_kib": 557056}}
 
     def copy_of(sv, m, k):
         row = {"kind": "copy", "server": sv, "method": m, "rep": 1, "copy": k, **copy, **extra[sv]}
@@ -5741,7 +6019,7 @@ def summary_samples():
             + [{"kind": "isolation", "server": "fc", "method": "cpreflink", "rep": 2, "isolated": 0, "sign_in_failed": 1}]
             + [{"kind": "write_attempt", "server": "fc", "method": "snap", "rep": 1, "copy": 1, "attempt": n,
                 "outcome": outcome, "step": step, "status": status, "since_restore_ms": 2100 + n, "db_resets": resets,
-                "restored_connections": 2, "restored_db_open": 0, "probe_read": 1, "probe_db_answered": 1,
+                "db_resets_other": 0, "restored_connections": 2, "restored_db_open": 0, "probe_read": 1, "probe_db_answered": 1,
                 **B.attempt_leaks({}, {"a.t": n} if outcome == B.WRITTEN else {}, {}, {}, {}, {}, ["a.t"])[1]}
                for n, outcome, step, status, resets in ((1, B.STALE, "A", 500, 2), (2, B.WRITTEN, "none", -1, 0))]
             + [{"kind": "session_failure", "server": "fc_both", "during": B.DURING["source"], "step": "C", "error": 1,
@@ -6634,12 +6912,13 @@ class RestoreDiagnosticRun(unittest.TestCase):
 class CopyBounds(test_stage.Machine):
     """Which bound a run gives each microVM server's copies (README.md, The pool)."""
 
-    def test_a_quick_run_bounds_fcs_copies_by_the_source_and_a_full_run_by_the_most_seen(self):
+    def test_a_quick_run_bounds_its_copies_as_a_full_run_does(self):
+        # so the bounds a full run holds its copies to are the ones its quick runs ran under
         prof = test_stage.make_profile(self.root, session={"steps": [{"workspace": True}]})
-        for mode, want in (("quick", None), ("full", B.COPY_HUGETLB_MAX_KIB["fc"])):
+        for mode in ("quick", "full"):
             with self.subTest(mode):
-                st = B.StageB(prof, mode, f"r-{mode}", fc_both_copy_kib=1500 * 1024)
-                self.assertEqual(st.copy_max_kib, {"fc": want, "fc_both": 1500 * 1024})
+                st = B.StageB(prof, mode, f"r-{mode}")
+                self.assertEqual(st.copy_max_kib, {"fc": 397312, "fc_both": 1449984})
 
 
 class DatabaseConditions(test_stage.Machine):
