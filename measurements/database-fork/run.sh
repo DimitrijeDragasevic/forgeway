@@ -86,7 +86,7 @@ command -v limactl >/dev/null || { echo "limactl not found (brew install lima)" 
 # ---- VM: Ubuntu 24.04 arm64, vz, 4 CPUs, 4 GiB, 20 GiB root disk, a 110 GiB sparse raw data disk, no host mounts
 limactl disk ls 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$DISK" || limactl disk create "$DISK" --size 110GiB --format raw -y || exit 1
 STATUS=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null)
-LIMALOG=${TMPDIR:-/tmp}/mf-database-fork-lima.log; : > "$LIMALOG"
+LIMALOG=${TMPDIR:-/tmp}/mf-database-fork-lima.log   # emptied only after the benchmark check below
 # Plain mode runs no Lima guest agent, so nothing steps the guest clock to the host's (the agent does so whenever
 # the two differ by more than 100 ms). The guest is reached over ssh only; it needs no mounts or port forwards.
 if [ -z "$STATUS" ]; then
@@ -118,6 +118,7 @@ stop_bench() { # INT (bench.py's cleanup runs), then TERM, then KILL, each follo
 # no change to the guest while a benchmark may run in it (one that cannot be ruled out counts as running): nothing
 # below is done, and the VM is left as it was found (stopped again only when this run started it)
 bench_alive; [ $? = 1 ] || { echo "refusing to run: a benchmark is already running in $VM, or that could not be read; the VM is left as it was" >&2; [ "$STATUS" = Running ] || stop_vm; exit 4; }
+: > "$LIMALOG"   # not before: a refused run leaves the log of the run it found as it was
 on_signal() {
   echo "interrupted: stopping the guest run" >&2
   sh_vm pkill -INT -f 'mf/bench\.py' >/dev/null 2>&1
@@ -368,6 +369,9 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   fi
   [ -n "$SLEPT" ] || [ $READ_FAIL = 1 ] && break
 done
+# a benchmark that outlived INT, TERM and KILL in the last subject: as before a next subject, nothing more is done
+# in the VM (no sudo, no stop), so the dump's copy stays in it
+[ -z "${BENCH_LEFT:-}" ] || { echo "a benchmark is still running in $VM after the last subject, or that could not be read; the VM is left running${DUMP:+, with the copy of the dump in /var/tmp/mf-dump}" >&2; exit 4; }
 [ -n "$DUMP" ] && sh_vm sudo rm -rf /var/tmp/mf-dump
 stop_vm
 exit $RC

@@ -3,6 +3,7 @@
 # full-run proofs. The benchmark records its arguments (home directory as ~), runs MF_STUB_GUEST_S seconds and exits
 # MF_STUB_GUEST_RC. While it runs, $MF_STUB_DIR/bench.alive holds MF_STUB_BENCH (how it answers limactl's stand-in
 # pkill) and bench.pids its processes; it removes bench.alive when it exits, unless MF_STUB_BENCH=immortal.
+# MF_STUB_BENCH_IN=NAME applies MF_STUB_BENCH to subject NAME only (by default to every subject).
 # MF_STUB_PLANT=1 writes into the output, one file each: the host user name after a byte that is not UTF-8 (p1.txt), the guest's (p1-guest.txt, as
 # limactl's stand-in answers it), the host's LocalHostName in lower case (p2.txt), a /Users/ path after a NUL byte
 # (p3.txt), a /home/ path (p4.txt), the host's time zone (p5-zone.txt) and its city part alone (p5-city.txt), and the
@@ -25,8 +26,10 @@ case ${1:-} in */sysguard.py)
 esac
 OUT=$2
 mkdir -p "$OUT"
-echo "${MF_STUB_BENCH:-}" > "$MF_STUB_DIR/bench.alive"
-[ "${MF_STUB_BENCH:-}" = immortal ] || trap 'rm -f "$MF_STUB_DIR/bench.alive"' EXIT
+MODE=${MF_STUB_BENCH:-}
+[ -z "${MF_STUB_BENCH_IN:-}" ] || [ "$(basename "$OUT")" = "$MF_STUB_BENCH_IN" ] || MODE=
+echo "$MODE" > "$MF_STUB_DIR/bench.alive"
+[ "$MODE" = immortal ] || trap 'rm -f "$MF_STUB_DIR/bench.alive"' EXIT
 for a in "${@:2}"; do case $a in "$HOME"*) a="~${a#"$HOME"}" ;; esac; echo "$a"; done > "$OUT/argv.txt"
 [ "${MF_STUB_PLANT:-0}" = 1 ] && {
   z=$(readlink /etc/localtime); z=${z##*zoneinfo/}

@@ -25,6 +25,8 @@ ROOT = f"{C.MNT}/neon"
 PS = "http://127.0.0.1:9898"
 SK_PORTS = (7671, 7672, 7673)
 PROJECT = "mfneon"
+RESTART_WAIT_S = 120     # how long a service whose restart a series' oom-kill excused may take to run again
+_sleep, _clock = time.sleep, time.monotonic     # the wait's clock, replaced in test-host/guest_units.py
 MAIN_PORT = 55433
 FORK_PORTS = (55500, 57999)     # host ports of fork computes; a full run uses about 1520
 # Host ports the stack and the computes publish that lie in Linux's ephemeral range (32768-60999): reserved, or an
@@ -477,9 +479,9 @@ class NeonEnv:
         """The stack now, after comparing it with `stack`. A service that restarted in the series just run, while its
         memory limit found an oom-kill (oom: its OomGuard's "limit: memory: ..." stop) and an oom-kill since the
         series started (`since`) named that service's own container (its task_memcg), was killed by that limit: the
-        restart is recorded on the series (stack_restarts) and the run goes on. Any other restart (one whose
-        container no oom-kill named, or whose container id could not be read), and a service gone, stops the run
-        (README.md "Guest system")."""
+        restart is recorded on the series (stack_restarts) and the run goes on, from the stack once those services
+        run again (back). Any other restart (one whose container no oom-kill named, or whose container id could not be
+        read), and a service gone, stops the run (README.md "Guest system")."""
         now = self.stack()
         changed = sysguard.compare_containers(stack, now)
         if not changed:
@@ -497,7 +499,28 @@ class NeonEnv:
         b.rec("neon", f"series_{mode}", rep, "stack_restarts", len(restarted), "count",
               f"services {services}: " + "; ".join(changed)
               + "; part of this series' memory limit (an oom-kill of the series named the container)")
-        return now
+        return self.back(stack, now, restarted, where)
+
+    def back(self, stack, now, restarted, where):
+        """The stack once each of the `restarted` services runs again. docker shows a service between its crash and
+        its restart as restarting, with no process: a baseline taken then would make the next check see the restart
+        just excused. So wait, up to RESTART_WAIT_S, until none of them is restarting; a service still restarting
+        then, or gone, and any other service that changed from `stack` meanwhile, stops the run."""
+        end = _clock() + RESTART_WAIT_S
+        while True:
+            others = sysguard.compare_containers({n: v for n, v in stack.items() if n not in restarted}, now)
+            gone = [n for n in restarted if n not in now]
+            if others or gone:
+                raise C.Stop(f"neon stack, {where}, waiting for {', '.join(restarted)} to run again: "
+                             + "; ".join(others + [f"container {n} is gone" for n in gone]))
+            waiting = [n for n in restarted if now[n].startswith("restarting")]
+            if not waiting:
+                return now
+            if _clock() >= end:
+                raise C.Stop(f"neon stack, {where}: {', '.join(waiting)} did not run again within {RESTART_WAIT_S} s "
+                             "of its restart excused by the series' oom-kill")
+            _sleep(2)
+            now = self.stack()
 
     def run_subject(self, b):
         try:

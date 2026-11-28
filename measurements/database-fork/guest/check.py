@@ -341,10 +341,6 @@ def selftest():
             setv({"method": "snap", "experiment": "series_fan_running", "metric": "forks_made"},
                  note="limit: memory: the kernel killed 1 process(es) (oom-kill), found at the verify of fork 2 with 3 "
                       "forks running")),
-        "a stack service restart excused by its series' oom-kill is a run condition, not a failure": mutated(
-            append(method="neon", experiment="series_fan_running", metric="stack_restarts", value="1", unit="count",
-                   note="services pageserver: container mfneon-pageserver-1 restarted during the run (started pid 1, "
-                        "then pid 2); part of this series' memory limit (an oom-kill of the series named the container)")),
     }
     ok = True
     for name, rows in must_fail.items():
@@ -364,8 +360,10 @@ def selftest():
                        "snap series_fan_running rep 1, found at the verify of fork 2 with 3 forks running"]
     print(f"{'ok  ' if good_oom else 'MISS'} an oom-kill is printed as a note with the series it stopped: {oom}")
     ok &= good_oom
-    stack = stack_notes(must_pass["a stack service restart excused by its series' oom-kill is a run condition, not a "
-                                  "failure"])
+    stack = stack_notes(mutated(
+        append(method="neon", experiment="series_fan_running", metric="stack_restarts", value="1", unit="count",
+               note="services pageserver: container mfneon-pageserver-1 restarted during the run (started pid 1, "
+                    "then pid 2); part of this series' memory limit (an oom-kill of the series named the container)")))
     good_stack = stack == ["neon series_fan_running rep 1: 1 stack service restart(s) excused as part of the series' "
                            "memory limit (an oom-kill named the container): pageserver"]
     print(f"{'ok  ' if good_stack else 'MISS'} an excused stack restart is printed as a note with its count and service: "

@@ -13,7 +13,8 @@
 #                                           benchmark stand-in (guest-bin/python3), through $MF_STUB_DIR/bench.alive
 #                                           (its mode, MF_STUB_BENCH) and bench.pids: pgrep -f mf/bench finds it
 #                                           while bench.alive exists (always with MF_STUB_BENCH_ALIVE_AT_START=1;
-#                                           MF_STUB_BENCH_UNREADABLE=1: exit 255, as ssh's when the answer is lost),
+#                                           from its call n on, counted in pgrep.n, when n reaches
+#                                           MF_STUB_BENCH_UNREADABLE_FROM: exit 255, as ssh's when the answer is lost),
 #                                           and pkill -SIG -f mf/bench ends it when its mode dies of SIG (by
 #                                           default any; ignores-int: TERM or KILL; needs-kill: KILL; immortal:
 #                                           KILL ends its processes, but bench.alive stays). When the
@@ -57,7 +58,8 @@ case "${1:-}" in
     # limactl shell passes its stdin into the VM: the id stand-in reads it, as the real one would take it
     case "${1:-}" in
       pgrep) case "$*" in *mf/bench*)
-          [ "${MF_STUB_BENCH_UNREADABLE:-0}" = 1 ] && exit 255
+          n=$(( $(cat "$MF_STUB_DIR/pgrep.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$MF_STUB_DIR/pgrep.n"
+          [ -n "${MF_STUB_BENCH_UNREADABLE_FROM:-}" ] && [ $n -ge "$MF_STUB_BENCH_UNREADABLE_FROM" ] && exit 255
           [ "${MF_STUB_BENCH_ALIVE_AT_START:-0}" = 1 ] || [ -e "$MF_STUB_DIR/bench.alive" ] && exit 0 ;; esac; exit 1 ;;
       pkill) case "$*" in *mf/bench*) bench_signal "$2" ;; esac; exit 0 ;;
       id) [ -t 0 ] || cat > /dev/null; echo mfguest; exit 0 ;; esac

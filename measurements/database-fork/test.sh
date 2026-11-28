@@ -150,10 +150,20 @@ full accept-snap-hold-far 0 "MF_STUB_SNAP_HOLD=$(date -v+11y +%Y-%m-%dT%H:%M:%S.
 full refuse-bench-running-at-start 4 MF_STUB_VM_RUNNING=1 MF_STUB_BENCH_ALIVE_AT_START=1 -- --sizes 1gb --no-dump &&
   { has "refusing to run: a benchmark is already running in mf-database-fork"; nothing_measured; sentinel; only_read; }
 # pgrep's answer lost (exit 255, as from ssh): a benchmark that cannot be ruled out counts as running
-full refuse-bench-unreadable-at-start 4 MF_STUB_VM_RUNNING=1 MF_STUB_BENCH_UNREADABLE=1 -- --sizes 1gb --no-dump &&
+full refuse-bench-unreadable-at-start 4 MF_STUB_VM_RUNNING=1 MF_STUB_BENCH_UNREADABLE_FROM=1 -- --sizes 1gb --no-dump &&
   { has "refusing to run: a benchmark is already running in mf-database-fork, or that could not be read"; nothing_measured; only_read; }
+# a refused run leaves the Lima log of the run it found as it was
+printf 'the log of a running run\n' > "$FP/tmp/mf-database-fork-lima.log"
+full refuse-bench-running-keeps-lima-log 4 MF_STUB_VM_RUNNING=1 MF_STUB_BENCH_ALIVE_AT_START=1 -- --sizes 1gb --no-dump &&
+  { [ "$(cat "$FP/tmp/mf-database-fork-lima.log")" = "the log of a running run" ] && ok "$CASE: the Lima log is left as it was" ||
+      bad "$CASE: the Lima log was changed ($(wc -c < "$FP/tmp/mf-database-fork-lima.log") bytes)"; }
+# pgrep's second answer (the check before the first subject) lost, no benchmark running: the subject is refused
+full refuse-bench-unreadable-before-subject 4 MF_STUB_BENCH_UNREADABLE_FROM=2 -- --sizes "1gb 10gb" --no-dump &&
+  { has "refusing to run pgbench-1gb: a benchmark is still running in mf-database-fork, or that could not be read"; nothing_measured; sentinel
+    ! grep -qE '^stop ' "$FP/stub/limactl-calls.txt" && [ "$(tail -1 "$FP/stub/limactl-calls.txt")" = "shell mf-database-fork -- pgrep -f mf/bench\.py" ] &&
+      ok "$CASE: the VM is left running, nothing done after the refusal" || bad "$CASE: after the refusal: $(tail -2 "$FP/stub/limactl-calls.txt" | tr '\n' ';')"; }
 # a VM this run started is stopped again after the refusal, as it was found
-full refuse-bench-unreadable-vm-was-stopped 4 MF_STUB_BENCH_UNREADABLE=1 -- --sizes 1gb --no-dump &&
+full refuse-bench-unreadable-vm-was-stopped 4 MF_STUB_BENCH_UNREADABLE_FROM=1 -- --sizes 1gb --no-dump &&
   { has "the VM is left as it was"; nothing_measured
     [ "$(grep -cE '^(start|stop) ' "$FP/stub/limactl-calls.txt")" = 2 ] && ! grep -q 'sudo' "$FP/stub/limactl-calls.txt" &&
       ok "$CASE: started and stopped again, nothing changed in it" || bad "$CASE: $(grep -E '^(start|stop) |sudo' "$FP/stub/limactl-calls.txt" | tr '\n' ';')"; }
@@ -203,6 +213,17 @@ full reject-deadline-bench-immortal 4 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=300 M
       ok "$CASE: no end snapshot taken and the next subject not started" || bad "$CASE: an end snapshot or the next subject"; sentinel
     ! grep -qE '^stop ' "$FP/stub/limactl-calls.txt" && [ "$(tail -1 "$FP/stub/limactl-calls.txt")" = "shell mf-database-fork -- pgrep -f mf/bench\.py" ] &&
       ok "$CASE: the VM is left running under the benchmark, nothing done after the refusal" || bad "$CASE: after the refusal: $(tail -2 "$FP/stub/limactl-calls.txt" | tr '\n' ';')"
+    no_samples_left; }
+# the same benchmark in the only subject: the run exits as before a next subject, and the VM is not stopped
+full reject-deadline-bench-immortal-only 4 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=300 MF_STUB_BENCH=immortal MF_TEST_STOP_POLL_S=0 -- --sizes 1gb --no-dump &&
+  { has "a benchmark is still running in mf-database-fork after the last subject, or that could not be read; the VM is left running$"
+    ! grep -qE '^stop |sudo rm' "$FP/stub/limactl-calls.txt" && ok "$CASE: the VM is left running" || bad "$CASE: $(grep -E '^stop |sudo rm' "$FP/stub/limactl-calls.txt" | tr '\n' ';')"; }
+# the same benchmark in the last subject (the dump, after pgbench-1gb): no sudo (the dump's copy stays), no stop
+full reject-deadline-bench-immortal-last 4 MF_TEST_DEADLINE_S=1 MF_STUB_GUEST_S=300 MF_STUB_BENCH=immortal MF_STUB_BENCH_IN=dump MF_TEST_STOP_POLL_S=0 -- --sizes 1gb --dump "$FP/a dump.dump" &&
+  { has "a benchmark is still running in mf-database-fork after the last subject, or that could not be read; the VM is left running, with the copy of the dump in /var/tmp/mf-dump"
+    [ -n "$(sed -n '/pkill -KILL -f mf\/bench/,$p' "$FP/stub/limactl-calls.txt")" ] &&
+    ! sed -n '/pkill -KILL -f mf\/bench/,$p' "$FP/stub/limactl-calls.txt" | grep -qE '^stop |sudo' &&
+      ok "$CASE: no sudo and no stop after the benchmark survived KILL" || bad "$CASE: after KILL: $(sed -n '/pkill -KILL -f mf\/bench/,$p' "$FP/stub/limactl-calls.txt" | grep -E '^stop |sudo' | tr '\n' ';')"
     no_samples_left; }
 full reject-copy-out-failed 3 MF_STUB_COPY=fail -- --sizes 1gb --no-dump && { has "REJECTED (the copy out of the VM failed (exit 1))"; sentinel; }
 full reject-copy-out-partial 3 MF_STUB_COPY=partial -- --sizes 1gb --no-dump &&

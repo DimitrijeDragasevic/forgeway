@@ -15,10 +15,10 @@ invocation id of each systemd unit in UNITS, APT_SERVICES and each postgresql* u
 the apt, dpkg and unattended-upgrades logs and of the apt periodic stamps, a hash of the installed snaps, the start
 time of each postgres server (a postgres process whose parent is not postgres), the start of each running container,
 and the apt and dpkg processes running (not the unattended-upgrade-shutdown helper). A value that could not be read is
-None, and start and compare name it as a reason: a guard that cannot see is not a pass. A run starts only from a
-snapshot with every value read, no apt or dpkg process, no postgres server and no container (start_problems): run.sh
-runs clean first, so what is still there was not left by a run and would change under it, and the run's own servers
-and containers are not compared at its end. compare also counts the journal lines of APT_JOURNAL_UNITS since the
+None, and start and compare name it as a reason (compare only for the values it compares, FIELDS): a guard that cannot
+see is not a pass. A run starts only from a snapshot with every value read, no apt or dpkg process, no postgres server
+and no container (start_problems): run.sh runs clean first, so what is still there was not left by a run and would
+change under it, and the run's own servers and containers are not compared at its end. compare also counts the journal lines of APT_JOURNAL_UNITS since the
 start snapshot was taken: a oneshot service that ran and was unloaded again leaves no trace in its unit state, but its
 lines stay in the journal.
 Standard library only: run.sh runs it before and after the guest's own code."""
@@ -52,10 +52,12 @@ APT_STAMPS = "/var/lib/apt/periodic/*"
 # one line per path: "PATH SIZE MTIME" (stat's %y, to the nanosecond, with its UTC offset), or "PATH absent"
 STAT_SH = (f'for p in "$@" {APT_STAMPS}; do if [ -e "$p" ]; then stat -c "%n %s %y" -- "$p" || exit 1; '
            'else echo "$p absent"; fi; done')
+# the fields compare reads at both ends; the start needs the postgres servers and containers read too (none may run),
+# but the end does not: those at the end are the run's own, and nothing compares them
 FIELDS = (("boot_id", "the boot id"), ("dpkg_status_sha256", "the dpkg status hash"), ("units", "the systemd units"),
           ("apt_files", "the apt and dpkg logs and stamps"), ("snaps", "the installed snaps"),
-          ("postgres", "the postgres servers"), ("containers", "the running containers"),
           ("pkg_procs", "the apt and dpkg processes"))
+START_FIELDS = FIELDS + (("postgres", "the postgres servers"), ("containers", "the running containers"))
 CLEAN_WAIT_S = 60
 
 
@@ -218,7 +220,7 @@ def snapshot(read=_read, run=_run, pids=_pids, sha256=_sha256, which=shutil.whic
 
 
 def unreadable(a, b):
-    """A reason for each field that could not be read at the start or at the end."""
+    """A reason for each field compare reads (FIELDS) that could not be read at the start or at the end."""
     out = []
     for key, label in FIELDS:
         ends = [end for end, s in (("start", a), ("end", b)) if s.get(key) is None]
@@ -289,7 +291,7 @@ def compare(a, b, journal):
 def start_problems(s):
     """The reasons a run cannot start from snapshot s: a value it could not read, an apt or dpkg process, or a postgres
     server or container still running after run.sh's clean (README.md "Guest system")."""
-    out = [f"{label} could not be read at the start" for key, label in FIELDS if s.get(key) is None]
+    out = [f"{label} could not be read at the start" for key, label in START_FIELDS if s.get(key) is None]
     if s.get("pkg_procs"):
         out.append(f"an apt or dpkg process is running at the start: {', '.join(s['pkg_procs'])}")
     if s.get("postgres"):
