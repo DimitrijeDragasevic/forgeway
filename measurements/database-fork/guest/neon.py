@@ -537,7 +537,8 @@ class NeonEnv:
     def probe(self, container):
         """The URL of the lightest request that shows a stack service answering on its own port, or None: the
         pageserver's answer for the golden timeline (what the series ask it for), a safekeeper's status, the storage
-        broker's status."""
+        broker's status (served, without auth, on the gRPC port). The paths are those of neon commit 77e22e4bf09d,
+        the source the pinned image was built from (its build provenance, BUILD_TAG 8464)."""
         s = service(container)
         if s == "pageserver":
             return f"{PS}/v1/tenant/{self.tenant}/timeline/{self.golden}"
