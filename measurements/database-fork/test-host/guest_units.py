@@ -3,6 +3,7 @@ The clock-step handling (bench.py's clocked, common.py's ClockWatch), the disk r
 the room checks and timings of a unit (bench.py), the summary (summarize.py), the guest-system record (sysguard.py)
 and Neon's check of its stack's containers (neon.py).
 Imports bench.py with a stand-in for psycopg; no server, disk or clock is touched."""
+import collections
 import contextlib
 import csv
 import datetime
@@ -1117,7 +1118,7 @@ report("the run records each kernel oom-kill since it began and their count, and
 # the containers an oom-kill hit, from the kernel's oom-kill: line (its task_memcg; not the cpuset or oom_memcg, which
 # name the cgroup whose limit was hit: here a parent of the container's, or global_oom for a kill on the whole
 # system's memory), with systemd's cgroup driver and with cgroupfs; a kill of a task outside any container, a line
-# without task_memcg, and a kill before `since` add none
+# without task_memcg, and a kill before `since` add none; two kills of one container count two
 def memcg_line(memcg, at, cpuset="/", oom_memcg=None, global_oom=False):
     """An oom-kill: line whose task_memcg is memcg (None: neither memcg field), its oom_memcg oom_memcg (memcg by
     default), or a global oom (constraint CONSTRAINT_NONE and global_oom in place of oom_memcg)."""
@@ -1132,7 +1133,7 @@ try:
     now_ = time.time()
     ids_ = {x: x * 64 for x in "abcdef"}
     text = (memcg_line(f"/system.slice/docker-{ids_['a']}.scope", now_, oom_memcg="/system.slice")
-            + memcg_line(f"/docker/{ids_['b']}", now_)
+            + memcg_line(f"/docker/{ids_['b']}", now_) + memcg_line(f"/system.slice/docker-{ids_['a']}.scope", now_)
             + memcg_line(f"/system.slice/docker-{ids_['e']}.scope", now_, global_oom=True)
             + memcg_line("/user.slice", now_, oom_memcg=f"/system.slice/docker-{ids_['f']}.scope")
             + memcg_line("/user.slice/user-1000.slice/session-1.scope", now_, cpuset=f"docker-{ids_['c']}.scope")
@@ -1143,7 +1144,7 @@ except Exception as ex:
     got = f"raised {type(ex).__name__}: {ex}"
 report("an oom-kill names its container by task_memcg (docker-<id>.scope or /docker/<id>), whatever its oom_memcg (a "
        "parent's, another's, or a global oom); a kill outside a container, one without task_memcg and one before the "
-       "series add none", got == {ids_["a"], ids_["b"], ids_["e"]}, got)
+       "series add none; each kill counts", got == {ids_["a"]: 2, ids_["b"]: 1, ids_["e"]: 1}, got)
 
 # summarize.py: the count, each kill with the series it stopped, and no pid among the series' figures
 out = io.StringIO()
@@ -1578,11 +1579,12 @@ else:
             return str(e)
         finally:
             G.containers = saved
-    ps_ = {"mfneon-pageserver-1": "t1", "mfneon-safekeeper1-1": "t1", "mfneon_c_f1": "t1"}
+    ps_ = {n: f"pid {p} started {p}00, restarts 0" for n, p in
+           (("mfneon-pageserver-1", 801), ("mfneon-safekeeper1-1", 802), ("mfneon_c_f1", 803))}
     guard_case("neon: the stack unchanged (a compute made and removed by the run aside) does not stop the run",
-               lambda: neon_run([ps_, {"mfneon-pageserver-1": "t1", "mfneon-safekeeper1-1": "t1"}]), "no stop")
+               lambda: neon_run([ps_, {n: s for n, s in ps_.items() if n != "mfneon_c_f1"}]), "no stop")
     guard_case("neon: a stack service that restarted during the run stops it, named",
-               lambda: neon_run([ps_, {**ps_, "mfneon-pageserver-1": "t2"}]),
+               lambda: neon_run([ps_, {**ps_, "mfneon-pageserver-1": "pid 901 started 90100, restarts 1"}]),
                lambda got: got.startswith("neon stack, before the series: container mfneon-pageserver-1 restarted"))
     guard_case("neon: docker that cannot list the stack stops the run",
                lambda: neon_run([ps_, None]), "neon: docker could not list the stack's containers")
@@ -1592,15 +1594,18 @@ else:
         copy, before the series, after each series (fan_stopped, chain, fan_running at rep 1; chain, fan_running,
         fan_stopped at rep 2) and each read while waiting for an excused service to run again (2 s apart on a clock
         that only those waits move); ooms the OomGuard stop of each series; killed the containers whose task an
-        oom-kill since the series began killed (by its task_memcg); ids the stack's container ids (id-<name> each by
-        default; None: docker could not be asked). Returns (the Stop's text or "no stop", the stack_restarts rows)."""
+        oom-kill since the series began killed (by its task_memcg; a name twice: two kills; or a function of the
+        fake clock giving them, for kills logged during the wait); ids the stack's
+        container ids (id-<name> each by default; None: docker could not be asked). Returns (the Stop's text or
+        "no stop", the stack_restarts rows)."""
         seen, rows, clock = iter(stacks), [], [0.0]
         saved, saved_rows = (G.containers, G.container_ids, C.oom_container_ids), neon._rows
         saved_clock = getattr(neon, "_sleep", None), getattr(neon, "_clock", None)     # absent before the wait
         neon._sleep, neon._clock = (lambda s: clock.__setitem__(0, clock[0] + s)), (lambda: clock[0])
         G.containers, neon._rows = (lambda run=None: next(seen)), (lambda b_: [])
         G.container_ids = lambda run=None: ({n: f"id-{n}" for n in ps_} if ids is None else ids or None)
-        C.oom_container_ids = lambda since: {f"id-{n}" for n in killed}
+        C.oom_container_ids = lambda since: collections.Counter(
+            f"id-{n}" for n in (killed(clock[0]) if callable(killed) else killed))
         env = neon.NeonEnv(d, {"reps": reps})
         env.up, env.load_golden, env.down = (lambda b_: None), (lambda b_, m: None), (lambda: None)
         env.baseline, env.series = (lambda b_, r: None), (lambda b_, mode, r: ooms.get(mode))
@@ -1615,7 +1620,7 @@ else:
             (G.containers, G.container_ids, C.oom_container_ids), neon._rows = saved, saved_rows
             neon._sleep, neon._clock = saved_clock
         return got, [r for r in rows if r[3] == "stack_restarts"]
-    re_ = {**ps_, "mfneon-pageserver-1": "t2"}
+    re_ = {**ps_, "mfneon-pageserver-1": "pid 901 started 90100, restarts 1"}
     # only fan_running has a memory limit (OomGuard); at rep 1 it is the third series
     oom = {"fan_running": "limit: memory: 1 oom-kill(s)"}
     guard_case("neon: a stack service that restarted in a series whose oom-kill named its own container is part of the "
@@ -1636,7 +1641,7 @@ else:
     guard_case("neon: a restart in a series with an oom-kill stops the run when the containers' ids could not be read",
                lambda: neon_series_run([ps_, ps_, ps_, ps_, re_], oom, killed=["mfneon-pageserver-1"], ids={})[0],
                lambda got: "no oom-kill of this series named the container of mfneon-pageserver-1" in got)
-    two = {**re_, "mfneon-safekeeper1-1": "t2"}
+    two = {**re_, "mfneon-safekeeper1-1": "pid 902 started 90200, restarts 1"}
     guard_case("neon: two stack services restarted in a series whose oom-kill named only one of them stops the run, "
                "naming the other",
                lambda: neon_series_run([ps_, ps_, ps_, ps_, two], oom, killed=["mfneon-pageserver-1"]),
@@ -1664,10 +1669,42 @@ else:
                "restart excused by the series' oom-kill")
     guard_case("neon: another stack service that changes while the run waits for an excused one stops the run",
                lambda: neon_series_run([ps_, ps_, ps_, ps_, restarting,
-                                        {**restarting, "mfneon-safekeeper1-1": "t2"}], oom,
+                                        {**restarting, "mfneon-safekeeper1-1": two["mfneon-safekeeper1-1"]}], oom,
                                        killed=["mfneon-pageserver-1"], reps=2)[0],
                lambda got: got.startswith("neon stack, after series fan_running rep 1, waiting for mfneon-pageserver-1 "
                                           "to run again: container mfneon-safekeeper1-1 restarted"))
+    # docker may add a restart to the count when the restart begins (restarting, restarts 1) or when it ends
+    # (restarting, restarts 0); either way one crash adds one
+    early = {**ps_, "mfneon-pageserver-1": "restarting, restarts 0"}
+    again = {**ps_, "mfneon-pageserver-1": "pid 950 started 9500, restarts 2"}
+    guard_case("neon: one excused crash whose restart is still under way after the series passes, whether docker counts "
+               "the restart when it begins or when it ends",
+               lambda: [neon_series_run([ps_, ps_, ps_, ps_, w, back, back, back, back], oom,
+                                        killed=["mfneon-pageserver-1"], reps=2) for w in (restarting, early)],
+               lambda got: all(g[0] == "no stop" and len(g[1]) == 1 for g in got))
+    guard_case("neon: a service that crashed again during the wait, with no second oom-kill naming its container, "
+               "stops the run by its restart count",
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, restarting, again, again, again, again], oom,
+                                       killed=["mfneon-pageserver-1"], reps=2),
+               lambda got: got[0] == "neon stack, after series fan_running rep 1: mfneon-pageserver-1 restarted 2 "
+               "time(s) (restarts 0, then 2), but 1 oom-kill(s) named its container" and got[1] == [])
+    guard_case("neon: two crashes of a service in a series, each answered by an oom-kill naming its container, pass",
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, restarting, again, again, again, again], oom,
+                                       killed=["mfneon-pageserver-1"] * 2, reps=2),
+               lambda got: got[0] == "no stop" and len(got[1]) == 1)
+    guard_case("neon: an oom-kill logged during the wait, naming the container of a service that crashed again then, "
+               "answers for that crash",
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, restarting, again, again, again, again], oom,
+                                       killed=lambda at: ["mfneon-pageserver-1"] * (2 if at else 1), reps=2),
+               lambda got: got[0] == "no stop" and len(got[1]) == 1)
+    guard_case("neon: an excused service whose restart count fell or cannot be read stops the run",
+               lambda: [neon_series_run([{**ps_, "mfneon-pageserver-1": "pid 1 started 1, restarts 3"}] * 4 + [re_],
+                                        oom, killed=["mfneon-pageserver-1"])[0],
+                        neon_series_run([ps_, ps_, ps_, ps_, {**ps_, "mfneon-pageserver-1": "pid 9"}], oom,
+                                        killed=["mfneon-pageserver-1"])[0]],
+               lambda got: got[0].endswith("the restart count of mfneon-pageserver-1 fell (restarts 3, then 1)")
+               and got[1].startswith("neon stack, after series fan_running rep 1: the restart count of "
+                                     "mfneon-pageserver-1 could not be read"))
     guard_case("neon: a stack service that restarted in a series without an oom-kill stops the run after that series",
                lambda: neon_series_run([ps_, ps_, re_, re_, re_], {})[0],
                lambda got: got.startswith("neon stack, after series fan_stopped rep 1: container mfneon-pageserver-1 "
@@ -1677,7 +1714,8 @@ else:
                lambda got: got.startswith("neon stack, after series fan_running rep 1: container mfneon-pageserver-1 "
                                           "restarted"))
     guard_case("neon: a stack service gone after a series stops the run, an oom-kill in it or not",
-               lambda: neon_series_run([ps_, ps_, ps_, ps_, {"mfneon-safekeeper1-1": "t1"}], oom)[0],
+               lambda: neon_series_run([ps_, ps_, ps_, ps_, {"mfneon-safekeeper1-1": ps_["mfneon-safekeeper1-1"]}],
+                                       oom)[0],
                lambda got: got.startswith("neon stack, after series fan_running rep 1: container mfneon-pageserver-1 "
                                           "running at the start is gone"))
     guard_case("neon: a stack service that restarted before the series stops the run, whatever a series finds later",

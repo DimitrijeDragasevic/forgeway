@@ -480,8 +480,9 @@ class NeonEnv:
         memory limit found an oom-kill (oom: its OomGuard's "limit: memory: ..." stop) and an oom-kill since the
         series started (`since`) named that service's own container (its task_memcg), was killed by that limit: the
         restart is recorded on the series (stack_restarts) and the run goes on, from the stack once those services
-        run again (back). Any other restart (one whose container no oom-kill named, or whose container id could not be
-        read), and a service gone, stops the run (README.md "Guest system")."""
+        run again (back), if no service restarted more often than oom-kills named its container (beyond). Any other
+        restart (one whose container no oom-kill named, or whose container id could not be read), and a service gone,
+        stops the run (README.md "Guest system")."""
         now = self.stack()
         changed = sysguard.compare_containers(stack, now)
         if not changed:
@@ -495,11 +496,15 @@ class NeonEnv:
                 changed.append(f"no oom-kill of this series named the container of {', '.join(untied)}")
         if untied or len(restarted) != len(changed):
             raise C.Stop(f"neon stack, {where}: " + "; ".join(changed))
+        now = self.back(stack, now, restarted, where)
+        more = beyond(stack, now, restarted, ids, C.oom_container_ids(since))   # kills during the wait count too
+        if more:
+            raise C.Stop(f"neon stack, {where}: " + "; ".join(more))
         services = ", ".join(service(n) for n in restarted)
         b.rec("neon", f"series_{mode}", rep, "stack_restarts", len(restarted), "count",
               f"services {services}: " + "; ".join(changed)
               + "; part of this series' memory limit (an oom-kill of the series named the container)")
-        return self.back(stack, now, restarted, where)
+        return now
 
     def back(self, stack, now, restarted, where):
         """The stack once each of the `restarted` services runs again. docker shows a service between its crash and
@@ -559,6 +564,31 @@ class NeonEnv:
                     stack = self.check_stack(b, stack, f"after series {mode} rep {r}", mode, r, oom, since)
         finally:
             self.down()
+
+
+def restarts(state):
+    """docker's restart count in a stack state ("pid 812 started 4711, restarts 1", "restarting, restarts 1"), or
+    None when it holds none."""
+    _, sep, n = state.rpartition(", restarts ")
+    return int(n) if sep and n.isdigit() else None
+
+
+def beyond(stack, now, restarted, ids, killed):
+    """A line for each restarted container whose restart count rose from `stack` to `now` by more than the oom-kills
+    that named its id (`killed`, a Counter), fell, or could not be read. Each crash the restart policy answers adds
+    one to the count, whether docker adds it when the restart begins or when it ends, so a service that crashed again
+    with no kill to answer for it (during the series or during the wait in back) is caught by its count."""
+    out = []
+    for n in restarted:
+        a, z, k = restarts(stack[n]), restarts(now[n]), killed.get(ids[n], 0)
+        if a is None or z is None:
+            out.append(f"the restart count of {n} could not be read ({stack[n]}, then {now[n]})")
+        elif z < a:
+            out.append(f"the restart count of {n} fell (restarts {a}, then {z})")
+        elif z - a > k:
+            out.append(f"{n} restarted {z - a} time(s) (restarts {a}, then {z}), but {k} oom-kill(s) named its "
+                       "container")
+    return out
 
 
 def service(container):

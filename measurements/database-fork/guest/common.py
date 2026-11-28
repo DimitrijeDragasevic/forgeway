@@ -1,5 +1,6 @@
 """Shared pieces of the guest-side benchmark: clock, result records, PostgreSQL access, disk accounting
 and fork verification. Runs inside the VM. Standard library plus psycopg."""
+import collections
 import csv
 import datetime
 import hashlib
@@ -738,9 +739,10 @@ CONTAINER_MEMCG_RE = re.compile(r"docker[-/]([0-9a-f]{64})(?![0-9a-f])")
 
 
 def oom_kill_containers(text, since):
-    """From kernel log text: the id of each container whose task an oom-kill from `since` on killed. A kill whose
-    line names no container's memory cgroup (the host's, or no task_memcg at all) adds none."""
-    ids = set()
+    """From kernel log text: the id of each container whose task an oom-kill from `since` on killed, with the number
+    of such kills (a Counter). A kill whose line names no container's memory cgroup (the host's, or no task_memcg at
+    all) adds none."""
+    ids = collections.Counter()
     for line in text.splitlines():
         m = OOM_MEMCG_RE.search(line)
         if not m:
@@ -752,12 +754,12 @@ def oom_kill_containers(text, since):
             pass
         c = CONTAINER_MEMCG_RE.search(m.group(1))
         if c:
-            ids.add(c.group(1))
+            ids[c.group(1)] += 1
     return ids
 
 
 def oom_container_ids(since):
-    """The ids of the containers an oom-kill hit since `since` (seconds since the epoch)."""
+    """The ids of the containers an oom-kill hit since `since` (seconds since the epoch), each with its count."""
     return oom_kill_containers(kernel_log(since), since)
 
 
