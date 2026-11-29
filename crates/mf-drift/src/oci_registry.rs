@@ -16,7 +16,9 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use http::StatusCode;
 use mf_protocol::sha256_hex;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, LOCATION, WWW_AUTHENTICATE};
+use reqwest::header::{
+    HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, LOCATION, WWW_AUTHENTICATE,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -111,7 +113,9 @@ pub fn parse_oci_reference(raw_ref: &str) -> Result<OciImageReference, DriftErro
     if repository.is_empty()
         || repository.starts_with('/')
         || repository.ends_with('/')
-        || repository.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        || repository
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
         return Err(DriftError::OciRegistry(format!(
             "invalid OCI repository path `{repository}` in `{raw_ref}`"
@@ -176,7 +180,8 @@ impl Default for OciRegistryClient {
 impl OciRegistryClient {
     /// Creates a new TLS-verified `OciRegistryClient` backed by `reqwest` + `rustls`.
     pub fn new() -> Self {
-        let http = build_rustls_client(&[]).expect("default rustls reqwest client");
+        let http =
+            build_rustls_client_with_policy(&[], false).expect("default rustls reqwest client");
         Self {
             http,
             root_certs_pem: Vec::new(),
@@ -189,7 +194,8 @@ impl OciRegistryClient {
     /// Trusts an additional PEM-encoded root or self-signed X.509 certificate for TLS connections.
     pub fn with_root_certificate_pem(mut self, pem: &[u8]) -> Result<Self, DriftError> {
         self.root_certs_pem.push(pem.to_vec());
-        self.http = build_rustls_client(&self.root_certs_pem)?;
+        self.http =
+            build_rustls_client_with_policy(&self.root_certs_pem, self.allow_insecure_http)?;
         Ok(self)
     }
 
@@ -216,6 +222,11 @@ impl OciRegistryClient {
     /// Controls whether plain `http://` is used instead of `https://` (defaults to `false`).
     pub fn with_insecure_http(mut self, allow_http: bool) -> Self {
         self.allow_insecure_http = allow_http;
+        if let Ok(rebuilt) =
+            build_rustls_client_with_policy(&self.root_certs_pem, self.allow_insecure_http)
+        {
+            self.http = rebuilt;
+        }
         self
     }
 
@@ -247,8 +258,9 @@ impl OciRegistryClient {
 
         let parsed = parse_oci_reference(oci_ref)?;
 
-        let config_bytes = serde_json::to_vec_pretty(manifest)
-            .map_err(|e| DriftError::OciRegistry(format!("failed to serialize config JSON: {e}")))?;
+        let config_bytes = serde_json::to_vec_pretty(manifest).map_err(|e| {
+            DriftError::OciRegistry(format!("failed to serialize config JSON: {e}"))
+        })?;
         let config_digest = format!("sha256:{}", sha256_hex(&config_bytes));
         let wasm_digest = format!("sha256:{}", sha256_hex(wasm_bytes));
 
@@ -277,8 +289,9 @@ impl OciRegistryClient {
                 "org.opencontainers.image.ref.name": manifest.oci_ref,
             }
         });
-        let manifest_bytes = serde_json::to_vec_pretty(&oci_manifest_json)
-            .map_err(|e| DriftError::OciRegistry(format!("failed to serialize OCI manifest: {e}")))?;
+        let manifest_bytes = serde_json::to_vec_pretty(&oci_manifest_json).map_err(|e| {
+            DriftError::OciRegistry(format!("failed to serialize OCI manifest: {e}"))
+        })?;
         let manifest_digest = format!("sha256:{}", sha256_hex(&manifest_bytes));
 
         let target_ref = if parsed.pinned_sha256.is_some() {
@@ -355,8 +368,10 @@ impl OciRegistryClient {
         let mut headers = HeaderMap::new();
         headers.insert(
             ACCEPT,
-            HeaderValue::from_str(&format!("{OCI_MANIFEST_MEDIA_TYPE}, {OCI_INDEX_MEDIA_TYPE}"))
-                .map_err(|e| DriftError::OciRegistry(e.to_string()))?,
+            HeaderValue::from_str(&format!(
+                "{OCI_MANIFEST_MEDIA_TYPE}, {OCI_INDEX_MEDIA_TYPE}"
+            ))
+            .map_err(|e| DriftError::OciRegistry(e.to_string()))?,
         );
 
         let resp = self
@@ -407,8 +422,8 @@ impl OciRegistryClient {
         }
 
         let config_bytes = self.fetch_verified_blob(&parsed, config_digest).await?;
-        let ext_manifest: WasmExtensionManifest = serde_json::from_slice(&config_bytes)
-            .map_err(|e| {
+        let ext_manifest: WasmExtensionManifest =
+            serde_json::from_slice(&config_bytes).map_err(|e| {
                 DriftError::OciRegistry(format!("invalid WasmExtensionManifest config blob: {e}"))
             })?;
 
@@ -493,7 +508,9 @@ impl OciRegistryClient {
         // Some registries support single-POST or return 202 Accepted with `Location`.
         if init_resp.status() != StatusCode::ACCEPTED {
             let status = init_resp.status();
-            let body = read_bounded_body(init_resp, 16 * 1024).await.unwrap_or_default();
+            let body = read_bounded_body(init_resp, 16 * 1024)
+                .await
+                .unwrap_or_default();
             return Err(DriftError::OciRegistry(format!(
                 "OCI blob upload initiation `{initiate_url}` failed with HTTP {status}: {}",
                 String::from_utf8_lossy(&body)
@@ -549,7 +566,9 @@ impl OciRegistryClient {
 
         if !matches!(put_resp.status(), StatusCode::CREATED | StatusCode::OK) {
             let status = put_resp.status();
-            let body = read_bounded_body(put_resp, 16 * 1024).await.unwrap_or_default();
+            let body = read_bounded_body(put_resp, 16 * 1024)
+                .await
+                .unwrap_or_default();
             return Err(DriftError::OciRegistry(format!(
                 "OCI blob PUT `{put_url}` failed with HTTP {status}: {}",
                 String::from_utf8_lossy(&body)
@@ -565,7 +584,9 @@ impl OciRegistryClient {
         digest: &str,
     ) -> Result<Vec<u8>, DriftError> {
         let expected_hex = digest.strip_prefix("sha256:").ok_or_else(|| {
-            DriftError::OciRegistry(format!("OCI blob digest `{digest}` must start with `sha256:`"))
+            DriftError::OciRegistry(format!(
+                "OCI blob digest `{digest}` must start with `sha256:`"
+            ))
         })?;
         if expected_hex.len() != 64 || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(DriftError::OciRegistry(format!(
@@ -672,8 +693,9 @@ impl OciRegistryClient {
         override_bearer: Option<&str>,
     ) -> Result<reqwest::Response, DriftError> {
         if let Some(token) = override_bearer {
-            let hv = HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|e| DriftError::OciRegistry(format!("invalid Bearer token header: {e}")))?;
+            let hv = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|e| {
+                DriftError::OciRegistry(format!("invalid Bearer token header: {e}"))
+            })?;
             headers.insert(AUTHORIZATION, hv);
         } else {
             match &self.auth {
@@ -764,11 +786,50 @@ impl OciRegistryClient {
     }
 }
 
-pub(crate) fn build_rustls_client(root_certs_pem: &[Vec<u8>]) -> Result<reqwest::Client, DriftError> {
+pub(crate) fn build_rustls_client(
+    root_certs_pem: &[Vec<u8>],
+) -> Result<reqwest::Client, DriftError> {
+    build_rustls_client_with_policy(root_certs_pem, false)
+}
+
+pub(crate) fn build_rustls_client_with_policy(
+    root_certs_pem: &[Vec<u8>],
+    allow_insecure_http: bool,
+) -> Result<reqwest::Client, DriftError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("exceeded maximum OCI registry redirects (5)");
+        }
+        let scheme = attempt.url().scheme();
+        if !allow_insecure_http && scheme != "https" {
+            return attempt
+                .error("refusing insecure HTTP redirect downgrade from HTTPS OCI registry");
+        }
+        if scheme != "https" && scheme != "http" {
+            return attempt.error("unsupported redirect scheme in OCI registry response");
+        }
+        if let Some(host) = attempt.url().host_str() {
+            let lower = host
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "169.254.169.254"
+                    | "fd00:ec2::254"
+                    | "metadata.google.internal"
+                    | "100.100.100.200"
+            ) {
+                return attempt.error("blocked redirect to cloud instance metadata endpoint");
+            }
+        }
+        attempt.follow()
+    });
 
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
+        .redirect(redirect_policy)
         .timeout(Duration::from_secs(30));
 
     for pem in root_certs_pem {
@@ -783,9 +844,9 @@ pub(crate) fn build_rustls_client(root_certs_pem: &[Vec<u8>]) -> Result<reqwest:
         }
     }
 
-    builder
-        .build()
-        .map_err(|e| DriftError::OciRegistry(format!("failed to construct rustls HTTP client: {e}")))
+    builder.build().map_err(|e| {
+        DriftError::OciRegistry(format!("failed to construct rustls HTTP client: {e}"))
+    })
 }
 
 async fn read_bounded_body(
@@ -1059,10 +1120,7 @@ fn extract_ustar_archive(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), DriftE
             break;
         }
 
-        let name_end = header[..100]
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(100);
+        let name_end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
         let rel_name = std::str::from_utf8(&header[..name_end])
             .map_err(|e| DriftError::OciLayout(format!("invalid UTF-8 tar entry name: {e}")))?;
 
@@ -1086,9 +1144,9 @@ fn extract_ustar_archive(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), DriftE
             })?
         };
 
-        let content_end = offset.checked_add(file_size).ok_or_else(|| {
-            DriftError::OciLayout("tar entry size overflow".to_string())
-        })?;
+        let content_end = offset
+            .checked_add(file_size)
+            .ok_or_else(|| DriftError::OciLayout("tar entry size overflow".to_string()))?;
         if content_end > tar_bytes.len() {
             return Err(DriftError::OciLayout(
                 "truncated tar archive entry payload".to_string(),

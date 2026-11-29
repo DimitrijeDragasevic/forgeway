@@ -4,12 +4,27 @@
 //! Per `product-plan.md §3`: *"Durable jobs run on a Postgres-backed queue, so a self-hosted
 //! install needs only the binary and Postgres."*
 
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
 use mf_forge_mcp::PrApprovalRecord;
 use mf_gate::ReceiptSigner;
 use mf_protocol::{now_utc_rfc3339, ControlJob, JobKind, JobStatus, SignedAuditReceipt};
+use rustls::ClientConfig;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, ServerName};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::task::JoinHandle;
-use tokio_postgres::{Client, NoTls, Row};
+use tokio_postgres::config::SslMode;
+use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
+use tokio_postgres::{Client, Config as PgConfig, NoTls, Row};
+use tokio_rustls::client::TlsStream as RustlsClientStream;
+use tokio_rustls::TlsConnector;
 
 use crate::error::ControlError;
 use crate::oidc_audit::{sign_action_audit_entry, AuditSurface, SignedActionAuditEntry};
@@ -76,6 +91,168 @@ CREATE TABLE IF NOT EXISTS control_pr_approvals (
 );
 ";
 
+/// `tokio-rustls` TLS stream wrapper implementing [`tokio_postgres::tls::TlsStream`].
+pub struct RustlsPgStream<S> {
+    inner: RustlsClientStream<S>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RustlsPgStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RustlsPgStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream for RustlsPgStream<S> {
+    fn channel_binding(&self) -> ChannelBinding {
+        let (_, session) = self.inner.get_ref();
+        if let Some(certs) = session.peer_certificates() {
+            if let Some(leaf) = certs.first() {
+                let digest = Sha256::digest(leaf.as_ref());
+                return ChannelBinding::tls_server_end_point(digest.to_vec());
+            }
+        }
+        ChannelBinding::none()
+    }
+}
+
+/// Per-connection `TlsConnect` adapter driven by `tokio-rustls`.
+pub struct RustlsPgConnect {
+    connector: TlsConnector,
+    server_name: ServerName<'static>,
+}
+
+impl<S> TlsConnect<S> for RustlsPgConnect
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Stream = RustlsPgStream<S>;
+    type Error = io::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Stream, Self::Error>> + Send>>;
+
+    fn connect(self, stream: S) -> Self::Future {
+        Box::pin(async move {
+            let tls_stream = self.connector.connect(self.server_name, stream).await?;
+            Ok(RustlsPgStream { inner: tls_stream })
+        })
+    }
+}
+
+/// `MakeTlsConnect` factory backed by `rustls` (`webpki-roots` + optional custom enterprise CA PEM).
+#[derive(Clone)]
+pub struct RustlsPgMakeTls {
+    config: Arc<ClientConfig>,
+}
+
+impl RustlsPgMakeTls {
+    /// Builds a `rustls` TLS connector trusting Mozilla roots plus an optional PEM CA bundle.
+    pub fn new(root_cert_pem: Option<&[u8]>) -> Result<Self, ControlError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+        if let Some(pem_bytes) = root_cert_pem {
+            if pem_bytes.is_empty() {
+                return Err(ControlError::InvalidInput(
+                    "PostgreSQL root certificate PEM must not be empty".to_string(),
+                ));
+            }
+            let mut added = 0usize;
+            for cert_res in CertificateDer::pem_slice_iter(pem_bytes) {
+                let cert = cert_res.map_err(|e| {
+                    ControlError::InvalidInput(format!(
+                        "invalid PostgreSQL root certificate PEM: {e}"
+                    ))
+                })?;
+                root_store.add(cert).map_err(|e| {
+                    ControlError::InvalidInput(format!(
+                        "failed adding PostgreSQL root certificate: {e}"
+                    ))
+                })?;
+                added += 1;
+            }
+            if added == 0 {
+                return Err(ControlError::InvalidInput(
+                    "no X.509 certificates found in PostgreSQL CA PEM".to_string(),
+                ));
+            }
+        }
+
+        let cfg = ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        Ok(Self {
+            config: Arc::new(cfg),
+        })
+    }
+}
+
+impl<S> MakeTlsConnect<S> for RustlsPgMakeTls
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Stream = RustlsPgStream<S>;
+    type TlsConnect = RustlsPgConnect;
+    type Error = io::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        let clean = domain.trim_matches(|c| c == '[' || c == ']').to_string();
+        let server_name = ServerName::try_from(clean).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid PostgreSQL TLS server name `{domain}`: {e}"),
+            )
+        })?;
+        Ok(RustlsPgConnect {
+            connector: TlsConnector::from(Arc::clone(&self.config)),
+            server_name,
+        })
+    }
+}
+
+fn is_loopback_or_unix_pg_config(cfg: &PgConfig) -> bool {
+    let hosts = cfg.get_hosts();
+    if hosts.is_empty() {
+        return false;
+    }
+    hosts.iter().all(|h| match h {
+        #[cfg(unix)]
+        tokio_postgres::config::Host::Unix(_) => true,
+        tokio_postgres::config::Host::Tcp(name) => {
+            let lower = name
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_ascii_lowercase();
+            matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1")
+        }
+    })
+}
+
+fn url_requests_sslmode_disable(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("sslmode=disable")
+}
+
 /// Async PostgreSQL-backed control-plane job queue, signed audit log, and receipt/approval store.
 pub struct PostgresControlStore {
     client: Client,
@@ -91,8 +268,66 @@ impl std::fmt::Debug for PostgresControlStore {
 }
 
 impl PostgresControlStore {
-    /// Connects asynchronously to PostgreSQL (`NoTls`, e.g. VPC/local Unix or loopback socket)
-    /// and spawns the `tokio_postgres` wire connection driver task cleanly.
+    /// Connects asynchronously to PostgreSQL enforcing TLS (`SslMode::Require` via `rustls`) by
+    /// default. Cleartext `NoTls` is permitted only when `allow_insecure_notls` is `true` OR when
+    /// `sslmode=disable` targets a local loopback / Unix-domain socket.
+    pub async fn connect(
+        postgres_url: &str,
+        root_cert_pem: Option<&[u8]>,
+        allow_insecure_notls: bool,
+    ) -> Result<Self, ControlError> {
+        let trimmed = postgres_url.trim();
+        if trimmed.is_empty() {
+            return Err(ControlError::InvalidInput(
+                "postgres_url must not be empty".to_string(),
+            ));
+        }
+        let parsed_cfg: PgConfig = trimmed.parse()?;
+        if allow_insecure_notls || url_requests_sslmode_disable(trimmed) {
+            if !allow_insecure_notls && !is_loopback_or_unix_pg_config(&parsed_cfg) {
+                return Err(ControlError::InvalidInput(
+                    "refusing cleartext `sslmode=disable` PostgreSQL connection to non-loopback host without `--postgres-insecure-notls`"
+                        .to_string(),
+                ));
+            }
+            return Self::connect_notls_unchecked(trimmed).await;
+        }
+        Self::connect_tls(trimmed, root_cert_pem).await
+    }
+
+    /// Connects asynchronously to PostgreSQL over `rustls` TLS (`SslMode::Require`), verifying
+    /// server certificates against Mozilla roots + optional `root_cert_pem`.
+    pub async fn connect_tls(
+        postgres_url: &str,
+        root_cert_pem: Option<&[u8]>,
+    ) -> Result<Self, ControlError> {
+        let trimmed = postgres_url.trim();
+        if trimmed.is_empty() {
+            return Err(ControlError::InvalidInput(
+                "postgres_url must not be empty".to_string(),
+            ));
+        }
+        let mut cfg: PgConfig = trimmed.parse()?;
+        if cfg.get_ssl_mode() == SslMode::Disable {
+            return Err(ControlError::InvalidInput(
+                "connect_tls cannot be used with `sslmode=disable`".to_string(),
+            ));
+        }
+        cfg.ssl_mode(SslMode::Require);
+        let tls = RustlsPgMakeTls::new(root_cert_pem)?;
+        let (client, connection) = cfg.connect(tls).await?;
+        let driver_handle = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        Ok(Self {
+            client,
+            driver_handle,
+        })
+    }
+
+    /// Connects asynchronously to a local loopback or Unix-socket PostgreSQL server (`NoTls`),
+    /// rejecting non-loopback remote hosts to prevent accidental cleartext credential transmission.
     pub async fn connect_notls(postgres_url: &str) -> Result<Self, ControlError> {
         let trimmed = postgres_url.trim();
         if trimmed.is_empty() {
@@ -100,7 +335,17 @@ impl PostgresControlStore {
                 "postgres_url must not be empty".to_string(),
             ));
         }
+        let parsed_cfg: PgConfig = trimmed.parse()?;
+        if !is_loopback_or_unix_pg_config(&parsed_cfg) {
+            return Err(ControlError::InvalidInput(
+                "connect_notls refuses non-loopback PostgreSQL hosts; use `connect_tls` or `connect(..., true)`"
+                    .to_string(),
+            ));
+        }
+        Self::connect_notls_unchecked(trimmed).await
+    }
 
+    async fn connect_notls_unchecked(trimmed: &str) -> Result<Self, ControlError> {
         let (client, connection) = tokio_postgres::connect(trimmed, NoTls).await?;
         let driver_handle = tokio::spawn(async move {
             let _ = connection.await;
@@ -125,7 +370,9 @@ impl PostgresControlStore {
     /// Creates `control_jobs`, `control_audit_log`, `control_receipts`, and
     /// `control_pr_approvals` tables and indexes idempotently.
     pub async fn ensure_schema(&self) -> Result<(), ControlError> {
-        self.client.batch_execute(POSTGRES_CONTROL_SCHEMA_DDL).await?;
+        self.client
+            .batch_execute(POSTGRES_CONTROL_SCHEMA_DDL)
+            .await?;
         Ok(())
     }
 
@@ -193,7 +440,10 @@ impl PostgresControlStore {
 
     /// Atomically claims the oldest `pending` job using PostgreSQL `FOR UPDATE SKIP LOCKED`,
     /// transitioning it to `running`, assigning `worker_id`, and incrementing `attempts`.
-    pub async fn claim_next_job(&self, worker_id: &str) -> Result<Option<ControlJob>, ControlError> {
+    pub async fn claim_next_job(
+        &self,
+        worker_id: &str,
+    ) -> Result<Option<ControlJob>, ControlError> {
         let worker_clean = worker_id.trim();
         if worker_clean.is_empty() {
             return Err(ControlError::InvalidInput(
@@ -384,7 +634,10 @@ impl PostgresControlStore {
     }
 
     /// Lists up to `limit` most recent [`SignedAuditReceipt`] records from `control_receipts`.
-    pub async fn list_receipts(&self, limit: usize) -> Result<Vec<SignedAuditReceipt>, ControlError> {
+    pub async fn list_receipts(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<SignedAuditReceipt>, ControlError> {
         if limit == 0 {
             return Ok(Vec::new());
         }

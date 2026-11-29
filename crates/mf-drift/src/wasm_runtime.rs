@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use mf_protocol::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use wasmtime::{Config, Engine, ExternType, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap};
+use wasmtime::{
+    Config, Engine, ExternType, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap,
+};
 use wasmtime_wasi::p1::{self, WasiP1Ctx};
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::{I32Exit, WasiCtxBuilder};
@@ -185,9 +187,7 @@ pub fn execute_wasm_check(
         .unwrap_or(INTERNAL_MEMORY_EXPORT_NAME);
     let memory = instance
         .get_memory(&mut store, mem_export_name)
-        .ok_or_else(|| {
-            DriftError::WasmTrap("module does not declare linear memory".to_string())
-        })?;
+        .ok_or_else(|| DriftError::WasmTrap("module does not declare linear memory".to_string()))?;
 
     let end = input_ptr
         .checked_add(json_input.len())
@@ -274,10 +274,14 @@ pub fn execute_wasi_check_module(
     if tokio::runtime::Handle::try_current().is_ok() {
         std::thread::scope(|scope| {
             scope
-                .spawn(|| execute_wasi_check_module_sync(manifest, wasm_bytes, json_input, max_fuel))
+                .spawn(|| {
+                    execute_wasi_check_module_sync(manifest, wasm_bytes, json_input, max_fuel)
+                })
                 .join()
                 .map_err(|_| {
-                    DriftError::WasmTrap("WASI check worker thread panicked unexpectedly".to_string())
+                    DriftError::WasmTrap(
+                        "WASI check worker thread panicked unexpectedly".to_string(),
+                    )
                 })?
         })
     } else {
@@ -351,8 +355,9 @@ fn execute_wasi_check_module_sync(
         .map_err(|e| DriftError::WasmTrap(format!("failed to set WASI fuel budget: {e}")))?;
 
     let mut linker: Linker<WasiCheckStoreState> = Linker::new(&engine);
-    p1::add_to_linker_sync(&mut linker, |state| &mut state.wasi)
-        .map_err(|e| DriftError::WasmDecode(format!("failed to bind WASI Preview 1 linker: {e}")))?;
+    p1::add_to_linker_sync(&mut linker, |state| &mut state.wasi).map_err(|e| {
+        DriftError::WasmDecode(format!("failed to bind WASI Preview 1 linker: {e}"))
+    })?;
 
     let instance = linker
         .instantiate(&mut store, &module)
@@ -407,7 +412,8 @@ fn build_sandboxed_engine() -> Result<Engine, DriftError> {
     let mut config = Config::new();
     config.consume_fuel(true);
     config.max_wasm_stack(MAX_WASM_STACK_BYTES);
-    Engine::new(&config).map_err(|e| DriftError::WasmDecode(format!("wasmtime engine init error: {e}")))
+    Engine::new(&config)
+        .map_err(|e| DriftError::WasmDecode(format!("wasmtime engine init error: {e}")))
 }
 
 fn map_wasmtime_error(err: wasmtime::Error) -> DriftError {
@@ -759,7 +765,10 @@ fn inject_internal_memory_export(wasm_bytes: &[u8]) -> Result<Vec<u8>, DriftErro
         if !injected && section_id > 7 {
             let mut export_payload = Vec::with_capacity(36);
             encode_u32_leb128(1, &mut export_payload);
-            encode_u32_leb128(INTERNAL_MEMORY_EXPORT_NAME.len() as u32, &mut export_payload);
+            encode_u32_leb128(
+                INTERNAL_MEMORY_EXPORT_NAME.len() as u32,
+                &mut export_payload,
+            );
             export_payload.extend_from_slice(INTERNAL_MEMORY_EXPORT_NAME.as_bytes());
             export_payload.push(0x02);
             encode_u32_leb128(0, &mut export_payload);
@@ -773,7 +782,10 @@ fn inject_internal_memory_export(wasm_bytes: &[u8]) -> Result<Vec<u8>, DriftErro
     if !injected {
         let mut export_payload = Vec::with_capacity(36);
         encode_u32_leb128(1, &mut export_payload);
-        encode_u32_leb128(INTERNAL_MEMORY_EXPORT_NAME.len() as u32, &mut export_payload);
+        encode_u32_leb128(
+            INTERNAL_MEMORY_EXPORT_NAME.len() as u32,
+            &mut export_payload,
+        );
         export_payload.extend_from_slice(INTERNAL_MEMORY_EXPORT_NAME.as_bytes());
         export_payload.push(0x02);
         encode_u32_leb128(0, &mut export_payload);

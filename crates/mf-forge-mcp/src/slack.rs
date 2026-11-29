@@ -295,7 +295,11 @@ pub async fn post_slack_webhook_with_client(
     }
     secret_candidates.push(trimmed.to_string());
 
-    let display_target = format!("{}://{}/[REDACTED]", uri.scheme_str().unwrap_or("https"), authority);
+    let display_target = format!(
+        "{}://{}/[REDACTED]",
+        uri.scheme_str().unwrap_or("https"),
+        authority
+    );
     let secret_refs: Vec<&str> = secret_candidates.iter().map(String::as_str).collect();
 
     let extra_headers: Vec<(HeaderName, HeaderValue)> = vec![

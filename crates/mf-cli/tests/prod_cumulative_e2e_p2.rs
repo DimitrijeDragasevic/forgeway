@@ -319,7 +319,11 @@ fn finalize_wasip1_obj(obj: &[u8]) -> Vec<u8> {
     sec_write(&mut out, 3, &func_sec);
     sec_write(&mut out, 5, &[0x01, 0x01, 0x02, 0x10]);
     if has_sp {
-        sec_write(&mut out, 6, &[0x01, 0x7F, 0x01, 0x41, 0x80, 0x80, 0x02, 0x0B]);
+        sec_write(
+            &mut out,
+            6,
+            &[0x01, 0x7F, 0x01, 0x41, 0x80, 0x80, 0x02, 0x0B],
+        );
     }
     let mut exp = Vec::new();
     uleb_write(2, &mut exp);
@@ -433,9 +437,9 @@ async fn prod_cumulative_p2_wasmtime_wasi_oci_tls_sigv4_cloud_flagd_and_p1_oidc_
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf_cert.der().clone(), ca_cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(
-                rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
-            ),
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
         )
         .unwrap();
     tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -483,7 +487,9 @@ async fn prod_cumulative_p2_wasmtime_wasi_oci_tls_sigv4_cloud_flagd_and_p1_oidc_
             let orig = orig_ref.clone();
             let jwk = es256_jwk.clone();
             tokio::spawn(async move {
-                let Ok(tls_stream) = acc.accept(tcp).await else { return };
+                let Ok(tls_stream) = acc.accept(tcp).await else {
+                    return;
+                };
                 assert_eq!(
                     tls_stream.get_ref().1.protocol_version(),
                     Some(rustls::ProtocolVersion::TLSv1_3)
@@ -540,7 +546,8 @@ async fn prod_cumulative_p2_wasmtime_wasi_oci_tls_sigv4_cloud_flagd_and_p1_oidc_
                                 st.next_upload += 1;
                                 let id = format!("up-{}", st.next_upload);
                                 st.uploads.insert(id.clone(), Vec::new());
-                                let loc = format!("{orig}/v2/makefast/wasi-check/blobs/uploads/{id}");
+                                let loc =
+                                    format!("{orig}/v2/makefast/wasi-check/blobs/uploads/{id}");
                                 return Ok(Response::builder()
                                     .status(StatusCode::ACCEPTED)
                                     .header("Location", loc)
@@ -677,7 +684,9 @@ async fn prod_cumulative_p2_wasmtime_wasi_oci_tls_sigv4_cloud_flagd_and_p1_oidc_
                                 StatusCode::CREATED,
                                 json!({ "token": "ghs_p2_cumulative_tok", "expires_at": "2026-12-01T00:00:00Z" }),
                             ),
-                            (Method::GET, p) if p.contains("/comments") => (StatusCode::OK, json!([])),
+                            (Method::GET, p) if p.contains("/comments") => {
+                                (StatusCode::OK, json!([]))
+                            }
                             (Method::POST, p) if p.contains("/comments") => (
                                 StatusCode::CREATED,
                                 json!({ "id": 8021, "html_url": "https://github.com/acme/p2/issues/802#issuecomment-8021" }),
@@ -1071,12 +1080,15 @@ async fn prod_cumulative_p2_wasmtime_wasi_oci_tls_sigv4_cloud_flagd_and_p1_oidc_
         .publish_check_run("acme/p2", &bundle, &dec, &comment_md)
         .await
         .unwrap();
-    assert!(
-        gh_adapter
-            .merge_pull_request_if_allowed("acme/p2", 802, "feat(p2): wasmtime + OCI + SigV4 (#802)", &dec)
-            .await
-            .unwrap()
-    );
+    assert!(gh_adapter
+        .merge_pull_request_if_allowed(
+            "acme/p2",
+            802,
+            "feat(p2): wasmtime + OCI + SigV4 (#802)",
+            &dec
+        )
+        .await
+        .unwrap());
     assert_eq!(gh_merges.load(Ordering::Relaxed), 1);
 
     ofrep_srv.shutdown().await;

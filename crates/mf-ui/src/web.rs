@@ -91,6 +91,9 @@ pub struct PushSubscriptionRegistry {
     inner: Arc<Mutex<Vec<PushSubscriptionRequest>>>,
 }
 
+/// Maximum number of active PWA Web Push endpoints retained in memory.
+pub const MAX_PUSH_REGISTRY_ENTRIES: usize = 1_024;
+
 impl PushSubscriptionRegistry {
     /// Creates an empty [`PushSubscriptionRegistry`].
     pub fn new() -> Self {
@@ -106,6 +109,9 @@ impl PushSubscriptionRegistry {
         if let Some(existing) = guard.iter_mut().find(|item| item.endpoint == sub.endpoint) {
             *existing = sub;
         } else {
+            if guard.len() >= MAX_PUSH_REGISTRY_ENTRIES {
+                guard.remove(0);
+            }
             guard.push(sub);
         }
         guard.len()
@@ -163,7 +169,7 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
 
 /// Strict Content-Security-Policy header enforced on the air-gapped Web Console.
 pub const CONTENT_SECURITY_POLICY: &str =
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'";
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 /// Self-contained SVG application icon served at `/icon.svg` for browser tabs and PWA installation.
 pub const ICON_SVG: &str = r##"<svg viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Makefast">
@@ -1838,25 +1844,22 @@ async fn handle_interactive_ui_request(
                             );
                         }
                     };
-                    if parsed.endpoint.trim().is_empty()
-                        || parsed.p256dh.trim().is_empty()
-                        || parsed.auth.trim().is_empty()
-                    {
-                        return json_error_response(
-                            StatusCode::BAD_REQUEST,
-                            "endpoint, p256dh, and auth must not be empty",
-                        );
+                    if let Err(err) = crate::web_push::validate_push_subscription_request(&parsed) {
+                        return json_error_response(StatusCode::BAD_REQUEST, err.to_string());
                     }
-                    let count = push_registry.upsert(parsed.clone());
+                    let parsed_for_registry = parsed.clone();
                     let res = tokio::task::spawn_blocking(move || {
                         handler.register_push_subscription(parsed)
                     })
                     .await;
                     match res {
-                        Ok(Ok(())) => serialize_json_response(&json!({
-                            "subscribed": true,
-                            "push_subscriptions_count": count,
-                        })),
+                        Ok(Ok(())) => {
+                            let count = push_registry.upsert(parsed_for_registry);
+                            serialize_json_response(&json!({
+                                "subscribed": true,
+                                "push_subscriptions_count": count,
+                            }))
+                        }
                         Ok(Err(err)) => {
                             json_error_response(StatusCode::BAD_REQUEST, err.to_string())
                         }

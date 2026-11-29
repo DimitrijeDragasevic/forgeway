@@ -668,9 +668,9 @@ fn verify_signature_against_jwk(
             let sig = RsaPkcs1v15Signature::try_from(sig_bytes).map_err(|_| {
                 ControlError::Unauthorized("invalid RS256 signature encoding".to_string())
             })?;
-            verifying_key
-                .verify(signing_input, &sig)
-                .map_err(|_| ControlError::Unauthorized("RS256 signature verification failed".into()))
+            verifying_key.verify(signing_input, &sig).map_err(|_| {
+                ControlError::Unauthorized("RS256 signature verification failed".into())
+            })
         }
         "ES256" => {
             if jwk.kty != "EC" || jwk.crv.as_deref() != Some("P-256") {
@@ -712,9 +712,9 @@ fn verify_signature_against_jwk(
             let sig = P256Signature::from_slice(sig_bytes).map_err(|_| {
                 ControlError::Unauthorized("invalid ES256 r||s signature".to_string())
             })?;
-            verifying_key
-                .verify(signing_input, &sig)
-                .map_err(|_| ControlError::Unauthorized("ES256 signature verification failed".into()))
+            verifying_key.verify(signing_input, &sig).map_err(|_| {
+                ControlError::Unauthorized("ES256 signature verification failed".into())
+            })
         }
         "EdDSA" => {
             if jwk.kty != "OKP" || jwk.crv.as_deref() != Some("Ed25519") {
@@ -740,7 +740,9 @@ fn verify_signature_against_jwk(
             })?;
             verifying_key
                 .verify_strict(signing_input, &sig)
-                .map_err(|_| ControlError::Unauthorized("EdDSA signature verification failed".into()))
+                .map_err(|_| {
+                    ControlError::Unauthorized("EdDSA signature verification failed".into())
+                })
         }
         other => Err(ControlError::Unauthorized(format!(
             "unsupported JWKS asymmetric algorithm '{other}'"
@@ -845,6 +847,7 @@ fn build_oidc_http_client(root_cert_pem: Option<&[u8]>) -> Result<reqwest::Clien
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(DEFAULT_OIDC_CONNECT_TIMEOUT)
         .timeout(DEFAULT_OIDC_REQUEST_TIMEOUT);
 
@@ -976,7 +979,9 @@ impl OidcJwksVerifier {
     async fn fetch_discovery_and_jwks(&self) -> Result<JwkSet, ControlError> {
         let disc_url = self.discovery_url();
         let disc_resp = self.client.get(&disc_url).send().await.map_err(|e| {
-            ControlError::Http(format!("OIDC discovery request to `{disc_url}` failed: {e}"))
+            ControlError::Http(format!(
+                "OIDC discovery request to `{disc_url}` failed: {e}"
+            ))
         })?;
         if !disc_resp.status().is_success() {
             return Err(ControlError::Http(format!(
@@ -985,7 +990,9 @@ impl OidcJwksVerifier {
             )));
         }
         let discovery: OidcDiscoveryDocument = disc_resp.json().await.map_err(|e| {
-            ControlError::Http(format!("invalid OIDC discovery JSON from `{disc_url}`: {e}"))
+            ControlError::Http(format!(
+                "invalid OIDC discovery JSON from `{disc_url}`: {e}"
+            ))
         })?;
 
         if discovery.issuer != self.expected_issuer {
@@ -1134,9 +1141,7 @@ impl OidcJwksVerifier {
                 });
                 fresh
             } else {
-                current_opt
-                    .map(|s| s.jwks)
-                    .unwrap_or_default()
+                current_opt.map(|s| s.jwks).unwrap_or_default()
             }
         };
 

@@ -146,8 +146,14 @@ pub fn format_prom_float(val: f64) -> String {
     }
 }
 
+/// Minimum accepted Prometheus timestamp (`0000-01-01T00:00:00Z` in epoch ms).
+const MIN_PROM_TIMESTAMP_MS: i64 = -62_135_596_800_000;
+
+/// Maximum accepted Prometheus timestamp (`9999-12-31T23:59:59.999Z` in epoch ms).
+const MAX_PROM_TIMESTAMP_MS: i64 = 253_402_300_799_999;
+
 /// Parses a Prometheus HTTP API timestamp parameter (Unix seconds float/integer OR RFC3339) into
-/// epoch milliseconds.
+/// epoch milliseconds, rejecting out-of-range values that could overflow timestamp arithmetic.
 pub fn parse_prom_timestamp_ms(raw: &str) -> Result<i64, TelemetryError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -157,11 +163,23 @@ pub fn parse_prom_timestamp_ms(raw: &str) -> Result<i64, TelemetryError> {
     }
     if let Ok(secs) = trimmed.parse::<f64>() {
         if secs.is_finite() {
-            return Ok((secs * 1_000.0).round() as i64);
+            let ms_f = (secs * 1_000.0).round();
+            if ms_f >= (MIN_PROM_TIMESTAMP_MS as f64) && ms_f <= (MAX_PROM_TIMESTAMP_MS as f64) {
+                return Ok(ms_f as i64);
+            }
+            return Err(TelemetryError::InvalidInput(format!(
+                "Prometheus timestamp `{trimmed}` out of supported epoch range"
+            )));
         }
     }
     if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Ok(dt.timestamp_millis());
+        let ms = dt.timestamp_millis();
+        if (MIN_PROM_TIMESTAMP_MS..=MAX_PROM_TIMESTAMP_MS).contains(&ms) {
+            return Ok(ms);
+        }
+        return Err(TelemetryError::InvalidInput(format!(
+            "Prometheus timestamp `{trimmed}` out of supported epoch range"
+        )));
     }
     Err(TelemetryError::InvalidInput(format!(
         "invalid Prometheus timestamp `{trimmed}`"
@@ -570,12 +588,14 @@ pub fn evaluate_promql_range(
             "query_range `end` must be >= `start`".to_string(),
         ));
     }
-    let step_count = (((end_ms - start_ms) / step_ms) + 1) as usize;
-    if step_count > MAX_RANGE_STEPS {
+    let span_ms = end_ms.abs_diff(start_ms);
+    let step_count_u64 = (span_ms / (step_ms as u64)).saturating_add(1);
+    if step_count_u64 > MAX_RANGE_STEPS as u64 {
         return Err(TelemetryError::InvalidInput(format!(
             "query_range exceeded maximum resolution of {MAX_RANGE_STEPS} points"
         )));
     }
+    let step_count = step_count_u64 as usize;
 
     let expr = promql_parser::parser::parse(trimmed)
         .map_err(|e| TelemetryError::InvalidInput(format!("PromQL parse error: {e}")))?;
@@ -589,8 +609,16 @@ pub fn evaluate_promql_range(
     let catalog = TelemetryCatalog::from_store(store)?;
     let mut matrix_map: BTreeMap<BTreeMap<String, String>, Vec<(i64, f64)>> = BTreeMap::new();
 
-    let mut cur_ts = start_ms;
-    while cur_ts <= end_ms {
+    for step_idx in 0..step_count {
+        let Some(cur_ts) = (step_idx as i64)
+            .checked_mul(step_ms)
+            .and_then(|offset| start_ms.checked_add(offset))
+        else {
+            break;
+        };
+        if cur_ts > end_ms {
+            break;
+        }
         let ctx = EvalContext {
             catalog: &catalog,
             eval_ts_ms: cur_ts,
@@ -619,10 +647,6 @@ pub fn evaluate_promql_range(
                 ));
             }
         }
-        cur_ts = match cur_ts.checked_add(step_ms) {
-            Some(next) => next,
-            None => break,
-        };
     }
 
     let series = matrix_map
@@ -754,7 +778,11 @@ fn duration_to_ms(dur: Duration) -> i64 {
 
 fn series_matches_selector(series: &TimeSeries, vs: &VectorSelector) -> bool {
     if let Some(ref expected_name) = vs.name {
-        let actual_name = series.labels.get(METRIC_NAME).map(String::as_str).unwrap_or("");
+        let actual_name = series
+            .labels
+            .get(METRIC_NAME)
+            .map(String::as_str)
+            .unwrap_or("");
         if actual_name != expected_name {
             return false;
         }
@@ -863,7 +891,9 @@ fn eval_matrix_selector(ms: &MatrixSelector, ctx: &EvalContext<'_>) -> Vec<Inter
                 if window_end < first_service_span_ms {
                     continue;
                 }
-                let before_idx = series.samples.partition_point(|(ts, _)| *ts <= window_start);
+                let before_idx = series
+                    .samples
+                    .partition_point(|(ts, _)| *ts <= window_start);
                 let count_at_start = if before_idx == 0 {
                     0.0
                 } else {
@@ -912,43 +942,60 @@ fn eval_subquery(
         .map(duration_to_ms)
         .unwrap_or(ctx.default_step_ms)
         .max(1);
-    // Align start to step multiples per Prometheus subquery rules
+    // Align start to step multiples per Prometheus subquery rules without signed overflow
     let raw_start = window_end.saturating_sub(range_ms);
-    let window_start = if raw_start % step_ms == 0 {
+    let rem = raw_start.rem_euclid(step_ms);
+    let window_start = if rem == 0 {
         raw_start
     } else {
-        raw_start + (step_ms - raw_start.rem_euclid(step_ms))
+        raw_start.checked_add(step_ms - rem).ok_or_else(|| {
+            TelemetryError::InvalidInput("subquery start timestamp overflow".to_string())
+        })?
     };
 
     let mut grouped: BTreeMap<BTreeMap<String, String>, Vec<(i64, f64)>> = BTreeMap::new();
-    let mut ts = window_start;
-    while ts <= window_end {
-        let sub_ctx = EvalContext {
-            catalog: ctx.catalog,
-            eval_ts_ms: ts,
-            range_start_ms: window_start,
-            range_end_ms: window_end,
-            default_step_ms: step_ms,
-        };
-        match eval_expr(&sq.expr, &sub_ctx)? {
-            InternalVal::Scalar(v) => {
-                grouped.entry(BTreeMap::new()).or_default().push((ts, v));
+    if window_start <= window_end {
+        let span_ms = window_end.abs_diff(window_start);
+        let step_count_u64 = (span_ms / (step_ms as u64)).saturating_add(1);
+        if step_count_u64 > MAX_RANGE_STEPS as u64 {
+            return Err(TelemetryError::InvalidInput(format!(
+                "subquery exceeded maximum resolution of {MAX_RANGE_STEPS} points"
+            )));
+        }
+        for step_idx in 0..(step_count_u64 as usize) {
+            let Some(ts) = (step_idx as i64)
+                .checked_mul(step_ms)
+                .and_then(|offset| window_start.checked_add(offset))
+            else {
+                break;
+            };
+            if ts > window_end {
+                break;
             }
-            InternalVal::Vector(samples) => {
-                for s in samples {
-                    grouped.entry(s.metric).or_default().push((ts, s.value));
+            let sub_ctx = EvalContext {
+                catalog: ctx.catalog,
+                eval_ts_ms: ts,
+                range_start_ms: window_start,
+                range_end_ms: window_end,
+                default_step_ms: step_ms,
+            };
+            match eval_expr(&sq.expr, &sub_ctx)? {
+                InternalVal::Scalar(v) => {
+                    grouped.entry(BTreeMap::new()).or_default().push((ts, v));
+                }
+                InternalVal::Vector(samples) => {
+                    for s in samples {
+                        grouped.entry(s.metric).or_default().push((ts, s.value));
+                    }
+                }
+                InternalVal::Matrix(_) => {
+                    return Err(TelemetryError::InvalidInput(
+                        "subquery inner expression must return scalar or instant vector"
+                            .to_string(),
+                    ));
                 }
             }
-            InternalVal::Matrix(_) => {
-                return Err(TelemetryError::InvalidInput(
-                    "subquery inner expression must return scalar or instant vector".to_string(),
-                ));
-            }
         }
-        ts = match ts.checked_add(step_ms) {
-            Some(n) => n,
-            None => break,
-        };
     }
 
     Ok(grouped
@@ -1241,7 +1288,11 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
         }
         "scalar" => {
             let vec = expect_vector(&args[0], ctx, name)?;
-            let val = if vec.len() == 1 { vec[0].value } else { f64::NAN };
+            let val = if vec.len() == 1 {
+                vec[0].value
+            } else {
+                f64::NAN
+            };
             Ok(InternalVal::Scalar(val))
         }
         "time" => Ok(InternalVal::Scalar((ctx.eval_ts_ms as f64) / 1_000.0)),
@@ -1390,7 +1441,10 @@ fn parse_le_value(raw: &str) -> Option<f64> {
     }
 }
 
-fn eval_aggregate(agg: &AggregateExpr, ctx: &EvalContext<'_>) -> Result<InternalVal, TelemetryError> {
+fn eval_aggregate(
+    agg: &AggregateExpr,
+    ctx: &EvalContext<'_>,
+) -> Result<InternalVal, TelemetryError> {
     let input = expect_vector(&agg.expr, ctx, "aggregate")?;
     let op_id = agg.op.id();
 
@@ -1661,7 +1715,8 @@ fn compute_match_signature(
             sig
         }
         Some(LabelModifier::Exclude(ignoring_labels)) => {
-            let ignored: BTreeSet<&str> = ignoring_labels.labels.iter().map(String::as_str).collect();
+            let ignored: BTreeSet<&str> =
+                ignoring_labels.labels.iter().map(String::as_str).collect();
             let mut sig = BTreeMap::new();
             for (k, v) in labels {
                 if k != METRIC_NAME && !ignored.contains(k.as_str()) {
@@ -1899,5 +1954,36 @@ mod tests {
         };
         // min(10, 20)=10 + max(2, 2)=2 + sum(50, 70)=120 => 132
         assert!((v_combo[0].value - 132.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn query_range_and_subquery_reject_signed_i64_overflow_and_step_bypass() {
+        let store = TelemetryStore::open_in_memory().unwrap();
+
+        // Out-of-bounds epoch timestamps must be rejected rather than saturating to i64::MIN / i64::MAX
+        assert!(parse_prom_timestamp_ms("1e20").is_err());
+        assert!(parse_prom_timestamp_ms("-1e20").is_err());
+
+        // Direct Rust call with (i64::MIN, i64::MAX, step >= 2) previously wrapped `(end - start)`
+        // to `-1_i64` in release mode or panicked in debug mode; must cleanly return InvalidInput.
+        let overflow_res = evaluate_promql_range(&store, "1", i64::MIN, i64::MAX, 2_000);
+        assert!(
+            overflow_res.is_err(),
+            "extreme i64::MIN..i64::MAX range must be rejected without panic or wraparound"
+        );
+
+        let boundary_res = evaluate_promql_range(&store, "1", 0, i64::MAX, 1);
+        assert!(boundary_res.is_err());
+
+        // Subqueries exceeding MAX_RANGE_STEPS must also be rejected cleanly
+        let subq_res = evaluate_promql_instant(
+            &store,
+            "max_over_time((1)[36500d:1s])",
+            Some(1_700_000_000_000),
+        );
+        assert!(
+            subq_res.is_err(),
+            "oversized subquery resolution must be rejected by MAX_RANGE_STEPS"
+        );
     }
 }

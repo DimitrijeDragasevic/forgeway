@@ -317,7 +317,9 @@ fn eval_json_logic(
                     RolloutError::InvalidInput("`$ref` target must be a string".to_string())
                 })?;
                 let target = shared_evaluators.get(ref_name).ok_or_else(|| {
-                    RolloutError::InvalidInput(format!("unknown `$evaluators` reference `{ref_name}`"))
+                    RolloutError::InvalidInput(format!(
+                        "unknown `$evaluators` reference `{ref_name}`"
+                    ))
                 })?;
                 return eval_json_logic(target, ctx, flag_key, shared_evaluators, depth + 1);
             }
@@ -573,8 +575,14 @@ fn eval_sem_ver(
         return Ok(Value::Bool(false));
     };
 
-    let lhs_clean = lhs_raw.trim().strip_prefix('v').unwrap_or_else(|| lhs_raw.trim());
-    let rhs_clean = rhs_raw.trim().strip_prefix('v').unwrap_or_else(|| rhs_raw.trim());
+    let lhs_clean = lhs_raw
+        .trim()
+        .strip_prefix('v')
+        .unwrap_or_else(|| lhs_raw.trim());
+    let rhs_clean = rhs_raw
+        .trim()
+        .strip_prefix('v')
+        .unwrap_or_else(|| rhs_raw.trim());
 
     let Ok(lhs_ver) = Version::parse(lhs_clean) else {
         return Ok(Value::Bool(false));
@@ -656,7 +664,9 @@ fn eval_fractional(
 
     let first_is_bucket = is_fractional_bucket_tuple(&args[0]);
     let (seed_string, bucket_slice) = if first_is_bucket {
-        let Some(tk) = lookup_dotted_path(ctx, "targetingKey").and_then(|v| value_to_scalar_string(&v)) else {
+        let Some(tk) =
+            lookup_dotted_path(ctx, "targetingKey").and_then(|v| value_to_scalar_string(&v))
+        else {
             return Ok(Value::Null);
         };
         if tk.is_empty() {
@@ -861,12 +871,17 @@ fn value_to_scalar_string(val: &Value) -> Option<String> {
 /// Trait allowing [`start_flagd_ofrep_server`] to accept `FlagEvaluator`, `Arc<FlagEvaluator>`,
 /// `Arc<RwLock<FlagEvaluator>>`, or `Arc<Mutex<FlagEvaluator>>` ergonomically.
 pub trait SharedFlagdBackend: Send + Sync + 'static {
-    fn eval_single(&self, key: &str, context: &Value) -> Result<FlagEvaluationResult, RolloutError>;
+    fn eval_single(&self, key: &str, context: &Value)
+        -> Result<FlagEvaluationResult, RolloutError>;
     fn eval_bulk(&self, context: &Value) -> Result<Vec<FlagEvaluationResult>, RolloutError>;
 }
 
 impl SharedFlagdBackend for FlagEvaluator {
-    fn eval_single(&self, key: &str, context: &Value) -> Result<FlagEvaluationResult, RolloutError> {
+    fn eval_single(
+        &self,
+        key: &str,
+        context: &Value,
+    ) -> Result<FlagEvaluationResult, RolloutError> {
         self.evaluate_flag(key, context)
     }
 
@@ -876,7 +891,11 @@ impl SharedFlagdBackend for FlagEvaluator {
 }
 
 impl SharedFlagdBackend for Arc<FlagEvaluator> {
-    fn eval_single(&self, key: &str, context: &Value) -> Result<FlagEvaluationResult, RolloutError> {
+    fn eval_single(
+        &self,
+        key: &str,
+        context: &Value,
+    ) -> Result<FlagEvaluationResult, RolloutError> {
         self.as_ref().evaluate_flag(key, context)
     }
 
@@ -886,7 +905,11 @@ impl SharedFlagdBackend for Arc<FlagEvaluator> {
 }
 
 impl SharedFlagdBackend for Arc<RwLock<FlagEvaluator>> {
-    fn eval_single(&self, key: &str, context: &Value) -> Result<FlagEvaluationResult, RolloutError> {
+    fn eval_single(
+        &self,
+        key: &str,
+        context: &Value,
+    ) -> Result<FlagEvaluationResult, RolloutError> {
         let guard = self
             .read()
             .map_err(|e| RolloutError::LockPoisoned(e.to_string()))?;
@@ -902,7 +925,11 @@ impl SharedFlagdBackend for Arc<RwLock<FlagEvaluator>> {
 }
 
 impl SharedFlagdBackend for Arc<Mutex<FlagEvaluator>> {
-    fn eval_single(&self, key: &str, context: &Value) -> Result<FlagEvaluationResult, RolloutError> {
+    fn eval_single(
+        &self,
+        key: &str,
+        context: &Value,
+    ) -> Result<FlagEvaluationResult, RolloutError> {
         let guard = self
             .lock()
             .map_err(|e| RolloutError::LockPoisoned(e.to_string()))?;
@@ -1068,10 +1095,9 @@ async fn handle_ofrep_request(
             Err(resp) => return resp,
         };
         return match evaluator.eval_bulk(&context) {
-            Ok(flags) => ofrep_json_response(
-                StatusCode::OK,
-                &OfrepBulkEvaluationResponse { flags },
-            ),
+            Ok(flags) => {
+                ofrep_json_response(StatusCode::OK, &OfrepBulkEvaluationResponse { flags })
+            }
             Err(err) => ofrep_json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &json!({ "errorCode": "GENERAL", "errorDetails": err.to_string() }),
@@ -1165,8 +1191,8 @@ async fn parse_ofrep_context(mut body: Incoming) -> Result<Value, Response<Full<
 }
 
 fn ofrep_json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Full<Bytes>> {
-    let bytes = serde_json::to_vec(payload)
-        .unwrap_or_else(|_| b"{\"errorCode\":\"GENERAL\"}".to_vec());
+    let bytes =
+        serde_json::to_vec(payload).unwrap_or_else(|_| b"{\"errorCode\":\"GENERAL\"}".to_vec());
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")

@@ -106,7 +106,10 @@ fn flagd_fractional_is_100_percent_deterministic_and_matches_weights_across_500_
         .evaluate_flag("checkout-v2-rollout", &ctx)
         .expect("first eval");
     assert_eq!(first.reason, FlagEvalReason::TargetingMatch);
-    assert!(matches!(first.variant.as_deref(), Some("control" | "treatment")));
+    assert!(matches!(
+        first.variant.as_deref(),
+        Some("control" | "treatment")
+    ));
 
     for _ in 0..1_000 {
         let next = evaluator
@@ -148,7 +151,10 @@ fn flagd_fractional_is_100_percent_deterministic_and_matches_weights_across_500_
 
     // 3. Missing `targetingKey` in `fractional` falls back to `defaultVariant` with `DEFAULT` reason
     let anon_res = evaluator
-        .evaluate_flag("checkout-v2-rollout", &json!({ "email": "anon@external.org" }))
+        .evaluate_flag(
+            "checkout-v2-rollout",
+            &json!({ "email": "anon@external.org" }),
+        )
         .expect("missing targetingKey eval");
     assert_eq!(anon_res.variant.as_deref(), Some("control"));
     assert_eq!(anon_res.value, json!(false));

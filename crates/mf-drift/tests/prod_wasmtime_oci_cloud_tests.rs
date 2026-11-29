@@ -58,11 +58,9 @@ impl Tls13TestServer {
     {
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let CertifiedKey { cert, key_pair } = generate_simple_self_signed(vec![
-            "localhost".to_string(),
-            "127.0.0.1".to_string(),
-        ])
-        .expect("generate self-signed cert");
+        let CertifiedKey { cert, key_pair } =
+            generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+                .expect("generate self-signed cert");
 
         let cert_pem = cert.pem().into_bytes();
         let cert_der: CertificateDer<'static> = cert.der().clone();
@@ -506,7 +504,11 @@ fn finalize_single_tu_wasip1_object(obj: &[u8]) -> Vec<u8> {
     // Section 6: Global (`__stack_pointer` mutable i32 = 32768)
     if has_stack_pointer_global {
         // 1 global: i32 (0x7F), mutable (0x01), i32.const 32768 (`0x41, 0x80, 0x80, 0x02`), end (`0x0B`)
-        write_section(&mut out, 6, &[0x01, 0x7F, 0x01, 0x41, 0x80, 0x80, 0x02, 0x0B]);
+        write_section(
+            &mut out,
+            6,
+            &[0x01, 0x7F, 0x01, 0x41, 0x80, 0x80, 0x02, 0x0B],
+        );
     }
 
     // Section 7: Export `"memory"` (mem 0) and `"_start"` (func `wasi_func_import_count`)
@@ -785,8 +787,7 @@ async fn rustc_wasip1_module_pushes_and_pulls_over_tls13_oci_registry_with_beare
     assert!(manifest_digest.starts_with("sha256:"));
 
     // Pull back by immutable `@sha256:<manifest_digest>` using a fresh client so Bearer challenge runs on pull too!
-    let digest_ref =
-        format!("localhost:{port}/makefast/checks/forbid-delete@{manifest_digest}");
+    let digest_ref = format!("localhost:{port}/makefast/checks/forbid-delete@{manifest_digest}");
     let fresh_pull_client = OciRegistryClient::new()
         .with_root_certificate_pem(&server.cert_pem)
         .expect("trust TLS 1.3 cert")
@@ -829,8 +830,7 @@ async fn rustc_wasip1_module_pushes_and_pulls_over_tls13_oci_registry_with_beare
     );
 
     // 2. Non-compliant input (`"delete":1`) -> exit 1, stdout `{"passed":false}`, `passed == false`
-    let violating_bundle =
-        br#"{"repo":"makefast/core","iac":{"actions":{"create":1,"delete":1}}}"#;
+    let violating_bundle = br#"{"repo":"makefast/core","iac":{"actions":{"create":1,"delete":1}}}"#;
     let fail_outcome = execute_wasi_check_module(
         &pulled_manifest,
         &pulled_wasm,
@@ -845,19 +845,23 @@ async fn rustc_wasip1_module_pushes_and_pulls_over_tls13_oci_registry_with_beare
     // 3. Tiny fuel budget (`5` instructions) must trap cleanly with `DriftError::WasmTrap("fuel exhausted")`
     let fuel_trap = execute_wasi_check_module(&pulled_manifest, &pulled_wasm, clean_bundle, 5)
         .expect_err("insufficient fuel must trap");
-    assert_eq!(fuel_trap, DriftError::WasmTrap("fuel exhausted".to_string()));
+    assert_eq!(
+        fuel_trap,
+        DriftError::WasmTrap("fuel exhausted".to_string())
+    );
 
     // 4. Air-gapped `.tar.gz` OCI Image Layout v1.0 export & import roundtrip
     let staging = tmp.path().join("oci-staging");
     let archive = tmp.path().join("wasi-forbid-delete-bundle.tar.gz");
     let extracted = tmp.path().join("oci-extracted");
-    let bundle_meta = export_airgapped_oci_bundle(&staging, &archive, &pulled_manifest, &pulled_wasm)
-        .expect("export air-gapped .tar.gz bundle");
+    let bundle_meta =
+        export_airgapped_oci_bundle(&staging, &archive, &pulled_manifest, &pulled_wasm)
+            .expect("export air-gapped .tar.gz bundle");
     assert!(archive.is_file());
     assert!(bundle_meta.manifest_digest.starts_with("sha256:"));
 
-    let (imported_manifest, imported_wasm) =
-        import_airgapped_oci_bundle(&archive, &extracted).expect("import air-gapped .tar.gz bundle");
+    let (imported_manifest, imported_wasm) = import_airgapped_oci_bundle(&archive, &extracted)
+        .expect("import air-gapped .tar.gz bundle");
     assert_eq!(imported_manifest, pulled_manifest);
     assert_eq!(imported_wasm, pulled_wasm);
 
@@ -894,7 +898,9 @@ fn wasmtime_check_enforces_start_section_ban_memory_cap_and_traps_on_oob_and_div
     big_mem_wasm.extend_from_slice(&[0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F]);
     big_mem_wasm.extend_from_slice(&[0x03, 0x02, 0x01, 0x00]);
     big_mem_wasm.extend_from_slice(&[0x05, 0x04, 0x01, 0x01, 0x01, 0x20]); // max = 32 pages!
-    big_mem_wasm.extend_from_slice(&[0x07, 0x09, 0x01, 0x05, b'c', b'h', b'e', b'c', b'k', 0x00, 0x00]);
+    big_mem_wasm.extend_from_slice(&[
+        0x07, 0x09, 0x01, 0x05, b'c', b'h', b'e', b'c', b'k', 0x00, 0x00,
+    ]);
     big_mem_wasm.extend_from_slice(&[0x0A, 0x06, 0x01, 0x04, 0x00, 0x41, 0x01, 0x0B]);
 
     let big_sha = sha256_hex(&big_mem_wasm);
@@ -916,9 +922,13 @@ fn wasmtime_check_enforces_start_section_ban_memory_cap_and_traps_on_oob_and_div
     div0_wasm.extend_from_slice(&[0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F]);
     div0_wasm.extend_from_slice(&[0x03, 0x02, 0x01, 0x00]);
     div0_wasm.extend_from_slice(&[0x05, 0x03, 0x01, 0x00, 0x01]);
-    div0_wasm.extend_from_slice(&[0x07, 0x09, 0x01, 0x05, b'c', b'h', b'e', b'c', b'k', 0x00, 0x00]);
+    div0_wasm.extend_from_slice(&[
+        0x07, 0x09, 0x01, 0x05, b'c', b'h', b'e', b'c', b'k', 0x00, 0x00,
+    ]);
     // `i32.const 42; i32.const 0; i32.div_s; end`
-    div0_wasm.extend_from_slice(&[0x0A, 0x09, 0x01, 0x07, 0x00, 0x41, 0x2A, 0x41, 0x00, 0x6D, 0x0B]);
+    div0_wasm.extend_from_slice(&[
+        0x0A, 0x09, 0x01, 0x07, 0x00, 0x41, 0x2A, 0x41, 0x00, 0x6D, 0x0B,
+    ]);
     let div0_sha = sha256_hex(&div0_wasm);
     let div0_manifest = WasmExtensionManifest {
         name: "div-by-zero-check".to_string(),

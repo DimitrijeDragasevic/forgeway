@@ -109,11 +109,9 @@ where
     let ca_cert = ca_params.self_signed(&ca_key).expect("self-sign CA cert");
     let ca_pem = ca_cert.pem();
 
-    let mut leaf_params = rcgen::CertificateParams::new(vec![
-        "localhost".to_string(),
-        "127.0.0.1".to_string(),
-    ])
-    .expect("leaf params");
+    let mut leaf_params =
+        rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+            .expect("leaf params");
     leaf_params.is_ca = rcgen::IsCa::NoCa;
     leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     let leaf_key = rcgen::KeyPair::generate().expect("generate leaf keypair");
@@ -128,9 +126,9 @@ where
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf_cert.der().clone(), ca_cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(
-                rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
-            ),
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
         )
         .expect("server cert chain");
     server_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -243,7 +241,8 @@ async fn tls13_oidc_jwks_key_rotation_github_app_exchange_and_secret_redaction()
 
     let idp_p256_sign = P256SigningKey::from_bytes(&[0x37u8; 32].into()).expect("P-256 scalar");
     let idp_p256_verify = *idp_p256_sign.verifying_key();
-    let jwk_es256 = JwkKey::from_p256_verifying_key(Some("key-2-es256".to_string()), &idp_p256_verify);
+    let jwk_es256 =
+        JwkKey::from_p256_verifying_key(Some("key-2-es256".to_string()), &idp_p256_verify);
 
     let idp_eddsa_signer = ReceiptSigner::from_seed_bytes([0x5Au8; 32]);
     let eddsa_pk_vec = hex::decode(idp_eddsa_signer.public_key_hex()).unwrap();
@@ -307,7 +306,10 @@ async fn tls13_oidc_jwks_key_rotation_github_app_exchange_and_secret_redaction()
             // --- GitHub App Installation Token Exchange ---
             ("POST", "/app/installations/42/access_tokens") => {
                 let Some(app_jwt) = auth_hdr.strip_prefix("Bearer ").map(str::trim) else {
-                    return (StatusCode::UNAUTHORIZED, json!({"message": "missing app jwt"}));
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        json!({"message": "missing app jwt"}),
+                    );
                 };
                 // Verify RS256 App JWT (`iss == "998877"`, valid signature & exp)
                 // Re-encode payload with `sub` + `aud` check or verify RS256 directly via JWKS:
@@ -318,7 +320,11 @@ async fn tls13_oidc_jwks_key_rotation_github_app_exchange_and_secret_redaction()
                 assert_eq!(claims_json["iss"], "998877");
                 let iat = claims_json["iat"].as_i64().unwrap();
                 let exp = claims_json["exp"].as_i64().unwrap();
-                assert_eq!(exp - iat, 600, "iat = now - 60, exp = now + 540 => 600s window");
+                assert_eq!(
+                    exp - iat,
+                    600,
+                    "iat = now - 60, exp = now + 540 => 600s window"
+                );
 
                 // Cryptographically verify RS256 signature against gh_app_rsa_pub
                 use rsa::pkcs1v15::{Signature as RsaSig, VerifyingKey as RsaVk};
@@ -661,9 +667,8 @@ async fn tls13_oidc_jwks_key_rotation_github_app_exchange_and_secret_redaction()
     }
     tokio::time::sleep(Duration::from_millis(55)).await;
 
-    let es256_jwt =
-        mint_es256_oidc_jwt(&idp_p256_sign, Some("key-2-es256"), &make_claims("carol"))
-            .expect("mint ES256 JWT");
+    let es256_jwt = mint_es256_oidc_jwt(&idp_p256_sign, Some("key-2-es256"), &make_claims("carol"))
+        .expect("mint ES256 JWT");
     let resp_es = http_client
         .request(
             Request::builder()
@@ -688,9 +693,12 @@ async fn tls13_oidc_jwks_key_rotation_github_app_exchange_and_secret_redaction()
     // 4. Rate-limiting unknown `kid` flood: immediate unknown-kid token within min_refresh_interval
     //    must be rejected (`401`) WITHOUT triggering another IdP JWKS fetch!
     let other_p256 = P256SigningKey::from_bytes(&[0x99u8; 32].into()).unwrap();
-    let unknown_kid_jwt =
-        mint_es256_oidc_jwt(&other_p256, Some("unknown-attacker-kid"), &make_claims("eve"))
-            .unwrap();
+    let unknown_kid_jwt = mint_es256_oidc_jwt(
+        &other_p256,
+        Some("unknown-attacker-kid"),
+        &make_claims("eve"),
+    )
+    .unwrap();
     let resp_flood = http_client
         .request(
             Request::builder()
@@ -876,7 +884,10 @@ struct MockPgServer {
 
 impl MockPgServer {
     fn postgres_url(&self) -> String {
-        format!("postgres://makefast@127.0.0.1:{}/makefast", self.addr.port())
+        format!(
+            "postgres://makefast@127.0.0.1:{}/makefast",
+            self.addr.port()
+        )
     }
 }
 
@@ -890,18 +901,66 @@ impl Drop for MockPgServer {
 
 fn job_result_cols() -> Vec<PgColSpec> {
     vec![
-        PgColSpec { name: "job_id", oid: PG_OID_TEXT, size: -1 },
-        PgColSpec { name: "kind", oid: PG_OID_TEXT, size: -1 },
-        PgColSpec { name: "status", oid: PG_OID_TEXT, size: -1 },
-        PgColSpec { name: "repo", oid: PG_OID_TEXT, size: -1 },
-        PgColSpec { name: "pr_number", oid: PG_OID_INT8, size: 8 },
-        PgColSpec { name: "commit_sha", oid: PG_OID_TEXT, size: -1 },
-        PgColSpec { name: "payload_json", oid: PG_OID_TEXT, size: -1 },
-        PgColSpec { name: "worker_id", oid: PG_OID_TEXT, size: -1 },
-        PgColSpec { name: "created_at_utc", oid: PG_OID_TEXT, size: -1 },
-        PgColSpec { name: "updated_at_utc", oid: PG_OID_TEXT, size: -1 },
-        PgColSpec { name: "attempts", oid: PG_OID_INT4, size: 4 },
-        PgColSpec { name: "last_error", oid: PG_OID_TEXT, size: -1 },
+        PgColSpec {
+            name: "job_id",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
+        PgColSpec {
+            name: "kind",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
+        PgColSpec {
+            name: "status",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
+        PgColSpec {
+            name: "repo",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
+        PgColSpec {
+            name: "pr_number",
+            oid: PG_OID_INT8,
+            size: 8,
+        },
+        PgColSpec {
+            name: "commit_sha",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
+        PgColSpec {
+            name: "payload_json",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
+        PgColSpec {
+            name: "worker_id",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
+        PgColSpec {
+            name: "created_at_utc",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
+        PgColSpec {
+            name: "updated_at_utc",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
+        PgColSpec {
+            name: "attempts",
+            oid: PG_OID_INT4,
+            size: 4,
+        },
+        PgColSpec {
+            name: "last_error",
+            oid: PG_OID_TEXT,
+            size: -1,
+        },
     ]
 }
 
@@ -971,7 +1030,11 @@ fn classify_pg_statement(sql: &str, db: &Arc<Mutex<PgMockDatabase>>) -> PgPrepar
         PgPreparedStmt {
             kind: PgStmtKind::ListAudits,
             param_oids: vec![PG_OID_INT8],
-            cols: vec![PgColSpec { name: "entry_json", oid: PG_OID_TEXT, size: -1 }],
+            cols: vec![PgColSpec {
+                name: "entry_json",
+                oid: PG_OID_TEXT,
+                size: -1,
+            }],
         }
     } else if lower.starts_with("insert into control_receipts") {
         PgPreparedStmt {
@@ -989,7 +1052,11 @@ fn classify_pg_statement(sql: &str, db: &Arc<Mutex<PgMockDatabase>>) -> PgPrepar
         PgPreparedStmt {
             kind: PgStmtKind::ListReceipts,
             param_oids: vec![PG_OID_INT8],
-            cols: vec![PgColSpec { name: "payload_json", oid: PG_OID_TEXT, size: -1 }],
+            cols: vec![PgColSpec {
+                name: "payload_json",
+                oid: PG_OID_TEXT,
+                size: -1,
+            }],
         }
     } else if lower.starts_with("insert into control_pr_approvals") {
         PgPreparedStmt {
@@ -1010,7 +1077,11 @@ fn classify_pg_statement(sql: &str, db: &Arc<Mutex<PgMockDatabase>>) -> PgPrepar
         PgPreparedStmt {
             kind: PgStmtKind::GetPrApproval,
             param_oids: vec![PG_OID_TEXT, PG_OID_INT8, PG_OID_TEXT],
-            cols: vec![PgColSpec { name: "payload_json", oid: PG_OID_TEXT, size: -1 }],
+            cols: vec![PgColSpec {
+                name: "payload_json",
+                oid: PG_OID_TEXT,
+                size: -1,
+            }],
         }
     } else {
         panic!("unexpected SQL statement in PG mock server: {norm}");
@@ -1336,11 +1407,7 @@ fn execute_pg_portal(portal: &PgPortal, db: &Arc<Mutex<PgMockDatabase>>, out: &m
             sorted.sort_by_key(|b| std::cmp::Reverse(b.seq));
             let mut count = 0usize;
             for row in sorted.into_iter().take(limit) {
-                pg_push_data_row(
-                    out,
-                    &[PgVal::Text(row.entry_json)],
-                    &portal.result_formats,
-                );
+                pg_push_data_row(out, &[PgVal::Text(row.entry_json)], &portal.result_formats);
                 count += 1;
             }
             pg_push_command_complete(out, &format!("SELECT {count}"));
@@ -1414,13 +1481,74 @@ async fn handle_pg_wire_connection(mut stream: TcpStream, db: Arc<Mutex<PgMockDa
         let Ok(proto_ver) = stream.read_i32().await else {
             return;
         };
-        assert_eq!(proto_ver, 196_608, "expected PostgreSQL v3.0 StartupMessage");
+        assert_eq!(
+            proto_ver, 196_608,
+            "expected PostgreSQL v3.0 StartupMessage"
+        );
         (real_len - 8) as usize
     } else {
-        assert_eq!(first_code, 196_608, "expected PostgreSQL v3.0 StartupMessage");
+        assert_eq!(
+            first_code, 196_608,
+            "expected PostgreSQL v3.0 StartupMessage"
+        );
         (first_len - 8) as usize
     };
 
+    handle_pg_wire_session(stream, startup_rem, db).await;
+}
+
+async fn handle_pg_tls13_wire_connection(
+    mut tcp_stream: TcpStream,
+    acceptor: TlsAcceptor,
+    tls13_count: Arc<AtomicUsize>,
+    db: Arc<Mutex<PgMockDatabase>>,
+) {
+    let Ok(first_len) = tcp_stream.read_i32().await else {
+        return;
+    };
+    let Ok(first_code) = tcp_stream.read_i32().await else {
+        return;
+    };
+    assert_eq!(
+        (first_len, first_code),
+        (8, 80_877_103),
+        "TLS PostgreSQL client must open with 8-byte SSLRequest (80877103)"
+    );
+    if tcp_stream.write_all(b"S").await.is_err() || tcp_stream.flush().await.is_err() {
+        return;
+    }
+
+    let Ok(mut tls_stream) = acceptor.accept(tcp_stream).await else {
+        return;
+    };
+    assert_eq!(
+        tls_stream.get_ref().1.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_3),
+        "PostgreSQL wire connection must negotiate TLS 1.3"
+    );
+    tls13_count.fetch_add(1, Ordering::Relaxed);
+
+    let Ok(real_len) = tls_stream.read_i32().await else {
+        return;
+    };
+    let Ok(proto_ver) = tls_stream.read_i32().await else {
+        return;
+    };
+    assert_eq!(
+        proto_ver, 196_608,
+        "expected PostgreSQL v3.0 StartupMessage inside TLS 1.3 tunnel"
+    );
+    let startup_rem = (real_len - 8) as usize;
+    handle_pg_wire_session(tls_stream, startup_rem, db).await;
+}
+
+async fn handle_pg_wire_session<S>(
+    mut stream: S,
+    startup_rem: usize,
+    db: Arc<Mutex<PgMockDatabase>>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let mut startup_params = vec![0u8; startup_rem];
     if stream.read_exact(&mut startup_params).await.is_err() {
         return;
@@ -1981,10 +2109,9 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
         )
         .await
         .unwrap();
-    let audit_list: AuditListResponse = serde_json::from_slice(
-        &audit_http.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let audit_list: AuditListResponse =
+        serde_json::from_slice(&audit_http.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(audit_list.entries.len(), 3);
     for entry in &audit_list.entries {
         assert!(verify_action_audit_entry(entry, &audit_pubkey).unwrap());
@@ -2111,7 +2238,9 @@ async fn hosted_mcp_oauth_protected_resource_metadata_and_jwt_bearer_validator()
         .request(
             Request::builder()
                 .method(Method::GET)
-                .uri(format!("http://{addr}/.well-known/oauth-protected-resource"))
+                .uri(format!(
+                    "http://{addr}/.well-known/oauth-protected-resource"
+                ))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -2358,3 +2487,123 @@ async fn prod_p1_send_sync_dual_oidc_mode_and_429_retry_backoff() {
     cp_handle.shutdown().await;
 }
 
+#[tokio::test]
+async fn postgres_tls13_sslrequest_wire_protocol_and_cleartext_downgrade_guard() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    // 1. Remote non-loopback `connect_notls` & `sslmode=disable` without opt-in must be rejected
+    assert!(
+        PostgresControlStore::connect_notls("postgres://mf:secret@db.prod.internal:5432/makefast")
+            .await
+            .is_err(),
+        "connect_notls must refuse non-loopback PostgreSQL hosts"
+    );
+    assert!(
+        PostgresControlStore::connect(
+            "postgres://mf:secret@db.prod.internal:5432/makefast?sslmode=disable",
+            None,
+            false
+        )
+        .await
+        .is_err(),
+        "connect(..., allow_insecure_notls=false) must refuse remote sslmode=disable"
+    );
+
+    // 2. `connect_tls` against a cleartext-only (`SSLRequest` -> `'N'`) server must fail (`SslMode::Require`)
+    let notls_srv = spawn_mock_pg_v3_server().await;
+    assert!(
+        PostgresControlStore::connect_tls(&notls_srv.postgres_url(), None)
+            .await
+            .is_err(),
+        "connect_tls must reject server downgrading SSLRequest to 'N'"
+    );
+
+    // 3. Spawn real TLS 1.3 PostgreSQL wire server (`SSLRequest` -> `'S'` -> TLS 1.3 -> PG v3)
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let ca_pem = ca_cert.pem();
+
+    let mut leaf_params =
+        rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+            .unwrap();
+    leaf_params.is_ca = rcgen::IsCa::NoCa;
+    leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_cert, &ca_key).unwrap();
+
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf_cert.der().clone(), ca_cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
+        )
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pg_tls_port = listener.local_addr().unwrap().port();
+    let tls13_count = Arc::new(AtomicUsize::new(0));
+    let tls13_srv = Arc::clone(&tls13_count);
+    let db = Arc::new(Mutex::new(PgMockDatabase::default()));
+    let db_srv = Arc::clone(&db);
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((tcp, _)) = accepted else { break; };
+                    let _ = tcp.set_nodelay(true);
+                    let acc = acceptor.clone();
+                    let cnt = Arc::clone(&tls13_srv);
+                    let db_c = Arc::clone(&db_srv);
+                    tokio::spawn(async move {
+                        handle_pg_tls13_wire_connection(tcp, acc, cnt, db_c).await;
+                    });
+                }
+            }
+        }
+    });
+
+    let pg_tls_url = format!("postgres://mf:secret@localhost:{pg_tls_port}/makefast");
+    let pg_store = PostgresControlStore::connect(&pg_tls_url, Some(ca_pem.as_bytes()), false)
+        .await
+        .expect("connect over TLS 1.3 PostgreSQL SSLRequest");
+    pg_store.ensure_schema().await.expect("DDL over TLS 1.3");
+
+    let job = mf_protocol::ControlJob {
+        job_id: "job-pg-tls13-1".to_string(),
+        kind: mf_protocol::JobKind::PrProof,
+        status: mf_protocol::JobStatus::Pending,
+        repo: "acme/payments".to_string(),
+        pr_number: Some(88),
+        commit_sha: "deadbeef88".to_string(),
+        payload_json: json!({ "tls": "1.3" }).to_string(),
+        worker_id: None,
+        created_at_utc: "2026-11-29T17:00:00Z".to_string(),
+        updated_at_utc: "2026-11-29T17:00:00Z".to_string(),
+        attempts: 0,
+        last_error: None,
+    };
+    assert!(pg_store.enqueue_job(&job).await.unwrap());
+    let claimed = pg_store
+        .claim_next_job("tls13-worker")
+        .await
+        .unwrap()
+        .expect("claim job over TLS 1.3");
+    assert_eq!(claimed.job_id, "job-pg-tls13-1");
+    assert_eq!(tls13_count.load(Ordering::Relaxed), 1);
+
+    let _ = stop_tx.send(());
+}
