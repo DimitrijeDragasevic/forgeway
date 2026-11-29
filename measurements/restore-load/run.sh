@@ -89,11 +89,14 @@ SAMPLE_EVERY=30 SAMPLE_GAP_MAX=75
 # averaged over each interval, so a longer interval averages a burst away: 0.5
 # core for 30 s is over the 0.25-core limit over 30 s or 45 s, under it over
 # 75 s. An interval outside a start or stop of this run's machines may last up
-# to CENSUS_GAP_MAX s: the period and 15 s for a slow sample. A sample took
-# 0.5 to 0.8 s on the host with four listed machines, so about 4.4 s at most
-# with its two retries 1 s apart; run.sh waits up to CENSUS_LOCK_WAIT_S s, a
-# few times that, for the sampler to finish one before it starts or stops a
-# machine.
+# to CENSUS_GAP_MAX s: the period and 15 s for a slow sample. A sample
+# (../lib/vm-census.sh) reads the machines once, or up to VM_CENSUS_TRIES (3)
+# times VM_CENSUS_RETRY_S (1 s) apart while one of this run's machines is
+# Running but held by no VM process, then reads their memory with one
+# footprint call. Whole samples took 0.2 to 0.8 s on the host, so one with
+# both retries takes about 2 s plus three reads, under 5 s; run.sh waits up to
+# CENSUS_LOCK_WAIT_S s, a few times that, for the sampler to finish one before
+# it starts or stops a machine.
 CENSUS_GAP_MAX=45 CENSUS_LOCK_WAIT_S=20
 # Seconds the load runs alone between its start reading and its settled
 # reading; checks.py judges the load's achieved figure over that window.
