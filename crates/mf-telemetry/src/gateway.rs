@@ -24,7 +24,18 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::alarms::AlarmEngine;
+use crate::clickhouse::ClickHouseClient;
+use crate::otlp_proto::{
+    decode_grpc_frames, decode_otlp_logs_proto, decode_otlp_metrics_proto,
+    decode_otlp_traces_proto, decompress_otlp_body, encode_grpc_frame, encode_logs_export_response,
+    encode_metrics_export_response, encode_trace_export_response, GRPC_LOGS_EXPORT_PATH,
+    GRPC_METRICS_EXPORT_PATH, GRPC_TRACE_EXPORT_PATH,
+};
 use crate::prometheus::parse_prometheus_text;
+use crate::promql::{
+    evaluate_promql_instant, evaluate_promql_range, list_prometheus_label_values,
+    list_prometheus_labels, parse_prom_step_ms, parse_prom_timestamp_ms,
+};
 use crate::store::{LogRecord, MetricPoint, ServiceSloSummary, SpanRecord, TelemetryStore};
 use crate::TelemetryError;
 
@@ -48,16 +59,19 @@ pub struct TelemetryQueryResponse {
     pub metrics: Vec<MetricPoint>,
 }
 
-/// Async Hyper HTTP/1.1 OTLP and Prometheus telemetry gateway server.
+/// Async Hyper HTTP/1.1 OTLP (JSON, Protobuf, gRPC-framed), ClickHouse dual-pipeline,
+/// and Prometheus/PromQL telemetry gateway server.
 pub struct TelemetryGatewayServer {
     store: Arc<TelemetryStore>,
     alarm_engine: Option<Arc<AlarmEngine>>,
+    clickhouse_client: Option<Arc<ClickHouseClient>>,
 }
 
 impl std::fmt::Debug for TelemetryGatewayServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TelemetryGatewayServer")
             .field("has_alarm_engine", &self.alarm_engine.is_some())
+            .field("has_clickhouse_client", &self.clickhouse_client.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -68,16 +82,25 @@ impl TelemetryGatewayServer {
         Self {
             store,
             alarm_engine: None,
+            clickhouse_client: None,
         }
     }
 
     /// Constructs a gateway server writing into `store` and automatically evaluating
-    /// `alarm_engine` whenever `/v1/traces` batches arrive.
+    /// `alarm_engine` whenever trace batches arrive.
     pub fn with_alarm_engine(store: Arc<TelemetryStore>, alarm_engine: Arc<AlarmEngine>) -> Self {
         Self {
             store,
             alarm_engine: Some(alarm_engine),
+            clickhouse_client: None,
         }
+    }
+
+    /// Attaches a live [`ClickHouseClient`] so every ingested OTLP JSON/Protobuf/gRPC and
+    /// Prometheus batch is forwarded to both the local SQLite WAL store and ClickHouse.
+    pub fn with_clickhouse_client(mut self, client: Arc<ClickHouseClient>) -> Self {
+        self.clickhouse_client = Some(client);
+        self
     }
 
     /// Borrows the backing [`TelemetryStore`].
@@ -88,6 +111,11 @@ impl TelemetryGatewayServer {
     /// Borrows the optional [`AlarmEngine`].
     pub fn alarm_engine(&self) -> Option<&Arc<AlarmEngine>> {
         self.alarm_engine.as_ref()
+    }
+
+    /// Borrows the optional [`ClickHouseClient`].
+    pub fn clickhouse_client(&self) -> Option<&Arc<ClickHouseClient>> {
+        self.clickhouse_client.as_ref()
     }
 
     /// Binds `bind_addr` and starts serving HTTP/1.1 OTLP & query endpoints.
@@ -216,8 +244,22 @@ async fn handle_gateway_request(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(str::to_string);
+    let headers = req.headers().clone();
 
-    match (method, path.as_str()) {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let content_encoding = headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let grpc_encoding = headers
+        .get("grpc-encoding")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    match (method.clone(), path.as_str()) {
         (Method::GET, "/healthz") => json_response(
             StatusCode::OK,
             &json!({
@@ -227,109 +269,225 @@ async fn handle_gateway_request(
         ),
 
         (Method::POST, "/v1/traces") => {
-            let body = match read_limited_body(req.into_body()).await {
+            let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let spans = match parse_otlp_traces_json(&body) {
-                Ok(s) => s,
+            let body = match decompress_otlp_body(&raw_body, content_encoding.as_deref()) {
+                Ok(b) => b,
+                Err(TelemetryError::PayloadTooLarge(msg)) => {
+                    return error_response(StatusCode::PAYLOAD_TOO_LARGE, msg)
+                }
                 Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
             };
-            let store = Arc::clone(&server.store);
-            let alarm_engine = server.alarm_engine.clone();
-            let outcome =
-                tokio::task::spawn_blocking(move || -> Result<(usize, usize), TelemetryError> {
-                    let count = store.insert_spans(&spans)?;
-                    let active_alarms = if let Some(engine) = alarm_engine {
-                        engine.evaluate_registered_rules(&store)?.len()
-                    } else {
-                        0
-                    };
-                    Ok((count, active_alarms))
-                })
-                .await;
 
-            match outcome {
-                Ok(Ok((ingested, active_alarms))) => json_response(
-                    StatusCode::OK,
-                    &json!({
-                        "ingested_spans": ingested,
-                        "active_alarms": active_alarms,
-                    }),
-                ),
-                Ok(Err(TelemetryError::InvalidInput(msg))) => {
-                    error_response(StatusCode::BAD_REQUEST, msg)
+            let is_proto = is_protobuf_content_type(content_type.as_deref());
+            let spans = if is_proto {
+                match decode_otlp_traces_proto(&body) {
+                    Ok(s) => s,
+                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
                 }
-                Ok(Err(err)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-                Err(join_err) => error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("task join error: {join_err}"),
-                ),
+            } else {
+                match parse_otlp_traces_json(&body) {
+                    Ok(s) => s,
+                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                }
+            };
+
+            match ingest_spans_pipeline(&server, spans).await {
+                Ok((ingested, active_alarms)) => {
+                    if is_proto {
+                        protobuf_response(StatusCode::OK, encode_trace_export_response())
+                    } else {
+                        json_response(
+                            StatusCode::OK,
+                            &json!({
+                                "ingested_spans": ingested,
+                                "active_alarms": active_alarms,
+                            }),
+                        )
+                    }
+                }
+                Err(resp) => resp,
             }
         }
 
         (Method::POST, "/v1/metrics") => {
-            let body = match read_limited_body(req.into_body()).await {
+            let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let metrics = match parse_otlp_metrics_json(&body) {
-                Ok(m) => m,
+            let body = match decompress_otlp_body(&raw_body, content_encoding.as_deref()) {
+                Ok(b) => b,
+                Err(TelemetryError::PayloadTooLarge(msg)) => {
+                    return error_response(StatusCode::PAYLOAD_TOO_LARGE, msg)
+                }
                 Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
             };
-            let store = Arc::clone(&server.store);
-            let outcome = tokio::task::spawn_blocking(move || store.insert_metrics(&metrics)).await;
-            match outcome {
-                Ok(Ok(ingested)) => json_response(
-                    StatusCode::OK,
-                    &json!({
-                        "ingested_metrics": ingested,
-                    }),
-                ),
-                Ok(Err(TelemetryError::InvalidInput(msg))) => {
-                    error_response(StatusCode::BAD_REQUEST, msg)
+
+            let is_proto = is_protobuf_content_type(content_type.as_deref());
+            let metrics = if is_proto {
+                match decode_otlp_metrics_proto(&body) {
+                    Ok(m) => m,
+                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
                 }
-                Ok(Err(err)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-                Err(join_err) => error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("task join error: {join_err}"),
-                ),
+            } else {
+                match parse_otlp_metrics_json(&body) {
+                    Ok(m) => m,
+                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                }
+            };
+
+            match ingest_metrics_pipeline(&server, metrics).await {
+                Ok(ingested) => {
+                    if is_proto {
+                        protobuf_response(StatusCode::OK, encode_metrics_export_response())
+                    } else {
+                        json_response(
+                            StatusCode::OK,
+                            &json!({
+                                "ingested_metrics": ingested,
+                            }),
+                        )
+                    }
+                }
+                Err(resp) => resp,
             }
         }
 
         (Method::POST, "/v1/logs") => {
-            let body = match read_limited_body(req.into_body()).await {
+            let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let logs = match parse_otlp_logs_json(&body) {
-                Ok(l) => l,
+            let body = match decompress_otlp_body(&raw_body, content_encoding.as_deref()) {
+                Ok(b) => b,
+                Err(TelemetryError::PayloadTooLarge(msg)) => {
+                    return error_response(StatusCode::PAYLOAD_TOO_LARGE, msg)
+                }
                 Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
             };
-            let store = Arc::clone(&server.store);
-            let outcome = tokio::task::spawn_blocking(move || store.insert_logs(&logs)).await;
-            match outcome {
-                Ok(Ok(ingested)) => json_response(
-                    StatusCode::OK,
-                    &json!({
-                        "ingested_logs": ingested,
-                    }),
-                ),
-                Ok(Err(TelemetryError::InvalidInput(msg))) => {
-                    error_response(StatusCode::BAD_REQUEST, msg)
+
+            let is_proto = is_protobuf_content_type(content_type.as_deref());
+            let logs = if is_proto {
+                match decode_otlp_logs_proto(&body) {
+                    Ok(l) => l,
+                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
                 }
-                Ok(Err(err)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-                Err(join_err) => error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("task join error: {join_err}"),
-                ),
+            } else {
+                match parse_otlp_logs_json(&body) {
+                    Ok(l) => l,
+                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                }
+            };
+
+            match ingest_logs_pipeline(&server, logs).await {
+                Ok(ingested) => {
+                    if is_proto {
+                        protobuf_response(StatusCode::OK, encode_logs_export_response())
+                    } else {
+                        json_response(
+                            StatusCode::OK,
+                            &json!({
+                                "ingested_logs": ingested,
+                            }),
+                        )
+                    }
+                }
+                Err(resp) => resp,
+            }
+        }
+
+        // gRPC-framed OTLP collector service endpoints
+        (Method::POST, GRPC_TRACE_EXPORT_PATH) => {
+            let frames = match read_and_unframe_grpc(
+                req.into_body(),
+                content_encoding.as_deref(),
+                grpc_encoding.as_deref(),
+            )
+            .await
+            {
+                Ok(f) => f,
+                Err(resp) => return resp,
+            };
+            let mut all_spans = Vec::new();
+            for frame in &frames {
+                match decode_otlp_traces_proto(frame) {
+                    Ok(s) => all_spans.extend(s),
+                    Err(err) => {
+                        return grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())
+                    }
+                }
+            }
+            match ingest_spans_pipeline(&server, all_spans).await {
+                Ok(_) => grpc_ok_response(&encode_trace_export_response()),
+                Err(resp) => resp,
+            }
+        }
+
+        (Method::POST, GRPC_METRICS_EXPORT_PATH) => {
+            let frames = match read_and_unframe_grpc(
+                req.into_body(),
+                content_encoding.as_deref(),
+                grpc_encoding.as_deref(),
+            )
+            .await
+            {
+                Ok(f) => f,
+                Err(resp) => return resp,
+            };
+            let mut all_metrics = Vec::new();
+            for frame in &frames {
+                match decode_otlp_metrics_proto(frame) {
+                    Ok(m) => all_metrics.extend(m),
+                    Err(err) => {
+                        return grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())
+                    }
+                }
+            }
+            match ingest_metrics_pipeline(&server, all_metrics).await {
+                Ok(_) => grpc_ok_response(&encode_metrics_export_response()),
+                Err(resp) => resp,
+            }
+        }
+
+        (Method::POST, GRPC_LOGS_EXPORT_PATH) => {
+            let frames = match read_and_unframe_grpc(
+                req.into_body(),
+                content_encoding.as_deref(),
+                grpc_encoding.as_deref(),
+            )
+            .await
+            {
+                Ok(f) => f,
+                Err(resp) => return resp,
+            };
+            let mut all_logs = Vec::new();
+            for frame in &frames {
+                match decode_otlp_logs_proto(frame) {
+                    Ok(l) => all_logs.extend(l),
+                    Err(err) => {
+                        return grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())
+                    }
+                }
+            }
+            match ingest_logs_pipeline(&server, all_logs).await {
+                Ok(_) => grpc_ok_response(&encode_logs_export_response()),
+                Err(resp) => resp,
             }
         }
 
         (Method::POST, "/v1/prometheus/ingest") => {
-            let body = match read_limited_body(req.into_body()).await {
+            let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
                 Err(resp) => return resp,
+            };
+            let body = match decompress_otlp_body(&raw_body, content_encoding.as_deref()) {
+                Ok(b) => b,
+                Err(TelemetryError::PayloadTooLarge(msg)) => {
+                    return error_response(StatusCode::PAYLOAD_TOO_LARGE, msg)
+                }
+                Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
             };
             let raw_text = match std::str::from_utf8(&body) {
                 Ok(s) => s,
@@ -348,27 +506,69 @@ async fn handle_gateway_request(
                 Ok(p) => p,
                 Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
             };
-            let store = Arc::clone(&server.store);
-            let svc_resp = service.clone();
-            let outcome = tokio::task::spawn_blocking(move || store.insert_metrics(&points)).await;
-            match outcome {
-                Ok(Ok(ingested)) => json_response(
+            match ingest_metrics_pipeline(&server, points).await {
+                Ok(ingested) => json_response(
                     StatusCode::OK,
                     &json!({
-                        "service": svc_resp,
+                        "service": service,
                         "ingested_metrics": ingested,
                     }),
                 ),
-                Ok(Err(err)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-                Err(join_err) => error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("task join error: {join_err}"),
-                ),
+                Err(resp) => resp,
             }
         }
 
-        (Method::GET, "/api/v1/query") => {
-            let Some(service) = parse_query_param(query.as_deref(), "service")
+        (Method::GET | Method::POST, "/api/v1/query") => {
+            let params = match collect_prom_api_params(&method, query.as_deref(), req).await {
+                Ok(p) => p,
+                Err(resp) => return resp,
+            };
+
+            if let Some(promql_query) = params.get("query").cloned() {
+                let eval_time_ms = match params
+                    .get("time")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw_ts) => match parse_prom_timestamp_ms(raw_ts) {
+                        Ok(ms) => Some(ms),
+                        Err(err) => {
+                            return prom_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                    },
+                    None => None,
+                };
+
+                let store = Arc::clone(&server.store);
+                let outcome = tokio::task::spawn_blocking(move || {
+                    evaluate_promql_instant(&store, &promql_query, eval_time_ms)
+                })
+                .await;
+
+                return match outcome {
+                    Ok(Ok(res)) => json_response(StatusCode::OK, &res.to_prometheus_api_json()),
+                    Ok(Err(TelemetryError::InvalidInput(msg))) => {
+                        prom_error_response(StatusCode::BAD_REQUEST, msg)
+                    }
+                    Ok(Err(err)) => {
+                        prom_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                    }
+                    Err(join_err) => prom_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("task join error: {join_err}"),
+                    ),
+                };
+            }
+
+            if method != Method::GET {
+                return prom_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "missing required parameter `query`",
+                );
+            }
+
+            let Some(service) = params
+                .get("service")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
             else {
@@ -377,10 +577,12 @@ async fn handle_gateway_request(
                     "missing required query parameter `service`",
                 );
             };
-            let metric_opt = parse_query_param(query.as_deref(), "metric")
+            let metric_opt = params
+                .get("metric")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
-            let limit = parse_query_param(query.as_deref(), "limit")
+            let limit = params
+                .get("limit")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(DEFAULT_QUERY_WINDOW_LIMIT)
                 .clamp(1, MAX_QUERY_WINDOW_LIMIT);
@@ -421,8 +623,388 @@ async fn handle_gateway_request(
             }
         }
 
+        (Method::GET | Method::POST, "/api/v1/query_range") => {
+            let params = match collect_prom_api_params(&method, query.as_deref(), req).await {
+                Ok(p) => p,
+                Err(resp) => return resp,
+            };
+            let Some(promql_query) = params.get("query").cloned() else {
+                return prom_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "missing required parameter `query`",
+                );
+            };
+            let Some(raw_start) = params.get("start") else {
+                return prom_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "missing required parameter `start`",
+                );
+            };
+            let Some(raw_end) = params.get("end") else {
+                return prom_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "missing required parameter `end`",
+                );
+            };
+            let Some(raw_step) = params.get("step") else {
+                return prom_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "missing required parameter `step`",
+                );
+            };
+
+            let start_ms = match parse_prom_timestamp_ms(raw_start) {
+                Ok(v) => v,
+                Err(err) => return prom_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+            };
+            let end_ms = match parse_prom_timestamp_ms(raw_end) {
+                Ok(v) => v,
+                Err(err) => return prom_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+            };
+            let step_ms = match parse_prom_step_ms(raw_step) {
+                Ok(v) => v,
+                Err(err) => return prom_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+            };
+
+            let store = Arc::clone(&server.store);
+            let outcome = tokio::task::spawn_blocking(move || {
+                evaluate_promql_range(&store, &promql_query, start_ms, end_ms, step_ms)
+            })
+            .await;
+
+            match outcome {
+                Ok(Ok(res)) => json_response(StatusCode::OK, &res.to_prometheus_api_json()),
+                Ok(Err(TelemetryError::InvalidInput(msg))) => {
+                    prom_error_response(StatusCode::BAD_REQUEST, msg)
+                }
+                Ok(Err(err)) => {
+                    prom_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => prom_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("task join error: {join_err}"),
+                ),
+            }
+        }
+
+        (Method::GET | Method::POST, "/api/v1/labels") => {
+            let store = Arc::clone(&server.store);
+            let outcome = tokio::task::spawn_blocking(move || list_prometheus_labels(&store)).await;
+            match outcome {
+                Ok(Ok(labels)) => json_response(
+                    StatusCode::OK,
+                    &json!({
+                        "status": "success",
+                        "data": labels,
+                    }),
+                ),
+                Ok(Err(err)) => {
+                    prom_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => prom_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("task join error: {join_err}"),
+                ),
+            }
+        }
+
+        (Method::GET, p) if p.starts_with("/api/v1/label/") && p.ends_with("/values") => {
+            let inner = &p["/api/v1/label/".len()..p.len() - "/values".len()];
+            if inner.is_empty() || inner.contains('/') {
+                return error_response(StatusCode::NOT_FOUND, "not found");
+            }
+            let label_name = percent_decode(inner);
+            let store = Arc::clone(&server.store);
+            let outcome =
+                tokio::task::spawn_blocking(move || list_prometheus_label_values(&store, &label_name))
+                    .await;
+            match outcome {
+                Ok(Ok(vals)) => json_response(
+                    StatusCode::OK,
+                    &json!({
+                        "status": "success",
+                        "data": vals,
+                    }),
+                ),
+                Ok(Err(err)) => {
+                    prom_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => prom_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("task join error: {join_err}"),
+                ),
+            }
+        }
+
         _ => error_response(StatusCode::NOT_FOUND, "not found"),
     }
+}
+
+async fn ingest_spans_pipeline(
+    server: &TelemetryGatewayServer,
+    spans: Vec<SpanRecord>,
+) -> Result<(usize, usize), Response<Full<Bytes>>> {
+    let ch_opt = server.clickhouse_client.clone();
+    let spans_for_ch = if ch_opt.is_some() {
+        Some(spans.clone())
+    } else {
+        None
+    };
+
+    let store = Arc::clone(&server.store);
+    let alarm_engine = server.alarm_engine.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<(usize, usize), TelemetryError> {
+        let count = store.insert_spans(&spans)?;
+        let active_alarms = if let Some(engine) = alarm_engine {
+            engine.evaluate_registered_rules(&store)?.len()
+        } else {
+            0
+        };
+        Ok((count, active_alarms))
+    })
+    .await;
+
+    let (ingested, active_alarms) = match outcome {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(TelemetryError::InvalidInput(msg))) => {
+            return Err(error_response(StatusCode::BAD_REQUEST, msg))
+        }
+        Ok(Err(err)) => {
+            return Err(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err.to_string(),
+            ))
+        }
+        Err(join_err) => {
+            return Err(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("task join error: {join_err}"),
+            ))
+        }
+    };
+
+    if let (Some(ch), Some(ch_spans)) = (ch_opt, spans_for_ch) {
+        if let Err(err) = ch.insert_spans(&ch_spans).await {
+            return Err(error_response(StatusCode::BAD_GATEWAY, err.to_string()));
+        }
+    }
+
+    Ok((ingested, active_alarms))
+}
+
+async fn ingest_metrics_pipeline(
+    server: &TelemetryGatewayServer,
+    metrics: Vec<MetricPoint>,
+) -> Result<usize, Response<Full<Bytes>>> {
+    let ch_opt = server.clickhouse_client.clone();
+    let metrics_for_ch = if ch_opt.is_some() {
+        Some(metrics.clone())
+    } else {
+        None
+    };
+
+    let store = Arc::clone(&server.store);
+    let outcome = tokio::task::spawn_blocking(move || store.insert_metrics(&metrics)).await;
+    let ingested = match outcome {
+        Ok(Ok(count)) => count,
+        Ok(Err(TelemetryError::InvalidInput(msg))) => {
+            return Err(error_response(StatusCode::BAD_REQUEST, msg))
+        }
+        Ok(Err(err)) => {
+            return Err(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err.to_string(),
+            ))
+        }
+        Err(join_err) => {
+            return Err(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("task join error: {join_err}"),
+            ))
+        }
+    };
+
+    if let (Some(ch), Some(ch_metrics)) = (ch_opt, metrics_for_ch) {
+        if let Err(err) = ch.insert_metrics(&ch_metrics).await {
+            return Err(error_response(StatusCode::BAD_GATEWAY, err.to_string()));
+        }
+    }
+
+    Ok(ingested)
+}
+
+async fn ingest_logs_pipeline(
+    server: &TelemetryGatewayServer,
+    logs: Vec<LogRecord>,
+) -> Result<usize, Response<Full<Bytes>>> {
+    let ch_opt = server.clickhouse_client.clone();
+    let logs_for_ch = if ch_opt.is_some() {
+        Some(logs.clone())
+    } else {
+        None
+    };
+
+    let store = Arc::clone(&server.store);
+    let outcome = tokio::task::spawn_blocking(move || store.insert_logs(&logs)).await;
+    let ingested = match outcome {
+        Ok(Ok(count)) => count,
+        Ok(Err(TelemetryError::InvalidInput(msg))) => {
+            return Err(error_response(StatusCode::BAD_REQUEST, msg))
+        }
+        Ok(Err(err)) => {
+            return Err(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err.to_string(),
+            ))
+        }
+        Err(join_err) => {
+            return Err(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("task join error: {join_err}"),
+            ))
+        }
+    };
+
+    if let (Some(ch), Some(ch_logs)) = (ch_opt, logs_for_ch) {
+        if let Err(err) = ch.insert_logs(&ch_logs).await {
+            return Err(error_response(StatusCode::BAD_GATEWAY, err.to_string()));
+        }
+    }
+
+    Ok(ingested)
+}
+
+async fn read_and_unframe_grpc(
+    body: Incoming,
+    content_encoding: Option<&str>,
+    grpc_encoding: Option<&str>,
+) -> Result<Vec<Vec<u8>>, Response<Full<Bytes>>> {
+    let raw_body = read_limited_body(body).await?;
+    let outer = match decompress_otlp_body(&raw_body, content_encoding) {
+        Ok(b) => b,
+        Err(TelemetryError::PayloadTooLarge(msg)) => {
+            return Err(grpc_error_response(StatusCode::PAYLOAD_TOO_LARGE, 8, msg))
+        }
+        Err(err) => return Err(grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())),
+    };
+    match decode_grpc_frames(&outer, grpc_encoding) {
+        Ok(frames) => Ok(frames),
+        Err(TelemetryError::PayloadTooLarge(msg)) => {
+            Err(grpc_error_response(StatusCode::PAYLOAD_TOO_LARGE, 8, msg))
+        }
+        Err(err) => Err(grpc_error_response(
+            StatusCode::BAD_REQUEST,
+            3,
+            err.to_string(),
+        )),
+    }
+}
+
+async fn collect_prom_api_params(
+    method: &Method,
+    query: Option<&str>,
+    req: Request<Incoming>,
+) -> Result<BTreeMap<String, String>, Response<Full<Bytes>>> {
+    let mut params = BTreeMap::new();
+    if let Some(q) = query {
+        parse_urlencoded_pairs(q, &mut params);
+    }
+    if *method == Method::POST {
+        let is_form = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| {
+                ct.to_ascii_lowercase()
+                    .starts_with("application/x-www-form-urlencoded")
+            })
+            .unwrap_or(true);
+        let body = read_limited_body(req.into_body()).await?;
+        if is_form && !body.is_empty() {
+            if let Ok(form_str) = std::str::from_utf8(&body) {
+                parse_urlencoded_pairs(form_str, &mut params);
+            }
+        }
+    }
+    Ok(params)
+}
+
+fn parse_urlencoded_pairs(raw: &str, out: &mut BTreeMap<String, String>) {
+    for pair in raw.split('&') {
+        let trimmed = pair.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (k, v) = trimmed.split_once('=').unwrap_or((trimmed, ""));
+        out.insert(percent_decode(k), percent_decode(v));
+    }
+}
+
+fn is_protobuf_content_type(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else {
+        return false;
+    };
+    let media = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media == "application/x-protobuf" || media == "application/protobuf"
+}
+
+fn protobuf_response(status: StatusCode, proto_bytes: Vec<u8>) -> Response<Full<Bytes>> {
+    let len = proto_bytes.len();
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/x-protobuf")
+        .header(header::CONTENT_LENGTH, len)
+        .body(Full::new(Bytes::from(proto_bytes)))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+}
+
+fn grpc_ok_response(proto_bytes: &[u8]) -> Response<Full<Bytes>> {
+    let framed = encode_grpc_frame(proto_bytes).unwrap_or_else(|_| vec![0, 0, 0, 0, 0]);
+    let len = framed.len();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/grpc+proto")
+        .header("grpc-status", "0")
+        .header(header::CONTENT_LENGTH, len)
+        .body(Full::new(Bytes::from(framed)))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+}
+
+fn grpc_error_response(
+    http_status: StatusCode,
+    grpc_code: u8,
+    message: impl Into<String>,
+) -> Response<Full<Bytes>> {
+    let msg = message.into();
+    let sanitized_msg: String = msg
+        .chars()
+        .filter(|c| *c != '\r' && *c != '\n')
+        .collect();
+    let payload = serde_json::to_vec(&json!({ "error": msg })).unwrap_or_default();
+    Response::builder()
+        .status(http_status)
+        .header(header::CONTENT_TYPE, "application/grpc+proto")
+        .header("grpc-status", grpc_code.to_string())
+        .header("grpc-message", sanitized_msg)
+        .header(header::CONTENT_LENGTH, payload.len())
+        .body(Full::new(Bytes::from(payload)))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+}
+
+fn prom_error_response(status: StatusCode, message: impl Into<String>) -> Response<Full<Bytes>> {
+    json_response(
+        status,
+        &json!({
+            "status": "error",
+            "errorType": "bad_data",
+            "error": message.into(),
+        }),
+    )
 }
 
 /// Parses an OTLP/JSON `ExportTraceServiceRequest` (`resourceSpans -> scopeSpans -> spans`)
