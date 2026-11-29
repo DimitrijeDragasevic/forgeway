@@ -13,7 +13,8 @@
 # A full run is refused before anything starts when Lima's machine list cannot
 # be read, when another measurement machine (mf-*) is Running, when the first
 # census of the host's virtual machines fails, when the host is not on mains
-# power, when this directory or ../lib/vm-census.sh has uncommitted changes, or
+# power, when this directory, ../lib/vm-census.sh or ../lib/guest-quiet.sh or .py
+# has uncommitted changes, or
 # when versions.sh fails in the VM, or when the guest's automatic package jobs
 # cannot be masked or are not quiet at the measurement's start (a quick run
 # too). It is rejected at the end, a quick run too, when the guest's package
@@ -70,17 +71,18 @@ fi
 # README.md, as they are copied in. Only those files are copied: the README
 # describes the method and is not run. The census helper (below) runs on the
 # host and judges the host, not the measurement: it is not in the hash, but a
-# full run needs it committed too, and versions.txt records its own hash.
+# full run needs it committed too, and versions.txt records its own hash. So
+# does the guest-quiet helper (../lib/guest-quiet.sh and .py), run in the guest.
 CENSUS=$HERE/../lib/vm-census.sh
 # shellcheck source=../lib/guest-quiet.sh
 . "$HERE/../lib/guest-quiet.sh"
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 src_commit=$(git -C "$HERE" rev-parse HEAD)
-src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh | wc -l | tr -d ' ')
+src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py | wc -l | tr -d ' ')
 src_hash=$(cd "$HERE" && tracked | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 if [[ -z $QUICK && $src_dirty != 0 ]]; then
-  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh:" >&2
-  git -C "$HERE" status --short -- . ../lib/vm-census.sh >&2
+  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py:" >&2
+  git -C "$HERE" status --short -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py >&2
   exit 1
 fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
@@ -347,9 +349,10 @@ batt_end=$(pmset -g batt) || batt_end=''
   echo "host power at end: ${batt_end%%$'\n'*} ($(sed -n 2p <<<"$batt_end" | cut -f2))"
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
-  echo "uncommitted changes under measurements/restore-network and in measurements/lib/vm-census.sh at start: $src_dirty"
+  echo "uncommitted changes under measurements/restore-network and in measurements/lib/vm-census.sh, measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py at start: $src_dirty"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
   echo "census helper measurements/lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
+  echo "guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py (not in the source hash): $(gq_hashes)"
   gq_record "$gq_reasons"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"

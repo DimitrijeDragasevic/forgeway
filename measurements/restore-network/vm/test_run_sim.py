@@ -582,7 +582,7 @@ class RunSim(unittest.TestCase):
         (self.repo / "vm" / "new.sh").write_text("echo\n")
         rc = self.run_sh()
         self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under restore-network/ or in "
-                                "../lib/vm-census.sh:\n?? vm/new.sh")
+                                "../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py:\n?? vm/new.sh")
         self.assertFalse((self.sim / "vmstate").exists(), "the VM was created")
 
     def test_uncommitted_changes_to_the_census_helper_refuse_a_full_run(self):
@@ -628,6 +628,8 @@ class RunSim(unittest.TestCase):
         self.assertRegex(versions, r"(?m)^  at the start: other VM 1 started \S+ \S+$")
         self.assertRegex(versions, r"census helper measurements/lib/vm-census.sh \(not in the source hash\): SHA-256 "
                                    r"[0-9a-f]{64}\n")
+        self.assertRegex(versions, r"guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py "
+                                   r"\(not in the source hash\): SHA-256 [0-9a-f]{64}, SHA-256 [0-9a-f]{64}\n")
         # the report names no process id, path or other machine, and the samples are not in the output
         self.assertNotRegex(versions, r"(?<![\w.:])(701|500)(?![\w.:])")  # the pids, not digits of a hash or figure
         for word in (str(self.tmp), "privatebox", "Virtualization.VirtualMachine.xpc"):
