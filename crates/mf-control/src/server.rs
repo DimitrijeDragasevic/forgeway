@@ -30,11 +30,14 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::envelope::{sign_job_envelope, ClusterJobSigner};
 use crate::error::ControlError;
-use crate::github_webhook::{handle_github_webhook_event, verify_github_signature};
+use crate::github_webhook::{
+    handle_github_webhook_event, parse_github_webhook_job, verify_github_signature,
+};
 use crate::oidc_audit::{
     build_openapi_v3_1_spec, verify_oidc_jwt, ActionAuditStore, AuditSurface,
-    AuthenticatedPrincipal, OidcConfig, SignedActionAuditEntry,
+    AuthenticatedPrincipal, OidcConfig, OidcJwksVerifier, SignedActionAuditEntry,
 };
+use crate::pg_store::PostgresControlStore;
 use crate::queue::JobQueue;
 use mf_gate::ReceiptSigner;
 
@@ -119,6 +122,9 @@ pub struct ControlPlaneServer {
     job_signer: Arc<ClusterJobSigner>,
     config: ControlPlaneConfig,
     oidc_config: Option<OidcConfig>,
+    jwks_verifier: Option<Arc<OidcJwksVerifier>>,
+    pg_store: Option<Arc<PostgresControlStore>>,
+    pg_audit_signer: Option<ReceiptSigner>,
     audit_target: Option<(Arc<ActionAuditStore>, ReceiptSigner)>,
     event_seq: AtomicU64,
     recent_events: Mutex<VecDeque<ControlEvent>>,
@@ -130,8 +136,15 @@ impl std::fmt::Debug for ControlPlaneServer {
         f.debug_struct("ControlPlaneServer")
             .field("public_key_hex", &self.job_signer.public_key_hex())
             .field("config", &self.config)
-            .field("oidc_enabled", &self.oidc_config.is_some())
-            .field("audit_enabled", &self.audit_target.is_some())
+            .field(
+                "oidc_enabled",
+                &(self.oidc_config.is_some() || self.jwks_verifier.is_some()),
+            )
+            .field("postgres_enabled", &self.pg_store.is_some())
+            .field(
+                "audit_enabled",
+                &(self.audit_target.is_some() || self.pg_store.is_some()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -151,6 +164,9 @@ impl ControlPlaneServer {
             job_signer,
             config,
             oidc_config: None,
+            jwks_verifier: None,
+            pg_store: None,
+            pg_audit_signer: None,
             audit_target: None,
             event_seq: AtomicU64::new(1),
             recent_events: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
@@ -161,6 +177,27 @@ impl ControlPlaneServer {
     /// Attaches an [`OidcConfig`] enforcing OIDC Bearer JWT verification on `/api/v1/audit`.
     pub fn with_oidc_config(mut self, oidc_config: OidcConfig) -> Self {
         self.oidc_config = Some(oidc_config);
+        self
+    }
+
+    /// Attaches a live [`OidcJwksVerifier`] enforcing OIDC Discovery + JWKS (`RS256`, `ES256`, `EdDSA`)
+    /// Bearer JWT verification on `/api/v1/audit`.
+    pub fn with_jwks_verifier(mut self, verifier: Arc<OidcJwksVerifier>) -> Self {
+        self.jwks_verifier = Some(verifier);
+        self
+    }
+
+    /// Attaches an async [`PostgresControlStore`] backing `/webhooks/github`, `/api/v1/jobs*`,
+    /// and `/api/v1/audit` over real PostgreSQL.
+    pub fn with_postgres_store(mut self, pg_store: Arc<PostgresControlStore>) -> Self {
+        self.pg_store = Some(pg_store);
+        self
+    }
+
+    /// Configures an Ed25519 [`ReceiptSigner`] used to sign control-plane action audit entries
+    /// written to an attached [`PostgresControlStore`].
+    pub fn with_postgres_audit_signer(mut self, signer: ReceiptSigner) -> Self {
+        self.pg_audit_signer = Some(signer);
         self
     }
 
@@ -176,12 +213,29 @@ impl ControlPlaneServer {
         self.oidc_config.as_ref()
     }
 
+    /// Borrows the configured [`OidcJwksVerifier`], if enabled.
+    pub fn jwks_verifier(&self) -> Option<&Arc<OidcJwksVerifier>> {
+        self.jwks_verifier.as_ref()
+    }
+
+    /// Borrows the attached [`PostgresControlStore`], if enabled.
+    pub fn postgres_store(&self) -> Option<&Arc<PostgresControlStore>> {
+        self.pg_store.as_ref()
+    }
+
     /// Borrows the attached [`ActionAuditStore`], if enabled.
     pub fn audit_store(&self) -> Option<&Arc<ActionAuditStore>> {
         self.audit_target.as_ref().map(|(store, _)| store)
     }
 
-    fn record_audit(&self, actor: &str, action: &str, target: &str, allowed: bool, detail: Value) {
+    async fn record_audit(
+        &self,
+        actor: &str,
+        action: &str,
+        target: &str,
+        allowed: bool,
+        detail: Value,
+    ) {
         if let Some((store, signer)) = &self.audit_target {
             let _ = store.record_signed_action(
                 signer,
@@ -192,6 +246,25 @@ impl ControlPlaneServer {
                 allowed,
                 &detail,
             );
+        }
+        if let Some(pg) = &self.pg_store {
+            let signer_opt = self
+                .pg_audit_signer
+                .as_ref()
+                .or_else(|| self.audit_target.as_ref().map(|(_, s)| s));
+            if let Some(signer) = signer_opt {
+                let _ = pg
+                    .record_signed_action(
+                        signer,
+                        AuditSurface::ControlPlane,
+                        actor,
+                        action,
+                        target,
+                        allowed,
+                        &detail,
+                    )
+                    .await;
+            }
         }
     }
 
@@ -426,14 +499,23 @@ async fn handle_http_request(
             let limit = parse_query_usize(query.as_deref(), "limit")
                 .unwrap_or(DEFAULT_LIST_LIMIT)
                 .min(MAX_LIST_LIMIT);
-            let queue = Arc::clone(&server.queue);
-            match tokio::task::spawn_blocking(move || queue.list_jobs(limit)).await {
-                Ok(Ok(jobs)) => json_response(StatusCode::OK, &JobsListResponse { jobs }),
-                Ok(Err(err)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-                Err(join_err) => error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("task join error: {join_err}"),
-                ),
+            if let Some(pg) = server.postgres_store() {
+                match pg.list_jobs(limit).await {
+                    Ok(jobs) => json_response(StatusCode::OK, &JobsListResponse { jobs }),
+                    Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+                }
+            } else {
+                let queue = Arc::clone(&server.queue);
+                match tokio::task::spawn_blocking(move || queue.list_jobs(limit)).await {
+                    Ok(Ok(jobs)) => json_response(StatusCode::OK, &JobsListResponse { jobs }),
+                    Ok(Err(err)) => {
+                        error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                    }
+                    Err(join_err) => error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("task join error: {join_err}"),
+                    ),
+                }
             }
         }
 
@@ -483,7 +565,8 @@ async fn handle_get_audit(
     req: Request<Incoming>,
     query: Option<&str>,
 ) -> Response<ControlBody> {
-    let principal = if let Some(oidc_cfg) = server.oidc_config() {
+    let auth_required = server.jwks_verifier().is_some() || server.oidc_config().is_some();
+    let principal = if auth_required {
         let Some(raw_auth) = req
             .headers()
             .get(header::AUTHORIZATION)
@@ -507,9 +590,23 @@ async fn handle_get_audit(
             );
         };
 
-        match verify_oidc_jwt(token, oidc_cfg) {
-            Ok(p) => Some(p),
-            Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
+        match (server.jwks_verifier(), server.oidc_config()) {
+            (Some(jwks_v), Some(oidc_cfg)) => match jwks_v.verify_bearer_token(token).await {
+                Ok(p) => Some(p),
+                Err(_) => match verify_oidc_jwt(token, oidc_cfg) {
+                    Ok(p) => Some(p),
+                    Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
+                },
+            },
+            (Some(jwks_v), None) => match jwks_v.verify_bearer_token(token).await {
+                Ok(p) => Some(p),
+                Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
+            },
+            (None, Some(oidc_cfg)) => match verify_oidc_jwt(token, oidc_cfg) {
+                Ok(p) => Some(p),
+                Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
+            },
+            (None, None) => None,
         }
     } else {
         None
@@ -518,6 +615,17 @@ async fn handle_get_audit(
     let limit = parse_query_usize(query, "limit")
         .unwrap_or(DEFAULT_LIST_LIMIT)
         .min(MAX_LIST_LIMIT);
+
+    if let Some(pg) = server.postgres_store() {
+        if server.audit_target.is_none() || server.pg_audit_signer.is_some() {
+            return match pg.list_audit_entries(limit).await {
+                Ok(entries) => {
+                    json_response(StatusCode::OK, &AuditListResponse { entries, principal })
+                }
+                Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+            };
+        }
+    }
 
     let Some((store, _)) = server.audit_target.as_ref() else {
         return json_response(
@@ -554,6 +662,13 @@ async fn handle_post_github_webhook(
         .get("x-github-event")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    let delivery_header = req
+        .headers()
+        .get("x-github-delivery")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
     let body_bytes = match read_limited_body(req.into_body()).await {
         Ok(b) => b,
@@ -562,26 +677,30 @@ async fn handle_post_github_webhook(
 
     if let Some(secret) = server.config.webhook_secret.as_deref() {
         let Some(sig) = sig_header.as_deref() else {
-            server.record_audit(
-                "github-webhook",
-                "webhook.github",
-                github_event.as_deref().unwrap_or("unknown"),
-                false,
-                json!({ "reason": "missing_signature" }),
-            );
+            server
+                .record_audit(
+                    "github-webhook",
+                    "webhook.github",
+                    github_event.as_deref().unwrap_or("unknown"),
+                    false,
+                    json!({ "reason": "missing_signature" }),
+                )
+                .await;
             return error_response(
                 StatusCode::UNAUTHORIZED,
                 "missing X-Hub-Signature-256 header",
             );
         };
         if !verify_github_signature(secret, sig, &body_bytes) {
-            server.record_audit(
-                "github-webhook",
-                "webhook.github",
-                github_event.as_deref().unwrap_or("unknown"),
-                false,
-                json!({ "reason": "invalid_signature" }),
-            );
+            server
+                .record_audit(
+                    "github-webhook",
+                    "webhook.github",
+                    github_event.as_deref().unwrap_or("unknown"),
+                    false,
+                    json!({ "reason": "invalid_signature" }),
+                )
+                .await;
             return error_response(
                 StatusCode::UNAUTHORIZED,
                 "invalid X-Hub-Signature-256 signature",
@@ -593,6 +712,97 @@ async fn handle_post_github_webhook(
         return error_response(StatusCode::BAD_REQUEST, "missing X-GitHub-Event header");
     };
 
+    if let Some(pg) = server.postgres_store() {
+        match parse_github_webhook_job(&event_name, &body_bytes) {
+            Ok(Some(job)) => {
+                let delivery_id = delivery_header
+                    .as_deref()
+                    .unwrap_or(job.job_id.as_str());
+                match pg.enqueue_job_with_delivery_id(delivery_id, &job).await {
+                    Ok(true) => {
+                        server
+                            .record_audit(
+                                "github-webhook",
+                                "webhook.github",
+                                &job.repo,
+                                true,
+                                json!({
+                                    "github_event": event_name,
+                                    "queued": true,
+                                    "job_id": job.job_id,
+                                    "commit_sha": job.commit_sha,
+                                }),
+                            )
+                            .await;
+                        server.publish_event(
+                            "job.enqueued",
+                            format!(
+                                "Queued {:?} job `{}` for {} ({})",
+                                job.kind, job.job_id, job.repo, job.commit_sha
+                            ),
+                            json!({
+                                "github_event": event_name,
+                                "job_id": job.job_id,
+                                "job": job,
+                            }),
+                        );
+                        return json_response(
+                            StatusCode::ACCEPTED,
+                            &json!({
+                                "queued": true,
+                                "job": job,
+                            }),
+                        );
+                    }
+                    Ok(false) => {
+                        return json_response(
+                            StatusCode::OK,
+                            &json!({
+                                "queued": false,
+                                "duplicate": true,
+                                "github_event": event_name,
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+                    }
+                }
+            }
+            Ok(None) => {
+                server
+                    .record_audit(
+                        "github-webhook",
+                        "webhook.github",
+                        &event_name,
+                        true,
+                        json!({
+                            "github_event": event_name,
+                            "queued": false,
+                        }),
+                    )
+                    .await;
+                return json_response(
+                    StatusCode::OK,
+                    &json!({
+                        "queued": false,
+                        "ignored": true,
+                        "github_event": event_name,
+                    }),
+                );
+            }
+            Err(ControlError::Json(err)) => {
+                return error_response(StatusCode::BAD_REQUEST, format!("invalid JSON: {err}"));
+            }
+            Err(ControlError::InvalidInput(msg)) => {
+                return error_response(StatusCode::BAD_REQUEST, msg);
+            }
+            Err(err) => {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+            }
+        }
+    }
+
     let queue = Arc::clone(&server.queue);
     let event_for_worker = event_name.clone();
     let outcome = tokio::task::spawn_blocking(move || {
@@ -602,18 +812,20 @@ async fn handle_post_github_webhook(
 
     match outcome {
         Ok(Ok(Some(job))) => {
-            server.record_audit(
-                "github-webhook",
-                "webhook.github",
-                &job.repo,
-                true,
-                json!({
-                    "github_event": event_name,
-                    "queued": true,
-                    "job_id": job.job_id,
-                    "commit_sha": job.commit_sha,
-                }),
-            );
+            server
+                .record_audit(
+                    "github-webhook",
+                    "webhook.github",
+                    &job.repo,
+                    true,
+                    json!({
+                        "github_event": event_name,
+                        "queued": true,
+                        "job_id": job.job_id,
+                        "commit_sha": job.commit_sha,
+                    }),
+                )
+                .await;
             server.publish_event(
                 "job.enqueued",
                 format!(
@@ -635,16 +847,18 @@ async fn handle_post_github_webhook(
             )
         }
         Ok(Ok(None)) => {
-            server.record_audit(
-                "github-webhook",
-                "webhook.github",
-                &event_name,
-                true,
-                json!({
-                    "github_event": event_name,
-                    "queued": false,
-                }),
-            );
+            server
+                .record_audit(
+                    "github-webhook",
+                    "webhook.github",
+                    &event_name,
+                    true,
+                    json!({
+                        "github_event": event_name,
+                        "queued": false,
+                    }),
+                )
+                .await;
             json_response(
                 StatusCode::OK,
                 &json!({
@@ -674,13 +888,15 @@ async fn handle_post_claim(
         server.config.agent_bearer_token.as_deref(),
         req.headers().get(header::AUTHORIZATION),
     ) {
-        server.record_audit(
-            "unauthenticated",
-            "job.claim",
-            "/api/v1/jobs/claim",
-            false,
-            json!({ "reason": "invalid_or_missing_bearer" }),
-        );
+        server
+            .record_audit(
+                "unauthenticated",
+                "job.claim",
+                "/api/v1/jobs/claim",
+                false,
+                json!({ "reason": "invalid_or_missing_bearer" }),
+            )
+            .await;
         return error_response(
             StatusCode::UNAUTHORIZED,
             "invalid or missing agent bearer token",
@@ -706,32 +922,42 @@ async fn handle_post_claim(
         return error_response(StatusCode::BAD_REQUEST, "worker_id must not be empty");
     }
 
-    let queue = Arc::clone(&server.queue);
-    let signer = Arc::clone(&server.job_signer);
-    let worker_id = claim_req.worker_id.clone();
+    let claim_res = if let Some(pg) = server.postgres_store() {
+        let signer = Arc::clone(&server.job_signer);
+        Ok(pg
+            .claim_next_job(&claim_req.worker_id)
+            .await
+            .and_then(|opt| opt.map(|j| sign_job_envelope(signer.as_ref(), j)).transpose()))
+    } else {
+        let queue = Arc::clone(&server.queue);
+        let signer = Arc::clone(&server.job_signer);
+        let worker_id = claim_req.worker_id.clone();
 
-    let claim_res = tokio::task::spawn_blocking(move || match queue.claim_next(&worker_id)? {
-        Some(job) => {
-            let envelope = sign_job_envelope(signer.as_ref(), job)?;
-            Ok::<_, ControlError>(Some(envelope))
-        }
-        None => Ok(None),
-    })
-    .await;
+        tokio::task::spawn_blocking(move || match queue.claim_next(&worker_id)? {
+            Some(job) => {
+                let envelope = sign_job_envelope(signer.as_ref(), job)?;
+                Ok::<_, ControlError>(Some(envelope))
+            }
+            None => Ok(None),
+        })
+        .await
+    };
 
     match claim_res {
         Ok(Ok(Some(envelope))) => {
-            server.record_audit(
-                &claim_req.worker_id,
-                "job.claim",
-                &envelope.job.job_id,
-                true,
-                json!({
-                    "repo": envelope.job.repo,
-                    "kind": envelope.job.kind,
-                    "key_id": envelope.key_id,
-                }),
-            );
+            server
+                .record_audit(
+                    &claim_req.worker_id,
+                    "job.claim",
+                    &envelope.job.job_id,
+                    true,
+                    json!({
+                        "repo": envelope.job.repo,
+                        "kind": envelope.job.kind,
+                        "key_id": envelope.key_id,
+                    }),
+                )
+                .await;
             server.publish_event(
                 "job.claimed",
                 format!(
@@ -768,13 +994,15 @@ async fn handle_post_complete(
         server.config.agent_bearer_token.as_deref(),
         req.headers().get(header::AUTHORIZATION),
     ) {
-        server.record_audit(
-            "unauthenticated",
-            "job.complete",
-            "/api/v1/jobs/complete",
-            false,
-            json!({ "reason": "invalid_or_missing_bearer" }),
-        );
+        server
+            .record_audit(
+                "unauthenticated",
+                "job.complete",
+                "/api/v1/jobs/complete",
+                false,
+                json!({ "reason": "invalid_or_missing_bearer" }),
+            )
+            .await;
         return error_response(
             StatusCode::UNAUTHORIZED,
             "invalid or missing agent bearer token",
@@ -803,25 +1031,32 @@ async fn handle_post_complete(
         );
     }
 
-    let queue = Arc::clone(&server.queue);
-    let job_id = complete_req.job_id.clone();
-    let worker_id = complete_req.worker_id.clone();
+    let complete_res = if let Some(pg) = server.postgres_store() {
+        Ok(pg
+            .complete_job(&complete_req.job_id, &complete_req.worker_id)
+            .await)
+    } else {
+        let queue = Arc::clone(&server.queue);
+        let job_id = complete_req.job_id.clone();
+        let worker_id = complete_req.worker_id.clone();
 
-    let complete_res =
-        tokio::task::spawn_blocking(move || queue.complete(&job_id, &worker_id)).await;
+        tokio::task::spawn_blocking(move || queue.complete(&job_id, &worker_id)).await
+    };
 
     match complete_res {
         Ok(Ok(true)) => {
-            server.record_audit(
-                &complete_req.worker_id,
-                "job.complete",
-                &complete_req.job_id,
-                true,
-                json!({
-                    "worker_id": complete_req.worker_id,
-                    "completed": true,
-                }),
-            );
+            server
+                .record_audit(
+                    &complete_req.worker_id,
+                    "job.complete",
+                    &complete_req.job_id,
+                    true,
+                    json!({
+                        "worker_id": complete_req.worker_id,
+                        "completed": true,
+                    }),
+                )
+                .await;
             server.publish_event(
                 "job.completed",
                 format!(
@@ -844,16 +1079,18 @@ async fn handle_post_complete(
             )
         }
         Ok(Ok(false)) => {
-            server.record_audit(
-                &complete_req.worker_id,
-                "job.complete",
-                &complete_req.job_id,
-                false,
-                json!({
-                    "worker_id": complete_req.worker_id,
-                    "completed": false,
-                }),
-            );
+            server
+                .record_audit(
+                    &complete_req.worker_id,
+                    "job.complete",
+                    &complete_req.job_id,
+                    false,
+                    json!({
+                        "worker_id": complete_req.worker_id,
+                        "completed": false,
+                    }),
+                )
+                .await;
             json_response(
                 StatusCode::CONFLICT,
                 &CompleteJobResponse {
