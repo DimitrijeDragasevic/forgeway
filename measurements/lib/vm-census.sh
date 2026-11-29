@@ -136,18 +136,20 @@ sample() {
   # file pages left out; top's MEM), in bytes, from one footprint call for the listed pids. ps's rss is no measure of
   # a VM: macOS counts every resident page once per mapping, file pages included, so it can exceed the VM's memory and
   # the host's. top is not used: it prints at most four digits, so from 10 GiB on it gives whole G. footprint prints a
-  # block for each pid that still runs and that it may read (the user's own processes), headed "NAME [PID]: ...", with
-  # a "phys_footprint: N B" line; it says on stderr which pids it could not find, and exits non-zero when it found
-  # none. So a VM that ended after the listing has no footprint, and one that started since is in neither. A block
-  # counts only for a VM process, so a pid taken by another process since the listing has no footprint either; in it,
-  # only the phys_footprint line counts (not phys_footprint_peak). mems: "pid KiB" lines. A VM without one (footprint
-  # failed, or gave no block, no readable value or one that rounds to 0 KiB for it) is written "-", never 0.
+  # block for each pid that still runs and that it may read (the user's own processes), headed by an unindented
+  # "NAME [PID]: ..." line, with an indented "phys_footprint: N B" line; it says on stderr which pids it could not
+  # find, and exits non-zero when it found none. So a VM that ended after the listing has no footprint, and one that
+  # started since is in neither. A block counts only for a VM process, so a pid taken by another process since the
+  # listing has no footprint either; in it, only the first phys_footprint line counts (not phys_footprint_peak, and
+  # no later line when the first is unreadable). mems: "pid KiB" lines. A VM without one (footprint failed, or gave no
+  # block, no readable value or one that rounds to 0 KiB for it) is written "-", never 0.
   pids=()
   while read -r pid _; do pids+=(-p "$pid"); done <<<"$procs"
   mems=$(footprint -f bytes --noCategories "${pids[@]}" 2>/dev/null | awk -v p="$VM_PROCESS" '
-    match($0, / \[[0-9]+\]: /) && RSTART > 1 && $0 !~ /^ / { pid = substr($0, RSTART + 2, RLENGTH - 5); name = substr($0, 1, RSTART - 1); next }
-    name == p && !(pid in done) && NF == 3 && $1 == "phys_footprint:" && $2 ~ /^[0-9]+$/ && $3 == "B" {
-      done[pid] = 1; k = sprintf("%.0f", $2 / 1024); if (k + 0 > 0) print pid, k }') || mems=
+    match($0, / \[[0-9]+\]: /) && $0 !~ /^ / { pid = substr($0, RSTART + 2, RLENGTH - 5); name = substr($0, 1, RSTART - 1); next }
+    name == p && !(pid in done) && $1 == "phys_footprint:" {
+      done[pid] = 1
+      if (NF == 3 && $2 ~ /^[0-9]+$/ && $3 == "B") { k = sprintf("%.0f", $2 / 1024); if (k + 0 > 0) print pid, k } }') || mems=
   while read -r pid lstart_a lstart_b lstart_c lstart_d lstart_e cpu _; do
     lstart="$lstart_a $lstart_b $lstart_c $lstart_d $lstart_e"
     start=$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$lstart" '+%s %Y-%m-%d %H:%M:%S' 2>/dev/null) || failed "unreadable start time"

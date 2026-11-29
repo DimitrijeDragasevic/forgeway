@@ -43,7 +43,8 @@ EOF
 # phys_footprint the footprint in bytes, then a summary when there is more than one block; each pid it does not find
 # on stderr, and exit 66 when it finds none. A "pid text" line of $SIM/mem gives that pid's phys_footprint value as
 # written ("@none": no such line), and a "pid name" line of $SIM/fpname its process name. When $SIM/fp-peak-first exists,
-# each block has its phys_footprint_peak (twice the footprint) first. Fails when $SIM/fpfail exists. Each call is logged to $SIM/fp-calls. When $SIM/end-at-fp
+# each block has its phys_footprint_peak (twice the footprint) first. A "pid text" line of $SIM/fp-before or
+# $SIM/fp-after puts the indented text just before or after that pid's phys_footprint line. Fails when $SIM/fpfail exists. Each call is logged to $SIM/fp-calls. When $SIM/end-at-fp
 # names a pid, that VM ends just before the read (after the census listed it). Any other call: fails.
 cat > "$W/bin/footprint" <<'EOF'
 #!/usr/bin/env bash
@@ -68,7 +69,9 @@ while read -r pid _ _ _ kib; do
   printf '%s\n%s [%s]: 64-bit    Footprint: %s B (16384 bytes per page)\n%s\n\nAuxiliary data:\n' \
     "$bar" "${name:-com.apple.Virtualization.VirtualMachine}" "$pid" "$((kib * 1000))" "$bar"
   [ ! -e "$SIM/fp-peak-first" ] || echo "    phys_footprint_peak: $((kib * 2048)) B"
+  awk -v p="$pid" '$1 == p { $1 = ""; print "   " $0 }' "$SIM/fp-before" 2>/dev/null
   if [ "$mem" != @none ]; then echo "    phys_footprint: ${mem:-$((kib * 1024)) B}"; fi
+  awk -v p="$pid" '$1 == p { $1 = ""; print "   " $0 }' "$SIM/fp-after" 2>/dev/null
   [ -e "$SIM/fp-peak-first" ] || echo "    phys_footprint_peak: $((kib * 2048)) B"
   echo
 done < <(tail -r "$SIM/vms")
@@ -378,6 +381,18 @@ expect '[ "$(grep -c "^vm 500 .* 12936193 own$" $W/samples)" = 2 ] && grep -q ";
 name=memory-not-the-peak; fresh; touch "$SIM/fp-peak-first"; sample; tick 30; sample
 check "the peak printed before the footprint is not taken" "" 0
 expect 'grep -q "other VM 1 [0-9.]* core 1800 MiB; other VM 2 [0-9.]* core 200 MiB; other VM 3 [0-9.]* core 300 MiB; mf-x 4.000 core 4096 MiB$" $W/report'
+# only an unindented line heads a block: an indented line inside the own VM's block that looks like a header (of VM
+# 701) does not, so the value after it is still the own VM's, and 701's own block gives 701's
+name=memory-indented-header-line; fresh; echo "500 com.apple.Virtualization.VirtualMachine [701]: 64-bit" > "$SIM/fp-before"
+sample; tick 30; sample
+check "an indented header-like line inside a block" "" 0
+expect '[ "$(grep -c "^vm 500 .* 4194304 own$" $W/samples)" = 2 ] && [ "$(grep -c "^vm 701 .* 307200 other$" $W/samples)" = 2 ]'
+expect '! grep -q "memory unread" $W/report'
+# only a block's first phys_footprint line counts: when it is unreadable, a later one in the block does not stand in
+name=memory-first-value-only; fresh; echo "500 12 KB" > "$SIM/mem"; echo "500 phys_footprint: 2147483648 B" > "$SIM/fp-after"
+sample; tick 30; sample
+check "an unreadable footprint followed by another value line" "" 0
+expect '[ "$(grep -c "^vm 500 .* - own$" $W/samples)" = 2 ] && grep -q "; mf-x 4.000 core memory unread$" $W/report'
 # a malformed or missing value, 0 bytes or so few that they round to 0 KiB (100 B) is a reading that failed: "-" in
 # the sample, "memory unread" in the report, never 0; the CPU figures and the verdict stand
 name=memory-malformed; fresh; printf '%s\n' "500 12 KB" "701 1,5 B" "702 @none" "703 B" > "$SIM/mem"; sample; tick 30
@@ -513,28 +528,44 @@ fi
 if [ -n "$OLD" ]; then echo "ok: single-machine: samples, reasons and report as at 24646ee, byte for byte, in $same cases"; fi
 
 # No slice test reaches the host's footprint (it would read real processes): every file under measurements/ that stands
-# in for the census's ps also stands in for its footprint. fp_unstubbed DIR prints each such file of DIR that does not,
-# and a line if fewer than 7 stand in for ps (the 7 harnesses: this file, browser-animation, fork-filesystems,
-# real-app's fake host, replay-concurrency, restore-load and restore-network), so a scan that finds nothing fails.
+# in for the census's ps also stands in for its footprint (Markdown is left out). A file stands in for the census's ps when a line that is not
+# a comment names both rss= and comm= (the census's ps fields, in any spelling: one string, a list, comma-joined), and
+# for its footprint when such a line holds the stand-in's argument check, "-f bytes --noCategories" with its quotes; a
+# comment naming either does not count. fp_unstubbed DIR prints each file of DIR that stands in for the one and not
+# the other, and a line if fewer than 7 stand in for ps (the 7 harnesses: this file, browser-animation,
+# fork-filesystems, real-app's fake host, replay-concurrency, restore-load and restore-network), so a scan that finds
+# nothing fails. A harness that runs the census with no ps stand-in at all is not found (lib/README.md says so).
+fp_code() { awk -v want="$1" '!/^[[:space:]]*#/ && (want == "ps" ? /rss=/ && /comm=/ : index($0, "\"-f bytes --noCategories\"")) { f = 1; exit } END { exit !f }' "$2"; }
 fp_unstubbed() {
   local n=0 f
   while IFS= read -r f; do
-    n=$((n + 1)); LC_ALL=C grep -q -e '-f bytes --noCategories' "$f" || echo "${f#"$1"/}"
-  done < <(LC_ALL=C grep -rlE -e '-o rss= -o comm=' -e '"-o", "rss="' --exclude-dir=results "$1" | LC_ALL=C grep -v '/lib/vm-census\.sh$' | sort)
+    fp_code ps "$f" || continue
+    n=$((n + 1)); fp_code footprint "$f" || echo "${f#"$1"/}"
+  done < <(LC_ALL=C grep -rl 'rss=' --exclude-dir=results --exclude='*.md' "$1" | LC_ALL=C grep -v '/lib/vm-census\.sh$' | sort)
   [ "$n" -ge 7 ] || echo "only $n files stand in for the census's ps"
 }
 name=no-host-footprint; M=$(cd "$(dirname "$CENSUS")/.." && pwd)
 got=$(fp_unstubbed "$M")
 if [ -z "$got" ]; then echo "ok: $name: every harness that stands in for the census's ps stands in for its footprint"
 else echo "FAILED: $name: no footprint stand-in in: $got"; fails=$((fails + 1)); fi
-# the guard catches a harness without its stand-in: a copy of the harnesses, replay-concurrency's footprint removed
+# the guard catches a harness without its stand-in, even when its comments still name the arguments: a copy of the
+# harnesses, replay-concurrency's stand-in lines deleted (its comment above them kept) and a commented-out argument
+# check added
 name=no-host-footprint-caught; mkdir -p "$W/guard"
-while IFS= read -r f; do mkdir -p "$W/guard/$(dirname "$f")"; cp "$M/$f" "$W/guard/$f"; done < <(cd "$M" && LC_ALL=C grep -rlE -e '-o rss= -o comm=' -e '"-o", "rss="' --exclude-dir=results .)
-sed -i '' 's/-f bytes --noCategories/-f bytes/' "$W/guard/replay-concurrency/test/exits.sh"
+while IFS= read -r f; do mkdir -p "$W/guard/$(dirname "$f")"; cp "$M/$f" "$W/guard/$f"; done < <(cd "$M" && LC_ALL=C grep -rl 'rss=' --exclude-dir=results --exclude='*.md' .)
+g=$W/guard/replay-concurrency/test/exits.sh
+sed -i '' '/"-f bytes --noCategories"/d' "$g"; echo '# [ "$1 $2 $3" = "-f bytes --noCategories" ] || exit 2' >> "$g"
 got=$(fp_unstubbed "$W/guard")
-if [ "$got" = "replay-concurrency/test/exits.sh" ]; then echo "ok: $name: a harness without its footprint stand-in is found"
+if [ "$got" = "replay-concurrency/test/exits.sh" ] && LC_ALL=C grep -q '^# footprint -f bytes --noCategories -p' "$g"; then
+  echo "ok: $name: a harness without its footprint stand-in is found, its comments naming the arguments notwithstanding"
 else echo "FAILED: $name: the guard gave \"$got\" for a copy without replay-concurrency's stand-in"; fails=$((fails + 1)); fi
-rm -f "$W/guard/browser-animation/test/run-sim.sh" "$W/guard/fork-filesystems/test/exits.sh"
+# a ps stand-in in another spelling (comma-joined fields) is found too, and a commented-out one is not
+printf '%s\n' '[ "$*" = "-A -o pid=,lstart=,time=,rss=,comm=" ] || exit 1' > "$W/guard/other.sh"
+printf '%s\n' '# [ "$*" = "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ]' > "$W/guard/commented.sh"
+got=$(fp_unstubbed "$W/guard")
+if [ "$got" = $'other.sh\nreplay-concurrency/test/exits.sh' ]; then echo "ok: $name: a ps stand-in in another spelling is found, a commented-out one is not"
+else echo "FAILED: $name: the guard gave \"$got\" with a comma-joined and a commented-out ps stand-in"; fails=$((fails + 1)); fi
+rm -f "$W/guard/other.sh" "$W/guard/browser-animation/test/run-sim.sh" "$W/guard/fork-filesystems/test/exits.sh"
 got=$(fp_unstubbed "$W/guard")
 if [[ $got == *"only 5 files stand in for the census's ps"* ]]; then echo "ok: $name: a scan that finds fewer than 7 harnesses fails"
 else echo "FAILED: $name: the guard gave \"$got\" for 5 harnesses"; fails=$((fails + 1)); fi
