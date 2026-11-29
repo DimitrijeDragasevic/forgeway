@@ -569,6 +569,34 @@ result "$([[ $RC == 0 && $(at_line left-open 'net\.sh close') -gt 0 \
   && $(at_line left-open 'net\.sh close') -lt $(at_line left-open 'net\.sh open') ]] && echo 1 || echo 0)" \
   "left-open: a route found open (a run cut off in a window) is closed before the next window's open, so its check runs"
 rm -rf "$S/results/sample/full"
+# A fresh guest (fake-host.sh: FAKE_GUEST; every VM the fake's limactl create makes is one):
+# the guard's rule set names users that setup creates, so it cannot load before setup.
+fullrun fresh-guest FAKE_SETUP=needed FAKE_GUEST=fresh
+o=$(at_line fresh-guest 'net\.sh open') c=$(at_line fresh-guest 'net\.sh close')
+result "$([[ $RC == 0 && $(at_line fresh-guest 'net\.sh state') -gt 0 && $o -gt 0 && $c -gt $o \
+  && $(at_line fresh-guest 'setup\.sh') -lt $c ]] && echo 1 || echo 0)" \
+  "fresh-guest: the first window of a guest never set up opens without a close before it; setup makes the users, and its window's close then loads the guard"
+rm -rf "$S/results/sample/full"
+fullrun fresh-users FAKE_SETUP=needed FAKE_GUEST=users
+result "$([[ $RC == 0 && $(at_line fresh-users 'net\.sh close') -gt 0 \
+  && $(at_line fresh-users 'net\.sh close') -lt $(at_line fresh-users 'net\.sh open') ]] && echo 1 || echo 0)" \
+  "fresh-users: a guest the guard was never written in, but where the application's user exists, is not fresh: it is closed before the first window opens"
+rm -rf "$S/results/sample/full"
+fullrun fresh-users-close-fail FAKE_SETUP=needed FAKE_GUEST=users FAKE_NET=close_fail
+result "$([[ $RC != 0 && $TERM_OUT == *"[run] closing the route failed"* && $(at_line fresh-users-close-fail 'net\.sh open') == 0 \
+  && $(at_line fresh-users-close-fail 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "fresh-users-close-fail: when that close fails, the run stops: the route is not opened and setup does not run"
+fullrun fresh-refused FAKE_SETUP=needed FAKE_GUEST=fresh FAKE_NET=open_refused
+result "$([[ $RC != 0 && $TERM_OUT == *"opening the route was refused; it stays closed"* \
+  && $(at_line fresh-refused 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "fresh-refused: a fresh guest's first window still opens only through net.sh open's check; refused, setup does not run"
+for c in state-fail:state_fail:"reading the route's state failed" state-odd:state_odd:"the route's state is not one net.sh states"; do
+  IFS=: read -r label fault msg <<<"$c"
+  fullrun "$label" FAKE_SETUP=needed FAKE_NET="$fault"
+  result "$([[ $RC != 0 && $TERM_OUT == *"[run] $msg"* && $(at_line "$label" 'net\.sh open') == 0 \
+    && $(at_line "$label" 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+    "$label: a route state that $( [[ $fault == state_fail ]] && echo "cannot be read" || echo "is neither closed, fresh nor open") stops the run before any window"
+done
 
 # ------------------------------------------------------------------ refusals
 fullrun not-ac FAKE_POWER=battery; refused not-ac "not on AC power"

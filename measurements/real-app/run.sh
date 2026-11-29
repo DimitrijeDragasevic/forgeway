@@ -377,12 +377,21 @@ close_route() {
 # but its unchanged installs is on disk or running, or any run's folder but this run's
 # with its earlier windows' records (guest/appdata.py); the install window's form also
 # allows profile NAME's profile.json and source. A route found open (a run cut off in a
-# window) is closed first, so that the check runs before every window.
+# window) is closed first, so that the check runs before every window. A fresh guest
+# (net.sh state: the guard never written, neither user it names there, nothing of an
+# application or a run) cannot load the guard's rule set before setup creates those users,
+# and nothing can run as them yet: its first window opens without closing first. The state
+# is read before this run's folder is made, which a fresh guest does not have. A state
+# that cannot be read, or reads as anything else, stops the run.
 open_route() {
+  local state
+  state=$(vm sudo bash /opt/mf/net.sh state 2>/dev/null) || die "reading the route's state failed"
+  case $state in
+    closed | fresh) ;;
+    open) vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed" ;;
+    *) die "the route's state is not one net.sh states" ;;
+  esac
   vm sudo mkdir -p "$VR"
-  if [[ $(vm sudo bash /opt/mf/net.sh state 2>/dev/null || echo open) != closed ]]; then
-    vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed"
-  fi
   vm sudo bash /opt/mf/net.sh open run "$RUN_NAME" "$@" || die "opening the route was refused; it stays closed"
   OPEN=1
 }

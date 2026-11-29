@@ -21,7 +21,16 @@
 #                   manifest_fail: recording the install's manifest fails
 #   FAKE_NET        close_fail: closing the route fails; open: the route check fails;
 #                   open_refused: net.sh open refuses (subject data found); left_open: the
-#                   route is open until the first close (a run cut off in a window)
+#                   route is open until the first close (a run cut off in a window);
+#                   state_fail: net.sh state fails; state_odd: it prints neither state
+#   FAKE_GUEST      the guard never written (no rule set until the first close): fresh: a
+#                   guest just made, with neither user the rule set names until setup.sh
+#                   creates them, as every VM limactl create makes is; users: those users
+#                   exist. net.sh state answers as net.sh does: fresh while the users are
+#                   absent and no run's folder or private file is there, else open. As nft
+#                   does, close cannot load the rule set while the users are absent ("User
+#                   does not exist"), so a fresh guest's path that loads the rules fails
+#                   here as it does in a real VM
 #   FAKE_BUSY       yes: an earlier stage unit is active
 #   FAKE_LEFT       run_folder: an earlier run's folder is in /var/lib/mf/run (its own
 #                   cleanup failed); as appdata.py does, net.sh open refuses while any run's
@@ -107,6 +116,10 @@ if [[ ! -e $st/init ]]; then
   if [[ ${FAKE_LEFT:-} == run_folder ]]; then
     mkdir -p "$VMD/var/lib/mf/run/an-earlier-run"; echo "phase restore" > "$VMD/var/lib/mf/run/an-earlier-run/stdout"
   fi
+  case ${FAKE_GUEST:-} in
+    fresh) touch "$st/no-users" "$st/guard-unwritten" ;;
+    users) touch "$st/guard-unwritten" ;;
+  esac
 fi
 
 # A VM path in the fake VM's folder; also maps the paths inside a shell string.
@@ -288,7 +301,8 @@ case $1 in
     esac
     exit 0 ;;
   create | edit)
-    [[ $1 == create ]] && echo Stopped > "$st/vm-status"
+    # a VM just made: a fresh guest (FAKE_GUEST above)
+    [[ $1 == create ]] && echo Stopped > "$st/vm-status" && touch "$st/no-users" "$st/guard-unwritten"
     [[ $1 == edit && ${FAKE_LIMA:-} == edit_fail ]] && exit 1
     if [[ $* == *' | .memory = "12GiB"'* ]]; then echo 12884901888 > "$st/vm-memory"
     elif [[ $1 == create ]]; then echo 8589934592 > "$st/vm-memory"; fi
@@ -458,6 +472,7 @@ case $cmd in
       if [[ $2 == *setup.sh* ]]; then
         [[ ${FAKE_SETUP:-} != fail ]] || exit 1
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"
+        rm -f "$st/no-users"   # setup creates the application's user; its packages, postgres
       fi
       if [[ $2 =~ setup-cd\.sh\ ([0-9a-f]+) ]]; then   # stages C and D: the marker names its key
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-cd-${BASH_REMATCH[1]}"
@@ -481,7 +496,16 @@ case $cmd in
       exit 0
     fi
     case $2 in
-      state) if [[ ${FAKE_NET:-} == left_open && ! -e $st/closed ]]; then echo open; else echo closed; fi ;;
+      state)
+        case ${FAKE_NET:-} in state_fail) exit 1 ;; state_odd) echo unsure; exit 0 ;; esac
+        if [[ -e $st/closed ]]; then echo closed
+        elif [[ ${FAKE_NET:-} == left_open ]]; then echo open
+        elif [[ -e $st/guard-unwritten ]]; then
+          runs=("$VMD"/var/lib/mf/run/*)
+          if [[ -e $st/no-users && ! -e ${runs[0]} && -z $(ls -A "$VMD/data/private" 2>/dev/null) ]]; then
+            echo fresh
+          else echo open; fi
+        else echo closed; fi ;;
       open)
         [[ ${FAKE_NET:-} != open_refused ]] || { echo "appdata databases 1" >&2; exit 1; }
         for d in "$VMD"/var/lib/mf/run/*; do
@@ -489,6 +513,8 @@ case $cmd in
         done ;;
       close)
         [[ ${FAKE_NET:-} != close_fail ]] || exit 1
+        # nft: the rule set's meta skuid "mfapp" and "postgres" name users that must exist
+        [[ ! -e $st/no-users ]] || { echo "Error: User does not exist" >&2; exit 1; }
         touch "$st/closed"
         if [[ -n ${3:-} ]]; then   # the window's record, as record_window writes it
           mkdir -p "$(map "$3")"; : > "$(map "$3")/destinations.txt"; : > "$(map "$3")/lookups.txt"

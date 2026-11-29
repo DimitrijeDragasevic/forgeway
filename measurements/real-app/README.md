@@ -204,9 +204,15 @@ closed and `net.sh check` has passed. Every open names its run (`net.sh open run
 [install NAME]`), and only that run's own folder may be there, holding nothing but the
 records of its earlier windows (`window-setup`, `window-setup-b`, `window-setup-neon`,
 `window-setup-cd`, each exactly `destinations.txt` and `lookups.txt`, plain files); any other run's folder,
-which a cleanup that failed can leave, refuses. Before each window `run.sh` closes a
-route it finds open (a run cut off in a window), so that the check runs, and scrubs the
-VM; that scrub (`mf.py scrub RUN`) keeps the run's own folder and removes every other,
+which a cleanup that failed can leave, refuses. Before each window `run.sh` reads
+`net.sh state` and closes a route it finds open (a run cut off in a window), so that
+the check runs, and scrubs the VM. A guest the guard was never written in is left as
+it is only while it is fresh: no `/var/lib/mf/guard.sha256`, no `inet mfguard` table,
+neither `mfapp` nor `postgres` a user (`getent passwd`), no private file of a run, and
+nothing `appdata.py` finds. Nothing can run as those users there yet, and the guard's
+rule set, which names them, cannot load until setup has made them. A guest where only
+some of these hold is open and is closed first. A state that cannot be read or is none
+of closed, fresh and open stops the run, as a close that fails does; that scrub (`mf.py scrub RUN`) keeps the run's own folder and removes every other,
 and the cleanup's scrub, which names no run, removes them all. Every scrub also removes
 each install under `/data/app` that does not match its manifest, one without a manifest
 included, and keeps one that matches; it touches nothing else there, and prints only
@@ -1595,7 +1601,11 @@ outside one. Its scenarios:
   the earlier install is removed before the install window opens and its manifest is
   recorded after the window's record is kept; only `profile.json` and the source are
   in the VM during the install window; a route found open is closed before the next
-  open; a scrub failing before the setup, stage B setup or Neon setup window stops the
+  open; a fresh guest's first window opens with no close before it, while a guest
+  whose guard was never written but whose application user exists is closed first,
+  and a failing close there stops the run before the open and the setup; a fresh
+  guest's refused open stops the run before setup; a route state that fails or is
+  unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
   run before the route opens and before that setup runs; and a refused open and a
   manifest that cannot be recorded each stop the run;
 - interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,
