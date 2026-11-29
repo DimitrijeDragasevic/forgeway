@@ -1,0 +1,51 @@
+{
+ "apt_files": {
+  "/var/lib/apt/periodic/download-upgradeable-stamp": "0 2026-11-28 03:18:28.960000011 +0000",
+  "/var/lib/apt/periodic/update-stamp": "0 2026-11-28 03:18:25.290000009 +0000",
+  "/var/lib/apt/periodic/update-success-stamp": "0 2026-11-28 03:18:23.030000008 +0000",
+  "/var/log/apt/history.log": "5694 2026-11-26 06:42:24.868000042 +0000",
+  "/var/log/apt/term.log": "28672 2026-11-26 06:42:25.021000042 +0000",
+  "/var/log/dpkg.log": "49528 2026-11-28 14:06:39.058000017 +0000",
+  "/var/log/unattended-upgrades/unattended-upgrades-dpkg.log": "26211 2026-11-26 06:42:25.021000042 +0000",
+  "/var/log/unattended-upgrades/unattended-upgrades.log": "1984 2026-11-28 03:18:25.396000009 +0000"
+ },
+ "boot_id": "1bd4539d-b49b-4132-bda7-ceb7432de7ac",
+ "containers": {},
+ "dpkg_status_sha256": "c0833f511a2fa54188f6ca02f3ff02d13be2770a0509656b274548d96e738970",
+ "pkg_procs": [],
+ "postgres": {},
+ "snaps": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+ "time": 1795920573,
+ "units": {
+  "apt-daily-upgrade.service": {
+   "ActiveEnterTimestamp": "",
+   "ActiveState": "inactive",
+   "InvocationID": ""
+  },
+  "apt-daily.service": {
+   "ActiveEnterTimestamp": "",
+   "ActiveState": "inactive",
+   "InvocationID": ""
+  },
+  "containerd.service": {
+   "ActiveEnterTimestamp": "@1795874766",
+   "ActiveState": "active",
+   "InvocationID": "19dbce7a9dd946959642c1c7cdb56060"
+  },
+  "docker.service": {
+   "ActiveEnterTimestamp": "@1795874766",
+   "ActiveState": "active",
+   "InvocationID": "8b7f9983ab514146a0810ab4344adc87"
+  },
+  "postgresql.service": {
+   "ActiveEnterTimestamp": "",
+   "ActiveState": "inactive",
+   "InvocationID": ""
+  },
+  "systemd-journald.service": {
+   "ActiveEnterTimestamp": "@1795874764",
+   "ActiveState": "active",
+   "InvocationID": "5d54511f87fc4bfa8765f1e4e6dccf62"
+  }
+ }
+}

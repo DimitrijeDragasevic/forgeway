@@ -1,0 +1,55 @@
+subject: pgbench-1gb
+start: 2026-11-28 15:06:40 +0100
+end: 2026-11-28 20:17:59 +0100
+commit: e9a16584ae5c2402f5b7be4c1704b87a50e5e3bd
+uncommitted changes in measurements/database-fork: 0
+source hash (sha256 over sha256 of every synced guest file): b7b7a78bc4a949956decd2476e83a41709ee22093dadd811c94434d2c56b3577
+guest command: bench.py pgbench:pgbench-1gb
+host: macOS 26.6.2, Apple M4 Max, limactl version 2.3.0
+power source at start: AC Power; -InternalBattery-0	100%; charged; 0:00 remaining present: true
+power source at end: AC Power; -InternalBattery-0	100%; charged; 0:00 remaining present: true
+power source sampled with each machine sample (vm-samples.txt): AC Power throughout
+Lima plain mode (no guest agent to step the guest clock): true
+limactl list at start:
+  gm-bench Stopped cpus=4 memory=6442450944
+  gm-bench-2 Stopped cpus=4 memory=6442450944
+  mf-browser-animation Stopped cpus=4 memory=4294967296
+  mf-browser-determinism Stopped cpus=4 memory=4294967296
+  mf-compute-fork Stopped cpus=4 memory=4294967296
+  mf-database-fork Running cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped cpus=4 memory=4294967296
+  mf-real-app Stopped cpus=4 memory=8589934592
+  mf-real-app-b Stopped cpus=4 memory=12884901888
+  mf-real-app-cd Stopped cpus=4 memory=8589934592
+  mf-record-replay Stopped cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped cpus=4 memory=4294967296
+  mf-restore-load Stopped cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped cpus=4 memory=1073741824
+  mf-restore-load-2 Stopped cpus=4 memory=1073741824
+  mf-restore-load-3 Stopped cpus=4 memory=1073741824
+  mf-restore-network Stopped cpus=4 memory=4294967296
+limactl list at end:
+  gm-bench Stopped cpus=4 memory=6442450944
+  gm-bench-2 Stopped cpus=4 memory=6442450944
+  mf-browser-animation Stopped cpus=4 memory=4294967296
+  mf-browser-determinism Stopped cpus=4 memory=4294967296
+  mf-compute-fork Stopped cpus=4 memory=4294967296
+  mf-database-fork Running cpus=4 memory=4294967296
+  mf-fork-filesystems Stopped cpus=4 memory=4294967296
+  mf-real-app Stopped cpus=4 memory=8589934592
+  mf-real-app-b Stopped cpus=4 memory=12884901888
+  mf-real-app-cd Stopped cpus=4 memory=8589934592
+  mf-record-replay Stopped cpus=4 memory=4294967296
+  mf-replay-concurrency Stopped cpus=4 memory=4294967296
+  mf-restore-load Stopped cpus=4 memory=4294967296
+  mf-restore-load-1 Stopped cpus=4 memory=1073741824
+  mf-restore-load-2 Stopped cpus=4 memory=1073741824
+  mf-restore-load-3 Stopped cpus=4 memory=1073741824
+  mf-restore-network Stopped cpus=4 memory=4294967296
+other mf-* machines running, sampled about every 30 s and at the end (600 samples, vm-samples.txt): none
+sleep log (pmset -g log): read 301 time(s) during and after the run; no Sleep entry between start and end
+guest clock steps recorded in the guest during the run (clock-steps.csv): 0
+kernel oom-kills in the guest during the run (raw.csv, oom_kills; each one is a note in checks.txt): 0
+copy out of the VM: every file arrived with the hash the guest computed
+guest system between start and end (sysguard.py; sys-start.json, sys-end.json): unchanged (boot id, dpkg status hash, systemd units, apt and dpkg logs and stamps, snaps, no apt service journal line), no apt or dpkg process at either end
+guest exit status: 0

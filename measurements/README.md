@@ -11,7 +11,7 @@ Results of the measurement slices of [the plan](../docs/plans/fork-replay-measur
 | [real-app stage B](#real-app-stage-b-fork-of-the-running-application) | merged |
 | [real-app stage C](#real-app-stage-c-record-and-replay) | merged |
 | [real-app stage D](#real-app-stage-d-pages-in-the-browser-modes) | merged |
-| database-fork | not yet merged |
+| [database-fork](database-fork/README.md) | merged; results in its README |
 | [browser-animation](browser-animation/README.md) | merged; one full run (2026-11-27); the commit question is unanswered |
 | [restore-network](restore-network/README.md) | merged; results in its README |
 | [replay-concurrency](replay-concurrency/README.md) | merged; results in its README |

@@ -1,0 +1,106 @@
+# Origin: github.com/neondatabase/neon, docker-compose/docker-compose.yml at commit 59e393aef35f (Apache-2.0, see LICENSE and NOTICE in this directory).
+# Changed for this measurement:
+# - MinIO and its bucket job are removed; the pageserver uses its local-directory remote storage (pageserver.toml),
+#   because the MinIO images named upstream can no longer be pulled (README.md has the commands).
+# - Images are pinned by digest instead of the :latest tag; the compute build has no arguments (Dockerfile).
+# - Pageserver and safekeeper data are bind mounts on the btrfs data disk (/mnt/data/neon) instead of
+#   container-internal storage, so their allocated bytes can be read; the safekeepers publish their HTTP port.
+services:
+  pageserver:
+    restart: always
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
+    ports:
+      - 9898:9898 # http endpoints
+    volumes:
+      - /mnt/data/neon/pageserver:/data/.neon/
+    depends_on:
+      - storage_broker
+
+  safekeeper1:
+    restart: always
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
+    environment:
+      - SAFEKEEPER_ADVERTISE_URL=safekeeper1:5454
+      - SAFEKEEPER_ID=1
+      - BROKER_ENDPOINT=http://storage_broker:50051
+    ports:
+      - 7671:7676 # http endpoints (timeline deletion)
+    volumes:
+      - /mnt/data/neon/sk1:/data
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+    command:
+      - "safekeeper --listen-pg=$$SAFEKEEPER_ADVERTISE_URL --listen-http='0.0.0.0:7676' --id=$$SAFEKEEPER_ID --broker-endpoint=$$BROKER_ENDPOINT -D /data"
+    depends_on:
+      - storage_broker
+
+  safekeeper2:
+    restart: always
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
+    environment:
+      - SAFEKEEPER_ADVERTISE_URL=safekeeper2:5454
+      - SAFEKEEPER_ID=2
+      - BROKER_ENDPOINT=http://storage_broker:50051
+    ports:
+      - 7672:7676 # http endpoints (timeline deletion)
+    volumes:
+      - /mnt/data/neon/sk2:/data
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+    command:
+      - "safekeeper --listen-pg=$$SAFEKEEPER_ADVERTISE_URL --listen-http='0.0.0.0:7676' --id=$$SAFEKEEPER_ID --broker-endpoint=$$BROKER_ENDPOINT -D /data"
+    depends_on:
+      - storage_broker
+
+  safekeeper3:
+    restart: always
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
+    environment:
+      - SAFEKEEPER_ADVERTISE_URL=safekeeper3:5454
+      - SAFEKEEPER_ID=3
+      - BROKER_ENDPOINT=http://storage_broker:50051
+    ports:
+      - 7673:7676 # http endpoints (timeline deletion)
+    volumes:
+      - /mnt/data/neon/sk3:/data
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+    command:
+      - "safekeeper --listen-pg=$$SAFEKEEPER_ADVERTISE_URL --listen-http='0.0.0.0:7676' --id=$$SAFEKEEPER_ID --broker-endpoint=$$BROKER_ENDPOINT -D /data"
+    depends_on:
+      - storage_broker
+
+  storage_broker:
+    restart: always
+    image: ghcr.io/neondatabase/neon@sha256:7a4f124917bb929964b2d696d710f19584f80bb9bd51b2af4a6e2425434c761f
+    ports:
+      - 50051:50051
+    command:
+      - "storage_broker"
+      - "--listen-addr=0.0.0.0:50051"
+
+  compute1:
+    restart: always
+    build:
+      context: ./compute_wrapper/
+    image: built-compute
+    environment:
+      - PG_VERSION=${PG_VERSION:-16}
+      - TENANT_ID=${TENANT_ID:-}
+      - TIMELINE_ID=${TIMELINE_ID:-}
+    volumes:
+      - ./compute_wrapper/var/db/postgres/configs/:/var/db/postgres/configs/
+      - ./compute_wrapper/shell/:/shell/
+    ports:
+      - 55433:55433 # pg protocol handler
+      - 3080:3080 # http endpoints
+    entrypoint:
+      - "/shell/compute.sh"
+    depends_on:
+      - safekeeper1
+      - safekeeper2
+      - safekeeper3
+      - pageserver

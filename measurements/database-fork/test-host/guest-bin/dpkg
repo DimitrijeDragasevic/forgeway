@@ -1,0 +1,7 @@
+#!/bin/bash
+# Stand-in for dpkg in the guest: --audit prints MF_STUB_DPKG_AUDIT on stdout (nothing by default, as on a clean
+# system) and MF_STUB_DPKG_AUDIT_STDERR on stderr, and exits MF_STUB_DPKG_AUDIT_RC (0 by default).
+[ "${1:-}" = --audit ] || exit 0
+[ -n "${MF_STUB_DPKG_AUDIT:-}" ] && echo "$MF_STUB_DPKG_AUDIT"
+[ -n "${MF_STUB_DPKG_AUDIT_STDERR:-}" ] && echo "$MF_STUB_DPKG_AUDIT_STDERR" >&2
+exit "${MF_STUB_DPKG_AUDIT_RC:-0}"

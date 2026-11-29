@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stand-in for setsid (Linux only) in the stand-in guest.
+exec "$@"

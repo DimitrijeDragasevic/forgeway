@@ -1,0 +1,14 @@
+# Origin: github.com/neondatabase/neon, docker-compose/pageserver_config/pageserver.toml at commit 59e393aef35f (Apache-2.0, see LICENSE and NOTICE in this directory).
+# Changed for this measurement: remote_storage is a local directory instead of the MinIO bucket, and
+# tenant_config.checkpoint_timeout is 1s, so an idle timeline's in-memory layer is flushed and uploaded within seconds.
+broker_endpoint='http://storage_broker:50051'
+pg_distrib_dir='/usr/local/'
+listen_pg_addr='0.0.0.0:6400'
+listen_http_addr='0.0.0.0:9898'
+remote_storage={ local_path = '/data/.neon/remote_storage' }
+control_plane_api='http://0.0.0.0:6666' # No storage controller in docker compose, specify a junk address
+control_plane_emergency_mode=true
+virtual_file_io_mode="buffered" # the CI runners where we run the docker compose tests have slow disks
+
+[tenant_config]
+checkpoint_timeout = "1s"
