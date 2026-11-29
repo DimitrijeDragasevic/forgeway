@@ -58,6 +58,50 @@ impl std::fmt::Debug for WorkerConfig {
     }
 }
 
+impl WorkerConfig {
+    /// Attaches a custom PEM root certificate (or CA bundle) for outbound `https://`
+    /// connections to a self-hosted or VPC-private `ControlPlaneServer` while preserving
+    /// 100% struct-literal compatibility on [`WorkerConfig`].
+    pub fn with_root_certificate_pem(self, cert_pem: &[u8]) -> WorkerConfigWithTls {
+        WorkerConfigWithTls {
+            config: self,
+            root_certs_pem: vec![cert_pem.to_vec()],
+        }
+    }
+}
+
+/// [`WorkerConfig`] paired with one or more custom `rustls` root CA certificates.
+#[derive(Clone, Debug)]
+pub struct WorkerConfigWithTls {
+    pub config: WorkerConfig,
+    pub root_certs_pem: Vec<Vec<u8>>,
+}
+
+impl WorkerConfigWithTls {
+    /// Appends an additional PEM-encoded root CA certificate.
+    pub fn with_root_certificate_pem(mut self, cert_pem: &[u8]) -> Self {
+        self.root_certs_pem.push(cert_pem.to_vec());
+        self
+    }
+}
+
+impl From<WorkerConfig> for WorkerConfigWithTls {
+    fn from(config: WorkerConfig) -> Self {
+        Self {
+            config,
+            root_certs_pem: Vec::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for WorkerConfigWithTls {
+    type Target = WorkerConfig;
+
+    fn deref(&self) -> &Self::Target {
+        &self.config
+    }
+}
+
 /// Optional execution inputs embedded inside `ControlJob.payload_json`.
 ///
 /// All fields default to `None` so raw GitHub App webhook payloads (`pull_request`,
@@ -106,10 +150,12 @@ impl ClusterAgentWorker {
     /// Initializes a [`ClusterAgentWorker`] pinned to `cfg.pinned_control_plane_pubkey_hex`,
     /// preparing `<work_root>/forks` for isolated CoW execution.
     pub fn new(
-        cfg: WorkerConfig,
+        cfg: impl Into<WorkerConfigWithTls>,
         signer: ReceiptSigner,
         state_store: Arc<StateStore>,
     ) -> Result<Self, WorkerError> {
+        let tls_cfg: WorkerConfigWithTls = cfg.into();
+        let cfg = tls_cfg.config;
         if cfg.worker_id.trim().is_empty() {
             return Err(WorkerError::InvalidConfig(
                 "worker_id must not be empty".to_string(),
@@ -118,7 +164,11 @@ impl ClusterAgentWorker {
 
         validate_ed25519_pubkey_hex(&cfg.pinned_control_plane_pubkey_hex)?;
 
-        let client = ControlPlaneClient::new(&cfg.control_plane_origin, &cfg.agent_bearer_token)?;
+        let mut client =
+            ControlPlaneClient::new(&cfg.control_plane_origin, &cfg.agent_bearer_token)?;
+        for cert_pem in &tls_cfg.root_certs_pem {
+            client = client.with_root_certificate_pem(cert_pem)?;
+        }
         let forks_root = cfg.work_root.join("forks");
         fs::create_dir_all(&forks_root)?;
         let fork_manager = ForkManager::new(cfg.work_root.join("fork-meta"))?;
@@ -131,6 +181,13 @@ impl ClusterAgentWorker {
             fork_manager,
             forks_root,
         })
+    }
+
+    /// Attaches an additional PEM-encoded root CA certificate to this worker's
+    /// outbound [`ControlPlaneClient`].
+    pub fn with_root_certificate_pem(mut self, cert_pem: &[u8]) -> Result<Self, WorkerError> {
+        self.client = self.client.with_root_certificate_pem(cert_pem)?;
+        Ok(self)
     }
 
     /// Borrows the worker's [`WorkerConfig`].
