@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import re
 import types
 
 sys.modules["psycopg"] = types.ModuleType("psycopg")
@@ -778,7 +779,7 @@ report("the summary prints the during-fork ratio beside the no-fork ratio",
        "| 4 btrfs snapshot | 0.5 | 0.95 | 3 | 3 |" in out, out)
 report("the summary prints what an idle unit left in the source cluster, both parts, beside the write test's "
        "transactions, per method",
-       "| 1 pg_dump | pg_restore | 2 | 49,152 (40,960 to 57,344) | 4,096 (0 to 8,192) | 12,000 (10,000 to 14,000) "
+       "| 1 pg_dump \\| pg_restore | 2 | 49,152 (40,960 to 57,344) | 4,096 (0 to 8,192) | 12,000 (10,000 to 14,000) "
        "| 4.10 (4.10 to 4.10) |" in out and "| 4 btrfs snapshot | 1 | 49,152 | 73,728 | 12,000 | 4.10 |" in out
        and "| 5 Neon branch | 0 |" not in out, out)
 report("the summary lists an attempt stopped by an exception", "- dump loaded_repeated stopped: Stop: a reason" in out, out)
@@ -1194,6 +1195,43 @@ report("the summary shows excused stack restarts with their count and services, 
                             "- neon series_fan_running rep 2: 2 stack service restart(s) excused as part of the series' "
                             "memory limit (an oom-kill named the container): pageserver, safekeeper1"]
        and "stack" not in quiet, (stack_lines, quiet))
+
+# summarize.py: a `|` in a method label ("1 pg_dump | pg_restore") must not add a column to any table row of the whole summary
+def table_rows(text):
+    return [ln for ln in text.splitlines() if ln.startswith("|")]
+
+
+def columns(ln):
+    return len(re.split(r"(?<!\\)\|", ln)) - 2       # cells = unescaped pipes minus one
+
+
+pipe_dir = tempfile.mkdtemp()
+with open(f"{pipe_dir}/raw.csv", "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=C.Rec.FIELDS)
+    w.writeheader()
+    w.writerows([row(m, "idle_ckpt", 1, "time_to_answer_ms", 5) for m in ("dump", "snap")]
+                + [row(m, "loaded", 1, "src_tps_window", 90) for m in ("dump", "snap")]
+                + [row(m, "loaded", 1, "src_tps_ref", 100) for m in ("dump", "snap")])
+pipe_out, sys.argv = io.StringIO(), ["summarize.py", pipe_dir]
+try:
+    with contextlib.redirect_stdout(pipe_out):
+        summarize.main()
+    trows = table_rows(pipe_out.getvalue())
+    dump_rows = [ln for ln in trows if "pg_dump" in ln]
+    # each table's rows have as many cells as its header (the line before the |---| separator)
+    width, bad = None, []
+    for i, ln in enumerate(trows):
+        if set(ln) <= set("|-"):
+            width = columns(trows[i - 1])
+        elif i + 1 < len(trows) and set(trows[i + 1]) <= set("|-"):
+            continue                                  # a header: the next line is its separator
+        elif width is not None and columns(ln) != width:
+            bad.append(ln)
+    pipe_detail = (len(dump_rows), bad)
+    pipe_ok = len(dump_rows) >= 2 and not bad and all("pg_dump \\| pg_restore" in ln for ln in dump_rows)
+except Exception as ex:
+    pipe_ok, pipe_detail = False, f"raised {type(ex).__name__}: {ex}"
+report("summarize: a pipe in a method label is escaped, so every table row keeps its header's column count", pipe_ok, pipe_detail)
 
 # Bench on an empty data disk (clean_data_disk leaves nothing on it): it makes the subject's base folder, the parent
 # that `btrfs subvolume create` needs for the golden copy. HOME points at a temporary folder, so that the logs folder

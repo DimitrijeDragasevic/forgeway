@@ -106,12 +106,12 @@ bench_alive() { # 0 when a bench.py runs in the guest, 1 when none does, 2 when 
 }
 stop_bench() { # INT (bench.py's cleanup runs), then TERM, then KILL, each followed by a wait for bench.py to exit;
   # 0 once none runs, 1 when one still runs (or that could not be read) after KILL
-  local sig n i
+  local sig n
   for sig in INT:24 TERM:6 KILL:3; do
     bench_alive; [ $? = 1 ] && return 0
     sh_vm pkill -"${sig%:*}" -f 'mf/bench\.py' < /dev/null >/dev/null 2>&1
     n=${sig#*:}
-    for i in $(seq "$n"); do sleep "$STOP_POLL_S"; bench_alive; [ $? = 1 ] && return 0; done
+    for _ in $(seq "$n"); do sleep "$STOP_POLL_S"; bench_alive; [ $? = 1 ] && return 0; done
   done
   return 1
 }
@@ -243,6 +243,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   START=$(date '+%Y-%m-%d %H:%M:%S'); START_Z=$(date +%z); START_S=$(date +%s)   # local time and its UTC offset
   POWER_START="$(power_source); $(power_line)"; LIST_START=$(vm_list)
   NOT_ALONE=; LIST_FAILED=0; NOT_MAINS=; NEXT_SAMPLE=0
+  # shellcheck disable=SC2088  # the tilde stays quoted: the guest's shell expands it, not this one
   ARGS=(python3 "~/mf/bench.py" "~/mf-out/$NAME" "$SPEC")
   [ $QUICK = 1 ] && ARGS+=(--quick)
   [ $NONEON = 1 ] && ARGS+=(--no-neon)
@@ -263,7 +264,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   printf 'rm -rf ~/mf-out/%s; mkdir -p ~/mf-out/%s\n(%s > ~/mf-out/%s/run.log 2>&1; echo $? > ~/mf-out/%s.status) </dev/null >/dev/null 2>&1 &\n' \
     "$NAME" "$NAME" "$CMD" "$NAME" "$NAME" | sh_vm bash -c 'rm -f ~/mf-out/'"$NAME"'.status; cat > ~/mf-launch.sh || exit 1; nohup setsid bash ~/mf-launch.sh >/dev/null 2>&1 &' ||
     { echo "could not start the guest run" >&2; rm -f "$SAMPLES"; RC=1; break; }
-  for i in $(seq 12); do sh_vm test -e "mf-out/$NAME/run.log" && break; sleep 5; done
+  for _ in $(seq 12); do sh_vm test -e "mf-out/$NAME/run.log" && break; sleep 5; done
   sh_vm test -e "mf-out/$NAME/run.log" || { echo "the guest run did not start" >&2; rm -f "$SAMPLES"; RC=1; break; }
   echo "running in $VM; follow with: limactl shell $VM -- tail -f mf-out/$NAME/run.log"
   GUEST_RC=; SLEPT=; READS=0; READ_FAIL=0; LAST=; NEXT_READ=0
@@ -286,7 +287,7 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   # bench.py must have exited before the guest system is recorded at the end (the next subject checks it again)
   BENCH_LEFT=
   if stop_bench; then
-    for i in $(seq 12); do sh_vm test -f "mf-out/$NAME.status" && break; sleep "$STOP_POLL_S"; done
+    for _ in $(seq 12); do sh_vm test -f "mf-out/$NAME.status" && break; sleep "$STOP_POLL_S"; done
   else BENCH_LEFT="a benchmark process still ran in the guest after INT, TERM and KILL, or that could not be read"; fi
   END="$(date '+%Y-%m-%d %H:%M:%S %z')"
   # the guest system at the end; both snapshots go into the results (sys-start.json, sys-end.json)
@@ -360,8 +361,8 @@ for entry in ${SUBJECTS[@]+"${SUBJECTS[@]}"}; do
   BID=$(pmset -g batt | sed -n 's/.*(id=\([0-9]*\)).*/\1/p')
   [ -n "$BID" ] && LC_ALL=C grep -rqaF -- "id=$BID" "$STAGE" && WHY="${WHY:+$WHY; }a result file contains the battery id"
   if [ -z "$WHY" ]; then
-    rm -rf "$RESULTS/$NAME.new"; mv "$STAGE" "$RESULTS/$NAME.new"
-    rm -rf "$RESULTS/$NAME"; mv "$RESULTS/$NAME.new" "$RESULTS/$NAME"; chmod 755 "$RESULTS/$NAME"
+    rm -rf "${RESULTS:?}/$NAME.new"; mv "$STAGE" "$RESULTS/$NAME.new"
+    rm -rf "${RESULTS:?}/$NAME"; mv "$RESULTS/$NAME.new" "$RESULTS/$NAME"; chmod 755 "$RESULTS/$NAME"
     echo "accepted: $RESULTS/$NAME"
   else
     R="$REJECTED/$(date +%Y%m%d-%H%M%S)-$NAME"; mv "$STAGE" "$R"
