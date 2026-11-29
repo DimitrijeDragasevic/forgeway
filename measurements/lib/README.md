@@ -63,7 +63,7 @@ Each reason is a fixed identifier with at most a unit name, a path under `/var` 
 
 **Offline tests.** `guest-quiet-standins/` holds stand-ins for the guest's `systemctl`, `journalctl` and `dpkg`. With them first on `PATH` and `MF_GUEST_QUIET_ROOT` naming a scratch folder that stands for the guest's `/`, the helper runs on the host. `standin.py make-guest` makes that folder, and `standin.py change KIND` changes its package state mid-run, as an upgrade would (see `standin.py`). Each slice's simulation of its `run.sh` uses them to prove three things: a run on a guest that changed is refused, a run on an unchanged guest passes, and the mask comes before the measurement.
 
-**The class guard** (`test-guest-quiet-guard.py`) fails when a `measurements/<slice>/` whose code creates or starts a Lima VM does not source `guest-quiet.sh` and call `gq_run quiet`, `gq_run start` and `gq_run end`. database-fork (`guest/sysguard.py`) and replay-concurrency's mask (`vm/provision.sh`) predate the helper and are held to their own calls, which the guard names.
+**The class guard** (`test-guest-quiet-guard.py`) fails when a `measurements/<slice>/` whose code creates or starts a Lima VM does not source `guest-quiet.sh` and call `gq_run quiet`, `gq_run start` and `gq_run end`. database-fork (`guest/sysguard.py`), replay-concurrency's mask (`vm/provision.sh`) and real-app's mask (`guest/aptquiet.py quiet`) predate the helper and are held to their own calls, which the guard names.
 
 **What it does not cover:**
 

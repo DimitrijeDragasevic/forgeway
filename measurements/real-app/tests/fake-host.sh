@@ -69,6 +69,10 @@
 #   FAKE_APT        guest/aptquiet.py: quiet_fail (quiet fails, apt_busy), busy_start (an
 #                   upgrade runs at the stage's start), or the guard after the stage:
 #                   rebooted, packages, postgres (the start's postmaster gone), unreadable
+#   FAKE_GQ         ../lib/guest-quiet.py, run for real against its stand-in guest:
+#                   unmasked (aptquiet.py quiet leaves the units unmasked), or a change
+#                   the stage makes to the guest (dpkg, history, unattended, stamp,
+#                   journal or invocation; ../lib/guest-quiet-standins/standin.py change)
 #
 # Left in FAKE/state for the test: profile-at-install and profile-at-stage, the profile
 # folder's entries when the install unit and the stage unit start.
@@ -107,6 +111,13 @@ fi
 # A VM path in the fake VM's folder; also maps the paths inside a shell string.
 map() { local s=$1 p; for p in /data /opt/mf /var/lib/mf /var/log; do s=${s//$p/$VMD$p}; done; printf '%s' "$s"; }
 power() { if [[ -e $st/power-battery ]]; then echo battery; else echo "${FAKE_POWER:-ac}"; fi; }
+# The shared helper's stand-in guest in the fake VM's folder, its units not masked until
+# aptquiet.py quiet masks them; its systemctl, journalctl and dpkg first on PATH.
+gq_env() {
+  local s=$FAKE_SLICE/../lib/guest-quiet-standins
+  export MF_GUEST_QUIET_ROOT=$VMD/guest-quiet PATH="$s:$PATH"
+  [[ -d $MF_GUEST_QUIET_ROOT ]] || python3 -I "$s/standin.py" make-guest
+}
 status() { cat "$st/vm-status" 2>/dev/null; }
 
 case $me in
@@ -293,6 +304,10 @@ stage() {
     echo 'done' > "$priv.bulk/node-discover.log"; echo '[]' > "$priv.bulk/pages.json"; echo 'ready' > "$priv.bulk/postgres.log"
   fi
   date '+%Y-%m-%d %H:%M:%S' > "$st/stage-time"
+  case ${FAKE_GQ:-} in
+    ''|unmasked) ;;
+    *) (gq_env; python3 -I "$FAKE_SLICE/../lib/guest-quiet-standins/standin.py" change "$FAKE_GQ") ;;
+  esac
   [[ ${FAKE_POWER_END:-} != battery ]] || touch "$st/power-battery"
   echo "PASS run_completed mode=$mode" > "$out/checks.txt"
   echo "Stage $letter, $mode run: every check passed." > "$out/summary.md"
@@ -348,6 +363,13 @@ case $cmd in
     [[ $1 == -c ]] || exit 97
     sh -c "$(map "$2")" ;;
   python3)
+    # ../lib/guest-quiet.py on standard input: run for real against the shared helper's
+    # stand-in guest (../lib/guest-quiet-standins) in the fake VM's folder; aptquiet.py
+    # quiet below masks its units, as the real one does.
+    if [[ $1 == -I && $2 == -B && $3 == - ]]; then
+      gq_env
+      exec python3 "$@"
+    fi
     if [[ $2 == */aptquiet.py ]]; then
       # quiet: masked and quiet, or (FAKE_APT=quiet_fail) an upgrade that outlasts the
       # wait. guard: the guest's state; before the stage ran, an upgrade running
@@ -356,6 +378,10 @@ case $cmd in
       if [[ $3 == quiet ]]; then
         echo "upgrades: units masked 3 of 3, waited 0 s, dpkg finished 0"
         [[ ${FAKE_APT:-} != quiet_fail ]] || { echo apt_busy; exit 1; }
+        if [[ ${FAKE_GQ:-} != unmasked ]]; then
+          gq_env
+          systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service > /dev/null || exit 1
+        fi
         exit 0
       fi
       [[ $3 == guard ]] || { echo "fake-host: aptquiet.py $3 is not handled" >&2; exit 97; }

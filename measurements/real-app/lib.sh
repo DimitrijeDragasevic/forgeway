@@ -220,7 +220,8 @@ guard_reasons() {
 # NAMES_CHANGED (1 when a run of the sample wrote names lists other than leak-names.txt's),
 # CENSUS (stage B's census samples, ../lib/vm-census.sh; empty for the other stages,
 # which take none), GUARD_START and GUARD_END (the guest's state at the stage's start and
-# end, guard_reasons; unset, no guard is judged).
+# end, guard_reasons; unset, no guard is judged), GQ (../lib/guest-quiet.sh's reasons at
+# the stage's end; empty when the guest's package state did not change).
 reject_reasons() {
   [[ $STAGE_RC == 0 ]] || echo stage_failed
   [[ $LEAK_RC == 0 ]] || echo leak_check_failed
@@ -230,6 +231,7 @@ reject_reasons() {
   [[ $POWER_END == ac ]] || echo not_on_ac_power
   [[ -z $FAULT ]] || echo fault_injected
   [[ -z ${GUARD_START:-} ]] || guard_reasons "$GUARD_START" "${GUARD_END:-}"
+  [[ -z ${GQ:-} ]] || echo guest_package_state_changed
   if [[ $MODE == full ]]; then
     local j
     j=$(judge_samples "$SAMPLES" "$VM")

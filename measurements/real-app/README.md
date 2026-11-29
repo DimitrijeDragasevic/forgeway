@@ -300,6 +300,16 @@ start: `guest/setup.sh` leaves the system's PostgreSQL service disabled with no
 cluster, and each stage starts and stops its databases itself. An upgrade that
 restarted one of those would change dpkg's status, which `packages_changed` catches.
 
+Beside that guard, every stage takes the shared helper's snapshot
+(`../lib/guest-quiet.sh`, described in [`../lib/README.md`](../lib/README.md)) right
+after the guard's first read, and compares it right after the stage ends: dpkg's
+status, apt's, dpkg's and unattended-upgrades' logs, apt's periodic stamps and the runs
+of `apt-daily.service` and `apt-daily-upgrade.service`. A guest that is not quiet at the
+start (a unit not masked, a package job running) runs no stage. A state that changed or
+could not be read rejects the run, quick or full, as `guest_package_state_changed`.
+`host.txt` says whether the guest's packages changed, in words of the vocabulary; the
+helper's record line with its reasons is `guest-quiet.txt` in the run's private folder.
+
 Stage B's microVMs need neither: their root filesystem is a copy of the VM's, but
 their first process is `/sbin/mf-fc-boot`, which runs `fc-init.sh` from the
 configuration drive (see [Firecracker](#firecracker)), not systemd, so no timer or
@@ -851,7 +861,9 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
   start and end, a hash over this directory's tracked files except `results/` and
   this README, one over the profile's files, power at both ends, the host's 1, 5 and
   15 minute load averages at both ends (`sysctl vm.loadavg`, or `unreadable`), sleep entries, and
-  the machine samples (this slice's machines by name, others as a count); for stages
+  the machine samples (this slice's machines by name, others as a count), whether the
+  guest changed from the stage's start to its end ([Ubuntu's own
+  upgrades](#ubuntus-own-upgrades)); for stages
   C and D also the stage and hashes over slice 3's tools and slice 4's harness as
   copied into the VM; for stage B also the census helper's SHA-256 and its report on
   the host's virtual machines;
@@ -869,6 +881,8 @@ the word's length.
 ### Stage A, real profile
 
 One full run, at commit 4dd3a35, on 2026-11-25 from 19:34 to 20:17 host local time.
+It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
+package logs from it were not read afterwards, so there is no evidence either way.
 The host was on mains power throughout, with no sleep entries, and no other
 machine ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 232 checks pass. Figures are medians, with the
 minimum to maximum and the number of repetitions; `results/real/full/summary.md`
@@ -913,6 +927,8 @@ destinations.
 ### Stage C, real profile
 
 One full run, at commit 8ff80af, on 2026-11-26 from 08:32 to 09:23 host local time.
+It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
+package logs from it were not read afterwards, so there is no evidence either way.
 The host was on mains power throughout, with no sleep entries, and no other machine
 ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 444 checks pass. Figures are medians, with the minimum to
 maximum and the number of samples; `results/real/stage-c/full/summary.md` has every
@@ -965,6 +981,8 @@ each time 14 probes were blocked, 2 found no route, and none got through.
 ### Stage D, real profile
 
 One full run, at commit 811ef2c, on 2026-11-26 from 09:33 to 11:53 host local time.
+It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
+package logs from it were not read afterwards, so there is no evidence either way.
 The host was on mains power throughout, with no sleep entries, and no other machine
 ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 60 checks pass. `results/real/stage-d/full/summary.md` has
 every table.
@@ -1610,7 +1628,12 @@ outside one. Its scenarios:
   whether the guest changed; a failed mask (`apt_busy`) stops the run before any
   window opens, an upgrade running at the stage's start before the stage starts; a
   reboot, changed packages, a restarted postmaster and an unread state each reject
-  the run, a quick one included;
+  the run, a quick one included; against the shared helper's stand-in guest
+  (`../lib/guest-quiet-standins`), its snapshot is taken after the masking and before
+  the stage unit in stages A to D and compared after it, a guest whose units were not
+  masked runs no stage, and a package change under the stage (dpkg's status in a full
+  run of stage A, unattended-upgrades' log in a quick one, apt's history in stage C, an
+  apt job run in stage D) rejects the run (`guest_package_state_changed`);
 - the sample's names file: a run of the sample whose lists differ from it is
   rejected (`sample_names_changed`) and names the refresh command, and so is one
   whose file holds a line outside the four lists; a profile inside this directory
@@ -3072,6 +3095,9 @@ stage A reading no host memory and keeping 8 GiB.
 
 ## Not covered
 
+- The shared helper's snapshot and comparison are proved offline only against its
+  stand-in guest; they run for real only in the VM. A change to the guest made by
+  something other than apt and dpkg (a snap refresh, for example) is not seen.
 - Stages C and D make their fresh copies by stage A's restore path, not by stage B's
   forks.
 - Stage C's replays answer the application's clock and random reads through the

@@ -46,6 +46,10 @@ SLICE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(git -C "$SLICE" rev-parse --show-toplevel)
 # shellcheck source=lib.sh
 . "$SLICE/lib.sh"
+# The guest's package state from the stage's start to its end, beside guest/aptquiet.py's
+# guard (README.md, "Ubuntu's own upgrades").
+# shellcheck source=../lib/guest-quiet.sh
+. "$SLICE/../lib/guest-quiet.sh"
 MODE=full
 STAGE=a
 PROFILE=$SLICE/sample/profile
@@ -649,6 +653,11 @@ case $(awk '$1 == "apt" { print $2 }' "$GUARD_START") in
   '') die "reading the guest's state before the stage failed" ;;
   *) die "an upgrade is running in the VM at the stage's start (apt_running_at_start)" ;;
 esac
+# The shared helper's snapshot (../lib/guest-quiet.sh), kept in the guest: the units masked,
+# no package job running, dpkg's status, apt's, dpkg's and unattended-upgrades' logs, apt's
+# periodic stamps and the apt services' runs. A guest it finds not quiet runs no stage.
+GQ_ID=real-app-$RUN_NAME
+gq=$(gq_run start "$GQ_ID" -- vm sudo) || die "the guest is not quiet at the stage's start: $(paste -sd ' ' - <<<"$gq")"
 UNIT=mf-stage-$STAGE-$RUN_NAME
 if [[ $STAGE == b ]]; then
   # The stage's own faults go in through its environment; route_open is the harness's.
@@ -678,6 +687,8 @@ UNIT=''
 say "stage $STAGE_UC exited $STAGE_RC"
 vm sudo python3 -I /opt/mf/aptquiet.py guard > "$GUARD_END" 2>>"$PRIV/vm-stderr.log" || true
 GUARD=$(guard_reasons "$GUARD_START" "$GUARD_END")
+GQ=$(gq_run end "$GQ_ID" -- vm sudo) || true
+gq_record "$GQ" > "$PRIV/guest-quiet.txt"
 fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
 end_sampler "$SAMPLER"
@@ -722,6 +733,8 @@ LOAD_END=$(host_load)
     echo "VM memory: $VM_MEM; host memory at start (vm_stat): $((MEM_FREE / 1000000)) MB free, $((MEM_INACTIVE / 1000000)) MB inactive, $((MEM_SPEC / 1000000)) MB speculative; needed: $HOST_FLOOR"
   fi
   echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
+  # In the vocabulary; the helper's record line and reasons are in guest-quiet.txt.
+  echo "guest packages from the stage's start to its end (shared helper): $(if [[ -z $GQ ]]; then echo unchanged; else echo changed; fi)"
   echo "power: $POWER_START at start, $POWER_END at end"
   echo "host load averages (1, 5 and 15 minutes): $LOAD_START at start, $LOAD_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"
@@ -763,7 +776,7 @@ fi
 # ------------------------------------------------------------------ accept or reject
 reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
   SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT NAMES_CHANGED=$NAMES_CHANGED \
-  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END reject_reasons)
+  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END GQ=$GQ reject_reasons)
 DONE=1
 # After a real profile's run: the gate before every commit of the slice, with this
 # run's names lists; finish prints it as the run's last message.

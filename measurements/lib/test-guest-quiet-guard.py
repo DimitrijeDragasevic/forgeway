@@ -3,8 +3,8 @@
 Every measurements/<slice>/ whose files create or start a Lima VM (`limactl create` or `limactl start`, outside a
 comment) must mask Ubuntu's automatic package units before it measures and check the guest's package state between the
 measurement's start and its end. A slice does both through guest-quiet.sh: it sources it and calls `gq_run quiet`,
-`gq_run start` and `gq_run end`. Two slices that guarded themselves before the helper existed are held to their own
-calls instead (OWN). A slice that does neither fails here, and so does a slice that starts a VM in a file this scan
+`gq_run start` and `gq_run end`. Three slices that guarded themselves before the helper existed are held to their own
+calls instead (OWN), for the mask or for both. A slice that does neither fails here, and so does a slice that starts a VM in a file this scan
 reads but calls the helper nowhere. Results, rejected and superseded runs are records, not code, and are not read.
 
 The tests prove the scan catches the bad form on a scratch tree, then run it over the real slices."""
@@ -29,6 +29,10 @@ OWN = {
                       "check": [r"sysguard\.py snap", r"sysguard\.py compare"]},
     # vm/provision.sh masks the units analysis.py --upgrade-units names and fails unless each is masked.
     "replay-concurrency": {"mask": [r'systemctl mask "\$\{UNITS\[@\]\}"', r"analysis\.py --check-masked"]},
+    # run.sh runs guest/aptquiet.py quiet, which masks the units and fails unless each is masked, before any setup;
+    # its check is the shared start and end, beside aptquiet.py's own guard.
+    "real-app": {"mask": [r"aptquiet\.py quiet\b", r'command\(\["systemctl", "mask", \*UNITS\]\)',
+                          r'reasons\.append\("not_masked"\)']},
 }
 
 

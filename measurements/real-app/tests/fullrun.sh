@@ -33,6 +33,9 @@ echo stub > "$REPO/record-replay/src/go/main.go"; echo stub > "$REPO/record-repl
 echo stub > "$REPO/browser-determinism/harness/run.js"
 # Stage B runs the measurements lib's census helper from beside the slice.
 mkdir -p "$REPO/lib"; cp "$SRC/../lib/vm-census.sh" "$REPO/lib/vm-census.sh"
+# Every stage runs the shared guest-quiet helper from beside the slice; tests/fake-host.sh
+# runs it against its stand-in guest.
+cp -R "$SRC/../lib/guest-quiet.sh" "$SRC/../lib/guest-quiet.py" "$SRC/../lib/guest-quiet-standins" "$REPO/lib/"
 # Stage B's fc and fc_both copies, and the restore diagnostic, need the uffd handler: a
 # stand-in whose sha256 the fixture's commit records in place of the real one, and
 # another whose sha256 it does not.
@@ -736,12 +739,41 @@ result "$([[ $RC == 0 && $q -gt 0 && $q -lt $s && $s -lt $g && $g -lt $u && ${e:
   "apt-order: the upgrades are masked before the setup, and the guest's state is read before the stage unit and after it"
 result "$(grep -qx 'guest from the stage.s start to its end (boot, packages, database servers): unchanged' \
   "$PRIVATE/out/host.txt" && echo 1 || echo 0)" "apt-order: host.txt says the guest did not change"
+# The shared helper (../lib/guest-quiet.sh) runs for real against the stand-in guest:
+# its start snapshot after aptquiet.py's guard and before the stage unit, its comparison
+# right after the stage, its verdict in host.txt (in the vocabulary) and its record line
+# with the reasons in the private folder.
+gs=$(at_line apt-order 'python3 -I -B - start real-app-apt-order$')
+ge=$(at_line apt-order 'python3 -I -B - end real-app-apt-order$')
+result "$([[ $q -lt $g && $g -lt $gs && $gs -lt $u && $ge -gt $u ]] && echo 1 || echo 0)" \
+  "apt-order: the shared package-state snapshot is taken after the masking and before the stage unit, and compared after it"
+result "$(grep -qx "guest packages from the stage.s start to its end (shared helper): unchanged" "$PRIVATE/out/host.txt" \
+  && grep -qx "guest package state from the measurement.s start to its end (.*): unchanged" "$PRIVATE/guest-quiet.txt" \
+  && echo 1 || echo 0)" "apt-order: host.txt and the private guest-quiet.txt say the guest's package state did not change"
 rm -rf "$S/results/sample/full"
-for label in created stage-c stage-b-created; do
+for label in created stage-c stage-d stage-b-created; do
   result "$([[ $(grep -cE 'aptquiet\.py quiet$' "$WORK/fake/$label/calls.log") == 1 \
-    && $(grep -cE 'aptquiet\.py guard$' "$WORK/fake/$label/calls.log") == 2 ]] && echo 1 || echo 0)" \
-    "$label: the upgrades are masked once and the guest's state read twice"
+    && $(grep -cE 'aptquiet\.py guard$' "$WORK/fake/$label/calls.log") == 2 \
+    && $(grep -cE 'python3 -I -B - start real-app-' "$WORK/fake/$label/calls.log") == 1 \
+    && $(grep -cE 'python3 -I -B - end real-app-' "$WORK/fake/$label/calls.log") == 1 ]] && echo 1 || echo 0)" \
+    "$label: the upgrades are masked once, the guest's state read twice and its package state compared once"
 done
+# A guest whose units were not masked runs no stage; a package change under the stage
+# rejects the run, a full or a quick one, in stage A and in stages C and D.
+fullrun gq-unmasked FAKE_GQ=unmasked
+refused gq-unmasked "the guest is not quiet at the stage's start: not_masked apt-daily.timer not_masked apt-daily-upgrade.timer not_masked unattended-upgrades.service"
+result "$([[ $(at_line gq-unmasked 'unit=mf-stage-') == 0 ]] && echo 1 || echo 0)" "gq-unmasked: no stage runs"
+fullrun gq-dpkg FAKE_GQ=dpkg; rejected gq-dpkg guest_package_state_changed
+result "$(grep -qx "guest packages from the stage.s start to its end (shared helper): changed" "$PRIVATE/out/host.txt" \
+  && grep -qx "guest package state from the measurement.s start to its end (.*): changed or not read: packages_changed" \
+  "$PRIVATE/guest-quiet.txt" && echo 1 || echo 0)" "gq-dpkg: host.txt says the packages changed, and the private guest-quiet.txt names the change"
+fullrun gq-unattended-quick FAKE_GQ=unattended -- --quick; rejected gq-unattended-quick guest_package_state_changed
+fullrun gq-stage-c FAKE_GQ=history FAKE_VM_NAME=mf-real-app-cd FAKE_VM_DIR="$WORK/fake/stage-c/vm" -- --stage c --quick
+rejected gq-stage-c guest_package_state_changed
+fullrun gq-stage-d FAKE_GQ=invocation FAKE_VM_NAME=mf-real-app-cd FAKE_VM_DIR="$WORK/fake/stage-c/vm" -- --stage d --quick
+rejected gq-stage-d guest_package_state_changed
+result "$(grep -q "changed or not read: .*apt_job_ran apt-daily-upgrade.service" "$PRIVATE/guest-quiet.txt" \
+  && echo 1 || echo 0)" "gq-stage-d: the private guest-quiet.txt names the apt job that ran"
 fullrun apt-quiet-fail FAKE_APT=quiet_fail
 refused apt-quiet-fail "the VM's own upgrades are not quiet: apt_busy"
 result "$([[ $(at_line apt-quiet-fail 'net\.sh open') == 0 && $(at_line apt-quiet-fail 'unit=mf-') == 0 ]] && echo 1 || echo 0)" \
