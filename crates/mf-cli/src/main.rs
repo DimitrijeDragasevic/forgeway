@@ -60,8 +60,9 @@ use mf_runner::{
     RecordedWorkflowBundle, WorkflowRecordRequest,
 };
 use mf_telemetry::{
-    format_cli_alarm_banner, generate_service_observability, render_clickhouse_schema_sql,
-    write_observability_bundle, AlarmEngine, AlarmStore, AwsEmulatorServer, TelemetryGatewayServer,
+    evaluate_promql_instant, format_cli_alarm_banner, generate_service_observability,
+    render_clickhouse_schema_sql, write_observability_bundle, AlarmEngine, AlarmStore,
+    AwsEmulatorServer, ClickHouseClient, ClickHouseConfig, TelemetryGatewayServer,
 };
 use mf_ui::{
     render_snapshot_with_alarms_headless, run_tui_interactive, start_interactive_ui_server,
@@ -837,10 +838,20 @@ struct UpArgs {
 
 #[derive(Debug, Subcommand)]
 enum TelemetryCommands {
-    /// Start the HTTP/1.1 OTLP Telemetry Gateway (`/v1/traces`, `/v1/metrics`, `/v1/logs`, `/api/v1/query`).
+    /// Start the HTTP/1.1 OTLP (JSON, Protobuf, gRPC) & PromQL Telemetry Gateway, optionally forwarding to ClickHouse.
     Gateway {
         #[arg(long, default_value = "127.0.0.1:4318")]
         bind: SocketAddr,
+        #[arg(long)]
+        clickhouse_url: Option<String>,
+        #[arg(long, default_value = "makefast")]
+        clickhouse_db: String,
+        #[arg(long)]
+        clickhouse_user: Option<String>,
+        #[arg(long)]
+        clickhouse_password: Option<String>,
+        #[arg(long)]
+        clickhouse_ca_cert: Option<PathBuf>,
     },
     /// Generate zero-config Perses dashboards and SLO alert rules from `makefast.toml` & live spans.
     Generate {
@@ -859,6 +870,12 @@ enum TelemetryCommands {
         service: String,
         #[arg(long, default_value_t = 500)]
         window: usize,
+    },
+    /// Evaluate a full PromQL query (`rate`, `histogram_quantile`, `sum by`, etc.) against local telemetry.
+    Promql {
+        query: String,
+        #[arg(long)]
+        time_ms: Option<i64>,
     },
     /// Print the production ClickHouse `MergeTree` schema DDL for unified OTel storage.
     ClickhouseDdl,
@@ -2741,7 +2758,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
 
         Commands::Telemetry { action } => match *action {
-            TelemetryCommands::Gateway { bind } => {
+            TelemetryCommands::Gateway {
+                bind,
+                clickhouse_url,
+                clickhouse_db,
+                clickhouse_user,
+                clickhouse_password,
+                clickhouse_ca_cert,
+            } => {
                 let engine = MakefastEngine::open_or_default(&cli.root)?;
                 let discovered = engine.telemetry_store().discovered_services()?;
                 let obs = generate_service_observability(engine.config(), &discovered, 0.99, 250.0);
@@ -2749,10 +2773,27 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     Arc::clone(engine.alarm_store()),
                     obs.alert_rules,
                 ));
-                let gw = Arc::new(TelemetryGatewayServer::with_alarm_engine(
+                let mut gw = TelemetryGatewayServer::with_alarm_engine(
                     Arc::clone(engine.telemetry_store()),
                     alarm_engine,
-                ));
+                );
+                let resolved_ch = clickhouse_url.or_else(|| std::env::var("CLICKHOUSE_URL").ok());
+                if let Some(ch_url) = resolved_ch {
+                    let mut ch_cfg = ClickHouseConfig::new(ch_url, clickhouse_db);
+                    if let Some(u) = clickhouse_user {
+                        ch_cfg = ch_cfg.with_username(u);
+                    }
+                    if let Some(p) = clickhouse_password {
+                        ch_cfg = ch_cfg.with_password(p);
+                    }
+                    if let Some(ca_path) = clickhouse_ca_cert {
+                        ch_cfg = ch_cfg.with_root_certificate_pem(&fs::read(ca_path)?);
+                    }
+                    let ch_client = Arc::new(ClickHouseClient::new(ch_cfg)?);
+                    ch_client.ensure_schema().await?;
+                    gw = gw.with_clickhouse_client(ch_client);
+                }
+                let gw = Arc::new(gw);
                 let handle = gw.start_http_server(bind).await?;
                 eprintln!(
                     "Makefast OTLP Telemetry Gateway listening on http://{}",
@@ -2812,6 +2853,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         summary.p99_ms
                     );
                 }
+                Ok(ExitCode::SUCCESS)
+            }
+            TelemetryCommands::Promql { query, time_ms } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let eval = evaluate_promql_instant(engine.telemetry_store(), &query, time_ms)?;
+                let api_json = eval.to_prometheus_api_json();
+                println!("{}", serde_json::to_string_pretty(&api_json)?);
                 Ok(ExitCode::SUCCESS)
             }
             TelemetryCommands::ClickhouseDdl => {
