@@ -19,8 +19,8 @@ use mf_browser::{
 };
 use mf_cli::{detect_and_build_config, MakefastEngine};
 use mf_cloud::{
-    generate_cloud_plan, render_node_autoscaling_manifest, write_cloud_plan, CloudUpOptions,
-    NodeAutoscalingSpec,
+    generate_cloud_plan, parse_terraform_lock_hcl, render_node_autoscaling_manifest,
+    write_cloud_plan, CloudUpOptions, IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec,
 };
 use mf_control::{
     AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcJwksVerifier,
@@ -38,6 +38,7 @@ use mf_forge_mcp::{
     parse_slack_interaction_payload, verify_slack_signature, MakefastPlatformExtensions, McpServer,
     PrApprovalRecord,
 };
+use mf_fork::{FirecrackerDriver, NeonBranchClient};
 use mf_gate::{
     evaluate_migration_governance, generate_ghost_command_plan, generate_pgroll_migration_plan,
     lint_migrations_dir, lint_sql_migrations, SignedChangeLogEntry,
@@ -57,7 +58,7 @@ use mf_rollout::{
 use mf_runner::{
     detect_preferred_local_runtime, execute_workflow_job, parse_workflow_str,
     record_workflow_job_run, replay_recorded_workflow_job, IsolationRuntimeSpec, PinnedImageDigest,
-    RecordedWorkflowBundle, WorkflowRecordRequest,
+    ReapiCacheConfig, ReapiCacheServer, RecordedWorkflowBundle, WorkflowRecordRequest,
 };
 use mf_telemetry::{
     evaluate_promql_instant, format_cli_alarm_banner, generate_service_observability,
@@ -204,9 +205,15 @@ enum Commands {
         action: ForkCommands,
     },
 
-    /// Score an OpenTofu or Terraform `plan.json` for blast radius and monthly cost delta.
+    /// Score an OpenTofu or Terraform `plan.json` (or run a live `tofu`/`terraform` workspace via `--live-dir`).
     Plan {
-        path: PathBuf,
+        path: Option<PathBuf>,
+        #[arg(long)]
+        live_dir: Option<PathBuf>,
+        #[arg(long)]
+        iac_binary: Option<PathBuf>,
+        #[arg(long)]
+        verify_lockfile: Option<PathBuf>,
         #[arg(long)]
         engine: Option<String>,
     },
@@ -313,6 +320,16 @@ enum Commands {
         snapshot_root: Option<PathBuf>,
         #[arg(long)]
         resume_step: Option<usize>,
+    },
+
+    /// Start the Bazel Remote Execution API (REAPI v2) Content-Addressable Build Cache server.
+    ReapiCache {
+        #[arg(long, default_value = "127.0.0.1:8980")]
+        bind: SocketAddr,
+        #[arg(long)]
+        storage_dir: Option<PathBuf>,
+        #[arg(long)]
+        read_only_untrusted: bool,
     },
 
     /// Build network-denied agent sandboxes and quarantine untrusted inputs (`GitInject` defense).
@@ -523,6 +540,30 @@ enum ForkCommands {
     Destroy {
         fork_id: String,
     },
+    /// Restore a Firecracker microVM snapshot over its Unix domain API socket (`PUT /snapshot/load`).
+    FirecrackerRestore {
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        mem_file: PathBuf,
+        #[arg(long)]
+        resume: bool,
+    },
+    /// Create an instant Copy-on-Write PostgreSQL branch via Neon API v2 (`POST /api/v2/projects/{id}/branches`).
+    NeonBranch {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        parent_id: Option<String>,
+        #[arg(long, default_value = "https://console.neon.tech")]
+        api_origin: String,
+        #[arg(long)]
+        api_key: Option<String>,
+        #[arg(long)]
+        ca_cert: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -567,6 +608,8 @@ struct WorkerArgs {
     token: String,
     #[arg(long)]
     pubkey: Option<String>,
+    #[arg(long)]
+    ca_cert: Option<PathBuf>,
     #[arg(long, default_value = "vpc-worker-1")]
     worker_id: String,
     #[arg(long)]
@@ -1137,12 +1180,88 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                     Ok(ExitCode::SUCCESS)
                 }
+                ForkCommands::FirecrackerRestore {
+                    socket,
+                    snapshot,
+                    mem_file,
+                    resume,
+                } => {
+                    let drv = FirecrackerDriver::new();
+                    let rep = drv
+                        .restore_snapshot(&socket, &snapshot, &mem_file, resume)
+                        .await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Restored Firecracker snapshot `{}` ({} us, resume={})",
+                            rep.snapshot_path, rep.duration_us, rep.resume_vm
+                        );
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                ForkCommands::NeonBranch {
+                    project_id,
+                    parent_id,
+                    api_origin,
+                    api_key,
+                    ca_cert,
+                } => {
+                    let key = api_key
+                        .or_else(|| std::env::var("NEON_API_KEY").ok())
+                        .ok_or_else(|| anyhow::anyhow!("provide --api-key or NEON_API_KEY"))?;
+                    let mut client = NeonBranchClient::new(api_origin, key)?;
+                    if let Some(ca) = ca_cert {
+                        client = client.with_root_certificate_pem(&fs::read(ca)?)?;
+                    }
+                    let handle = client
+                        .create_branch(&project_id, parent_id.as_deref())
+                        .await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&handle)?);
+                    } else {
+                        println!(
+                            "Created Neon branch `{}` -> {} ({} ms)",
+                            handle.branch_id, handle.host, handle.duration_ms
+                        );
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
             }
         }
 
-        Commands::Plan { path, engine } => {
-            let raw = fs::read_to_string(&path)?;
-            let report = mf_gate::score_plan_json(&raw, engine.as_deref())?;
+        Commands::Plan {
+            path,
+            live_dir,
+            iac_binary,
+            verify_lockfile,
+            engine,
+        } => {
+            if let Some(lock_path) = verify_lockfile {
+                let raw_lock = fs::read_to_string(&lock_path)?;
+                let parsed = parse_terraform_lock_hcl(&raw_lock)?;
+                if parsed.providers.is_empty() {
+                    anyhow::bail!("lockfile `{}` contains zero providers", lock_path.display());
+                }
+            }
+            let (raw, detected_engine) = if let Some(tf_dir) = live_dir {
+                let pref = match engine.as_deref() {
+                    Some(e) if e.eq_ignore_ascii_case("terraform") => {
+                        Some(IacEngineKind::Terraform)
+                    }
+                    Some(_) => Some(IacEngineKind::OpenTofu),
+                    None => None,
+                };
+                let drv = IacWorkspaceDriver::discover(&tf_dir, pref, iac_binary.as_deref())?;
+                let out = drv.run_full_plan_pipeline().await?;
+                (out.plan_json, Some(out.engine.binary_name().to_string()))
+            } else {
+                let p = path.ok_or_else(|| {
+                    anyhow::anyhow!("provide either <plan.json> path or --live-dir <workspace>")
+                })?;
+                (fs::read_to_string(&p)?, engine)
+            };
+            let report = mf_gate::score_plan_json(&raw, detected_engine.as_deref())?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -1679,6 +1798,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 control_plane,
                 token,
                 pubkey,
+                ca_cert,
                 worker_id,
                 once,
                 poll_ms,
@@ -1693,8 +1813,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 work_root: engine.state_dir().join("worker"),
                 makefast_config: engine.config().clone(),
             };
-            let worker =
-                ClusterAgentWorker::new(w_cfg, engine.signer().clone(), engine.store_arc())?;
+            let worker = if let Some(ca_path) = ca_cert {
+                let pem = fs::read(ca_path)?;
+                ClusterAgentWorker::new(
+                    w_cfg.with_root_certificate_pem(&pem),
+                    engine.signer().clone(),
+                    engine.store_arc(),
+                )?
+            } else {
+                ClusterAgentWorker::new(w_cfg, engine.signer().clone(), engine.store_arc())?
+            };
 
             if once {
                 let outcome = worker.poll_and_execute_once().await?;
@@ -1889,6 +2017,25 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             } else {
                 ExitCode::from(2)
             })
+        }
+
+        Commands::ReapiCache {
+            bind,
+            storage_dir,
+            read_only_untrusted,
+        } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let dir = storage_dir.unwrap_or_else(|| engine.state_dir().join("reapi-cache"));
+            fs::create_dir_all(&dir)?;
+            let cfg = ReapiCacheConfig::new(dir).with_read_only_for_untrusted(read_only_untrusted);
+            let handle = ReapiCacheServer::new(cfg).start(bind).await?;
+            eprintln!(
+                "Makefast Bazel REAPI v2 Cache server listening on {}",
+                handle.base_url()
+            );
+            tokio::signal::ctrl_c().await?;
+            handle.shutdown().await;
+            Ok(ExitCode::SUCCESS)
         }
 
         Commands::Agent { action } => match *action {
