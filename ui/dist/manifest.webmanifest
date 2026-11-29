@@ -1,0 +1,18 @@
+{
+  "name": "Makefast Fleet & Proof Console",
+  "short_name": "Makefast",
+  "description": "Air-gapped CoW system fork, deterministic replay, PR proof gate, active alarms, and signed DSSE audit console.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

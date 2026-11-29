@@ -25,6 +25,12 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::UiError;
+use crate::web_push::VapidKeyPair;
+
+/// Compiled React + TypeScript + Vite static console bundle embedded directly from `ui/dist/`.
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../ui/dist"]
+pub struct ConsoleDistAssets;
 
 /// Maximum permitted HTTP POST request body size on interactive console endpoints (16 MiB).
 pub const MAX_UI_POST_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -147,6 +153,11 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
         _sub: PushSubscriptionRequest,
     ) -> Result<(), ProtocolError> {
         Ok(())
+    }
+
+    /// Optional hook returning a persistent base64url VAPID public key for `GET /api/push/vapid-public-key`.
+    fn vapid_public_key_base64url(&self) -> Option<String> {
+        None
     }
 }
 
@@ -1439,6 +1450,23 @@ pub async fn start_interactive_ui_server(
     handler: Arc<dyn InteractiveConsoleHandler>,
     required_bearer_token: Option<String>,
 ) -> Result<UiServerHandle, UiError> {
+    start_interactive_ui_server_with_vapid(
+        bind_addr,
+        handler,
+        required_bearer_token,
+        VapidKeyPair::generate(),
+    )
+    .await
+}
+
+/// Starts the interactive air-gapped Makefast Web Console + PWA server with an explicit [`VapidKeyPair`]
+/// served at `GET /api/push/vapid-public-key`.
+pub async fn start_interactive_ui_server_with_vapid(
+    bind_addr: SocketAddr,
+    handler: Arc<dyn InteractiveConsoleHandler>,
+    required_bearer_token: Option<String>,
+    vapid_keys: VapidKeyPair,
+) -> Result<UiServerHandle, UiError> {
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
 
@@ -1446,6 +1474,7 @@ pub async fn start_interactive_ui_server(
     let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
     let push_registry = PushSubscriptionRegistry::new();
     let expected_token: Option<Arc<str>> = required_bearer_token.map(Arc::from);
+    let server_vapid_pub: Arc<str> = Arc::from(vapid_keys.public_key_base64url());
 
     let join_handle = tokio::spawn(async move {
         let mut conn_tasks = JoinSet::new();
@@ -1465,6 +1494,7 @@ pub async fn start_interactive_ui_server(
                     let handler = Arc::clone(&handler);
                     let push_registry = push_registry.clone();
                     let expected_token = expected_token.clone();
+                    let server_vapid_pub = Arc::clone(&server_vapid_pub);
                     let mut watch_rx = conn_shutdown_rx.clone();
 
                     conn_tasks.spawn(async move {
@@ -1472,12 +1502,14 @@ pub async fn start_interactive_ui_server(
                             let handler = Arc::clone(&handler);
                             let push_registry = push_registry.clone();
                             let expected_token = expected_token.clone();
+                            let server_vapid_pub = Arc::clone(&server_vapid_pub);
                             async move {
                                 Ok::<_, Infallible>(
                                     handle_interactive_ui_request(
                                         handler,
                                         push_registry,
                                         expected_token,
+                                        server_vapid_pub,
                                         req,
                                     )
                                     .await,
@@ -1526,16 +1558,10 @@ async fn handle_ui_request(
     let path = req.uri().path().to_owned();
 
     if method != Method::GET {
-        return match path.as_str() {
-            "/"
-            | "/index.html"
-            | "/manifest.webmanifest"
-            | "/sw.js"
-            | "/icon.svg"
-            | "/healthz"
-            | "/api/snapshot" => method_not_allowed_response("GET"),
-            _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
-        };
+        if is_known_static_asset_path(&path) || path == "/healthz" || path == "/api/snapshot" {
+            return method_not_allowed_response("GET");
+        }
+        return json_error_response(StatusCode::NOT_FOUND, "not found");
     }
 
     if let Some(static_resp) = try_serve_static_asset(&path) {
@@ -1576,6 +1602,7 @@ async fn handle_interactive_ui_request(
     handler: Arc<dyn InteractiveConsoleHandler>,
     push_registry: PushSubscriptionRegistry,
     expected_token: Option<Arc<str>>,
+    server_vapid_pub: Arc<str>,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     let method = req.method().clone();
@@ -1599,6 +1626,14 @@ async fn handle_interactive_ui_request(
                     .to_string(),
                 ),
             );
+        }
+        if path == "/api/push/vapid-public-key" {
+            let pub_key = handler
+                .vapid_public_key_base64url()
+                .unwrap_or_else(|| server_vapid_pub.to_string());
+            return serialize_json_response(&json!({
+                "public_key": pub_key,
+            }));
         }
     }
 
@@ -1836,14 +1871,7 @@ async fn handle_interactive_ui_request(
         }
         (
             _,
-            "/"
-            | "/index.html"
-            | "/manifest.webmanifest"
-            | "/sw.js"
-            | "/icon.svg"
-            | "/healthz"
-            | "/api/snapshot"
-            | "/api/extended-snapshot",
+            "/healthz" | "/api/snapshot" | "/api/extended-snapshot" | "/api/push/vapid-public-key",
         ) => method_not_allowed_response("GET"),
         (
             _,
@@ -1852,11 +1880,79 @@ async fn handle_interactive_ui_request(
             | "/api/actions/destroy-fork"
             | "/api/push/subscribe",
         ) => method_not_allowed_response("POST"),
+        _ if is_known_static_asset_path(&path) => method_not_allowed_response("GET"),
         _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
     }
 }
 
+fn normalize_embedded_asset_key(path: &str) -> Option<&str> {
+    if path == "/" || path == "/index.html" {
+        return Some("index.html");
+    }
+    let rel = path.strip_prefix('/')?;
+    if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+        return None;
+    }
+    Some(rel)
+}
+
+fn is_known_static_asset_path(path: &str) -> bool {
+    if matches!(
+        path,
+        "/" | "/index.html" | "/manifest.webmanifest" | "/sw.js" | "/icon.svg"
+    ) {
+        return true;
+    }
+    normalize_embedded_asset_key(path)
+        .and_then(ConsoleDistAssets::get)
+        .is_some()
+}
+
+fn content_type_for_asset_path(rel_path: &str) -> String {
+    if rel_path.ends_with(".html") {
+        "text/html; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".webmanifest") {
+        "application/manifest+json; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".js") || rel_path.ends_with(".mjs") {
+        "text/javascript; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".css") {
+        "text/css; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".svg") {
+        "image/svg+xml; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".json") {
+        "application/json; charset=utf-8".to_string()
+    } else {
+        mime_guess::from_path(rel_path)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string()
+    }
+}
+
+fn cache_control_for_asset_path(rel_path: &str) -> &'static str {
+    if rel_path.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else if rel_path == "icon.svg" {
+        "public, max-age=3600"
+    } else {
+        "no-cache"
+    }
+}
+
 fn try_serve_static_asset(path: &str) -> Option<Response<Full<Bytes>>> {
+    if let Some(rel_path) = normalize_embedded_asset_key(path) {
+        if let Some(file) = ConsoleDistAssets::get(rel_path) {
+            let content_type = content_type_for_asset_path(rel_path);
+            let cache_control = cache_control_for_asset_path(rel_path);
+            return Some(build_dynamic_content_type_response(
+                StatusCode::OK,
+                &content_type,
+                cache_control,
+                Bytes::copy_from_slice(file.data.as_ref()),
+            ));
+        }
+    }
+
     match path {
         "/" | "/index.html" => Some(build_response(
             StatusCode::OK,
@@ -1996,6 +2092,15 @@ fn method_not_allowed_response(allow: &'static str) -> Response<Full<Bytes>> {
 fn build_response(
     status: StatusCode,
     content_type: &'static str,
+    cache_control: &'static str,
+    body: Bytes,
+) -> Response<Full<Bytes>> {
+    build_dynamic_content_type_response(status, content_type, cache_control, body)
+}
+
+fn build_dynamic_content_type_response(
+    status: StatusCode,
+    content_type: &str,
     cache_control: &'static str,
     body: Bytes,
 ) -> Response<Full<Bytes>> {

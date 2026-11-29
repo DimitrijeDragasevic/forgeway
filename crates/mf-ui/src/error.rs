@@ -1,6 +1,6 @@
 use mf_protocol::ProtocolError;
 
-/// Error type for the Makefast Web Console (`makefast ui`) and Terminal UI (`makefast tui`).
+/// Error type for the Makefast Web Console (`makefast ui`), Web Push engine, and Terminal UI (`makefast tui`).
 #[derive(Debug, thiserror::Error)]
 pub enum UiError {
     #[error("io error: {0}")]
@@ -9,8 +9,14 @@ pub enum UiError {
     #[error("json serialization error: {0}")]
     Json(#[from] serde_json::Error),
 
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
     #[error("http server error: {0}")]
     Http(String),
+
+    #[error("web push error: {0}")]
+    WebPush(String),
 
     #[error("terminal ui error: {0}")]
     Terminal(String),
