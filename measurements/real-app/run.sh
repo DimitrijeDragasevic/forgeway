@@ -376,19 +376,11 @@ close_route() {
 # open_route [install NAME]: net.sh open refuses while anything of a subject application
 # but its unchanged installs is on disk or running, or any run's folder but this run's
 # with its earlier windows' records (guest/appdata.py); the install window's form also
-# allows profile NAME's profile.json and source. A route found open (a run cut off in a
-# window, or a VM just made, which no guard has closed yet) is closed first, so that the
-# check runs before every window; net.sh close makes the users the guard names where they
-# are missing, so a VM just made closes too. net.sh open mounts the data disk before its
-# checks (data_disk). A state that cannot be read, or reads as anything else, stops the run.
+# allows profile NAME's profile.json and source. The guard is loaded first (guard), so
+# that the check runs before every window; net.sh open mounts the data disk before its
+# checks.
 open_route() {
-  local state
-  state=$(vm sudo bash /opt/mf/net.sh state 2>/dev/null) || die "reading the route's state failed"
-  case $state in
-    closed) ;;
-    open) vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed" ;;
-    *) die "the route's state is not one net.sh states" ;;
-  esac
+  guard
   vm sudo mkdir -p "$VR"
   vm sudo bash /opt/mf/net.sh open run "$RUN_NAME" "$@" || die "opening the route was refused; it stays closed"
   OPEN=1
@@ -396,19 +388,48 @@ open_route() {
 # The scrub before a window: one that fails stops the run, with the route closed. It keeps
 # this run's folder and removes every other run's, which that run's own cleanup may have
 # left (the VM stopped under it), and every install not exactly as its manifest recorded
-# it; it prints the installs' counts.
+# it; it prints the installs' counts. The guard is loaded and the data disk mounted
+# before it (data_disk).
 window_scrub() {
   data_disk
   vm sudo "${SCRUB[@]}" "$RUN_NAME" 2>>"$PRIV/vm-stderr.log" | show \
     || die "the scrub before the $1 window failed; the route stays closed"
 }
+# The guard loaded: net.sh state reads it, and a route it reads open (a run cut off in a
+# window, or a VM just made, which no guard has closed yet) is closed (net.sh close, which
+# makes the users the guard names where they are missing, so a VM just made closes too).
+# A state that cannot be read, or reads as anything else, stops the run. It runs before
+# every mount of the data disk, scrub and window, so that anything that fails after it
+# leaves the guard loaded.
+guard() {
+  local state
+  state=$(vm sudo bash /opt/mf/net.sh state 2>/dev/null) || die "reading the route's state failed"
+  case $state in
+    closed) ;;
+    open) vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed" ;;
+    *) die "the route's state is not one net.sh states" ;;
+  esac
+}
 # The data disk a VM keeps (Lima keeps it when the VM is deleted, and a listed disk is
 # used again) holds what earlier runs left on /data, which a VM just made mounts only in
-# its setup. So before every scrub, and in net.sh open before its checks, the disk is
-# mounted, with the route closed (net.sh data); one that cannot be mounted stops the run.
+# its setup. So before every scrub, the guard is loaded and then the disk mounted (net.sh
+# data; net.sh open does the same before its checks); one that cannot be mounted stops
+# the run, with the guard loaded.
 data_disk() {
+  guard
   vm sudo bash /opt/mf/net.sh data 2>>"$PRIV/vm-stderr.log" \
     || die "mounting the data disk failed; the route stays closed"
+}
+# guard for the cleanup, which states a failure instead of stopping: its exit is the
+# failed step's, or 1 for a state net.sh does not state.
+cleanup_guard() {
+  local state
+  state=$(vm sudo bash /opt/mf/net.sh state 2>/dev/null) || return
+  case $state in
+    closed) ;;
+    open) vm sudo bash /opt/mf/net.sh close >/dev/null 2>&1 || return ;;
+    *) return 1 ;;
+  esac
 }
 
 # unfinished STEP EXIT AFTERMATH: a step of the cleanup that did not complete (EXIT 137 is
@@ -455,6 +476,17 @@ finish() {
     if ((!FETCHED)); then
       r=0; fetch_outputs 2>>"$PRIV/vm-stderr.log" || r=$?
       ((r == 0)) || unfinished "fetching the run's files from the VM" "$r" "some of them may be missing from its private folder"
+    fi
+    # A run stopped before its first scrub has not mounted a kept data disk: the guard is
+    # loaded and the disk mounted first, as before every other scrub (data_disk), so that
+    # the scrub reaches what it holds. The scrub runs either way.
+    r=0; cleanup_guard || r=$?
+    if ((r != 0)); then
+      unfinished "loading the guard before the scrub" "$r" "$route; the data disk was not mounted for the scrub"
+    else
+      r=0; vm sudo bash /opt/mf/net.sh data >/dev/null 2>>"$PRIV/vm-stderr.log" || r=$?
+      ((r == 0)) || unfinished "mounting the data disk for the scrub" "$r" \
+        "the subject's data may stay on the data disk until the next run's first scrub"
     fi
     # Without a run to keep, the scrub removes every run's folder, this one's included.
     r=0; vm sudo "${SCRUB[@]}" >/dev/null || r=$?
@@ -530,7 +562,7 @@ if ! vm sudo python3 -I /opt/mf/aptquiet.py quiet > "$PRIV/apt-quiet.txt" 2>>"$P
 fi
 if ! vm sudo test -e /var/lib/mf/setup-v2; then
   say "setup, with the route open"
-  window_scrub setup
+  window_scrub setup   # on a VM just made, this loads the guard first
   open_route
   vm sudo bash -c 'bash /opt/mf/setup.sh > /var/log/mf-setup.log 2>&1' || die "setup failed; its log is in the VM"
   close_route setup

@@ -30,9 +30,11 @@
 #   FAKE_DATA       a data disk an earlier VM left, which Lima kept, not yet mounted on
 #                   /data: kept: it holds a database dump; kept_empty: it holds nothing;
 #                   mount_fail: mounting it fails. net.sh data, net.sh open and setup.sh
-#                   mount it as theirs do; a scrub given a run (one before a window) while
-#                   it is unmounted fails (exit 98), since what it checks would not see it,
-#                   and net.sh open refuses while /data holds a dump (appdata.py's dumps)
+#                   mount it as theirs do; net.sh data while the route is open (no guard
+#                   loaded yet, or in a window) fails (exit 98), as does a scrub given a run
+#                   (one before a window) while the disk is unmounted, since what it checks
+#                   would not see it; net.sh open refuses while /data holds a dump
+#                   (appdata.py's dumps)
 #   FAKE_BUSY       yes: an earlier stage unit is active
 #   FAKE_LEFT       run_folder: an earlier run's folder is in /var/lib/mf/run (its own
 #                   cleanup failed); as appdata.py does, net.sh open refuses while any run's
@@ -141,6 +143,15 @@ mount_data() {
   [[ -e $st/unmounted ]] || return 0
   [[ ${FAKE_DATA:-} != mount_fail ]] || { echo "mount: /data: wrong fs type" >&2; return 1; }
   mkdir -p "$VMD/data"; cp -R "$st/disk/." "$VMD/data/"; rm -f "$st/unmounted"
+}
+# The route as the guest has it: open in a window (from net.sh open to the next close),
+# and before the first close on a guest just made (FAKE_GUEST) or one a run left open
+# (FAKE_NET=left_open); closed otherwise. net.sh state reads it.
+route() {
+  if [[ -e $st/route-open ]]; then echo open
+  elif [[ -e $st/closed ]]; then echo closed
+  elif [[ ${FAKE_NET:-} == left_open || -e $st/guard-unwritten ]]; then echo open
+  else echo closed; fi
 }
 # The census's VM processes now: the run's VM (101) while it runs and two others (102, 103);
 # once the stage has started, FAKE_CENSUS=new adds a third other (104) and FAKE_CENSUS=ended
@@ -512,17 +523,20 @@ case $cmd in
     case $2 in
       state)
         case ${FAKE_NET:-} in state_fail) exit 1 ;; state_odd) echo unsure; exit 0 ;; esac
-        if [[ -e $st/closed ]]; then echo closed
-        elif [[ ${FAKE_NET:-} == left_open || -e $st/guard-unwritten ]]; then echo open
-        else echo closed; fi ;;
-      data) mount_data || exit 1 ;;
+        route ;;
+      data)
+        # The class guard: the disk mounted with no guard loaded (or in a window) is the
+        # subject's data on an open route.
+        [[ $(route) == closed ]] || { echo "fake-host: net.sh data ran while the route was open" >&2; exit 98; }
+        mount_data || exit 1 ;;
       open)
         mount_data || { echo "[net] refusing to open the route: the data disk is not mounted" >&2; exit 1; }
         [[ ${FAKE_NET:-} != open_refused ]] || { echo "appdata databases 1" >&2; exit 1; }
         [[ -z $(ls -A "$VMD/data/dumps" 2>/dev/null) ]] || { echo "appdata dumps 1" >&2; exit 1; }
         for d in "$VMD"/var/lib/mf/run/*; do
           [[ ! -e $d || (${3:-} == run && ${d##*/} == "${4:-}") ]] || { echo "appdata run-folders 1" >&2; exit 1; }
-        done ;;
+        done
+        touch "$st/route-open" ;;
       close)
         [[ ${FAKE_NET:-} != close_fail ]] || exit 1
         # net.sh users: close makes the users its rule set names (meta skuid) where missing
@@ -530,7 +544,7 @@ case $cmd in
           [[ ${FAKE_GUEST:-} != users_fail ]] || { echo "[net] making the users the rule set names failed" >&2; exit 1; }
           rm -f "$st/no-users"
         fi
-        touch "$st/closed"
+        touch "$st/closed"; rm -f "$st/route-open"
         if [[ -n ${3:-} ]]; then   # the window's record, as record_window writes it
           mkdir -p "$(map "$3")"; : > "$(map "$3")/destinations.txt"; : > "$(map "$3")/lookups.txt"
           echo "window destinations 2"
