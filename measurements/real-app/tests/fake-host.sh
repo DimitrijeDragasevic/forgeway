@@ -74,7 +74,9 @@
 #                   is gone: its stop exits 5); fault_close_fail: closing the route the fault left
 #                   open fails; fetch_fail: the VM cannot say whether a folder exists
 #                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails;
-#                   window_scrub_fail: the first scrub of the run fails
+#                   window_scrub_fail: the first scrub of the run fails; guard_fail:
+#                   net.sh state fails once aptquiet.py quiet has run (with
+#                   FAKE_APT=quiet_fail, only the cleanup's)
 #   FAKE_SCRUB      fail: every scrub fails
 #   FAKE_DISK       none (default): limactl disk list --json lists no data disk; listed: it
 #                   lists each stage's data disk, waits, and writes more, so a reader that
@@ -433,6 +435,7 @@ case $cmd in
       # (FAKE_APT=busy_start), after it, another boot (rebooted), another dpkg status
       # (packages), the start's postmaster gone (postgres) or nothing read (unreadable).
       if [[ $3 == quiet ]]; then
+        touch "$st/quiet-ran"
         echo "upgrades: units masked 3 of 3, waited 0 s, dpkg finished 0"
         [[ ${FAKE_APT:-} != quiet_fail ]] || { echo apt_busy; exit 1; }
         if [[ ${FAKE_GQ:-} != unmasked ]]; then
@@ -523,6 +526,7 @@ case $cmd in
     case $2 in
       state)
         case ${FAKE_NET:-} in state_fail) exit 1 ;; state_odd) echo unsure; exit 0 ;; esac
+        [[ ${FAKE_CLEANUP:-} != guard_fail || ! -e $st/quiet-ran ]] || exit 1
         route ;;
       data)
         # The class guard: the disk mounted with no guard loaded (or in a window) is the

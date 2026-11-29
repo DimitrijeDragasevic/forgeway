@@ -643,6 +643,13 @@ result "$([[ $RC == 3 && $TERM_OUT == *"[run] mounting the data disk for the scr
   && $TERM_OUT == *"the cleanup did not complete"* && $(at_line cleanup-mount-fail 'py scrub$') -gt 0 \
   && -e $WORK/fake/cleanup-mount-fail/state/closed ]] && echo 1 || echo 0)" \
   "cleanup-mount-fail: a kept disk the cleanup cannot mount is stated as unfinished (exit 3); the guard stays loaded and the scrub still runs"
+# Only the cleanup's guard fails to load (its net.sh state): that is stated with the
+# route's command, the disk is not mounted, and the scrub still runs.
+fullrun cleanup-guard-fail FAKE_VM=absent FAKE_DISK=listed FAKE_DATA=kept FAKE_APT=quiet_fail FAKE_CLEANUP=guard_fail
+result "$([[ $RC == 3 && $TERM_OUT == *"[run] loading the guard before the scrub failed (exit 1); the VM may still have a route out"*"net.sh close"* \
+  && $TERM_OUT == *"the cleanup did not complete"* && $TERM_OUT != *"the data disk was not mounted"* && $(at_line cleanup-guard-fail 'net\.sh data') == 0 \
+  && $(at_line cleanup-guard-fail 'py scrub$') -gt 0 ]] && echo 1 || echo 0)" \
+  "cleanup-guard-fail: a guard the cleanup cannot load is stated as unfinished (exit 3) with the close's command; the disk is not mounted and the scrub still runs"
 for c in state-fail:state_fail:"reading the route's state failed" state-odd:state_odd:"the route's state is not one net.sh states"; do
   IFS=: read -r label fault msg <<<"$c"
   fullrun "$label" FAKE_SETUP=needed FAKE_NET="$fault"
@@ -780,8 +787,9 @@ rm -rf "$S/results/sample/full"
 # a route that may still be open above all.
 fullrun close-fail FAKE_NET=close_fail
 result "$([[ $(incomplete "closing the route out failed (exit 1); the VM may still have a route out") == 1 \
-  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* && $VM_END != Running ]] && echo 1 || echo 0)" \
-  "close-fail: a route that cannot be closed refuses the run, and the cleanup's failed close is stated with the command; the exit is 3"
+  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* && $VM_END != Running \
+  && $TERM_OUT != *"loading the guard before the scrub"* ]] && echo 1 || echo 0)" \
+  "close-fail: a route that cannot be closed refuses the run, and the cleanup's failed close is stated once, with the command; the exit is 3"
 fullrun fault-close-fail MF_FAULT=route_open FAKE_CLEANUP=fault_close_fail
 result "$([[ $(incomplete "closing the route the fault test left open failed (exit 1); the VM may still have a route out") == 1 \
   && $VM_END == Stopped ]] && echo 1 || echo 0)" \

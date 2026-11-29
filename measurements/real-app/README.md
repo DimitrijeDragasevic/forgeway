@@ -221,14 +221,19 @@ deleted is used again by the next VM, which mounts it on `/data` only in its
 setup, with the route open; so before every scrub, once the guard is loaded, `run.sh`
 runs `net.sh data`, and `net.sh open` does the same before its checks: the disk
 labelled `mfdata`, when there is one, is mounted on `/data` with the route closed, and
-the scrub and `appdata.py` see what it holds. A disk that cannot be found or mounted
+the scrub and `appdata.py` see what it holds. `net.sh data` itself refuses unless the
+guard's table is loaded and its hash is the one `net.sh close` wrote to
+`/var/lib/mf/guard.sha256` (the first close makes that folder, and a close that cannot
+write the hash fails), so the disk is never mounted on an open route, whatever its
+caller ran first. A disk that cannot be found or mounted
 stops the run before the scrub, with the guard loaded, as a state that cannot be read
 or is neither closed nor open does, and as a close that fails does; that scrub
 (`mf.py scrub RUN`) keeps the run's own folder and removes every other, and the
 cleanup's scrub, which names no run, removes them all. The cleanup also loads the
 guard and runs `net.sh data` before its scrub (a run stopped before its first scrub has
 not mounted a kept disk); either failing is stated as an unfinished cleanup step
-(exit 3), and the scrub runs anyway. Every scrub also removes
+(exit 3), and the scrub runs anyway. A guard that cannot be loaded after the cleanup's
+own close of the route has failed is that failure, stated once. Every scrub also removes
 each install under `/data/app` that does not match its manifest, one without a manifest
 included, and keeps one that matches; it touches nothing else there, and prints only
 counts (`scrub installs: checked N, removed with no manifest N, removed as changed N,
@@ -1581,7 +1586,10 @@ mounts it or fails). `net.sh state` reads closed only with the guard's table, an
 `net.sh close` on a guest without the users makes both, with the arguments of
 `setup.sh`'s `useradd` and the postinst's `adduser`, makes only `mfapp` where
 `postgres` exists, makes none where both do, and fails with no guard loaded when one
-cannot be made. The watch is shown to count the processes in the
+cannot be made. `net.sh data` refuses to mount with no guard table, with a table but no
+hash, and with a table whose hash is not the one close wrote, and mounts after a
+close; a close on a guest with no `/var/lib/mf` makes it and writes the hash, and a
+close that cannot write the hash fails. The watch is shown to count the processes in the
 events it reads, to fail on an overflow and on a watch that could not start, and to
 close each events file. A small server shows that two runs of the session against the
 same address send the same bytes, cookies passed on included.
@@ -1635,7 +1643,9 @@ outside one. Its scenarios:
   holding nothing opens and the run is accepted, and one that cannot be mounted stops
   the run with the guard loaded, before any scrub or open; a run stopped before its
   first scrub has the cleanup load the guard and mount the kept disk before its scrub,
-  and a disk the cleanup cannot mount is an unfinished cleanup (exit 3); a
+  and a disk the cleanup cannot mount, or a guard only the cleanup cannot load (with
+  the close's command, no mount, and the scrub still run), is an unfinished cleanup
+  (exit 3); a
   route state that fails or is unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
   run before the route opens and before that setup runs; and a refused open and a
   manifest that cannot be recorded each stop the run;

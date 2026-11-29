@@ -24,7 +24,8 @@
 #   net.sh counters            the guard's packet counters, as "name packets"
 #   net.sh state               "closed" (the guard's rule set is loaded) or "open"
 #   net.sh data                mount the data disk on /data if one is there and /data is not
-#                              mounted (data below); exit 1 if that fails
+#                              mounted (data below); exit 1 if that fails or the guard
+#                              is not loaded as close left it
 #   net.sh rules               print the rule set close writes, without loading it
 #
 # Lima reaches this VM's ssh over AF_VSOCK (systemd's sshd-vsock.socket), not over IP,
@@ -70,9 +71,13 @@ users() {
 # only in its setup, with the route open. So the disk labelled mfdata, when there is
 # one, is mounted on /data here, with the route closed, before the scrub and the open's
 # checks read /data. No such disk (blkid -L: 2) is a VM whose setup has not formatted
-# one yet: nothing is kept on it. Any other failure refuses.
+# one yet: nothing is kept on it. Any other failure refuses, and so does a guard that is
+# not loaded as close left it (guarded): the disk is never mounted on an open route.
 data() {
   local dev rc=0
+  if ! guarded; then
+    echo "[net] refusing to mount the data disk: the guard is not loaded as net.sh close leaves it" >&2; return 1
+  fi
   dev=$(blkid -L mfdata 2>/dev/null) || rc=$?
   [ "$rc" != 2 ] || return 0
   if [ "$rc" != 0 ] || [ -z "$dev" ]; then echo "[net] the data disk cannot be found" >&2; return 1; fi
@@ -205,6 +210,12 @@ docker_probes() {
 
 # The guard as loaded, without its counters, so a changed rule shows as a changed hash.
 guard_hash() { nft list table inet mfguard 2>/dev/null | grep -v -E 'packets [0-9]+ bytes [0-9]+' | sha256sum | cut -c1-64; }
+# guarded: the guard's table is loaded and is the one close wrote (its hash in $SUM).
+guarded() {
+  local sum
+  sum=$(cat "$SUM" 2>/dev/null) && [ -n "$sum" ] && nft list table inet mfguard >/dev/null 2>&1 \
+    && [ "$(guard_hash)" = "$sum" ]
+}
 
 record_window() {
   local dir=$1
@@ -238,7 +249,10 @@ case "${1:-}" in
     users || { echo "[net] making the users the rule set names failed" >&2; exit 1; }
     ruleset > "$CONF"
     nft -f "$CONF" || exit 1
-    guard_hash > "$SUM"
+    # A VM just made has no /var/lib/mf until its setup: the first close makes it.
+    if ! { mkdir -p "${SUM%/*}" && guard_hash > "$SUM"; }; then
+      echo "[net] writing the guard's hash failed" >&2; exit 1
+    fi
     conntrack -F >/dev/null 2>&1 || { command -v conntrack >/dev/null && exit 1; }
     systemctl enable nftables >/dev/null 2>&1
     ;;

@@ -14,6 +14,7 @@ process group and its config file) is proved to be ended when a phase fails.
 """
 import ast
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -2664,7 +2665,12 @@ NET_STUBS = {
     "systemctl": 'printf "%s" "${FAKE_UNITS:-}"\n',
     "systemd-run": "exit 0\n",
     "sleep": "exit 0\n",
-    "nft": 'echo "nft $*" >> "$FAKE_NFT_LOG"; cat > /dev/null\n',
+    # The guard's table is the file FAKE_ROOT/table (load_guard); its lookup is no change
+    # to the route, so it is not logged.
+    "nft": 'if [ "$*" = "list table inet mfguard" ]; then [ -e "$FAKE_ROOT/table" ] || exit 1; echo "table inet mfguard {"; exit 0; fi\n'
+           'echo "nft $*" >> "$FAKE_NFT_LOG"; cat > /dev/null\n',
+    # coreutils' sha256sum, which macOS has only in /sbin, if at all
+    "sha256sum": 'shasum -a 256\n',
     # The data disk: blkid -L finds it with FAKE_BLKID=0 (by default it finds none: 2, or
     # fails with any other code); mount copies FAKE_ROOT/disk onto its target, as a kept
     # disk's files appear on /data, or fails with FAKE_MOUNT_RC; mountpoint answers whether
@@ -2720,10 +2726,34 @@ class NetCopy(unittest.TestCase):
         open(path, "w").close()
         return path
 
+    def load_guard(self, digest=None):
+        """The guard as close leaves it: its table, and the hash of the table as the nft
+        stubs list it, or DIGEST, in the copy's guard.sha256."""
+        self.put("table")
+        with open(os.path.join(self.root, "var/lib/mf/guard.sha256"), "w") as f:
+            f.write((digest or hashlib.sha256(b"table inet mfguard {\n").hexdigest()) + "\n")
+
+    def mounts(self):
+        try:
+            with open(os.path.join(self.root, "mount.log")) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def kept(self, rel=None):
+        os.makedirs(os.path.join(self.root, "disk"))
+        if rel:
+            self.put(os.path.join("disk", rel))
+
 
 class NetOpen(NetCopy):
-    """net.sh open's refusals; nft notes each call (the route opening). appdata.py makes
-    the database, application, stage and dump refusals."""
+    """net.sh open's refusals, with the guard loaded as close leaves it; nft notes each
+    call that changes the route (the route opening). appdata.py makes the database,
+    application, stage and dump refusals."""
+
+    def setUp(self):
+        super().setUp()
+        self.load_guard()
 
     def open(self, **env):
         if os.path.exists(self.nft_log):
@@ -2763,20 +2793,8 @@ class NetOpen(NetCopy):
                 if path:
                     os.unlink(path)
 
-    # A data disk an earlier VM left, which Lima kept and run.sh uses again, is not yet
-    # mounted on a VM just made: what it holds is seen only once open has mounted it.
-    def kept(self, rel=None):
-        os.makedirs(os.path.join(self.root, "disk"))
-        if rel:
-            self.put(os.path.join("disk", rel))
-
-    def mounts(self):
-        try:
-            with open(os.path.join(self.root, "mount.log")) as f:
-                return f.read().splitlines()
-        except FileNotFoundError:
-            return []
-
+    # A data disk an earlier VM left, which Lima kept and run.sh uses again (kept), is not
+    # yet mounted on a VM just made: what it holds is seen only once open has mounted it.
     def test_a_kept_data_disk_holding_subject_data_is_mounted_and_keeps_the_route_closed(self):
         for rel, says in (("dumps/app.dump", "subject data or a process of it is present"),
                           ("private/sample/r1/run.log", "a run's private files are present")):
@@ -2925,6 +2943,41 @@ class NetState(NetCopy):
         self.assertEqual(rc, 1)
         self.assertIn("making the users the rule set names failed", err)
         self.assertEqual(self.state(), "open")
+
+    # net.sh data mounts the disk only under the guard close loaded, whatever its caller
+    # did first: with no table, a table but no hash, or a table close did not write, the
+    # disk stays unmounted; after close it is mounted.
+    def test_data_refuses_to_mount_unless_the_guard_is_loaded_as_close_left_it(self):
+        self.kept("dumps/app.dump")
+        for name, prepare in (("no table", lambda: None),
+                              ("no hash", lambda: self.put("table")),
+                              ("another table", lambda: self.load_guard("0" * 64))):
+            with self.subTest(guard=name):
+                prepare()
+                rc, _, err = self.run_net("data", FAKE_BLKID="0")
+                self.assertEqual(rc, 1)
+                self.assertIn("refusing to mount the data disk: the guard is not loaded", err)
+                self.assertEqual(self.mounts(), [])
+        self.assertEqual(self.run_net("close")[0], 0)
+        rc, _, err = self.run_net("data", FAKE_BLKID="0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.mounts(), [f"-o noatime /dev/vdb {self.root}/data"])
+        self.assertTrue(os.path.exists(os.path.join(self.root, "data/dumps/app.dump")))
+
+    # A VM just made has no /var/lib/mf before its setup: its first close makes the folder
+    # and writes the guard's hash there, so the data disk can then be mounted.
+    def test_the_first_close_makes_the_hashs_folder_and_fails_when_the_hash_cannot_be_written(self):
+        shutil.rmtree(os.path.join(self.root, "var/lib/mf"))
+        rc, _, err = self.run_net("close")
+        self.assertEqual(rc, 0, err)
+        with open(os.path.join(self.root, "var/lib/mf/guard.sha256")) as f:
+            self.assertEqual(f.read().strip(), hashlib.sha256(b"table inet mfguard {\n").hexdigest())
+        self.assertEqual(self.run_net("data")[0], 0)
+        shutil.rmtree(os.path.join(self.root, "var/lib/mf"))
+        self.put("var/lib/mf")   # a file where the folder goes: no hash can be written
+        rc, _, err = self.run_net("close")
+        self.assertEqual(rc, 1)
+        self.assertIn("writing the guard's hash failed", err)
 
 
 def write_script_sh(root, name, body):
