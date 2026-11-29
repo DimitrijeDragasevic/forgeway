@@ -799,19 +799,53 @@ fi
 for f in samples.jsonl summary.json summary.md first-answer-vs-load.svg vcpu-wait-vs-load.svg; do
   limactl copy "$VM:$GUEST_OUT/$f" "$STAGE/$f" || { echo "[run] $f is missing in the VM" >&2; rc=1; }
 done
-# The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's) nor carry the battery's id. The greps run in the C
-# locale: the host's grep finds no match after a byte that is not UTF-8 in a
-# UTF-8 locale, and every pattern is ASCII.
-if LC_ALL=C grep -rqiF "$(id -un)" "$STAGE"; then
-  echo "[run] the output contains the local user name:" >&2
-  LC_ALL=C grep -rliF "$(id -un)" "$STAGE" >&2
+# The output is committed, so it must not name the host or its place: the local
+# user (Lima names the VM's user after the host's), the host's name, a home path,
+# the host's time zone or its city, or the battery. A match is listed by file and
+# pattern number, never by the text found, and a name that cannot be read fails
+# the scan. The greps run in the C locale: the host's grep finds no match after a
+# byte that is not UTF-8 in a UTF-8 locale.
+leak() { # N WHAT GREP-ARGS...
+  local n=$1 what=$2 files r=0
+  shift 2
+  files=$(LC_ALL=C grep -rl "$@" "$STAGE") || r=$?
+  ((r != 1)) || return 0
   rc=1
-fi
-if LC_ALL=C grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
-  echo "[run] the output contains the battery's id" >&2
+  if ((r != 0)); then
+    echo "[run] the output could not be checked for pattern $n ($what): grep exited $r" >&2
+  else
+    echo "[run] the output contains pattern $n ($what), in:" >&2
+    printf '%s\n' "${files//"$STAGE"\//}" | sed 's/^/  /' >&2
+  fi
+}
+unread() { # PATTERNS WHAT
+  echo "[run] the output could not be checked for $1 ($2): it could not be read" >&2
   rc=1
-fi
+}
+word() { # TEXT: an ERE that matches TEXT only between non-alphanumerics or the ends of a line
+  local t
+  t=$(LC_ALL=C sed 's/[].+*?^$(){}|[\\]/\\&/g' <<<"$1")
+  printf '(^|[^[:alnum:]])%s($|[^[:alnum:]])' "$t"
+}
+if name=$(id -un 2>/dev/null) && [[ -n $name ]]; then leak 1 "the local user name" -iF -- "$name"
+else unread "pattern 1" "the local user name"; fi
+if name=$(scutil --get LocalHostName 2>/dev/null) && [[ -n $name ]]; then leak 2 "the host name" -iF -- "$name"
+else unread "pattern 2" "the host name"; fi
+leak 3 "a path under /Users/" -F -- /Users/
+leak 4 "a path under /home/" -F -- /home/
+tz=$(readlink /etc/localtime 2>/dev/null) || tz=''
+tz=${tz##*zoneinfo/}
+case $tz in
+  '' | /*) unread "patterns 5 and 6" "the host's time zone" ;;
+  Etc/*) ;; # no place
+  */*)
+    leak 5 "the host's time zone" -iF -- "$tz"
+    city=${tz##*/}
+    leak 6 "the host's time zone city" -iE -e "$(word "$city")" -e "$(word "${city//_/ }")"
+    ;;
+  *) ;; # UTC, GMT: no place
+esac
+leak 7 "the battery's name or id" -E -- 'InternalBattery|\(id=[0-9]+\)'
 # What summarize.py counted. It is the last line printed, after the VM is stopped.
 counts=$(jq -r '.counts | "\(.failed_checks) failed checks, \(.failed_copies) failed copies (no answer), \(.slow_copies) slow copies, \(.off_target) off-target load readings during series, \(.missing_readings) missing readings"' \
   "$STAGE/summary.json" 2>/dev/null || true)
