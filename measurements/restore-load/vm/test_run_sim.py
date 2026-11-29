@@ -14,7 +14,9 @@ into a directory of its own, and lists two other machines: mf-neighbour
 (another measurement's) and privatebox (not named mf-*), each Stopped unless a
 scenario makes it Running in phases of the run (a comma list of "start",
 "sample" and "end"): "start" (before measure.sh prepare), "sample" (while the
-measurement runs) or "end" (after measure.sh finish). The stand-in ps and lsof
+measurement runs) or "end" (after measure.sh finish). Its "shell" runs with
+../lib/guest-quiet-standins first on PATH and a guest of the VM's own for
+guest-quiet (the package state that must not change under the measurement). The stand-in ps and lsof
 are what the census reads: a Virtualization.framework VM process for each of
 this slice's Running machines, holding its disk and busy, one for
 mf-neighbour while it is Running, and the other VMs a scenario adds. The
@@ -44,6 +46,9 @@ VM, L1, L2, L3 = "mf-restore-load", "mf-restore-load-1", "mf-restore-load-2", "m
 # run.sh copies and hashes this directory's tracked files, so the simulation takes them from a git checkout.
 IN_GIT = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=SLICE, capture_output=True).returncode == 0
 LIB = SLICE.parent / "lib"
+GQ_STANDINS = LIB / "guest-quiet-standins"
+sys.path.insert(0, str(GQ_STANDINS))
+import standin  # noqa: E402  (the guest-quiet stand-ins: a guest for each VM)
 # The census's CPU limit for the other virtual machines, from the helper: loads are set as shares of it.
 LIMIT_TEXT = subprocess.run(["bash", str(LIB / "vm-census.sh"), "limit"], check=True, capture_output=True,
                             text=True).stdout.strip()
@@ -119,6 +124,10 @@ case $1 in
     fi
     args=()
     for a in "$@"; do args+=("$(guest "$vm" "$a")"); done
+    # Each VM has its own guest for guest-quiet (../lib/guest-quiet-standins first on the VM's PATH);
+    # SIM_MASK_FAILS_VM=NAME: NAME's units cannot be masked.
+    export MF_GUEST_QUIET_ROOT=$S/gq/$vm PATH=$SIM_GQ_STANDINS:$PATH
+    [[ ${SIM_MASK_FAILS_VM:-} != "$vm" ]] || export GQ_STANDIN_MASK_FAILS=1
     SIM_VM=$vm exec "${args[@]}"
     ;;
   copy)
@@ -307,7 +316,9 @@ exit "${SIM_VERSIONS_RC:-0}"
 ''',
     # prepare starts the "sample" phase; series records which VMs hold a load
     # and can fail (SIM_SERIES_FAILS_AT="ARM STEP REP") or signal run.sh
-    # (SIM_SIGNAL_AT="SIG: ARM STEP REP"); finish waits until the sampler has
+    # (SIM_SIGNAL_AT="SIG: ARM STEP REP"), or change a VM's packages in each
+    # beside series (SIM_PACKAGE_CHANGE="VM:KIND", a guest-quiet stand-in
+    # change); finish waits until the sampler has
     # read the clock twice in the "sample" phase, then ends it. Under
     # SIM_CENSUS_LOCK_STUCK, prepare takes run.sh's census lock and keeps it.
     "vm/measure.sh": r'''#!/bin/bash
@@ -331,6 +342,10 @@ case $sub in
     echo '{"kind":"series"}' >>"$out/samples.jsonl"
     if [[ ${SIM_SIGNAL_AT:-} == *": $at" ]]; then kill -"${SIM_SIGNAL_AT%%:*}" "$(cat "$MF_SIM/runpid")"; fi
     [[ ${SIM_SERIES_FAILS_AT:-} != "$at" ]] || { echo "stand-in measure.sh: series failed" >&2; exit 1; }
+    if [[ -n ${SIM_PACKAGE_CHANGE:-} && $4 == beside ]]; then
+      MF_GUEST_QUIET_ROOT=$MF_SIM/gq/${SIM_PACKAGE_CHANGE%%:*} python3 -I "$SIM_GQ_STANDINS/standin.py" change \
+        "${SIM_PACKAGE_CHANGE#*:}"
+    fi
     ;;
   finish)
     for ((i = 0; i < 200; i++)); do
@@ -470,6 +485,8 @@ class Sim(unittest.TestCase):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         (self.sim / "clock").write_text("1700000000\n")
+        for v in (VM, L1, L2, L3):
+            standin.make_guest(str(self.sim / "gq" / v))
         files = subprocess.run(["git", "ls-files", "-z", "--", ".", ":!results"], cwd=SLICE, check=True,
                                capture_output=True).stdout.decode().split("\0")
         for f in filter(None, files):
@@ -507,7 +524,8 @@ class Sim(unittest.TestCase):
 
     def run_sh(self, *args, timeout=600, term_ignored=False, lang="C", **scenario):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
-               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": lang, "ORDER_SEED": str(SEED)}
+               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": lang, "ORDER_SEED": str(SEED),
+               "SIM_GQ_STANDINS": str(GQ_STANDINS)}
         env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
         p = subprocess.Popen([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True,
@@ -1179,6 +1197,81 @@ class Quick(Sim):
         self.assertIn("[run] note: a full run needs the Mac to itself; other machines are running:", self.out)
         self.assertIn("[run] note: other machines were running during the measurement", self.out)
         self.assertTrue((self.repo / "quick-results" / "summary.md").exists())
+
+
+MASK = "systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service"
+GQ_LINE = "guest package state from the measurement's start to its end"
+
+
+class GuestQuiet(Sim):
+    """Ubuntu's automatic package jobs are masked in each VM before it is used, and a run whose VM's packages
+    changed under the measurement is rejected (../lib/guest-quiet.sh); each with one repeat of each step."""
+    full_reps = 1
+
+    def index(self, pred):
+        return [i for i, c in enumerate(self.calls()) if pred(c)]
+
+    def test_each_vm_is_masked_before_its_use_and_compared_from_its_start_to_its_end(self):
+        rc = self.run_sh("--quick")
+        self.assertEqual(rc, 0, self.out)
+
+        def gq(vm, step):
+            return self.index(lambda c: c.startswith(f"shell --workdir / {vm} -- sudo python3 -I -B - {step}"))
+        # The restore VM: masked before setup.sh, its start after versions.sh and before measure.sh prepare,
+        # its end after measure.sh finish.
+        setup, prepare = self.index(lambda c: "vm/setup.sh" in c), self.index(lambda c: "measure.sh prepare" in c)
+        finish = self.index(lambda c: "measure.sh finish" in c)
+        (quiet,), (start,), (end,) = gq(VM, "quiet"), gq(VM, "start"), gq(VM, "end")
+        self.assertLess(quiet, setup[0])
+        self.assertLess(max(self.index(lambda c: "vm/versions.sh" in c)), start)
+        self.assertLess(start, prepare[0])
+        self.assertLess(finish[0], end)
+        # The load VM: masked and its start taken before it is first used, its end before it stops.
+        (lquiet,), (lstart,), (lend,) = gq(L1, "quiet"), gq(L1, "start"), gq(L1, "end")
+        first_use = min(self.index(lambda c: f" {L1} -- " in c and "vm/load.py" in c))
+        beside = self.index(lambda c: "measure.sh series" in c and "--arm beside" in c)
+        self.assertLess(lquiet, lstart)
+        self.assertLess(lstart, first_use)
+        self.assertLess(max(beside), lend)
+        self.assertLess(lend, self.calls().index(f"stop {L1}"))
+        for v in (VM, L1):
+            self.assertIn(MASK, self.lines(f"gq/{v}/standin/calls"), v)
+        self.assertRegex((self.repo / "quick-results" / "versions.txt").read_text(), rf"{GQ_LINE} \(.*\): unchanged\n")
+
+    def test_restore_vm_packages_changed_during_the_measurement_reject_a_full_run(self):
+        rc = self.run_sh(package_change=f"{VM}:dpkg")
+        self.assert_rejected(rc, "a VM's package state changed during the measurement or could not be read; "
+                                 "the run's timings are not valid:")
+        self.assertIn(f"\n{VM}: packages_changed\n", self.out)
+        self.assertRegex((self.stage() / "versions.txt").read_text(),
+                         rf"{GQ_LINE} \(.*\): changed or not read: {VM}: packages_changed\n")
+
+    def test_a_load_vms_upgrade_during_the_measurement_rejects_a_full_run(self):
+        rc = self.run_sh(package_change=f"{L2}:unattended")
+        self.assert_rejected(rc, "a VM's package state changed during the measurement")
+        reason = f"{L2}: apt_log_changed /var/log/unattended-upgrades/unattended-upgrades.log"
+        self.assertIn(f"\n{reason}\n", self.out)
+        self.assertIn(f"changed or not read: {reason}\n", (self.stage() / "versions.txt").read_text())
+
+    def test_a_package_change_rejects_a_quick_run_too(self):
+        rc = self.run_sh("--quick", package_change=f"{L1}:history")
+        self.assertEqual(rc, 1, self.out)
+        self.assertIn(f"\n{L1}: apt_log_changed /var/log/apt/history.log\n", self.out)
+        self.assertFalse((self.repo / "quick-results").exists(), self.out)
+        self.assert_nothing_left_running()
+
+    def test_a_restore_vm_whose_units_cannot_be_masked_is_not_set_up_or_measured(self):
+        rc = self.run_sh("--quick", mask_fails_vm=VM)
+        self.assert_refused(rc, f"the automatic package jobs of {VM} could not be masked, so it was not used:\n"
+                                "not_masked apt-daily.timer")
+        self.assertEqual(self.index(lambda c: "vm/setup.sh" in c), [])
+        self.assert_nothing_left_running()
+
+    def test_a_load_vm_whose_units_cannot_be_masked_is_not_used_and_the_run_stops(self):
+        rc = self.run_sh("--quick", mask_fails_vm=L1)
+        self.assert_rejected_early(rc, f"the automatic package jobs of {L1} could not be masked, so it was not used:")
+        self.assertEqual(self.index(lambda c: f" {L1} -- " in c and "vm/load.py" in c), [])
+        self.assert_nothing_left_running()
 
 
 if __name__ == "__main__":

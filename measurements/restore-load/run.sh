@@ -63,6 +63,13 @@
 # output directory as it was, prints where its output stays, and exits 1. A
 # quick run notes the machine and census findings instead of refusing or
 # rejecting on them.
+#
+# In every VM, the restore VM before setup.sh and each load VM as it starts,
+# Ubuntu's automatic package jobs are masked, and each VM's package state is
+# compared from its part of the measurement's start to its end
+# (../lib/guest-quiet.sh). Any run, a quick one too, stops when a VM's units
+# cannot be masked or the VM is not quiet then, and is rejected when a VM's
+# package state changed or could not be read.
 set -euo pipefail
 # A sleeping Mac pauses the VMs, and every timing taken across the pause is
 # wrong, so the run holds the host awake (caffeinate is part of macOS).
@@ -139,6 +146,8 @@ LOAD_VM_NAMES=${LOAD_VM_NAMES# }
 # versions.txt records its SHA-256. Its own machines are the restore VM and
 # this run's load VMs.
 CENSUS=$HERE/../lib/vm-census.sh
+# shellcheck source=../lib/guest-quiet.sh
+. "$HERE/../lib/guest-quiet.sh"
 CENSUS_VMS="$VM,${LOAD_VM_NAMES// /,}"
 
 command -v limactl >/dev/null || { echo "limactl not found: install Lima first" >&2; exit 1; }
@@ -395,6 +404,27 @@ if [[ $status != Running ]]; then
 fi
 vm sudo rm -rf "$GUEST_OUT"
 copy_in "$VM" sudo
+# Ubuntu's automatic package jobs are masked in each VM before it is used, and
+# each VM's package state is compared from its part of the measurement's start
+# to the end (../lib/README.md, "guest-quiet"); each VM keeps its start under
+# its own id. gq_quiet VM: masks VM's units and takes its start; fails the run otherwise.
+GQ_ID=restore-load-$$ gq_reasons=''
+gq_quiet() {
+  local out
+  out=$(gq_run quiet -- lvm "$1" sudo) ||
+    fail "the automatic package jobs of $1 could not be masked, so it was not used:"$'\n'"$out"
+}
+gq_start() {
+  local out
+  out=$(gq_run start "$GQ_ID-$1" -- lvm "$1" sudo) ||
+    fail "$1 is not quiet at its measurement's start, so it was not used:"$'\n'"$out"
+}
+# gq_end VM: adds VM's reasons, each after its name, to gq_reasons.
+gq_end() {
+  local out
+  out=$(gq_run end "$GQ_ID-$1" -- lvm "$1" sudo) || gq_reasons+="${gq_reasons:+$'\n'}$(sed "s/^/$1: /" <<<"$out")"
+}
+gq_quiet "$VM"
 echo "[run] setup inside the VM"
 vm sudo bash "$GUEST_SRC/vm/setup.sh"
 # versions.sh checks that KVM runs in the VM, Go's version and the pressure
@@ -564,6 +594,8 @@ start_load_vms() {
       census_op limactl start --tty=false "$v" || fail "limactl start $v failed"
     fi
     copy_in "$v"
+    gq_quiet "$v"
+    gq_start "$v"
     out=$(load_py "$v" versions) || fail "load.py versions failed in $v"
     [[ $(jq -r .nproc <<<"$out") == "$LOAD_VM_CPUS" ]] ||
       fail "load VM $v has $(jq -r .nproc <<<"$out") CPUs, not lima-load.yaml's $LOAD_VM_CPUS"
@@ -620,6 +652,7 @@ sample_machines() {
     sleep "$SAMPLE_EVERY"
   done
 }
+gq_start "$VM"
 echo "[run] measuring (log: $STAGE/measure.log)"
 t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
 # The census samples so far: the gap check starts at the sampler's first.
@@ -647,9 +680,11 @@ calibrate_all start
 # shellcheck disable=SC2086
 run_arm beside $BESIDE_STEPS
 calibrate_all end
+for v in $LOAD_VM_NAMES; do gq_end "$v"; done
 stop_load_vms census
 
 vm sudo bash "$GUEST_SRC/vm/measure.sh" finish --out "$GUEST_OUT" 2>&1 | tee -a "$STAGE/measure.log" || mrc=$?
+gq_end "$VM"
 t_end=$(date '+%Y-%m-%d %H:%M:%S') e_end=$(date +%s)
 sampler_alive=1
 kill -0 "$sampler" 2>/dev/null || sampler_alive=0
@@ -661,6 +696,12 @@ census_unlock
 census_add >/dev/null
 if ((mrc != 0)); then
   echo "[run] measure.sh exited $mrc (an error stopped the measurement)" >&2
+  rc=1
+fi
+# A quick run too: an upgrade under the measurement makes every timing in it suspect.
+if [[ -n $gq_reasons ]]; then
+  echo "[run] a VM's package state changed during the measurement or could not be read; the run's timings are not valid:" >&2
+  printf '%s\n' "$gq_reasons" >&2
   rc=1
 fi
 end_listing_ok=1
@@ -725,6 +766,7 @@ fi
   echo "uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh at start: $src_dirty"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
   echo "census helper measurements/lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
+  gq_record "$gq_reasons"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
   else
