@@ -296,6 +296,10 @@ enum Commands {
         #[arg(long)]
         database_url: Option<String>,
         #[arg(long)]
+        postgres_ca_cert: Option<PathBuf>,
+        #[arg(long)]
+        postgres_insecure_notls: bool,
+        #[arg(long)]
         oidc_issuer: Option<String>,
         #[arg(long)]
         oidc_audience: Option<String>,
@@ -1830,6 +1834,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             webhook_secret,
             agent_token,
             database_url,
+            postgres_ca_cert,
+            postgres_insecure_notls,
             oidc_issuer,
             oidc_audience,
             oidc_eddsa_pubkey,
@@ -1851,7 +1857,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             if let Some(pg_url) =
                 database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
             {
-                let pg_store = PostgresControlStore::connect_notls(&pg_url).await?;
+                let pg_ca_pem = match postgres_ca_cert {
+                    Some(ca_path) => Some(fs::read(ca_path)?),
+                    None => None,
+                };
+                let pg_store = PostgresControlStore::connect(
+                    &pg_url,
+                    pg_ca_pem.as_deref(),
+                    postgres_insecure_notls,
+                )
+                .await?;
                 pg_store.ensure_schema().await?;
                 server = server
                     .with_postgres_store(Arc::new(pg_store))

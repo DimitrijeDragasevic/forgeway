@@ -54,9 +54,33 @@ fn decode_base64url_flexible(input: &str) -> Result<Vec<u8>, UiError> {
         .map_err(|e| UiError::WebPush(format!("invalid base64url encoding: {e}")))
 }
 
-/// Extracts the `scheme://host[:port]` origin from a Web Push subscription endpoint URL
-/// as required for the RFC 8292 VAPID `aud` claim.
+/// Returns `true` when `endpoint` is a local air-gapped PWA push marker (`local-push://` or
+/// `local-pwa-push://`) rather than a networked RFC 8030 Web Push endpoint.
+pub fn is_local_push_marker(endpoint: &str) -> bool {
+    let trimmed = endpoint.trim();
+    trimmed.starts_with("local-push://") || trimmed.starts_with("local-pwa-push://")
+}
+
+fn is_forbidden_metadata_host(host: &str) -> bool {
+    let lower = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "169.254.169.254" | "fd00:ec2::254" | "metadata.google.internal" | "100.100.100.200"
+    ) || lower.starts_with("169.254.")
+}
+
+/// Extracts the `https://host[:port]` origin from a Web Push subscription endpoint URL
+/// as required for the RFC 8292 VAPID `aud` claim (rejecting cleartext `http://` and metadata IPs).
 pub fn extract_push_origin(endpoint: &str) -> Result<String, UiError> {
+    extract_push_origin_with_policy(endpoint, false)
+}
+
+fn extract_push_origin_with_policy(
+    endpoint: &str,
+    allow_insecure_http: bool,
+) -> Result<String, UiError> {
     let uri: http::Uri = endpoint
         .trim()
         .parse()
@@ -64,15 +88,38 @@ pub fn extract_push_origin(endpoint: &str) -> Result<String, UiError> {
     let scheme = uri.scheme_str().ok_or_else(|| {
         UiError::WebPush(format!("push endpoint `{endpoint}` missing URI scheme"))
     })?;
-    if scheme != "https" && scheme != "http" {
+    if scheme != "https" && !(allow_insecure_http && scheme == "http") {
         return Err(UiError::WebPush(format!(
-            "unsupported push endpoint scheme `{scheme}`"
+            "push endpoint scheme `{scheme}` rejected (RFC 8030 Web Push requires `https://`)"
         )));
     }
     let authority = uri.authority().ok_or_else(|| {
         UiError::WebPush(format!("push endpoint `{endpoint}` missing host authority"))
     })?;
+    if is_forbidden_metadata_host(authority.host()) {
+        return Err(UiError::WebPush(format!(
+            "push endpoint host `{}` is forbidden",
+            authority.host()
+        )));
+    }
     Ok(format!("{scheme}://{authority}"))
+}
+
+/// Validates a [`PushSubscriptionRequest`] prior to persisting or registering it in memory.
+pub(crate) fn validate_push_subscription_request(
+    sub: &PushSubscriptionRequest,
+) -> Result<(), UiError> {
+    let ep = sub.endpoint.trim();
+    if ep.is_empty() {
+        return Err(UiError::WebPush(
+            "subscription endpoint must not be empty".to_string(),
+        ));
+    }
+    if !is_local_push_marker(ep) {
+        let _ = extract_push_origin(ep)?;
+    }
+    let _ = validate_subscriber_keys(&sub.p256dh, &sub.auth)?;
+    Ok(())
 }
 
 /// Decoded JWT claims inside an RFC 8292 VAPID `ES256` token.
@@ -704,14 +751,9 @@ impl PushSubscriptionStore {
         Ok(generated)
     }
 
-    /// Validates `p256dh` & `auth` and inserts or updates `sub`, returning total stored count.
+    /// Validates endpoint, `p256dh`, & `auth` and inserts or updates `sub`, returning total stored count.
     pub fn upsert(&self, sub: &PushSubscriptionRequest) -> Result<usize, UiError> {
-        if sub.endpoint.trim().is_empty() {
-            return Err(UiError::WebPush(
-                "subscription endpoint must not be empty".to_string(),
-            ));
-        }
-        let _ = validate_subscriber_keys(&sub.p256dh, &sub.auth)?;
+        validate_push_subscription_request(sub)?;
         let now = now_utc_rfc3339();
         let guard = self.lock_conn();
         guard.execute(
@@ -844,6 +886,7 @@ impl WebPushClient {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15));
         for pem in root_pems {
             let cert = reqwest::Certificate::from_pem(pem).map_err(|e| {
@@ -918,6 +961,9 @@ impl WebPushClient {
         let mut report = PushBroadcastReport::default();
 
         for sub in subscriptions {
+            if is_local_push_marker(&sub.endpoint) {
+                continue;
+            }
             match self.send_to_subscription(&sub, payload).await {
                 Ok(PushDeliveryStatus::Delivered { .. }) => {
                     report.delivered_count += 1;

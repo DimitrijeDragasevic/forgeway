@@ -413,10 +413,7 @@ impl ClickHouseClient {
         );
 
         let raw = self.post_sql(sql).await?;
-        let first_line = raw
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty());
+        let first_line = raw.lines().map(str::trim).find(|line| !line.is_empty());
 
         let Some(json_line) = first_line else {
             return Ok(ServiceSloSummary {

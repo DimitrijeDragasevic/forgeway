@@ -1245,9 +1245,10 @@ impl GitLabRestAdapter {
         })?;
         priv_tok.set_sensitive(true);
 
-        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|_| {
-            ForgeMcpError::InvalidInput("invalid GitLab Bearer header value".to_string())
-        })?;
+        let mut bearer =
+            HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|_| {
+                ForgeMcpError::InvalidInput("invalid GitLab Bearer header value".to_string())
+            })?;
         bearer.set_sensitive(true);
 
         Ok(vec![

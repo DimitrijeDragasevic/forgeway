@@ -715,9 +715,7 @@ async fn handle_post_github_webhook(
     if let Some(pg) = server.postgres_store() {
         match parse_github_webhook_job(&event_name, &body_bytes) {
             Ok(Some(job)) => {
-                let delivery_id = delivery_header
-                    .as_deref()
-                    .unwrap_or(job.job_id.as_str());
+                let delivery_id = delivery_header.as_deref().unwrap_or(job.job_id.as_str());
                 match pg.enqueue_job_with_delivery_id(delivery_id, &job).await {
                     Ok(true) => {
                         server
@@ -927,7 +925,10 @@ async fn handle_post_claim(
         Ok(pg
             .claim_next_job(&claim_req.worker_id)
             .await
-            .and_then(|opt| opt.map(|j| sign_job_envelope(signer.as_ref(), j)).transpose()))
+            .and_then(|opt| {
+                opt.map(|j| sign_job_envelope(signer.as_ref(), j))
+                    .transpose()
+            }))
     } else {
         let queue = Arc::clone(&server.queue);
         let signer = Arc::clone(&server.job_signer);
