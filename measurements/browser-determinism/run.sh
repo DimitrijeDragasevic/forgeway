@@ -4,7 +4,9 @@
 #   (none)    the full run: 100 runs per page per mode, output in results/ (committed)
 #   --repeat  a second full run of the same sources that replays the recordings of results/har/ and records none of
 #             its own, compared with results/: output in results/repeat/
-# A run is accepted only when every step and every check passed and the host did not sleep during it; a full run or
+# A run is accepted only when every step and every check passed, the host did not sleep during it, and its output
+# names no host user, host or home directory, and not the host's time zone or its city when the zone names a place
+# (the leak check, which must itself run); a full run or
 # a repeat also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at
 # its end, and when every one of those listings succeeded. Any run is accepted only when Ubuntu's automatic package
 # units were masked before provisioning and the guest's package state was the same at the measurement's end as at its
@@ -88,9 +90,11 @@ if [ -e "$STAGE" ]; then
   refuse 6 "an earlier run did not end (ended by KILL, or the host stopped): $STAGE holds its output from before its verdict; $started; $now. Move .staging aside (mkdir -p .rejected && mv .staging .rejected/\$(date +%Y%m%d-%H%M%S)-interrupted) or delete it, then run again"
 fi
 
-# --- sources: the commit, uncommitted changes, and one hash over the files vm/sync.sh sends and run.sh itself
+# --- sources: the commit, uncommitted changes, and one hash over the files vm/sync.sh sends and run.sh itself. The
+# guest-quiet helper (../lib/guest-quiet.sh and .py) runs in the guest in every run but is not sent by vm/sync.sh: it
+# is not in the hash, but a full run needs it committed too, and source.txt records its own hashes.
 COMMIT=$(git -C "$HERE" rev-parse HEAD)
-DIRTY=$(cd "$HERE" && git status --porcelain -- $SOURCES run.sh)
+DIRTY=$(cd "$HERE" && git status --porcelain -- $SOURCES run.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py)
 SRC_LIST=$("$HERE/vm/sync.sh" --list; echo run.sh)
 SRC_HASH=$(cd "$HERE" && tr '\n' '\0' <<<"$SRC_LIST" | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 SRC_FILES=$(wc -l <<<"$SRC_LIST" | tr -d ' ')
@@ -142,8 +146,9 @@ trap 'exit 129' HUP
 caffeinate -i -w $$ &
 {
   echo "commit: $COMMIT"
-  echo "uncommitted changes in $SOURCES run.sh: ${DIRTY:-none}"
+  echo "uncommitted changes in $SOURCES run.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py: ${DIRTY:-none}"
   echo "sources hash (SHA-256 of the SHA-256 list of the $SRC_FILES files git lists in $SOURCES, and run.sh): $SRC_HASH"
+  echo "guest-quiet helper (../lib/guest-quiet.sh and ../lib/guest-quiet.py, not in the sources hash): $(gq_hashes)"
 } > "$STAGE/source.txt"
 # Running machines, sampled every SAMPLE_S seconds from here to the end of the run; a listing that failed is a failed
 # sample, which rejects a full run. The sampler looks every second whether run.sh ($$, in the subshell too) still
@@ -214,6 +219,16 @@ fi
 # Everything the VM produced is copied out whatever the outcome, so a rejected run can be examined.
 limactl shell "$VM" -- bash -c "tar -C \"\$HOME/bd/res/$MODE\" -cf - ." | tar -C "$STAGE" -xf -
 copied=$?
+# The guest's time zone, never by its name, which would place the host: the guest's UTC offset, and whether its zone
+# (/etc/timezone, or /etc/localtime after zoneinfo/) is the host's (/etc/localtime after zoneinfo/). Every browser
+# context sets UTC (harness/lib.js), so the zone takes no part in what is measured.
+host_zone=$(readlink /etc/localtime 2>/dev/null) && host_zone=${host_zone#*zoneinfo/} || host_zone=''
+guest_tz=$(limactl shell "$VM" -- sh -c 'date +%z; cat /etc/timezone 2>/dev/null || readlink /etc/localtime' 2>/dev/null) || guest_tz=''
+guest_offset=$(sed -n 1p <<<"$guest_tz"); guest_zone=$(sed -n 2p <<<"$guest_tz"); guest_zone=${guest_zone#*zoneinfo/}
+[[ $guest_offset =~ ^[+-][0-9]{4}$ ]] || guest_offset="not read"
+if [ -z "$host_zone" ] || [ -z "$guest_zone" ]; then zone_vs_host="not read"
+elif [ "$host_zone" = "$guest_zone" ]; then zone_vs_host=same; else zone_vs_host=different; fi
+echo "guest UTC offset: $guest_offset; guest time zone against the host's: $zone_vs_host (every browser context sets UTC)" >> "$STAGE/versions.txt"
 set -e
 
 # Host record. The VM is paused while the host sleeps, which changes timing-dependent results.
@@ -258,6 +273,53 @@ if [ "$MODE" = full ]; then
   ! grep -q ' sample failed$' "$STAGE/.samples" && [ -n "$end_listed" ] || reasons+=(sample-failed)
 fi
 rm -f "$STAGE/.samples" "$STAGE/.started-vm" "$STAGE/.gq-not-quiet" "$STAGE/.gq-started"
+# Leaks: results are committed, and must not name the host's user, machine or place, or a home directory (the VM's home
+# is /home/<host user>.guest). Every staged file but a PNG image is searched, as text, for fixed strings: 1 the host
+# user name, 2 the host's LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name (readlink /etc/localtime,
+# after zoneinfo/) and its city on its own, also with spaces for underscores; 1, 2 and 5 ignoring case. A zone that
+# names no place (no "/", or under Etc/, such as UTC) gives no pattern 5: the outputs say UTC on purpose. A hit rejects
+# the run (leak) and is listed by file and pattern number only, never by the text it matched. A pattern that cannot be
+# read, a file list that cannot be made, or a search that fails, rejects it as leak-check-failed: a check that did not
+# run shows nothing.
+# Nothing here is compressed (no step writes a .gz or other archive), so every file is searched as written. The HAR
+# recordings hold two response bodies in base64, the site's own bg.png and inter-400.woff2 from site/ (binary, as the
+# screenshots are): they are searched as the text they are stored as, not decoded.
+# Files are searched as text (grep -a): grep -I takes a file holding a NUL for binary and skips it, so text in it would
+# go unsearched. They are searched byte by byte (LC_ALL=C): in a UTF-8 locale grep finds no match on a line after a
+# byte that is not valid UTF-8. Every pattern is ASCII, and under C, -i ignores ASCII case. PNG images, known by their 8-byte signature rather than their name, are not searched: they are the
+# screenshots, the output's only binary files, and their compressed pixels could spell a short pattern by chance.
+leak_found='' leak_failed='' leak_hits='' pats=() scan=()
+if files=$(cd "$STAGE" && find . -type f); then
+  while IFS= read -r f; do
+    [ -z "$f" ] || [ "$(head -c 8 "$STAGE/$f" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ] || scan+=("$f")
+  done <<<"$files"
+else
+  echo "leak check: the output's files could not be listed" >&2; leak_failed=1
+fi
+leak_add() { if [ -n "$2" ]; then pats+=("$1 $2"); else echo "leak check: pattern $1 could not be read" >&2; leak_failed=1; fi; }
+leak_add 1 "$(id -un 2>/dev/null)"
+leak_add 2 "$(scutil --get LocalHostName 2>/dev/null)"
+leak_add 3 /Users/
+leak_add 4 /home/
+zone=$(readlink /etc/localtime 2>/dev/null) && zone=${zone#*zoneinfo/} || zone=''
+case "$zone" in
+  '') leak_add 5 '' ;;                    # unreadable
+  Etc/*) ;;                               # no place
+  */*) city=${zone##*/}; leak_add 5 "$zone"; leak_add 5 "$city"; [ "${city//_/ }" = "$city" ] || leak_add 5 "${city//_/ }" ;;
+  *) ;;                                   # UTC, GMT: no place
+esac
+for e in "${pats[@]}"; do
+  [ ${#scan[@]} -gt 0 ] || break   # no file to search (grep given none would read its stdin)
+  n=${e%% *} p=${e#* }
+  case $n in 3|4) opt=-alF ;; *) opt=-aliF ;; esac
+  r=0; hits=$(cd "$STAGE" && LC_ALL=C grep "$opt" -e "$p" -- "${scan[@]}") || r=$?
+  if [ "$r" -gt 1 ]; then echo "leak check: the search for pattern $n failed" >&2; leak_failed=1; continue; fi
+  while IFS= read -r f; do [ -z "$f" ] || leak_hits+="leak: ${f#./} holds pattern $n"$'\n'; done <<<"$hits"
+done
+# one line per file and pattern: the zone name and its city may both hit one file
+if [ -n "$leak_hits" ]; then sort -u <<<"${leak_hits%$'\n'}" >&2; leak_found=1; fi
+[ -z "$leak_found" ] || reasons+=(leak)
+[ -z "$leak_failed" ] || reasons+=(leak-check-failed)
 # An acceptance or replacement started by someone else during this run: this run is not accepted over it.
 [ ! -e "$JOURNAL" ] && [ ! -e "$OLD" ] || reasons+=(replacement-in-progress)
 if [ ${#reasons[@]} -gt 0 ]; then
