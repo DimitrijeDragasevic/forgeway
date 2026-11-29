@@ -323,7 +323,10 @@ async fn otlp_protobuf_http_and_grpc_compression_and_bomb_protection() {
     .await;
     assert_eq!(grpc_trace_resp.status, 200);
     assert_eq!(
-        grpc_trace_resp.headers.get("grpc-status").map(String::as_str),
+        grpc_trace_resp
+            .headers
+            .get("grpc-status")
+            .map(String::as_str),
         Some("0")
     );
     let unframed_trace_resp = parse_single_grpc_frame(&grpc_trace_resp.body);
@@ -655,7 +658,8 @@ async fn tls13_clickhouse_client_dual_pipeline_and_slo_query_end_to_end() {
     let certified = generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen cert");
     let cert_pem = certified.cert.pem();
     let cert_der = certified.cert.der().clone();
-    let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
+    let key_der =
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
 
     let mut tls_server_cfg =
         rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
@@ -1077,8 +1081,7 @@ cpu_usage_pct{service=\"edge-proxy\",core=\"0\"} 80 1700000300000
     // 3. Evaluate complex 5xx error ratio query across BOTH explicit (`edge-proxy`) AND synthesized (`orders-svc`)!
     // For edge-proxy: 5xx delta = (25-10) + (15-5) = 25; total delta = (170-100) + 15 + (105-50) + 10 = 150 -> 25/150 = 1/6 = 0.166666...
     // For orders-svc (synthesized from spans): 5xx = 3, total = 10 -> 0.30!
-    let ratio_promql =
-        r#"sum by (service) (rate(http_requests_total{status=~"5.."}[5m])) / sum by (service) (rate(http_requests_total[5m]))"#;
+    let ratio_promql = r#"sum by (service) (rate(http_requests_total{status=~"5.."}[5m])) / sum by (service) (rate(http_requests_total[5m]))"#;
     let q_url = format!(
         "/api/v1/query?query={}&time=1700000300",
         percent_encode_query(ratio_promql)
@@ -1496,7 +1499,11 @@ async fn aws_emulator_9_services_real_kms_crypto_and_cow_snapshot_restore() {
 
     // 3. SSM Parameter Store (`PutParameter`, `GetParameter`, `GetParametersByPath` with KMS `SecureString`)
     for (param_name, param_type, param_val) in [
-        ("/prod/checkout/webhook_secret", "SecureString", "whsec_kms_encrypted_99"),
+        (
+            "/prod/checkout/webhook_secret",
+            "SecureString",
+            "whsec_kms_encrypted_99",
+        ),
         ("/prod/checkout/max_retries", "String", "5"),
     ] {
         let put_p = send_http_request(
@@ -1542,7 +1549,10 @@ async fn aws_emulator_9_services_real_kms_crypto_and_cow_snapshot_restore() {
         .unwrap()
         .to_string();
     assert_ne!(raw_ct_val, "whsec_kms_encrypted_99");
-    assert!(BASE64_STD.decode(&raw_ct_val).unwrap().starts_with(b"MFKMS1"));
+    assert!(BASE64_STD
+        .decode(&raw_ct_val)
+        .unwrap()
+        .starts_with(b"MFKMS1"));
 
     // WithDecryption=true decrypts via the emulator's real AES-256-GCM KMS key!
     let ssm_by_path = send_http_request(
@@ -1825,8 +1835,7 @@ async fn promql_synthesized_histograms_post_range_and_s3_v2_pagination_dynamodb_
     assert_eq!(ingest.status, 200);
 
     // Evaluate `histogram_quantile` over synthesized `http_request_duration_ms_bucket` and `http_request_duration_seconds_bucket`
-    let p95_ms_q =
-        r#"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_ms_bucket{service="search-svc"}[5m])))"#;
+    let p95_ms_q = r#"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_ms_bucket{service="search-svc"}[5m])))"#;
     let p95_resp = send_http_request(
         gw_addr,
         Method::GET,

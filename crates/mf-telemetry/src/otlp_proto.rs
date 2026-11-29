@@ -38,8 +38,7 @@ pub const GRPC_TRACE_EXPORT_PATH: &str =
 pub const GRPC_METRICS_EXPORT_PATH: &str =
     "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export";
 /// gRPC-framed OTLP collector service route for logs.
-pub const GRPC_LOGS_EXPORT_PATH: &str =
-    "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
+pub const GRPC_LOGS_EXPORT_PATH: &str = "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
 
 /// Decompresses `raw` according to `content_encoding` (`identity`, `gzip`, `x-gzip`, `zstd`),
 /// enforcing [`MAX_OTLP_DECOMPRESSED_BYTES`] via [`std::io::Read::take`] so decompression bombs
@@ -214,11 +213,7 @@ pub fn decode_grpc_frames(
 fn sniff_compression_magic(raw: &[u8]) -> Option<&'static str> {
     if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
         Some("gzip")
-    } else if raw.len() >= 4
-        && raw[0] == 0x28
-        && raw[1] == 0xb5
-        && raw[2] == 0x2f
-        && raw[3] == 0xfd
+    } else if raw.len() >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd
     {
         Some("zstd")
     } else {
@@ -418,7 +413,8 @@ pub fn convert_metrics_export_request(
 
                         for dp in &hist.data_points {
                             let dp_attrs = convert_proto_kv_slice(&dp.attributes);
-                            let service_name = resolve_service_name(&resource_attrs, Some(&dp_attrs));
+                            let service_name =
+                                resolve_service_name(&resource_attrs, Some(&dp_attrs));
                             let base_labels =
                                 merge_metric_labels(&resource_attrs, &scope_attrs, &dp_attrs);
                             let recorded_at_utc = non_zero_nanos_to_rfc3339(dp.time_unix_nano)
@@ -447,9 +443,8 @@ pub fn convert_metrics_export_request(
                                     .get(dp.explicit_bounds.len())
                                     .copied()
                                     .unwrap_or(0);
-                                cumulative_count = cumulative_count
-                                    .saturating_add(inf_delta)
-                                    .max(dp.count);
+                                cumulative_count =
+                                    cumulative_count.saturating_add(inf_delta).max(dp.count);
 
                                 let mut inf_labels = base_labels.clone();
                                 inf_labels.insert("le".to_string(), "+Inf".to_string());
@@ -488,7 +483,8 @@ pub fn convert_metrics_export_request(
                         let sum_metric = format!("{metric_name}_sum");
                         for dp in &summary.data_points {
                             let dp_attrs = convert_proto_kv_slice(&dp.attributes);
-                            let service_name = resolve_service_name(&resource_attrs, Some(&dp_attrs));
+                            let service_name =
+                                resolve_service_name(&resource_attrs, Some(&dp_attrs));
                             let base_labels =
                                 merge_metric_labels(&resource_attrs, &scope_attrs, &dp_attrs);
                             let recorded_at_utc = non_zero_nanos_to_rfc3339(dp.time_unix_nano)
@@ -535,7 +531,8 @@ pub fn convert_metrics_export_request(
                         let sum_metric = format!("{metric_name}_sum");
                         for dp in &exp_hist.data_points {
                             let dp_attrs = convert_proto_kv_slice(&dp.attributes);
-                            let service_name = resolve_service_name(&resource_attrs, Some(&dp_attrs));
+                            let service_name =
+                                resolve_service_name(&resource_attrs, Some(&dp_attrs));
                             let base_labels =
                                 merge_metric_labels(&resource_attrs, &scope_attrs, &dp_attrs);
                             let recorded_at_utc = non_zero_nanos_to_rfc3339(dp.time_unix_nano)

@@ -92,13 +92,10 @@ async fn http_req(
 
 fn minimal_passing_wasm() -> Vec<u8> {
     vec![
-        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
-        0x03, 0x02, 0x01, 0x00,
-        0x05, 0x04, 0x01, 0x01, 0x01, 0x04,
-        0x07, 0x12, 0x02, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, 0x05, b'c', b'h',
-        b'e', b'c', b'k', 0x00, 0x00,
-        0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x01, 0x0b,
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f,
+        0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x05, 0x04, 0x01, 0x01, 0x01, 0x04, 0x07, 0x12, 0x02,
+        0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, 0x05, b'c', b'h', b'e', b'c', b'k',
+        0x00, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x01, 0x0b,
     ]
 }
 
@@ -221,9 +218,9 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf_cert.der().clone(), ca_cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(
-                rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
-            ),
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
         )
         .unwrap();
     tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -280,7 +277,9 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
             let orig = orig_ref.clone();
             let jwk = es256_jwk.clone();
             tokio::spawn(async move {
-                let Ok(tls_stream) = acc.accept(tcp).await else { return };
+                let Ok(tls_stream) = acc.accept(tcp).await else {
+                    return;
+                };
                 assert_eq!(
                     tls_stream.get_ref().1.protocol_version(),
                     Some(rustls::ProtocolVersion::TLSv1_3)
@@ -412,7 +411,9 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
 
                         // 2) AWS Bedrock Converse (`/model/.../converse`) with SigV4 verification!
                         if method == Method::POST && path.ends_with("/converse") {
-                            assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIA_P5_BEDROCK/"));
+                            assert!(
+                                auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIA_P5_BEDROCK/")
+                            );
                             br.fetch_add(1, Ordering::SeqCst);
                             let resp = json!({
                                 "output": {
@@ -438,8 +439,13 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
                         }
 
                         // 3) ClickHouse HTTPS (`POST /?database=makefast`)
-                        if method == Method::POST && path == "/" && query.contains("database=makefast") {
-                            ch.lock().unwrap().push(String::from_utf8_lossy(&body).into_owned());
+                        if method == Method::POST
+                            && path == "/"
+                            && query.contains("database=makefast")
+                        {
+                            ch.lock()
+                                .unwrap()
+                                .push(String::from_utf8_lossy(&body).into_owned());
                             return Ok(Response::builder()
                                 .status(StatusCode::OK)
                                 .body(Full::new(Bytes::new()))
@@ -467,7 +473,9 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
                                 StatusCode::CREATED,
                                 json!({ "token": "ghs_p5_live_tok", "expires_at": "2026-12-01T00:00:00Z" }),
                             ),
-                            (Method::GET, p) if p.contains("/comments") => (StatusCode::OK, json!([])),
+                            (Method::GET, p) if p.contains("/comments") => {
+                                (StatusCode::OK, json!([]))
+                            }
                             (Method::POST, p) if p.contains("/comments") => (
                                 StatusCode::CREATED,
                                 json!({ "id": 8051, "html_url": "https://github.com/acme/p5/issues/805#issuecomment-8051" }),
@@ -500,12 +508,8 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
         )
         .unwrap(),
     );
-    let obs = generate_service_observability(
-        engine.config(),
-        &["pricing-p5".to_string()],
-        0.99,
-        250.0,
-    );
+    let obs =
+        generate_service_observability(engine.config(), &["pricing-p5".to_string()], 0.99, 250.0);
     let alarm_eng = Arc::new(AlarmEngine::with_rules(
         Arc::clone(engine.alarm_store()),
         obs.alert_rules,
@@ -565,7 +569,11 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
     )
     .await;
     assert_eq!(tr_code, 200);
-    assert!(!engine.alarm_store().list_active_alarms().unwrap().is_empty());
+    assert!(!engine
+        .alarm_store()
+        .list_active_alarms()
+        .unwrap()
+        .is_empty());
     assert!(!ch_queries.lock().unwrap().is_empty());
 
     // 4. P5: Run `makefast agent run-autonomous` -> 4-turn Seatbelt self-correction + real git commit/push + TLS 1.3 PR #805!
@@ -853,11 +861,15 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
     gh.upsert_pr_proof_comment("acme/p5", 805, comment_md)
         .await
         .unwrap();
-    assert!(
-        gh.merge_pull_request_if_allowed("acme/p5", 805, "fix(pricing): cap discount at 20% (#805)", &decision)
-            .await
-            .unwrap()
-    );
+    assert!(gh
+        .merge_pull_request_if_allowed(
+            "acme/p5",
+            805,
+            "fix(pricing): cap discount at 20% (#805)",
+            &decision
+        )
+        .await
+        .unwrap());
     assert_eq!(gh_merges.load(Ordering::SeqCst), 1);
 
     ofrep.shutdown().await;

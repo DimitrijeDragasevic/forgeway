@@ -2189,10 +2189,7 @@ fn ensure_default_secrets_kms_key(state: &mut EmulatorState) -> String {
     rec.key_id
 }
 
-fn resolve_kms_key_record<'a>(
-    state: &'a EmulatorState,
-    key_ref: &str,
-) -> Option<&'a KmsKeyRecord> {
+fn resolve_kms_key_record<'a>(state: &'a EmulatorState, key_ref: &str) -> Option<&'a KmsKeyRecord> {
     let trimmed = key_ref.trim();
     if let Some(rec) = state.kms_keys.get(trimmed) {
         return Some(rec);
@@ -2250,8 +2247,8 @@ fn kms_encrypt_bytes(
     if !key_rec.enabled {
         return Err(format!("KMS key `{}` is disabled", key_rec.key_id));
     }
-    let raw_key_vec = hex::decode(&key_rec.raw_key_hex)
-        .map_err(|e| format!("corrupt KMS key material: {e}"))?;
+    let raw_key_vec =
+        hex::decode(&key_rec.raw_key_hex).map_err(|e| format!("corrupt KMS key material: {e}"))?;
     let raw_key_arr: [u8; 32] = raw_key_vec
         .try_into()
         .map_err(|_| "KMS key material must be 32 bytes (256 bits)".to_string())?;
@@ -2275,8 +2272,9 @@ fn kms_encrypt_bytes(
     let key_id_len = u16::try_from(key_id_bytes.len())
         .map_err(|_| "KMS key_id exceeds u16 frame limit".to_string())?;
 
-    let mut envelope =
-        Vec::with_capacity(KMS_ENVELOPE_MAGIC.len() + 2 + key_id_bytes.len() + 12 + ciphertext.len());
+    let mut envelope = Vec::with_capacity(
+        KMS_ENVELOPE_MAGIC.len() + 2 + key_id_bytes.len() + 12 + ciphertext.len(),
+    );
     envelope.extend_from_slice(KMS_ENVELOPE_MAGIC);
     envelope.extend_from_slice(&key_id_len.to_be_bytes());
     envelope.extend_from_slice(key_id_bytes);
@@ -2322,8 +2320,8 @@ fn kms_decrypt_bytes<'a>(
         return Err(format!("KMS key `{}` is disabled", key_rec.key_id));
     }
 
-    let raw_key_vec = hex::decode(&key_rec.raw_key_hex)
-        .map_err(|e| format!("corrupt KMS key material: {e}"))?;
+    let raw_key_vec =
+        hex::decode(&key_rec.raw_key_hex).map_err(|e| format!("corrupt KMS key material: {e}"))?;
     let raw_key_arr: [u8; 32] = raw_key_vec
         .try_into()
         .map_err(|_| "KMS key material must be 32 bytes".to_string())?;
@@ -2335,13 +2333,7 @@ fn kms_decrypt_bytes<'a>(
     let nonce = Nonce::from_slice(nonce_slice);
 
     let plaintext = cipher
-        .decrypt(
-            nonce,
-            Payload {
-                msg: ct_slice,
-                aad,
-            },
-        )
+        .decrypt(nonce, Payload { msg: ct_slice, aad })
         .map_err(|_| "AES-256-GCM authentication tag verification failed".to_string())?;
 
     Ok((key_rec, plaintext))
@@ -2425,7 +2417,8 @@ fn handle_kms_json(server: &AwsEmulatorServer, op: &str, body: &[u8]) -> Respons
                     "missing TargetKeyId",
                 );
             };
-            let Some(target_id) = resolve_kms_key_record(&guard, target_ref).map(|r| r.key_id.clone())
+            let Some(target_id) =
+                resolve_kms_key_record(&guard, target_ref).map(|r| r.key_id.clone())
             else {
                 return amz_error_json_v1_1(
                     StatusCode::BAD_REQUEST,
@@ -2571,11 +2564,9 @@ fn handle_kms_json(server: &AwsEmulatorServer, op: &str, body: &[u8]) -> Respons
                         "EncryptionAlgorithm": "SYMMETRIC_DEFAULT",
                     }),
                 ),
-                Err(msg) => amz_error_json_v1_1(
-                    StatusCode::BAD_REQUEST,
-                    "InvalidCiphertextException",
-                    &msg,
-                ),
+                Err(msg) => {
+                    amz_error_json_v1_1(StatusCode::BAD_REQUEST, "InvalidCiphertextException", &msg)
+                }
             }
         }
         "GenerateDataKey" => {
@@ -3518,7 +3509,8 @@ fn handle_iam_action(
             let mut members_xml = String::new();
             for role in guard.iam_roles.values() {
                 if role.path.starts_with(path_prefix) {
-                    members_xml.push_str(&format!("<member>{}</member>", render_iam_role_xml(role)));
+                    members_xml
+                        .push_str(&format!("<member>{}</member>", render_iam_role_xml(role)));
                 }
             }
             let xml = format!(

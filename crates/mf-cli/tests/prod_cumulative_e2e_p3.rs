@@ -150,9 +150,9 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf_cert.der().clone(), ca_cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(
-                rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
-            ),
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
         )
         .unwrap();
     tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -197,7 +197,9 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
             let orig = orig_ref.clone();
             let jwk = es256_jwk.clone();
             tokio::spawn(async move {
-                let Ok(tls_stream) = acc.accept(tcp).await else { return };
+                let Ok(tls_stream) = acc.accept(tcp).await else {
+                    return;
+                };
                 assert_eq!(
                     tls_stream.get_ref().1.protocol_version(),
                     Some(rustls::ProtocolVersion::TLSv1_3)
@@ -226,7 +228,10 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
                             .unwrap_or_default();
 
                         // ClickHouse HTTPS endpoint (`POST /?database=makefast`)
-                        if method == Method::POST && path == "/" && query.contains("database=makefast") {
+                        if method == Method::POST
+                            && path == "/"
+                            && query.contains("database=makefast")
+                        {
                             assert_eq!(ch_user, "otel_writer");
                             let sql = String::from_utf8_lossy(&body).to_string();
                             ch.lock().unwrap().push(sql);
@@ -251,7 +256,9 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
                                 StatusCode::CREATED,
                                 json!({ "token": "ghs_p3_tok", "expires_at": "2026-12-01T00:00:00Z" }),
                             ),
-                            (Method::GET, p) if p.contains("/comments") => (StatusCode::OK, json!([])),
+                            (Method::GET, p) if p.contains("/comments") => {
+                                (StatusCode::OK, json!([]))
+                            }
                             (Method::POST, p) if p.contains("/comments") => (
                                 StatusCode::CREATED,
                                 json!({ "id": 8031, "html_url": "https://github.com/acme/p3/issues/803#issuecomment-8031" }),
@@ -289,12 +296,8 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
         .await
         .expect("ClickHouse ensure_schema over TLS 1.3");
 
-    let obs = generate_service_observability(
-        engine.config(),
-        &["checkout-p3".to_string()],
-        0.99,
-        200.0,
-    );
+    let obs =
+        generate_service_observability(engine.config(), &["checkout-p3".to_string()], 0.99, 200.0);
     let alarm_engine = Arc::new(AlarmEngine::with_rules(
         Arc::clone(engine.alarm_store()),
         obs.alert_rules,
@@ -437,9 +440,15 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
     // Verify ClickHouse received DDL + `otel_spans` + `otel_metrics` over TLS 1.3, AND alarms fired!
     {
         let qs = ch_queries.lock().unwrap();
-        assert!(qs.iter().any(|q| q.contains("CREATE TABLE IF NOT EXISTS otel_spans")));
-        assert!(qs.iter().any(|q| q.contains("INSERT INTO otel_spans FORMAT JSONEachRow")));
-        assert!(qs.iter().any(|q| q.contains("INSERT INTO otel_metrics FORMAT JSONEachRow")));
+        assert!(qs
+            .iter()
+            .any(|q| q.contains("CREATE TABLE IF NOT EXISTS otel_spans")));
+        assert!(qs
+            .iter()
+            .any(|q| q.contains("INSERT INTO otel_spans FORMAT JSONEachRow")));
+        assert!(qs
+            .iter()
+            .any(|q| q.contains("INSERT INTO otel_metrics FORMAT JSONEachRow")));
     }
     let active_alarms = engine.alarm_store().list_active_alarms().unwrap();
     assert!(
@@ -740,11 +749,15 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
     gh.upsert_pr_proof_comment("acme/p3", 803, &comment_md)
         .await
         .unwrap();
-    assert!(
-        gh.merge_pull_request_if_allowed("acme/p3", 803, "feat(p3): OTLP Protobuf + ClickHouse (#803)", &dec)
-            .await
-            .unwrap()
-    );
+    assert!(gh
+        .merge_pull_request_if_allowed(
+            "acme/p3",
+            803,
+            "feat(p3): OTLP Protobuf + ClickHouse (#803)",
+            &dec
+        )
+        .await
+        .unwrap());
     assert_eq!(gh_merges.load(Ordering::Relaxed), 1);
 
     aws_r_handle.shutdown().await;

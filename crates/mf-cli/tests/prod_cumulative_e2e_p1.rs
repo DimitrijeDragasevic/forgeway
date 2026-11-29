@@ -219,11 +219,43 @@ fn write_pg_row_desc_for_sql(sql: &str, out: &mut Vec<u8>) {
     let norm = sql.to_ascii_lowercase();
     if norm.contains("returning") && norm.contains("control_jobs") {
         // Returning 1 column `payload_json` or full columns — let's check!
-        write_text_cols_desc(out, &["job_id", "kind", "status", "repo", "pr_number", "commit_sha", "payload_json", "worker_id", "created_at_utc", "updated_at_utc", "attempts", "last_error"]);
+        write_text_cols_desc(
+            out,
+            &[
+                "job_id",
+                "kind",
+                "status",
+                "repo",
+                "pr_number",
+                "commit_sha",
+                "payload_json",
+                "worker_id",
+                "created_at_utc",
+                "updated_at_utc",
+                "attempts",
+                "last_error",
+            ],
+        );
     } else if norm.starts_with("select") && norm.contains("control_audit_log") {
         write_text_cols_desc(out, &["entry_json"]);
     } else if norm.starts_with("select") && norm.contains("control_jobs") {
-        write_text_cols_desc(out, &["job_id", "kind", "status", "repo", "pr_number", "commit_sha", "payload_json", "worker_id", "created_at_utc", "updated_at_utc", "attempts", "last_error"]);
+        write_text_cols_desc(
+            out,
+            &[
+                "job_id",
+                "kind",
+                "status",
+                "repo",
+                "pr_number",
+                "commit_sha",
+                "payload_json",
+                "worker_id",
+                "created_at_utc",
+                "updated_at_utc",
+                "attempts",
+                "last_error",
+            ],
+        );
     } else {
         out.push(b'n'); // NoData
         out.extend_from_slice(&4i32.to_be_bytes());
@@ -250,26 +282,43 @@ fn write_text_cols_desc(out: &mut Vec<u8>, cols: &[&str]) {
 
 fn parse_pg_bind_params(payload: &[u8]) -> Vec<String> {
     let mut idx = 0;
-    while idx < payload.len() && payload[idx] != 0 { idx += 1; }
+    while idx < payload.len() && payload[idx] != 0 {
+        idx += 1;
+    }
     idx += 1;
-    while idx < payload.len() && payload[idx] != 0 { idx += 1; }
+    while idx < payload.len() && payload[idx] != 0 {
+        idx += 1;
+    }
     idx += 1;
-    if idx + 2 > payload.len() { return Vec::new(); }
+    if idx + 2 > payload.len() {
+        return Vec::new();
+    }
     let n_fmt = i16::from_be_bytes([payload[idx], payload[idx + 1]]) as usize;
     idx += 2 + n_fmt * 2;
-    if idx + 2 > payload.len() { return Vec::new(); }
+    if idx + 2 > payload.len() {
+        return Vec::new();
+    }
     let n_params = i16::from_be_bytes([payload[idx], payload[idx + 1]]) as usize;
     idx += 2;
     let mut out = Vec::with_capacity(n_params);
     for _ in 0..n_params {
-        if idx + 4 > payload.len() { break; }
-        let len = i32::from_be_bytes([payload[idx], payload[idx + 1], payload[idx + 2], payload[idx + 3]]);
+        if idx + 4 > payload.len() {
+            break;
+        }
+        let len = i32::from_be_bytes([
+            payload[idx],
+            payload[idx + 1],
+            payload[idx + 2],
+            payload[idx + 3],
+        ]);
         idx += 4;
         if len < 0 {
             out.push(String::new());
         } else {
             let l = len as usize;
-            if idx + l > payload.len() { break; }
+            if idx + l > payload.len() {
+                break;
+            }
             out.push(String::from_utf8_lossy(&payload[idx..idx + l]).into_owned());
             idx += l;
         }
@@ -309,7 +358,8 @@ fn execute_pg_query(st: &Arc<Mutex<PgWireState>>, sql: &str, params: &[String], 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_oauth_and_postgres() {
+async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_oauth_and_postgres()
+{
     let _ = rustls::crypto::ring::default_provider().install_default();
     let temp = tempfile::tempdir().expect("tempdir");
     let repo_root = temp.path().join("p1-service");
@@ -395,9 +445,9 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf_cert.der().clone(), ca_cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(
-                rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
-            ),
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
         )
         .unwrap();
     tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -431,7 +481,9 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
             let jwk1 = rsa_jwk.clone();
             let jwk2 = es256_jwk.clone();
             tokio::spawn(async move {
-                let Ok(tls_stream) = acc.accept(tcp).await else { return };
+                let Ok(tls_stream) = acc.accept(tcp).await else {
+                    return;
+                };
                 assert_eq!(
                     tls_stream.get_ref().1.protocol_version(),
                     Some(rustls::ProtocolVersion::TLSv1_3)
@@ -468,7 +520,9 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
                             ),
                             (Method::GET, "/jwks.json") => {
                                 let set = if rot.load(Ordering::Relaxed) {
-                                    JwkSet { keys: vec![jwk1, jwk2] }
+                                    JwkSet {
+                                        keys: vec![jwk1, jwk2],
+                                    }
                                 } else {
                                     JwkSet { keys: vec![jwk1] }
                                 };
@@ -492,10 +546,9 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
                                 StatusCode::CREATED,
                                 json!({ "id": 8011, "html_url": "https://github.com/acme/p1/issues/801#issuecomment-8011" }),
                             ),
-                            (Method::POST, p) if p.contains("/check-runs") => (
-                                StatusCode::CREATED,
-                                json!({ "id": 8012 }),
-                            ),
+                            (Method::POST, p) if p.contains("/check-runs") => {
+                                (StatusCode::CREATED, json!({ "id": 8012 }))
+                            }
                             (Method::PUT, p) if p.ends_with("/merge") => {
                                 mg.fetch_add(1, Ordering::Relaxed);
                                 (StatusCode::OK, json!({ "merged": true }))
@@ -571,7 +624,10 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
         )
         .await
         .expect("record signed action in Postgres");
-    let pg_audits = pg_store.list_audit_entries(10).await.expect("list PG audits");
+    let pg_audits = pg_store
+        .list_audit_entries(10)
+        .await
+        .expect("list PG audits");
     assert_eq!(pg_audits.len(), 1);
     assert!(verify_action_audit_entry(&pg_audit, &engine.public_key_hex()).unwrap());
 
@@ -710,8 +766,8 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
     // Rotate IdP to publish `idp-ec-2` (`ES256`) and verify `ControlPlaneServer` `/api/v1/audit` auto-refreshes JWKS!
     rotated.store(true, Ordering::Relaxed);
     tokio::time::sleep(Duration::from_millis(5)).await;
-    let es256_jwt = mint_es256_oidc_jwt(&oidc_es256_priv, Some("idp-ec-2"), &claims)
-        .expect("mint ES256 JWT");
+    let es256_jwt =
+        mint_es256_oidc_jwt(&oidc_es256_priv, Some("idp-ec-2"), &claims).expect("mint ES256 JWT");
     let (aud_code, aud_body) = http_req(
         cp_handle.local_addr(),
         "GET",
@@ -776,12 +832,10 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
         .publish_check_run("acme/p1", &bundle, &dec, &comment_md)
         .await
         .expect("TLS 1.3 GitHub check run");
-    assert!(
-        gh_adapter
-            .merge_pull_request_if_allowed("acme/p1", 801, "feat(p1): TLS 1.3 & JWKS (#801)", &dec)
-            .await
-            .expect("TLS 1.3 GitHub merge")
-    );
+    assert!(gh_adapter
+        .merge_pull_request_if_allowed("acme/p1", 801, "feat(p1): TLS 1.3 & JWKS (#801)", &dec)
+        .await
+        .expect("TLS 1.3 GitHub merge"));
     assert_eq!(gh_merges.load(Ordering::Relaxed), 1);
     assert!(tls13_count.load(Ordering::Relaxed) >= 3);
     assert!(https_req_count.load(Ordering::Relaxed) >= 8);

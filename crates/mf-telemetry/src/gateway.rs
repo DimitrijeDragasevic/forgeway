@@ -715,9 +715,10 @@ async fn handle_gateway_request(
             }
             let label_name = percent_decode(inner);
             let store = Arc::clone(&server.store);
-            let outcome =
-                tokio::task::spawn_blocking(move || list_prometheus_label_values(&store, &label_name))
-                    .await;
+            let outcome = tokio::task::spawn_blocking(move || {
+                list_prometheus_label_values(&store, &label_name)
+            })
+            .await;
             match outcome {
                 Ok(Ok(vals)) => json_response(
                     StatusCode::OK,
@@ -885,7 +886,13 @@ async fn read_and_unframe_grpc(
         Err(TelemetryError::PayloadTooLarge(msg)) => {
             return Err(grpc_error_response(StatusCode::PAYLOAD_TOO_LARGE, 8, msg))
         }
-        Err(err) => return Err(grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())),
+        Err(err) => {
+            return Err(grpc_error_response(
+                StatusCode::BAD_REQUEST,
+                3,
+                err.to_string(),
+            ))
+        }
     };
     match decode_grpc_frames(&outer, grpc_encoding) {
         Ok(frames) => Ok(frames),
@@ -981,10 +988,7 @@ fn grpc_error_response(
     message: impl Into<String>,
 ) -> Response<Full<Bytes>> {
     let msg = message.into();
-    let sanitized_msg: String = msg
-        .chars()
-        .filter(|c| *c != '\r' && *c != '\n')
-        .collect();
+    let sanitized_msg: String = msg.chars().filter(|c| *c != '\r' && *c != '\n').collect();
     let payload = serde_json::to_vec(&json!({ "error": msg })).unwrap_or_default();
     Response::builder()
         .status(http_status)

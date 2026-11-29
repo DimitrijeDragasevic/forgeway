@@ -993,6 +993,9 @@ impl RecordingHttpProxy {
         let upstream_client = reqwest::Client::builder()
             .use_rustls_tls()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| RunnerError::ReapiCache(format!("proxy client init failed: {e}")))?;
 
@@ -1113,11 +1116,27 @@ async fn handle_recording_proxy_req(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let body_bytes = match upstream_resp.bytes().await {
-        Ok(b) if b.len() <= MAX_REAPI_BLOB_BYTES => b,
-        Ok(_) => return reapi_error(StatusCode::PAYLOAD_TOO_LARGE, "upstream body too large"),
-        Err(e) => return reapi_error(StatusCode::BAD_GATEWAY, e.to_string()),
-    };
+    if let Some(cl) = upstream_resp.content_length() {
+        if cl > MAX_REAPI_BLOB_BYTES as u64 {
+            return reapi_error(StatusCode::PAYLOAD_TOO_LARGE, "upstream body too large");
+        }
+    }
+    let mut streamed = Vec::new();
+    let mut upstream_resp = upstream_resp;
+    loop {
+        match upstream_resp.chunk().await {
+            Ok(Some(chunk)) => {
+                let next_len = streamed.len().saturating_add(chunk.len());
+                if next_len > MAX_REAPI_BLOB_BYTES {
+                    return reapi_error(StatusCode::PAYLOAD_TOO_LARGE, "upstream body too large");
+                }
+                streamed.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => return reapi_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        }
+    }
+    let body_bytes = Bytes::from(streamed);
 
     let rec = RecordedProxyExchange {
         method,

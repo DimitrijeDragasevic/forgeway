@@ -549,6 +549,79 @@ async fn real_tls13_web_push_endpoint_verifies_vapid_es256_decrypts_rfc8291_alar
         "5xx error rate exceeded 0.1% SLO budget on POST /v1/pay"
     );
 
+    // 5. Security regression: cleartext `http://` & cloud metadata `169.254.169.254` endpoints
+    //    must be rejected by `PushSubscriptionStore::upsert` and `/api/push/subscribe` without
+    //    polluting `push_subscriptions_count`.
+    assert!(
+        store
+            .upsert(&live_subscriber.to_subscription_request("http://push.example/sub"))
+            .is_err(),
+        "cleartext http:// Web Push endpoint must be rejected"
+    );
+    assert!(
+        store
+            .upsert(
+                &live_subscriber
+                    .to_subscription_request("https://169.254.169.254/latest/meta-data")
+            )
+            .is_err(),
+        "cloud metadata SSRF endpoint must be rejected"
+    );
+    assert_eq!(store.len().unwrap(), 1);
+
+    let ui_srv = start_interactive_ui_server_with_vapid(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::new(MinimalConsoleHandler),
+        Some("sec-token".to_string()),
+        vapid,
+    )
+    .await
+    .expect("start UI server for push validation check");
+    let ui_addr = ui_srv.local_addr();
+    let http_client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
+
+    for bad_payload in [
+        serde_json::json!({
+            "endpoint": "https://push.internal/sub/bad-curve",
+            "p256dh": "not-a-valid-p256-point",
+            "auth": "tBHItJI5svbpez7KI4CCXg"
+        }),
+        serde_json::json!({
+            "endpoint": "http://169.254.169.254/latest/meta-data",
+            "p256dh": live_subscriber.p256dh_base64url(),
+            "auth": live_subscriber.auth_base64url()
+        }),
+    ] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("http://{ui_addr}/api/push/subscribe"))
+            .header(header::AUTHORIZATION, "Bearer sec-token")
+            .header(header::ORIGIN, format!("http://{ui_addr}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(
+                serde_json::to_vec(&bad_payload).unwrap(),
+            )))
+            .unwrap();
+        let resp = http_client.request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    let snap_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("http://{ui_addr}/api/extended-snapshot"))
+        .header(header::AUTHORIZATION, "Bearer sec-token")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let snap_resp = http_client.request(snap_req).await.unwrap();
+    assert_eq!(snap_resp.status(), StatusCode::OK);
+    let snap_bytes = snap_resp.into_body().collect().await.unwrap().to_bytes();
+    let snap: ConsoleExtendedSnapshot = serde_json::from_slice(&snap_bytes).unwrap();
+    assert_eq!(
+        snap.push_subscriptions_count, 0,
+        "rejected 400 /api/push/subscribe payloads must never pollute push_subscriptions_count"
+    );
+
+    ui_srv.shutdown().await;
     let _ = stop_tx.send(());
     let _ = srv_task.await;
 }

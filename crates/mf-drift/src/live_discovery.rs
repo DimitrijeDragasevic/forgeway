@@ -134,12 +134,8 @@ pub fn sign_aws_sigv4_headers(
     let string_to_sign =
         format!("AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{canonical_request_hash}");
 
-    let signing_key = derive_aws_sigv4_signing_key(
-        &credentials.secret_access_key,
-        date_stamp,
-        region,
-        service,
-    )?;
+    let signing_key =
+        derive_aws_sigv4_signing_key(&credentials.secret_access_key, date_stamp, region, service)?;
     let signature_bytes = hmac_sha256(&signing_key, string_to_sign.as_bytes())?;
     let signature_hex = hex::encode(signature_bytes);
 
@@ -199,9 +195,7 @@ fn split_aws_uri(uri: &str) -> Result<(Option<String>, String, String), DriftErr
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
     {
-        let end_authority = after_scheme
-            .find(['/', '?'])
-            .unwrap_or(after_scheme.len());
+        let end_authority = after_scheme.find(['/', '?']).unwrap_or(after_scheme.len());
         let host = &after_scheme[..end_authority];
         if host.is_empty() {
             return Err(DriftError::LiveDiscovery(format!(
@@ -410,7 +404,10 @@ impl AwsLiveDiscoveryClient {
     }
 
     pub async fn discover_ec2_vpcs(&self) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
-        let url = format!("{}/?Action=DescribeVpcs&Version=2016-11-15", self.ec2_endpoint);
+        let url = format!(
+            "{}/?Action=DescribeVpcs&Version=2016-11-15",
+            self.ec2_endpoint
+        );
         let body = self.signed_get(&url, "ec2").await?;
         parse_aws_ec2_vpcs_response(&body)
     }
@@ -544,12 +541,14 @@ fn parse_aws_ec2_instances_response(body: &str) -> Result<Vec<CloudResourceSnaps
             for res in reservations {
                 if let Some(instances) = res.get("Instances").and_then(Value::as_array) {
                     for inst in instances {
-                        let id = inst
-                            .get("InstanceId")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| {
-                                DriftError::InvalidInventoryJson("missing InstanceId".to_string())
-                            })?;
+                        let id =
+                            inst.get("InstanceId")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    DriftError::InvalidInventoryJson(
+                                        "missing InstanceId".to_string(),
+                                    )
+                                })?;
                         let mut attrs = BTreeMap::new();
                         if let Some(it) = inst.get("InstanceType").and_then(Value::as_str) {
                             attrs.insert("instance_type".to_string(), json!(it));
@@ -628,10 +627,9 @@ fn parse_aws_s3_buckets_response(body: &str) -> Result<Vec<CloudResourceSnapshot
         if let Some(buckets) = val.get("Buckets").and_then(Value::as_array) {
             let mut out = Vec::with_capacity(buckets.len());
             for b in buckets {
-                let name = b
-                    .get("Name")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| DriftError::InvalidInventoryJson("missing Bucket Name".to_string()))?;
+                let name = b.get("Name").and_then(Value::as_str).ok_or_else(|| {
+                    DriftError::InvalidInventoryJson("missing Bucket Name".to_string())
+                })?;
                 out.push(CloudResourceSnapshot {
                     resource_type: "aws_s3_bucket".to_string(),
                     resource_id: name.to_string(),
@@ -662,7 +660,10 @@ fn extract_json_aws_tags(val: Option<&Value>) -> Option<Map<String, Value>> {
     let arr = val?.as_array()?;
     let mut out = Map::new();
     for item in arr {
-        let k = item.get("Key").or_else(|| item.get("key")).and_then(Value::as_str)?;
+        let k = item
+            .get("Key")
+            .or_else(|| item.get("key"))
+            .and_then(Value::as_str)?;
         let v = item.get("Value").or_else(|| item.get("value"))?;
         out.insert(k.to_string(), v.clone());
     }
@@ -853,10 +854,9 @@ impl GcpLiveDiscoveryClient {
 
         let mut out = Vec::with_capacity(items.len());
         for net in items {
-            let name = net
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or_else(|| DriftError::InvalidInventoryJson("GCP network missing `name`".to_string()))?;
+            let name = net.get("name").and_then(Value::as_str).ok_or_else(|| {
+                DriftError::InvalidInventoryJson("GCP network missing `name`".to_string())
+            })?;
             let resource_id = format!("projects/{}/global/networks/{name}", self.project_id);
             let mut attrs = BTreeMap::new();
             attrs.insert("name".to_string(), json!(name));
@@ -1028,14 +1028,11 @@ impl KubernetesDiscoveryClient {
         let body = bearer_get_json(&self.http, &url, &self.bearer_token, "Kubernetes API").await?;
         let root: Value = serde_json::from_str(&body)
             .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
-        let items = root
-            .get("items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                DriftError::InvalidInventoryJson(
-                    "Kubernetes DeploymentList missing `items` array".to_string(),
-                )
-            })?;
+        let items = root.get("items").and_then(Value::as_array).ok_or_else(|| {
+            DriftError::InvalidInventoryJson(
+                "Kubernetes DeploymentList missing `items` array".to_string(),
+            )
+        })?;
 
         let mut out = Vec::with_capacity(items.len());
         for item in items {
@@ -1056,7 +1053,10 @@ impl KubernetesDiscoveryClient {
             let mut attrs = BTreeMap::new();
             attrs.insert("name".to_string(), json!(name));
             attrs.insert("namespace".to_string(), json!(ns));
-            if let Some(labels) = meta.and_then(|m| m.get("labels")).and_then(Value::as_object) {
+            if let Some(labels) = meta
+                .and_then(|m| m.get("labels"))
+                .and_then(Value::as_object)
+            {
                 attrs.insert("labels".to_string(), Value::Object(labels.clone()));
             }
             if let Some(spec) = item.get("spec").and_then(Value::as_object) {
@@ -1099,14 +1099,11 @@ impl KubernetesDiscoveryClient {
         let body = bearer_get_json(&self.http, &url, &self.bearer_token, "Kubernetes API").await?;
         let root: Value = serde_json::from_str(&body)
             .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
-        let items = root
-            .get("items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                DriftError::InvalidInventoryJson(
-                    "Kubernetes ServiceList missing `items` array".to_string(),
-                )
-            })?;
+        let items = root.get("items").and_then(Value::as_array).ok_or_else(|| {
+            DriftError::InvalidInventoryJson(
+                "Kubernetes ServiceList missing `items` array".to_string(),
+            )
+        })?;
 
         let mut out = Vec::with_capacity(items.len());
         for item in items {
@@ -1127,7 +1124,10 @@ impl KubernetesDiscoveryClient {
             let mut attrs = BTreeMap::new();
             attrs.insert("name".to_string(), json!(name));
             attrs.insert("namespace".to_string(), json!(ns));
-            if let Some(labels) = meta.and_then(|m| m.get("labels")).and_then(Value::as_object) {
+            if let Some(labels) = meta
+                .and_then(|m| m.get("labels"))
+                .and_then(Value::as_object)
+            {
                 attrs.insert("labels".to_string(), Value::Object(labels.clone()));
             }
             if let Some(spec) = item.get("spec").and_then(Value::as_object) {
@@ -1175,12 +1175,9 @@ async fn bearer_get_json(
     let mut headers = HeaderMap::new();
     headers.insert(AUTHORIZATION, auth_val);
 
-    let resp = http
-        .get(url)
-        .headers(headers)
-        .send()
-        .await
-        .map_err(|e| DriftError::LiveDiscovery(format!("{provider_label} GET `{url}` failed: {e}")))?;
+    let resp = http.get(url).headers(headers).send().await.map_err(|e| {
+        DriftError::LiveDiscovery(format!("{provider_label} GET `{url}` failed: {e}"))
+    })?;
 
     if resp.status() != StatusCode::OK {
         let status = resp.status();
@@ -1198,8 +1195,9 @@ fn btreemap_to_headermap(map: &BTreeMap<String, String>) -> Result<HeaderMap, Dr
     for (k, v) in map {
         let name = HeaderName::from_bytes(k.as_bytes())
             .map_err(|e| DriftError::LiveDiscovery(format!("invalid header name `{k}`: {e}")))?;
-        let val = HeaderValue::from_str(v)
-            .map_err(|e| DriftError::LiveDiscovery(format!("invalid header value for `{k}`: {e}")))?;
+        let val = HeaderValue::from_str(v).map_err(|e| {
+            DriftError::LiveDiscovery(format!("invalid header value for `{k}`: {e}"))
+        })?;
         out.insert(name, val);
     }
     Ok(out)

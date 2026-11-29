@@ -37,7 +37,7 @@ use mf_control::{
 };
 use mf_drift::{execute_wasm_check, WasmExtensionManifest, DEFAULT_WASM_MAX_FUEL};
 use mf_forge_mcp::{GitHubAppCredentials, PrApprovalRecord, PROOF_COMMENT_MARKER};
-use mf_fork::{PreparedNetnsPool, FirecrackerRestoreReport, NeonBranchHandle};
+use mf_fork::{FirecrackerRestoreReport, NeonBranchHandle, PreparedNetnsPool};
 use mf_protocol::{sha256_hex, GateAction, IacBlastRadiusReport, ProofBundleInput};
 use mf_rollout::{start_flagd_ofrep_server, FlagEvaluator};
 use mf_runner::{
@@ -91,13 +91,10 @@ async fn http_req(
 
 fn minimal_passing_wasm() -> Vec<u8> {
     vec![
-        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
-        0x03, 0x02, 0x01, 0x00,
-        0x05, 0x04, 0x01, 0x01, 0x01, 0x04,
-        0x07, 0x12, 0x02, 0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, 0x05, b'c', b'h',
-        b'e', b'c', b'k', 0x00, 0x00,
-        0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x01, 0x0b,
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f,
+        0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x05, 0x04, 0x01, 0x01, 0x01, 0x04, 0x07, 0x12, 0x02,
+        0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, 0x05, b'c', b'h', b'e', b'c', b'k',
+        0x00, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x01, 0x0b,
     ]
 }
 
@@ -222,7 +219,10 @@ exit 1
     assert!(slot.subnet_cidr.ends_with("/30"));
     netns_pool.release_slot(slot).unwrap();
 
-    let sock_dir = tempfile::Builder::new().prefix("fc").tempdir_in("/tmp").unwrap();
+    let sock_dir = tempfile::Builder::new()
+        .prefix("fc")
+        .tempdir_in("/tmp")
+        .unwrap();
     let fc_sock = sock_dir.path().join("fc.sock");
     let snap_file = temp.path().join("vm.snap");
     let mem_file = temp.path().join("vm.mem");
@@ -371,9 +371,9 @@ exit 1
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf_cert.der().clone(), ca_cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(
-                rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
-            ),
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
         )
         .unwrap();
     tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -442,7 +442,9 @@ exit 1
             let orig = orig_ref.clone();
             let jwk = es256_jwk.clone();
             tokio::spawn(async move {
-                let Ok(tls_stream) = acc.accept(tcp).await else { return };
+                let Ok(tls_stream) = acc.accept(tcp).await else {
+                    return;
+                };
                 assert_eq!(
                     tls_stream.get_ref().1.protocol_version(),
                     Some(rustls::ProtocolVersion::TLSv1_3)
@@ -508,8 +510,13 @@ exit 1
                         }
 
                         // ClickHouse HTTPS (`POST /?database=makefast`)
-                        if method == Method::POST && path == "/" && query.contains("database=makefast") {
-                            ch.lock().unwrap().push(String::from_utf8_lossy(&body).into_owned());
+                        if method == Method::POST
+                            && path == "/"
+                            && query.contains("database=makefast")
+                        {
+                            ch.lock()
+                                .unwrap()
+                                .push(String::from_utf8_lossy(&body).into_owned());
                             return Ok(Response::builder()
                                 .status(StatusCode::OK)
                                 .body(Full::new(Bytes::new()))
@@ -529,7 +536,9 @@ exit 1
                                 StatusCode::CREATED,
                                 json!({ "token": "ghs_p4_tok", "expires_at": "2026-12-01T00:00:00Z" }),
                             ),
-                            (Method::GET, p) if p.contains("/comments") => (StatusCode::OK, json!([])),
+                            (Method::GET, p) if p.contains("/comments") => {
+                                (StatusCode::OK, json!([]))
+                            }
                             (Method::POST, p) if p.contains("/comments") => (
                                 StatusCode::CREATED,
                                 json!({ "id": 8041, "html_url": "https://github.com/acme/p4/issues/804#issuecomment-8041" }),
@@ -801,11 +810,15 @@ exit 1
     gh.upsert_pr_proof_comment("acme/p4", 804, &comment_md)
         .await
         .unwrap();
-    assert!(
-        gh.merge_pull_request_if_allowed("acme/p4", 804, "feat(p4): IaC + MicroVM + REAPI (#804)", &dec)
-            .await
-            .unwrap()
-    );
+    assert!(gh
+        .merge_pull_request_if_allowed(
+            "acme/p4",
+            804,
+            "feat(p4): IaC + MicroVM + REAPI (#804)",
+            &dec
+        )
+        .await
+        .unwrap());
     assert_eq!(gh_merges.load(Ordering::Relaxed), 1);
 
     ofrep.shutdown().await;
