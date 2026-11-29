@@ -30,9 +30,9 @@ use mf_forge_mcp::{
 };
 use mf_fork::ForkManager;
 use mf_gate::{
-    evaluate_ai_council, evaluate_gate, score_plan_json, sign_changelog_entry, sign_receipt,
-    verify_changelog_entry, verify_receipt, AiCouncilReview, AiReviewInput, ChangeLogRecordInput,
-    ReceiptSigner, SignedChangeLogEntry,
+    evaluate_ai_council, evaluate_ai_council_live, evaluate_gate, score_plan_json,
+    sign_changelog_entry, sign_receipt, verify_changelog_entry, verify_receipt, AiCouncilLlmConfig,
+    AiCouncilReview, AiReviewInput, ChangeLogRecordInput, ReceiptSigner, SignedChangeLogEntry,
 };
 use mf_incident::IncidentStore;
 use mf_protocol::{
@@ -304,6 +304,124 @@ impl MakefastEngine {
                 what_changed: what_changed.to_string(),
                 why_changed: why_changed.to_string(),
                 checks_ran,
+                ai_council_passed: council.passed,
+                approved_by,
+                approval_source,
+                gate_action: decision.action,
+                receipt_id: Some(receipt.receipt_id.clone()),
+            },
+        )?;
+        self.store
+            .save_changelog_entry(&changelog_entry)
+            .map_err(forge_err_to_protocol)?;
+
+        Ok((decision, receipt, council, changelog_entry, comment_md))
+    }
+
+    /// Evaluates a proof bundle using the live 3-role concurrent HTTPS BYOK AI Review Council
+    /// (`evaluate_ai_council_live`), anchored on the deterministic static floor, then signs the
+    /// DSSE receipt and Change Log entry.
+    pub async fn prove_evaluate_with_live_council(
+        &self,
+        mut bundle: ProofBundleInput,
+        diff_patch: Option<&str>,
+        llm_config: &AiCouncilLlmConfig,
+        what_changed: &str,
+        why_changed: &str,
+    ) -> Result<
+        (
+            GateDecision,
+            SignedAuditReceipt,
+            AiCouncilReview,
+            SignedChangeLogEntry,
+            String,
+        ),
+        ProtocolError,
+    > {
+        let mut approval_source = if bundle.approving_actor.is_some() {
+            "explicit".to_string()
+        } else {
+            "policy".to_string()
+        };
+
+        if bundle.approving_actor.is_none() {
+            if let Some(pr) = bundle.pr_number {
+                if let Some(rec) = self
+                    .store
+                    .get_pr_approval(&bundle.repo, pr, &bundle.candidate_commit)
+                    .map_err(forge_err_to_protocol)?
+                {
+                    approval_source = rec.source.clone();
+                    if rec.approved {
+                        bundle.approving_actor = Some(rec.actor_handle);
+                    } else {
+                        bundle.external_signals.push(ExternalCheckSignal {
+                            source: format!("human-rejection:{}", rec.source),
+                            passed: false,
+                            raised_risk: Some(RiskLevel::High),
+                            summary: format!("Rejected by {}", rec.actor_handle),
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut rev_input = AiReviewInput::new(&bundle);
+        if let Some(patch) = diff_patch {
+            rev_input = rev_input.with_diff_patch(patch);
+        }
+        let council = evaluate_ai_council_live(&rev_input, llm_config).await?;
+        if !council.passed || council.max_severity > RiskLevel::Low {
+            bundle
+                .external_signals
+                .push(council.to_external_check_signal());
+        }
+
+        let decision = evaluate_gate(&self.config, &bundle);
+        let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
+        let comment_md = render_pr_proof_comment_with_council(
+            &bundle,
+            &decision,
+            Some(&receipt),
+            Some(&council),
+        );
+        self.store
+            .save_receipt(&receipt)
+            .map_err(forge_err_to_protocol)?;
+
+        let run_id_seed = format!(
+            "{}:{}:{}:{}",
+            bundle.repo,
+            bundle.pr_number.unwrap_or(0),
+            bundle.candidate_commit,
+            receipt.receipt_id
+        );
+        let run_id = format!("run-{}", &sha256_hex(run_id_seed.as_bytes())[..12]);
+        self.store
+            .record_proof_run(&ProofRunSummary {
+                run_id,
+                created_at_utc: now_utc_rfc3339(),
+                repo: bundle.repo.clone(),
+                pr_number: bundle.pr_number,
+                candidate_commit: bundle.candidate_commit.clone(),
+                decision: decision.clone(),
+                receipt_id: Some(receipt.receipt_id.clone()),
+            })
+            .map_err(forge_err_to_protocol)?;
+
+        let approved_by = bundle
+            .approving_actor
+            .clone()
+            .unwrap_or_else(|| format!("mode:{:?}", decision.effective_mode));
+        let changelog_entry = sign_changelog_entry(
+            &self.signer,
+            ChangeLogRecordInput {
+                repo: bundle.repo,
+                pr_number: bundle.pr_number,
+                commit_sha: bundle.candidate_commit,
+                what_changed: what_changed.to_string(),
+                why_changed: why_changed.to_string(),
+                checks_ran: vec!["ai-review-council-live".to_string()],
                 ai_council_passed: council.passed,
                 approved_by,
                 approval_source,

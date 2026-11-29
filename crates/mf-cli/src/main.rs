@@ -11,7 +11,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use indicatif::{ProgressBar, ProgressStyle};
 use mf_agent::{
     build_sandbox_command, default_host_sandbox_backend, quarantine_untrusted_data,
-    run_command_in_sandbox,
+    run_command_in_sandbox, run_multiturn_autonomous_agent, HttpsGitHubForgeAdapter, ModelGateway,
+    ModelProvider, MultiTurnAgentRequest, TrustedAgentPolicy,
 };
 use mf_browser::{
     build_deterministic_preload_js, build_headless_chromium_args, export_playwright_test_ts,
@@ -41,7 +42,8 @@ use mf_forge_mcp::{
 use mf_fork::{FirecrackerDriver, NeonBranchClient};
 use mf_gate::{
     evaluate_migration_governance, generate_ghost_command_plan, generate_pgroll_migration_plan,
-    lint_migrations_dir, lint_sql_migrations, SignedChangeLogEntry,
+    lint_migrations_dir, lint_sql_migrations, AiCouncilLlmConfig, AiCouncilProviderKind,
+    SignedChangeLogEntry,
 };
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
@@ -512,6 +514,16 @@ struct ProveArgs {
     #[arg(long)]
     approver: Option<String>,
     #[arg(long)]
+    diff_patch: Option<PathBuf>,
+    #[arg(long)]
+    ai_council_endpoint: Option<String>,
+    #[arg(long, default_value = "gpt-4o")]
+    ai_council_model: String,
+    #[arg(long)]
+    ai_council_api_key: Option<String>,
+    #[arg(long)]
+    ai_council_ca_cert: Option<PathBuf>,
+    #[arg(long)]
     comment_out: Option<PathBuf>,
     #[arg(long)]
     receipt_out: Option<PathBuf>,
@@ -665,6 +677,40 @@ enum AgentCommands {
         #[arg(long, default_value = "pr_diff")]
         source: String,
     },
+    /// Run the multi-turn autonomous Fork-Fix-Prove-PR remediation loop inside an OS sandbox + git branch.
+    RunAutonomous(Box<RunAutonomousArgs>),
+}
+
+#[derive(Debug, Args)]
+struct RunAutonomousArgs {
+    #[arg(long)]
+    endpoint: String,
+    #[arg(long, default_value = "openai")]
+    provider: String,
+    #[arg(long, default_value = "gpt-4o")]
+    model: String,
+    #[arg(long)]
+    api_key: Option<String>,
+    #[arg(long)]
+    ca_cert: Option<PathBuf>,
+    #[arg(long)]
+    task: String,
+    #[arg(long, default_value = "")]
+    incident_log: String,
+    #[arg(long, default_value = "local/repo")]
+    repo: String,
+    #[arg(long, default_value = "abcdef1234567")]
+    base_commit: String,
+    #[arg(long, default_value_t = 6)]
+    max_turns: usize,
+    #[arg(long)]
+    commit_git: bool,
+    #[arg(long)]
+    git_remote: Option<String>,
+    #[arg(long)]
+    github_api_url: Option<String>,
+    #[arg(long)]
+    github_token: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1385,6 +1431,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 environment,
                 actor,
                 approver,
+                diff_patch,
+                ai_council_endpoint,
+                ai_council_model,
+                ai_council_api_key,
+                ai_council_ca_cert,
                 comment_out,
                 receipt_out,
             } = *prove_args;
@@ -1467,7 +1518,36 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 input.tri_fork = Some(tri);
             }
 
-            let (decision, receipt, comment_md) = engine.prove_evaluate(input)?;
+            let patch_str = match diff_patch {
+                Some(p) => Some(fs::read_to_string(p)?),
+                None => None,
+            };
+            let (decision, receipt, comment_md) = if let Some(ep) = ai_council_endpoint {
+                let key = ai_council_api_key
+                    .or_else(|| std::env::var("MAKEFAST_AI_COUNCIL_API_KEY").ok())
+                    .unwrap_or_else(|| "byok-key".to_string());
+                let mut cfg = AiCouncilLlmConfig::new(
+                    ep,
+                    key,
+                    ai_council_model,
+                    AiCouncilProviderKind::OpenAiCompatible,
+                );
+                if let Some(ca) = ai_council_ca_cert {
+                    cfg = cfg.with_root_cert_pem(fs::read(ca)?);
+                }
+                let (d, r, _council, _chg, md) = engine
+                    .prove_evaluate_with_live_council(
+                        input,
+                        patch_str.as_deref(),
+                        &cfg,
+                        "Automated PR proof evaluation",
+                        "Evaluated with live 3-role AI Review Council",
+                    )
+                    .await?;
+                (d, r, md)
+            } else {
+                engine.prove_evaluate(input)?
+            };
 
             if let Some(out_md) = comment_out {
                 fs::write(out_md, &comment_md)?;
@@ -2108,6 +2188,121 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     );
                 } else {
                     println!("{}", quarantined.tagged_block);
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::RunAutonomous(run_args) => {
+                let RunAutonomousArgs {
+                    endpoint,
+                    provider,
+                    model,
+                    api_key,
+                    ca_cert,
+                    task,
+                    incident_log,
+                    repo,
+                    base_commit,
+                    max_turns,
+                    commit_git,
+                    git_remote,
+                    github_api_url,
+                    github_token,
+                } = *run_args;
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let key = api_key
+                    .or_else(|| std::env::var("MAKEFAST_LLM_API_KEY").ok())
+                    .unwrap_or_else(|| "byok-key".to_string());
+                let ca_bytes = match ca_cert {
+                    Some(p) => Some(fs::read(p)?),
+                    None => None,
+                };
+                let mut gw = ModelGateway::new(&endpoint, key)?;
+                if let Some(ref pem) = ca_bytes {
+                    gw = gw.with_root_certificate_pem(pem)?;
+                }
+                let prov = match provider.to_ascii_lowercase().as_str() {
+                    "anthropic" => ModelProvider::Anthropic,
+                    "bedrock" => ModelProvider::Bedrock,
+                    "vertex" => ModelProvider::Vertex,
+                    _ => ModelProvider::OpenAi,
+                };
+                let base_policy = TrustedAgentPolicy::from_explicit_config(
+                    &base_commit,
+                    engine.config().clone(),
+                    "Fix the reported bug with minimal surface area and prove it in the sandbox.",
+                )?;
+                let forge_opt = match (github_api_url, github_token) {
+                    (Some(url), Some(tok)) => {
+                        let mut f = HttpsGitHubForgeAdapter::new(url, tok, "makefast-agent/1.0")?;
+                        if let Some(ref pem) = ca_bytes {
+                            f = f.with_root_certificate_pem(pem)?;
+                        }
+                        Some(f)
+                    }
+                    _ => None,
+                };
+                let fork_state = engine.state_dir().join("agent-fork-meta");
+                let canonical_root = cli.root.canonicalize()?;
+                let root_hash = &mf_protocol::sha256_hex(
+                    canonical_root.to_string_lossy().as_bytes(),
+                )[..12];
+                let fork_target = canonical_root
+                    .parent()
+                    .unwrap_or_else(|| Path::new("/tmp"))
+                    .join(format!(".makefast-agent-forks-{root_hash}"));
+                if let Ok(meta) = fs::symlink_metadata(&fork_target) {
+                    if meta.file_type().is_symlink() {
+                        anyhow::bail!(
+                            "refusing symlinked agent fork target {}",
+                            fork_target.display()
+                        );
+                    }
+                }
+                fs::create_dir_all(&fork_state)?;
+                fs::create_dir_all(&fork_target)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&fork_target, fs::Permissions::from_mode(0o700))?;
+                }
+                let forge_ref = forge_opt
+                    .as_ref()
+                    .map(|f| f as &dyn mf_forge_mcp::ForgeAdapter);
+                let outcome = run_multiturn_autonomous_agent(MultiTurnAgentRequest {
+                    session_id: format!("cli-{}", now_utc_rfc3339()),
+                    repo,
+                    base_policy,
+                    change_category: Some("bugfix".to_string()),
+                    environment: Some("staging".to_string()),
+                    source_repo_dir: cli.root.clone(),
+                    fork_state_dir: fork_state,
+                    fork_target_root: fork_target,
+                    incident_source_kind: "otel_alarm".to_string(),
+                    incident_logs_or_diff: incident_log,
+                    user_task: task,
+                    gateway: &gw,
+                    provider: prov,
+                    model,
+                    max_tokens: 2048,
+                    max_turns,
+                    sandbox_backend: default_host_sandbox_backend(),
+                    sandbox_env: BTreeMap::new(),
+                    sandbox_timeout: Duration::from_secs(30),
+                    required_verification_command: None,
+                    commit_in_git: commit_git,
+                    git_author_name: "Makefast Agent".to_string(),
+                    git_author_email: "agent@makefast.local".to_string(),
+                    git_remote,
+                    forge: forge_ref,
+                })
+                .await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&outcome)?);
+                } else {
+                    println!(
+                        "Autonomous remediation completed in {} turn(s) -> branch `{}` ({:?})",
+                        outcome.turns_used, outcome.proposed_branch, outcome.disposition
+                    );
                 }
                 Ok(ExitCode::SUCCESS)
             }
