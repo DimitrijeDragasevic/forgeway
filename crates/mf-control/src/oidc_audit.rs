@@ -1,11 +1,12 @@
-//! OIDC JWT verification/minting (`EdDSA` & `HS256`), OpenAPI `3.1.0` specification
-//! builder, and Ed25519-signed SQLite WAL `ActionAuditStore` (`product-plan.md §3.6`).
+//! OIDC JWT verification/minting (`RS256`, `ES256`, `EdDSA`, & `HS256`), live OIDC
+//! Discovery + RFC 7517 JWKS rotation/caching (`OidcJwksVerifier`), OpenAPI `3.1.0`
+//! specification builder, and Ed25519-signed SQLite WAL `ActionAuditStore` (`product-plan.md §3.6`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -14,11 +15,23 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use hmac::{Hmac, Mac};
 use mf_gate::ReceiptSigner;
 use mf_protocol::{now_utc_rfc3339, sha256_hex};
+use p256::ecdsa::{
+    Signature as P256Signature, SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey,
+};
+use p256::{EncodedPoint, FieldBytes};
+use rsa::pkcs1v15::{
+    Signature as RsaPkcs1v15Signature, SigningKey as RsaPkcs1v15SigningKey,
+    VerifyingKey as RsaPkcs1v15VerifyingKey,
+};
+use rsa::signature::{SignatureEncoding, Signer, Verifier};
+use rsa::traits::PublicKeyParts;
+use rsa::{BigUint, RsaPrivateKey, RsaPublicKey};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
 use crate::error::ControlError;
 
@@ -26,8 +39,13 @@ type HmacSha256 = Hmac<Sha256>;
 
 static AUDIT_SEQ: AtomicU64 = AtomicU64::new(1);
 
+const DEFAULT_JWKS_CACHE_TTL: Duration = Duration::from_secs(300);
+const DEFAULT_JWKS_MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+const DEFAULT_OIDC_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_OIDC_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
 // ---------------------------------------------------------------------------
-// 1. OIDC JWT Minting & Verification (`EdDSA` & `HS256`)
+// 1. OIDC JWT Minting & Verification (`EdDSA`, `HS256`, `RS256`, `ES256` & JWKS)
 // ---------------------------------------------------------------------------
 
 /// Strict OIDC JWT validation settings for [`crate::ControlPlaneServer`].
@@ -102,7 +120,8 @@ pub struct AuthenticatedPrincipal {
     pub issuer: String,
 }
 
-/// Standard OIDC JWT claims payload used by [`mint_eddsa_oidc_jwt`] and [`mint_hs256_oidc_jwt`].
+/// Standard OIDC JWT claims payload used by [`mint_eddsa_oidc_jwt`], [`mint_hs256_oidc_jwt`],
+/// [`mint_rs256_oidc_jwt`], and [`mint_es256_oidc_jwt`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OidcTokenClaims {
     pub iss: String,
@@ -172,6 +191,61 @@ pub fn mint_hs256_oidc_jwt(
     Ok(format!("{signing_input}.{sig_b64}"))
 }
 
+/// Mints a compact RFC 7515/7518 `RS256` (RSASSA-PKCS1-v1_5 SHA-256) OIDC JWT signed by
+/// `private_key`, embedding an optional `kid` in the JOSE header.
+pub fn mint_rs256_oidc_jwt(
+    private_key: &RsaPrivateKey,
+    kid: Option<&str>,
+    claims: &OidcTokenClaims,
+) -> Result<String, ControlError> {
+    let mut header_obj = json!({
+        "alg": "RS256",
+        "typ": "JWT",
+    });
+    if let Some(k) = kid.map(str::trim).filter(|s| !s.is_empty()) {
+        header_obj["kid"] = Value::String(k.to_string());
+    }
+    let header_bytes = serde_json::to_vec(&header_obj)?;
+    let payload_bytes = serde_json::to_vec(claims)?;
+
+    let header_b64 = URL_SAFE_NO_PAD.encode(&header_bytes);
+    let payload_b64 = URL_SAFE_NO_PAD.encode(&payload_bytes);
+    let signing_input = format!("{header_b64}.{payload_b64}");
+
+    let signing_key = RsaPkcs1v15SigningKey::<Sha256>::new(private_key.clone());
+    let sig = signing_key.sign(signing_input.as_bytes());
+    let sig_b64 = URL_SAFE_NO_PAD.encode(SignatureEncoding::to_vec(&sig));
+
+    Ok(format!("{signing_input}.{sig_b64}"))
+}
+
+/// Mints a compact RFC 7515/7518 `ES256` (ECDSA P-256 SHA-256, 64-byte `r || s`) OIDC JWT
+/// signed by `signing_key`, embedding an optional `kid` in the JOSE header.
+pub fn mint_es256_oidc_jwt(
+    signing_key: &P256SigningKey,
+    kid: Option<&str>,
+    claims: &OidcTokenClaims,
+) -> Result<String, ControlError> {
+    let mut header_obj = json!({
+        "alg": "ES256",
+        "typ": "JWT",
+    });
+    if let Some(k) = kid.map(str::trim).filter(|s| !s.is_empty()) {
+        header_obj["kid"] = Value::String(k.to_string());
+    }
+    let header_bytes = serde_json::to_vec(&header_obj)?;
+    let payload_bytes = serde_json::to_vec(claims)?;
+
+    let header_b64 = URL_SAFE_NO_PAD.encode(&header_bytes);
+    let payload_b64 = URL_SAFE_NO_PAD.encode(&payload_bytes);
+    let signing_input = format!("{header_b64}.{payload_b64}");
+
+    let sig: P256Signature = signing_key.sign(signing_input.as_bytes());
+    let sig_b64 = URL_SAFE_NO_PAD.encode(SignatureEncoding::to_vec(&sig));
+
+    Ok(format!("{signing_input}.{sig_b64}"))
+}
+
 /// Verifies a compact OIDC JWT (`header.payload.signature`) against `config` at the
 /// current UTC wall-clock timestamp.
 pub fn verify_oidc_jwt(
@@ -188,6 +262,175 @@ pub fn verify_oidc_jwt_at(
     config: &OidcConfig,
     now_epoch_secs: i64,
 ) -> Result<AuthenticatedPrincipal, ControlError> {
+    let parsed = parse_compact_jwt_segments(token)?;
+
+    match parsed.alg.as_str() {
+        "EdDSA" => {
+            let Some(pk_hex) = config.eddsa_public_key_hex.as_deref() else {
+                return Err(ControlError::Unauthorized(
+                    "EdDSA JWT rejected: Ed25519 key is not configured".to_string(),
+                ));
+            };
+            let pk_vec = hex::decode(pk_hex.trim()).map_err(|e| {
+                ControlError::InvalidHex(format!("configured EdDSA public key hex invalid: {e}"))
+            })?;
+            let pk_bytes: [u8; 32] = pk_vec.try_into().map_err(|v: Vec<u8>| {
+                ControlError::InvalidHex(format!(
+                    "configured EdDSA public key must be 32 bytes, got {}",
+                    v.len()
+                ))
+            })?;
+            let verifying_key = VerifyingKey::from_bytes(&pk_bytes).map_err(|_| {
+                ControlError::Unauthorized("invalid Ed25519 verifying key".to_string())
+            })?;
+            let sig = Signature::from_slice(&parsed.sig_bytes).map_err(|_| {
+                ControlError::Unauthorized("invalid Ed25519 JWT signature length".to_string())
+            })?;
+            verifying_key
+                .verify_strict(parsed.signing_input.as_bytes(), &sig)
+                .map_err(|_| {
+                    ControlError::Unauthorized(
+                        "EdDSA JWT signature verification failed".to_string(),
+                    )
+                })?;
+        }
+        "HS256" => {
+            let Some(secret) = config.hs256_secret.as_deref().filter(|s| !s.is_empty()) else {
+                return Err(ControlError::Unauthorized(
+                    "HS256 JWT rejected: HMAC secret is not configured".to_string(),
+                ));
+            };
+            if parsed.sig_bytes.len() != 32 {
+                return Err(ControlError::Unauthorized(
+                    "invalid HS256 JWT signature length".to_string(),
+                ));
+            }
+            let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| {
+                ControlError::Unauthorized("invalid configured HS256 secret".to_string())
+            })?;
+            mac.update(parsed.signing_input.as_bytes());
+            let expected = mac.finalize().into_bytes();
+            if !bool::from(expected.as_slice().ct_eq(parsed.sig_bytes.as_slice())) {
+                return Err(ControlError::Unauthorized(
+                    "HS256 JWT signature verification failed".to_string(),
+                ));
+            }
+        }
+        other => {
+            return Err(ControlError::Unauthorized(format!(
+                "unsupported JWT algorithm '{other}'"
+            )));
+        }
+    }
+
+    validate_oidc_claims_segment(
+        parsed.payload_b64,
+        &config.expected_issuer,
+        &config.expected_audience,
+        config.clock_skew_secs,
+        now_epoch_secs,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 1b. RFC 7517 JSON Web Key Set (`JwkKey` / `JwkSet`) & Live `OidcJwksVerifier`
+// ---------------------------------------------------------------------------
+
+/// RFC 7517 JSON Web Key (`JWK`) entry supporting `RS256` (`RSA`), `ES256` (`EC` `P-256`),
+/// and `EdDSA` (`OKP` `Ed25519`) public keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JwkKey {
+    pub kty: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg: Option<String>,
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub key_use: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crv: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<String>,
+}
+
+impl JwkKey {
+    /// Builds an RFC 7517/7518 `RS256` (`kty = "RSA"`) JWK from an [`RsaPublicKey`].
+    pub fn from_rsa_public_key(kid: Option<String>, public_key: &RsaPublicKey) -> Self {
+        Self {
+            kty: "RSA".to_string(),
+            kid,
+            alg: Some("RS256".to_string()),
+            key_use: Some("sig".to_string()),
+            crv: None,
+            n: Some(URL_SAFE_NO_PAD.encode(public_key.n().to_bytes_be())),
+            e: Some(URL_SAFE_NO_PAD.encode(public_key.e().to_bytes_be())),
+            x: None,
+            y: None,
+        }
+    }
+
+    /// Builds an RFC 7517/7518 `ES256` (`kty = "EC"`, `crv = "P-256"`) JWK from a [`P256VerifyingKey`].
+    pub fn from_p256_verifying_key(kid: Option<String>, verifying_key: &P256VerifyingKey) -> Self {
+        let point = verifying_key.to_encoded_point(false);
+        let x_b64 = point.x().map(|xb| URL_SAFE_NO_PAD.encode(xb.as_slice()));
+        let y_b64 = point.y().map(|yb| URL_SAFE_NO_PAD.encode(yb.as_slice()));
+        Self {
+            kty: "EC".to_string(),
+            kid,
+            alg: Some("ES256".to_string()),
+            key_use: Some("sig".to_string()),
+            crv: Some("P-256".to_string()),
+            n: None,
+            e: None,
+            x: x_b64,
+            y: y_b64,
+        }
+    }
+
+    /// Builds an RFC 8037 `EdDSA` (`kty = "OKP"`, `crv = "Ed25519"`) JWK from 32-byte public key bytes.
+    pub fn from_ed25519_public_key_bytes(kid: Option<String>, public_key_bytes: &[u8; 32]) -> Self {
+        Self {
+            kty: "OKP".to_string(),
+            kid,
+            alg: Some("EdDSA".to_string()),
+            key_use: Some("sig".to_string()),
+            crv: Some("Ed25519".to_string()),
+            n: None,
+            e: None,
+            x: Some(URL_SAFE_NO_PAD.encode(public_key_bytes)),
+            y: None,
+        }
+    }
+}
+
+/// RFC 7517 JSON Web Key Set (`JWKS`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JwkSet {
+    pub keys: Vec<JwkKey>,
+}
+
+/// OpenID Connect Discovery 1.0 metadata document (`/.well-known/openid-configuration`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcDiscoveryDocument {
+    pub issuer: String,
+    pub jwks_uri: String,
+}
+
+struct ParsedCompactJwt<'a> {
+    alg: String,
+    kid: Option<String>,
+    payload_b64: &'a str,
+    signing_input: String,
+    sig_bytes: Vec<u8>,
+}
+
+fn parse_compact_jwt_segments(token: &str) -> Result<ParsedCompactJwt<'_>, ControlError> {
     let trimmed = token.trim();
     let parts: Vec<&str> = trimmed.split('.').collect();
     if parts.len() != 3 || parts[0].is_empty() || parts[1].is_empty() {
@@ -216,6 +459,24 @@ pub fn verify_oidc_jwt_at(
         ));
     }
 
+    let kid = match header_obj.get("kid") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let clean = s.trim();
+            if clean.is_empty() {
+                return Err(ControlError::Unauthorized(
+                    "JWT header 'kid' must not be empty when present".to_string(),
+                ));
+            }
+            Some(clean.to_string())
+        }
+        Some(_) => {
+            return Err(ControlError::Unauthorized(
+                "JWT header 'kid' must be a string".to_string(),
+            ));
+        }
+    };
+
     if parts[2].is_empty() {
         return Err(ControlError::Unauthorized(
             "JWT signature segment must not be empty".to_string(),
@@ -225,68 +486,23 @@ pub fn verify_oidc_jwt_at(
         ControlError::Unauthorized("invalid base64url JWT signature encoding".to_string())
     })?;
 
-    let signing_input = format!("{}.{}", parts[0], parts[1]);
+    Ok(ParsedCompactJwt {
+        alg: alg.to_string(),
+        kid,
+        payload_b64: parts[1],
+        signing_input: format!("{}.{}", parts[0], parts[1]),
+        sig_bytes,
+    })
+}
 
-    match alg {
-        "EdDSA" => {
-            let Some(pk_hex) = config.eddsa_public_key_hex.as_deref() else {
-                return Err(ControlError::Unauthorized(
-                    "EdDSA JWT rejected: Ed25519 key is not configured".to_string(),
-                ));
-            };
-            let pk_vec = hex::decode(pk_hex.trim()).map_err(|e| {
-                ControlError::InvalidHex(format!("configured EdDSA public key hex invalid: {e}"))
-            })?;
-            let pk_bytes: [u8; 32] = pk_vec.try_into().map_err(|v: Vec<u8>| {
-                ControlError::InvalidHex(format!(
-                    "configured EdDSA public key must be 32 bytes, got {}",
-                    v.len()
-                ))
-            })?;
-            let verifying_key = VerifyingKey::from_bytes(&pk_bytes).map_err(|_| {
-                ControlError::Unauthorized("invalid Ed25519 verifying key".to_string())
-            })?;
-            let sig = Signature::from_slice(&sig_bytes).map_err(|_| {
-                ControlError::Unauthorized("invalid Ed25519 JWT signature length".to_string())
-            })?;
-            verifying_key
-                .verify_strict(signing_input.as_bytes(), &sig)
-                .map_err(|_| {
-                    ControlError::Unauthorized(
-                        "EdDSA JWT signature verification failed".to_string(),
-                    )
-                })?;
-        }
-        "HS256" => {
-            let Some(secret) = config.hs256_secret.as_deref().filter(|s| !s.is_empty()) else {
-                return Err(ControlError::Unauthorized(
-                    "HS256 JWT rejected: HMAC secret is not configured".to_string(),
-                ));
-            };
-            if sig_bytes.len() != 32 {
-                return Err(ControlError::Unauthorized(
-                    "invalid HS256 JWT signature length".to_string(),
-                ));
-            }
-            let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| {
-                ControlError::Unauthorized("invalid configured HS256 secret".to_string())
-            })?;
-            mac.update(signing_input.as_bytes());
-            let expected = mac.finalize().into_bytes();
-            if !bool::from(expected.as_slice().ct_eq(sig_bytes.as_slice())) {
-                return Err(ControlError::Unauthorized(
-                    "HS256 JWT signature verification failed".to_string(),
-                ));
-            }
-        }
-        other => {
-            return Err(ControlError::Unauthorized(format!(
-                "unsupported JWT algorithm '{other}'"
-            )));
-        }
-    }
-
-    let payload_bytes = URL_SAFE_NO_PAD.decode(parts[1]).map_err(|_| {
+fn validate_oidc_claims_segment(
+    payload_b64: &str,
+    expected_issuer: &str,
+    expected_audience: &str,
+    clock_skew_secs: i64,
+    now_epoch_secs: i64,
+) -> Result<AuthenticatedPrincipal, ControlError> {
+    let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).map_err(|_| {
         ControlError::Unauthorized("invalid base64url JWT payload encoding".to_string())
     })?;
     let payload_val: Value = serde_json::from_slice(&payload_bytes)
@@ -302,25 +518,23 @@ pub fn verify_oidc_jwt_at(
         .ok_or_else(|| {
             ControlError::Unauthorized("JWT missing non-empty 'iss' claim".to_string())
         })?;
-    if issuer != config.expected_issuer {
+    if issuer != expected_issuer {
         return Err(ControlError::Unauthorized(format!(
-            "JWT issuer mismatch: expected '{}', got '{issuer}'",
-            config.expected_issuer
+            "JWT issuer mismatch: expected '{expected_issuer}', got '{issuer}'"
         )));
     }
 
     let aud_ok = match claims.get("aud") {
-        Some(Value::String(s)) => s == &config.expected_audience,
+        Some(Value::String(s)) => s == expected_audience,
         Some(Value::Array(arr)) => arr
             .iter()
             .filter_map(Value::as_str)
-            .any(|s| s == config.expected_audience),
+            .any(|s| s == expected_audience),
         _ => false,
     };
     if !aud_ok {
         return Err(ControlError::Unauthorized(format!(
-            "JWT audience mismatch: expected '{}'",
-            config.expected_audience
+            "JWT audience mismatch: expected '{expected_audience}'"
         )));
     }
 
@@ -328,7 +542,7 @@ pub fn verify_oidc_jwt_at(
         .get("exp")
         .and_then(Value::as_i64)
         .ok_or_else(|| ControlError::Unauthorized("JWT missing integer 'exp' claim".to_string()))?;
-    let skew = config.clock_skew_secs.max(0);
+    let skew = clock_skew_secs.max(0);
     if now_epoch_secs.saturating_sub(skew) >= exp {
         return Err(ControlError::Unauthorized(
             "JWT token has expired".to_string(),
@@ -394,6 +608,549 @@ pub fn verify_oidc_jwt_at(
     })
 }
 
+fn verify_signature_against_jwk(
+    jwk: &JwkKey,
+    jwt_alg: &str,
+    signing_input: &[u8],
+    sig_bytes: &[u8],
+) -> Result<(), ControlError> {
+    if let Some(use_val) = jwk.key_use.as_deref() {
+        if use_val != "sig" {
+            return Err(ControlError::Unauthorized(format!(
+                "JWK key 'use' must be 'sig', got '{use_val}'"
+            )));
+        }
+    }
+    if let Some(jwk_alg) = jwk.alg.as_deref() {
+        if jwk_alg != jwt_alg {
+            return Err(ControlError::Unauthorized(format!(
+                "JWK 'alg' ('{jwk_alg}') does not match JWT header 'alg' ('{jwt_alg}')"
+            )));
+        }
+    }
+
+    match jwt_alg {
+        "RS256" => {
+            if jwk.kty != "RSA" {
+                return Err(ControlError::Unauthorized(format!(
+                    "RS256 requires JWK kty 'RSA', got '{}'",
+                    jwk.kty
+                )));
+            }
+            let n_b64 = jwk.n.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
+                ControlError::Unauthorized("RSA JWK missing modulus 'n'".to_string())
+            })?;
+            let e_b64 = jwk.e.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
+                ControlError::Unauthorized("RSA JWK missing exponent 'e'".to_string())
+            })?;
+            let n_bytes = URL_SAFE_NO_PAD.decode(n_b64).map_err(|_| {
+                ControlError::Unauthorized("invalid base64url RSA modulus 'n'".to_string())
+            })?;
+            let e_bytes = URL_SAFE_NO_PAD.decode(e_b64).map_err(|_| {
+                ControlError::Unauthorized("invalid base64url RSA exponent 'e'".to_string())
+            })?;
+            if n_bytes.is_empty() || e_bytes.is_empty() {
+                return Err(ControlError::Unauthorized(
+                    "RSA JWK 'n' and 'e' must be non-empty".to_string(),
+                ));
+            }
+            let pub_key = RsaPublicKey::new(
+                BigUint::from_bytes_be(&n_bytes),
+                BigUint::from_bytes_be(&e_bytes),
+            )
+            .map_err(|_| ControlError::Unauthorized("invalid RSA JWK parameters".to_string()))?;
+            if pub_key.size() < 256 {
+                return Err(ControlError::Unauthorized(
+                    "RSA JWK modulus must be at least 2048 bits".to_string(),
+                ));
+            }
+            let verifying_key = RsaPkcs1v15VerifyingKey::<Sha256>::new(pub_key);
+            let sig = RsaPkcs1v15Signature::try_from(sig_bytes).map_err(|_| {
+                ControlError::Unauthorized("invalid RS256 signature encoding".to_string())
+            })?;
+            verifying_key
+                .verify(signing_input, &sig)
+                .map_err(|_| ControlError::Unauthorized("RS256 signature verification failed".into()))
+        }
+        "ES256" => {
+            if jwk.kty != "EC" || jwk.crv.as_deref() != Some("P-256") {
+                return Err(ControlError::Unauthorized(format!(
+                    "ES256 requires JWK kty 'EC' and crv 'P-256' (got kty='{}', crv={:?})",
+                    jwk.kty, jwk.crv
+                )));
+            }
+            if sig_bytes.len() != 64 {
+                return Err(ControlError::Unauthorized(format!(
+                    "ES256 JWS signature must be 64-byte fixed r||s, got {} bytes",
+                    sig_bytes.len()
+                )));
+            }
+            let x_b64 = jwk.x.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
+                ControlError::Unauthorized("EC P-256 JWK missing 'x' coordinate".to_string())
+            })?;
+            let y_b64 = jwk.y.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
+                ControlError::Unauthorized("EC P-256 JWK missing 'y' coordinate".to_string())
+            })?;
+            let x_vec = URL_SAFE_NO_PAD.decode(x_b64).map_err(|_| {
+                ControlError::Unauthorized("invalid base64url EC 'x' coordinate".to_string())
+            })?;
+            let y_vec = URL_SAFE_NO_PAD.decode(y_b64).map_err(|_| {
+                ControlError::Unauthorized("invalid base64url EC 'y' coordinate".to_string())
+            })?;
+            let x_arr: [u8; 32] = x_vec.try_into().map_err(|_| {
+                ControlError::Unauthorized("EC P-256 'x' coordinate must be 32 bytes".to_string())
+            })?;
+            let y_arr: [u8; 32] = y_vec.try_into().map_err(|_| {
+                ControlError::Unauthorized("EC P-256 'y' coordinate must be 32 bytes".to_string())
+            })?;
+            let x_fb = FieldBytes::from(x_arr);
+            let y_fb = FieldBytes::from(y_arr);
+            let point = EncodedPoint::from_affine_coordinates(&x_fb, &y_fb, false);
+            let verifying_key = P256VerifyingKey::from_encoded_point(&point).map_err(|_| {
+                ControlError::Unauthorized("invalid EC P-256 public key point".to_string())
+            })?;
+            let sig = P256Signature::from_slice(sig_bytes).map_err(|_| {
+                ControlError::Unauthorized("invalid ES256 r||s signature".to_string())
+            })?;
+            verifying_key
+                .verify(signing_input, &sig)
+                .map_err(|_| ControlError::Unauthorized("ES256 signature verification failed".into()))
+        }
+        "EdDSA" => {
+            if jwk.kty != "OKP" || jwk.crv.as_deref() != Some("Ed25519") {
+                return Err(ControlError::Unauthorized(format!(
+                    "EdDSA requires JWK kty 'OKP' and crv 'Ed25519' (got kty='{}', crv={:?})",
+                    jwk.kty, jwk.crv
+                )));
+            }
+            let x_b64 = jwk.x.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
+                ControlError::Unauthorized("OKP Ed25519 JWK missing 'x' parameter".to_string())
+            })?;
+            let x_vec = URL_SAFE_NO_PAD.decode(x_b64).map_err(|_| {
+                ControlError::Unauthorized("invalid base64url OKP 'x' parameter".to_string())
+            })?;
+            let pk_bytes: [u8; 32] = x_vec.try_into().map_err(|_| {
+                ControlError::Unauthorized("Ed25519 JWK 'x' must be 32 bytes".to_string())
+            })?;
+            let verifying_key = VerifyingKey::from_bytes(&pk_bytes).map_err(|_| {
+                ControlError::Unauthorized("invalid Ed25519 JWK public key".to_string())
+            })?;
+            let sig = Signature::from_slice(sig_bytes).map_err(|_| {
+                ControlError::Unauthorized("invalid Ed25519 JWS signature length".to_string())
+            })?;
+            verifying_key
+                .verify_strict(signing_input, &sig)
+                .map_err(|_| ControlError::Unauthorized("EdDSA signature verification failed".into()))
+        }
+        other => Err(ControlError::Unauthorized(format!(
+            "unsupported JWKS asymmetric algorithm '{other}'"
+        ))),
+    }
+}
+
+/// Verifies a compact OIDC JWT against an RFC 7517 [`JwkSet`] at the current UTC wall-clock time.
+pub fn verify_jwt_with_jwks(
+    token: &str,
+    jwks: &JwkSet,
+    expected_issuer: &str,
+    expected_audience: &str,
+    clock_skew_secs: i64,
+) -> Result<AuthenticatedPrincipal, ControlError> {
+    verify_jwt_with_jwks_at(
+        token,
+        jwks,
+        expected_issuer,
+        expected_audience,
+        clock_skew_secs,
+        Utc::now().timestamp(),
+    )
+}
+
+/// Verifies a compact OIDC JWT (`RS256`, `ES256`, or `EdDSA`) against `jwks` at `now_epoch_secs`,
+/// enforcing `kid` matching, strict `kty`/`alg`/`crv` pinning, `alg: none` rejection, and
+/// `iss`/`aud`/`exp`/`nbf`/`sub`/`email`/`roles` validation.
+pub fn verify_jwt_with_jwks_at(
+    token: &str,
+    jwks: &JwkSet,
+    expected_issuer: &str,
+    expected_audience: &str,
+    clock_skew_secs: i64,
+    now_epoch_secs: i64,
+) -> Result<AuthenticatedPrincipal, ControlError> {
+    let parsed = parse_compact_jwt_segments(token)?;
+    if !matches!(parsed.alg.as_str(), "RS256" | "ES256" | "EdDSA") {
+        return Err(ControlError::Unauthorized(format!(
+            "unsupported JWKS JWT algorithm '{}'",
+            parsed.alg
+        )));
+    }
+
+    let candidates: Vec<&JwkKey> = if let Some(ref required_kid) = parsed.kid {
+        jwks.keys
+            .iter()
+            .filter(|k| k.kid.as_deref() == Some(required_kid.as_str()))
+            .collect()
+    } else {
+        jwks.keys.iter().collect()
+    };
+
+    if candidates.is_empty() {
+        return Err(ControlError::Unauthorized(match parsed.kid {
+            Some(kid) => format!("no matching JWK found in JWKS for kid '{kid}'"),
+            None => "JWKS contains no candidate verification keys".to_string(),
+        }));
+    }
+
+    let mut verified = false;
+    let mut last_err = None;
+    for jwk in candidates {
+        match verify_signature_against_jwk(
+            jwk,
+            &parsed.alg,
+            parsed.signing_input.as_bytes(),
+            &parsed.sig_bytes,
+        ) {
+            Ok(()) => {
+                verified = true;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+
+    if !verified {
+        return Err(last_err.unwrap_or_else(|| {
+            ControlError::Unauthorized("JWT signature verification against JWKS failed".to_string())
+        }));
+    }
+
+    validate_oidc_claims_segment(
+        parsed.payload_b64,
+        expected_issuer,
+        expected_audience,
+        clock_skew_secs,
+        now_epoch_secs,
+    )
+}
+
+#[derive(Debug, Clone)]
+struct CachedJwksSnapshot {
+    jwks: JwkSet,
+    fetched_at: Instant,
+}
+
+fn build_oidc_http_client(root_cert_pem: Option<&[u8]>) -> Result<reqwest::Client, ControlError> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut builder = reqwest::Client::builder()
+        .use_rustls_tls()
+        .connect_timeout(DEFAULT_OIDC_CONNECT_TIMEOUT)
+        .timeout(DEFAULT_OIDC_REQUEST_TIMEOUT);
+
+    if let Some(pem_bytes) = root_cert_pem {
+        if pem_bytes.is_empty() {
+            return Err(ControlError::InvalidInput(
+                "OIDC custom root certificate PEM must not be empty".to_string(),
+            ));
+        }
+        let cert = reqwest::Certificate::from_pem(pem_bytes).map_err(|e| {
+            ControlError::InvalidInput(format!("invalid OIDC root certificate PEM: {e}"))
+        })?;
+        builder = builder.add_root_certificate(cert);
+    }
+
+    builder
+        .build()
+        .map_err(|e| ControlError::Http(format!("failed building OIDC HTTPS client: {e}")))
+}
+
+/// Live OpenID Connect Discovery + JWKS verifier supporting `RS256`, `ES256`, and `EdDSA`,
+/// `tokio::sync::RwLock` key caching, TTL expiration, and rate-limited refresh on uncached `kid`.
+pub struct OidcJwksVerifier {
+    expected_issuer: String,
+    expected_audience: String,
+    discovery_url_override: Option<String>,
+    cache_ttl: Duration,
+    min_refresh_interval: Duration,
+    clock_skew_secs: i64,
+    client: reqwest::Client,
+    cache: AsyncRwLock<Option<CachedJwksSnapshot>>,
+    refresh_mutex: AsyncMutex<()>,
+}
+
+impl std::fmt::Debug for OidcJwksVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcJwksVerifier")
+            .field("expected_issuer", &self.expected_issuer)
+            .field("expected_audience", &self.expected_audience)
+            .field("discovery_url_override", &self.discovery_url_override)
+            .field("cache_ttl", &self.cache_ttl)
+            .field("min_refresh_interval", &self.min_refresh_interval)
+            .field("clock_skew_secs", &self.clock_skew_secs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OidcJwksVerifier {
+    /// Creates a live [`OidcJwksVerifier`] validating tokens for `(expected_issuer, expected_audience)`.
+    pub fn new(
+        expected_issuer: impl Into<String>,
+        expected_audience: impl Into<String>,
+    ) -> Result<Self, ControlError> {
+        let iss = expected_issuer.into().trim().to_string();
+        let aud = expected_audience.into().trim().to_string();
+        if iss.is_empty() || aud.is_empty() {
+            return Err(ControlError::InvalidInput(
+                "expected_issuer and expected_audience must not be empty".to_string(),
+            ));
+        }
+
+        let client = build_oidc_http_client(None)?;
+        Ok(Self {
+            expected_issuer: iss,
+            expected_audience: aud,
+            discovery_url_override: None,
+            cache_ttl: DEFAULT_JWKS_CACHE_TTL,
+            min_refresh_interval: DEFAULT_JWKS_MIN_REFRESH_INTERVAL,
+            clock_skew_secs: 0,
+            client,
+            cache: AsyncRwLock::new(None),
+            refresh_mutex: AsyncMutex::new(()),
+        })
+    }
+
+    /// Overrides `{expected_issuer}/.well-known/openid-configuration` with an explicit URL.
+    pub fn with_discovery_url_override(mut self, discovery_url: impl Into<String>) -> Self {
+        let u = discovery_url.into().trim().to_string();
+        if !u.is_empty() {
+            self.discovery_url_override = Some(u);
+        }
+        self
+    }
+
+    /// Sets the JWKS cache time-to-live before scheduled refresh.
+    pub fn with_cache_ttl(mut self, ttl: Duration) -> Self {
+        self.cache_ttl = ttl;
+        self
+    }
+
+    /// Sets the minimum interval between JWKS refreshes triggered by an unknown `kid`
+    /// (protecting the Identity Provider against unauthenticated `kid`-flooding DoS).
+    pub fn with_min_refresh_interval(mut self, min_interval: Duration) -> Self {
+        self.min_refresh_interval = min_interval;
+        self
+    }
+
+    /// Sets clock skew leeway (in seconds) for `exp` and `nbf` claims.
+    pub fn with_clock_skew_secs(mut self, skew_secs: i64) -> Self {
+        self.clock_skew_secs = skew_secs.max(0);
+        self
+    }
+
+    /// Configures a custom PEM-encoded root CA certificate for enterprise IdPs or TLS 1.3 tests.
+    pub fn with_root_certificate_pem(mut self, cert_pem: &[u8]) -> Result<Self, ControlError> {
+        self.client = build_oidc_http_client(Some(cert_pem))?;
+        Ok(self)
+    }
+
+    /// Returns the expected `iss` claim.
+    pub fn expected_issuer(&self) -> &str {
+        &self.expected_issuer
+    }
+
+    /// Returns the expected `aud` claim.
+    pub fn expected_audience(&self) -> &str {
+        &self.expected_audience
+    }
+
+    fn discovery_url(&self) -> String {
+        self.discovery_url_override.clone().unwrap_or_else(|| {
+            format!(
+                "{}/.well-known/openid-configuration",
+                self.expected_issuer.trim_end_matches('/')
+            )
+        })
+    }
+
+    async fn fetch_discovery_and_jwks(&self) -> Result<JwkSet, ControlError> {
+        let disc_url = self.discovery_url();
+        let disc_resp = self.client.get(&disc_url).send().await.map_err(|e| {
+            ControlError::Http(format!("OIDC discovery request to `{disc_url}` failed: {e}"))
+        })?;
+        if !disc_resp.status().is_success() {
+            return Err(ControlError::Http(format!(
+                "OIDC discovery endpoint `{disc_url}` returned HTTP {}",
+                disc_resp.status().as_u16()
+            )));
+        }
+        let discovery: OidcDiscoveryDocument = disc_resp.json().await.map_err(|e| {
+            ControlError::Http(format!("invalid OIDC discovery JSON from `{disc_url}`: {e}"))
+        })?;
+
+        if discovery.issuer != self.expected_issuer {
+            return Err(ControlError::Unauthorized(format!(
+                "OIDC discovery issuer '{}' does not match expected issuer '{}'",
+                discovery.issuer, self.expected_issuer
+            )));
+        }
+
+        let jwks_resp = self
+            .client
+            .get(&discovery.jwks_uri)
+            .send()
+            .await
+            .map_err(|e| {
+                ControlError::Http(format!(
+                    "OIDC JWKS request to `{}` failed: {e}",
+                    discovery.jwks_uri
+                ))
+            })?;
+        if !jwks_resp.status().is_success() {
+            return Err(ControlError::Http(format!(
+                "OIDC JWKS endpoint `{}` returned HTTP {}",
+                discovery.jwks_uri,
+                jwks_resp.status().as_u16()
+            )));
+        }
+        let jwks: JwkSet = jwks_resp.json().await.map_err(|e| {
+            ControlError::Http(format!(
+                "invalid OIDC JWKS JSON from `{}`: {e}",
+                discovery.jwks_uri
+            ))
+        })?;
+
+        Ok(jwks)
+    }
+
+    /// Unconditionally fetches OIDC discovery + JWKS and updates the internal cache.
+    pub async fn refresh_jwks(&self) -> Result<JwkSet, ControlError> {
+        let _guard = self.refresh_mutex.lock().await;
+        let jwks = self.fetch_discovery_and_jwks().await?;
+        let mut write_guard = self.cache.write().await;
+        *write_guard = Some(CachedJwksSnapshot {
+            jwks: jwks.clone(),
+            fetched_at: Instant::now(),
+        });
+        Ok(jwks)
+    }
+
+    /// Verifies a Bearer JWT at the current UTC timestamp, automatically fetching or rotating
+    /// JWKS keys when expired or when encountering a new `kid` (subject to `min_refresh_interval`).
+    pub async fn verify_bearer_token(
+        &self,
+        token: &str,
+    ) -> Result<AuthenticatedPrincipal, ControlError> {
+        self.verify_bearer_token_at(token, Utc::now().timestamp())
+            .await
+    }
+
+    /// Verifies a Bearer JWT at `now_epoch_secs` using cached or freshly discovered JWKS keys.
+    pub async fn verify_bearer_token_at(
+        &self,
+        token: &str,
+        now_epoch_secs: i64,
+    ) -> Result<AuthenticatedPrincipal, ControlError> {
+        // Pre-validate compact JWT framing & asymmetric algorithm before touching cache or network
+        // so malformed or `alg: none` tokens never trigger IdP refreshes.
+        let (alg, requested_kid) = {
+            let pre = parse_compact_jwt_segments(token)?;
+            if !matches!(pre.alg.as_str(), "RS256" | "ES256" | "EdDSA") {
+                return Err(ControlError::Unauthorized(format!(
+                    "unsupported JWKS JWT algorithm '{}'",
+                    pre.alg
+                )));
+            }
+            (pre.alg, pre.kid)
+        };
+        let _ = alg;
+
+        {
+            let read_guard = self.cache.read().await;
+            if let Some(snapshot) = read_guard.as_ref() {
+                let age = snapshot.fetched_at.elapsed();
+                let ttl_valid = age < self.cache_ttl;
+                let kid_present = match requested_kid.as_deref() {
+                    Some(kid) => snapshot
+                        .jwks
+                        .keys
+                        .iter()
+                        .any(|k| k.kid.as_deref() == Some(kid)),
+                    None => !snapshot.jwks.keys.is_empty(),
+                };
+
+                if ttl_valid && kid_present {
+                    return verify_jwt_with_jwks_at(
+                        token,
+                        &snapshot.jwks,
+                        &self.expected_issuer,
+                        &self.expected_audience,
+                        self.clock_skew_secs,
+                        now_epoch_secs,
+                    );
+                }
+
+                // Rate-limit unknown-kid refresh attempts when cache is still within min_refresh_interval.
+                if ttl_valid && !kid_present && age < self.min_refresh_interval {
+                    return verify_jwt_with_jwks_at(
+                        token,
+                        &snapshot.jwks,
+                        &self.expected_issuer,
+                        &self.expected_audience,
+                        self.clock_skew_secs,
+                        now_epoch_secs,
+                    );
+                }
+            }
+        }
+
+        // Coalesce concurrent cache misses behind `refresh_mutex`.
+        let jwks_for_eval = {
+            let _guard = self.refresh_mutex.lock().await;
+            let current_opt = self.cache.read().await.clone();
+            let should_fetch = match current_opt.as_ref() {
+                None => true,
+                Some(snapshot) => {
+                    let age = snapshot.fetched_at.elapsed();
+                    let ttl_expired = age >= self.cache_ttl;
+                    let kid_missing = match requested_kid.as_deref() {
+                        Some(kid) => !snapshot
+                            .jwks
+                            .keys
+                            .iter()
+                            .any(|k| k.kid.as_deref() == Some(kid)),
+                        None => snapshot.jwks.keys.is_empty(),
+                    };
+                    ttl_expired || (kid_missing && age >= self.min_refresh_interval)
+                }
+            };
+
+            if should_fetch {
+                let fresh = self.fetch_discovery_and_jwks().await?;
+                let mut write_guard = self.cache.write().await;
+                *write_guard = Some(CachedJwksSnapshot {
+                    jwks: fresh.clone(),
+                    fetched_at: Instant::now(),
+                });
+                fresh
+            } else {
+                current_opt
+                    .map(|s| s.jwks)
+                    .unwrap_or_default()
+            }
+        };
+
+        verify_jwt_with_jwks_at(
+            token,
+            &jwks_for_eval,
+            &self.expected_issuer,
+            &self.expected_audience,
+            self.clock_skew_secs,
+            now_epoch_secs,
+        )
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 2. Signed Action Audit Log (`ActionAuditStore` & Ed25519 Verification)
 // ---------------------------------------------------------------------------
@@ -410,7 +1167,7 @@ pub enum AuditSurface {
 }
 
 impl AuditSurface {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             AuditSurface::Cli => "cli",
             AuditSurface::Console => "console",

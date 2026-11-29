@@ -1,26 +1,36 @@
-//! Live Forge REST Adapter interface and HTTP/1.1 clients for GitHub REST v3
-//! and GitLab REST v4 (`product-plan.md §2, §3.4, §7 Slice 1 & 6`).
+//! Live Forge REST Adapter interface, HTTPS/TLS 1.3 (`rustls`) clients for GitHub REST v3
+//! and GitLab REST v4, and GitHub App RS256 JWT installation token authentication
+//! (`product-plan.md §2, §3.4, §7 Slice 1 & 6`).
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
-use bytes::Bytes;
-use http::header::{
-    HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST, USER_AGENT,
-};
-use http::{Method, Request, Uri};
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use hyper_util::rt::TokioIo;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use bytes::{Bytes, BytesMut};
+use chrono::Utc;
+use http::header::{HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
+use http::{Method, Uri};
 use mf_protocol::{GateAction, GateDecision, ProofBundleInput, RiskLevel};
+use rsa::pkcs1::DecodeRsaPrivateKey;
+use rsa::pkcs1v15::SigningKey as RsaPkcs1v15SigningKey;
+use rsa::pkcs8::DecodePrivateKey;
+use rsa::signature::{SignatureEncoding, Signer};
+use rsa::RsaPrivateKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::net::TcpStream;
+use sha2::Sha256;
 
 use crate::error::ForgeMcpError;
 use crate::github::{build_check_run_payload, plan_pr_comment_upsert, CommentUpsertPlan};
 
 /// Maximum HTTP response payload read from upstream forge or webhook endpoints (16 MiB).
 pub const MAX_FORGE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_IDEMPOTENT_MAX_RETRIES: usize = 3;
 
 /// Boxed `Send` future returned by [`ForgeAdapter`] trait methods so `Arc<dyn ForgeAdapter>`
 /// works natively alongside concrete `.await` calls without external proc-macro crates.
@@ -104,12 +114,54 @@ pub trait ForgeAdapter: Send + Sync {
     ) -> ForgeBoxFuture<'a, Result<bool, ForgeMcpError>>;
 }
 
+pub(crate) fn ensure_rustls_ring_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// Builds a `rustls`-backed [`reqwest::Client`] with standard Makefast connect/request timeouts
+/// and an optional PEM-encoded custom enterprise or test root CA certificate.
+pub fn build_forge_http_client(
+    root_cert_pem: Option<&[u8]>,
+) -> Result<reqwest::Client, ForgeMcpError> {
+    build_forge_http_client_with_timeouts(
+        root_cert_pem,
+        DEFAULT_CONNECT_TIMEOUT,
+        DEFAULT_REQUEST_TIMEOUT,
+    )
+}
+
+pub(crate) fn build_forge_http_client_with_timeouts(
+    root_cert_pem: Option<&[u8]>,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+) -> Result<reqwest::Client, ForgeMcpError> {
+    ensure_rustls_ring_provider();
+    let mut builder = reqwest::Client::builder()
+        .use_rustls_tls()
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout);
+
+    if let Some(pem_bytes) = root_cert_pem {
+        if pem_bytes.is_empty() {
+            return Err(ForgeMcpError::InvalidInput(
+                "root certificate PEM must not be empty".to_string(),
+            ));
+        }
+        let cert = reqwest::Certificate::from_pem(pem_bytes).map_err(|e| {
+            ForgeMcpError::InvalidInput(format!("invalid root certificate PEM: {e}"))
+        })?;
+        builder = builder.add_root_certificate(cert);
+    }
+
+    builder
+        .build()
+        .map_err(|e| ForgeMcpError::Http(format!("failed building HTTPS client: {e}")))
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedHttpOrigin {
     pub(crate) raw: String,
-    pub(crate) connect_host: String,
-    pub(crate) port: u16,
-    pub(crate) authority: String,
+    pub(crate) origin_base: String,
     pub(crate) base_path: String,
 }
 
@@ -132,14 +184,15 @@ impl ParsedHttpOrigin {
             ForgeMcpError::InvalidInput(format!("invalid HTTP origin `{raw}`: {e}"))
         })?;
 
-        match uri.scheme_str() {
-            Some("http") | None => {}
+        let scheme = match uri.scheme_str() {
+            Some("https") => "https",
+            Some("http") | None => "http",
             Some(other) => {
                 return Err(ForgeMcpError::InvalidInput(format!(
-                    "unsupported URI scheme `{other}` in `{raw}` (expected `http`)"
+                    "unsupported URI scheme `{other}` in `{raw}` (expected `https` or `http`)"
                 )));
             }
-        }
+        };
 
         let authority = uri
             .authority()
@@ -155,15 +208,13 @@ impl ParsedHttpOrigin {
         let connect_host = host_raw
             .strip_prefix('[')
             .and_then(|h| h.strip_suffix(']'))
-            .unwrap_or(host_raw)
-            .to_string();
+            .unwrap_or(host_raw);
         if connect_host.is_empty() {
             return Err(ForgeMcpError::InvalidInput(
                 "host must not be empty".to_string(),
             ));
         }
 
-        let port = uri.port_u16().unwrap_or(80);
         let path = uri.path().trim_end_matches('/');
         let base_path = if path.is_empty() || path == "/" {
             String::new()
@@ -173,9 +224,7 @@ impl ParsedHttpOrigin {
 
         Ok(Self {
             raw: trimmed.to_string(),
-            connect_host,
-            port,
-            authority,
+            origin_base: format!("{scheme}://{authority}"),
             base_path,
         })
     }
@@ -199,101 +248,147 @@ impl ParsedHttpOrigin {
             format!("{}{}", self.base_path, ep)
         }
     }
+
+    pub(crate) fn resolve_url(&self, endpoint_path: &str) -> (String, String) {
+        let resolved_path = self.resolve_path(endpoint_path);
+        let full_url = format!("{}{}", self.origin_base, resolved_path);
+        (full_url, resolved_path)
+    }
 }
 
-pub(crate) struct HttpTarget<'a> {
-    pub(crate) connect_host: &'a str,
-    pub(crate) port: u16,
-    pub(crate) authority: &'a str,
+pub(crate) fn redact_secrets_in_text(raw: &str, secrets: &[&str]) -> String {
+    let mut sanitized = raw.to_string();
+    for secret in secrets {
+        if !secret.is_empty() {
+            sanitized = sanitized.replace(secret, "[REDACTED]");
+        }
+    }
+    sanitized
 }
 
-pub(crate) async fn send_http1_request(
-    target: HttpTarget<'_>,
+fn is_idempotent_method(method: &Method) -> bool {
+    matches!(
+        *method,
+        Method::GET | Method::HEAD | Method::PUT | Method::DELETE | Method::OPTIONS
+    )
+}
+
+fn is_retryable_status(status_code: u16) -> bool {
+    matches!(status_code, 429 | 502 | 503)
+}
+
+fn bounded_retry_backoff(attempt: usize, retry_after_header: Option<&HeaderValue>) -> Duration {
+    if let Some(secs) = retry_after_header
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Duration::from_millis((secs.saturating_mul(1_000)).clamp(50, 1_000));
+    }
+    let shift = attempt.min(4) as u32;
+    Duration::from_millis((50_u64 << shift).min(800))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_reqwest_bytes(
+    client: &reqwest::Client,
     method: Method,
-    path_and_query: &str,
+    full_url: &str,
+    display_target: &str,
     extra_headers: &[(HeaderName, HeaderValue)],
-    json_body: Option<Bytes>,
-    redact_secret: Option<&str>,
+    json_body: Option<&Bytes>,
+    max_retries: usize,
+    redact_secrets: &[&str],
 ) -> Result<Bytes, ForgeMcpError> {
-    let uri: Uri = path_and_query.parse().map_err(|e: http::uri::InvalidUri| {
-        ForgeMcpError::InvalidInput(format!("invalid request path `{path_and_query}`: {e}"))
+    let _: Uri = full_url.parse().map_err(|e: http::uri::InvalidUri| {
+        ForgeMcpError::InvalidInput(redact_secrets_in_text(
+            &format!("invalid request URL `{display_target}`: {e}"),
+            redact_secrets,
+        ))
     })?;
 
-    let stream = TcpStream::connect((target.connect_host, target.port))
-        .await
-        .map_err(|e| {
-            ForgeMcpError::Http(format!(
-                "connect {}:{} failed: {e}",
-                target.connect_host, target.port
-            ))
-        })?;
-    let _ = stream.set_nodelay(true);
+    let attempts_allowed = if is_idempotent_method(&method) {
+        max_retries
+    } else {
+        0
+    };
 
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
-        .await
-        .map_err(|e| ForgeMcpError::Http(format!("HTTP/1.1 handshake failed: {e}")))?;
-
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
-
-    let host_val = HeaderValue::from_str(target.authority)
-        .map_err(|e| ForgeMcpError::InvalidInput(format!("invalid Host header: {e}")))?;
-
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(HOST, host_val)
-        .header(CONNECTION, HeaderValue::from_static("close"));
-
-    if let Some(hdrs) = builder.headers_mut() {
+    for attempt in 0..=attempts_allowed {
+        let mut req_builder = client.request(method.clone(), full_url);
+        let mut has_content_type = false;
         for (name, val) in extra_headers {
-            hdrs.insert(name.clone(), val.clone());
+            if name == CONTENT_TYPE {
+                has_content_type = true;
+            }
+            req_builder = req_builder.header(name.clone(), val.clone());
         }
-        if json_body.is_some() && !hdrs.contains_key(CONTENT_TYPE) {
-            hdrs.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if let Some(body) = json_body {
+            if !has_content_type {
+                req_builder =
+                    req_builder.header(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            }
+            req_builder = req_builder.body(body.clone());
         }
-    }
 
-    let body_bytes = json_body.unwrap_or_default();
-    let req = builder
-        .body(Full::new(body_bytes))
-        .map_err(|e| ForgeMcpError::Http(format!("HTTP request build failed: {e}")))?;
+        let mut resp = match req_builder.send().await {
+            Ok(r) => r,
+            Err(err) => {
+                if attempt < attempts_allowed && (err.is_connect() || err.is_timeout()) {
+                    tokio::time::sleep(bounded_retry_backoff(attempt, None)).await;
+                    continue;
+                }
+                let sanitized = redact_secrets_in_text(&err.to_string(), redact_secrets);
+                return Err(ForgeMcpError::Http(format!(
+                    "HTTP request to `{display_target}` failed: {sanitized}"
+                )));
+            }
+        };
 
-    let resp = sender
-        .send_request(req)
-        .await
-        .map_err(|e| ForgeMcpError::Http(format!("HTTP send_request failed: {e}")))?;
+        let status = resp.status();
+        if is_retryable_status(status.as_u16()) && attempt < attempts_allowed {
+            let delay = bounded_retry_backoff(attempt, resp.headers().get("retry-after"));
+            tokio::time::sleep(delay).await;
+            continue;
+        }
 
-    let status = resp.status();
-    let collected = Limited::new(resp.into_body(), MAX_FORGE_RESPONSE_BYTES)
-        .collect()
-        .await
-        .map_err(|err| {
-            if err.downcast_ref::<LengthLimitError>().is_some() {
-                ForgeMcpError::Http(format!(
+        if let Some(cl) = resp.content_length() {
+            if cl > MAX_FORGE_RESPONSE_BYTES as u64 {
+                return Err(ForgeMcpError::Http(format!(
                     "HTTP response exceeded {} byte limit",
                     MAX_FORGE_RESPONSE_BYTES
-                ))
-            } else {
-                ForgeMcpError::Http(format!("failed reading HTTP response body: {err}"))
+                )));
             }
-        })?
-        .to_bytes();
-
-    if !status.is_success() {
-        let mut msg = String::from_utf8_lossy(&collected).into_owned();
-        if let Some(sec) = redact_secret.filter(|s| !s.is_empty()) {
-            msg = msg.replace(sec, "[REDACTED]");
         }
-        return Err(ForgeMcpError::Http(format!(
-            "HTTP {} on `{path_and_query}`: {msg}",
-            status.as_u16()
-        )));
+
+        let mut buf = BytesMut::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            let sanitized = redact_secrets_in_text(&e.to_string(), redact_secrets);
+            ForgeMcpError::Http(format!("failed reading HTTP response body: {sanitized}"))
+        })? {
+            if buf.len().saturating_add(chunk.len()) > MAX_FORGE_RESPONSE_BYTES {
+                return Err(ForgeMcpError::Http(format!(
+                    "HTTP response exceeded {} byte limit",
+                    MAX_FORGE_RESPONSE_BYTES
+                )));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+
+        let collected = buf.freeze();
+        if !status.is_success() {
+            let body_text = String::from_utf8_lossy(&collected);
+            let msg = redact_secrets_in_text(&body_text, redact_secrets);
+            return Err(ForgeMcpError::Http(format!(
+                "HTTP {} on `{display_target}`: {msg}",
+                status.as_u16()
+            )));
+        }
+
+        return Ok(collected);
     }
 
-    Ok(collected)
+    Err(ForgeMcpError::Http(format!(
+        "HTTP request to `{display_target}` exhausted retry budget"
+    )))
 }
 
 fn validate_github_repo(repo: &str) -> Result<(&str, &str), ForgeMcpError> {
@@ -445,13 +540,18 @@ struct RawCommentItem {
 // 1. Live GitHub REST v3 Adapter (`GitHubRestAdapter`)
 // ---------------------------------------------------------------------------
 
-/// Live HTTP/1.1 GitHub REST v3 client implementing single-comment PR proof upserts,
+/// Live HTTPS/TLS 1.3 (`rustls`) GitHub REST v3 client implementing single-comment PR proof upserts,
 /// Check-Run publishing, Pull Request creation, and policy-gated squash merges.
 #[derive(Clone)]
 pub struct GitHubRestAdapter {
     origin: ParsedHttpOrigin,
     token: String,
     user_agent: String,
+    client: reqwest::Client,
+    root_cert_pem: Option<Vec<u8>>,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+    max_retries: usize,
 }
 
 impl std::fmt::Debug for GitHubRestAdapter {
@@ -465,7 +565,8 @@ impl std::fmt::Debug for GitHubRestAdapter {
 }
 
 impl GitHubRestAdapter {
-    /// Creates a new [`GitHubRestAdapter`] targeting `api_base_url` (e.g. `http://127.0.0.1:<port>`).
+    /// Creates a new [`GitHubRestAdapter`] targeting `api_base_url` (e.g. `https://api.github.com`
+    /// or `http://127.0.0.1:<port>`).
     pub fn new(
         api_base_url: impl Into<String>,
         token: impl Into<String>,
@@ -491,11 +592,57 @@ impl GitHubRestAdapter {
             ua_trimmed.to_string()
         };
 
+        let client = build_forge_http_client_with_timeouts(
+            None,
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_REQUEST_TIMEOUT,
+        )?;
+
         Ok(Self {
             origin,
             token: tok,
             user_agent: ua,
+            client,
+            root_cert_pem: None,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            max_retries: DEFAULT_IDEMPOTENT_MAX_RETRIES,
         })
+    }
+
+    /// Configures a custom PEM-encoded root CA certificate for self-hosted GitHub Enterprise
+    /// Server or TLS 1.3 integration testing.
+    pub fn with_root_certificate_pem(mut self, cert_pem: &[u8]) -> Result<Self, ForgeMcpError> {
+        self.client = build_forge_http_client_with_timeouts(
+            Some(cert_pem),
+            self.connect_timeout,
+            self.request_timeout,
+        )?;
+        self.root_cert_pem = Some(cert_pem.to_vec());
+        Ok(self)
+    }
+
+    /// Configures connect and overall request timeouts.
+    pub fn with_timeouts(
+        mut self,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, ForgeMcpError> {
+        self.connect_timeout = connect_timeout;
+        self.request_timeout = request_timeout;
+        self.client = build_forge_http_client_with_timeouts(
+            self.root_cert_pem.as_deref(),
+            connect_timeout,
+            request_timeout,
+        )?;
+        Ok(self)
+    }
+
+    /// Configures the maximum retry count for idempotent (`GET`/`PUT`/`DELETE`) requests
+    /// on transient `429`/`502`/`503` responses.
+    pub fn with_max_retries(mut self, max_retries: usize) -> Self {
+        self.max_retries = max_retries;
+        self
     }
 
     /// Configured GitHub API base URL.
@@ -504,8 +651,8 @@ impl GitHubRestAdapter {
     }
 
     fn request_headers(&self) -> Result<Vec<(HeaderName, HeaderValue)>, ForgeMcpError> {
-        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|e| {
-            ForgeMcpError::InvalidInput(format!("invalid GitHub token header: {e}"))
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|_| {
+            ForgeMcpError::InvalidInput("invalid GitHub token header value".to_string())
         })?;
         auth.set_sensitive(true);
 
@@ -534,22 +681,21 @@ impl GitHubRestAdapter {
         payload: Option<&Value>,
     ) -> Result<Value, ForgeMcpError> {
         let headers = self.request_headers()?;
-        let resolved = self.origin.resolve_path(endpoint_path);
+        let (full_url, resolved_path) = self.origin.resolve_url(endpoint_path);
         let body_bytes = match payload {
             Some(v) => Some(Bytes::from(serde_json::to_vec(v)?)),
             None => None,
         };
-        let resp = send_http1_request(
-            HttpTarget {
-                connect_host: &self.origin.connect_host,
-                port: self.origin.port,
-                authority: &self.origin.authority,
-            },
+        let secrets = [self.token.as_str()];
+        let resp = send_reqwest_bytes(
+            &self.client,
             method,
-            &resolved,
+            &full_url,
+            &resolved_path,
             &headers,
-            body_bytes,
-            Some(&self.token),
+            body_bytes.as_ref(),
+            self.max_retries,
+            &secrets,
         )
         .await?;
 
@@ -761,15 +907,255 @@ impl ForgeAdapter for GitHubRestAdapter {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Live GitLab REST v4 Adapter (`GitLabRestAdapter`)
+// 2. GitHub App RS256 JWT & Installation Token Exchange (`GitHubAppCredentials`)
 // ---------------------------------------------------------------------------
 
-/// Live HTTP/1.1 GitLab REST v4 client implementing single-note MR proof upserts,
+fn parse_rsa_private_key_pem(pem_str: &str) -> Result<RsaPrivateKey, ForgeMcpError> {
+    let trimmed = pem_str.trim();
+    if trimmed.is_empty() {
+        return Err(ForgeMcpError::InvalidInput(
+            "GitHub App RSA private_key_pem must not be empty".to_string(),
+        ));
+    }
+    if trimmed.contains("BEGIN RSA PRIVATE KEY") {
+        RsaPrivateKey::from_pkcs1_pem(trimmed).map_err(|_| {
+            ForgeMcpError::InvalidInput("invalid RSA PKCS#1 private key PEM".to_string())
+        })
+    } else if trimmed.contains("BEGIN PRIVATE KEY") {
+        RsaPrivateKey::from_pkcs8_pem(trimmed).map_err(|_| {
+            ForgeMcpError::InvalidInput("invalid RSA PKCS#8 private key PEM".to_string())
+        })
+    } else {
+        RsaPrivateKey::from_pkcs8_pem(trimmed)
+            .or_else(|_| RsaPrivateKey::from_pkcs1_pem(trimmed))
+            .map_err(|_| {
+                ForgeMcpError::InvalidInput(
+                    "invalid GitHub App RSA private key PEM (expected PKCS#1 or PKCS#8)"
+                        .to_string(),
+                )
+            })
+    }
+}
+
+/// GitHub App credentials capable of minting short-lived RFC 7515 `RS256` App JWTs
+/// and exchanging them over HTTPS for scoped installation access tokens.
+#[derive(Clone)]
+pub struct GitHubAppCredentials {
+    app_id: String,
+    private_key: RsaPrivateKey,
+    origin: ParsedHttpOrigin,
+    user_agent: String,
+    client: reqwest::Client,
+    root_cert_pem: Option<Vec<u8>>,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+    max_retries: usize,
+}
+
+impl std::fmt::Debug for GitHubAppCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHubAppCredentials")
+            .field("app_id", &self.app_id)
+            .field("api_origin", &self.origin.raw)
+            .field("user_agent", &self.user_agent)
+            .field("private_key_pem", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl GitHubAppCredentials {
+    /// Creates [`GitHubAppCredentials`] from `app_id`, an RSA PKCS#1 or PKCS#8 `private_key_pem`,
+    /// and `api_origin` (e.g. `https://api.github.com`).
+    pub fn new(
+        app_id: impl Into<String>,
+        private_key_pem: impl Into<String>,
+        api_origin: impl Into<String>,
+    ) -> Result<Self, ForgeMcpError> {
+        let app_id_clean = app_id.into().trim().to_string();
+        if app_id_clean.is_empty()
+            || app_id_clean
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(ForgeMcpError::InvalidInput(
+                "GitHub App app_id must be non-empty and free of whitespace/control characters"
+                    .to_string(),
+            ));
+        }
+
+        let pem_raw = private_key_pem.into();
+        let private_key = parse_rsa_private_key_pem(&pem_raw)?;
+        let origin = ParsedHttpOrigin::parse(&api_origin.into())?;
+        let client = build_forge_http_client_with_timeouts(
+            None,
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_REQUEST_TIMEOUT,
+        )?;
+
+        Ok(Self {
+            app_id: app_id_clean,
+            private_key,
+            origin,
+            user_agent: "makefast/1.0".to_string(),
+            client,
+            root_cert_pem: None,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            max_retries: DEFAULT_IDEMPOTENT_MAX_RETRIES,
+        })
+    }
+
+    /// Configures a custom PEM-encoded root CA certificate for GitHub Enterprise Server
+    /// or TLS 1.3 integration tests; also propagated to exchanged [`GitHubRestAdapter`] instances.
+    pub fn with_root_certificate_pem(mut self, cert_pem: &[u8]) -> Result<Self, ForgeMcpError> {
+        self.client = build_forge_http_client_with_timeouts(
+            Some(cert_pem),
+            self.connect_timeout,
+            self.request_timeout,
+        )?;
+        self.root_cert_pem = Some(cert_pem.to_vec());
+        Ok(self)
+    }
+
+    /// Overrides the `User-Agent` header sent during token exchange and inherited by
+    /// the resulting [`GitHubRestAdapter`].
+    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Result<Self, ForgeMcpError> {
+        let ua = user_agent.into().trim().to_string();
+        if ua.is_empty() || ua.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+            return Err(ForgeMcpError::InvalidInput(
+                "GitHub App user_agent must be non-empty and free of control characters"
+                    .to_string(),
+            ));
+        }
+        self.user_agent = ua;
+        Ok(self)
+    }
+
+    /// Configured GitHub App identifier (`iss` claim).
+    pub fn app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    /// Configured GitHub API origin.
+    pub fn api_origin(&self) -> &str {
+        &self.origin.raw
+    }
+
+    /// Mints an RFC 7515 `RS256` GitHub App JWT with `iat = now_epoch_secs - 60`,
+    /// `exp = now_epoch_secs + 540`, and `iss = app_id`.
+    pub fn mint_app_jwt(&self, now_epoch_secs: i64) -> Result<String, ForgeMcpError> {
+        let header_bytes = serde_json::to_vec(&json!({
+            "alg": "RS256",
+            "typ": "JWT",
+        }))?;
+        let payload_bytes = serde_json::to_vec(&json!({
+            "iat": now_epoch_secs.saturating_sub(60),
+            "exp": now_epoch_secs.saturating_add(540),
+            "iss": self.app_id,
+        }))?;
+
+        let header_b64 = URL_SAFE_NO_PAD.encode(&header_bytes);
+        let payload_b64 = URL_SAFE_NO_PAD.encode(&payload_bytes);
+        let signing_input = format!("{header_b64}.{payload_b64}");
+
+        let signing_key = RsaPkcs1v15SigningKey::<Sha256>::new(self.private_key.clone());
+        let sig = signing_key.sign(signing_input.as_bytes());
+        let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
+
+        Ok(format!("{signing_input}.{sig_b64}"))
+    }
+
+    /// Exchanges a freshly minted `RS256` App JWT at
+    /// `POST {api_origin}/app/installations/{installation_id}/access_tokens` and returns an
+    /// authenticated [`GitHubRestAdapter`] inheriting TLS root certificates and timeouts.
+    pub async fn exchange_installation_token(
+        &self,
+        installation_id: u64,
+    ) -> Result<GitHubRestAdapter, ForgeMcpError> {
+        if installation_id == 0 {
+            return Err(ForgeMcpError::InvalidInput(
+                "GitHub App installation_id must be > 0".to_string(),
+            ));
+        }
+
+        let app_jwt = self.mint_app_jwt(Utc::now().timestamp())?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {app_jwt}"))
+            .map_err(|_| ForgeMcpError::InvalidInput("invalid App JWT header value".to_string()))?;
+        auth.set_sensitive(true);
+
+        let ua = HeaderValue::from_str(&self.user_agent).map_err(|e| {
+            ForgeMcpError::InvalidInput(format!("invalid GitHub User-Agent header: {e}"))
+        })?;
+
+        let headers = vec![
+            (AUTHORIZATION, auth),
+            (USER_AGENT, ua),
+            (
+                ACCEPT,
+                HeaderValue::from_static("application/vnd.github+json"),
+            ),
+            (
+                HeaderName::from_static("x-github-api-version"),
+                HeaderValue::from_static("2022-11-28"),
+            ),
+        ];
+
+        let endpoint = format!("/app/installations/{installation_id}/access_tokens");
+        let (full_url, resolved_path) = self.origin.resolve_url(&endpoint);
+        let empty_json = Bytes::from_static(b"{}");
+        let secrets = [app_jwt.as_str()];
+
+        let resp_bytes = send_reqwest_bytes(
+            &self.client,
+            Method::POST,
+            &full_url,
+            &resolved_path,
+            &headers,
+            Some(&empty_json),
+            0,
+            &secrets,
+        )
+        .await?;
+
+        let parsed: Value = serde_json::from_slice(&resp_bytes)?;
+        let inst_token = parsed
+            .get("token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ForgeMcpError::Http(
+                    "GitHub installation access_tokens response missing non-empty `token`"
+                        .to_string(),
+                )
+            })?;
+
+        let mut adapter =
+            GitHubRestAdapter::new(self.origin.raw.clone(), inst_token, self.user_agent.clone())?
+                .with_max_retries(self.max_retries);
+        adapter.connect_timeout = self.connect_timeout;
+        adapter.request_timeout = self.request_timeout;
+        adapter.root_cert_pem = self.root_cert_pem.clone();
+        adapter.client = self.client.clone();
+        Ok(adapter)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Live GitLab REST v4 Adapter (`GitLabRestAdapter`)
+// ---------------------------------------------------------------------------
+
+/// Live HTTPS/TLS 1.3 (`rustls`) GitLab REST v4 client implementing single-note MR proof upserts,
 /// commit status checks, Merge Request creation, and policy-gated squash merges.
 #[derive(Clone)]
 pub struct GitLabRestAdapter {
     origin: ParsedHttpOrigin,
     token: String,
+    client: reqwest::Client,
+    root_cert_pem: Option<Vec<u8>>,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+    max_retries: usize,
 }
 
 impl std::fmt::Debug for GitLabRestAdapter {
@@ -782,7 +1168,8 @@ impl std::fmt::Debug for GitLabRestAdapter {
 }
 
 impl GitLabRestAdapter {
-    /// Creates a new [`GitLabRestAdapter`] targeting `api_base_url` (e.g. `http://127.0.0.1:<port>`).
+    /// Creates a new [`GitLabRestAdapter`] targeting `api_base_url` (e.g. `https://gitlab.com`
+    /// or `http://127.0.0.1:<port>`).
     pub fn new(
         api_base_url: impl Into<String>,
         token: impl Into<String>,
@@ -795,7 +1182,56 @@ impl GitLabRestAdapter {
             ));
         }
 
-        Ok(Self { origin, token: tok })
+        let client = build_forge_http_client_with_timeouts(
+            None,
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_REQUEST_TIMEOUT,
+        )?;
+
+        Ok(Self {
+            origin,
+            token: tok,
+            client,
+            root_cert_pem: None,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            max_retries: DEFAULT_IDEMPOTENT_MAX_RETRIES,
+        })
+    }
+
+    /// Configures a custom PEM-encoded root CA certificate for self-hosted GitLab instances
+    /// or TLS 1.3 integration tests.
+    pub fn with_root_certificate_pem(mut self, cert_pem: &[u8]) -> Result<Self, ForgeMcpError> {
+        self.client = build_forge_http_client_with_timeouts(
+            Some(cert_pem),
+            self.connect_timeout,
+            self.request_timeout,
+        )?;
+        self.root_cert_pem = Some(cert_pem.to_vec());
+        Ok(self)
+    }
+
+    /// Configures connect and overall request timeouts.
+    pub fn with_timeouts(
+        mut self,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, ForgeMcpError> {
+        self.connect_timeout = connect_timeout;
+        self.request_timeout = request_timeout;
+        self.client = build_forge_http_client_with_timeouts(
+            self.root_cert_pem.as_deref(),
+            connect_timeout,
+            request_timeout,
+        )?;
+        Ok(self)
+    }
+
+    /// Configures the maximum retry count for idempotent (`GET`/`PUT`/`DELETE`) requests
+    /// on transient `429`/`502`/`503` responses.
+    pub fn with_max_retries(mut self, max_retries: usize) -> Self {
+        self.max_retries = max_retries;
+        self
     }
 
     /// Configured GitLab API base URL.
@@ -804,13 +1240,13 @@ impl GitLabRestAdapter {
     }
 
     fn request_headers(&self) -> Result<Vec<(HeaderName, HeaderValue)>, ForgeMcpError> {
-        let mut priv_tok = HeaderValue::from_str(&self.token).map_err(|e| {
-            ForgeMcpError::InvalidInput(format!("invalid GitLab token header: {e}"))
+        let mut priv_tok = HeaderValue::from_str(&self.token).map_err(|_| {
+            ForgeMcpError::InvalidInput("invalid GitLab token header value".to_string())
         })?;
         priv_tok.set_sensitive(true);
 
-        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|e| {
-            ForgeMcpError::InvalidInput(format!("invalid GitLab Bearer header: {e}"))
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|_| {
+            ForgeMcpError::InvalidInput("invalid GitLab Bearer header value".to_string())
         })?;
         bearer.set_sensitive(true);
 
@@ -829,22 +1265,21 @@ impl GitLabRestAdapter {
         payload: Option<&Value>,
     ) -> Result<Value, ForgeMcpError> {
         let headers = self.request_headers()?;
-        let resolved = self.origin.resolve_path(endpoint_path);
+        let (full_url, resolved_path) = self.origin.resolve_url(endpoint_path);
         let body_bytes = match payload {
             Some(v) => Some(Bytes::from(serde_json::to_vec(v)?)),
             None => None,
         };
-        let resp = send_http1_request(
-            HttpTarget {
-                connect_host: &self.origin.connect_host,
-                port: self.origin.port,
-                authority: &self.origin.authority,
-            },
+        let secrets = [self.token.as_str()];
+        let resp = send_reqwest_bytes(
+            &self.client,
             method,
-            &resolved,
+            &full_url,
+            &resolved_path,
             &headers,
-            body_bytes,
-            Some(&self.token),
+            body_bytes.as_ref(),
+            self.max_retries,
+            &secrets,
         )
         .await?;
 

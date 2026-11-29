@@ -53,6 +53,18 @@ pub struct McpToolCallEvent {
 /// Callback invoked synchronously after every MCP `tools/call` dispatch.
 pub type McpToolObserver = Arc<dyn Fn(&McpToolCallEvent) + Send + Sync>;
 
+/// Custom Bearer token validator (e.g. OAuth 2.0 / OIDC JWT verification) for hosted MCP servers.
+pub type McpBearerValidator = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// RFC 9728 OAuth 2.0 Protected Resource Metadata served at
+/// `GET /.well-known/oauth-protected-resource` (`product-plan.md §2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthProtectedResourceMetadata {
+    pub resource: String,
+    pub authorization_servers: Vec<String>,
+    pub bearer_methods_supported: Vec<String>,
+}
+
 /// Extended platform operations expanding [`McpServer`] from 6 core proof tools to all
 /// 16 typed Makefast platform tools (`status_snapshot`, `alarm_list`, `alarm_ack`,
 /// `incident_list`, `changelog_list`, `pr_approve`, `stack_audit`, `policy_eval`,
@@ -131,6 +143,8 @@ pub trait MakefastPlatformExtensions: Send + Sync {
 pub struct McpServer<O: MakefastOperations> {
     ops: Arc<O>,
     bearer_token: Option<String>,
+    bearer_validator: Option<McpBearerValidator>,
+    oauth_resource_metadata: Option<OAuthProtectedResourceMetadata>,
     platform_extensions: Option<Arc<dyn MakefastPlatformExtensions>>,
     tool_observer: Option<McpToolObserver>,
 }
@@ -138,7 +152,14 @@ pub struct McpServer<O: MakefastOperations> {
 impl<O: MakefastOperations> std::fmt::Debug for McpServer<O> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpServer")
-            .field("bearer_auth_enabled", &self.bearer_token.is_some())
+            .field(
+                "bearer_auth_enabled",
+                &(self.bearer_token.is_some() || self.bearer_validator.is_some()),
+            )
+            .field(
+                "oauth_resource_metadata_enabled",
+                &self.oauth_resource_metadata.is_some(),
+            )
             .field(
                 "platform_extensions_enabled",
                 &self.platform_extensions.is_some(),
@@ -154,6 +175,8 @@ impl<O: MakefastOperations> McpServer<O> {
         Self {
             ops,
             bearer_token: None,
+            bearer_validator: None,
+            oauth_resource_metadata: None,
             platform_extensions: None,
             tool_observer: None,
         }
@@ -162,6 +185,31 @@ impl<O: MakefastOperations> McpServer<O> {
     /// Requires constant-time `Authorization: Bearer <token>` verification on `POST /mcp`.
     pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
         self.bearer_token = Some(token.into());
+        self
+    }
+
+    /// Configures RFC 9728 OAuth 2.0 Protected Resource Metadata served at
+    /// `GET /.well-known/oauth-protected-resource` (`product-plan.md §2`).
+    pub fn with_oauth_resource_metadata(
+        mut self,
+        issuer_url: impl Into<String>,
+        resource_url: impl Into<String>,
+    ) -> Self {
+        self.oauth_resource_metadata = Some(OAuthProtectedResourceMetadata {
+            resource: resource_url.into(),
+            authorization_servers: vec![issuer_url.into()],
+            bearer_methods_supported: vec!["header".to_string()],
+        });
+        self
+    }
+
+    /// Attaches a dynamic Bearer validator (such as an OAuth 2.0 / OIDC JWT verifier)
+    /// evaluated alongside any configured static CI `bearer_token` on `POST /mcp`.
+    pub fn with_bearer_validator(
+        mut self,
+        validator: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) -> Self {
+        self.bearer_validator = Some(validator);
         self
     }
 
@@ -755,11 +803,12 @@ fn is_allowed_loopback_origin(origin: &str) -> bool {
 
 fn verify_mcp_bearer_auth(
     expected_token: Option<&str>,
+    bearer_validator: Option<&McpBearerValidator>,
     auth_header: Option<&header::HeaderValue>,
 ) -> bool {
-    let Some(expected) = expected_token else {
+    if expected_token.is_none() && bearer_validator.is_none() {
         return true;
-    };
+    }
 
     let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
         return false;
@@ -770,16 +819,31 @@ fn verify_mcp_bearer_auth(
         .strip_prefix("Bearer ")
         .or_else(|| trimmed.strip_prefix("bearer "))
         .map(str::trim)
+        .filter(|s| !s.is_empty())
     else {
         return false;
     };
 
-    let expected_digest = Sha256::digest(expected.as_bytes());
-    let provided_digest = Sha256::digest(provided.as_bytes());
+    let static_ok = if let Some(expected) = expected_token {
+        let expected_digest = Sha256::digest(expected.as_bytes());
+        let provided_digest = Sha256::digest(provided.as_bytes());
 
-    let digest_eq = expected_digest.as_slice().ct_eq(provided_digest.as_slice());
-    let len_eq = expected.len().ct_eq(&provided.len());
-    bool::from(digest_eq & len_eq)
+        let digest_eq = expected_digest.as_slice().ct_eq(provided_digest.as_slice());
+        let len_eq = expected.len().ct_eq(&provided.len());
+        bool::from(digest_eq & len_eq)
+    } else {
+        false
+    };
+
+    if static_ok {
+        return true;
+    }
+
+    if let Some(validator) = bearer_validator {
+        return validator(provided);
+    }
+
+    false
 }
 
 async fn handle_http_request<O: MakefastOperations + 'static>(
@@ -801,6 +865,19 @@ async fn handle_http_request<O: MakefastOperations + 'static>(
                 .to_string(),
             ),
         ),
+        (Method::GET, "/.well-known/oauth-protected-resource") => {
+            if let Some(meta) = &server.oauth_resource_metadata {
+                let body = serde_json::to_vec(meta)
+                    .map(Bytes::from)
+                    .unwrap_or_else(|_| Bytes::from_static(br#"{"error":"serialization failed"}"#));
+                json_http_response(StatusCode::OK, body)
+            } else {
+                json_http_response(
+                    StatusCode::NOT_FOUND,
+                    Bytes::from(r#"{"error":"not found"}"#),
+                )
+            }
+        }
         (Method::POST, "/mcp") => {
             if let Some(origin_val) = req.headers().get("origin") {
                 let origin_ok = origin_val.to_str().is_ok_and(is_allowed_loopback_origin);
@@ -819,6 +896,7 @@ async fn handle_http_request<O: MakefastOperations + 'static>(
 
             if !verify_mcp_bearer_auth(
                 server.bearer_token.as_deref(),
+                server.bearer_validator.as_ref(),
                 req.headers().get(header::AUTHORIZATION),
             ) {
                 let payload = jsonrpc_error(

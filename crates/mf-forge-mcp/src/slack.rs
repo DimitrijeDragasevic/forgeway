@@ -1,5 +1,6 @@
-//! Slack ChatOps notifications, `v0` HMAC-SHA256 request signature verification,
-//! Block Kit builders, and interactive approval callback decoding (`product-plan.md §2`).
+//! Slack ChatOps notifications over HTTPS/TLS 1.3 (`rustls`), `v0` HMAC-SHA256 request
+//! signature verification, Block Kit builders, and interactive approval callback decoding
+//! (`product-plan.md §2`).
 //!
 //! Per `product-plan.md §2`: *"Approval of an agent's change happens in the pull request.
 //! The console, chat and PWA link to it and can record a decision, but the pull request
@@ -16,7 +17,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::error::ForgeMcpError;
-use crate::forge_client::{send_http1_request, HttpTarget};
+use crate::forge_client::{build_forge_http_client, send_reqwest_bytes};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -223,8 +224,20 @@ pub fn build_slack_alarm_blocks(
     })
 }
 
-/// Posts a JSON Block Kit payload to a live Slack incoming webhook URL over HTTP/1.1.
+/// Posts a JSON Block Kit payload to a live Slack incoming webhook URL over HTTPS/HTTP (`rustls`).
 pub async fn post_slack_webhook(webhook_url: &str, payload: &Value) -> Result<(), ForgeMcpError> {
+    let client = build_forge_http_client(None)?;
+    post_slack_webhook_with_client(&client, webhook_url, payload).await
+}
+
+/// Posts a JSON Block Kit payload to a live Slack incoming webhook URL using a caller-supplied
+/// [`reqwest::Client`] (for custom enterprise root CA certificates or TLS 1.3 testing),
+/// strictly redacting webhook secret tokens from error messages.
+pub async fn post_slack_webhook_with_client(
+    client: &reqwest::Client,
+    webhook_url: &str,
+    payload: &Value,
+) -> Result<(), ForgeMcpError> {
     let trimmed = webhook_url.trim();
     if trimmed.is_empty() {
         return Err(ForgeMcpError::InvalidInput(
@@ -233,14 +246,14 @@ pub async fn post_slack_webhook(webhook_url: &str, payload: &Value) -> Result<()
     }
 
     let uri: Uri = trimmed.parse().map_err(|e: http::uri::InvalidUri| {
-        ForgeMcpError::InvalidInput(format!("invalid Slack webhook URL `{trimmed}`: {e}"))
+        ForgeMcpError::InvalidInput(format!("invalid Slack webhook URL: {e}"))
     })?;
 
     match uri.scheme_str() {
-        Some("http") => {}
+        Some("https") | Some("http") => {}
         Some(other) => {
             return Err(ForgeMcpError::InvalidInput(format!(
-                "unsupported URI scheme `{other}` in Slack webhook URL (expected `http`)"
+                "unsupported URI scheme `{other}` in Slack webhook URL (expected `https` or `http`)"
             )));
         }
         None => {
@@ -253,21 +266,37 @@ pub async fn post_slack_webhook(webhook_url: &str, payload: &Value) -> Result<()
     let authority = uri
         .authority()
         .ok_or_else(|| ForgeMcpError::InvalidInput("Slack webhook URL missing authority".into()))?
-        .as_str()
-        .to_string();
+        .as_str();
     let host_raw = uri
         .host()
         .ok_or_else(|| ForgeMcpError::InvalidInput("Slack webhook URL missing host".into()))?;
     let connect_host = host_raw
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host_raw)
-        .to_string();
-    let port = uri.port_u16().unwrap_or(80);
-    let path_and_query = uri
-        .path_and_query()
-        .map(|pq| pq.as_str().to_string())
-        .unwrap_or_else(|| "/".to_string());
+        .unwrap_or(host_raw);
+    if connect_host.is_empty() || authority.is_empty() {
+        return Err(ForgeMcpError::InvalidInput(
+            "Slack webhook URL missing host".to_string(),
+        ));
+    }
+
+    // Identify any secret trailing segment in `/services/T.../B.../<secret>` or query string so
+    // errors never leak Slack webhook credentials.
+    let path = uri.path();
+    let mut secret_candidates: Vec<String> = Vec::new();
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    if segments.len() >= 2 {
+        if let Some(last_seg) = segments.last().copied().filter(|s| !s.is_empty()) {
+            secret_candidates.push(last_seg.to_string());
+        }
+    }
+    if let Some(q) = uri.query().filter(|q| !q.is_empty()) {
+        secret_candidates.push(q.to_string());
+    }
+    secret_candidates.push(trimmed.to_string());
+
+    let display_target = format!("{}://{}/[REDACTED]", uri.scheme_str().unwrap_or("https"), authority);
+    let secret_refs: Vec<&str> = secret_candidates.iter().map(String::as_str).collect();
 
     let extra_headers: Vec<(HeaderName, HeaderValue)> = vec![
         (USER_AGENT, HeaderValue::from_static("makefast-slack/1.0")),
@@ -278,17 +307,15 @@ pub async fn post_slack_webhook(webhook_url: &str, payload: &Value) -> Result<()
     ];
 
     let body = Bytes::from(serde_json::to_vec(payload)?);
-    send_http1_request(
-        HttpTarget {
-            connect_host: &connect_host,
-            port,
-            authority: &authority,
-        },
+    send_reqwest_bytes(
+        client,
         Method::POST,
-        &path_and_query,
+        trimmed,
+        &display_target,
         &extra_headers,
-        Some(body),
-        None,
+        Some(&body),
+        0,
+        &secret_refs,
     )
     .await?;
 
