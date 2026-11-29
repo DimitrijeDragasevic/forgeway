@@ -23,6 +23,12 @@ tools_dirty() {
 # count, so that a full stage B run judges by the helper of its commit.
 helper_dirty() { git -C "$SLICE" status --porcelain --untracked-files=all -- ../lib/vm-census.sh | grep -c . || true; }
 
+# The same for the shared guest-quiet helper (../lib/guest-quiet.sh, and guest-quiet.py, which it
+# runs in the guest), which every stage runs, so that a full run is judged by the helper of its commit.
+gq_files_dirty() {
+  git -C "$SLICE" status --porcelain --untracked-files=all -- ../lib/guest-quiet.sh ../lib/guest-quiet.py | grep -c . || true
+}
+
 # The base of this slice's own commits, so that BASE..HEAD holds every one of them: where
 # HEAD left main, or, on main itself (or on a branch with nothing past main), the parent
 # of the slice's first commit. Fails when there is no main, or when the slice's first

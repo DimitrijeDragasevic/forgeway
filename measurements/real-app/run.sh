@@ -185,19 +185,19 @@ RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 CLEANUP_LIMIT=${MF_CLEANUP_LIMIT:-300}
 [[ $CLEANUP_LIMIT =~ ^[1-9][0-9]*$ ]] || die "MF_CLEANUP_LIMIT must be a number of seconds"
 
-# Stages C and D count the other slices' tools they copy with the slice's files, and
-# stage B the census helper it runs.
+# Every stage counts the shared guest-quiet helper it runs with the slice's files, stages C
+# and D also the other slices' tools they copy, and stage B the census helper it runs.
 dirty() {
   case $STAGE in
-    c | d) echo $(($(slice_dirty) + $(tools_dirty))) ;;
-    b) echo $(($(slice_dirty) + $(helper_dirty))) ;;
-    *) slice_dirty ;;
+    c | d) echo $(($(slice_dirty) + $(gq_files_dirty) + $(tools_dirty))) ;;
+    b) echo $(($(slice_dirty) + $(gq_files_dirty) + $(helper_dirty))) ;;
+    *) echo $(($(slice_dirty) + $(gq_files_dirty))) ;;
   esac
 }
 DIRTY_START=$(dirty)
 if [[ $MODE != quick && $DIRTY_START != 0 ]]; then
-  [[ $STAGE != b ]] || die "refusing a full run: the slice or ../lib/vm-census.sh has uncommitted changes"
-  die "refusing a full run: the slice has uncommitted changes"
+  [[ $STAGE != b ]] || die "refusing a full run: the slice, ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
+  die "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 fi
 
 if [[ -n $NOTES ]]; then PRIV=$NOTES/$RUN_NAME; else PRIV=$SLICE/.runs/$RUN_NAME; fi
@@ -713,9 +713,9 @@ LOAD_END=$(host_load)
   echo "run: $MODE, $T_START to $T_END (host local time)"
   echo "commit: $COMMIT"
   if [[ $STAGE == b ]]; then
-    echo "slice files and ../lib/vm-census.sh changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+    echo "slice files, ../lib/vm-census.sh and the shared helper changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
   else
-    echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+    echo "slice files and the shared helper changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
   fi
   echo "sha256 over the slice's tracked files except results and the README: $SLICE_SHA"
   echo "sha256 over the profile's files: $PROFILE_SHA"
@@ -735,6 +735,8 @@ LOAD_END=$(host_load)
   echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
   # In the vocabulary; the helper's record line and reasons are in guest-quiet.txt.
   echo "guest packages from the stage's start to its end (shared helper): $(if [[ -z $GQ ]]; then echo unchanged; else echo changed; fi)"
+  # ../lib/guest-quiet.sh and .py, in the vocabulary's words
+  echo "shared helper for the guest packages (not in the slice's sha256): $(gq_hashes)"
   echo "power: $POWER_START at start, $POWER_END at end"
   echo "host load averages (1, 5 and 15 minutes): $LOAD_START at start, $LOAD_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"

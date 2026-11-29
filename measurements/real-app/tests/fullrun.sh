@@ -255,11 +255,12 @@ result "$([[ $oks == $(($(grep -c . "$PRIVATE/machine-samples.txt") + 1)) && $(g
   && $first != *" own"* && $(grep -c '^vm 101 .* own$' "$PRIVATE/vm-census.txt") -ge 2 ]] && echo 1 || echo 0)" \
   "stage-b-created: a census sample before the VM starts, one with every machine sample and one at the end, its own VM found by its disk"
 result "$(grep -qx "census helper ../lib/vm-census.sh (not in the slice's sha256): SHA-256 $(shasum -a 256 "$REPO/lib/vm-census.sh" | cut -c1-64)" "$host" \
-  && grep -qx 'slice files and ../lib/vm-census.sh changed, added or untracked: 0 at start, 0 at end' "$host" \
+  && grep -qx 'slice files, ../lib/vm-census.sh and the shared helper changed, added or untracked: 0 at start, 0 at end' "$host" \
+  && grep -qx "shared helper for the guest packages (not in the slice's sha256): SHA-256 $(shasum -a 256 "$REPO/lib/guest-quiet.sh" | cut -c1-64), SHA-256 $(shasum -a 256 "$REPO/lib/guest-quiet.py" | cut -c1-64)" "$host" \
   && grep -q '^  at the start: other VM 1 started 2026-11-13 15:51:42, other VM 2 started 2026-11-13 15:51:43$' "$host" \
   && grep -qx '  new since the start (not the own VM): none' "$host" && grep -q '; mf-real-app-b 0\.033 core 200 MiB$' "$host" \
   && grep -qx '  census verdict: pass' "$host" && ! grep -qE '(^|[^0-9A-Za-z.:-])10[1-4]([^0-9A-Za-z.:]|$)' <<<"$(sed -E 's/[0-9a-f]{16,}//g' "$host")"&& echo 1 || echo 0)" \
-  "stage-b-created: host.txt records the census helper's SHA-256, the helper in the clean-tree count, and its report, which names no process"
+  "stage-b-created: host.txt records the census and guest-quiet helpers' SHA-256s, both in the clean-tree count, and the census report, which names no process"
 rm -rf "$S/results/sample/stage-b"
 BVM=$WORK/fake/stage-b-created/vm
 KEY1=$(cat "$FAKE/state/setup-neon" 2>/dev/null)
@@ -569,19 +570,23 @@ fullrun unknown-fault MF_FAULT=other; refused unknown-fault "unknown fault"
 fullrun fault-not-sample MF_FAULT=route_open -- --profile "$P/notsample"; refused fault-not-sample "faults run with the sample only"
 fullrun bad-run-name MF_RUN_NAME=Bad_Run; refused bad-run-name "the run id must be"
 touch "$S/untracked"
-fullrun dirty; refused dirty "refusing a full run: the slice has uncommitted changes"
+fullrun dirty; refused dirty "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 rm -f "$S/untracked"
 # Stages C and D copy the other slices' tools: an edit to one refuses their full run.
 echo changed >> "$REPO/browser-determinism/harness/run.js"
-fullrun dirty-harness -- --stage d; refused dirty-harness "refusing a full run: the slice has uncommitted changes"
+fullrun dirty-harness -- --stage d; refused dirty-harness "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 git -C "$REPO" checkout -q -- browser-determinism/harness/run.js
 touch "$REPO/record-replay/src/untracked"
-fullrun dirty-tools -- --stage c; refused dirty-tools "refusing a full run: the slice has uncommitted changes"
+fullrun dirty-tools -- --stage c; refused dirty-tools "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 rm -f "$REPO/record-replay/src/untracked"
 # Stage B runs the census helper: an edit to it refuses stage B's full run.
 echo '# changed' >> "$REPO/lib/vm-census.sh"
-fullrun dirty-census-helper -- --stage b; refused dirty-census-helper "refusing a full run: the slice or ../lib/vm-census.sh has uncommitted changes"
+fullrun dirty-census-helper -- --stage b; refused dirty-census-helper "refusing a full run: the slice, ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 git -C "$REPO" checkout -q -- lib/vm-census.sh
+# Every stage runs the guest-quiet helper in the guest: an edit to it refuses a full run.
+echo '# changed' >> "$REPO/lib/guest-quiet.py"
+fullrun dirty-guest-quiet; refused dirty-guest-quiet "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
+git -C "$REPO" checkout -q -- lib/guest-quiet.py
 mkdir -p "$S/.runs/private-exists"
 fullrun private-exists; refused private-exists "the run's private folder exists already"
 fullrun yq-fail FAKE_LIMA=yq_fail; refused yq-fail "reading lima.yaml failed"

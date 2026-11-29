@@ -74,8 +74,10 @@ reach the terminal: lines from the VM pass through the vocabulary filter
 `vocabulary.txt`.
 
 `run.sh` keeps the Mac awake with `caffeinate -i` and refuses to start on battery or,
-for a full run, with uncommitted changes in this directory (untracked files
-included; for stage B also in the census helper `../lib/vm-census.sh`). It starts the VM if it is stopped, stops it again at the end, and samples
+for a full run, with uncommitted changes in this directory or in the shared
+guest-quiet helper `../lib/guest-quiet.sh` and `../lib/guest-quiet.py`, which every
+stage runs (untracked files included; for stage B also in the census helper
+`../lib/vm-census.sh`). It starts the VM if it is stopped, stops it again at the end, and samples
 `limactl list` and the power source every 30 s. On an interrupt (INT or TERM) it
 stops the stage's unit in the VM, then removes every copy of the subject's data from
 the VM, then ends the sampler with the sample or sleep it is in (it runs in a process
@@ -865,14 +867,16 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
   guest changed from the stage's start to its end ([Ubuntu's own
   upgrades](#ubuntus-own-upgrades)); for stages
   C and D also the stage and hashes over slice 3's tools and slice 4's harness as
-  copied into the VM; for stage B also the census helper's SHA-256 and its report on
-  the host's virtual machines;
+  copied into the VM; the guest-quiet helper's two SHA-256s ("shared helper for the
+  guest packages", `../lib/guest-quiet.sh` and `../lib/guest-quiet.py`, counted in the
+  uncommitted-file counts); for stage B also the census helper's SHA-256 and its
+  report on the host's virtual machines;
 - `net-*.txt` and `route-windows.txt`;
 - `leak-check.txt`.
 
 The hashes in them cover: the dump file's bytes (`samples.jsonl`), this directory's
 tracked files except `results/` and this README, the profile's files, for stages
-C and D the other slices' tools, and for stage B the census helper (`host.txt`). Nothing else is hashed into the results.
+C and D the other slices' tools, the guest-quiet helper, and for stage B the census helper (`host.txt`). Nothing else is hashed into the results.
 
 Every word in them must be in `vocabulary.txt`. `vocab-check.sh files` checks that
 for every run. It reports counts only, and each offending place as file, line and
@@ -1610,7 +1614,8 @@ outside one. Its scenarios:
   and the VM stopped;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
-  a bad run name, uncommitted slice files, an uncommitted change to slice 4's harness
+  a bad run name, uncommitted slice files, an uncommitted change to `../lib/guest-quiet.py`,
+  an uncommitted change to slice 4's harness
   (stage D) or an untracked file in slice 3's sources (stage C), an existing private
   folder, `lima.yaml`
   unreadable, the boot provision not updated, the VM not starting, setup or install
