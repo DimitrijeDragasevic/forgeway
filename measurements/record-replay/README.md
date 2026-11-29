@@ -131,6 +131,20 @@ that changed or could not be read keeps the output in staging, a quick run's
 too, and prints the reasons (exit 12, after the sleep and limit checks).
 `host.txt` ends with the verdict line.
 
+The output is committed, so before it is accepted `run.sh` searches every
+staged file, and the decompressed contents of each gzip file among them (the
+recordings archive), for the local user name (Lima names the VM's user after
+the host's), the host's LocalHostName, `/Users/`, `/home/`, the host's time
+zone name (from `/etc/localtime`), its city as a whole word, also with spaces
+for underscores, and the battery's id (`host.txt` keeps the battery's name with
+the id removed). A zone that names no place, such as UTC, gives no zone
+pattern, and the output may give a zone only as a UTC offset. A match keeps the
+output in staging and lists each file under its pattern's number, never the
+matched text; a name that cannot be read or a search that fails does the same,
+as a check that did not run (exit 13, after the checks above). The search runs
+in the C locale: in a UTF-8 locale the host's grep finds no match on a line
+after a byte that is not valid UTF-8, and every pattern is ASCII.
+
 `results/summary.json` and `results/summary.md` can be regenerated only inside
 the VM, with `python3 ~/rr/vm/bench.py --out ~/rr/out --summarize-only`, and
 only while `~/rr/work` still holds that run's files: the baseline comparison
@@ -138,7 +152,7 @@ reads the response files there, which are not in `results/`, and the next run
 overwrites them.
 
 ```
-measurements/record-replay/test/exits.sh    # about two minutes, no VM
+measurements/record-replay/test/exits.sh    # about four minutes, no VM
 ```
 
 runs the host side of `run.sh` without a VM, through `RR_TEST_*` variables;
@@ -157,7 +171,13 @@ the units are masked before the bench and the guest's state is compared after
 it (exit 0, the unchanged verdict in `host.txt`), exit 11 with no bench run
 when the units cannot be masked, and exit 12 with the output left in staging
 when the packages change under a full run or an unattended upgrade under a
-quick one. The shared helper's own tests are `../lib/test-guest-quiet.py`. It also runs `test/pipe_guard.py`,
+quick one. With a stand-in for the host's time zone, never the machine's, it
+proves exit 13 for output that names the user, the host, a home path, the
+zone or its city, or the battery's id, in a file, in a gzip file's decompressed
+bytes and after a byte that is not UTF-8, each file listed under its pattern
+only, while the same output's near misses (the city inside longer words, the
+battery's name with its id removed) are listed under none; for a city with an
+underscore written either way; and for a zone that cannot be read. The shared helper's own tests are `../lib/test-guest-quiet.py`. It also runs `test/pipe_guard.py`,
 which fails on any shell pipeline in this slice's `.sh` files whose last stage
 stops reading early (among them `| grep -q`, `| grep -m`, `| head`, `| sed q`, `| awk exit`,
 `| read`; the full list is in the docstring of `test/pipe_guard.py`): under `pipefail` such a pipeline fails with status 141 when the writer

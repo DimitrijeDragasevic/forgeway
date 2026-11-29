@@ -162,6 +162,72 @@ slept=
   [ -z "$timed_out" ] || echo "the bench passed the time limit of ${LIMIT_S}s and was stopped"
   gq_record "$gq_reasons"
 } > "$STAGE/host.txt"
+
+# The output is committed, so it must not name the host, its user or its place. Every file in staging is searched, and
+# so are the decompressed contents of each gzip file in it (the recordings archive: tar headers carry account names),
+# for 1 the local user name (Lima names the VM's user after the host's), 2 the host's LocalHostName, 3 "/Users/",
+# 4 "/home/", 5 the host's time zone name (readlink /etc/localtime, after zoneinfo/), 6 its city part alone as a whole
+# word (not next to a letter or digit, so "Tokyo" is found in "in Tokyo." but not in "Tokyoites"), also with spaces for
+# underscores, and 7 the battery's id; 1, 2, 5 and 6 ignoring case. host.txt keeps the battery's name with its id
+# removed, so the name is not a pattern. A zone that names no place (no "/", or under Etc/) gives no 5 or 6; the output
+# may give a zone only as a UTC offset. A match is reported by file and pattern number, never by the text it matched;
+# a name that cannot be read, or a search that fails, is reported as a check that did not run. Either keeps the output
+# in staging (exit 13, after the checks below, so their reasons are printed too). The greps run under LC_ALL=C: in a
+# UTF-8 locale the host's grep finds no match on a line after a byte that is not valid UTF-8, and every pattern is
+# ASCII. Under C, [[:alnum:]] is ASCII only, so a city next to a non-ASCII letter counts as a whole word: stricter,
+# never weaker.
+unclean=
+GZ=$(mktemp -d) # the decompressed copies, removed after the search
+if staged=$(cd "$STAGE" && find . -type f); then
+  while IFS= read -r f; do
+    f=${f#./}
+    if [ -n "$f" ] && gzip -t "$STAGE/$f" 2>/dev/null; then
+      mkdir -p "$GZ/$(dirname "$f")" && gzip -dc "$STAGE/$f" > "$GZ/$f" ||
+        { echo "the output could not be checked: $f could not be decompressed" >&2; unclean=1; }
+    fi
+  done <<<"$staged"
+else
+  echo "the output could not be checked: its files could not be listed" >&2; unclean=1
+fi
+leak() { # N WHAT GREP-ARGS...
+  local n=$1 what=$2 files p r=0
+  shift 2
+  files=$(LC_ALL=C grep -rl "$@" "$STAGE" "$GZ") || r=$?
+  [ "$r" != 1 ] || return 0
+  unclean=1
+  if [ "$r" != 0 ]; then echo "the output could not be checked for pattern $n ($what): grep exited $r" >&2; return 0; fi
+  echo "the output contains pattern $n ($what), in:" >&2
+  while IFS= read -r p; do
+    case $p in "$GZ"/*) echo "  ${p#"$GZ"/} (decompressed)" ;; *) echo "  ${p#"$STAGE"/}" ;; esac
+  done <<<"$files" >&2
+}
+word() { # TEXT: an ERE that matches TEXT only between non-alphanumerics or the ends of a line
+  local t
+  t=$(LC_ALL=C sed 's/[].+*?^$(){}|[\\]/\\&/g' <<<"$1")
+  printf '(^|[^[:alnum:]])%s($|[^[:alnum:]])' "$t"
+}
+name=$(id -un 2>/dev/null) || name=''
+if [ -n "$name" ]; then leak 1 "the local user name" -iF -- "$name"
+else echo "the output could not be checked for pattern 1 (the local user name): it could not be read" >&2; unclean=1; fi
+name=$(scutil --get LocalHostName 2>/dev/null) || name=''
+if [ -n "$name" ]; then leak 2 "the host name" -iF -- "$name"
+else echo "the output could not be checked for pattern 2 (the host name): it could not be read" >&2; unclean=1; fi
+leak 3 "a path under /Users/" -F -- /Users/
+leak 4 "a path under /home/" -F -- /home/
+tz=$(readlink /etc/localtime 2>/dev/null) || tz=''
+tz=${tz##*zoneinfo/}
+case $tz in
+  '' | /*) echo "the output could not be checked for patterns 5 and 6 (the host's time zone): it could not be read" >&2
+    unclean=1 ;;
+  Etc/*) ;; # no place
+  */*) leak 5 "the host's time zone" -iF -- "$tz"
+    city=${tz##*/}
+    leak 6 "the host's time zone city" -iE -e "$(word "$city")" -e "$(word "${city//_/ }")" ;;
+  *) ;; # UTC, GMT: no place
+esac
+leak 7 "the battery's id" -E -- '\(id=[0-9]+\)'
+rm -rf "$GZ"
+
 if [ -n "$slept" ]; then
   echo "the host slept during the run; output kept in $STAGE, not in $DEST" >&2
   exit 3
@@ -174,6 +240,10 @@ if [ -n "$gq_reasons" ]; then
   echo "the guest's package state changed during the bench or could not be read; output kept in $STAGE, not in $DEST:" >&2
   printf '%s\n' "$gq_reasons" >&2
   exit 12
+fi
+if [ -n "$unclean" ]; then
+  echo "the output names the host, its user or its place, or could not be checked for them; output kept in $STAGE, not in $DEST" >&2
+  exit 13
 fi
 rm -rf "$DEST" && mv "$STAGE" "$DEST"
 echo "results in $DEST (bench exit $status)"

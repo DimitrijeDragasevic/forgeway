@@ -19,13 +19,21 @@
 #   exit 12 when the guest's packages change under the bench, a full or a
 #          quick run, with the output kept out of the results directory
 #          (control: the guest's state taken before the bench and compared
-#          after it, unchanged -> exit 0).
+#          after it, unchanged -> exit 0);
+#   exit 13 when the output names the local user, the host, a home path, the
+#          host's time zone or its city, or the battery's id, in a file or in
+#          a gzip file's decompressed bytes, also after a byte that is not
+#          UTF-8, each file listed under its pattern's number, and when the
+#          time zone cannot be read (control: the same output's near misses,
+#          the city inside longer words and the battery's name with its id
+#          removed, are listed under no pattern, and every arm above exits
+#          without 13). The time zone is a stand-in's, never the machine's.
 # Each arm's guest is a stand-in (../lib/guest-quiet-standins) in its own
 # directory, its units not yet masked. run.sh runs from a committed copy of this
 # directory and ../lib in a scratch repository, so the clean-tree check of a
 # full run sees only what an arm changes.
 # The fake sleep entry is written by the fake bench itself, so it falls inside
-# the run however long the host takes. macOS only, like run.sh. About two minutes.
+# the run however long the host takes. macOS only, like run.sh. About four minutes.
 set -uo pipefail
 if [ -z "${EXITS_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
   EXITS_AWAKE=1 exec caffeinate -i "$0" "$@"
@@ -38,6 +46,17 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
 printf '#!/bin/sh\nexec perl -MPOSIX -e '"'"'POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"'"'"' "$@"\n' > "$tmp/bin/setsid"
 chmod +x "$tmp/bin/setsid"
+# The host's time zone as run.sh reads it from /etc/localtime: EXITS_ZONE's (Asia/Tokyo by default), never the
+# machine's, or unreadable under EXITS_ZONE_UNREADABLE.
+cat > "$tmp/bin/readlink" <<'EOF'
+#!/bin/sh
+if [ "$*" = /etc/localtime ]; then
+  [ -z "${EXITS_ZONE_UNREADABLE:-}" ] || exit 1
+  echo "/var/db/timezone/zoneinfo/${EXITS_ZONE:-Asia/Tokyo}"; exit 0
+fi
+exec /usr/bin/readlink "$@"
+EOF
+chmod +x "$tmp/bin/readlink"
 STANDINS="$here/../lib/guest-quiet-standins"
 export PATH="$STANDINS:$tmp/bin:$PATH" RR_AWAKE=1
 failed=0
@@ -162,6 +181,64 @@ for arm in slice helper quick; do
       expect "control: a quick run with the same change runs, and records it" 0 "$s" $? ;;
   esac
 done
+
+# exit 13: output that names the host, its user or its place. The bench copies one file per case into the output;
+# listed N OUT gives the files run.sh listed under pattern N, sorted, on one line.
+listed() {
+  awk -v n="$1" '/^the output contains pattern / { on = ($5 == n); next } /^  / && on { sub(/^  /, ""); print; next } { on = 0 }' "$2" |
+    sort | tr '\n' ' '
+}
+user=$(id -un); host=$(scutil --get LocalHostName)
+mkdir "$tmp/leaks"
+printf '/x/%s/y\n' "$(tr '[:lower:]' '[:upper:]' <<<"$user")" > "$tmp/leaks/u.txt"
+printf 'caf\351 %s\n' "$user" > "$tmp/leaks/utf8.txt"          # after a byte that is not UTF-8, in a UTF-8 locale
+printf '%s.local\n' "$(tr '[:upper:]' '[:lower:]' <<<"$host")" > "$tmp/leaks/h.txt"
+echo "see /Users/x/y" > "$tmp/leaks/users.txt"
+echo "see /home/x/y" > "$tmp/leaks/home.txt"
+echo "tz asia/tokyo" > "$tmp/leaks/zone.txt"
+echo "in tokyo." > "$tmp/leaks/city.txt"
+echo "Tokyo, then nothing" > "$tmp/leaks/start.txt"                # the city first on its line
+echo '{"place":"Tokyo"}' > "$tmp/leaks/quoted.txt"
+echo " -InternalBattery-0 (id=4242)" > "$tmp/leaks/batt.txt"
+# not leaks: the city inside longer words, the battery's name with its id removed, a zone as a UTC offset
+echo "Tokyoites x Tokyo2 Tokyos -InternalBattery-0 (id removed) at +0900 UTC" > "$tmp/leaks/near.txt"
+printf 'owner %s\n' "$user" | gzip -c > "$tmp/arch.gz"             # a name only in the decompressed bytes
+guest leaks; vm="$tmp/vm-leaks"; mkdir "$vm"
+LC_ALL=en_US.UTF-8 RR_TEST_VM="$vm" RR_TEST_PMSET_LOG=/dev/null \
+  RR_TEST_BENCH="mkdir -p ~/rr/out/leaks && cp $tmp/leaks/*.txt $tmp/arch.gz ~/rr/out/leaks/" \
+  "$rr/run.sh" --quick > "$tmp/out-leaks" 2>&1
+s=$?
+o="$tmp/out-leaks"
+c=1
+if [ ! -e "$vm/results-quick" ] && [ -e "$vm/results-quick.incoming/leaks/u.txt" ] &&
+  [ "$(listed 1 "$o")" = "leaks/arch.gz (decompressed) leaks/u.txt leaks/utf8.txt " ] &&
+  [ "$(listed 2 "$o")" = "leaks/h.txt " ] && [ "$(listed 3 "$o")" = "leaks/users.txt " ] &&
+  [ "$(listed 4 "$o")" = "leaks/home.txt " ] && [ "$(listed 5 "$o")" = "leaks/zone.txt " ] &&
+  [ "$(listed 6 "$o")" = "leaks/city.txt leaks/quoted.txt leaks/start.txt leaks/zone.txt " ] &&
+  [ "$(listed 7 "$o")" = "leaks/batt.txt " ] && grep -q "the output names the host, its user or its place" "$o"; then c=0; fi
+expect "output naming the user, the host, a home path, the time zone or its city, or the battery's id rejected, each file listed under its pattern only" 13 "$s" "$c"
+# a city with an underscore, written with a space or with the underscore; not inside a longer word
+mkdir "$tmp/leaks-ny"
+echo "in new york at noon" > "$tmp/leaks-ny/space.txt"
+echo "tz_new_york.log" > "$tmp/leaks-ny/underscore.txt"
+echo "New Yorkers x New_Yorky" > "$tmp/leaks-ny/near.txt"
+guest leaks-ny; vm="$tmp/vm-leaks-ny"; mkdir "$vm"
+EXITS_ZONE=America/New_York RR_TEST_VM="$vm" RR_TEST_PMSET_LOG=/dev/null \
+  RR_TEST_BENCH="mkdir -p ~/rr/out/leaks && cp $tmp/leaks-ny/*.txt ~/rr/out/leaks/" \
+  "$rr/run.sh" --quick > "$tmp/out-leaks-ny" 2>&1
+s=$?
+c=1
+if [ ! -e "$vm/results-quick" ] && [ "$(listed 6 "$tmp/out-leaks-ny")" = "leaks/space.txt leaks/underscore.txt " ] &&
+  [ "$(listed 5 "$tmp/out-leaks-ny")" = "" ]; then c=0; fi
+expect "a time zone city with an underscore found written with a space or the underscore, not inside a longer word" 13 "$s" "$c"
+# a time zone that cannot be read: the check did not run, so the run is not accepted
+guest zone-unread; vm="$tmp/vm-zone-unread"; mkdir "$vm"
+EXITS_ZONE_UNREADABLE=1 RR_TEST_VM="$vm" RR_TEST_PMSET_LOG=/dev/null RR_TEST_BENCH="echo fake bench" \
+  "$rr/run.sh" --quick > "$tmp/out-zone-unread" 2>&1
+s=$?
+c=1
+if [ ! -e "$vm/results-quick" ] && grep -q "could not be checked for patterns 5 and 6" "$tmp/out-zone-unread"; then c=0; fi
+expect "a time zone that cannot be read rejects the run" 13 "$s" "$c"
 unset MF_GUEST_QUIET_ROOT
 
 # exit 2: a test variable without RR_TEST_VM. limactl is replaced by a stand-in
