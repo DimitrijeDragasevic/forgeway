@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use indicatif::{ProgressBar, ProgressStyle};
 use mf_agent::{
     build_sandbox_command, default_host_sandbox_backend, quarantine_untrusted_data,
     run_command_in_sandbox,
@@ -22,7 +23,8 @@ use mf_cloud::{
     NodeAutoscalingSpec,
 };
 use mf_control::{
-    AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, SignedActionAuditEntry,
+    AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcJwksVerifier,
+    PostgresControlStore, SignedActionAuditEntry,
 };
 use mf_drift::{
     audit_catalogue_entries, builtin_stack_catalogue, detect_drift_and_generate_imports,
@@ -77,6 +79,10 @@ struct Cli {
     /// Emit machine-readable JSON instead of human text summaries.
     #[arg(long, global = true)]
     json: bool,
+
+    /// Disable interactive prompts and spinners for CI / headless automation.
+    #[arg(long, global = true)]
+    no_prompt: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -181,8 +187,8 @@ enum Commands {
     Init {
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, value_enum, default_value_t = ModeArg::Shadow)]
-        mode: ModeArg,
+        #[arg(long, value_enum)]
+        mode: Option<ModeArg>,
         #[arg(long)]
         force: bool,
     },
@@ -265,7 +271,7 @@ enum Commands {
         action: Box<IncidentCommands>,
     },
 
-    /// Start the HTTP/SSE Control Plane server (GitHub webhooks, OIDC JWT auth, signed audit log, VPC job queue).
+    /// Start the HTTP/SSE Control Plane server (GitHub webhooks, OIDC JWT/JWKS auth, Postgres/SQLite job queue).
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
         bind: SocketAddr,
@@ -274,11 +280,17 @@ enum Commands {
         #[arg(long)]
         agent_token: Option<String>,
         #[arg(long)]
+        database_url: Option<String>,
+        #[arg(long)]
         oidc_issuer: Option<String>,
         #[arg(long)]
         oidc_audience: Option<String>,
         #[arg(long)]
         oidc_eddsa_pubkey: Option<String>,
+        #[arg(long)]
+        oidc_jwks_discovery: bool,
+        #[arg(long)]
+        oidc_ca_cert: Option<PathBuf>,
     },
 
     /// Run the outbound-only VPC Cluster Agent worker verifying Ed25519 job envelopes.
@@ -378,12 +390,16 @@ enum Commands {
         out: Option<PathBuf>,
     },
 
-    /// Start the `2026-07-28` 16-tool MCP server over stdio (default) or Streamable HTTP.
+    /// Start the `2026-07-28` 16-tool MCP server over stdio (default) or Streamable HTTP (CI token or hosted OAuth).
     Mcp {
         #[arg(long)]
         http: Option<SocketAddr>,
         #[arg(long)]
         token: Option<String>,
+        #[arg(long)]
+        oauth_issuer: Option<String>,
+        #[arg(long)]
+        oauth_resource: Option<String>,
     },
 
     /// OTLP Telemetry Gateway, generated Perses dashboards/SLO rules, and ClickHouse DDL.
@@ -836,11 +852,26 @@ fn emit_active_alarm_warning_if_any(root: &Path) {
     }
 }
 
+fn maybe_tty_spinner(enabled: bool, message: &str) -> Option<ProgressBar> {
+    if !enabled || !io::stderr().is_terminal() {
+        return None;
+    }
+    let pb = ProgressBar::new_spinner();
+    if let Ok(style) = ProgressStyle::with_template("{spinner:.cyan} {msg}") {
+        pb.set_style(style);
+    }
+    pb.set_message(message.to_string());
+    pb.enable_steady_tick(Duration::from_millis(80));
+    Some(pb)
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     if !matches!(&cli.command, Commands::Alarm { action } if matches!(**action, AlarmCommands::Ack { .. } | AlarmCommands::Resolve { .. }))
     {
         emit_active_alarm_warning_if_any(&cli.root);
     }
+    let interactive_tty =
+        !cli.no_prompt && !cli.json && io::stdin().is_terminal() && io::stdout().is_terminal();
 
     match cli.command {
         Commands::Init { name, mode, force } => {
@@ -852,10 +883,51 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     cfg_path.display()
                 );
             }
-            let cfg = detect_and_build_config(&cli.root, name.as_deref(), mode.into());
+            let (resolved_name, resolved_mode) = match (name, mode) {
+                (Some(n), Some(m)) => (Some(n), m.into()),
+                (n_opt, m_opt) if interactive_tty => {
+                    let default_name = cli
+                        .root
+                        .canonicalize()
+                        .ok()
+                        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+                        .unwrap_or_else(|| "makefast-service".to_string());
+                    let chosen_name = match n_opt {
+                        Some(n) => n,
+                        None => inquire::Text::new("Project name:")
+                            .with_default(&default_name)
+                            .prompt()?,
+                    };
+                    let chosen_mode = match m_opt {
+                        Some(m) => m.into(),
+                        None => {
+                            let options = vec!["ask", "auto", "propose", "shadow"];
+                            let picked = inquire::Select::new(
+                                "Default approval mode for Makefast changes:",
+                                options,
+                            )
+                            .prompt()?;
+                            match picked {
+                                "auto" => ApprovalMode::Auto,
+                                "propose" => ApprovalMode::Propose,
+                                "shadow" => ApprovalMode::Shadow,
+                                _ => ApprovalMode::Ask,
+                            }
+                        }
+                    };
+                    (Some(chosen_name), chosen_mode)
+                }
+                (n_opt, m_opt) => (n_opt, m_opt.map(Into::into).unwrap_or(ApprovalMode::Shadow)),
+            };
+
+            let spinner = maybe_tty_spinner(!cli.no_prompt && !cli.json, "Initializing Makefast state...");
+            let cfg = detect_and_build_config(&cli.root, resolved_name.as_deref(), resolved_mode);
             let toml_text = cfg.to_toml_pretty()?;
             fs::write(&cfg_path, &toml_text)?;
             let engine = MakefastEngine::open_or_default(&cli.root)?;
+            if let Some(pb) = spinner {
+                pb.finish_and_clear();
+            }
 
             if cli.json {
                 println!(
@@ -1442,9 +1514,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             bind,
             webhook_secret,
             agent_token,
+            database_url,
             oidc_issuer,
             oidc_audience,
             oidc_eddsa_pubkey,
+            oidc_jwks_discovery,
+            oidc_ca_cert,
         } => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let cp_cfg = ControlPlaneConfig {
@@ -1458,9 +1533,26 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 cp_cfg,
             )
             .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone());
+            if let Some(pg_url) = database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
+            {
+                let pg_store = PostgresControlStore::connect_notls(&pg_url).await?;
+                pg_store.ensure_schema().await?;
+                server = server
+                    .with_postgres_store(Arc::new(pg_store))
+                    .with_postgres_audit_signer(engine.signer().clone());
+            }
             if let (Some(issuer), Some(audience)) = (oidc_issuer, oidc_audience) {
-                let pubkey = oidc_eddsa_pubkey.unwrap_or_else(|| engine.public_key_hex());
-                server = server.with_oidc_config(OidcConfig::eddsa(issuer, audience, pubkey));
+                if oidc_jwks_discovery {
+                    let mut verifier = OidcJwksVerifier::new(issuer, audience)?;
+                    if let Some(ca_path) = oidc_ca_cert {
+                        let pem = fs::read(ca_path)?;
+                        verifier = verifier.with_root_certificate_pem(&pem)?;
+                    }
+                    server = server.with_jwks_verifier(Arc::new(verifier));
+                } else {
+                    let pubkey = oidc_eddsa_pubkey.unwrap_or_else(|| engine.public_key_hex());
+                    server = server.with_oidc_config(OidcConfig::eddsa(issuer, audience, pubkey));
+                }
             }
             let server = Arc::new(server);
             let handle = server.start_http_server(bind).await?;
@@ -2230,7 +2322,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Mcp { http, token } => {
+        Commands::Mcp {
+            http,
+            token,
+            oauth_issuer,
+            oauth_resource,
+        } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             let ext: Arc<dyn MakefastPlatformExtensions> =
                 Arc::clone(&engine) as Arc<dyn MakefastPlatformExtensions>;
@@ -2253,6 +2350,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 });
             if let Some(tok) = token {
                 server = server.with_bearer_token(tok);
+            }
+            if let Some(issuer) = oauth_issuer {
+                let res = oauth_resource.unwrap_or_else(|| match http {
+                    Some(addr) => format!("http://{addr}/mcp"),
+                    None => "https://mcp.makefast.internal/mcp".to_string(),
+                });
+                server = server.with_oauth_resource_metadata(issuer, res);
             }
             let server = Arc::new(server);
             if let Some(addr) = http {

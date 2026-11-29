@@ -6,16 +6,20 @@ use mf_protocol::ProtocolError;
 
 pub mod catalogue;
 pub mod drift;
+pub mod live_discovery;
+pub mod oci_registry;
 pub mod policy;
 pub mod wasm_runtime;
 
 pub use catalogue::*;
 pub use drift::*;
+pub use live_discovery::*;
+pub use oci_registry::*;
 pub use policy::*;
 pub use wasm_runtime::*;
 
 /// Errors returned by the `mf-drift` brownfield discovery, stack catalogue,
-/// CEL policy engine, and Wasm extension runtime subsystem.
+/// CEL policy engine, OCI registry client, and Wasm extension runtime subsystem.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DriftError {
     #[error("invalid cloud inventory JSON: {0}")]
@@ -47,6 +51,12 @@ pub enum DriftError {
 
     #[error("Wasm OCI layout error: {0}")]
     OciLayout(String),
+
+    #[error("OCI registry error: {0}")]
+    OciRegistry(String),
+
+    #[error("live cloud discovery error: {0}")]
+    LiveDiscovery(String),
 }
 
 impl From<DriftError> for ProtocolError {
