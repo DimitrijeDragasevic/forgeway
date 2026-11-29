@@ -19,6 +19,9 @@ WORK=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/mf-fullrun.XXXXXX")" && pwd -P)
 trap 'rm -rf "$WORK"' EXIT
 failures=0
 result() {  # ok label
+  # A check split into more words (by brace expansion, say) would pass or fail on its first
+  # word alone and print another as its label.
+  if (($# != 2)); then echo "FAIL result was given $# arguments, not 2: $*"; failures=$((failures + 1)); return; fi
   if [[ $1 == 1 ]]; then echo "PASS $2"; else echo "FAIL $2"; failures=$((failures + 1)); fi
 }
 echo "# /bin/bash $(/bin/bash -c 'echo $BASH_VERSION')"
@@ -54,7 +57,7 @@ SLICE=$S
 [[ $(slice_dirty) == 0 ]] || { echo "FAIL setup: the slice copy is not clean"; exit 1; }
 
 mkdir "$WORK/bin"
-for t in limactl caffeinate pmset vm_stat sleep lsof ps perl; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
+for t in limactl caffeinate pmset vm_stat sleep lsof ps top perl; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
 
 # Profiles outside the slice: one that is accepted (a source archive and a dump, so the
 # list of folders the leak check skips is empty), and one for each profile refusal.
@@ -116,7 +119,7 @@ ok=$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/full"* &&
 result "$ok" "created: a VM that does not exist is created, set up and installed; the run is accepted and copied to results/sample/full"
 result "$([[ $(grep -c '^limactl disk create mf-real-app-data --size 60GiB ' "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
   "created: a data disk Lima does not list is created"
-result "$([[ $(grep -cE '^(lsof|ps) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/vm-census.txt ]] \
+result "$([[ $(grep -cE '^(lsof|ps|top) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/vm-census.txt ]] \
   && ! grep -q 'census' "$S/results/sample/full/host.txt" && echo 1 || echo 0)" \
   "created: stage A takes no census of the host's virtual machines, and its host.txt holds none"
 result "$([[ $(grep -cE '^vm_stat|\.memory' "$FAKE/calls.log") == 0 && $(cat "$FAKE/state/vm-memory") == 8589934592 ]] \
@@ -251,12 +254,19 @@ first=$(awk '/^census / { n++ } n == 1' "$PRIVATE/vm-census.txt" 2>/dev/null)
 result "$([[ $oks == $(($(grep -c . "$PRIVATE/machine-samples.txt") + 1)) && $(grep -c '^census ' "$PRIVATE/vm-census.txt") == "$oks" \
   && $first != *" own"* && $(grep -c '^vm 101 .* own$' "$PRIVATE/vm-census.txt") -ge 2 ]] && echo 1 || echo 0)" \
   "stage-b-created: a census sample before the VM starts, one with every machine sample and one at the end, its own VM found by its disk"
-result "$(grep -qx "census helper ../lib/vm-census.sh (not in the slice's sha256): SHA-256 $(shasum -a 256 "$REPO/lib/vm-census.sh" | cut -c1-64)" "$host" \
+# The helper's line and host.txt without its hashes are read outside the check: inside it, the
+# quote in "slice's" would leave the sed's {16,} to brace expansion, which split the check in two.
+helper_line="census helper ../lib/vm-census.sh (not in the slice's sha256): SHA-256 $(shasum -a 256 "$REPO/lib/vm-census.sh" | cut -c1-64)"
+unhashed=$(sed -E 's/[0-9a-f]{16,}//g' "$host" 2>/dev/null)
+# The memory is each VM's footprint (200 MiB), not ps's resident memory (600 MiB).
+result "$(grep -qx "$helper_line" "$host" \
   && grep -qx 'slice files and ../lib/vm-census.sh changed, added or untracked: 0 at start, 0 at end' "$host" \
   && grep -q '^  at the start: other VM 1 started 2026-11-13 15:51:42, other VM 2 started 2026-11-13 15:51:43$' "$host" \
-  && grep -qx '  new since the start (not the own VM): none' "$host" && grep -q '; mf-real-app-b 0\.033 core 200 MiB$' "$host" \
-  && grep -qx '  census verdict: pass' "$host" && ! grep -qE '(^|[^0-9A-Za-z.:-])10[1-4]([^0-9A-Za-z.:]|$)' <<<"$(sed -E 's/[0-9a-f]{16,}//g' "$host")"&& echo 1 || echo 0)" \
-  "stage-b-created: host.txt records the census helper's SHA-256, the helper in the clean-tree count, and its report, which names no process"
+  && grep -qx '  new since the start (not the own VM): none' "$host" \
+  && grep -q '; other VM 1 0\.000 core 200 MiB; other VM 2 0\.000 core 200 MiB; mf-real-app-b 0\.033 core 200 MiB$' "$host" \
+  && grep -qx '  census verdict: pass' "$host" && [[ -n $unhashed ]] \
+  && ! grep -qE '(^|[^0-9A-Za-z.:-])10[1-4]([^0-9A-Za-z.:]|$)' <<<"$unhashed" && echo 1 || echo 0)" \
+  "stage-b-created: host.txt records the census helper's SHA-256, the helper in the clean-tree count, and its report (each VM's footprint), which names no process"
 rm -rf "$S/results/sample/stage-b"
 BVM=$WORK/fake/stage-b-created/vm
 KEY1=$(cat "$FAKE/state/setup-neon" 2>/dev/null)

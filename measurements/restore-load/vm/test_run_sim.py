@@ -226,7 +226,20 @@ awk -v t="$t" -v d="$d" 'BEGIN { printf "%.3f\n", t + d }'
     # Samples as top prints them: the first (since boot) differs from the rest. -l 2 prints two; -l 0
     # (the series watcher) prints two, then one every 0.02 s until it is killed. The second comes
     # SIM_TOP_SECOND_S (default 0.02) after the first, and like the real top it exits at once on TERM.
+    # -l 1 -stats pid,mem,command -pid N...: the census's memory read. Each asked pid that the ps stand-in lists
+    # gets a MEM (its footprint) of a quarter of its resident memory there.
     "top": r'''#!/bin/bash
+if [[ "$1 $2 $3 $4" == "-l 1 -stats pid,mem,command" ]]; then
+  shift 4; want=" "
+  while [[ $# -ge 2 && $1 == -pid ]]; do want+="$2 "; shift 2; done
+  [[ $# == 0 ]] || { echo "stand-in top: unknown arguments $*" >&2; exit 1; }
+  printf 'Processes: 500 total\n\nPID    MEM   COMMAND\n'
+  "$(dirname "$0")/ps" -A -o pid= -o lstart= -o time= -o rss= -o comm= |
+  while read -r pid _ _ _ _ _ _ rss _; do
+    [[ $want != *" $pid "* ]] || printf '%-6s %-5s com.apple.Virtua\n' "$pid" "$((rss / 4096))M"
+  done
+  exit 0
+fi
 case "$*" in
   "-l 2 -n 0 -s 1") forever='' ;;
   "-l 0 -s 1 -n 0") forever=1 ;;
@@ -973,6 +986,9 @@ class Census(Sim):
         # machines: none is new, and none is another VM.
         self.assertIn("  new since the start (not an own VM): none\n", versions)
         self.assertNotIn("other VM 2", versions)
+        # The other VM's memory is its footprint from top (75 MiB), not its resident memory in ps (300 MiB).
+        self.assertRegex(versions, r"; other VM 1 [0-9.]+ core 75 MiB\n")
+        self.assertNotIn("memory unread", versions)
         # The report names no process id, path or other machine, and no census sample is left behind.
         self.assertNotRegex(versions, PIDS)
         for word in (str(self.tmp), "privatebox", "Virtualization.VirtualMachine.xpc", "qemu"):

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Stand-ins for the host tools run.sh calls, for tests/fullrun.sh: limactl (with a fake
-# VM whose files live in a folder), pmset, vm_stat, caffeinate, sleep, and ps, lsof and perl's
-# clock for stage B's census of the host's virtual machines (../lib/vm-census.sh, which
+# VM whose files live in a folder), pmset, vm_stat, caffeinate, sleep, and ps, lsof, top and
+# perl's clock for stage B's census of the host's virtual machines (../lib/vm-census.sh, which
 # also reads limactl list). tests/fullrun.sh links
 # this file under each tool's name; it acts by the name it was called as. A VM command
 # it does not know fails with "not handled", which tests/fullrun.sh looks for.
@@ -108,6 +108,18 @@ fi
 map() { local s=$1 p; for p in /data /opt/mf /var/lib/mf /var/log; do s=${s//$p/$VMD$p}; done; printf '%s' "$s"; }
 power() { if [[ -e $st/power-battery ]]; then echo battery; else echo "${FAKE_POWER:-ac}"; fi; }
 status() { cat "$st/vm-status" 2>/dev/null; }
+# The census's VM processes now: the run's VM (101) while it runs and two others (102, 103);
+# once the stage has started, FAKE_CENSUS=new adds a third other (104) and FAKE_CENSUS=ended
+# drops 103.
+vm_pids() {
+  local pids='102 103'
+  [[ $(status) != Running ]] || pids="101 $pids"
+  if [[ -e $st/stage-time ]]; then
+    [[ ${FAKE_CENSUS:-} != new ]] || pids="$pids 104"
+    [[ ${FAKE_CENSUS:-} != ended ]] || pids=${pids/ 103/}
+  fi
+  echo "$pids"
+}
 
 case $me in
   caffeinate)
@@ -196,17 +208,24 @@ case $me in
     n=$(($(cat "$st/ps-calls" 2>/dev/null || echo 0) + 1)); echo "$n" > "$st/ps-calls"
     vmx=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
     echo "    1 Fri Nov 13 09:00:00 2026      1:02.03   1024 /sbin/launchd"
-    pids='102 103'
-    [[ $(status) != Running ]] || pids="101 $pids"
-    if [[ -e $st/stage-time ]]; then
-      [[ ${FAKE_CENSUS:-} != new ]] || pids="$pids 104"
-      [[ ${FAKE_CENSUS:-} != ended ]] || pids=${pids/ 103/}
-    fi
-    for p in $pids; do
+    # Each VM's resident memory is 600 MiB, three times its footprint (top, below), as macOS
+    # counts a page once per mapping.
+    for p in $(vm_pids); do
       cpu=0
       if [[ $p == 101 ]]; then cpu=$n; elif [[ ${FAKE_CENSUS:-} == busy ]]; then cpu=$((n * 6)); fi
-      printf '%5d Fri Nov 13 15:51:%02d 2026 %d:%02d.00 %6d %s\n' "$p" "$((p % 60))" "$((cpu / 60))" "$((cpu % 60))" 204800 "$vmx"
+      printf '%5d Fri Nov 13 15:51:%02d 2026 %d:%02d.00 %6d %s\n' "$p" "$((p % 60))" "$((cpu / 60))" "$((cpu % 60))" 614400 "$vmx"
     done
+    exit 0 ;;
+  top)
+    # The census's top -l 1 -stats pid,mem,command -pid P...: of the VMs ps lists now, those
+    # asked for, each with a footprint of 200M and the VM process's name cut short, as top
+    # shows them.
+    [[ "$1 $2 $3 $4" == "-l 1 -stats pid,mem,command" ]] || { echo "fake-host: top $* is not handled" >&2; exit 97; }
+    shift 4; want=' '
+    while (($# >= 2)) && [[ $1 == -pid ]]; do want+="$2 "; shift 2; done
+    (($# == 0)) || { echo "fake-host: top $* is not handled" >&2; exit 97; }
+    printf 'Processes: 700 total\n\nPID    MEM   COMMAND\n'
+    for p in $(vm_pids); do [[ $want != *" $p "* ]] || printf '%-6s 200M  com.apple.Virtua\n' "$p"; done
     exit 0 ;;
   limactl) ;;
   *) echo "fake-host: $me is not handled" >&2; exit 97 ;;

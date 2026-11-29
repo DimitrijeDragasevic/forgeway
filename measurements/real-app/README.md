@@ -1789,10 +1789,12 @@ in [../lib/README.md](../lib/README.md#vm-censussh-the-virtualizationframework-m
   notice of that kill goes to the private `sampler.log`, never the terminal.
 - `host.txt` gets the helper's SHA-256 and its report (`vm-census.sh report`), which
   names the run's own VM and writes every other only as "other VM 1", "other VM 2"
-  and so on, with no process ID, path or name. The report's "RSS in MiB" column is
-  wrong: for the stage B VM of the full run of 2026-11-28 it reads 9,800 to 39,333 MiB,
-  more than the VM's 12 GiB. It is a known defect of the helper. No check or reason
-  uses the column, so the run's judgment does not depend on it.
+  and so on, with no process ID, path or name. In the committed full run of 2026-11-28
+  the memory figure ("RSS in MiB") is macOS `ps` rss, which counts a page once for
+  each mapping and counts file pages, so it is not memory use: for the stage B VM it
+  reads 9,800 to 39,333 MiB, more than the VM's 12 GiB. The helper now reports each
+  VM's footprint from `top` instead ([../lib/README.md](../lib/README.md)). No check
+  or reason uses the figure, so the run's judgment does not depend on it.
 - A full run is rejected by the helper's reasons, written `new_vm` (another VM
   appeared after the first sample), `other_vm_cpu` (the other VMs together used more
   than the limit, 0.25 of a core, averaged over an interval) and `census_failed` (a

@@ -120,8 +120,9 @@ case "$*" in
 esac
 EOF
 # ps, for the census: launchd, the machine's VM process (pid 500) while it is Running, and the VMs of $STUB/vms
-# ("pid start-epoch since-epoch cpu-rate rss-kib", using rate cores of CPU since since-epoch); fails when $STUB/psfail
-# exists. Any other call: the real ps.
+# ("pid start-epoch since-epoch cpu-rate footprint-kib", using rate cores of CPU since since-epoch), each with a resident
+# memory of three times its footprint, as macOS counts a page once per mapping; fails when $STUB/psfail exists. Any
+# other call: the real ps.
 cat > "$W/bin/ps" <<'EOF'
 #!/usr/bin/env bash
 [ "$*" = "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ] || exec /bin/ps "$@"
@@ -141,10 +142,26 @@ X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com
 now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 echo "    1 Mon Nov 23 09:00:00 2026      1:02.03   1024 /sbin/launchd"
 { [ "$(cat $STUB/state)" != Running ] || echo "500 1790000000 $now 2 4194304"; cat $STUB/vms 2>/dev/null; } |
-while read -r pid start since rate rss; do
+while read -r pid start since rate kib; do
   printf '%5d %s %12s %6d %s\n' "$pid" "$(LC_ALL=C /bin/date -j -r "$start" '+%a %b %e %T %Y')" \
-    "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$rss" "$X"
+    "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$((kib * 3))" "$X"
 done
+EOF
+# top -l 1 -stats pid,mem,command -pid P..., for the census: of the VMs the ps stand-in lists, those asked for, each with
+# its footprint in whole M (the machine's 4096M) and the VM process's name cut short, as top shows them. Any other
+# call: the real top.
+cat > "$W/bin/top" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $2 $3 $4" = "-l 1 -stats pid,mem,command" ] || exec /usr/bin/top "$@"
+shift 4; want=" "
+while [ $# -ge 2 ] && [ "$1" = -pid ]; do want+="$2 "; shift 2; done
+[ $# = 0 ] || { echo "top stand-in: unexpected $*" >&2; exit 2; }
+printf 'Processes: 700 total\n\nPID    MEM   COMMAND\n'
+{ [ "$(cat $STUB/state)" != Running ] || echo "500 - - - 4194304"; cat $STUB/vms 2>/dev/null; } |
+while read -r pid _ _ _ kib; do
+  [[ $want == *" $pid "* ]] && printf '%-6s %-5s com.apple.Virtua\n' "$pid" "$((kib / 1024))M"
+done
+exit 0
 EOF
 # lsof -t FILE, for the census: the machine's VM process holds its disk while it is Running; like lsof, exit 1 when no
 # process holds the file
@@ -450,7 +467,7 @@ name=census-anonymity-check
 printf 'commit: 3fa701bc500e\n  other VM 1 0.701 core 500.5 MiB\n' > $W/pid-hash; printf '  other VM pid 701 started\n' > $W/pid-named
 expect '! names_pid $W/pid-hash && names_pid $W/pid-named'
 name=census-other-vm-idle-accepted; setup_repo $name; old_results; echo Running > $F/state; other_vm 0.3; run $name 0 ""
-expect 'p=$H/results/host-power.txt; grep -q "census verdict: pass" $p && grep -q "^  at the start: mf-browser-animation (own) started .*, other VM 1 started" $p && grep -q "; mf-browser-animation [0-9.]* core 4096 MiB" $p'
+expect 'p=$H/results/host-power.txt; grep -q "census verdict: pass" $p && grep -q "^  at the start: mf-browser-animation (own) started .*, other VM 1 started" $p && grep -q "; mf-browser-animation [0-9.]* core 4096 MiB$" $p && grep -q "; other VM 1 [0-9.]* core 300 MiB;" $p'
 expect '! grep -q "$W" $H/results/host-power.txt && ! names_pid $H/results/host-power.txt && [ ! -e $H/results/.census ] && grep -q "^vm census helper .*: SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
 # the same machine busy: over the limit
 name=census-other-vm-busy; setup_repo $name; old_results; other_vm 3; run $name 3 ""
