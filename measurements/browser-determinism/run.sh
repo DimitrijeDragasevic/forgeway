@@ -6,7 +6,9 @@
 #             its own, compared with results/: output in results/repeat/
 # A run is accepted only when every step and every check passed and the host did not sleep during it; a full run or
 # a repeat also only when no other mf-* machine was Running at its start, in any sample taken about every 30 s, or at
-# its end, and when every one of those listings succeeded. Only an accepted run replaces the destination; any other
+# its end, and when every one of those listings succeeded. Any run is accepted only when Ubuntu's automatic package
+# units were masked before provisioning and the guest's package state was the same at the measurement's end as at its
+# start (../lib/guest-quiet.sh). Only an accepted run replaces the destination; any other
 # run is kept in .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
 # (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed) or 6 (state left by an interrupted
 # run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT), 143 (TERM) or 129 (HUP) at
@@ -28,6 +30,8 @@ case "${1:-}" in
 esac
 STAGE="$HERE/.staging" OLD="$HERE/.replaced" JOURNAL="$HERE/.accepting"
 SOURCES="site harness test vm"   # vm/sync.sh sends the files git lists under these (vm/sync.sh --list)
+# shellcheck source=../lib/guest-quiet.sh
+. "$HERE/../lib/guest-quiet.sh"  # Ubuntu's automatic package jobs kept out of the measurement (../lib/README.md)
 refuse() { local code=$1; shift; echo "not starting: $*" >&2; exit "$code"; }
 
 # Test only: BD_TEST_SAMPLE_S shortens the machine-sampling interval so test/run-sim.sh can place a sample inside a
@@ -160,6 +164,17 @@ if [ -z "$state" ]; then
 fi
 if [ "$state" != Running ]; then echo "starting VM $VM"; STARTED_VM=1; : > "$STAGE/.started-vm"; limactl start "$VM" --tty=false; fi
 
+# Guest-quiet (../lib/README.md, "guest-quiet"): before provisioning, Ubuntu's automatic package units are masked and a
+# running package job waited out; just before the measurement (vm/measure.sh, and in a repeat the copy of the first
+# run's recordings), the guest's package state is taken; just after the measure step, compared. A guest that cannot be
+# quieted, or is not quiet at the start, is not measured (guest-not-quiet); a state that changed or could not be read
+# rejects the run, a quick one too (guest-changed). .gq-not-quiet holds the reasons of the first, and .gq-started marks
+# a start snapshot taken.
+GQ_ID=browser-determinism-$$
+as_root_in_vm() { limactl shell --workdir=/ "$VM" sudo -n "$@"; }   # standard input passed through
+gq_not_quiet() { echo "the guest is not quiet, so it is not measured:"; printf '%s\n' "$1" | tee "$STAGE/.gq-not-quiet"; return 1; }
+gq_quiet() { local out; out=$(gq_run quiet -- as_root_in_vm) || gq_not_quiet "$out"; }
+gq_start() { local out; out=$(gq_run start "$GQ_ID" -- as_root_in_vm) || gq_not_quiet "$out" || return 1; : > "$STAGE/.gq-started"; }
 set +e
 # The measure step runs in the background, in a process group of its own (set -m), and run.sh waits for it: bash acts
 # on a trapped INT, TERM or HUP during wait at once, and cleanup then ends the whole group. A watcher in the group ends it
@@ -173,7 +188,9 @@ set -m
   {
   limactl shell "$VM" -- bash -c "rm -rf \"\$HOME/bd/res/$MODE\"" &&
   "$HERE/vm/sync.sh" &&
+  gq_quiet &&
   limactl shell "$VM" -- bash -c 'bash "$HOME/bd/vm/provision.sh"' &&
+  gq_start &&
   if [ -n "$REPEAT" ]; then
     # the first run's summary, recordings, record of the recordings' hashes and tryout; measure.sh checks the recordings
     # against that record, replays them instead of recording its own, and stops if its left-out cells differ
@@ -189,6 +206,11 @@ MEASURE=$!
 set +m
 wait "$MEASURE"; status=$?
 kill -TERM -- "-$MEASURE" 2>/dev/null; MEASURE=   # the watcher
+gq_reasons='' gq_line="guest package state: not compared, the measurement did not start"
+if [ -e "$STAGE/.gq-started" ]; then
+  gq_reasons=$(gq_run end "$GQ_ID" -- as_root_in_vm) || true
+  gq_line=$(gq_record "$gq_reasons")
+fi
 # Everything the VM produced is copied out whatever the outcome, so a rejected run can be examined.
 limactl shell "$VM" -- bash -c "tar -C \"\$HOME/bd/res/$MODE\" -cf - ." | tar -C "$STAGE" -xf -
 copied=$?
@@ -206,6 +228,7 @@ end_listed=1; others_end=$(others_running) || { end_listed=; others_end=; }
   echo "host Sleep entries in the window (pmset -g log):"
   pmset -g log | awk -v s="$START_TS" -v e="$END_TS" '$3 ~ /^[+-][0-9]+$/ && $4 == "Sleep" && ($1 " " $2) >= s && ($1 " " $2) <= e' | cut -c1-200
   echo "(end of list)"
+  echo "$gq_line"
 } > "$STAGE/host-power.txt"
 {
   echo "host model: $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB memory"
@@ -216,9 +239,15 @@ end_listed=1; others_end=$(others_running) || { end_listed=; others_end=; }
 
 reasons=()
 if [ "$status" -ne 0 ]; then
-  # the tryout's stop (vm/measure.sh writes tryout-stopped.txt with its reason), a failed check, or any other failed step
-  if [ -e "$STAGE/tryout-stopped.txt" ]; then reasons+=(tryout-stopped)
+  # a guest not quiet, the tryout's stop (vm/measure.sh writes tryout-stopped.txt with its reason), a failed check, or
+  # any other failed step
+  if [ -s "$STAGE/.gq-not-quiet" ]; then reasons+=(guest-not-quiet)
+  elif [ -e "$STAGE/tryout-stopped.txt" ]; then reasons+=(tryout-stopped)
   elif grep -qs '^CHECK FAILED' "$STAGE/checks.txt" "$STAGE/controls-checks.txt"; then reasons+=(checks-failed); else reasons+=(step-failed); fi
+fi
+if [ -n "$gq_reasons" ]; then
+  echo "guest-changed: the guest's package state changed during the measurement or could not be read:" >&2
+  printf '%s\n' "$gq_reasons" >&2; reasons+=(guest-changed)
 fi
 [ "$copied" -eq 0 ] || reasons+=(copy-failed)
 # the awk's own status counts: a failed awk is no sleep entry
@@ -228,7 +257,7 @@ if [ "$MODE" = full ]; then
   [ -z "$seen$others_end" ] || reasons+=(not-alone)
   ! grep -q ' sample failed$' "$STAGE/.samples" && [ -n "$end_listed" ] || reasons+=(sample-failed)
 fi
-rm -f "$STAGE/.samples" "$STAGE/.started-vm"
+rm -f "$STAGE/.samples" "$STAGE/.started-vm" "$STAGE/.gq-not-quiet" "$STAGE/.gq-started"
 # An acceptance or replacement started by someone else during this run: this run is not accepted over it.
 [ ! -e "$JOURNAL" ] && [ ! -e "$OLD" ] || reasons+=(replacement-in-progress)
 if [ ${#reasons[@]} -gt 0 ]; then

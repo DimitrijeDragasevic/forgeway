@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Usage (on the host, by hand, from a clean checkout; needs bash, git and python3, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
-# slice in a temporary directory, with stand-ins for limactl, pmset and caffeinate: an accepted run replaces its
+# slice in a temporary directory, with stand-ins for limactl, pmset and caffeinate and the guest stand-ins of
+# ../lib/guest-quiet-standins (the guest's package jobs masked before provisioning, its package state taken before the
+# measurement and compared after it, a changed or unquiet guest rejected): an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
 # sent and run.sh; a repeat replays the first run's recordings, checked against the first run's record of them before
@@ -30,6 +32,9 @@ case "$1" in
   stop) echo Stopped > $F/state ;;
   shell)
     case "$*" in
+      *" python3 -I -B - "*)  # guest-quiet's helper (../lib/guest-quiet.sh), run as root against the guest stand-ins
+        a=("$@"); while [ "${a[0]}" != python3 ]; do a=("${a[@]:1}"); done
+        MF_GUEST_QUIET_ROOT=$F/guest PATH="$STUB_HERE/../lib/guest-quiet-standins:$PATH" exec "${a[@]}" ;;
       *"-cf -"*) tar -C $F/out -cf - . ;;
       *measure.sh*)
         date '+%Y-%m-%d %H:%M:%S' > $F/measure-time
@@ -42,6 +47,7 @@ case "$1" in
           replaced) mkdir -p "$STUB_HERE/.replaced" ;;
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
+          gq-*) MF_GUEST_QUIET_ROOT=$F/guest python3 -I "$STUB_HERE/../lib/guest-quiet-standins/standin.py" change "${STUB_DURING#gq-}" ;;  # the guest's packages change under the measurement
         esac
         mkdir -p $F/out/har; echo new > $F/out/table.md; echo '[]' > $F/out/summary.json; echo '{}' > $F/out/har/recordings.json
         echo '{}' > $F/out/har-hash.json; echo '{}' > $F/out/tryout.json
@@ -88,9 +94,11 @@ chmod +x "$W/mvfail/mv"
 fails=0
 name=no-early-exit-pipes; if python3 -I "$SLICE/test/pipe_guard.py" >"$W/$name.out" 2>&1; then tail -1 "$W/$name.out"; else echo "FAILED: $name"; cat "$W/$name.out"; fails=$((fails+1)); fi
 # case <name> <expected exit> <setup function> <run.sh arg> [VAR=value ...]; then checks given as further commands
-setup_repo() { # a committed copy of the slice in $H
+cp -R "$SLICE/../lib" "$W/lib"  # ../lib beside every copy of the slice, for run.sh's guest-quiet helper
+setup_repo() { # a committed copy of the slice in $H, and its guest (units not masked) in $F/guest
   H=$W/$1; mkdir -p "$H"; cp -R "$SLICE/run.sh" "$SLICE/site" "$SLICE/harness" "$SLICE/test" "$SLICE/vm" "$H/"
   F=$W/$1.stub; mkdir -p "$F"; echo Stopped > "$F/state"
+  MF_GUEST_QUIET_ROOT=$F/guest python3 -I "$W/lib/guest-quiet-standins/standin.py" make-guest
   (cd "$H" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm x)
 }
 run() { # name expected-exit arg env...
@@ -302,4 +310,27 @@ done
 name=measure-accepts-same-recordings; measure_from; got=$?
 if [ "$got" = 2 ] && grep -q "recordings: the first run's" "$W/$name.out" && grep -q "runs inside the VM" "$W/$name.out"; then echo "ok: $name"; else echo "FAILED: $name exit $got"; tail -3 "$W/$name.out"; fails=$((fails+1)); fi
 expect '[ "$(cat $M/bd/res/marker)" = keep ]'
+# guest-quiet (../lib/guest-quiet.sh), against the guest stand-ins of ../lib/guest-quiet-standins in $F/guest. An
+# unchanged guest: its units masked before provisioning, its state taken before vm/measure.sh and compared after it, the
+# verdict in host-power.txt. line_of PATTERN: the first line of the stand-in limactl's calls that holds it.
+line_of() { awk -v p="$1" 'index($0, p) { print NR; exit }' $F/calls; }
+name=guest-quiet-masked-then-compared; setup_repo $name; old_results; run $name 0 ""
+expect 'grep -q "^systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service$" $F/guest/standin/calls && grep -q "^guest package state from the measurement.s start to its end (.*): unchanged$" $H/results/host-power.txt'
+expect 'q=$(line_of " - quiet") p=$(line_of provision.sh) s=$(line_of " - start ") m=$(line_of measure.sh) e=$(line_of " - end ") && [ "$q" -lt "$p" ] && [ "$p" -lt "$s" ] && [ "$s" -lt "$m" ] && [ "$m" -lt "$e" ]'
+# a repeat: the state is taken before the first run's recordings are copied in, and compared after the measure step
+name=guest-quiet-repeat; setup_repo $name; run full-first-$name 0 ""; rm -f $F/calls; run $name 0 --repeat
+expect 's=$(line_of " - start ") c=$(line_of "\"\$HOME/bd/first\"") m=$(line_of measure.sh) e=$(line_of " - end ") && [ "$s" -lt "$c" ] && [ "$c" -lt "$m" ] && [ "$m" -lt "$e" ] && grep -q ": unchanged$" $H/results/repeat/host-power.txt'
+# the guest's packages change under the measurement: a full run is rejected, the reason printed and recorded
+name=guest-changed-full; setup_repo $name; old_results; run $name 3 "" STUB_DURING=gq-dpkg
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = guest-changed ] && grep -qx packages_changed $W/$name.out && grep -q "^guest package state .*: changed or not read: packages_changed$" $H/.rejected/*/host-power.txt'
+# an unattended upgrade under a quick run: rejected too
+name=guest-changed-quick; setup_repo $name; run $name 3 --quick STUB_DURING=gq-unattended
+expect '[ ! -e $H/.quick-results ] && [ "$(rejected)" = guest-changed ] && grep -qx "apt_log_changed /var/log/unattended-upgrades/unattended-upgrades.log" $W/$name.out'
+# an apt job that ran under a repeat (the kind of change that voided the first repeat): the repeat is rejected
+name=guest-changed-repeat; setup_repo $name; run full-first-$name 0 ""; run $name 3 --repeat STUB_DURING=gq-invocation
+expect '[ ! -e $H/results/repeat ] && [ "$(rejected)" = guest-changed ] && grep -q "^apt_job_ran " $W/$name.out'
+# the units cannot be masked: the guest is neither provisioned nor measured, and the run is rejected as not quiet (and
+# copy-failed, as after any step that fails before vm/measure.sh: there is no output in the VM to copy)
+name=guest-not-quiet; setup_repo $name; old_results; run $name 3 "" GQ_STANDIN_MASK_FAILS=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = guest-not-quiet+copy-failed ] && [ -z "$(line_of measure.sh)" ] && [ -z "$(line_of provision.sh)" ] && grep -qx "not_masked apt-daily.timer" $W/$name.out && grep -q "not compared, the measurement did not start" $H/.rejected/*/host-power.txt'
 echo "failures: $fails"; exit $((fails > 0))
