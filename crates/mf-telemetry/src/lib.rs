@@ -4,20 +4,27 @@
 
 pub mod alarms;
 pub mod aws_emulator;
+pub mod clickhouse;
 pub mod gateway;
 pub mod observability;
+pub mod otlp_proto;
 pub mod prometheus;
+pub mod promql;
 pub mod store;
 
 pub use alarms::*;
 pub use aws_emulator::*;
+pub use clickhouse::*;
 pub use gateway::*;
 pub use observability::*;
+pub use otlp_proto::*;
 pub use prometheus::*;
+pub use promql::*;
 pub use store::*;
 
 /// Errors returned by the `mf-telemetry` store, Prometheus parser/scraper,
-/// OTLP HTTP gateway, Perses observability generator, alarms engine, and AWS emulator.
+/// OTLP HTTP/Protobuf/gRPC gateway, ClickHouse client, PromQL engine,
+/// Perses observability generator, alarms engine, and AWS emulator.
 #[derive(Debug, thiserror::Error)]
 pub enum TelemetryError {
     #[error("invalid input: {0}")]
@@ -25,6 +32,9 @@ pub enum TelemetryError {
 
     #[error("invalid telemetry payload: {0}")]
     InvalidPayload(String),
+
+    #[error("payload too large: {0}")]
+    PayloadTooLarge(String),
 
     #[error("invalid URI `{uri}`: {reason}")]
     InvalidUri { uri: String, reason: String },

@@ -77,6 +77,9 @@ pub struct MetricPoint {
 /// Type alias for [`MetricPoint`] for ergonomic batch ingestion callers.
 pub type MetricRecord = MetricPoint;
 
+/// Type alias for [`MetricPoint`] used across OTLP Protobuf and ClickHouse pipelines.
+pub type MetricSample = MetricPoint;
+
 /// Normalized OpenTelemetry log record stored in `otel_logs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogRecord {
@@ -662,6 +665,110 @@ impl TelemetryStore {
         }
         points.reverse();
         Ok(points)
+    }
+
+    /// Returns all stored metric samples in chronological order along with their epoch millisecond
+    /// timestamps (`(MetricPoint, recorded_epoch_ms)`), used by the PromQL engine.
+    pub fn all_metrics_with_epoch(&self) -> Result<Vec<(MetricPoint, i64)>, TelemetryError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT service_name, metric_name, labels_json, value, recorded_at_utc, recorded_epoch_ms
+             FROM otel_metrics
+             ORDER BY recorded_epoch_ms ASC, id ASC",
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, f64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (service_name, metric_name, labels_raw, value, recorded_at_utc, epoch_ms) = row?;
+            let labels: BTreeMap<String, String> = serde_json::from_str(&labels_raw)?;
+            out.push((
+                MetricPoint {
+                    service_name,
+                    metric_name,
+                    labels,
+                    value,
+                    recorded_at_utc,
+                },
+                epoch_ms,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Returns all stored spans in chronological order along with their epoch millisecond
+    /// timestamps (`(SpanRecord, recorded_epoch_ms)`), used to synthesize PromQL RED series.
+    pub fn all_spans_with_epoch(&self) -> Result<Vec<(SpanRecord, i64)>, TelemetryError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT trace_id, span_id, service_name, operation_name, http_route,
+                    status_code, duration_ms, is_error, attributes_json, recorded_at_utc, recorded_epoch_ms
+             FROM otel_spans
+             ORDER BY recorded_epoch_ms ASC, rowid ASC",
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            let status_i64: i64 = row.get(5)?;
+            let is_err_i64: i64 = row.get(7)?;
+            let attrs_raw: String = row.get(8)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                u16::try_from(status_i64).unwrap_or(0),
+                row.get::<_, f64>(6)?,
+                is_err_i64 != 0,
+                attrs_raw,
+                row.get::<_, String>(9)?,
+                row.get::<_, i64>(10)?,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                trace_id,
+                span_id,
+                service_name,
+                operation_name,
+                http_route,
+                status_code,
+                duration_ms,
+                is_error,
+                attrs_raw,
+                recorded_at_utc,
+                epoch_ms,
+            ) = row?;
+            let attributes: BTreeMap<String, String> = serde_json::from_str(&attrs_raw)?;
+            out.push((
+                SpanRecord {
+                    trace_id,
+                    span_id,
+                    service_name,
+                    operation_name,
+                    http_route,
+                    status_code,
+                    duration_ms,
+                    is_error,
+                    attributes,
+                    recorded_at_utc,
+                },
+                epoch_ms,
+            ));
+        }
+        Ok(out)
     }
 }
 

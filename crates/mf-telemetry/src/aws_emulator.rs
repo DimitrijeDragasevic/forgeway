@@ -1,5 +1,6 @@
-//! Local in-memory and directory-persisted AWS Emulator (`AwsEmulatorServer`) standing in for
-//! S3, SQS, DynamoDB, and STS over HTTP/1.1 with zero cloud account required
+//! Local in-memory and CoW directory-persisted 9-service AWS Emulator (`AwsEmulatorServer`)
+//! standing in for S3, SQS, DynamoDB, STS, KMS (real AES-256-GCM), Secrets Manager,
+//! SSM Parameter Store, IAM, and EventBridge over HTTP/1.1 with zero cloud account required
 //! (`product-plan.md §3.8 & §7 Slice 9`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -10,7 +11,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use aes_gcm::aead::rand_core::RngCore;
+use aes_gcm::aead::{Aead, KeyInit, OsRng, Payload};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
@@ -74,9 +78,29 @@ struct PersistedS3BucketMeta {
 struct PersistedS3Manifest {
     version: u32,
     buckets: Vec<PersistedS3BucketMeta>,
+    #[serde(default)]
+    kms_keys: BTreeMap<String, KmsKeyRecord>,
+    #[serde(default)]
+    kms_aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    default_ssm_kms_key_id: Option<String>,
+    #[serde(default)]
+    default_secrets_kms_key_id: Option<String>,
+    #[serde(default)]
+    secrets: BTreeMap<String, SecretRecord>,
+    #[serde(default)]
+    ssm_parameters: BTreeMap<String, SsmParameterRecord>,
+    #[serde(default)]
+    iam_roles: BTreeMap<String, IamRoleRecord>,
+    #[serde(default)]
+    eventbridge_events: Vec<EventBridgeRecord>,
+    #[serde(default)]
+    dynamo_tables: Vec<PersistedDynamoTable>,
+    #[serde(default)]
+    sqs_queues: Vec<SqsQueueState>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SqsMessageEntry {
     message_id: String,
     body: String,
@@ -86,7 +110,7 @@ struct SqsMessageEntry {
     invisible_until_ms: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SqsQueueState {
     name: String,
     is_fifo: bool,
@@ -104,11 +128,102 @@ struct DynamoTableState {
     items: BTreeMap<(String, String), Map<String, Value>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedDynamoItem {
+    pk: String,
+    sk: String,
+    attributes: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedDynamoTable {
+    table_name: String,
+    partition_key: String,
+    sort_key: Option<String>,
+    created_epoch_secs: i64,
+    items: Vec<PersistedDynamoItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct KmsKeyRecord {
+    key_id: String,
+    arn: String,
+    description: String,
+    created_epoch_secs: i64,
+    enabled: bool,
+    /// Hex-encoded 256-bit (32-byte) AES-256-GCM symmetric key material.
+    raw_key_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SecretVersionRecord {
+    version_id: String,
+    /// KMS-encrypted (`MFKMS1` AES-256-GCM envelope) secret bytes encoded as standard Base64.
+    ciphertext_b64: String,
+    is_binary: bool,
+    version_stages: Vec<String>,
+    created_epoch_secs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SecretRecord {
+    name: String,
+    arn: String,
+    description: Option<String>,
+    kms_key_id: String,
+    created_epoch_secs: i64,
+    last_changed_epoch_secs: i64,
+    versions: BTreeMap<String, SecretVersionRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SsmParameterRecord {
+    name: String,
+    param_type: String,
+    /// Plaintext for `String` / `StringList`, or Base64 KMS AES-256-GCM ciphertext for `SecureString`.
+    stored_value: String,
+    kms_key_id: Option<String>,
+    version: u64,
+    last_modified_epoch_secs: i64,
+    description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct IamRoleRecord {
+    role_name: String,
+    role_id: String,
+    arn: String,
+    path: String,
+    assume_role_policy_document: String,
+    description: Option<String>,
+    created_at_utc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EventBridgeRecord {
+    event_id: String,
+    source: String,
+    detail_type: String,
+    detail: String,
+    event_bus_name: String,
+    #[serde(default)]
+    resources: Vec<String>,
+    time_utc: String,
+}
+
 #[derive(Default)]
 struct EmulatorState {
     s3_buckets: BTreeMap<String, S3BucketState>,
     sqs_queues: BTreeMap<String, SqsQueueState>,
     dynamo_tables: BTreeMap<String, DynamoTableState>,
+    kms_keys: BTreeMap<String, KmsKeyRecord>,
+    kms_aliases: BTreeMap<String, String>,
+    default_ssm_kms_key_id: Option<String>,
+    default_secrets_kms_key_id: Option<String>,
+    secrets: BTreeMap<String, SecretRecord>,
+    ssm_parameters: BTreeMap<String, SsmParameterRecord>,
+    iam_roles: BTreeMap<String, IamRoleRecord>,
+    eventbridge_events: Vec<EventBridgeRecord>,
 }
 
 /// Local AWS HTTP/1.1 emulator supporting S3 (with CoW-friendly directory snapshots),
@@ -152,8 +267,16 @@ impl AwsEmulatorServer {
             .map_err(|e| TelemetryError::LockPoisoned(e.to_string()))
     }
 
-    /// Snapshots all S3 buckets and objects into `dir` (`s3_manifest.json` + content-addressed
-    /// `blobs/<sha256>.bin`) so object storage state can be CoW-forked alongside databases.
+    /// Saves the complete 9-service emulator state (S3 buckets/blobs, KMS AES-256-GCM keys,
+    /// Secrets Manager secrets, SSM `SecureString` parameters, DynamoDB tables, SQS queues,
+    /// IAM roles, and EventBridge events) into `dir`.
+    pub fn save_to_dir<P: AsRef<Path>>(&self, dir: P) -> Result<(), TelemetryError> {
+        self.snapshot_to_dir(dir)
+    }
+
+    /// Snapshots all S3 buckets/objects and emulator service state into `dir`
+    /// (`s3_manifest.json` + content-addressed `blobs/<sha256>.bin`) so state can be CoW-forked
+    /// alongside databases.
     pub fn snapshot_to_dir<P: AsRef<Path>>(&self, dir: P) -> Result<(), TelemetryError> {
         let root = dir.as_ref();
         reject_symlink_path(root)?;
@@ -162,13 +285,58 @@ impl AwsEmulatorServer {
         fs::create_dir_all(&blobs_dir)?;
         reject_symlink_path(&blobs_dir)?;
 
-        let snapshot_buckets: Vec<(String, S3BucketState)> = {
+        let (
+            snapshot_buckets,
+            kms_keys,
+            kms_aliases,
+            default_ssm_kms_key_id,
+            default_secrets_kms_key_id,
+            secrets,
+            ssm_parameters,
+            iam_roles,
+            eventbridge_events,
+            dynamo_tables,
+            sqs_queues,
+        ) = {
             let guard = self.lock_state()?;
-            guard
+            let buckets: Vec<(String, S3BucketState)> = guard
                 .s3_buckets
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
+                .collect();
+            let ddb: Vec<PersistedDynamoTable> = guard
+                .dynamo_tables
+                .values()
+                .map(|t| PersistedDynamoTable {
+                    table_name: t.table_name.clone(),
+                    partition_key: t.partition_key.clone(),
+                    sort_key: t.sort_key.clone(),
+                    created_epoch_secs: t.created_epoch_secs,
+                    items: t
+                        .items
+                        .iter()
+                        .map(|((pk, sk), attrs)| PersistedDynamoItem {
+                            pk: pk.clone(),
+                            sk: sk.clone(),
+                            attributes: attrs.clone(),
+                        })
+                        .collect(),
+                })
+                .collect();
+            let sqs: Vec<SqsQueueState> = guard.sqs_queues.values().cloned().collect();
+            (
+                buckets,
+                guard.kms_keys.clone(),
+                guard.kms_aliases.clone(),
+                guard.default_ssm_kms_key_id.clone(),
+                guard.default_secrets_kms_key_id.clone(),
+                guard.secrets.clone(),
+                guard.ssm_parameters.clone(),
+                guard.iam_roles.clone(),
+                guard.eventbridge_events.clone(),
+                ddb,
+                sqs,
+            )
         };
 
         let mut written_blobs = BTreeSet::new();
@@ -200,8 +368,18 @@ impl AwsEmulatorServer {
         }
 
         let manifest = PersistedS3Manifest {
-            version: 1,
+            version: 2,
             buckets: manifest_buckets,
+            kms_keys,
+            kms_aliases,
+            default_ssm_kms_key_id,
+            default_secrets_kms_key_id,
+            secrets,
+            ssm_parameters,
+            iam_roles,
+            eventbridge_events,
+            dynamo_tables,
+            sqs_queues,
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
         let tmp_manifest = root.join(".s3_manifest.json.tmp");
@@ -211,8 +389,8 @@ impl AwsEmulatorServer {
         Ok(())
     }
 
-    /// Loads S3 buckets and objects from a snapshot directory written by [`Self::snapshot_to_dir`],
-    /// replacing the emulator's in-memory S3 bucket state.
+    /// Loads S3 buckets/objects and persisted service state from a snapshot directory written by
+    /// [`Self::snapshot_to_dir`] or [`Self::save_to_dir`].
     pub fn load_from_dir<P: AsRef<Path>>(&self, dir: P) -> Result<(), TelemetryError> {
         let root = dir.as_ref();
         reject_symlink_path(root)?;
@@ -270,8 +448,41 @@ impl AwsEmulatorServer {
             );
         }
 
+        let mut loaded_dynamo = BTreeMap::new();
+        for ddb in manifest.dynamo_tables {
+            let mut items = BTreeMap::new();
+            for item in ddb.items {
+                items.insert((item.pk, item.sk), item.attributes);
+            }
+            loaded_dynamo.insert(
+                ddb.table_name.clone(),
+                DynamoTableState {
+                    table_name: ddb.table_name,
+                    partition_key: ddb.partition_key,
+                    sort_key: ddb.sort_key,
+                    created_epoch_secs: ddb.created_epoch_secs,
+                    items,
+                },
+            );
+        }
+
+        let mut loaded_sqs = BTreeMap::new();
+        for q in manifest.sqs_queues {
+            loaded_sqs.insert(q.name.clone(), q);
+        }
+
         let mut guard = self.lock_state()?;
         guard.s3_buckets = loaded_buckets;
+        guard.kms_keys = manifest.kms_keys;
+        guard.kms_aliases = manifest.kms_aliases;
+        guard.default_ssm_kms_key_id = manifest.default_ssm_kms_key_id;
+        guard.default_secrets_kms_key_id = manifest.default_secrets_kms_key_id;
+        guard.secrets = manifest.secrets;
+        guard.ssm_parameters = manifest.ssm_parameters;
+        guard.iam_roles = manifest.iam_roles;
+        guard.eventbridge_events = manifest.eventbridge_events;
+        guard.dynamo_tables = loaded_dynamo;
+        guard.sqs_queues = loaded_sqs;
         Ok(())
     }
 
@@ -432,7 +643,7 @@ async fn handle_aws_request(
         Err(resp) => return resp,
     };
 
-    // 1. Dispatch AWS JSON RPC protocols (`X-Amz-Target`: DynamoDB & SQS JSON 1.0)
+    // 1. Dispatch AWS JSON RPC protocols (`X-Amz-Target`: DynamoDB, SQS, KMS, Secrets Manager, SSM, EventBridge)
     if let Some(amz_target) = headers
         .get("x-amz-target")
         .and_then(|v| v.to_str().ok())
@@ -447,14 +658,35 @@ async fn handle_aws_request(
         if let Some(op) = amz_target.strip_prefix("AmazonSQS.") {
             return handle_sqs_json(&server, local_addr, op, &body);
         }
+        if let Some(op) = amz_target
+            .strip_prefix("TrentService.")
+            .or_else(|| amz_target.strip_prefix("AWSKMS."))
+        {
+            return handle_kms_json(&server, op, &body);
+        }
+        if let Some(op) = amz_target.strip_prefix("secretsmanager.") {
+            return handle_secretsmanager_json(&server, op, &body);
+        }
+        if let Some(op) = amz_target.strip_prefix("AmazonSSM.") {
+            return handle_ssm_json(&server, op, &body);
+        }
+        if let Some(op) = amz_target
+            .strip_prefix("AWSEvents.")
+            .or_else(|| amz_target.strip_prefix("AmazonEventBridge."))
+        {
+            return handle_eventbridge_json(&server, op, &body);
+        }
     }
 
-    // 2. Dispatch AWS Query / Form-URL-Encoded `Action=` protocols (STS & SQS XML)
+    // 2. Dispatch AWS Query / Form-URL-Encoded `Action=` protocols (STS, IAM, & SQS XML)
     let form_params = extract_action_params(query.as_deref(), &headers, &body);
     if let Some(action) = form_params.get("Action").map(String::as_str) {
         match action {
             "GetCallerIdentity" | "AssumeRoleWithWebIdentity" | "AssumeRole" => {
                 return handle_sts_action(action, &form_params);
+            }
+            "CreateRole" | "GetRole" | "ListRoles" => {
+                return handle_iam_action(&server, action, &form_params);
             }
             "CreateQueue" | "GetQueueUrl" | "ListQueues" | "SendMessage" | "ReceiveMessage"
             | "DeleteMessage" => {
@@ -593,19 +825,53 @@ fn handle_s3_request(
             let Some(bucket) = guard.s3_buckets.get(&bucket_name) else {
                 return s3_error_xml(StatusCode::NOT_FOUND, "NoSuchBucket", &bucket_name);
             };
+            let is_v2 = parse_query_param(query, "list-type").as_deref() == Some("2");
             let prefix = parse_query_param(query, "prefix").unwrap_or_default();
+            let delimiter = parse_query_param(query, "delimiter").filter(|d| !d.is_empty());
+            let start_after = parse_query_param(query, "start-after").filter(|s| !s.is_empty());
+            let continuation_token =
+                parse_query_param(query, "continuation-token").filter(|s| !s.is_empty());
+            let decoded_cursor = continuation_token
+                .as_deref()
+                .and_then(|tok| BASE64_STD.decode(tok).ok())
+                .and_then(|b| String::from_utf8(b).ok())
+                .or_else(|| start_after.clone());
+
             let max_keys = parse_query_param(query, "max-keys")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(1_000)
                 .max(1);
 
-            let matching: Vec<(&String, &S3ObjectEntry)> = bucket
-                .objects
-                .iter()
-                .filter(|(k, _)| k.starts_with(&prefix))
-                .collect();
-            let is_truncated = matching.len() > max_keys;
-            let page = &matching[..matching.len().min(max_keys)];
+            let mut filtered_objects: Vec<(&String, &S3ObjectEntry)> = Vec::new();
+            let mut common_prefixes: BTreeSet<String> = BTreeSet::new();
+
+            for (k, obj) in &bucket.objects {
+                if !k.starts_with(&prefix) {
+                    continue;
+                }
+                if let Some(ref cursor) = decoded_cursor {
+                    if k.as_str() <= cursor.as_str() {
+                        continue;
+                    }
+                }
+                if let Some(ref delim) = delimiter {
+                    let rest = &k[prefix.len()..];
+                    if let Some(pos) = rest.find(delim.as_str()) {
+                        let cp = format!("{}{}{}", prefix, &rest[..pos], delim);
+                        common_prefixes.insert(cp);
+                        continue;
+                    }
+                }
+                filtered_objects.push((k, obj));
+            }
+
+            let is_truncated = filtered_objects.len() > max_keys;
+            let page = &filtered_objects[..filtered_objects.len().min(max_keys)];
+            let next_token = if is_truncated {
+                page.last().map(|(k, _)| BASE64_STD.encode(k.as_bytes()))
+            } else {
+                None
+            };
 
             let mut contents_xml = String::new();
             for (key, obj) in page {
@@ -617,14 +883,44 @@ fn handle_s3_request(
                     obj.body.len()
                 ));
             }
+            for cp in &common_prefixes {
+                contents_xml.push_str(&format!(
+                    "<CommonPrefixes><Prefix>{}</Prefix></CommonPrefixes>",
+                    xml_escape(cp)
+                ));
+            }
+
+            let key_count = page.len() + common_prefixes.len();
+            let mut v2_meta_xml = String::new();
+            if is_v2 {
+                if let Some(ref sa) = start_after {
+                    v2_meta_xml.push_str(&format!("<StartAfter>{}</StartAfter>", xml_escape(sa)));
+                }
+                if let Some(ref ct) = continuation_token {
+                    v2_meta_xml.push_str(&format!(
+                        "<ContinuationToken>{}</ContinuationToken>",
+                        xml_escape(ct)
+                    ));
+                }
+                if let Some(ref nct) = next_token {
+                    v2_meta_xml.push_str(&format!(
+                        "<NextContinuationToken>{}</NextContinuationToken>",
+                        xml_escape(nct)
+                    ));
+                }
+            }
+            if let Some(ref delim) = delimiter {
+                v2_meta_xml.push_str(&format!("<Delimiter>{}</Delimiter>", xml_escape(delim)));
+            }
 
             let xml = format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>{}</Name><Prefix>{}</Prefix><KeyCount>{}</KeyCount><MaxKeys>{}</MaxKeys><IsTruncated>{}</IsTruncated>{}</ListBucketResult>"#,
+                r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>{}</Name><Prefix>{}</Prefix><KeyCount>{}</KeyCount><MaxKeys>{}</MaxKeys><IsTruncated>{}</IsTruncated>{}{}</ListBucketResult>"#,
                 xml_escape(&bucket_name),
                 xml_escape(&prefix),
-                page.len(),
+                key_count,
                 max_keys,
                 is_truncated,
+                v2_meta_xml,
                 contents_xml
             );
             xml_response(StatusCode::OK, xml)
@@ -674,10 +970,40 @@ fn handle_s3_request(
             let Some(obj) = bucket.objects.get(&key) else {
                 return s3_error_xml(StatusCode::NOT_FOUND, "NoSuchKey", &key);
             };
+
+            if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                let total_len = obj.body.len();
+                match parse_http_byte_range(range_hdr, total_len) {
+                    Some((start, end)) => {
+                        let slice = obj.body.slice(start..=end);
+                        let content_range = format!("bytes {start}-{end}/{total_len}");
+                        return Response::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header(header::CONTENT_TYPE, &obj.content_type)
+                            .header(header::CONTENT_LENGTH, slice.len())
+                            .header(header::CONTENT_RANGE, content_range)
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::ETAG, &obj.etag)
+                            .header(header::LAST_MODIFIED, &obj.last_modified)
+                            .body(Full::new(slice.clone()))
+                            .unwrap_or_else(|_| Response::new(Full::new(slice)));
+                    }
+                    None => {
+                        return Response::builder()
+                            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+                            .header(header::CONTENT_LENGTH, 0)
+                            .body(Full::new(Bytes::new()))
+                            .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+                    }
+                }
+            }
+
             Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, &obj.content_type)
                 .header(header::CONTENT_LENGTH, obj.body.len())
+                .header(header::ACCEPT_RANGES, "bytes")
                 .header(header::ETAG, &obj.etag)
                 .header(header::LAST_MODIFIED, &obj.last_modified)
                 .body(Full::new(obj.body.clone()))
@@ -699,6 +1025,7 @@ fn handle_s3_request(
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, &obj.content_type)
                 .header(header::CONTENT_LENGTH, obj.body.len())
+                .header(header::ACCEPT_RANGES, "bytes")
                 .header(header::ETAG, &obj.etag)
                 .header(header::LAST_MODIFIED, &obj.last_modified)
                 .body(Full::new(Bytes::new()))
@@ -1746,6 +2073,1686 @@ fn extract_jwt_sub(jwt: &str) -> Option<String> {
         .get("sub")
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+fn parse_http_byte_range(range_header: &str, total_len: usize) -> Option<(usize, usize)> {
+    if total_len == 0 {
+        return None;
+    }
+    let spec = range_header.trim().strip_prefix("bytes=")?;
+    // Single byte-range-spec (`start-end`, `start-`, or `-suffix`)
+    let first_range = spec.split(',').next()?.trim();
+    let (raw_start, raw_end) = first_range.split_once('-')?;
+    let start_str = raw_start.trim();
+    let end_str = raw_end.trim();
+
+    if start_str.is_empty() {
+        let suffix_len: usize = end_str.parse().ok()?;
+        if suffix_len == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix_len);
+        Some((start, total_len - 1))
+    } else {
+        let start: usize = start_str.parse().ok()?;
+        if start >= total_len {
+            return None;
+        }
+        let end = if end_str.is_empty() {
+            total_len - 1
+        } else {
+            let parsed_end: usize = end_str.parse().ok()?;
+            if parsed_end < start {
+                return None;
+            }
+            parsed_end.min(total_len - 1)
+        };
+        Some((start, end))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// KMS Handler (`X-Amz-Target: TrentService.*` — Real AES-256-GCM)
+// ---------------------------------------------------------------------------
+
+const KMS_ENVELOPE_MAGIC: &[u8; 6] = b"MFKMS1";
+
+fn create_kms_key_in_state(
+    state: &mut EmulatorState,
+    description: &str,
+    alias: Option<&str>,
+) -> KmsKeyRecord {
+    let mut raw_key = [0u8; 32];
+    OsRng.fill_bytes(&mut raw_key);
+    let raw_key_hex = hex::encode(raw_key);
+
+    let mut id_bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut id_bytes);
+    id_bytes[6] = (id_bytes[6] & 0x0f) | 0x40;
+    id_bytes[8] = (id_bytes[8] & 0x3f) | 0x80;
+    let key_id = format!(
+        "{}-{}-{}-{}-{}",
+        hex::encode(&id_bytes[0..4]),
+        hex::encode(&id_bytes[4..6]),
+        hex::encode(&id_bytes[6..8]),
+        hex::encode(&id_bytes[8..10]),
+        hex::encode(&id_bytes[10..16]),
+    );
+    let arn = format!("arn:aws:kms:{AWS_LOCAL_REGION}:{AWS_LOCAL_ACCOUNT_ID}:key/{key_id}");
+    let rec = KmsKeyRecord {
+        key_id: key_id.clone(),
+        arn,
+        description: description.to_string(),
+        created_epoch_secs: Utc::now().timestamp(),
+        enabled: true,
+        raw_key_hex,
+    };
+    state.kms_keys.insert(key_id.clone(), rec.clone());
+    if let Some(alias_name) = alias.map(str::trim).filter(|s| !s.is_empty()) {
+        let normalized_alias = if alias_name.starts_with("alias/") {
+            alias_name.to_string()
+        } else {
+            format!("alias/{alias_name}")
+        };
+        state.kms_aliases.insert(normalized_alias, key_id);
+    }
+    rec
+}
+
+fn ensure_default_ssm_kms_key(state: &mut EmulatorState) -> String {
+    if let Some(ref existing) = state.default_ssm_kms_key_id {
+        if state.kms_keys.contains_key(existing) {
+            return existing.clone();
+        }
+    }
+    let rec = create_kms_key_in_state(
+        state,
+        "Default Makefast SSM Parameter Store AES-256-GCM CMK",
+        Some("alias/aws/ssm"),
+    );
+    state.default_ssm_kms_key_id = Some(rec.key_id.clone());
+    rec.key_id
+}
+
+fn ensure_default_secrets_kms_key(state: &mut EmulatorState) -> String {
+    if let Some(ref existing) = state.default_secrets_kms_key_id {
+        if state.kms_keys.contains_key(existing) {
+            return existing.clone();
+        }
+    }
+    let rec = create_kms_key_in_state(
+        state,
+        "Default Makefast Secrets Manager AES-256-GCM CMK",
+        Some("alias/aws/secretsmanager"),
+    );
+    state.default_secrets_kms_key_id = Some(rec.key_id.clone());
+    rec.key_id
+}
+
+fn resolve_kms_key_record<'a>(
+    state: &'a EmulatorState,
+    key_ref: &str,
+) -> Option<&'a KmsKeyRecord> {
+    let trimmed = key_ref.trim();
+    if let Some(rec) = state.kms_keys.get(trimmed) {
+        return Some(rec);
+    }
+    if let Some((_, after_key)) = trimmed.rsplit_once(":key/") {
+        if let Some(rec) = state.kms_keys.get(after_key) {
+            return Some(rec);
+        }
+    }
+    let alias_lookup = if let Some((_, after_alias)) = trimmed.rsplit_once(":alias/") {
+        Some(format!("alias/{after_alias}"))
+    } else if trimmed.starts_with("alias/") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    };
+    if let Some(alias_key) = alias_lookup {
+        if let Some(target_id) = state.kms_aliases.get(&alias_key) {
+            return state.kms_keys.get(target_id);
+        }
+    }
+    None
+}
+
+fn canonical_encryption_context_aad(ctx_val: Option<&Value>) -> Result<Vec<u8>, String> {
+    let Some(val) = ctx_val else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(obj) = val.as_object() else {
+        return Err("EncryptionContext must be a JSON string map".to_string());
+    };
+    if obj.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut sorted = BTreeMap::new();
+    for (k, v) in obj {
+        let Some(s) = v.as_str() else {
+            return Err(format!(
+                "EncryptionContext value for `{k}` must be a string"
+            ));
+        };
+        sorted.insert(k.clone(), s.to_string());
+    }
+    serde_json::to_vec(&sorted).map_err(|e| e.to_string())
+}
+
+fn kms_encrypt_bytes(
+    key_rec: &KmsKeyRecord,
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, String> {
+    if !key_rec.enabled {
+        return Err(format!("KMS key `{}` is disabled", key_rec.key_id));
+    }
+    let raw_key_vec = hex::decode(&key_rec.raw_key_hex)
+        .map_err(|e| format!("corrupt KMS key material: {e}"))?;
+    let raw_key_arr: [u8; 32] = raw_key_vec
+        .try_into()
+        .map_err(|_| "KMS key material must be 32 bytes (256 bits)".to_string())?;
+
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&raw_key_arr));
+    let mut nonce_bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+
+    let ciphertext = cipher
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .map_err(|_| "AES-256-GCM encryption failed".to_string())?;
+
+    let key_id_bytes = key_rec.key_id.as_bytes();
+    let key_id_len = u16::try_from(key_id_bytes.len())
+        .map_err(|_| "KMS key_id exceeds u16 frame limit".to_string())?;
+
+    let mut envelope =
+        Vec::with_capacity(KMS_ENVELOPE_MAGIC.len() + 2 + key_id_bytes.len() + 12 + ciphertext.len());
+    envelope.extend_from_slice(KMS_ENVELOPE_MAGIC);
+    envelope.extend_from_slice(&key_id_len.to_be_bytes());
+    envelope.extend_from_slice(key_id_bytes);
+    envelope.extend_from_slice(&nonce_bytes);
+    envelope.extend_from_slice(&ciphertext);
+    Ok(envelope)
+}
+
+fn kms_decrypt_bytes<'a>(
+    state: &'a EmulatorState,
+    envelope: &[u8],
+    expected_key_ref: Option<&str>,
+    aad: &[u8],
+) -> Result<(&'a KmsKeyRecord, Vec<u8>), String> {
+    if envelope.len() < KMS_ENVELOPE_MAGIC.len() + 2 + 12 + 16 {
+        return Err("ciphertext blob is too short".to_string());
+    }
+    if &envelope[..KMS_ENVELOPE_MAGIC.len()] != KMS_ENVELOPE_MAGIC {
+        return Err("unrecognized KMS ciphertext envelope header".to_string());
+    }
+    let key_id_len = u16::from_be_bytes([envelope[6], envelope[7]]) as usize;
+    let header_end = 8 + key_id_len;
+    if envelope.len() < header_end + 12 + 16 {
+        return Err("truncated KMS ciphertext envelope".to_string());
+    }
+    let key_id = std::str::from_utf8(&envelope[8..header_end])
+        .map_err(|_| "invalid UTF-8 key_id in KMS envelope".to_string())?;
+
+    let Some(key_rec) = state.kms_keys.get(key_id) else {
+        return Err(format!("KMS key `{key_id}` not found"));
+    };
+
+    if let Some(expected_ref) = expected_key_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(expected_rec) = resolve_kms_key_record(state, expected_ref) else {
+            return Err(format!("KMS key `{expected_ref}` not found"));
+        };
+        if expected_rec.key_id != key_rec.key_id {
+            return Err("KeyId does not match the CMK used to encrypt ciphertext".to_string());
+        }
+    }
+
+    if !key_rec.enabled {
+        return Err(format!("KMS key `{}` is disabled", key_rec.key_id));
+    }
+
+    let raw_key_vec = hex::decode(&key_rec.raw_key_hex)
+        .map_err(|e| format!("corrupt KMS key material: {e}"))?;
+    let raw_key_arr: [u8; 32] = raw_key_vec
+        .try_into()
+        .map_err(|_| "KMS key material must be 32 bytes".to_string())?;
+
+    let nonce_slice = &envelope[header_end..header_end + 12];
+    let ct_slice = &envelope[header_end + 12..];
+
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&raw_key_arr));
+    let nonce = Nonce::from_slice(nonce_slice);
+
+    let plaintext = cipher
+        .decrypt(
+            nonce,
+            Payload {
+                msg: ct_slice,
+                aad,
+            },
+        )
+        .map_err(|_| "AES-256-GCM authentication tag verification failed".to_string())?;
+
+    Ok((key_rec, plaintext))
+}
+
+fn handle_kms_json(server: &AwsEmulatorServer, op: &str, body: &[u8]) -> Response<Full<Bytes>> {
+    let payload: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(e) => {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "SerializationException",
+                    &format!("invalid JSON: {e}"),
+                )
+            }
+        }
+    };
+    let Some(obj) = payload.as_object() else {
+        return amz_error_json_v1_1(
+            StatusCode::BAD_REQUEST,
+            "ValidationException",
+            "expected JSON object",
+        );
+    };
+
+    let Ok(mut guard) = server.lock_state() else {
+        return amz_error_json_v1_1(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "KMSInternalException",
+            "lock poisoned",
+        );
+    };
+
+    match op {
+        "CreateKey" => {
+            let description = obj
+                .get("Description")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let alias = obj.get("Alias").and_then(Value::as_str);
+            let rec = create_kms_key_in_state(&mut guard, description, alias);
+            amz_json_response_v1_1(
+                StatusCode::OK,
+                &json!({
+                    "KeyMetadata": {
+                        "AWSAccountId": AWS_LOCAL_ACCOUNT_ID,
+                        "KeyId": rec.key_id,
+                        "Arn": rec.arn,
+                        "CreationDate": rec.created_epoch_secs,
+                        "Enabled": rec.enabled,
+                        "Description": rec.description,
+                        "KeyUsage": "ENCRYPT_DECRYPT",
+                        "KeyState": "Enabled",
+                        "KeySpec": "SYMMETRIC_DEFAULT",
+                        "CustomerMasterKeySpec": "SYMMETRIC_DEFAULT",
+                        "EncryptionAlgorithms": ["SYMMETRIC_DEFAULT"],
+                    }
+                }),
+            )
+        }
+        "CreateAlias" => {
+            let Some(alias_name) = obj
+                .get("AliasName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| s.starts_with("alias/"))
+            else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "AliasName must start with `alias/`",
+                );
+            };
+            let Some(target_ref) = obj.get("TargetKeyId").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing TargetKeyId",
+                );
+            };
+            let Some(target_id) = resolve_kms_key_record(&guard, target_ref).map(|r| r.key_id.clone())
+            else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "NotFoundException",
+                    &format!("Key `{target_ref}` not found"),
+                );
+            };
+            guard.kms_aliases.insert(alias_name.to_string(), target_id);
+            amz_json_response_v1_1(StatusCode::OK, &json!({}))
+        }
+        "DescribeKey" => {
+            let Some(key_ref) = obj.get("KeyId").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing KeyId",
+                );
+            };
+            let Some(rec) = resolve_kms_key_record(&guard, key_ref) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "NotFoundException",
+                    &format!("Key `{key_ref}` not found"),
+                );
+            };
+            amz_json_response_v1_1(
+                StatusCode::OK,
+                &json!({
+                    "KeyMetadata": {
+                        "AWSAccountId": AWS_LOCAL_ACCOUNT_ID,
+                        "KeyId": rec.key_id,
+                        "Arn": rec.arn,
+                        "CreationDate": rec.created_epoch_secs,
+                        "Enabled": rec.enabled,
+                        "Description": rec.description,
+                        "KeyUsage": "ENCRYPT_DECRYPT",
+                        "KeyState": "Enabled",
+                        "KeySpec": "SYMMETRIC_DEFAULT",
+                        "EncryptionAlgorithms": ["SYMMETRIC_DEFAULT"],
+                    }
+                }),
+            )
+        }
+        "ListKeys" => {
+            let keys: Vec<Value> = guard
+                .kms_keys
+                .values()
+                .map(|k| json!({ "KeyId": k.key_id, "KeyArn": k.arn }))
+                .collect();
+            amz_json_response_v1_1(
+                StatusCode::OK,
+                &json!({
+                    "Keys": keys,
+                    "Truncated": false,
+                }),
+            )
+        }
+        "Encrypt" => {
+            let Some(key_ref) = obj.get("KeyId").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing KeyId",
+                );
+            };
+            let Some(pt_b64) = obj.get("Plaintext").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing Base64 Plaintext",
+                );
+            };
+            let Ok(plaintext) = BASE64_STD.decode(pt_b64.trim()) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "SerializationException",
+                    "Plaintext must be valid standard Base64",
+                );
+            };
+            let aad = match canonical_encryption_context_aad(obj.get("EncryptionContext")) {
+                Ok(a) => a,
+                Err(msg) => {
+                    return amz_error_json_v1_1(
+                        StatusCode::BAD_REQUEST,
+                        "ValidationException",
+                        &msg,
+                    )
+                }
+            };
+            let Some(key_rec) = resolve_kms_key_record(&guard, key_ref) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "NotFoundException",
+                    &format!("Key `{key_ref}` not found"),
+                );
+            };
+            match kms_encrypt_bytes(key_rec, &plaintext, &aad) {
+                Ok(envelope) => amz_json_response_v1_1(
+                    StatusCode::OK,
+                    &json!({
+                        "CiphertextBlob": BASE64_STD.encode(envelope),
+                        "KeyId": key_rec.arn,
+                        "EncryptionAlgorithm": "SYMMETRIC_DEFAULT",
+                    }),
+                ),
+                Err(msg) => {
+                    amz_error_json_v1_1(StatusCode::BAD_REQUEST, "KMSInvalidStateException", &msg)
+                }
+            }
+        }
+        "Decrypt" => {
+            let Some(ct_b64) = obj.get("CiphertextBlob").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing CiphertextBlob",
+                );
+            };
+            let Ok(envelope) = BASE64_STD.decode(ct_b64.trim()) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidCiphertextException",
+                    "CiphertextBlob is not valid Base64",
+                );
+            };
+            let aad = match canonical_encryption_context_aad(obj.get("EncryptionContext")) {
+                Ok(a) => a,
+                Err(msg) => {
+                    return amz_error_json_v1_1(
+                        StatusCode::BAD_REQUEST,
+                        "ValidationException",
+                        &msg,
+                    )
+                }
+            };
+            let expected_key = obj.get("KeyId").and_then(Value::as_str);
+            match kms_decrypt_bytes(&guard, &envelope, expected_key, &aad) {
+                Ok((key_rec, plaintext)) => amz_json_response_v1_1(
+                    StatusCode::OK,
+                    &json!({
+                        "KeyId": key_rec.arn,
+                        "Plaintext": BASE64_STD.encode(plaintext),
+                        "EncryptionAlgorithm": "SYMMETRIC_DEFAULT",
+                    }),
+                ),
+                Err(msg) => amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidCiphertextException",
+                    &msg,
+                ),
+            }
+        }
+        "GenerateDataKey" => {
+            let Some(key_ref) = obj.get("KeyId").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing KeyId",
+                );
+            };
+            let key_len = if let Some(num_bytes) = obj.get("NumberOfBytes").and_then(Value::as_u64)
+            {
+                if !(1..=1_024).contains(&num_bytes) {
+                    return amz_error_json_v1_1(
+                        StatusCode::BAD_REQUEST,
+                        "ValidationException",
+                        "NumberOfBytes must be between 1 and 1024",
+                    );
+                }
+                num_bytes as usize
+            } else {
+                match obj.get("KeySpec").and_then(Value::as_str) {
+                    Some("AES_128") => 16,
+                    Some("AES_256") | None => 32,
+                    Some(other) => {
+                        return amz_error_json_v1_1(
+                            StatusCode::BAD_REQUEST,
+                            "ValidationException",
+                            &format!("unsupported KeySpec `{other}`"),
+                        )
+                    }
+                }
+            };
+            let aad = match canonical_encryption_context_aad(obj.get("EncryptionContext")) {
+                Ok(a) => a,
+                Err(msg) => {
+                    return amz_error_json_v1_1(
+                        StatusCode::BAD_REQUEST,
+                        "ValidationException",
+                        &msg,
+                    )
+                }
+            };
+            let Some(key_rec) = resolve_kms_key_record(&guard, key_ref) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "NotFoundException",
+                    &format!("Key `{key_ref}` not found"),
+                );
+            };
+
+            let mut data_key = vec![0u8; key_len];
+            OsRng.fill_bytes(&mut data_key);
+
+            match kms_encrypt_bytes(key_rec, &data_key, &aad) {
+                Ok(envelope) => amz_json_response_v1_1(
+                    StatusCode::OK,
+                    &json!({
+                        "KeyId": key_rec.arn,
+                        "Plaintext": BASE64_STD.encode(&data_key),
+                        "CiphertextBlob": BASE64_STD.encode(envelope),
+                    }),
+                ),
+                Err(msg) => {
+                    amz_error_json_v1_1(StatusCode::BAD_REQUEST, "KMSInvalidStateException", &msg)
+                }
+            }
+        }
+        _ => amz_error_json_v1_1(
+            StatusCode::BAD_REQUEST,
+            "InvalidAction",
+            &format!("unsupported KMS operation `{op}`"),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Secrets Manager Handler (`X-Amz-Target: secretsmanager.*`)
+// ---------------------------------------------------------------------------
+
+fn resolve_secret_key(state: &EmulatorState, secret_id: &str) -> Option<String> {
+    let trimmed = secret_id.trim();
+    if state.secrets.contains_key(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    state
+        .secrets
+        .values()
+        .find(|s| s.arn == trimmed)
+        .map(|s| s.name.clone())
+}
+
+fn handle_secretsmanager_json(
+    server: &AwsEmulatorServer,
+    op: &str,
+    body: &[u8],
+) -> Response<Full<Bytes>> {
+    let payload: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(e) => {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "SerializationException",
+                    &format!("invalid JSON: {e}"),
+                )
+            }
+        }
+    };
+    let Some(obj) = payload.as_object() else {
+        return amz_error_json_v1_1(
+            StatusCode::BAD_REQUEST,
+            "ValidationException",
+            "expected JSON object",
+        );
+    };
+
+    let Ok(mut guard) = server.lock_state() else {
+        return amz_error_json_v1_1(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "InternalServiceError",
+            "lock poisoned",
+        );
+    };
+
+    match op {
+        "CreateSecret" => {
+            let Some(name) = obj
+                .get("Name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidParameterException",
+                    "missing Name",
+                );
+            };
+            if guard.secrets.contains_key(name) {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ResourceExistsException",
+                    &format!("Secret `{name}` already exists"),
+                );
+            }
+
+            let kms_key_id = if let Some(kref) = obj
+                .get("KmsKeyId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let Some(rec) = resolve_kms_key_record(&guard, kref) else {
+                    return amz_error_json_v1_1(
+                        StatusCode::BAD_REQUEST,
+                        "EncryptionFailure",
+                        &format!("KMS key `{kref}` not found"),
+                    );
+                };
+                rec.key_id.clone()
+            } else {
+                ensure_default_secrets_kms_key(&mut guard)
+            };
+
+            let suffix = &sha256_hex(format!("{name}:{}", next_request_id()).as_bytes())[..6];
+            let arn = format!(
+                "arn:aws:secretsmanager:{AWS_LOCAL_REGION}:{AWS_LOCAL_ACCOUNT_ID}:secret:{name}-{suffix}"
+            );
+            let now_secs = Utc::now().timestamp();
+
+            let secret_str = obj.get("SecretString").and_then(Value::as_str);
+            let secret_bin = obj.get("SecretBinary").and_then(Value::as_str);
+
+            let mut versions = BTreeMap::new();
+            let mut returned_version_id: Option<String> = None;
+
+            if secret_str.is_some() || secret_bin.is_some() {
+                let (raw_bytes, is_binary) = if let Some(s) = secret_str {
+                    (s.as_bytes().to_vec(), false)
+                } else {
+                    let b64 = secret_bin.unwrap_or_default();
+                    let Ok(decoded) = BASE64_STD.decode(b64.trim()) else {
+                        return amz_error_json_v1_1(
+                            StatusCode::BAD_REQUEST,
+                            "InvalidParameterException",
+                            "SecretBinary must be valid Base64",
+                        );
+                    };
+                    (decoded, true)
+                };
+
+                let aad = format!("SECRET_ARN:{arn}");
+                let Some(kms_rec) = guard.kms_keys.get(&kms_key_id) else {
+                    return amz_error_json_v1_1(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "EncryptionFailure",
+                        "missing KMS key",
+                    );
+                };
+                let Ok(ct_env) = kms_encrypt_bytes(kms_rec, &raw_bytes, aad.as_bytes()) else {
+                    return amz_error_json_v1_1(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "EncryptionFailure",
+                        "failed to encrypt secret",
+                    );
+                };
+                let version_id = obj
+                    .get("ClientRequestToken")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "ver-{}",
+                            &sha256_hex(format!("{arn}:1:{}", next_request_id()).as_bytes())[..16]
+                        )
+                    });
+                versions.insert(
+                    version_id.clone(),
+                    SecretVersionRecord {
+                        version_id: version_id.clone(),
+                        ciphertext_b64: BASE64_STD.encode(ct_env),
+                        is_binary,
+                        version_stages: vec!["AWSCURRENT".to_string()],
+                        created_epoch_secs: now_secs,
+                    },
+                );
+                returned_version_id = Some(version_id);
+            }
+
+            let description = obj
+                .get("Description")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+
+            guard.secrets.insert(
+                name.to_string(),
+                SecretRecord {
+                    name: name.to_string(),
+                    arn: arn.clone(),
+                    description,
+                    kms_key_id,
+                    created_epoch_secs: now_secs,
+                    last_changed_epoch_secs: now_secs,
+                    versions,
+                },
+            );
+
+            let mut resp = Map::new();
+            resp.insert("ARN".to_string(), Value::String(arn));
+            resp.insert("Name".to_string(), Value::String(name.to_string()));
+            if let Some(vid) = returned_version_id {
+                resp.insert("VersionId".to_string(), Value::String(vid));
+            }
+            amz_json_response_v1_1(StatusCode::OK, &Value::Object(resp))
+        }
+        "PutSecretValue" => {
+            let Some(secret_id) = obj.get("SecretId").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidParameterException",
+                    "missing SecretId",
+                );
+            };
+            let Some(secret_key) = resolve_secret_key(&guard, secret_id) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ResourceNotFoundException",
+                    &format!("Secret `{secret_id}` not found"),
+                );
+            };
+
+            let secret_str = obj.get("SecretString").and_then(Value::as_str);
+            let secret_bin = obj.get("SecretBinary").and_then(Value::as_str);
+            let (raw_bytes, is_binary) = if let Some(s) = secret_str {
+                (s.as_bytes().to_vec(), false)
+            } else if let Some(b64) = secret_bin {
+                let Ok(decoded) = BASE64_STD.decode(b64.trim()) else {
+                    return amz_error_json_v1_1(
+                        StatusCode::BAD_REQUEST,
+                        "InvalidParameterException",
+                        "SecretBinary must be valid Base64",
+                    );
+                };
+                (decoded, true)
+            } else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidParameterException",
+                    "must provide SecretString or SecretBinary",
+                );
+            };
+
+            let (arn, kms_key_id) = {
+                let s = guard.secrets.get(&secret_key).unwrap();
+                (s.arn.clone(), s.kms_key_id.clone())
+            };
+            let aad = format!("SECRET_ARN:{arn}");
+            let Some(kms_rec) = guard.kms_keys.get(&kms_key_id) else {
+                return amz_error_json_v1_1(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "EncryptionFailure",
+                    "missing KMS key",
+                );
+            };
+            let Ok(ct_env) = kms_encrypt_bytes(kms_rec, &raw_bytes, aad.as_bytes()) else {
+                return amz_error_json_v1_1(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "EncryptionFailure",
+                    "failed to encrypt secret value",
+                );
+            };
+
+            let stages: Vec<String> = obj
+                .get("VersionStages")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .unwrap_or_else(|| vec!["AWSCURRENT".to_string()]);
+
+            let version_id = obj
+                .get("ClientRequestToken")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    format!(
+                        "ver-{}",
+                        &sha256_hex(format!("{arn}:{}", next_request_id()).as_bytes())[..16]
+                    )
+                });
+            let now_secs = Utc::now().timestamp();
+
+            let secret = guard.secrets.get_mut(&secret_key).unwrap();
+            if stages.iter().any(|st| st == "AWSCURRENT") {
+                for ver in secret.versions.values_mut() {
+                    if ver.version_stages.iter().any(|st| st == "AWSCURRENT") {
+                        ver.version_stages.retain(|st| st != "AWSCURRENT");
+                        if !ver.version_stages.iter().any(|st| st == "AWSPREVIOUS") {
+                            ver.version_stages.push("AWSPREVIOUS".to_string());
+                        }
+                    } else {
+                        ver.version_stages.retain(|st| st != "AWSPREVIOUS");
+                    }
+                }
+            }
+            secret.last_changed_epoch_secs = now_secs;
+            secret.versions.insert(
+                version_id.clone(),
+                SecretVersionRecord {
+                    version_id: version_id.clone(),
+                    ciphertext_b64: BASE64_STD.encode(ct_env),
+                    is_binary,
+                    version_stages: stages.clone(),
+                    created_epoch_secs: now_secs,
+                },
+            );
+
+            amz_json_response_v1_1(
+                StatusCode::OK,
+                &json!({
+                    "ARN": arn,
+                    "Name": secret_key,
+                    "VersionId": version_id,
+                    "VersionStages": stages,
+                }),
+            )
+        }
+        "GetSecretValue" => {
+            let Some(secret_id) = obj.get("SecretId").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidParameterException",
+                    "missing SecretId",
+                );
+            };
+            let Some(secret_key) = resolve_secret_key(&guard, secret_id) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ResourceNotFoundException",
+                    &format!("Secret `{secret_id}` not found"),
+                );
+            };
+            let secret = guard.secrets.get(&secret_key).unwrap();
+
+            let requested_vid = obj
+                .get("VersionId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let requested_stage = obj
+                .get("VersionStage")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("AWSCURRENT");
+
+            let version_opt = if let Some(vid) = requested_vid {
+                secret.versions.get(vid)
+            } else {
+                secret
+                    .versions
+                    .values()
+                    .find(|v| v.version_stages.iter().any(|st| st == requested_stage))
+            };
+
+            let Some(ver) = version_opt else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ResourceNotFoundException",
+                    "requested secret version not found",
+                );
+            };
+
+            let Ok(ct_env) = BASE64_STD.decode(&ver.ciphertext_b64) else {
+                return amz_error_json_v1_1(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DecryptionFailure",
+                    "corrupt secret ciphertext",
+                );
+            };
+            let aad = format!("SECRET_ARN:{}", secret.arn);
+            let Ok((_, plaintext)) =
+                kms_decrypt_bytes(&guard, &ct_env, Some(&secret.kms_key_id), aad.as_bytes())
+            else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "DecryptionFailure",
+                    "KMS failed to decrypt secret value",
+                );
+            };
+
+            let mut resp = Map::new();
+            resp.insert("ARN".to_string(), Value::String(secret.arn.clone()));
+            resp.insert("Name".to_string(), Value::String(secret.name.clone()));
+            resp.insert(
+                "VersionId".to_string(),
+                Value::String(ver.version_id.clone()),
+            );
+            resp.insert(
+                "VersionStages".to_string(),
+                json!(ver.version_stages.clone()),
+            );
+            resp.insert("CreatedDate".to_string(), json!(ver.created_epoch_secs));
+            if ver.is_binary {
+                resp.insert(
+                    "SecretBinary".to_string(),
+                    Value::String(BASE64_STD.encode(plaintext)),
+                );
+            } else {
+                resp.insert(
+                    "SecretString".to_string(),
+                    Value::String(String::from_utf8_lossy(&plaintext).into_owned()),
+                );
+            }
+            amz_json_response_v1_1(StatusCode::OK, &Value::Object(resp))
+        }
+        "ListSecrets" => {
+            let max_results = obj
+                .get("MaxResults")
+                .and_then(Value::as_u64)
+                .and_then(|u| usize::try_from(u).ok())
+                .unwrap_or(100);
+            let list: Vec<Value> = guard
+                .secrets
+                .values()
+                .take(max_results)
+                .map(|s| {
+                    let mut m = Map::new();
+                    m.insert("ARN".to_string(), Value::String(s.arn.clone()));
+                    m.insert("Name".to_string(), Value::String(s.name.clone()));
+                    if let Some(ref desc) = s.description {
+                        m.insert("Description".to_string(), Value::String(desc.clone()));
+                    }
+                    m.insert("CreatedDate".to_string(), json!(s.created_epoch_secs));
+                    m.insert(
+                        "LastChangedDate".to_string(),
+                        json!(s.last_changed_epoch_secs),
+                    );
+                    Value::Object(m)
+                })
+                .collect();
+            amz_json_response_v1_1(StatusCode::OK, &json!({ "SecretList": list }))
+        }
+        _ => amz_error_json_v1_1(
+            StatusCode::BAD_REQUEST,
+            "InvalidAction",
+            &format!("unsupported Secrets Manager operation `{op}`"),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SSM Parameter Store Handler (`X-Amz-Target: AmazonSSM.*`)
+// ---------------------------------------------------------------------------
+
+fn ssm_parameter_arn(name: &str) -> String {
+    let clean = name.trim_start_matches('/');
+    format!("arn:aws:ssm:{AWS_LOCAL_REGION}:{AWS_LOCAL_ACCOUNT_ID}:parameter/{clean}")
+}
+
+fn decrypt_ssm_parameter_value(
+    state: &EmulatorState,
+    param: &SsmParameterRecord,
+    with_decryption: bool,
+) -> Result<String, String> {
+    if param.param_type != "SecureString" || !with_decryption {
+        return Ok(param.stored_value.clone());
+    }
+    let env = BASE64_STD
+        .decode(param.stored_value.trim())
+        .map_err(|_| "corrupt SecureString KMS ciphertext".to_string())?;
+    let arn = ssm_parameter_arn(&param.name);
+    let aad = format!("PARAMETER_ARN:{arn}");
+    let (_, pt) = kms_decrypt_bytes(state, &env, param.kms_key_id.as_deref(), aad.as_bytes())?;
+    String::from_utf8(pt).map_err(|_| "SecureString decrypted bytes are not UTF-8".to_string())
+}
+
+fn handle_ssm_json(server: &AwsEmulatorServer, op: &str, body: &[u8]) -> Response<Full<Bytes>> {
+    let payload: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(e) => {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "SerializationException",
+                    &format!("invalid JSON: {e}"),
+                )
+            }
+        }
+    };
+    let Some(obj) = payload.as_object() else {
+        return amz_error_json_v1_1(
+            StatusCode::BAD_REQUEST,
+            "ValidationException",
+            "expected JSON object",
+        );
+    };
+
+    let Ok(mut guard) = server.lock_state() else {
+        return amz_error_json_v1_1(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "InternalServerError",
+            "lock poisoned",
+        );
+    };
+
+    match op {
+        "PutParameter" => {
+            let Some(name) = obj
+                .get("Name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing Name",
+                );
+            };
+            let Some(value) = obj.get("Value").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing Value",
+                );
+            };
+            let overwrite = obj
+                .get("Overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let prev_version = if let Some(existing) = guard.ssm_parameters.get(name) {
+                if !overwrite {
+                    return amz_error_json_v1_1(
+                        StatusCode::BAD_REQUEST,
+                        "ParameterAlreadyExists",
+                        &format!("Parameter `{name}` already exists"),
+                    );
+                }
+                existing.version
+            } else {
+                0
+            };
+
+            let param_type = obj
+                .get("Type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("String");
+
+            if !matches!(param_type, "String" | "StringList" | "SecureString") {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    &format!("unsupported SSM parameter Type `{param_type}`"),
+                );
+            }
+
+            let (stored_value, kms_key_id) = if param_type == "SecureString" {
+                let key_id = if let Some(kref) = obj
+                    .get("KeyId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let Some(rec) = resolve_kms_key_record(&guard, kref) else {
+                        return amz_error_json_v1_1(
+                            StatusCode::BAD_REQUEST,
+                            "InvalidKeyId",
+                            &format!("KMS key `{kref}` not found"),
+                        );
+                    };
+                    rec.key_id.clone()
+                } else {
+                    ensure_default_ssm_kms_key(&mut guard)
+                };
+
+                let arn = ssm_parameter_arn(name);
+                let aad = format!("PARAMETER_ARN:{arn}");
+                let Some(kms_rec) = guard.kms_keys.get(&key_id) else {
+                    return amz_error_json_v1_1(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "InternalServerError",
+                        "missing SSM KMS key",
+                    );
+                };
+                let Ok(ct_env) = kms_encrypt_bytes(kms_rec, value.as_bytes(), aad.as_bytes())
+                else {
+                    return amz_error_json_v1_1(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "InternalServerError",
+                        "failed to KMS-encrypt SecureString parameter",
+                    );
+                };
+                (BASE64_STD.encode(ct_env), Some(key_id))
+            } else {
+                (value.to_string(), None)
+            };
+
+            let next_ver = prev_version + 1;
+            let description = obj
+                .get("Description")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+
+            guard.ssm_parameters.insert(
+                name.to_string(),
+                SsmParameterRecord {
+                    name: name.to_string(),
+                    param_type: param_type.to_string(),
+                    stored_value,
+                    kms_key_id,
+                    version: next_ver,
+                    last_modified_epoch_secs: Utc::now().timestamp(),
+                    description,
+                },
+            );
+
+            amz_json_response_v1_1(
+                StatusCode::OK,
+                &json!({
+                    "Version": next_ver,
+                    "Tier": "Standard",
+                }),
+            )
+        }
+        "GetParameter" => {
+            let Some(name) = obj
+                .get("Name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing Name",
+                );
+            };
+            let with_decryption = obj
+                .get("WithDecryption")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let Some(param) = guard.ssm_parameters.get(name) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ParameterNotFound",
+                    &format!("Parameter `{name}` not found"),
+                );
+            };
+
+            let resolved_val = match decrypt_ssm_parameter_value(&guard, param, with_decryption) {
+                Ok(v) => v,
+                Err(msg) => {
+                    return amz_error_json_v1_1(StatusCode::BAD_REQUEST, "InvalidKeyId", &msg)
+                }
+            };
+
+            amz_json_response_v1_1(
+                StatusCode::OK,
+                &json!({
+                    "Parameter": {
+                        "Name": param.name,
+                        "Type": param.param_type,
+                        "Value": resolved_val,
+                        "Version": param.version,
+                        "LastModifiedDate": param.last_modified_epoch_secs,
+                        "ARN": ssm_parameter_arn(&param.name),
+                        "DataType": "text",
+                    }
+                }),
+            )
+        }
+        "GetParametersByPath" => {
+            let Some(raw_path) = obj
+                .get("Path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing Path",
+                );
+            };
+            let recursive = obj
+                .get("Recursive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let with_decryption = obj
+                .get("WithDecryption")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let max_results = obj
+                .get("MaxResults")
+                .and_then(Value::as_u64)
+                .and_then(|u| usize::try_from(u).ok())
+                .unwrap_or(100);
+
+            let prefix = if raw_path == "/" {
+                "/".to_string()
+            } else {
+                format!("{}/", raw_path.trim_end_matches('/'))
+            };
+
+            let mut params_out = Vec::new();
+            for param in guard.ssm_parameters.values() {
+                if !param.name.starts_with(&prefix) || param.name == raw_path {
+                    continue;
+                }
+                let remainder = &param.name[prefix.len()..];
+                if !recursive && remainder.contains('/') {
+                    continue;
+                }
+                let resolved_val = match decrypt_ssm_parameter_value(&guard, param, with_decryption)
+                {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        return amz_error_json_v1_1(StatusCode::BAD_REQUEST, "InvalidKeyId", &msg)
+                    }
+                };
+                params_out.push(json!({
+                    "Name": param.name,
+                    "Type": param.param_type,
+                    "Value": resolved_val,
+                    "Version": param.version,
+                    "LastModifiedDate": param.last_modified_epoch_secs,
+                    "ARN": ssm_parameter_arn(&param.name),
+                    "DataType": "text",
+                }));
+                if params_out.len() >= max_results {
+                    break;
+                }
+            }
+
+            amz_json_response_v1_1(StatusCode::OK, &json!({ "Parameters": params_out }))
+        }
+        _ => amz_error_json_v1_1(
+            StatusCode::BAD_REQUEST,
+            "InvalidAction",
+            &format!("unsupported SSM operation `{op}`"),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IAM Handler (`Action=CreateRole` / `GetRole` / `ListRoles` Query XML)
+// ---------------------------------------------------------------------------
+
+fn render_iam_role_xml(role: &IamRoleRecord) -> String {
+    let desc_xml = role
+        .description
+        .as_deref()
+        .map(|d| format!("<Description>{}</Description>", xml_escape(d)))
+        .unwrap_or_default();
+    format!(
+        "<Path>{}</Path><RoleName>{}</RoleName><RoleId>{}</RoleId><Arn>{}</Arn><CreateDate>{}</CreateDate><AssumeRolePolicyDocument>{}</AssumeRolePolicyDocument>{}",
+        xml_escape(&role.path),
+        xml_escape(&role.role_name),
+        xml_escape(&role.role_id),
+        xml_escape(&role.arn),
+        xml_escape(&role.created_at_utc),
+        xml_escape(&role.assume_role_policy_document),
+        desc_xml,
+    )
+}
+
+fn iam_error_xml(status: StatusCode, code: &str, message: &str) -> Response<Full<Bytes>> {
+    let req_id = next_request_id();
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><ErrorResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><Error><Type>Sender</Type><Code>{}</Code><Message>{}</Message></Error><RequestId>{req_id}</RequestId></ErrorResponse>"#,
+        xml_escape(code),
+        xml_escape(message),
+    );
+    xml_response(status, xml)
+}
+
+fn handle_iam_action(
+    server: &AwsEmulatorServer,
+    action: &str,
+    params: &BTreeMap<String, String>,
+) -> Response<Full<Bytes>> {
+    let Ok(mut guard) = server.lock_state() else {
+        return iam_error_xml(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ServiceFailure",
+            "lock poisoned",
+        );
+    };
+    let req_id = next_request_id();
+
+    match action {
+        "CreateRole" => {
+            let Some(role_name) = params
+                .get("RoleName")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return iam_error_xml(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationError",
+                    "RoleName is required",
+                );
+            };
+            if guard.iam_roles.contains_key(role_name) {
+                return iam_error_xml(
+                    StatusCode::CONFLICT,
+                    "EntityAlreadyExists",
+                    &format!("Role with name {role_name} already exists."),
+                );
+            }
+            let mut path = params
+                .get("Path")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/".to_string());
+            if !path.starts_with('/') {
+                path.insert(0, '/');
+            }
+            if !path.ends_with('/') {
+                path.push('/');
+            }
+            let assume_doc = params
+                .get("AssumeRolePolicyDocument")
+                .cloned()
+                .unwrap_or_else(|| "{}".to_string());
+            let description = params
+                .get("Description")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            let role_digest = sha256_hex(format!("{role_name}:{req_id}").as_bytes());
+            let role_id = format!("AROA{}", &role_digest[..17].to_ascii_uppercase());
+            let arn = format!("arn:aws:iam::{AWS_LOCAL_ACCOUNT_ID}:role{path}{role_name}");
+            let role = IamRoleRecord {
+                role_name: role_name.to_string(),
+                role_id,
+                arn,
+                path,
+                assume_role_policy_document: assume_doc,
+                description,
+                created_at_utc: now_utc_rfc3339(),
+            };
+            let role_xml = render_iam_role_xml(&role);
+            guard.iam_roles.insert(role_name.to_string(), role);
+
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><CreateRoleResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><CreateRoleResult><Role>{role_xml}</Role></CreateRoleResult><ResponseMetadata><RequestId>{req_id}</RequestId></ResponseMetadata></CreateRoleResponse>"#
+            );
+            xml_response(StatusCode::OK, xml)
+        }
+        "GetRole" => {
+            let Some(role_name) = params
+                .get("RoleName")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return iam_error_xml(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationError",
+                    "RoleName is required",
+                );
+            };
+            let Some(role) = guard.iam_roles.get(role_name) else {
+                return iam_error_xml(
+                    StatusCode::NOT_FOUND,
+                    "NoSuchEntity",
+                    &format!("The role with name {role_name} cannot be found."),
+                );
+            };
+            let role_xml = render_iam_role_xml(role);
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><GetRoleResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><GetRoleResult><Role>{role_xml}</Role></GetRoleResult><ResponseMetadata><RequestId>{req_id}</RequestId></ResponseMetadata></GetRoleResponse>"#
+            );
+            xml_response(StatusCode::OK, xml)
+        }
+        "ListRoles" => {
+            let path_prefix = params
+                .get("PathPrefix")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("/");
+            let mut members_xml = String::new();
+            for role in guard.iam_roles.values() {
+                if role.path.starts_with(path_prefix) {
+                    members_xml.push_str(&format!("<member>{}</member>", render_iam_role_xml(role)));
+                }
+            }
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><ListRolesResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><ListRolesResult><Roles>{members_xml}</Roles><IsTruncated>false</IsTruncated></ListRolesResult><ResponseMetadata><RequestId>{req_id}</RequestId></ResponseMetadata></ListRolesResponse>"#
+            );
+            xml_response(StatusCode::OK, xml)
+        }
+        _ => iam_error_xml(StatusCode::BAD_REQUEST, "InvalidAction", action),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// EventBridge Handler (`X-Amz-Target: AWSEvents.*`)
+// ---------------------------------------------------------------------------
+
+fn handle_eventbridge_json(
+    server: &AwsEmulatorServer,
+    op: &str,
+    body: &[u8],
+) -> Response<Full<Bytes>> {
+    let payload: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(e) => {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "SerializationException",
+                    &format!("invalid JSON: {e}"),
+                )
+            }
+        }
+    };
+    let Some(obj) = payload.as_object() else {
+        return amz_error_json_v1_1(
+            StatusCode::BAD_REQUEST,
+            "ValidationException",
+            "expected JSON object",
+        );
+    };
+
+    let Ok(mut guard) = server.lock_state() else {
+        return amz_error_json_v1_1(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "InternalException",
+            "lock poisoned",
+        );
+    };
+
+    match op {
+        "PutEvents" => {
+            let Some(entries) = obj.get("Entries").and_then(Value::as_array) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing Entries array",
+                );
+            };
+
+            let mut failed_count = 0usize;
+            let mut result_entries = Vec::with_capacity(entries.len());
+
+            for entry in entries {
+                let Some(e_obj) = entry.as_object() else {
+                    failed_count += 1;
+                    result_entries.push(json!({
+                        "ErrorCode": "MalformedDetail",
+                        "ErrorMessage": "Entry must be a JSON object",
+                    }));
+                    continue;
+                };
+
+                let source = e_obj
+                    .get("Source")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let detail_type = e_obj
+                    .get("DetailType")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let detail = e_obj.get("Detail").and_then(Value::as_str);
+
+                let (Some(src), Some(dt), Some(det)) = (source, detail_type, detail) else {
+                    failed_count += 1;
+                    result_entries.push(json!({
+                        "ErrorCode": "InvalidArgument",
+                        "ErrorMessage": "Source, DetailType, and Detail are required",
+                    }));
+                    continue;
+                };
+
+                let bus_name = e_obj
+                    .get("EventBusName")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("default")
+                    .to_string();
+                let resources: Vec<String> = e_obj
+                    .get("Resources")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let time_utc = e_obj
+                    .get("Time")
+                    .and_then(|v| {
+                        v.as_str().map(str::to_string).or_else(|| {
+                            v.as_f64().and_then(|secs| {
+                                chrono::DateTime::<Utc>::from_timestamp_millis(
+                                    (secs * 1_000.0).round() as i64,
+                                )
+                                .map(|d| d.to_rfc3339_opts(SecondsFormat::Millis, true))
+                            })
+                        })
+                    })
+                    .unwrap_or_else(now_utc_rfc3339);
+
+                let req_id = next_request_id();
+                let digest = sha256_hex(format!("{src}:{dt}:{req_id}").as_bytes());
+                let event_id = format!(
+                    "{}-{}-{}-{}-{}",
+                    &digest[0..8],
+                    &digest[8..12],
+                    &digest[12..16],
+                    &digest[16..20],
+                    &digest[20..32]
+                );
+
+                guard.eventbridge_events.push(EventBridgeRecord {
+                    event_id: event_id.clone(),
+                    source: src.to_string(),
+                    detail_type: dt.to_string(),
+                    detail: det.to_string(),
+                    event_bus_name: bus_name,
+                    resources,
+                    time_utc,
+                });
+                result_entries.push(json!({ "EventId": event_id }));
+            }
+
+            amz_json_response_v1_1(
+                StatusCode::OK,
+                &json!({
+                    "FailedEntryCount": failed_count,
+                    "Entries": result_entries,
+                }),
+            )
+        }
+        "ListEvents" => {
+            let bus_filter = obj
+                .get("EventBusName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let source_filter = obj
+                .get("Source")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let detail_type_filter = obj
+                .get("DetailType")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let limit = obj
+                .get("Limit")
+                .and_then(Value::as_u64)
+                .and_then(|u| usize::try_from(u).ok())
+                .unwrap_or(1_000);
+
+            let events: Vec<Value> = guard
+                .eventbridge_events
+                .iter()
+                .filter(|ev| {
+                    bus_filter.is_none_or(|b| ev.event_bus_name == b)
+                        && source_filter.is_none_or(|s| ev.source == s)
+                        && detail_type_filter.is_none_or(|dt| ev.detail_type == dt)
+                })
+                .take(limit)
+                .map(|ev| {
+                    json!({
+                        "EventId": ev.event_id,
+                        "Source": ev.source,
+                        "DetailType": ev.detail_type,
+                        "Detail": ev.detail,
+                        "EventBusName": ev.event_bus_name,
+                        "Resources": ev.resources,
+                        "Time": ev.time_utc,
+                    })
+                })
+                .collect();
+
+            amz_json_response_v1_1(
+                StatusCode::OK,
+                &json!({
+                    "Events": events,
+                    "Count": events.len(),
+                }),
+            )
+        }
+        _ => amz_error_json_v1_1(
+            StatusCode::BAD_REQUEST,
+            "InvalidAction",
+            &format!("unsupported EventBridge operation `{op}`"),
+        ),
+    }
+}
+
+fn amz_json_response_v1_1<T: Serialize>(status: StatusCode, payload: &T) -> Response<Full<Bytes>> {
+    let bytes = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/x-amz-json-1.1")
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .body(Full::new(Bytes::from(bytes)))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::from_static(b"{}"))))
+}
+
+fn amz_error_json_v1_1(status: StatusCode, code: &str, message: &str) -> Response<Full<Bytes>> {
+    amz_json_response_v1_1(
+        status,
+        &json!({
+            "__type": code,
+            "message": message,
+        }),
+    )
 }
 
 // ---------------------------------------------------------------------------
