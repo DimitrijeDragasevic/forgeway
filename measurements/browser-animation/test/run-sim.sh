@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Usage (on the host, by hand, from a clean checkout; needs bash and git, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
-# slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, for the ps and lsof
-# that the census of the host's virtual machines reads and its clock (perl), and for the id, scutil and readlink of the leak check: an accepted run replaces its
+# slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, for the ps, lsof
+# and footprint that the census of the host's virtual machines reads and its clock (perl), and for the id, scutil and readlink of the leak check: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
 # sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once,
@@ -147,19 +147,18 @@ while read -r pid start since rate kib; do
     "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$((kib * 3))" "$X"
 done
 EOF
-# top -l 1 -stats pid,mem,command -pid P..., for the census: of the VMs the ps stand-in lists, those asked for, each with
-# its footprint in whole M (the machine's 4096M) and the VM process's name cut short, as top shows them. Any other
-# call: the real top.
-cat > "$W/bin/top" <<'EOF'
+# footprint -f bytes --noCategories -p P..., for the census: of the VMs the ps stand-in lists, a block for each one
+# asked for, as footprint prints it, with its footprint in bytes (the machine's 4 GiB). Any other call fails, so no
+# call reaches the host's footprint.
+cat > "$W/bin/footprint" <<'EOF'
 #!/usr/bin/env bash
-[ "$1 $2 $3 $4" = "-l 1 -stats pid,mem,command" ] || exec /usr/bin/top "$@"
-shift 4; want=" "
-while [ $# -ge 2 ] && [ "$1" = -pid ]; do want+="$2 "; shift 2; done
-[ $# = 0 ] || { echo "top stand-in: unexpected $*" >&2; exit 2; }
-printf 'Processes: 700 total\n\nPID    MEM   COMMAND\n'
+[ "$1 $2 $3" = "-f bytes --noCategories" ] || { echo "footprint stand-in: unexpected $*" >&2; exit 2; }
+shift 3; want=" "
+while [ $# -ge 2 ] && [ "$1" = -p ]; do want+="$2 "; shift 2; done
+[ $# = 0 ] || { echo "footprint stand-in: unexpected $*" >&2; exit 2; }
 { [ "$(cat $STUB/state)" != Running ] || echo "500 - - - 4194304"; cat $STUB/vms 2>/dev/null; } |
 while read -r pid _ _ _ kib; do
-  [[ $want == *" $pid "* ]] && printf '%-6s %-5s com.apple.Virtua\n' "$pid" "$((kib / 1024))M"
+  [[ $want != *" $pid "* ]] || printf 'com.apple.Virtualization.VirtualMachine [%s]: 64-bit    Footprint: %s B (16384 bytes per page)\n\nAuxiliary data:\n    phys_footprint: %s B\n\n' "$pid" "$((kib * 1024))" "$((kib * 1024))"
 done
 exit 0
 EOF

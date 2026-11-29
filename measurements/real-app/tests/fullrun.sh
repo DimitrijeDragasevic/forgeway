@@ -57,7 +57,7 @@ SLICE=$S
 [[ $(slice_dirty) == 0 ]] || { echo "FAIL setup: the slice copy is not clean"; exit 1; }
 
 mkdir "$WORK/bin"
-for t in limactl caffeinate pmset vm_stat sleep lsof ps top perl; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
+for t in limactl caffeinate pmset vm_stat sleep lsof ps footprint perl; do ln -s "$SRC/tests/fake-host.sh" "$WORK/bin/$t"; done
 
 # Profiles outside the slice: one that is accepted (a source archive and a dump, so the
 # list of folders the leak check skips is empty), and one for each profile refusal.
@@ -119,7 +119,7 @@ ok=$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/full"* &&
 result "$ok" "created: a VM that does not exist is created, set up and installed; the run is accepted and copied to results/sample/full"
 result "$([[ $(grep -c '^limactl disk create mf-real-app-data --size 60GiB ' "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
   "created: a data disk Lima does not list is created"
-result "$([[ $(grep -cE '^(lsof|ps|top) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/vm-census.txt ]] \
+result "$([[ $(grep -cE '^(lsof|ps|footprint) ' "$FAKE/calls.log") == 0 && ! -e $PRIVATE/vm-census.txt ]] \
   && ! grep -q 'census' "$S/results/sample/full/host.txt" && echo 1 || echo 0)" \
   "created: stage A takes no census of the host's virtual machines, and its host.txt holds none"
 result "$([[ $(grep -cE '^vm_stat|\.memory' "$FAKE/calls.log") == 0 && $(cat "$FAKE/state/vm-memory") == 8589934592 ]] \

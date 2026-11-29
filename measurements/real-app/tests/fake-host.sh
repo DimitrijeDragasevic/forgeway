@@ -1,6 +1,6 @@
 #!/bin/bash
 # Stand-ins for the host tools run.sh calls, for tests/fullrun.sh: limactl (with a fake
-# VM whose files live in a folder), pmset, vm_stat, caffeinate, sleep, and ps, lsof, top and
+# VM whose files live in a folder), pmset, vm_stat, caffeinate, sleep, and ps, lsof, footprint and
 # perl's clock for stage B's census of the host's virtual machines (../lib/vm-census.sh, which
 # also reads limactl list). tests/fullrun.sh links
 # this file under each tool's name; it acts by the name it was called as. A VM command
@@ -208,7 +208,7 @@ case $me in
     n=$(($(cat "$st/ps-calls" 2>/dev/null || echo 0) + 1)); echo "$n" > "$st/ps-calls"
     vmx=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
     echo "    1 Fri Nov 13 09:00:00 2026      1:02.03   1024 /sbin/launchd"
-    # Each VM's resident memory is 600 MiB, three times its footprint (top, below), as macOS
+    # Each VM's resident memory is 600 MiB, three times its footprint (below), as macOS
     # counts a page once per mapping.
     for p in $(vm_pids); do
       cpu=0
@@ -216,16 +216,16 @@ case $me in
       printf '%5d Fri Nov 13 15:51:%02d 2026 %d:%02d.00 %6d %s\n' "$p" "$((p % 60))" "$((cpu / 60))" "$((cpu % 60))" 614400 "$vmx"
     done
     exit 0 ;;
-  top)
-    # The census's top -l 1 -stats pid,mem,command -pid P...: of the VMs ps lists now, those
-    # asked for, each with a footprint of 200M and the VM process's name cut short, as top
-    # shows them.
-    [[ "$1 $2 $3 $4" == "-l 1 -stats pid,mem,command" ]] || { echo "fake-host: top $* is not handled" >&2; exit 97; }
-    shift 4; want=' '
-    while (($# >= 2)) && [[ $1 == -pid ]]; do want+="$2 "; shift 2; done
-    (($# == 0)) || { echo "fake-host: top $* is not handled" >&2; exit 97; }
-    printf 'Processes: 700 total\n\nPID    MEM   COMMAND\n'
-    for p in $(vm_pids); do [[ $want != *" $p "* ]] || printf '%-6s 200M  com.apple.Virtua\n' "$p"; done
+  footprint)
+    # The census's footprint -f bytes --noCategories -p P...: of the VMs ps lists now, a block
+    # for each one asked for, as footprint prints it, with a footprint of 200 MiB in bytes.
+    [[ "$1 $2 $3" == "-f bytes --noCategories" ]] || { echo "fake-host: footprint $* is not handled" >&2; exit 97; }
+    shift 3; want=' '
+    while (($# >= 2)) && [[ $1 == -p ]]; do want+="$2 "; shift 2; done
+    (($# == 0)) || { echo "fake-host: footprint $* is not handled" >&2; exit 97; }
+    for p in $(vm_pids); do
+      [[ $want != *" $p "* ]] || printf 'com.apple.Virtualization.VirtualMachine [%s]: 64-bit    Footprint: 209715200 B (16384 bytes per page)\n\nAuxiliary data:\n    phys_footprint: 209715200 B\n\n' "$p"
+    done
     exit 0 ;;
   limactl) ;;
   *) echo "fake-host: $me is not handled" >&2; exit 97 ;;

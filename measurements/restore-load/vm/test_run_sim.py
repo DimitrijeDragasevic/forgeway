@@ -3,7 +3,7 @@
 run.sh runs under /bin/bash (3.2 on macOS) in a throwaway git repository that
 holds this directory's tracked files and, beside them, ../lib (the census of
 the host's virtual machines), with stand-ins first on PATH for limactl, ps,
-lsof, top, pmset, caffeinate, sleep, date, perl (the census's clock), sysctl
+lsof, footprint, top, pmset, caffeinate, sleep, date, perl (the census's clock), sysctl
 and journalctl, and with
 stand-ins for the scripts it runs in the VMs (setup.sh, versions.sh,
 measure.sh, load.py, summarize.py).
@@ -226,20 +226,7 @@ awk -v t="$t" -v d="$d" 'BEGIN { printf "%.3f\n", t + d }'
     # Samples as top prints them: the first (since boot) differs from the rest. -l 2 prints two; -l 0
     # (the series watcher) prints two, then one every 0.02 s until it is killed. The second comes
     # SIM_TOP_SECOND_S (default 0.02) after the first, and like the real top it exits at once on TERM.
-    # -l 1 -stats pid,mem,command -pid N...: the census's memory read. Each asked pid that the ps stand-in lists
-    # gets a MEM (its footprint) of a quarter of its resident memory there.
     "top": r'''#!/bin/bash
-if [[ "$1 $2 $3 $4" == "-l 1 -stats pid,mem,command" ]]; then
-  shift 4; want=" "
-  while [[ $# -ge 2 && $1 == -pid ]]; do want+="$2 "; shift 2; done
-  [[ $# == 0 ]] || { echo "stand-in top: unknown arguments $*" >&2; exit 1; }
-  printf 'Processes: 500 total\n\nPID    MEM   COMMAND\n'
-  "$(dirname "$0")/ps" -A -o pid= -o lstart= -o time= -o rss= -o comm= |
-  while read -r pid _ _ _ _ _ _ rss _; do
-    [[ $want != *" $pid "* ]] || printf '%-6s %-5s com.apple.Virtua\n' "$pid" "$((rss / 4096))M"
-  done
-  exit 0
-fi
 case "$*" in
   "-l 2 -n 0 -s 1") forever='' ;;
   "-l 0 -s 1 -n 0") forever=1 ;;
@@ -253,6 +240,19 @@ sample 50.0 50.0
 /bin/sleep "${SIM_TOP_SECOND_S:-0.02}" & s=$!; wait $s
 sample 15.0 85.0
 while [[ -n $forever ]]; do /bin/sleep 0.02 & s=$!; wait $s; sample 15.0 85.0; done
+''',
+    # The census's memory read, footprint -f bytes --noCategories -p N...: a block for each asked pid that the ps
+    # stand-in lists, as footprint prints it, with a footprint of a quarter of its resident memory there.
+    "footprint": r'''#!/bin/bash
+[[ "$1 $2 $3" == "-f bytes --noCategories" ]] || { echo "stand-in footprint: unknown arguments $*" >&2; exit 1; }
+shift 3; want=" "
+while [[ $# -ge 2 && $1 == -p ]]; do want+="$2 "; shift 2; done
+[[ $# == 0 ]] || { echo "stand-in footprint: unknown arguments $*" >&2; exit 1; }
+"$(dirname "$0")/ps" -A -o pid= -o lstart= -o time= -o rss= -o comm= |
+while read -r pid _ _ _ _ _ _ rss _; do
+  [[ $want != *" $pid "* ]] || printf 'com.apple.Virtualization.VirtualMachine [%s]: 64-bit    Footprint: %s B (16384 bytes per page)\n\nAuxiliary data:\n    phys_footprint: %s B\n\n' "$pid" "$((rss * 256))" "$((rss * 256))"
+done
+exit 0
 ''',
     "pmset": r'''#!/bin/bash
 case "$*" in
@@ -986,7 +986,7 @@ class Census(Sim):
         # machines: none is new, and none is another VM.
         self.assertIn("  new since the start (not an own VM): none\n", versions)
         self.assertNotIn("other VM 2", versions)
-        # The other VM's memory is its footprint from top (75 MiB), not its resident memory in ps (300 MiB).
+        # The other VM's memory is its footprint (75 MiB), not its resident memory in ps (300 MiB).
         self.assertRegex(versions, r"; other VM 1 [0-9.]+ core 75 MiB\n")
         self.assertNotIn("memory unread", versions)
         # The report names no process id, path or other machine, and no census sample is left behind.

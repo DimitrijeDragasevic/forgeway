@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Offline tests of vm-census.sh, on the host, with stand-ins for ps, lsof, top, limactl and the clock: no VM is read.
+# Offline tests of vm-census.sh, on the host, with stand-ins for ps, lsof, footprint, limactl and the clock: no VM is
+# read.
 #   bash measurements/lib/test-vm-census.sh
 # Each case takes samples of a made-up host and checks the reasons and the report: the pass case, each reject reason
 # (a VM that appeared, the other VMs over the limit, a failed sample), the limit's boundary, how the own VM is told
 # apart, a host with no VM at all, a VM that ends between the listing and the lsof read, the joining of a short last
 # interval, and that the report names no process, path, other instance or user, and with one own machine has no word
-# outside real-app's vocabulary (its stage B rejects a run for one). The memory figure is top's footprint,
-# never ps's rss, which the stand-in makes three times larger: in every case no figure exceeds a made-up VM's memory,
-# and top's units, malformed or missing values, a failed top and a pid list that changes before the top read are
-# checked. Then several own machines (one starting between or during samples, seen before it holds its disk, stopped
+# outside real-app's vocabulary (its stage B rejects a run for one). The memory figure is each VM's physical
+# footprint, never ps's rss, which the stand-in makes three times larger: in every case no figure exceeds a made-up
+# VM's memory, and a figure above 10 GiB, values that are not the VM's own, malformed, missing or 0 values, a failed
+# footprint and a pid list that changes before the footprint read are checked. Then several own machines (one starting between or during samples, seen before it holds its disk, stopped
 # before the end, far over the limit, one process holding two of their disks, all read with one lsof call), and the
 # refusal of a malformed own list. With one own machine, every check also compares the samples, reasons and report
 # with those of the helper at 24646ee, read from git, apart from the memory figures, and so does the refusal of a
@@ -37,36 +38,43 @@ while read -r pid start cpu _ kib; do
     "$(awk -v s="$cpu" 'BEGIN { printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$((kib * 3))" "$VMX"
 done < "$SIM/vms"
 EOF
-# top -l 1 -stats pid,mem,command -pid P...: a top sample, as the host's top prints it, of those pids that $SIM/vms
-# lists, in another order than the pids', each MEM its footprint in whole M (in K when not a whole MiB) and each
-# COMMAND the VM process's name cut short, as top shows it. A "pid text" line of $SIM/mem gives that pid's MEM as
-# written ("@none": no MEM at all), and a "pid name" line of $SIM/topname its COMMAND. Fails when $SIM/topfail exists.
-# Each call is logged to $SIM/top-calls. When $SIM/end-at-top names a pid, that VM ends just before the read (after
-# the census listed it). Any other call: the real top.
-cat > "$W/bin/top" <<'EOF'
+# footprint -f bytes --noCategories -p P...: as the host's footprint prints it (seen on macOS 26), a block for each of
+# those pids that $SIM/vms lists, in another order than the pids', headed by the VM process's name and the pid, its
+# phys_footprint the footprint in bytes, then a summary when there is more than one block; each pid it does not find
+# on stderr, and exit 66 when it finds none. A "pid text" line of $SIM/mem gives that pid's phys_footprint value as
+# written ("@none": no such line), and a "pid name" line of $SIM/fpname its process name. When $SIM/fp-peak-first exists,
+# each block has its phys_footprint_peak (twice the footprint) first. Fails when $SIM/fpfail exists. Each call is logged to $SIM/fp-calls. When $SIM/end-at-fp
+# names a pid, that VM ends just before the read (after the census listed it). Any other call: fails.
+cat > "$W/bin/footprint" <<'EOF'
 #!/usr/bin/env bash
-[ "$1 $2 $3 $4" = "-l 1 -stats pid,mem,command" ] || exec /usr/bin/top "$@"
-echo "$*" >> "$SIM/top-calls"
-[ ! -e "$SIM/topfail" ] || exit 1
-if [ -e "$SIM/end-at-top" ]; then
-  p=$(cat "$SIM/end-at-top"); rm "$SIM/end-at-top"; awk -v p="$p" '$1 != p' "$SIM/vms" > "$SIM/x"; mv "$SIM/x" "$SIM/vms"
+[ "$1 $2 $3" = "-f bytes --noCategories" ] || { echo "footprint stand-in: unexpected $*" >&2; exit 2; }
+echo "$*" >> "$SIM/fp-calls"
+[ ! -e "$SIM/fpfail" ] || exit 1
+if [ -e "$SIM/end-at-fp" ]; then
+  p=$(cat "$SIM/end-at-fp"); rm "$SIM/end-at-fp"; awk -v p="$p" '$1 != p' "$SIM/vms" > "$SIM/x"; mv "$SIM/x" "$SIM/vms"
 fi
-shift 4; want=" "
+shift 3; want=" "
 while [ $# -gt 0 ]; do
-  { [ "$1" = -pid ] && [ $# -ge 2 ]; } || { echo "top stand-in: unexpected $*" >&2; exit 2; }
+  { [ "$1" = -p ] && [ $# -ge 2 ]; } || { echo "footprint stand-in: unexpected $*" >&2; exit 2; }
   want+="$2 "; shift 2
 done
-echo "Processes: 700 total, 2 running, 698 sleeping, 4000 threads"
-echo "PhysMem: 30G used (4000M wired, 2000M compressor), 6000M unused."
-echo
-echo "PID    MEM   COMMAND"
+bar=======================================================================
+n=0
 while read -r pid _ _ _ kib; do
   [[ $want == *" $pid "* ]] || continue
+  want=${want/ $pid / }; n=$((n + 1))
   mem=$(awk -v p="$pid" '$1 == p { $1 = ""; sub(/^ /, ""); print; exit }' "$SIM/mem" 2>/dev/null)
-  if [ "$mem" = @none ]; then mem=; elif [ -z "$mem" ] && [ $((kib % 1024)) = 0 ]; then mem=$((kib / 1024))M; elif [ -z "$mem" ]; then mem=${kib}K; fi
-  cmd=$(awk -v p="$pid" '$1 == p { print $2; exit }' "$SIM/topname" 2>/dev/null)
-  printf '%-6s %-5s %s\n' "$pid" "$mem" "${cmd:-com.apple.Virtua}"
+  name=$(awk -v p="$pid" '$1 == p { print $2; exit }' "$SIM/fpname" 2>/dev/null)
+  printf '%s\n%s [%s]: 64-bit    Footprint: %s B (16384 bytes per page)\n%s\n\nAuxiliary data:\n' \
+    "$bar" "${name:-com.apple.Virtualization.VirtualMachine}" "$pid" "$((kib * 1000))" "$bar"
+  [ ! -e "$SIM/fp-peak-first" ] || echo "    phys_footprint_peak: $((kib * 2048)) B"
+  if [ "$mem" != @none ]; then echo "    phys_footprint: ${mem:-$((kib * 1024)) B}"; fi
+  [ -e "$SIM/fp-peak-first" ] || echo "    phys_footprint_peak: $((kib * 2048)) B"
+  echo
 done < <(tail -r "$SIM/vms")
+[ "$n" -lt 2 ] || printf '%s\nSummary Footprint: 1 B\n%s\n' "$bar" "$bar"
+for p in $want; do echo "footprint: Unable to find pid for process matching '$p'" >&2; done
+[ "$n" -gt 0 ] || { echo "footprint: Unable to find any processes matching the supplied process names or pids (try as root?)" >&2; exit 66; }
 EOF
 # lsof -t FILE: the pids that hold FILE open by the "pid file" lines of $SIM/open; like lsof, exit 1 when none does. A
 # FILE is matched as lsof matches it, by the file it names, so any spelling of the same path is the same file.
@@ -149,7 +157,7 @@ export VMX=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCSer
 fails=0 same=0
 # The helper before own machine lists (24646ee): with one own machine, the current one must give its output byte for
 # byte, apart from the memory figures (each sample's memory field, the report's "N MiB" or "memory unread", its line
-# naming the figure and its count of unread ones), which since then are the footprint top reports, not ps's rss. A
+# naming the figure and its count of unread ones), which since then are each VM's physical footprint, not ps's rss. A
 # change meant to alter that output moves this reference to the commit that made it.
 OLD=$W/vm-census-24646ee.sh
 if ! git -C "$(dirname "$CENSUS")" show 24646ee:measurements/lib/vm-census.sh > "$OLD" 2>/dev/null; then
@@ -162,7 +170,7 @@ fi
 # match on the directory without its "/" would take it; 702 and 703 hold files elsewhere. Each VM has 4 GiB of memory,
 # and its footprint is the last field of its $SIM/vms line (the own VM's 4 GiB, the others' 300, 1800 and 200 MiB).
 fresh() {
-  OWNS=mf-x
+  OWNS=mf-x VM_MIB=4096
   rm -rf "$SIM"; mkdir -p "$SIM"; echo 1800000000 > "$SIM/clock"; : > "$W/samples"; : > "$W/samples.old"
   printf '%s\n' "mf-x|Running|$D/.lima/mf-x" "mf-x2|Running|$D/.lima/mf-x2" "privatebox|Running|$D/.colima/_lima/privatebox" > "$SIM/lima"
   : > "$SIM/vms"; vm 500 1799990000 4 4194304; vm 701 1799200000 "$(share 0.2)" 307200; vm 702 1799000000 "$(share 0.3)" 1843200
@@ -213,9 +221,10 @@ check() { # description, wanted reasons, wanted report exit
   local got rc big; got=$(bash "$CENSUS" reasons "$OWNS" "$W/samples"); bash "$CENSUS" report "$OWNS" "$W/samples" > "$W/report"; rc=$?
   if [ "$got" = "$2" ] && [ "$rc" = "$3" ]; then echo "ok: $name: $1"
   else echo "FAILED: $name: $1: reasons \"$got\" exit $rc, wanted \"$2\" exit $3"; sed 's/^/    /' "$W/report"; fails=$((fails + 1)); fi
-  # in every case, no VM's reported memory exceeds the made-up VMs' 4 GiB, though ps's rss of the busiest is 12 GiB
-  big=$(grep -oE "[0-9]+ MiB" "$W/report" | awk '$1 > 4096' | head -n 1)
-  [ -z "$big" ] || { echo "FAILED: $name: the report gives $big, more than a made-up VM's 4 GiB"; fails=$((fails + 1)); }
+  # in every case, no VM's reported memory exceeds the made-up VMs' memory ($VM_MIB), though ps's rss of each is
+  # three times its footprint
+  big=$(grep -oE "[0-9]+ MiB" "$W/report" | awk -v m="$VM_MIB" '$1 > m' | head -n 1)
+  [ -z "$big" ] || { echo "FAILED: $name: the report gives $big, more than a made-up VM's $VM_MIB MiB"; fails=$((fails + 1)); }
   # real-app's stage B writes the report of its one machine into its host.txt, and a word outside its vocabulary
   # rejects the run
   [[ $OWNS == *,* ]] || "$VOCAB" files "$W/report" > /dev/null 2> "$W/vocab" ||
@@ -289,7 +298,7 @@ echo "500 1800000025 4 4194304" > "$SIM/start-at-lsof"; sample; tick 30; sample
 check "the own VM started between the listing and the lsof read" "" 0
 expect '[ "$(grep -c "^census .* ok$" $W/samples)" = 3 ] && [ "$(grep -c "^vm 500 .* own$" $W/samples)" = 2 ]'
 # the footprint is read once per sample, after the sample stands, not once per read of a sample taken again
-expect '[ "$(grep -c . $SIM/top-calls)" = 3 ]'
+expect '[ "$(grep -c . $SIM/fp-calls)" = 3 ]'
 # a symlinked LIMA_HOME: Lima reports the machine's directory resolved, the census is given it through the link
 name=lima-home-symlinked; fresh; mkdir -p "$W/real/.lima/mf-x"; ln -sfn "$W/real" "$W/link"
 sed -i '' "s#^mf-x|Running|.*#mf-x|Running|$(cd -P "$W/real/.lima/mf-x" && pwd -P)#" "$SIM/lima"
@@ -304,7 +313,7 @@ expect '[ "$(grep -c "^  other VM 2 ended between [0-9:]* and [0-9:]*; its load 
 # no VM process at all, the own machine stopped: every sample stands, and nothing ran beside it
 name=no-vm-at-all; fresh; : > "$SIM/vms"; : > "$SIM/open"; state Stopped; sample; tick 30; sample
 check "no VM process at all" "" 0
-expect 'grep -q "^  at the start: none$" $W/report && ! grep -q "^vm " $W/samples && [ ! -e $SIM/top-calls ]'
+expect 'grep -q "^  at the start: none$" $W/report && ! grep -q "^vm " $W/samples && [ ! -e $SIM/fp-calls ]'
 # no VM process while the own machine is Running: its process is missing, the sample fails
 name=no-vm-own-running; fresh; : > "$SIM/vms"; : > "$SIM/open"; sample; tick 30; sample
 check "no VM process, the own machine Running" "census-failed" 1
@@ -351,43 +360,46 @@ name=min-interval-judged; fresh; sample; tick 30; sample
 rate 701 "$(share 1)"; rate 702 "$(share 1)"; rate 703 "$(share 1)"; tick 10; sample
 check "10 s at 3 times the limit" "other-vm-cpu" 1
 
-# Memory. The figure is each VM's footprint as top reports it, never ps's rss: here ps gives the own VM of 4 GiB 12 GiB
-# (as on the host, where stage B's VM of 12 GiB read 39,333 MiB), and the report gives its footprint, 4096 MiB.
+# Memory. The figure is each VM's physical footprint as footprint reads it, never ps's rss: here ps gives the own VM of
+# 4 GiB 12 GiB (as on the host, where stage B's VM of 12 GiB read 39,333 MiB), and the report gives its footprint,
+# 4096 MiB.
 name=memory-is-footprint; fresh; sample; tick 30; sample
-check "the memory figure is top's footprint, not ps's rss" "" 0
+check "the memory figure is the physical footprint, not ps's rss" "" 0
 expect '[ "$(ps -A -o pid= -o lstart= -o time= -o rss= -o comm= | awk "\$1 == 500 { print \$8 }")" = 12582912 ]'
 expect '[ "$(grep -c "^vm 500 [0-9]* [0-9-]* [0-9:]* [0-9.]* 4194304 own$" $W/samples)" = 2 ] && grep -q "; mf-x 4.000 core 4096 MiB$" $W/report'
-expect 'grep -q "^  per interval: core = CPU seconds per second, memory = own memory of the VM process (MEM in top) in MiB at the interval end$" $W/report'
-# one top call per sample, for exactly the listed VM pids (not launchd, which ps also lists)
-expect '[ "$(sort -u $SIM/top-calls)" = "-l 1 -stats pid,mem,command -pid 500 -pid 701 -pid 702 -pid 703" ] && [ "$(grep -c . $SIM/top-calls)" = 2 ]'
-# top's units: B, K, M and G, whole or with a fraction, with or without its change mark (+ or -)
-name=memory-units; fresh; printf '%s\n' "500 4G" "701 307200K" "702 1800M+" "703 209715200B" > "$SIM/mem"; sample; tick 30; sample
-check "footprints given in G, K, M with a change mark, and B" "" 0
+expect 'grep -q "^  per interval: core = CPU seconds per second, memory = own memory of the VM process in MiB at the interval end$" $W/report'
+# one footprint call per sample, for exactly the listed VM pids (not launchd, which ps also lists)
+expect '[ "$(sort -u $SIM/fp-calls)" = "-f bytes --noCategories -p 500 -p 701 -p 702 -p 703" ] && [ "$(grep -c . $SIM/fp-calls)" = 2 ]'
+# above 10 GiB the figure keeps its MiB (top would give whole G there, 12G or 13G): 12 GiB, 345 MiB and 678 bytes
+name=memory-above-10-gib; fresh; VM_MIB=16384; echo "500 13246661286 B" > "$SIM/mem"; sample; tick 30; sample
+check "a footprint above 10 GiB" "" 0
+expect '[ "$(grep -c "^vm 500 .* 12936193 own$" $W/samples)" = 2 ] && grep -q "; mf-x 4.000 core 12633 MiB$" $W/report'
+# only a VM's phys_footprint line counts, not its peak, printed first here
+name=memory-not-the-peak; fresh; touch "$SIM/fp-peak-first"; sample; tick 30; sample
+check "the peak printed before the footprint is not taken" "" 0
 expect 'grep -q "other VM 1 [0-9.]* core 1800 MiB; other VM 2 [0-9.]* core 200 MiB; other VM 3 [0-9.]* core 300 MiB; mf-x 4.000 core 4096 MiB$" $W/report'
-name=memory-units-fraction; fresh; printf '%s\n' "500 3.5G-" "702 1.25G" > "$SIM/mem"; sample; tick 30; sample
-check "footprints given in G with a fraction" "" 0
-expect 'grep -q "other VM 1 [0-9.]* core 1280 MiB; .*; mf-x 4.000 core 3584 MiB$" $W/report'
-# a malformed or missing value is a reading that failed: "-" in the sample, "memory unread" in the report, never 0;
-# the CPU figures and the verdict stand
-name=memory-malformed; fresh; printf '%s\n' "500 12Q" "701 1,5G" "702 @none" "703 M" > "$SIM/mem"; sample; tick 30
-printf '%s\n' "500 -3M" "701 4096" "702 1.2.3G" "703 G" > "$SIM/mem"; sample
-check "malformed or missing footprints" "" 0
+# a malformed or missing value, 0 bytes or so few that they round to 0 KiB (100 B) is a reading that failed: "-" in
+# the sample, "memory unread" in the report, never 0; the CPU figures and the verdict stand
+name=memory-malformed; fresh; printf '%s\n' "500 12 KB" "701 1,5 B" "702 @none" "703 B" > "$SIM/mem"; sample; tick 30
+printf '%s\n' "500 100 B" "701 4096" "702 0 B" "703 -3 B" > "$SIM/mem"; sample
+check "malformed, missing or 0 footprints" "" 0
 expect '[ "$(grep -cE "^vm [0-9]+ .* - (own|other)$" $W/samples)" = 8 ] && ! grep -q " 0 MiB" $W/report'
+expect '[ "$(grep -c "^vm 702 .* - other$" $W/samples)" = 2 ]'
 expect 'grep -q "others together $(share 0.7 | cut -c1-5) core; other VM 1 [0-9.]* core memory unread; .*; mf-x 4.000 core memory unread$" $W/report'
-expect 'grep -q "^  memory unread in 8 VM samples: top reported no value for them$" $W/report'
-# top failed: every VM of that sample unread, the sample itself stands
-name=memory-top-failed; fresh; sample; tick 30; touch "$SIM/topfail"; sample
-check "top failed in one sample" "" 0
+expect 'grep -q "^  memory unread in 8 VM samples: no value was read for them$" $W/report'
+# footprint failed: every VM of that sample unread, the sample itself stands
+name=memory-footprint-failed; fresh; sample; tick 30; touch "$SIM/fpfail"; sample
+check "footprint failed in one sample" "" 0
 expect '[ "$(grep -c "^census .* ok$" $W/samples)" = 2 ] && [ "$(grep -cE "^vm [0-9]+ .* - (own|other)$" $W/samples)" = 4 ]'
-expect 'grep -q "^  memory unread in 4 VM samples: top reported no value for them$" $W/report && grep -q "; mf-x 4.000 core memory unread$" $W/report'
-# the pid list changes between ps and top: a VM that ended after the listing has no row in top, so its memory is
-# unread in that sample, and it is reported ended as before; a pid that another process took since the listing is
-# not a VM in top, so its memory is unread too
-name=memory-vm-ended-before-top; fresh; sample; tick 30; echo 703 > "$SIM/end-at-top"; sample; tick 30; sample
-check "another VM ended between the listing and the top read" "" 0
+expect 'grep -q "^  memory unread in 4 VM samples: no value was read for them$" $W/report && grep -q "; mf-x 4.000 core memory unread$" $W/report'
+# the pid list changes between ps and footprint: a VM that ended after the listing has no block, so its memory is
+# unread in that sample, and it is reported ended as before; a pid that another process took since the listing has a
+# block that is not a VM's, so its memory is unread too
+name=memory-vm-ended-before-footprint; fresh; sample; tick 30; echo 703 > "$SIM/end-at-fp"; sample; tick 30; sample
+check "another VM ended between the listing and the footprint read" "" 0
 expect 'grep -q "^vm 703 .* - other$" $W/samples && grep -q "other VM 2 [0-9.]* core memory unread;" $W/report && grep -q "^  other VM 2 ended between " $W/report'
-name=memory-pid-taken-before-top; fresh; echo "702 launchd" > "$SIM/topname"; sample; tick 30; sample
-check "a VM's pid shown by top for a process that is not a VM" "" 0
+name=memory-pid-taken-before-footprint; fresh; echo "702 launchd" > "$SIM/fpname"; sample; tick 30; sample
+check "a VM's pid read by footprint for a process that is not a VM" "" 0
 expect '[ "$(grep -c "^vm 702 .* - other$" $W/samples)" = 2 ] && [ "$(grep -c "^vm 701 .* 307200 other$" $W/samples)" = 2 ]'
 
 # usage: the own VM must be a measurement machine
@@ -499,4 +511,31 @@ if [ -n "$OLD" ]; then
 fi
 
 if [ -n "$OLD" ]; then echo "ok: single-machine: samples, reasons and report as at 24646ee, byte for byte, in $same cases"; fi
+
+# No slice test reaches the host's footprint (it would read real processes): every file under measurements/ that stands
+# in for the census's ps also stands in for its footprint. fp_unstubbed DIR prints each such file of DIR that does not,
+# and a line if fewer than 7 stand in for ps (the 7 harnesses: this file, browser-animation, fork-filesystems,
+# real-app's fake host, replay-concurrency, restore-load and restore-network), so a scan that finds nothing fails.
+fp_unstubbed() {
+  local n=0 f
+  while IFS= read -r f; do
+    n=$((n + 1)); LC_ALL=C grep -q -e '-f bytes --noCategories' "$f" || echo "${f#"$1"/}"
+  done < <(LC_ALL=C grep -rlE -e '-o rss= -o comm=' -e '"-o", "rss="' --exclude-dir=results "$1" | LC_ALL=C grep -v '/lib/vm-census\.sh$' | sort)
+  [ "$n" -ge 7 ] || echo "only $n files stand in for the census's ps"
+}
+name=no-host-footprint; M=$(cd "$(dirname "$CENSUS")/.." && pwd)
+got=$(fp_unstubbed "$M")
+if [ -z "$got" ]; then echo "ok: $name: every harness that stands in for the census's ps stands in for its footprint"
+else echo "FAILED: $name: no footprint stand-in in: $got"; fails=$((fails + 1)); fi
+# the guard catches a harness without its stand-in: a copy of the harnesses, replay-concurrency's footprint removed
+name=no-host-footprint-caught; mkdir -p "$W/guard"
+while IFS= read -r f; do mkdir -p "$W/guard/$(dirname "$f")"; cp "$M/$f" "$W/guard/$f"; done < <(cd "$M" && LC_ALL=C grep -rlE -e '-o rss= -o comm=' -e '"-o", "rss="' --exclude-dir=results .)
+sed -i '' 's/-f bytes --noCategories/-f bytes/' "$W/guard/replay-concurrency/test/exits.sh"
+got=$(fp_unstubbed "$W/guard")
+if [ "$got" = "replay-concurrency/test/exits.sh" ]; then echo "ok: $name: a harness without its footprint stand-in is found"
+else echo "FAILED: $name: the guard gave \"$got\" for a copy without replay-concurrency's stand-in"; fails=$((fails + 1)); fi
+rm -f "$W/guard/browser-animation/test/run-sim.sh" "$W/guard/fork-filesystems/test/exits.sh"
+got=$(fp_unstubbed "$W/guard")
+if [[ $got == *"only 5 files stand in for the census's ps"* ]]; then echo "ok: $name: a scan that finds fewer than 7 harnesses fails"
+else echo "FAILED: $name: the guard gave \"$got\" for 5 harnesses"; fails=$((fails + 1)); fi
 echo "failures: $fails"; exit $((fails > 0))

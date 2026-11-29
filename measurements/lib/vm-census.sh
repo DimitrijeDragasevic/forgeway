@@ -13,7 +13,7 @@
 # the slice starts any of its machines. A sample holds process ids, so FILE stays out of results/; the report names no
 # process, path, instance other than the own ones, or user.
 #
-# It reads only: ps, lsof, top and `limactl list`. It installs nothing and never signals or changes a process.
+# It reads only: ps, lsof, footprint and `limactl list`. It installs nothing and never signals or changes a process.
 set -euo pipefail
 
 # The limit for the VMs other than the slice's own, together: their CPU time over an interval between samples, divided
@@ -132,21 +132,22 @@ sample() {
   done
   echo "census $t $stamp ok"
   [ -n "$procs" ] || return 0
-  # The memory figure: each listed VM process's physical footprint, top's MEM (its own memory, compressed pages
-  # included, mapped file pages left out), from one top call for the listed pids. ps's rss is no measure of a VM:
-  # macOS counts every resident page once per mapping, file pages included, so it can exceed the VM's memory and the
-  # host's. top lists only those of the pids that still run, so a VM that ended after the listing has no footprint, and
-  # one that started since is in neither. A row counts only for a VM process (top shows its name cut short), so a pid
-  # taken by another process since the listing has no footprint either. mems: "pid KiB" lines. A VM without one (top
-  # failed, or gave no row or no readable value for it) is written "-", never 0.
+  # The memory figure: each listed VM process's physical footprint (its own memory, compressed pages included, mapped
+  # file pages left out; top's MEM), in bytes, from one footprint call for the listed pids. ps's rss is no measure of
+  # a VM: macOS counts every resident page once per mapping, file pages included, so it can exceed the VM's memory and
+  # the host's. top is not used: it prints at most four digits, so from 10 GiB on it gives whole G. footprint prints a
+  # block for each pid that still runs and that it may read (the user's own processes), headed "NAME [PID]: ...", with
+  # a "phys_footprint: N B" line; it says on stderr which pids it could not find, and exits non-zero when it found
+  # none. So a VM that ended after the listing has no footprint, and one that started since is in neither. A block
+  # counts only for a VM process, so a pid taken by another process since the listing has no footprint either; in it,
+  # only the phys_footprint line counts (not phys_footprint_peak). mems: "pid KiB" lines. A VM without one (footprint
+  # failed, or gave no block, no readable value or one that rounds to 0 KiB for it) is written "-", never 0.
   pids=()
-  while read -r pid _; do pids+=(-pid "$pid"); done <<<"$procs"
-  mems=$(top -l 1 -stats pid,mem,command "${pids[@]}" 2>/dev/null | awk -v p="$VM_PROCESS" '
-    hdr && $1 ~ /^[0-9]+$/ && !($1 in done) && index(p, $3) == 1 && length($3) >= 12 && $2 ~ /^[0-9]+(\.[0-9]+)?[BKMGT][+-]?$/ {
-      v = $2; sub(/[+-]$/, "", v); u = substr(v, length(v)); v = substr(v, 1, length(v) - 1) + 0
-      f = (u == "B" ? 1 / 1024 : u == "K" ? 1 : u == "M" ? 1024 : u == "G" ? 1048576 : 1073741824)
-      done[$1] = 1; printf "%s %.0f\n", $1, v * f }
-    $1 == "PID" && $2 == "MEM" { hdr = 1 }') || mems=
+  while read -r pid _; do pids+=(-p "$pid"); done <<<"$procs"
+  mems=$(footprint -f bytes --noCategories "${pids[@]}" 2>/dev/null | awk -v p="$VM_PROCESS" '
+    match($0, / \[[0-9]+\]: /) && RSTART > 1 && $0 !~ /^ / { pid = substr($0, RSTART + 2, RLENGTH - 5); name = substr($0, 1, RSTART - 1); next }
+    name == p && !(pid in done) && NF == 3 && $1 == "phys_footprint:" && $2 ~ /^[0-9]+$/ && $3 == "B" {
+      done[pid] = 1; k = sprintf("%.0f", $2 / 1024); if (k + 0 > 0) print pid, k }') || mems=
   while read -r pid lstart_a lstart_b lstart_c lstart_d lstart_e cpu _; do
     lstart="$lstart_a $lstart_b $lstart_c $lstart_d $lstart_e"
     start=$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$lstart" '+%s %Y-%m-%d %H:%M:%S' 2>/dev/null) || failed "unreadable start time"
@@ -218,8 +219,8 @@ judge() { # mode vm file
       for (i = 1; i <= nn; i++) s = s ", " label[newvm[i]] " started " startstr[newvm[i]] ", first seen " when[first[newvm[i]]]
       sub(/^, /, "", s); print "  new since the start (not " (index(me, ",") ? "an" : "the") " own VM): " (s == "" ? "none" : s)
       if (ni) printf "  other VMs together: highest %.3f core (%s..%s), mean %.3f core over %.0f s\n", peak, hm(substr(when[ia[peaki]], 12)), hm(substr(when[ib[peaki]], 12)), (span > 0 ? sum / span : 0), span
-      print "  per interval: core = CPU seconds per second, memory = own memory of the VM process (MEM in top) in MiB at the interval end"
-      if (unread) printf "  memory unread in %d VM samples: top reported no value for them\n", unread
+      print "  per interval: core = CPU seconds per second, memory = own memory of the VM process in MiB at the interval end"
+      if (unread) printf "  memory unread in %d VM samples: no value was read for them\n", unread
       for (i = 1; i <= ni; i++) { p = ia[i]; q = ib[i]
         line = sprintf("    %s..%s %5.1f s: others together %.3f core%s", substr(when[p], 12), substr(when[q], 12), t[q] - t[p], others[i], (others[i] > limit + 0 ? " (over the limit)" : ""))
         for (j = 1; j <= no; j++) { k = ord[j]; if (has[i, k]) line = line sprintf("; %s %.3f core %s", label[k], c[i, k], mib(q, k)) }
