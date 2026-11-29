@@ -8,6 +8,23 @@
 "use strict";
 const fs = require("node:fs");
 const crypto = require("node:crypto");
+// What the page held when the session failed, in counts and words of the harness only,
+// never the page's text or the browser's log: printed to stderr, which goes to the run's
+// private folder.
+const seen = { where: "launch", goto_status: null, crashed: false, page_errors: 0, console_errors: 0, requests_failed: 0,
+  shm_failures: 0 };
+// Playwright's log of the browser ("pw:browser") is read only to count the browser's
+// failures to make its shared memory, Chromium's message when its TMPDIR is not one it
+// can write (its page then crashes); its lines are neither printed nor kept.
+process.env.DEBUG = "pw:browser*";
+const SHM_FAILED = /Creating shared memory in .* failed/;
+const stderrWrite = process.stderr.write.bind(process.stderr);
+process.stderr.write = (chunk, ...rest) => {
+  const text = String(chunk);
+  if (!/pw:browser/.test(text)) return stderrWrite(chunk, ...rest);
+  for (const l of text.split("\n")) if (SHM_FAILED.test(l)) seen.shm_failures++;
+  return true;
+};
 const { chromium } = require("/opt/mf-tools/node_modules/playwright");
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -35,20 +52,64 @@ function countItems(spec, body) {
   throw new Error("items needs json or regex");
 }
 
+let diagPage = null, diagBrowser = null, loginFields = [];
+function countFiles(dir) {
+  try {
+    let n = 0;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) n += e.isDirectory() ? countFiles(`${dir}/${e.name}`) : 1;
+    return n;
+  } catch { return null; }
+}
+async function diagnostic() {
+  const d = { ...seen };
+  try { d.browser_version = diagBrowser ? diagBrowser.version() : null; } catch { d.browser_version = null; }
+  d.font_files = countFiles("/usr/share/fonts");
+  try { const st = fs.statfsSync("/dev/shm"); d.dev_shm_free_mib = Math.floor(st.bavail * st.bsize / 1048576); } catch { d.dev_shm_free_mib = null; }
+  if (diagPage && !seen.crashed) {
+    try {
+      const u = new URL(diagPage.url());
+      d.url_scheme = u.protocol.replace(":", "");
+      d.on_login_path = u.pathname === sub(profile.session.login.browser.path);
+      Object.assign(d, await diagPage.evaluate((labels) => ({
+        ready_state: document.readyState,
+        labels: document.querySelectorAll("label").length,
+        inputs: document.querySelectorAll("input").length,
+        labels_matching: labels.map((l) => [...document.querySelectorAll("label")].filter((e) => e.textContent.trim() === l).length),
+        body_chars: document.body ? document.body.innerText.length : null,
+      }), loginFields));
+      d.fields_found = [];
+      for (const l of loginFields) d.fields_found.push(await diagPage.getByLabel(l, { exact: true }).count());
+    } catch { d.read_failed = true; }
+  }
+  return d;
+}
+
 (async () => {
   const browser = await chromium.launch({ headless: true });
+  diagBrowser = browser;
   const context = await browser.newContext({ baseURL });
   const page = await context.newPage();
+  diagPage = page;
+  page.on("crash", () => { seen.crashed = true; });
+  page.on("pageerror", () => { seen.page_errors++; });
+  page.on("console", (m) => { if (m.type() === "error") seen.console_errors++; });
+  page.on("requestfailed", () => { seen.requests_failed++; });
   const out = [];
   const t = () => performance.now();
 
   const s = profile.session.login.browser;
+  loginFields = s.fields.map((f) => f.label);
   let t0 = t();
-  await page.goto(sub(s.path));
+  seen.where = "login_page";
+  const r0 = await page.goto(sub(s.path));
+  seen.goto_status = r0 ? r0.status() : 0;
+  seen.where = "login_fields";
   for (const f of s.fields) await page.getByLabel(f.label, { exact: true }).fill(sub(f.value));
+  seen.where = "login_submit";
   await page.getByRole("button", { name: s.submit, exact: true }).click();
   await page.waitForURL((u) => u.pathname === sub(s.wait_path), { timeout: 120000 });
   await page.waitForLoadState("networkidle", { timeout: 60000 }).catch(() => {});
+  seen.where = "steps";
   const loggedIn = (await context.cookies()).length > 0;
   out.push({ step: LETTERS[0], status: loggedIn ? 200 : 0, ms: +(t() - t0).toFixed(2), bytes: null, items: null, expect_status: 200, expect_items: null });
 
@@ -77,4 +138,8 @@ function countItems(spec, body) {
   }
   await browser.close();
   for (const r of out) console.log(JSON.stringify(r));
-})().catch((err) => { console.error(String(err && err.stack || err).split("\n")[0]); process.exit(1); });
+})().catch(async (err) => {
+  console.error(String(err && err.stack || err).split("\n")[0]);
+  console.error("diagnostic " + JSON.stringify(await diagnostic()));
+  process.exit(1);
+});

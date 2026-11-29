@@ -991,6 +991,17 @@ class StageDFlow(Fakes):
         self.assertTrue(st.server.stopped)
         st.pg.stop.assert_called()
 
+    def test_stage_d_node_gets_a_temporary_folder_of_its_own_user(self):
+        # node and its browsers run as the stage's own user (root on the VM), not through
+        # mf.as_app_user, so their TMPDIR must be that user's: a folder of another user, 0700,
+        # is one Chromium cannot make its shared memory in (stage A's browser defect).
+        self.run_stage()
+        self.assertTrue(self.node_calls)
+        self.assertEqual({cmd[0] for cmd, _ in self.node_calls}, {"node"})
+        for tmp in {e["TMPDIR"] for e in self.node_envs}:
+            st = os.stat(tmp)
+            self.assertEqual((st.st_uid, st.st_mode & 0o777), (os.getuid(), 0o700))
+
     def test_every_path_stage_d_cjs_is_given_is_in_the_bulk_folder(self):
         self.run_stage()
         self.assertEqual({c for _, c in self.node_calls}, {self.st.bulk})
