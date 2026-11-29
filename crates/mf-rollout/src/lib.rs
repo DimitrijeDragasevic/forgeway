@@ -6,6 +6,7 @@
 pub mod canary;
 pub mod error;
 pub mod finops_feedback;
+pub mod flagd;
 pub mod flaky_store;
 pub mod merge_queue;
 pub mod tia;
@@ -13,6 +14,7 @@ pub mod tia;
 pub use canary::*;
 pub use error::RolloutError;
 pub use finops_feedback::*;
+pub use flagd::*;
 pub use flaky_store::*;
 pub use merge_queue::*;
 pub use tia::*;

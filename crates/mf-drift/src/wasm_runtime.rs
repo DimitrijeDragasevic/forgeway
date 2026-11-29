@@ -1,22 +1,26 @@
 #![forbid(unsafe_code)]
-//! Pure-Rust, fuel-metered, memory-capped WebAssembly 1.0 check runtime and
-//! OCI Image Layout v1.0 extension packager/loader (`product-plan.md §3.7`).
+//! Fuel-metered, memory-capped `wasmtime` 49 + `wasmtime-wasi` Preview 1 check runtime
+//! and OCI Image Layout v1.0 extension packager/loader (`product-plan.md §3.7`).
 //!
 //! Guarantees 100% hermetic execution:
-//! - `#![forbid(unsafe_code)]` across the entire parser and stack-machine VM,
-//! - Rejects any module containing an Import Section (`section_id == 2`) or Start Section (`section_id == 8`),
-//! - Enforces `verify_wasm_extension_bytes(manifest, wasm_bytes)` SHA-256 + capability policy before instantiation,
-//! - Caps linear memory at [`MAX_WASM_MEMORY_PAGES`] (`16` pages = `1 MiB`),
-//! - Caps call-stack depth at [`MAX_WASM_CALL_DEPTH`] (`64`),
-//! - Meters every executed instruction against `max_fuel`, trapping with `DriftError::WasmTrap("fuel exhausted")`.
+//! - `#![forbid(unsafe_code)]` across the entire runtime and binary section verifier,
+//! - Enforces `verify_wasm_extension_bytes(manifest, wasm_bytes)` SHA-256 + capability policy before compilation,
+//! - Rejects any raw check module containing an Import Section (`section_id == 2`) or Start Section (`section_id == 8`),
+//! - Caps linear memory via `MemoryType` inspection + [`wasmtime::StoreLimitsBuilder`] (`MAX_WASM_MEMORY_PAGES` = `16` pages = `1 MiB`),
+//! - Caps Wasm execution stack at `256 KiB` (`Config::max_wasm_stack`),
+//! - Meters Cranelift-executed instructions via `Config::consume_fuel(true)` against `max_fuel`,
+//! - Provides `execute_wasi_check_module` for `wasm32-wasip1` modules over in-memory stdio pipes with zero host mounts, sockets, or env vars.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use mf_protocol::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use wasmtime::{Config, Engine, ExternType, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap};
+use wasmtime_wasi::p1::{self, WasiP1Ctx};
+use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
+use wasmtime_wasi::{I32Exit, WasiCtxBuilder};
 
 use crate::policy::{verify_wasm_extension_bytes, WasmExtensionManifest, WASM_MAGIC_BYTES};
 use crate::DriftError;
@@ -27,14 +31,17 @@ pub const WASM_VERSION_1_BYTES: [u8; 4] = [0x01, 0x00, 0x00, 0x00];
 /// WebAssembly page size in bytes (`64 KiB`).
 pub const WASM_PAGE_BYTES: usize = 65_536;
 
-/// Maximum permitted linear memory pages per check instance (`16` pages = `1 MiB`).
+/// Maximum permitted linear memory pages per hermetic zero-import check instance (`16` pages = `1 MiB`).
 pub const MAX_WASM_MEMORY_PAGES: u32 = 16;
 
-/// Maximum permitted Wasm call-stack depth.
+/// Maximum permitted linear memory pages per WASI Preview 1 check instance (`64` pages = `4 MiB`).
+pub const MAX_WASI_MEMORY_PAGES: u32 = 64;
+
+/// Maximum permitted Wasm call-stack depth constant retained for compatibility.
 pub const MAX_WASM_CALL_DEPTH: usize = 64;
 
-/// Maximum local variables permitted per Wasm function body.
-const MAX_LOCALS_PER_FUNC: usize = 1024;
+/// Maximum Wasm execution stack size in bytes (`256 KiB`).
+pub const MAX_WASM_STACK_BYTES: usize = 256 * 1024;
 
 /// Default byte offset in linear memory where `json_input` is placed when `alloc` is not exported.
 pub const DEFAULT_WASM_INPUT_OFFSET: usize = 1024;
@@ -42,14 +49,21 @@ pub const DEFAULT_WASM_INPUT_OFFSET: usize = 1024;
 /// Recommended default fuel budget for policy check invocations (`250_000` instructions).
 pub const DEFAULT_WASM_MAX_FUEL: u64 = 250_000;
 
-const OCI_IMAGE_LAYOUT_VERSION: &str = "1.0.0";
-const OCI_INDEX_MEDIA_TYPE: &str = "application/vnd.oci.image.index.v1+json";
-const OCI_MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
-const OCI_WASM_CONFIG_MEDIA_TYPE: &str = "application/vnd.makefast.wasm.config.v1+json";
-const OCI_WASM_LAYER_MEDIA_TYPE: &str = "application/vnd.wasm.content.layer.v1+wasm";
-const OCI_WASM_ARTIFACT_TYPE: &str = "application/vnd.makefast.wasm.check.v1";
+/// Maximum bytes captured from WASI `stdout` / `stderr` memory pipes (`256 KiB`).
+const MAX_WASI_STDIO_BYTES: usize = 256 * 1024;
 
-/// Deterministic execution result returned by [`execute_wasm_check`].
+/// Internal synthetic export name injected after digest verification only when a module
+/// declares a linear memory in Section 5 without exporting it in Section 7.
+const INTERNAL_MEMORY_EXPORT_NAME: &str = "__makefast_internal_memory";
+
+pub(crate) const OCI_IMAGE_LAYOUT_VERSION: &str = "1.0.0";
+pub(crate) const OCI_INDEX_MEDIA_TYPE: &str = "application/vnd.oci.image.index.v1+json";
+pub(crate) const OCI_MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
+pub(crate) const OCI_WASM_CONFIG_MEDIA_TYPE: &str = "application/vnd.makefast.wasm.config.v1+json";
+pub(crate) const OCI_WASM_LAYER_MEDIA_TYPE: &str = "application/vnd.wasm.content.layer.v1+wasm";
+pub(crate) const OCI_WASM_ARTIFACT_TYPE: &str = "application/vnd.makefast.wasm.check.v1";
+
+/// Deterministic execution result returned by [`execute_wasm_check`] and [`execute_wasi_check_module`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WasmCheckOutcome {
     pub extension_name: String,
@@ -67,182 +81,12 @@ pub struct OciWasmBundleMetadata {
     pub wasm_layer_digest: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValType {
-    I32,
-    I64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WasmVal {
-    I32(i32),
-    I64(i64),
-}
-
-impl WasmVal {
-    fn default_for(ty: ValType) -> Self {
-        match ty {
-            ValType::I32 => Self::I32(0),
-            ValType::I64 => Self::I64(0),
-        }
-    }
-
-    fn as_i32(self) -> Result<i32, DriftError> {
-        match self {
-            Self::I32(v) => Ok(v),
-            Self::I64(_) => Err(DriftError::WasmTrap(
-                "type mismatch: expected i32 on operand stack, found i64".to_string(),
-            )),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct FuncType {
-    params: Vec<ValType>,
-    results: Vec<ValType>,
-}
-
-#[derive(Debug, Clone)]
-struct GlobalDef {
-    val_type: ValType,
-    mutable: bool,
-    init: WasmVal,
-}
-
-#[derive(Debug, Clone)]
-enum ExportKind {
-    Func(u32),
-    Table,
-    Memory,
-    Global,
-}
-
-#[derive(Debug, Clone)]
-struct DataSegment {
-    offset: u32,
-    bytes: Vec<u8>,
-}
-
-#[derive(Debug, Clone)]
-enum Instr {
-    Unreachable,
-    Nop,
-    Block {
-        end_after_pc: usize,
-        arity: usize,
-    },
-    Loop {
-        arity: usize,
-    },
-    If {
-        else_pc: Option<usize>,
-        end_after_pc: usize,
-        arity: usize,
-    },
-    Else {
-        end_after_pc: usize,
-    },
-    End,
-    Br(u32),
-    BrIf(u32),
-    BrTable {
-        targets: Vec<u32>,
-        default_target: u32,
-    },
-    Return,
-    Call(u32),
-    Drop,
-    Select,
-    LocalGet(u32),
-    LocalSet(u32),
-    LocalTee(u32),
-    GlobalGet(u32),
-    GlobalSet(u32),
-    I32Load {
-        offset: u32,
-    },
-    I32Load8S {
-        offset: u32,
-    },
-    I32Load8U {
-        offset: u32,
-    },
-    I32Load16S {
-        offset: u32,
-    },
-    I32Load16U {
-        offset: u32,
-    },
-    I32Store {
-        offset: u32,
-    },
-    I32Store8 {
-        offset: u32,
-    },
-    I32Store16 {
-        offset: u32,
-    },
-    MemorySize,
-    MemoryGrow,
-    I32Const(i32),
-    I64Const(i64),
-    I32Eqz,
-    I32Eq,
-    I32Ne,
-    I32LtS,
-    I32LtU,
-    I32GtS,
-    I32GtU,
-    I32LeS,
-    I32LeU,
-    I32GeS,
-    I32GeU,
-    I32Clz,
-    I32Ctz,
-    I32Popcnt,
-    I32Add,
-    I32Sub,
-    I32Mul,
-    I32DivS,
-    I32DivU,
-    I32RemS,
-    I32RemU,
-    I32And,
-    I32Or,
-    I32Xor,
-    I32Shl,
-    I32ShrS,
-    I32ShrU,
-    I32Rotl,
-    I32Rotr,
-}
-
-#[derive(Debug, Clone)]
-struct DecodedFunction {
-    type_idx: u32,
-    local_types: Vec<ValType>,
-    instrs: Vec<Instr>,
-}
-
-#[derive(Debug, Clone)]
-struct DecodedModule {
-    types: Vec<FuncType>,
-    functions: Vec<DecodedFunction>,
-    initial_pages: u32,
-    max_pages: u32,
-    has_memory: bool,
-    globals: Vec<GlobalDef>,
-    exports: BTreeMap<String, ExportKind>,
-    data_segments: Vec<DataSegment>,
-}
-
 // ===========================================================================
-// Public Entrypoint: Hermetic Wasm Check Execution
+// Public Entrypoint 1: Hermetic Zero-Import Wasm Check Execution (wasmtime)
 // ===========================================================================
 
-/// Validates `manifest` + `wasm_bytes`, instantiates the module in a hermetic
-/// zero-import sandbox, writes `json_input` into linear memory, and invokes
+/// Validates `manifest` + `wasm_bytes`, compiles and instantiates the module via [`wasmtime`]
+/// in a zero-import sandbox, writes `json_input` into linear memory, and invokes
 /// exported `check(ptr: i32, len: i32) -> i32` under `max_fuel` instruction metering.
 ///
 /// Return code convention:
@@ -256,14 +100,75 @@ pub fn execute_wasm_check(
 ) -> Result<WasmCheckOutcome, DriftError> {
     verify_wasm_extension_bytes(manifest, wasm_bytes)?;
 
-    let module = parse_wasm_module(&manifest.name, wasm_bytes)?;
-    let mut vm = WasmInstance::instantiate(module, max_fuel)?;
+    let scan = inspect_wasm_sections(&manifest.name, wasm_bytes, false)?;
+
+    let instrumented_storage: Option<Vec<u8>> =
+        if scan.has_declared_memory && scan.exported_memory_name.is_none() {
+            Some(inject_internal_memory_export(wasm_bytes)?)
+        } else {
+            None
+        };
+    let module_bytes = instrumented_storage.as_deref().unwrap_or(wasm_bytes);
+
+    let engine = build_sandboxed_engine()?;
+    let module =
+        Module::new(&engine, module_bytes).map_err(|e| DriftError::WasmDecode(e.to_string()))?;
+
+    if module.imports().len() != 0 {
+        return Err(DriftError::WasmDecode(
+            "hermetic Wasm check module must not declare any imports".to_string(),
+        ));
+    }
+
+    for export in module.exports() {
+        if let ExternType::Memory(mem_ty) = export.ty() {
+            if mem_ty.minimum() > u64::from(MAX_WASM_MEMORY_PAGES) {
+                return Err(DriftError::WasmTrap(format!(
+                    "initial memory {} pages exceeds sandbox cap of {MAX_WASM_MEMORY_PAGES} pages",
+                    mem_ty.minimum()
+                )));
+            }
+            if let Some(max_p) = mem_ty.maximum() {
+                if max_p > u64::from(MAX_WASM_MEMORY_PAGES) {
+                    return Err(DriftError::WasmTrap(format!(
+                        "declared max memory {max_p} pages exceeds sandbox cap of {MAX_WASM_MEMORY_PAGES} pages"
+                    )));
+                }
+            }
+        }
+    }
+
+    let limits = StoreLimitsBuilder::new()
+        .memory_size((MAX_WASM_MEMORY_PAGES as usize) * WASM_PAGE_BYTES)
+        .memories(1)
+        .instances(1)
+        .build();
+
+    let mut store = Store::new(&engine, limits);
+    store.limiter(|lim| lim);
+    store
+        .set_fuel(max_fuel)
+        .map_err(|e| DriftError::WasmTrap(format!("failed to configure Wasm fuel budget: {e}")))?;
+
+    let linker: Linker<StoreLimits> = Linker::new(&engine);
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .map_err(map_wasmtime_error)?;
 
     let input_len = i32::try_from(json_input.len())
         .map_err(|_| DriftError::WasmTrap("json_input exceeds i32 length".to_string()))?;
 
-    let input_ptr: usize = if vm.has_exported_func("alloc") {
-        let raw_ptr = vm.invoke_export_i32("alloc", &[WasmVal::I32(input_len)])?;
+    let input_ptr: usize = if instance.get_func(&mut store, "alloc").is_some() {
+        let alloc_fn = instance
+            .get_typed_func::<i32, i32>(&mut store, "alloc")
+            .map_err(|e| {
+                DriftError::WasmDecode(format!(
+                    "exported `alloc` must have signature `(i32) -> i32`: {e}"
+                ))
+            })?;
+        let raw_ptr = alloc_fn
+            .call(&mut store, input_len)
+            .map_err(map_wasmtime_error)?;
         if raw_ptr < 0 {
             return Err(DriftError::WasmTrap(format!(
                 "exported `alloc` returned negative pointer {raw_ptr}"
@@ -274,19 +179,608 @@ pub fn execute_wasm_check(
         DEFAULT_WASM_INPUT_OFFSET
     };
 
-    vm.write_input_slice(input_ptr, json_input)?;
+    let mem_export_name = scan
+        .exported_memory_name
+        .as_deref()
+        .unwrap_or(INTERNAL_MEMORY_EXPORT_NAME);
+    let memory = instance
+        .get_memory(&mut store, mem_export_name)
+        .ok_or_else(|| {
+            DriftError::WasmTrap("module does not declare linear memory".to_string())
+        })?;
+
+    let end = input_ptr
+        .checked_add(json_input.len())
+        .ok_or_else(|| DriftError::WasmTrap("input slice offset overflow".to_string()))?;
+    let current_bytes = memory.data_size(&store);
+    if end > current_bytes {
+        let needed_pages = end.div_ceil(WASM_PAGE_BYTES) as u64;
+        if needed_pages > u64::from(MAX_WASM_MEMORY_PAGES) {
+            return Err(DriftError::WasmTrap(format!(
+                "input requires {needed_pages} memory pages, exceeding cap of {MAX_WASM_MEMORY_PAGES} pages"
+            )));
+        }
+        let current_pages = memory.size(&store);
+        let delta_pages = needed_pages.saturating_sub(current_pages);
+        memory.grow(&mut store, delta_pages).map_err(|_| {
+            DriftError::WasmTrap(format!(
+                "failed to grow linear memory to {needed_pages} pages for json_input"
+            ))
+        })?;
+    }
+
+    memory
+        .write(&mut store, input_ptr, json_input)
+        .map_err(|_| DriftError::WasmTrap("out of bounds memory access".to_string()))?;
 
     let ptr_i32 = i32::try_from(input_ptr)
         .map_err(|_| DriftError::WasmTrap("input pointer overflows i32".to_string()))?;
-    let return_code =
-        vm.invoke_export_i32("check", &[WasmVal::I32(ptr_i32), WasmVal::I32(input_len)])?;
+    let check_fn = instance
+        .get_typed_func::<(i32, i32), i32>(&mut store, "check")
+        .map_err(|e| {
+            DriftError::WasmDecode(format!(
+                "module missing valid exported `check(i32, i32) -> i32`: {e}"
+            ))
+        })?;
+
+    let return_code = check_fn
+        .call(&mut store, (ptr_i32, input_len))
+        .map_err(map_wasmtime_error)?;
+
+    let remaining_fuel = store.get_fuel().unwrap_or(0);
+    let fuel_consumed = max_fuel.saturating_sub(remaining_fuel);
 
     Ok(WasmCheckOutcome {
         extension_name: manifest.name.clone(),
         passed: return_code == 1,
         return_code,
-        fuel_consumed: vm.fuel_consumed,
+        fuel_consumed,
     })
+}
+
+// ===========================================================================
+// Public Entrypoint 2: WASI Preview 1 Sandboxed Check Runner (wasmtime-wasi)
+// ===========================================================================
+
+struct WasiCheckStoreState {
+    wasi: WasiP1Ctx,
+    limits: StoreLimits,
+}
+
+/// Validates `manifest` + `wasm_bytes` and executes a `wasm32-wasip1` check module
+/// inside `wasmtime` + `wasmtime_wasi::p1` with:
+/// - `MemoryInputPipe` feeding `json_input` to `stdin`,
+/// - `MemoryOutputPipe` capturing `stdout` and `stderr`,
+/// - ZERO preopened host directories, ZERO network sockets, and ZERO inherited host env vars,
+/// - `consume_fuel(true)` instruction metering and bounded linear memory (`MAX_WASI_MEMORY_PAGES`).
+///
+/// Verdict rules:
+/// - If `stdout` contains a JSON object with a boolean `"passed"` field, `passed` reflects that boolean
+///   (requiring `exit_code == 0` or explicit `{"passed": true}`).
+/// - Otherwise `passed == (exit_code == 0)`.
+pub fn execute_wasi_check_module(
+    manifest: &WasmExtensionManifest,
+    wasm_bytes: &[u8],
+    json_input: &[u8],
+    max_fuel: u64,
+) -> Result<WasmCheckOutcome, DriftError> {
+    verify_wasm_extension_bytes(manifest, wasm_bytes)?;
+    let _ = inspect_wasm_sections(&manifest.name, wasm_bytes, true)?;
+
+    // `wasmtime_wasi::p1::add_to_linker_sync` internally drives async stdio streams via
+    // `tokio::runtime::Handle::block_on` if a Tokio runtime is active on the current thread.
+    // Running on a clean scoped OS thread when called from inside an active Tokio runtime
+    // prevents nested `block_on` panics while remaining completely synchronous to callers.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| execute_wasi_check_module_sync(manifest, wasm_bytes, json_input, max_fuel))
+                .join()
+                .map_err(|_| {
+                    DriftError::WasmTrap("WASI check worker thread panicked unexpectedly".to_string())
+                })?
+        })
+    } else {
+        execute_wasi_check_module_sync(manifest, wasm_bytes, json_input, max_fuel)
+    }
+}
+
+fn execute_wasi_check_module_sync(
+    manifest: &WasmExtensionManifest,
+    wasm_bytes: &[u8],
+    json_input: &[u8],
+    max_fuel: u64,
+) -> Result<WasmCheckOutcome, DriftError> {
+    let engine = build_sandboxed_engine()?;
+    let module =
+        Module::new(&engine, wasm_bytes).map_err(|e| DriftError::WasmDecode(e.to_string()))?;
+
+    for imp in module.imports() {
+        if imp.module() != "wasi_snapshot_preview1" {
+            return Err(DriftError::WasmVerificationFailed {
+                extension: manifest.name.clone(),
+                reason: format!(
+                    "hermetic WASI sandbox violation: import `{}.{}` is outside `wasi_snapshot_preview1`",
+                    imp.module(),
+                    imp.name()
+                ),
+            });
+        }
+    }
+
+    for export in module.exports() {
+        if let ExternType::Memory(mem_ty) = export.ty() {
+            if mem_ty.minimum() > u64::from(MAX_WASI_MEMORY_PAGES) {
+                return Err(DriftError::WasmTrap(format!(
+                    "WASI module initial memory {} pages exceeds sandbox cap of {MAX_WASI_MEMORY_PAGES} pages",
+                    mem_ty.minimum()
+                )));
+            }
+        }
+    }
+
+    let stdin_pipe = MemoryInputPipe::new(json_input.to_vec());
+    let stdout_pipe = MemoryOutputPipe::new(MAX_WASI_STDIO_BYTES);
+    let stderr_pipe = MemoryOutputPipe::new(MAX_WASI_STDIO_BYTES);
+
+    // Hermetic WASI context: in-memory pipes ONLY; zero preopened dirs, zero env vars,
+    // zero inherited args, and all socket addresses denied by default.
+    let mut wasi_builder = WasiCtxBuilder::new();
+    wasi_builder
+        .stdin(stdin_pipe)
+        .stdout(stdout_pipe.clone())
+        .stderr(stderr_pipe);
+    let wasi_p1 = wasi_builder.build_p1();
+
+    let limits = StoreLimitsBuilder::new()
+        .memory_size((MAX_WASI_MEMORY_PAGES as usize) * WASM_PAGE_BYTES)
+        .memories(1)
+        .instances(1)
+        .build();
+
+    let mut store = Store::new(
+        &engine,
+        WasiCheckStoreState {
+            wasi: wasi_p1,
+            limits,
+        },
+    );
+    store.limiter(|state| &mut state.limits);
+    store
+        .set_fuel(max_fuel)
+        .map_err(|e| DriftError::WasmTrap(format!("failed to set WASI fuel budget: {e}")))?;
+
+    let mut linker: Linker<WasiCheckStoreState> = Linker::new(&engine);
+    p1::add_to_linker_sync(&mut linker, |state| &mut state.wasi)
+        .map_err(|e| DriftError::WasmDecode(format!("failed to bind WASI Preview 1 linker: {e}")))?;
+
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .map_err(map_wasmtime_error)?;
+
+    let start_fn = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .map_err(|e| {
+            DriftError::WasmDecode(format!(
+                "WASI module missing valid exported `_start() -> ()` entrypoint: {e}"
+            ))
+        })?;
+
+    let exit_code: i32 = match start_fn.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => {
+            if let Some(exit) = err.downcast_ref::<I32Exit>() {
+                exit.0
+            } else {
+                return Err(map_wasmtime_error(err));
+            }
+        }
+    };
+
+    let remaining_fuel = store.get_fuel().unwrap_or(0);
+    let fuel_consumed = max_fuel.saturating_sub(remaining_fuel);
+
+    let stdout_bytes = stdout_pipe.contents();
+    let stdout_trimmed = trim_ascii_whitespace(stdout_bytes.as_ref());
+    let stdout_verdict: Option<bool> = if stdout_trimmed.is_empty() {
+        None
+    } else {
+        serde_json::from_slice::<Value>(stdout_trimmed)
+            .ok()
+            .and_then(|val| val.get("passed").and_then(Value::as_bool))
+    };
+
+    let passed = match stdout_verdict {
+        Some(explicit_passed) => explicit_passed,
+        None => exit_code == 0,
+    };
+
+    Ok(WasmCheckOutcome {
+        extension_name: manifest.name.clone(),
+        passed,
+        return_code: exit_code,
+        fuel_consumed,
+    })
+}
+
+fn build_sandboxed_engine() -> Result<Engine, DriftError> {
+    let mut config = Config::new();
+    config.consume_fuel(true);
+    config.max_wasm_stack(MAX_WASM_STACK_BYTES);
+    Engine::new(&config).map_err(|e| DriftError::WasmDecode(format!("wasmtime engine init error: {e}")))
+}
+
+fn map_wasmtime_error(err: wasmtime::Error) -> DriftError {
+    if let Some(trap) = err.downcast_ref::<Trap>() {
+        return match *trap {
+            Trap::OutOfFuel => DriftError::WasmTrap("fuel exhausted".to_string()),
+            Trap::StackOverflow => DriftError::WasmTrap(format!(
+                "call stack exhausted (max stack {MAX_WASM_STACK_BYTES} bytes)"
+            )),
+            Trap::MemoryOutOfBounds => {
+                DriftError::WasmTrap("out of bounds memory access".to_string())
+            }
+            Trap::IntegerDivisionByZero => {
+                DriftError::WasmTrap("integer divide by zero".to_string())
+            }
+            Trap::IntegerOverflow => DriftError::WasmTrap("integer overflow".to_string()),
+            Trap::UnreachableCodeReached => {
+                DriftError::WasmTrap("unreachable executed".to_string())
+            }
+            other => DriftError::WasmTrap(other.to_string()),
+        };
+    }
+    DriftError::WasmTrap(err.to_string())
+}
+
+fn trim_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+// ===========================================================================
+// Pre-Compilation Wasm Binary Section Scanner & Memory Export Helper
+// ===========================================================================
+
+struct SectionScanSummary {
+    has_declared_memory: bool,
+    exported_memory_name: Option<String>,
+}
+
+struct ByteReader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ByteReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn read_u8(&mut self) -> Result<u8, DriftError> {
+        let b = *self.bytes.get(self.pos).ok_or_else(|| {
+            DriftError::WasmDecode("unexpected EOF while reading WebAssembly binary".to_string())
+        })?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], DriftError> {
+        let end = self.pos.checked_add(len).ok_or_else(|| {
+            DriftError::WasmDecode("byte length overflow in WebAssembly binary".to_string())
+        })?;
+        if end > self.bytes.len() {
+            return Err(DriftError::WasmDecode(
+                "unexpected EOF in WebAssembly section payload".to_string(),
+            ));
+        }
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn read_u32_leb128(&mut self) -> Result<u32, DriftError> {
+        let mut result = 0u32;
+        let mut shift = 0u32;
+        for idx in 0..5 {
+            let byte = self.read_u8()?;
+            if idx == 4 && (byte & 0xF0) != 0 {
+                return Err(DriftError::WasmDecode(
+                    "u32 LEB128 integer overflow".to_string(),
+                ));
+            }
+            result |= u32::from(byte & 0x7F) << shift;
+            if (byte & 0x80) == 0 {
+                return Ok(result);
+            }
+            shift += 7;
+        }
+        Err(DriftError::WasmDecode(
+            "unterminated u32 LEB128 integer".to_string(),
+        ))
+    }
+
+    fn read_s33_leb128(&mut self) -> Result<i64, DriftError> {
+        let mut result = 0i64;
+        let mut shift = 0u32;
+        for _ in 0..5 {
+            let byte = self.read_u8()?;
+            result |= i64::from(byte & 0x7F) << shift;
+            shift += 7;
+            if (byte & 0x80) == 0 {
+                if shift < 64 && (byte & 0x40) != 0 {
+                    result |= !0i64 << shift;
+                }
+                return Ok(result);
+            }
+        }
+        Err(DriftError::WasmDecode(
+            "unterminated s33 LEB128 integer".to_string(),
+        ))
+    }
+
+    fn read_name(&mut self) -> Result<String, DriftError> {
+        let len = self.read_u32_leb128()? as usize;
+        let raw = self.read_bytes(len)?;
+        std::str::from_utf8(raw)
+            .map(ToOwned::to_owned)
+            .map_err(|e| DriftError::WasmDecode(format!("invalid UTF-8 name in Wasm binary: {e}")))
+    }
+}
+
+fn skip_limits(sec: &mut ByteReader<'_>) -> Result<(u32, Option<u32>), DriftError> {
+    let flags = sec.read_u8()?;
+    let min_val = sec.read_u32_leb128()?;
+    let max_val = if (flags & 0x01) != 0 {
+        Some(sec.read_u32_leb128()?)
+    } else {
+        None
+    };
+    Ok((min_val, max_val))
+}
+
+fn inspect_wasm_sections(
+    ext_name: &str,
+    wasm_bytes: &[u8],
+    allow_wasip1_imports: bool,
+) -> Result<SectionScanSummary, DriftError> {
+    if wasm_bytes.len() < 8
+        || wasm_bytes[0..4] != WASM_MAGIC_BYTES
+        || wasm_bytes[4..8] != WASM_VERSION_1_BYTES
+    {
+        return Err(DriftError::WasmVerificationFailed {
+            extension: ext_name.to_string(),
+            reason: "invalid WebAssembly 1.0 header (expected `\\0asm` version 1)".to_string(),
+        });
+    }
+
+    let mut reader = ByteReader::new(&wasm_bytes[8..]);
+    let mut has_declared_memory = false;
+    let mut exported_memory_name: Option<String> = None;
+    let max_allowed_pages = if allow_wasip1_imports {
+        MAX_WASI_MEMORY_PAGES
+    } else {
+        MAX_WASM_MEMORY_PAGES
+    };
+
+    while !reader.is_empty() {
+        let section_id = reader.read_u8()?;
+        let payload_len = reader.read_u32_leb128()? as usize;
+        let payload = reader.read_bytes(payload_len)?;
+
+        match section_id {
+            2 => {
+                if !allow_wasip1_imports {
+                    return Err(DriftError::WasmVerificationFailed {
+                        extension: ext_name.to_string(),
+                        reason:
+                            "hermetic sandbox violation: WebAssembly Import section (id=2) is forbidden"
+                                .to_string(),
+                    });
+                }
+                let mut sec = ByteReader::new(payload);
+                let count = sec.read_u32_leb128()? as usize;
+                for _ in 0..count {
+                    let module_name = sec.read_name()?;
+                    let field_name = sec.read_name()?;
+                    if module_name != "wasi_snapshot_preview1" {
+                        return Err(DriftError::WasmVerificationFailed {
+                            extension: ext_name.to_string(),
+                            reason: format!(
+                                "hermetic WASI sandbox violation: forbidden import `{module_name}.{field_name}`"
+                            ),
+                        });
+                    }
+                    let desc_kind = sec.read_u8()?;
+                    match desc_kind {
+                        0x00 => {
+                            let _type_idx = sec.read_u32_leb128()?;
+                        }
+                        0x01 => {
+                            let _reftype = sec.read_u8()?;
+                            let _ = skip_limits(&mut sec)?;
+                        }
+                        0x02 => {
+                            let _ = skip_limits(&mut sec)?;
+                        }
+                        0x03 => {
+                            let _valtype = sec.read_u8()?;
+                            let _mutability = sec.read_u8()?;
+                        }
+                        0x04 => {
+                            let _attr = sec.read_u8()?;
+                            let _type_idx = sec.read_u32_leb128()?;
+                        }
+                        other => {
+                            return Err(DriftError::WasmDecode(format!(
+                                "unknown Wasm import descriptor kind 0x{other:02x}"
+                            )));
+                        }
+                    }
+                }
+            }
+            5 => {
+                let mut sec = ByteReader::new(payload);
+                let count = sec.read_u32_leb128()?;
+                if count > 1 {
+                    return Err(DriftError::WasmDecode(
+                        "Wasm 1.0 allows at most 1 linear memory".to_string(),
+                    ));
+                }
+                if count == 1 {
+                    let (init_pages, declared_max) = skip_limits(&mut sec)?;
+                    if let Some(m) = declared_max {
+                        if init_pages > m {
+                            return Err(DriftError::WasmDecode(
+                                "memory initial pages exceed declared maximum pages".to_string(),
+                            ));
+                        }
+                        if !allow_wasip1_imports && m > max_allowed_pages {
+                            return Err(DriftError::WasmTrap(format!(
+                                "declared maximum memory {m} pages exceeds sandbox cap of {max_allowed_pages} pages"
+                            )));
+                        }
+                    }
+                    if init_pages > max_allowed_pages {
+                        return Err(DriftError::WasmTrap(format!(
+                            "initial memory {init_pages} pages exceeds sandbox cap of {max_allowed_pages} pages"
+                        )));
+                    }
+                    has_declared_memory = true;
+                }
+            }
+            7 => {
+                let mut sec = ByteReader::new(payload);
+                let count = sec.read_u32_leb128()? as usize;
+                for _ in 0..count {
+                    let name = sec.read_name()?;
+                    let kind = sec.read_u8()?;
+                    let idx = sec.read_u32_leb128()?;
+                    if kind == 0x02 && idx == 0 && exported_memory_name.is_none() {
+                        exported_memory_name = Some(name);
+                    }
+                }
+            }
+            8 => {
+                return Err(DriftError::WasmVerificationFailed {
+                    extension: ext_name.to_string(),
+                    reason:
+                        "hermetic sandbox violation: WebAssembly Start section (id=8) is forbidden"
+                            .to_string(),
+                });
+            }
+            1 => {
+                // Quick sanity check on Type section header so malformed types surface as WasmDecode.
+                let mut sec = ByteReader::new(payload);
+                let count = sec.read_u32_leb128()? as usize;
+                for _ in 0..count {
+                    let form = sec.read_u8()?;
+                    if form == 0x60 {
+                        let params = sec.read_u32_leb128()? as usize;
+                        for _ in 0..params {
+                            skip_valtype(&mut sec)?;
+                        }
+                        let results = sec.read_u32_leb128()? as usize;
+                        for _ in 0..results {
+                            skip_valtype(&mut sec)?;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(SectionScanSummary {
+        has_declared_memory,
+        exported_memory_name,
+    })
+}
+
+fn skip_valtype(sec: &mut ByteReader<'_>) -> Result<(), DriftError> {
+    let b = sec.read_u8()?;
+    if matches!(b, 0x63 | 0x64) {
+        let _ = sec.read_s33_leb128()?;
+    }
+    Ok(())
+}
+
+/// Appends `(INTERNAL_MEMORY_EXPORT_NAME, memory 0)` to Section 7 (or inserts Section 7
+/// in canonical order after Section 6) so `wasmtime::Instance::get_memory` can access
+/// internal linear memory 0 without `unsafe` code when a module omits a `"memory"` export.
+fn inject_internal_memory_export(wasm_bytes: &[u8]) -> Result<Vec<u8>, DriftError> {
+    let mut out = Vec::with_capacity(wasm_bytes.len() + 40);
+    out.extend_from_slice(&wasm_bytes[..8]);
+
+    let mut reader = ByteReader::new(&wasm_bytes[8..]);
+    let mut injected = false;
+
+    while !reader.is_empty() {
+        let section_id = reader.read_u8()?;
+        let payload_len = reader.read_u32_leb128()? as usize;
+        let payload = reader.read_bytes(payload_len)?;
+
+        if section_id == 7 {
+            let mut sec = ByteReader::new(payload);
+            let old_count = sec.read_u32_leb128()?;
+            let rest = &payload[sec.pos..];
+
+            let mut new_payload = Vec::with_capacity(payload.len() + 36);
+            encode_u32_leb128(old_count + 1, &mut new_payload);
+            new_payload.extend_from_slice(rest);
+            encode_u32_leb128(INTERNAL_MEMORY_EXPORT_NAME.len() as u32, &mut new_payload);
+            new_payload.extend_from_slice(INTERNAL_MEMORY_EXPORT_NAME.as_bytes());
+            new_payload.push(0x02); // memory export
+            encode_u32_leb128(0, &mut new_payload);
+            append_section(&mut out, 7, &new_payload);
+            injected = true;
+            continue;
+        }
+
+        if !injected && section_id > 7 {
+            let mut export_payload = Vec::with_capacity(36);
+            encode_u32_leb128(1, &mut export_payload);
+            encode_u32_leb128(INTERNAL_MEMORY_EXPORT_NAME.len() as u32, &mut export_payload);
+            export_payload.extend_from_slice(INTERNAL_MEMORY_EXPORT_NAME.as_bytes());
+            export_payload.push(0x02);
+            encode_u32_leb128(0, &mut export_payload);
+            append_section(&mut out, 7, &export_payload);
+            injected = true;
+        }
+
+        append_section(&mut out, section_id, payload);
+    }
+
+    if !injected {
+        let mut export_payload = Vec::with_capacity(36);
+        encode_u32_leb128(1, &mut export_payload);
+        encode_u32_leb128(INTERNAL_MEMORY_EXPORT_NAME.len() as u32, &mut export_payload);
+        export_payload.extend_from_slice(INTERNAL_MEMORY_EXPORT_NAME.as_bytes());
+        export_payload.push(0x02);
+        encode_u32_leb128(0, &mut export_payload);
+        append_section(&mut out, 7, &export_payload);
+    }
+
+    Ok(out)
 }
 
 // ===========================================================================
@@ -652,1461 +1146,6 @@ fn read_verified_oci_blob(dir: &Path, digest: &str) -> Result<Vec<u8>, DriftErro
         )));
     }
     Ok(bytes)
-}
-
-// ===========================================================================
-// WebAssembly 1.0 Binary Reader & Module Decoder
-// ===========================================================================
-
-struct ByteReader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> ByteReader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.pos >= self.bytes.len()
-    }
-
-    fn read_u8(&mut self) -> Result<u8, DriftError> {
-        let b = *self.bytes.get(self.pos).ok_or_else(|| {
-            DriftError::WasmDecode("unexpected EOF while reading WebAssembly binary".to_string())
-        })?;
-        self.pos += 1;
-        Ok(b)
-    }
-
-    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], DriftError> {
-        let end = self.pos.checked_add(len).ok_or_else(|| {
-            DriftError::WasmDecode("byte length overflow in WebAssembly binary".to_string())
-        })?;
-        if end > self.bytes.len() {
-            return Err(DriftError::WasmDecode(
-                "unexpected EOF in WebAssembly section payload".to_string(),
-            ));
-        }
-        let slice = &self.bytes[self.pos..end];
-        self.pos = end;
-        Ok(slice)
-    }
-
-    fn read_u32_leb128(&mut self) -> Result<u32, DriftError> {
-        let mut result = 0u32;
-        let mut shift = 0u32;
-        for idx in 0..5 {
-            let byte = self.read_u8()?;
-            if idx == 4 && (byte & 0xF0) != 0 {
-                return Err(DriftError::WasmDecode(
-                    "u32 LEB128 integer overflow".to_string(),
-                ));
-            }
-            result |= u32::from(byte & 0x7F) << shift;
-            if (byte & 0x80) == 0 {
-                return Ok(result);
-            }
-            shift += 7;
-        }
-        Err(DriftError::WasmDecode(
-            "unterminated u32 LEB128 integer".to_string(),
-        ))
-    }
-
-    fn read_i32_leb128(&mut self) -> Result<i32, DriftError> {
-        let mut result = 0i32;
-        let mut shift = 0u32;
-        for idx in 0..5 {
-            let byte = self.read_u8()?;
-            if idx == 4 {
-                let sign_bit = (byte & 0x08) != 0;
-                let upper = byte & 0xF0;
-                if (sign_bit && upper != 0x70) || (!sign_bit && upper != 0x00) {
-                    return Err(DriftError::WasmDecode(
-                        "i32 sLEB128 integer overflow".to_string(),
-                    ));
-                }
-            }
-            result |= i32::from(byte & 0x7F) << shift;
-            shift += 7;
-            if (byte & 0x80) == 0 {
-                if shift < 32 && (byte & 0x40) != 0 {
-                    result |= !0i32 << shift;
-                }
-                return Ok(result);
-            }
-        }
-        Err(DriftError::WasmDecode(
-            "unterminated i32 sLEB128 integer".to_string(),
-        ))
-    }
-
-    fn read_i64_leb128(&mut self) -> Result<i64, DriftError> {
-        let mut result = 0i64;
-        let mut shift = 0u32;
-        for idx in 0..10 {
-            let byte = self.read_u8()?;
-            if idx == 9 {
-                let sign_bit = (byte & 0x01) != 0;
-                let upper = byte & 0xFE;
-                if (sign_bit && upper != 0x7E) || (!sign_bit && upper != 0x00) {
-                    return Err(DriftError::WasmDecode(
-                        "i64 sLEB128 integer overflow".to_string(),
-                    ));
-                }
-            }
-            result |= i64::from(byte & 0x7F) << shift;
-            shift += 7;
-            if (byte & 0x80) == 0 {
-                if shift < 64 && (byte & 0x40) != 0 {
-                    result |= !0i64 << shift;
-                }
-                return Ok(result);
-            }
-        }
-        Err(DriftError::WasmDecode(
-            "unterminated i64 sLEB128 integer".to_string(),
-        ))
-    }
-
-    fn read_valtype(&mut self) -> Result<ValType, DriftError> {
-        match self.read_u8()? {
-            0x7F => Ok(ValType::I32),
-            0x7E => Ok(ValType::I64),
-            other => Err(DriftError::WasmDecode(format!(
-                "unsupported WebAssembly value type `0x{other:02x}` (MVP supports i32/i64)"
-            ))),
-        }
-    }
-
-    fn read_name(&mut self) -> Result<String, DriftError> {
-        let len = self.read_u32_leb128()? as usize;
-        let raw = self.read_bytes(len)?;
-        std::str::from_utf8(raw)
-            .map(ToOwned::to_owned)
-            .map_err(|e| DriftError::WasmDecode(format!("invalid UTF-8 name in Wasm binary: {e}")))
-    }
-}
-
-fn parse_wasm_module(ext_name: &str, wasm_bytes: &[u8]) -> Result<DecodedModule, DriftError> {
-    if wasm_bytes.len() < 8
-        || wasm_bytes[0..4] != WASM_MAGIC_BYTES
-        || wasm_bytes[4..8] != WASM_VERSION_1_BYTES
-    {
-        return Err(DriftError::WasmVerificationFailed {
-            extension: ext_name.to_string(),
-            reason: "invalid WebAssembly 1.0 header (expected `\\0asm` version 1)".to_string(),
-        });
-    }
-
-    let mut reader = ByteReader::new(&wasm_bytes[8..]);
-    let mut types: Vec<FuncType> = Vec::new();
-    let mut func_type_indices: Vec<u32> = Vec::new();
-    let mut initial_pages = 0u32;
-    let mut max_pages = MAX_WASM_MEMORY_PAGES;
-    let mut has_memory = false;
-    let mut globals: Vec<GlobalDef> = Vec::new();
-    let mut exports: BTreeMap<String, ExportKind> = BTreeMap::new();
-    let mut code_bodies: Vec<(Vec<ValType>, Vec<Instr>)> = Vec::new();
-    let mut data_segments: Vec<DataSegment> = Vec::new();
-
-    while !reader.is_empty() {
-        let section_id = reader.read_u8()?;
-        let payload_len = reader.read_u32_leb128()? as usize;
-        let payload = reader.read_bytes(payload_len)?;
-        let mut sec = ByteReader::new(payload);
-
-        match section_id {
-            0 => {
-                // Custom section: safely ignored.
-            }
-            1 => {
-                let count = sec.read_u32_leb128()? as usize;
-                for _ in 0..count {
-                    let form = sec.read_u8()?;
-                    if form != 0x60 {
-                        return Err(DriftError::WasmDecode(format!(
-                            "expected functype tag 0x60, got 0x{form:02x}"
-                        )));
-                    }
-                    let param_count = sec.read_u32_leb128()? as usize;
-                    let mut params = Vec::with_capacity(param_count.min(64));
-                    for _ in 0..param_count {
-                        params.push(sec.read_valtype()?);
-                    }
-                    let result_count = sec.read_u32_leb128()? as usize;
-                    if result_count > 1 {
-                        return Err(DriftError::WasmDecode(
-                            "Wasm 1.0 MVP functions may return at most 1 value".to_string(),
-                        ));
-                    }
-                    let mut results = Vec::with_capacity(result_count);
-                    for _ in 0..result_count {
-                        results.push(sec.read_valtype()?);
-                    }
-                    types.push(FuncType { params, results });
-                }
-            }
-            2 => {
-                return Err(DriftError::WasmVerificationFailed {
-                    extension: ext_name.to_string(),
-                    reason:
-                        "hermetic sandbox violation: WebAssembly Import section (id=2) is forbidden"
-                            .to_string(),
-                });
-            }
-            3 => {
-                let count = sec.read_u32_leb128()? as usize;
-                for _ in 0..count {
-                    let type_idx = sec.read_u32_leb128()?;
-                    if (type_idx as usize) >= types.len() {
-                        return Err(DriftError::WasmDecode(format!(
-                            "function references out-of-bounds type index {type_idx}"
-                        )));
-                    }
-                    func_type_indices.push(type_idx);
-                }
-            }
-            4 => {
-                // Optional empty/unused table section.
-                let count = sec.read_u32_leb128()?;
-                for _ in 0..count {
-                    let _elem_type = sec.read_u8()?;
-                    let flags = sec.read_u8()?;
-                    let _initial = sec.read_u32_leb128()?;
-                    if (flags & 0x01) != 0 {
-                        let _max = sec.read_u32_leb128()?;
-                    }
-                }
-            }
-            5 => {
-                let count = sec.read_u32_leb128()?;
-                if count > 1 {
-                    return Err(DriftError::WasmDecode(
-                        "Wasm 1.0 allows at most 1 linear memory".to_string(),
-                    ));
-                }
-                if count == 1 {
-                    let flags = sec.read_u8()?;
-                    let init_p = sec.read_u32_leb128()?;
-                    let declared_max = if (flags & 0x01) != 0 {
-                        let m = sec.read_u32_leb128()?;
-                        if init_p > m {
-                            return Err(DriftError::WasmDecode(
-                                "memory initial pages exceed declared maximum pages".to_string(),
-                            ));
-                        }
-                        m
-                    } else {
-                        MAX_WASM_MEMORY_PAGES
-                    };
-                    if init_p > MAX_WASM_MEMORY_PAGES {
-                        return Err(DriftError::WasmTrap(format!(
-                            "initial memory {init_p} pages exceeds sandbox cap of {MAX_WASM_MEMORY_PAGES} pages"
-                        )));
-                    }
-                    has_memory = true;
-                    initial_pages = init_p;
-                    max_pages = declared_max.min(MAX_WASM_MEMORY_PAGES);
-                }
-            }
-            6 => {
-                let count = sec.read_u32_leb128()? as usize;
-                for _ in 0..count {
-                    let val_type = sec.read_valtype()?;
-                    let mut_byte = sec.read_u8()?;
-                    let mutable = match mut_byte {
-                        0x00 => false,
-                        0x01 => true,
-                        other => {
-                            return Err(DriftError::WasmDecode(format!(
-                                "invalid global mutability byte 0x{other:02x}"
-                            )))
-                        }
-                    };
-                    let init = decode_const_expr(&mut sec, val_type)?;
-                    globals.push(GlobalDef {
-                        val_type,
-                        mutable,
-                        init,
-                    });
-                }
-            }
-            7 => {
-                let count = sec.read_u32_leb128()? as usize;
-                for _ in 0..count {
-                    let name = sec.read_name()?;
-                    let kind_byte = sec.read_u8()?;
-                    let index = sec.read_u32_leb128()?;
-                    let kind = match kind_byte {
-                        0x00 => {
-                            if (index as usize) >= func_type_indices.len() {
-                                return Err(DriftError::WasmDecode(format!(
-                                    "exported function index {index} out of bounds"
-                                )));
-                            }
-                            ExportKind::Func(index)
-                        }
-                        0x01 => ExportKind::Table,
-                        0x02 => {
-                            if index != 0 || !has_memory {
-                                return Err(DriftError::WasmDecode(format!(
-                                    "exported memory index {index} out of bounds"
-                                )));
-                            }
-                            ExportKind::Memory
-                        }
-                        0x03 => {
-                            if (index as usize) >= globals.len() {
-                                return Err(DriftError::WasmDecode(format!(
-                                    "exported global index {index} out of bounds"
-                                )));
-                            }
-                            ExportKind::Global
-                        }
-                        other => {
-                            return Err(DriftError::WasmDecode(format!(
-                                "invalid export kind 0x{other:02x}"
-                            )))
-                        }
-                    };
-                    exports.insert(name, kind);
-                }
-            }
-            8 => {
-                return Err(DriftError::WasmVerificationFailed {
-                    extension: ext_name.to_string(),
-                    reason:
-                        "hermetic sandbox violation: WebAssembly Start section (id=8) is forbidden"
-                            .to_string(),
-                });
-            }
-            10 => {
-                let count = sec.read_u32_leb128()? as usize;
-                if count != func_type_indices.len() {
-                    return Err(DriftError::WasmDecode(format!(
-                        "code section count ({count}) does not match function section count ({})",
-                        func_type_indices.len()
-                    )));
-                }
-                for &type_idx_u32 in &func_type_indices {
-                    let body_len = sec.read_u32_leb128()? as usize;
-                    let body_bytes = sec.read_bytes(body_len)?;
-                    let type_idx = type_idx_u32 as usize;
-                    let return_arity = types[type_idx].results.len();
-                    code_bodies.push(decode_function_body(body_bytes, return_arity)?);
-                }
-            }
-            11 => {
-                let count = sec.read_u32_leb128()? as usize;
-                for _ in 0..count {
-                    let mode = sec.read_u32_leb128()?;
-                    if mode != 0 {
-                        return Err(DriftError::WasmDecode(format!(
-                            "unsupported non-zero Wasm 1.0 data segment mode {mode}"
-                        )));
-                    }
-                    let offset_val = decode_const_expr(&mut sec, ValType::I32)?;
-                    let offset_i32 = offset_val.as_i32()?;
-                    if offset_i32 < 0 {
-                        return Err(DriftError::WasmTrap(
-                            "negative active data segment offset".to_string(),
-                        ));
-                    }
-                    let data_len = sec.read_u32_leb128()? as usize;
-                    let bytes = sec.read_bytes(data_len)?.to_vec();
-                    data_segments.push(DataSegment {
-                        offset: offset_i32 as u32,
-                        bytes,
-                    });
-                }
-            }
-            other => {
-                return Err(DriftError::WasmDecode(format!(
-                    "unsupported WebAssembly section id {other}"
-                )));
-            }
-        }
-
-        if !sec.is_empty() {
-            return Err(DriftError::WasmDecode(format!(
-                "trailing unparsed bytes in WebAssembly section {section_id}"
-            )));
-        }
-    }
-
-    if code_bodies.len() != func_type_indices.len() {
-        return Err(DriftError::WasmDecode(
-            "missing Code section for declared functions".to_string(),
-        ));
-    }
-
-    let functions = func_type_indices
-        .into_iter()
-        .zip(code_bodies)
-        .map(|(type_idx, (local_types, instrs))| DecodedFunction {
-            type_idx,
-            local_types,
-            instrs,
-        })
-        .collect();
-
-    Ok(DecodedModule {
-        types,
-        functions,
-        initial_pages,
-        max_pages,
-        has_memory,
-        globals,
-        exports,
-        data_segments,
-    })
-}
-
-fn decode_const_expr(sec: &mut ByteReader<'_>, expected: ValType) -> Result<WasmVal, DriftError> {
-    let op = sec.read_u8()?;
-    let val = match (op, expected) {
-        (0x41, ValType::I32) => WasmVal::I32(sec.read_i32_leb128()?),
-        (0x42, ValType::I64) => WasmVal::I64(sec.read_i64_leb128()?),
-        _ => {
-            return Err(DriftError::WasmDecode(format!(
-                "unsupported initializer opcode 0x{op:02x} for {expected:?}"
-            )));
-        }
-    };
-    let end = sec.read_u8()?;
-    if end != 0x0B {
-        return Err(DriftError::WasmDecode(
-            "constant initializer expression missing trailing 0x0B `end`".to_string(),
-        ));
-    }
-    Ok(val)
-}
-
-#[derive(Debug, Clone)]
-enum CompileCtrlKind {
-    Func,
-    Block {
-        block_instr_idx: usize,
-    },
-    Loop,
-    If {
-        if_instr_idx: usize,
-        else_instr_idx: Option<usize>,
-    },
-}
-
-#[derive(Debug, Clone)]
-struct CompileCtrlFrame {
-    kind: CompileCtrlKind,
-    arity: usize,
-}
-
-fn read_block_arity(reader: &mut ByteReader<'_>) -> Result<usize, DriftError> {
-    match reader.read_u8()? {
-        0x40 => Ok(0),
-        0x7F | 0x7E => Ok(1),
-        other => Err(DriftError::WasmDecode(format!(
-            "unsupported blocktype byte 0x{other:02x}"
-        ))),
-    }
-}
-
-fn decode_function_body(
-    body_bytes: &[u8],
-    return_arity: usize,
-) -> Result<(Vec<ValType>, Vec<Instr>), DriftError> {
-    let mut reader = ByteReader::new(body_bytes);
-    let group_count = reader.read_u32_leb128()? as usize;
-    let mut local_types = Vec::new();
-
-    for _ in 0..group_count {
-        let repeat = reader.read_u32_leb128()? as usize;
-        let vt = reader.read_valtype()?;
-        if local_types.len().saturating_add(repeat) > MAX_LOCALS_PER_FUNC {
-            return Err(DriftError::WasmDecode(format!(
-                "function exceeds maximum local count ({MAX_LOCALS_PER_FUNC})"
-            )));
-        }
-        for _ in 0..repeat {
-            local_types.push(vt);
-        }
-    }
-
-    let mut instrs: Vec<Instr> = Vec::new();
-    let mut ctrl_stack = vec![CompileCtrlFrame {
-        kind: CompileCtrlKind::Func,
-        arity: return_arity,
-    }];
-
-    while !ctrl_stack.is_empty() {
-        let op = reader.read_u8()?;
-        match op {
-            0x00 => instrs.push(Instr::Unreachable),
-            0x01 => instrs.push(Instr::Nop),
-            0x02 => {
-                let arity = read_block_arity(&mut reader)?;
-                let idx = instrs.len();
-                instrs.push(Instr::Block {
-                    end_after_pc: 0,
-                    arity,
-                });
-                ctrl_stack.push(CompileCtrlFrame {
-                    kind: CompileCtrlKind::Block {
-                        block_instr_idx: idx,
-                    },
-                    arity,
-                });
-            }
-            0x03 => {
-                let arity = read_block_arity(&mut reader)?;
-                instrs.push(Instr::Loop { arity });
-                ctrl_stack.push(CompileCtrlFrame {
-                    kind: CompileCtrlKind::Loop,
-                    arity,
-                });
-            }
-            0x04 => {
-                let arity = read_block_arity(&mut reader)?;
-                let idx = instrs.len();
-                instrs.push(Instr::If {
-                    else_pc: None,
-                    end_after_pc: 0,
-                    arity,
-                });
-                ctrl_stack.push(CompileCtrlFrame {
-                    kind: CompileCtrlKind::If {
-                        if_instr_idx: idx,
-                        else_instr_idx: None,
-                    },
-                    arity,
-                });
-            }
-            0x05 => {
-                let else_idx = instrs.len();
-                let top = ctrl_stack.last_mut().ok_or_else(|| {
-                    DriftError::WasmDecode("unexpected `else` with empty control stack".to_string())
-                })?;
-                match &mut top.kind {
-                    CompileCtrlKind::If {
-                        if_instr_idx,
-                        else_instr_idx,
-                    } if else_instr_idx.is_none() => {
-                        let if_idx = *if_instr_idx;
-                        *else_instr_idx = Some(else_idx);
-                        if let Instr::If { else_pc, .. } = &mut instrs[if_idx] {
-                            *else_pc = Some(else_idx);
-                        }
-                        instrs.push(Instr::Else { end_after_pc: 0 });
-                    }
-                    _ => {
-                        return Err(DriftError::WasmDecode(
-                            "`else` opcode must match an open `if` block".to_string(),
-                        ));
-                    }
-                }
-            }
-            0x0B => {
-                let popped = ctrl_stack.pop().ok_or_else(|| {
-                    DriftError::WasmDecode("unmatched `end` in function body".to_string())
-                })?;
-                instrs.push(Instr::End);
-                let end_after_pc = instrs.len();
-                match popped.kind {
-                    CompileCtrlKind::Func => {}
-                    CompileCtrlKind::Loop => {}
-                    CompileCtrlKind::Block { block_instr_idx } => {
-                        if let Instr::Block {
-                            end_after_pc: slot, ..
-                        } = &mut instrs[block_instr_idx]
-                        {
-                            *slot = end_after_pc;
-                        }
-                    }
-                    CompileCtrlKind::If {
-                        if_instr_idx,
-                        else_instr_idx,
-                    } => {
-                        if else_instr_idx.is_none() && popped.arity != 0 {
-                            return Err(DriftError::WasmDecode(
-                                "`if` block without `else` cannot have a result value".to_string(),
-                            ));
-                        }
-                        if let Instr::If {
-                            end_after_pc: slot, ..
-                        } = &mut instrs[if_instr_idx]
-                        {
-                            *slot = end_after_pc;
-                        }
-                        if let Some(e_idx) = else_instr_idx {
-                            if let Instr::Else { end_after_pc: slot } = &mut instrs[e_idx] {
-                                *slot = end_after_pc;
-                            }
-                        }
-                    }
-                }
-            }
-            0x0C => instrs.push(Instr::Br(reader.read_u32_leb128()?)),
-            0x0D => instrs.push(Instr::BrIf(reader.read_u32_leb128()?)),
-            0x0E => {
-                let count = reader.read_u32_leb128()? as usize;
-                let mut targets = Vec::with_capacity(count.min(256));
-                for _ in 0..count {
-                    targets.push(reader.read_u32_leb128()?);
-                }
-                let default_target = reader.read_u32_leb128()?;
-                instrs.push(Instr::BrTable {
-                    targets,
-                    default_target,
-                });
-            }
-            0x0F => instrs.push(Instr::Return),
-            0x10 => instrs.push(Instr::Call(reader.read_u32_leb128()?)),
-            0x1A => instrs.push(Instr::Drop),
-            0x1B => instrs.push(Instr::Select),
-            0x20 => instrs.push(Instr::LocalGet(reader.read_u32_leb128()?)),
-            0x21 => instrs.push(Instr::LocalSet(reader.read_u32_leb128()?)),
-            0x22 => instrs.push(Instr::LocalTee(reader.read_u32_leb128()?)),
-            0x23 => instrs.push(Instr::GlobalGet(reader.read_u32_leb128()?)),
-            0x24 => instrs.push(Instr::GlobalSet(reader.read_u32_leb128()?)),
-            0x28 => {
-                let _align = reader.read_u32_leb128()?;
-                instrs.push(Instr::I32Load {
-                    offset: reader.read_u32_leb128()?,
-                });
-            }
-            0x2C => {
-                let _align = reader.read_u32_leb128()?;
-                instrs.push(Instr::I32Load8S {
-                    offset: reader.read_u32_leb128()?,
-                });
-            }
-            0x2D => {
-                let _align = reader.read_u32_leb128()?;
-                instrs.push(Instr::I32Load8U {
-                    offset: reader.read_u32_leb128()?,
-                });
-            }
-            0x2E => {
-                let _align = reader.read_u32_leb128()?;
-                instrs.push(Instr::I32Load16S {
-                    offset: reader.read_u32_leb128()?,
-                });
-            }
-            0x2F => {
-                let _align = reader.read_u32_leb128()?;
-                instrs.push(Instr::I32Load16U {
-                    offset: reader.read_u32_leb128()?,
-                });
-            }
-            0x36 => {
-                let _align = reader.read_u32_leb128()?;
-                instrs.push(Instr::I32Store {
-                    offset: reader.read_u32_leb128()?,
-                });
-            }
-            0x3A => {
-                let _align = reader.read_u32_leb128()?;
-                instrs.push(Instr::I32Store8 {
-                    offset: reader.read_u32_leb128()?,
-                });
-            }
-            0x3B => {
-                let _align = reader.read_u32_leb128()?;
-                instrs.push(Instr::I32Store16 {
-                    offset: reader.read_u32_leb128()?,
-                });
-            }
-            0x3F => {
-                let mem_idx = reader.read_u8()?;
-                if mem_idx != 0 {
-                    return Err(DriftError::WasmDecode(
-                        "memory.size reserved byte must be 0x00".to_string(),
-                    ));
-                }
-                instrs.push(Instr::MemorySize);
-            }
-            0x40 => {
-                let mem_idx = reader.read_u8()?;
-                if mem_idx != 0 {
-                    return Err(DriftError::WasmDecode(
-                        "memory.grow reserved byte must be 0x00".to_string(),
-                    ));
-                }
-                instrs.push(Instr::MemoryGrow);
-            }
-            0x41 => instrs.push(Instr::I32Const(reader.read_i32_leb128()?)),
-            0x42 => instrs.push(Instr::I64Const(reader.read_i64_leb128()?)),
-            0x45 => instrs.push(Instr::I32Eqz),
-            0x46 => instrs.push(Instr::I32Eq),
-            0x47 => instrs.push(Instr::I32Ne),
-            0x48 => instrs.push(Instr::I32LtS),
-            0x49 => instrs.push(Instr::I32LtU),
-            0x4A => instrs.push(Instr::I32GtS),
-            0x4B => instrs.push(Instr::I32GtU),
-            0x4C => instrs.push(Instr::I32LeS),
-            0x4D => instrs.push(Instr::I32LeU),
-            0x4E => instrs.push(Instr::I32GeS),
-            0x4F => instrs.push(Instr::I32GeU),
-            0x67 => instrs.push(Instr::I32Clz),
-            0x68 => instrs.push(Instr::I32Ctz),
-            0x69 => instrs.push(Instr::I32Popcnt),
-            0x6A => instrs.push(Instr::I32Add),
-            0x6B => instrs.push(Instr::I32Sub),
-            0x6C => instrs.push(Instr::I32Mul),
-            0x6D => instrs.push(Instr::I32DivS),
-            0x6E => instrs.push(Instr::I32DivU),
-            0x6F => instrs.push(Instr::I32RemS),
-            0x70 => instrs.push(Instr::I32RemU),
-            0x71 => instrs.push(Instr::I32And),
-            0x72 => instrs.push(Instr::I32Or),
-            0x73 => instrs.push(Instr::I32Xor),
-            0x74 => instrs.push(Instr::I32Shl),
-            0x75 => instrs.push(Instr::I32ShrS),
-            0x76 => instrs.push(Instr::I32ShrU),
-            0x77 => instrs.push(Instr::I32Rotl),
-            0x78 => instrs.push(Instr::I32Rotr),
-            other => {
-                return Err(DriftError::WasmDecode(format!(
-                    "unsupported WebAssembly opcode 0x{other:02x}"
-                )));
-            }
-        }
-    }
-
-    if !reader.is_empty() {
-        return Err(DriftError::WasmDecode(
-            "trailing bytes after function `end` opcode".to_string(),
-        ));
-    }
-
-    Ok((local_types, instrs))
-}
-
-// ===========================================================================
-// Fuel-Metered Stack-Machine Interpreter
-// ===========================================================================
-
-#[derive(Debug, Clone)]
-struct RuntimeLabel {
-    target_pc: usize,
-    branch_arity: usize,
-    result_arity: usize,
-    stack_height: usize,
-}
-
-struct WasmInstance {
-    module: DecodedModule,
-    memory: Vec<u8>,
-    globals: Vec<(WasmVal, bool, ValType)>,
-    value_stack: Vec<WasmVal>,
-    fuel_consumed: u64,
-    max_fuel: u64,
-    call_depth: usize,
-}
-
-impl WasmInstance {
-    fn instantiate(module: DecodedModule, max_fuel: u64) -> Result<Self, DriftError> {
-        let initial_bytes = if module.has_memory {
-            (module.initial_pages as usize) * WASM_PAGE_BYTES
-        } else {
-            0
-        };
-        let mut memory = vec![0u8; initial_bytes];
-
-        for seg in &module.data_segments {
-            if !module.has_memory {
-                return Err(DriftError::WasmDecode(
-                    "data segment present in module without linear memory".to_string(),
-                ));
-            }
-            let start = seg.offset as usize;
-            let end = start
-                .checked_add(seg.bytes.len())
-                .ok_or_else(|| DriftError::WasmTrap("data segment address overflow".to_string()))?;
-            if end > memory.len() {
-                return Err(DriftError::WasmTrap(
-                    "data segment out of bounds of initial linear memory".to_string(),
-                ));
-            }
-            memory[start..end].copy_from_slice(&seg.bytes);
-        }
-
-        let globals = module
-            .globals
-            .iter()
-            .map(|g| (g.init, g.mutable, g.val_type))
-            .collect();
-
-        Ok(Self {
-            module,
-            memory,
-            globals,
-            value_stack: Vec::new(),
-            fuel_consumed: 0,
-            max_fuel,
-            call_depth: 0,
-        })
-    }
-
-    fn has_exported_func(&self, name: &str) -> bool {
-        matches!(self.module.exports.get(name), Some(ExportKind::Func(_)))
-    }
-
-    fn write_input_slice(&mut self, offset: usize, data: &[u8]) -> Result<(), DriftError> {
-        if !self.module.has_memory {
-            return Err(DriftError::WasmTrap(
-                "module does not declare linear memory".to_string(),
-            ));
-        }
-        let end = offset
-            .checked_add(data.len())
-            .ok_or_else(|| DriftError::WasmTrap("input slice offset overflow".to_string()))?;
-
-        if end > self.memory.len() {
-            let needed_pages = end.div_ceil(WASM_PAGE_BYTES) as u32;
-            if needed_pages > self.module.max_pages {
-                return Err(DriftError::WasmTrap(format!(
-                    "input requires {needed_pages} memory pages, exceeding cap of {} pages",
-                    self.module.max_pages
-                )));
-            }
-            self.memory
-                .resize((needed_pages as usize) * WASM_PAGE_BYTES, 0);
-        }
-
-        self.memory[offset..end].copy_from_slice(data);
-        Ok(())
-    }
-
-    fn invoke_export_i32(&mut self, name: &str, args: &[WasmVal]) -> Result<i32, DriftError> {
-        let func_idx = match self.module.exports.get(name) {
-            Some(ExportKind::Func(idx)) => *idx,
-            Some(_) => {
-                return Err(DriftError::WasmDecode(format!(
-                    "export `{name}` is not a function"
-                )))
-            }
-            None => {
-                return Err(DriftError::WasmDecode(format!(
-                    "module does not export required function `{name}`"
-                )))
-            }
-        };
-
-        self.call_function(func_idx, args)?;
-        let ret = self.pop_val()?.as_i32()?;
-        Ok(ret)
-    }
-
-    fn consume_fuel(&mut self) -> Result<(), DriftError> {
-        if self.fuel_consumed >= self.max_fuel {
-            return Err(DriftError::WasmTrap("fuel exhausted".to_string()));
-        }
-        self.fuel_consumed += 1;
-        Ok(())
-    }
-
-    fn pop_val(&mut self) -> Result<WasmVal, DriftError> {
-        self.value_stack
-            .pop()
-            .ok_or_else(|| DriftError::WasmTrap("operand stack underflow".to_string()))
-    }
-
-    fn pop_i32(&mut self) -> Result<i32, DriftError> {
-        self.pop_val()?.as_i32()
-    }
-
-    fn effective_addr(&self, base: i32, offset: u32, width: usize) -> Result<usize, DriftError> {
-        if !self.module.has_memory {
-            return Err(DriftError::WasmTrap(
-                "memory access in module without linear memory".to_string(),
-            ));
-        }
-        let ea = (base as u32 as usize)
-            .checked_add(offset as usize)
-            .ok_or_else(|| DriftError::WasmTrap("out of bounds memory access".to_string()))?;
-        let end = ea
-            .checked_add(width)
-            .ok_or_else(|| DriftError::WasmTrap("out of bounds memory access".to_string()))?;
-        if end > self.memory.len() {
-            return Err(DriftError::WasmTrap(
-                "out of bounds memory access".to_string(),
-            ));
-        }
-        Ok(ea)
-    }
-
-    fn call_function(&mut self, func_idx: u32, args: &[WasmVal]) -> Result<(), DriftError> {
-        if self.call_depth >= MAX_WASM_CALL_DEPTH {
-            return Err(DriftError::WasmTrap(format!(
-                "call stack exhausted (max depth {MAX_WASM_CALL_DEPTH})"
-            )));
-        }
-
-        let func = self
-            .module
-            .functions
-            .get(func_idx as usize)
-            .cloned()
-            .ok_or_else(|| DriftError::WasmDecode(format!("invalid function index {func_idx}")))?;
-        let sig = self
-            .module
-            .types
-            .get(func.type_idx as usize)
-            .cloned()
-            .ok_or_else(|| {
-                DriftError::WasmDecode(format!("invalid type index {}", func.type_idx))
-            })?;
-
-        if args.len() != sig.params.len() {
-            return Err(DriftError::WasmTrap(format!(
-                "argument count mismatch calling func {func_idx}: expected {}, got {}",
-                sig.params.len(),
-                args.len()
-            )));
-        }
-
-        let mut locals = Vec::with_capacity(sig.params.len() + func.local_types.len());
-        for (arg, expected_ty) in args.iter().zip(&sig.params) {
-            match (arg, expected_ty) {
-                (WasmVal::I32(_), ValType::I32) | (WasmVal::I64(_), ValType::I64) => {
-                    locals.push(*arg);
-                }
-                _ => {
-                    return Err(DriftError::WasmTrap(
-                        "argument type mismatch on function invocation".to_string(),
-                    ));
-                }
-            }
-        }
-        for &lt in &func.local_types {
-            locals.push(WasmVal::default_for(lt));
-        }
-
-        let return_arity = sig.results.len();
-        let stack_base = self.value_stack.len();
-        let mut labels = vec![RuntimeLabel {
-            target_pc: func.instrs.len(),
-            branch_arity: return_arity,
-            result_arity: return_arity,
-            stack_height: stack_base,
-        }];
-
-        self.call_depth += 1;
-        let exec_res = self.run_frame(&func.instrs, &mut locals, &mut labels);
-        self.call_depth -= 1;
-        exec_res
-    }
-
-    fn unwind_to_label(
-        &mut self,
-        labels: &mut Vec<RuntimeLabel>,
-        depth: u32,
-        use_branch_arity: bool,
-    ) -> Result<usize, DriftError> {
-        let d = depth as usize;
-        if d >= labels.len() {
-            return Err(DriftError::WasmTrap(format!(
-                "branch depth {d} exceeds active label stack depth {}",
-                labels.len()
-            )));
-        }
-        let target_idx = labels.len() - 1 - d;
-        let target = labels[target_idx].clone();
-        labels.truncate(target_idx);
-
-        let arity = if use_branch_arity {
-            target.branch_arity
-        } else {
-            target.result_arity
-        };
-
-        let saved = if arity == 1 {
-            Some(self.pop_val()?)
-        } else {
-            None
-        };
-        if self.value_stack.len() < target.stack_height {
-            return Err(DriftError::WasmTrap(
-                "operand stack underflow while unwinding block".to_string(),
-            ));
-        }
-        self.value_stack.truncate(target.stack_height);
-        if let Some(v) = saved {
-            self.value_stack.push(v);
-        }
-
-        Ok(target.target_pc)
-    }
-
-    fn run_frame(
-        &mut self,
-        instrs: &[Instr],
-        locals: &mut [WasmVal],
-        labels: &mut Vec<RuntimeLabel>,
-    ) -> Result<(), DriftError> {
-        let mut pc = 0usize;
-
-        while pc < instrs.len() && !labels.is_empty() {
-            self.consume_fuel()?;
-
-            match &instrs[pc] {
-                Instr::Unreachable => {
-                    return Err(DriftError::WasmTrap("unreachable executed".to_string()));
-                }
-                Instr::Nop => {
-                    pc += 1;
-                }
-                Instr::Block {
-                    end_after_pc,
-                    arity,
-                } => {
-                    labels.push(RuntimeLabel {
-                        target_pc: *end_after_pc,
-                        branch_arity: *arity,
-                        result_arity: *arity,
-                        stack_height: self.value_stack.len(),
-                    });
-                    pc += 1;
-                }
-                Instr::Loop { arity } => {
-                    labels.push(RuntimeLabel {
-                        target_pc: pc,
-                        branch_arity: 0,
-                        result_arity: *arity,
-                        stack_height: self.value_stack.len(),
-                    });
-                    pc += 1;
-                }
-                Instr::If {
-                    else_pc,
-                    end_after_pc,
-                    arity,
-                } => {
-                    let cond = self.pop_i32()?;
-                    if cond != 0 {
-                        labels.push(RuntimeLabel {
-                            target_pc: *end_after_pc,
-                            branch_arity: *arity,
-                            result_arity: *arity,
-                            stack_height: self.value_stack.len(),
-                        });
-                        pc += 1;
-                    } else if let Some(e_pc) = else_pc {
-                        labels.push(RuntimeLabel {
-                            target_pc: *end_after_pc,
-                            branch_arity: *arity,
-                            result_arity: *arity,
-                            stack_height: self.value_stack.len(),
-                        });
-                        pc = *e_pc + 1;
-                    } else {
-                        pc = *end_after_pc;
-                    }
-                }
-                Instr::Else { end_after_pc } => {
-                    let _ = self.unwind_to_label(labels, 0, false)?;
-                    pc = *end_after_pc;
-                }
-                Instr::End => {
-                    let _ = self.unwind_to_label(labels, 0, false)?;
-                    pc += 1;
-                }
-                Instr::Br(depth) => {
-                    pc = self.unwind_to_label(labels, *depth, true)?;
-                }
-                Instr::BrIf(depth) => {
-                    let cond = self.pop_i32()?;
-                    if cond != 0 {
-                        pc = self.unwind_to_label(labels, *depth, true)?;
-                    } else {
-                        pc += 1;
-                    }
-                }
-                Instr::BrTable {
-                    targets,
-                    default_target,
-                } => {
-                    let idx = self.pop_i32()? as u32 as usize;
-                    let chosen = targets.get(idx).copied().unwrap_or(*default_target);
-                    pc = self.unwind_to_label(labels, chosen, true)?;
-                }
-                Instr::Return => {
-                    let root_depth = (labels.len() - 1) as u32;
-                    pc = self.unwind_to_label(labels, root_depth, true)?;
-                }
-                Instr::Call(callee_idx) => {
-                    let callee =
-                        self.module
-                            .functions
-                            .get(*callee_idx as usize)
-                            .ok_or_else(|| {
-                                DriftError::WasmDecode(format!("invalid callee index {callee_idx}"))
-                            })?;
-                    let param_len = self.module.types[callee.type_idx as usize].params.len();
-                    let mut call_args = vec![WasmVal::I32(0); param_len];
-                    for slot in call_args.iter_mut().rev() {
-                        *slot = self.pop_val()?;
-                    }
-                    self.call_function(*callee_idx, &call_args)?;
-                    pc += 1;
-                }
-                Instr::Drop => {
-                    let _ = self.pop_val()?;
-                    pc += 1;
-                }
-                Instr::Select => {
-                    let cond = self.pop_i32()?;
-                    let val2 = self.pop_val()?;
-                    let val1 = self.pop_val()?;
-                    self.value_stack.push(if cond != 0 { val1 } else { val2 });
-                    pc += 1;
-                }
-                Instr::LocalGet(idx) => {
-                    let val = *locals.get(*idx as usize).ok_or_else(|| {
-                        DriftError::WasmTrap(format!("local.get out of bounds: {idx}"))
-                    })?;
-                    self.value_stack.push(val);
-                    pc += 1;
-                }
-                Instr::LocalSet(idx) => {
-                    let val = self.pop_val()?;
-                    let slot = locals.get_mut(*idx as usize).ok_or_else(|| {
-                        DriftError::WasmTrap(format!("local.set out of bounds: {idx}"))
-                    })?;
-                    *slot = val;
-                    pc += 1;
-                }
-                Instr::LocalTee(idx) => {
-                    let val = *self.value_stack.last().ok_or_else(|| {
-                        DriftError::WasmTrap("operand stack underflow on local.tee".to_string())
-                    })?;
-                    let slot = locals.get_mut(*idx as usize).ok_or_else(|| {
-                        DriftError::WasmTrap(format!("local.tee out of bounds: {idx}"))
-                    })?;
-                    *slot = val;
-                    pc += 1;
-                }
-                Instr::GlobalGet(idx) => {
-                    let (val, _, _) = *self.globals.get(*idx as usize).ok_or_else(|| {
-                        DriftError::WasmTrap(format!("global.get out of bounds: {idx}"))
-                    })?;
-                    self.value_stack.push(val);
-                    pc += 1;
-                }
-                Instr::GlobalSet(idx) => {
-                    let val = self.pop_val()?;
-                    let (slot, mutable, expected_ty) =
-                        self.globals.get_mut(*idx as usize).ok_or_else(|| {
-                            DriftError::WasmTrap(format!("global.set out of bounds: {idx}"))
-                        })?;
-                    if !*mutable {
-                        return Err(DriftError::WasmTrap(
-                            "cannot mutate immutable global".to_string(),
-                        ));
-                    }
-                    match (val, *expected_ty) {
-                        (WasmVal::I32(_), ValType::I32) | (WasmVal::I64(_), ValType::I64) => {
-                            *slot = val;
-                        }
-                        _ => {
-                            return Err(DriftError::WasmTrap(
-                                "global.set value type mismatch".to_string(),
-                            ));
-                        }
-                    }
-                    pc += 1;
-                }
-                Instr::I32Load { offset } => {
-                    let base = self.pop_i32()?;
-                    let ea = self.effective_addr(base, *offset, 4)?;
-                    let bytes: [u8; 4] = self.memory[ea..ea + 4]
-                        .try_into()
-                        .map_err(|_| DriftError::WasmTrap("i32.load slice error".to_string()))?;
-                    self.value_stack
-                        .push(WasmVal::I32(i32::from_le_bytes(bytes)));
-                    pc += 1;
-                }
-                Instr::I32Load8S { offset } => {
-                    let base = self.pop_i32()?;
-                    let ea = self.effective_addr(base, *offset, 1)?;
-                    self.value_stack
-                        .push(WasmVal::I32(i32::from(self.memory[ea] as i8)));
-                    pc += 1;
-                }
-                Instr::I32Load8U { offset } => {
-                    let base = self.pop_i32()?;
-                    let ea = self.effective_addr(base, *offset, 1)?;
-                    self.value_stack
-                        .push(WasmVal::I32(i32::from(self.memory[ea])));
-                    pc += 1;
-                }
-                Instr::I32Load16S { offset } => {
-                    let base = self.pop_i32()?;
-                    let ea = self.effective_addr(base, *offset, 2)?;
-                    let v = i16::from_le_bytes([self.memory[ea], self.memory[ea + 1]]);
-                    self.value_stack.push(WasmVal::I32(i32::from(v)));
-                    pc += 1;
-                }
-                Instr::I32Load16U { offset } => {
-                    let base = self.pop_i32()?;
-                    let ea = self.effective_addr(base, *offset, 2)?;
-                    let v = u16::from_le_bytes([self.memory[ea], self.memory[ea + 1]]);
-                    self.value_stack.push(WasmVal::I32(i32::from(v)));
-                    pc += 1;
-                }
-                Instr::I32Store { offset } => {
-                    let val = self.pop_i32()?;
-                    let base = self.pop_i32()?;
-                    let ea = self.effective_addr(base, *offset, 4)?;
-                    self.memory[ea..ea + 4].copy_from_slice(&val.to_le_bytes());
-                    pc += 1;
-                }
-                Instr::I32Store8 { offset } => {
-                    let val = self.pop_i32()?;
-                    let base = self.pop_i32()?;
-                    let ea = self.effective_addr(base, *offset, 1)?;
-                    self.memory[ea] = val as u8;
-                    pc += 1;
-                }
-                Instr::I32Store16 { offset } => {
-                    let val = self.pop_i32()?;
-                    let base = self.pop_i32()?;
-                    let ea = self.effective_addr(base, *offset, 2)?;
-                    self.memory[ea..ea + 2].copy_from_slice(&(val as u16).to_le_bytes());
-                    pc += 1;
-                }
-                Instr::MemorySize => {
-                    let pages = (self.memory.len() / WASM_PAGE_BYTES) as i32;
-                    self.value_stack.push(WasmVal::I32(pages));
-                    pc += 1;
-                }
-                Instr::MemoryGrow => {
-                    let delta = self.pop_i32()? as u32;
-                    let cur_pages = (self.memory.len() / WASM_PAGE_BYTES) as u32;
-                    match cur_pages.checked_add(delta) {
-                        Some(new_pages) if new_pages <= self.module.max_pages => {
-                            self.memory
-                                .resize((new_pages as usize) * WASM_PAGE_BYTES, 0);
-                            self.value_stack.push(WasmVal::I32(cur_pages as i32));
-                        }
-                        _ => {
-                            self.value_stack.push(WasmVal::I32(-1));
-                        }
-                    }
-                    pc += 1;
-                }
-                Instr::I32Const(v) => {
-                    self.value_stack.push(WasmVal::I32(*v));
-                    pc += 1;
-                }
-                Instr::I64Const(v) => {
-                    self.value_stack.push(WasmVal::I64(*v));
-                    pc += 1;
-                }
-                Instr::I32Eqz => {
-                    let a = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(i32::from(a == 0)));
-                    pc += 1;
-                }
-                Instr::I32Eq => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs == rhs)));
-                    pc += 1;
-                }
-                Instr::I32Ne => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs != rhs)));
-                    pc += 1;
-                }
-                Instr::I32LtS => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs < rhs)));
-                    pc += 1;
-                }
-                Instr::I32LtU => {
-                    let rhs = self.pop_i32()? as u32;
-                    let lhs = self.pop_i32()? as u32;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs < rhs)));
-                    pc += 1;
-                }
-                Instr::I32GtS => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs > rhs)));
-                    pc += 1;
-                }
-                Instr::I32GtU => {
-                    let rhs = self.pop_i32()? as u32;
-                    let lhs = self.pop_i32()? as u32;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs > rhs)));
-                    pc += 1;
-                }
-                Instr::I32LeS => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs <= rhs)));
-                    pc += 1;
-                }
-                Instr::I32LeU => {
-                    let rhs = self.pop_i32()? as u32;
-                    let lhs = self.pop_i32()? as u32;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs <= rhs)));
-                    pc += 1;
-                }
-                Instr::I32GeS => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs >= rhs)));
-                    pc += 1;
-                }
-                Instr::I32GeU => {
-                    let rhs = self.pop_i32()? as u32;
-                    let lhs = self.pop_i32()? as u32;
-                    self.value_stack.push(WasmVal::I32(i32::from(lhs >= rhs)));
-                    pc += 1;
-                }
-                Instr::I32Clz => {
-                    let a = self.pop_i32()?;
-                    self.value_stack
-                        .push(WasmVal::I32(a.leading_zeros() as i32));
-                    pc += 1;
-                }
-                Instr::I32Ctz => {
-                    let a = self.pop_i32()?;
-                    self.value_stack
-                        .push(WasmVal::I32(a.trailing_zeros() as i32));
-                    pc += 1;
-                }
-                Instr::I32Popcnt => {
-                    let a = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(a.count_ones() as i32));
-                    pc += 1;
-                }
-                Instr::I32Add => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(lhs.wrapping_add(rhs)));
-                    pc += 1;
-                }
-                Instr::I32Sub => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(lhs.wrapping_sub(rhs)));
-                    pc += 1;
-                }
-                Instr::I32Mul => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(lhs.wrapping_mul(rhs)));
-                    pc += 1;
-                }
-                Instr::I32DivS => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    if rhs == 0 {
-                        return Err(DriftError::WasmTrap("integer divide by zero".to_string()));
-                    }
-                    let q = lhs.checked_div(rhs).ok_or_else(|| {
-                        DriftError::WasmTrap("integer overflow in i32.div_s".to_string())
-                    })?;
-                    self.value_stack.push(WasmVal::I32(q));
-                    pc += 1;
-                }
-                Instr::I32DivU => {
-                    let rhs = self.pop_i32()? as u32;
-                    let lhs = self.pop_i32()? as u32;
-                    if rhs == 0 {
-                        return Err(DriftError::WasmTrap("integer divide by zero".to_string()));
-                    }
-                    self.value_stack.push(WasmVal::I32((lhs / rhs) as i32));
-                    pc += 1;
-                }
-                Instr::I32RemS => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    if rhs == 0 {
-                        return Err(DriftError::WasmTrap("integer divide by zero".to_string()));
-                    }
-                    let rem = if lhs == i32::MIN && rhs == -1 {
-                        0
-                    } else {
-                        lhs.wrapping_rem(rhs)
-                    };
-                    self.value_stack.push(WasmVal::I32(rem));
-                    pc += 1;
-                }
-                Instr::I32RemU => {
-                    let rhs = self.pop_i32()? as u32;
-                    let lhs = self.pop_i32()? as u32;
-                    if rhs == 0 {
-                        return Err(DriftError::WasmTrap("integer divide by zero".to_string()));
-                    }
-                    self.value_stack.push(WasmVal::I32((lhs % rhs) as i32));
-                    pc += 1;
-                }
-                Instr::I32And => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(lhs & rhs));
-                    pc += 1;
-                }
-                Instr::I32Or => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(lhs | rhs));
-                    pc += 1;
-                }
-                Instr::I32Xor => {
-                    let rhs = self.pop_i32()?;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(lhs ^ rhs));
-                    pc += 1;
-                }
-                Instr::I32Shl => {
-                    let rhs = (self.pop_i32()? as u32) & 31;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(lhs.wrapping_shl(rhs)));
-                    pc += 1;
-                }
-                Instr::I32ShrS => {
-                    let rhs = (self.pop_i32()? as u32) & 31;
-                    let lhs = self.pop_i32()?;
-                    self.value_stack.push(WasmVal::I32(lhs.wrapping_shr(rhs)));
-                    pc += 1;
-                }
-                Instr::I32ShrU => {
-                    let rhs = (self.pop_i32()? as u32) & 31;
-                    let lhs = self.pop_i32()? as u32;
-                    self.value_stack
-                        .push(WasmVal::I32(lhs.wrapping_shr(rhs) as i32));
-                    pc += 1;
-                }
-                Instr::I32Rotl => {
-                    let rhs = (self.pop_i32()? as u32) & 31;
-                    let lhs = self.pop_i32()? as u32;
-                    self.value_stack
-                        .push(WasmVal::I32(lhs.rotate_left(rhs) as i32));
-                    pc += 1;
-                }
-                Instr::I32Rotr => {
-                    let rhs = (self.pop_i32()? as u32) & 31;
-                    let lhs = self.pop_i32()? as u32;
-                    self.value_stack
-                        .push(WasmVal::I32(lhs.rotate_right(rhs) as i32));
-                    pc += 1;
-                }
-            }
-        }
-
-        Ok(())
-    }
 }
 
 // ===========================================================================
