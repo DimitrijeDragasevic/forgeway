@@ -8,7 +8,9 @@
 #   run.sh --quick   every method once, 3 replays per cell (a few minutes) -> results-quick/
 #
 # Either form works from any directory. The VM is stopped when the script
-# ends, whether it succeeds or not.
+# ends, whether it succeeds or not. Either run is accepted only when Ubuntu's
+# automatic package units were masked before provisioning and the guest's
+# package state was the same after the bench as before it (../lib/guest-quiet.sh).
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$SELF")"
@@ -31,6 +33,9 @@ if [ -z "${RR_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
   RR_AWAKE=1 exec caffeinate -i "$SELF" "$@"
 fi
 
+# shellcheck source=../lib/guest-quiet.sh
+. ../lib/guest-quiet.sh # Ubuntu's automatic package jobs kept out of the bench (../lib/README.md)
+
 VM=mf-record-replay
 QUICK=
 DEST=results
@@ -44,6 +49,7 @@ BENCH=${RR_TEST_BENCH:-"python3 ~/rr/vm/bench.py --out ~/rr/out $QUICK"}
 
 if [ -n "$FAKE" ]; then
   in_vm() { HOME="$FAKE" bash -c "$1"; }
+  as_root_in_vm() { "$@"; } # test/exits.sh points it at the guest stand-ins (MF_GUEST_QUIET_ROOT and PATH)
   DEST="$FAKE/$(basename "$DEST")"
 else
   vms=$(limactl list -q 2>/dev/null || true)
@@ -56,6 +62,7 @@ else
   fi
   trap 'limactl stop "$VM" >/dev/null 2>&1 || true' EXIT
   in_vm() { limactl shell --workdir=/ "$VM" bash -c "$1"; }
+  as_root_in_vm() { limactl shell --workdir=/ "$VM" sudo -n "$@"; } # standard input passed through
 fi
 
 START=$(date '+%Y-%m-%d %H:%M:%S')
@@ -67,7 +74,15 @@ VMS_START=$(limactl list 2>/dev/null || true)
 
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - src vm |
   in_vm 'mkdir -p ~/rr && rm -rf ~/rr/src ~/rr/vm && tar -xf - -C ~/rr'
+# Guest-quiet (../lib/guest-quiet.sh): before provisioning, Ubuntu's automatic package units are masked and a running
+# package job waited out; just before the bench the guest's package state is taken, and right after it compared. A guest
+# that cannot be quieted, or is not quiet at the start, runs no bench (exit 11); a state that changed or could not be
+# read keeps the output out of the results directory (exit 12), a quick run's too.
+GQ_ID=record-replay-$$
+not_quiet() { echo "the guest is not quiet, so the bench is not run:" >&2; printf '%s\n' "$1" >&2; exit 11; }
+gq_out=$(gq_run quiet -- as_root_in_vm) || not_quiet "$gq_out"
 [ -n "$FAKE" ] || in_vm 'bash ~/rr/vm/provision.sh'
+gq_out=$(gq_run start "$GQ_ID" -- as_root_in_vm) || not_quiet "$gq_out"
 
 # The bench runs detached inside the VM and the host only polls for its exit
 # status, so a dropped SSH session (the host sleeping, for one) does not end
@@ -94,6 +109,7 @@ until in_vm 'test -f ~/rr/out/exit-status' 2>/dev/null; do
 done
 in_vm "sed -n '$((shown + 1)),\$p' ~/rr/out/console.log" || true
 status=$(in_vm 'cat ~/rr/out/exit-status 2>/dev/null' || true)
+gq_reasons=$(gq_run end "$GQ_ID" -- as_root_in_vm) || true
 
 END=$(date '+%Y-%m-%d %H:%M:%S')
 
@@ -125,6 +141,7 @@ slept=
   fi
   echo "${slept:-none}"
   [ -z "$timed_out" ] || echo "the bench passed the time limit of ${LIMIT_S}s and was stopped"
+  gq_record "$gq_reasons"
 } > "$STAGE/host.txt"
 if [ -n "$slept" ]; then
   echo "the host slept during the run; output kept in $STAGE, not in $DEST" >&2
@@ -133,6 +150,11 @@ fi
 if [ -n "$timed_out" ]; then
   echo "the bench did not finish within ${LIMIT_S}s and was stopped; output kept in $STAGE, not in $DEST" >&2
   exit 4
+fi
+if [ -n "$gq_reasons" ]; then
+  echo "the guest's package state changed during the bench or could not be read; output kept in $STAGE, not in $DEST:" >&2
+  printf '%s\n' "$gq_reasons" >&2
+  exit 12
 fi
 rm -rf "$DEST" && mv "$STAGE" "$DEST"
 echo "results in $DEST (bench exit $status)"

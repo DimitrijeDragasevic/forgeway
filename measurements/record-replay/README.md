@@ -113,6 +113,18 @@ comes first, since a long host sleep also passes the limit. `results/host.txt`
 records the run's start and end, the power source and `limactl list` at both
 ends, which shows what ran beside it.
 
+Before provisioning, `run.sh` masks Ubuntu's automatic package units in the
+guest (`apt-daily.timer`, `apt-daily-upgrade.timer`,
+`unattended-upgrades.service`) and waits out a package job that is still
+running, with the shared helper `../lib/guest-quiet.sh`; a guest that cannot be
+quieted, or is not quiet just before the bench, runs no bench (exit 11). Just
+before the bench it takes the guest's package state (the dpkg status hash,
+apt's and dpkg's logs, unattended-upgrades' logs, apt's periodic stamps, and
+the runs of the two apt services) and compares it after the bench. A state
+that changed or could not be read keeps the output in staging, a quick run's
+too, and prints the reasons (exit 12, after the sleep and limit checks).
+`host.txt` ends with the verdict line.
+
 `results/summary.json` and `results/summary.md` can be regenerated only inside
 the VM, with `python3 ~/rr/vm/bench.py --out ~/rr/out --summarize-only`, and
 only while `~/rr/work` still holds that run's files: the baseline comparison
@@ -129,7 +141,13 @@ runs the host side of `run.sh` without a VM, through `RR_TEST_*` variables;
 proves exit 3 for a host sleep inside the run, exit 4 for a bench past its
 limit with its processes gone, exit 3 rather than 4 when both happen, each
 with the output left in staging, and exit 2 before any VM is touched; the two
-first against a control that differs only in that condition and exits 0. It also runs `test/pipe_guard.py`,
+first against a control that differs only in that condition and exits 0.
+Against the guest stand-ins of `../lib/guest-quiet-standins`, it proves that
+the units are masked before the bench and the guest's state is compared after
+it (exit 0, the unchanged verdict in `host.txt`), exit 11 with no bench run
+when the units cannot be masked, and exit 12 with the output left in staging
+when the packages change under a full run or an unattended upgrade under a
+quick one. The shared helper's own tests are `../lib/test-guest-quiet.py`. It also runs `test/pipe_guard.py`,
 which fails on any shell pipeline in this slice's `.sh` files whose last stage
 stops reading early (among them `| grep -q`, `| grep -m`, `| head`, `| sed q`, `| awk exit`,
 `| read`; the full list is in the docstring of `test/pipe_guard.py`): under `pipefail` such a pipeline fails with status 141 when the writer
@@ -145,7 +163,7 @@ One full run, 2026-11-24 14:10-14:28 host time, on an Apple M4 Max (14 cores,
 (`limactl list` in `results/host.txt`); other activity on the host was not
 controlled. Two Colima VMs and Docker Desktop's VM, started days before the run and not
 restarted, were also running; the run's check covered only `mf-*` machines, and
-their load was not recorded. It was made from the tree committed as cae4746, which `results/` does not record. That `run.sh`
+their load was not recorded. The run predates the masking of the guest's automatic package jobs and the package-state check, so `results/host.txt` holds no guest verdict; a later read of the guest's apt logs, apt periodic stamps and dpkg log found no package job and no package change inside the run (clean). It was made from the tree committed as cae4746, which `results/` does not record. That `run.sh`
 copied the bench's pid file into the output; `results/bench.pid` was deleted
 by hand after the run. Later commits changed no measured behaviour. Among what they
 changed are where `run.sh` writes the pid file, comments, the pipe handling and shellcheck warnings in `run.sh` and `vm/provision.sh` (`3c03136` and `3a5a024`, which also added `test/pipe_guard.py`), and the owner recorded in
@@ -450,3 +468,6 @@ Monotonic clock reads are not controlled: 4,458 per 100 requests for go
   ordering-controlled row, and it gives up concurrency to get there.
 - `results/examples/recordings-control-c1.tar.gz` holds the control recordings
   at 1 client for inspection. It is not used by any check.
+- The masking and the guest's package readings are proven only against
+  stand-ins; they run for real only in the VM. A change to the guest made by
+  something other than apt and dpkg (a snap refresh, for example) is not seen.
