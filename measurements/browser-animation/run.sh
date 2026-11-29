@@ -10,7 +10,9 @@
 # and when every one of those listings succeeded; and when the census of the Virtualization.framework virtual
 # machines on the host (../lib/vm-census.sh, at the start, with each sample and at the end) found no new one and the
 # others within its CPU limit, with no two of its samples from the machine's start on more than 45 s apart, and the
-# sampler that takes them still running at the end. Only an accepted run replaces the destination; any other run is
+# sampler that takes them still running at the end. Any run, a quick one too, is accepted only when Ubuntu's automatic
+# package units were masked before provisioning and the guest's package state was the same at the measurement's end
+# as at its start (../lib/guest-quiet.sh). Only an accepted run replaces the destination; any other run is
 # kept in .rejected/<time>-<reason>/ (git-ignored) and run.sh exits 3. Refused starts print why and exit 2
 # (usage, sources), 4 (power), 5 (not alone, or the machines could not be listed or counted) or 6 (state left by an interrupted
 # run, or an acceptance that could not begin or finish). An interrupted run exits 130 (INT), 143 (TERM) or 129 (HUP) at
@@ -31,6 +33,8 @@ esac
 STAGE="$HERE/.staging" OLD="$HERE/.replaced" JOURNAL="$HERE/.accepting"
 SOURCES="site harness test vm"   # vm/sync.sh sends the files git lists under these (vm/sync.sh --list)
 CENSUS="$HERE/../lib/vm-census.sh"   # the Virtualization.framework VMs on the host, read-only (../lib/README.md)
+# shellcheck source=../lib/guest-quiet.sh
+. "$HERE/../lib/guest-quiet.sh"      # Ubuntu's automatic package jobs kept out of the measurement (../lib/README.md)
 refuse() { local code=$1; shift; echo "not starting: $*" >&2; exit "$code"; }
 
 # Test only: BA_TEST_SAMPLE_S shortens the machine-sampling interval so test/run-sim.sh can place a sample inside a
@@ -199,6 +203,16 @@ set -m
 SAMPLER=$!
 set +m
 
+# Guest-quiet (../lib/README.md, "guest-quiet"): before provisioning, Ubuntu's automatic package units are masked and a
+# running package job waited out; just before vm/measure.sh, the guest's package state is taken; just after it, compared.
+# A guest that cannot be quieted, or is not quiet at the start, is not measured (guest-not-quiet); a state that changed
+# or could not be read rejects the run, a quick one too (guest-changed). .gq-not-quiet holds the reasons of the first,
+# and .gq-started marks a start snapshot taken.
+GQ_ID=browser-animation-$$
+as_root_in_vm() { limactl shell --workdir=/ "$VM" sudo -n "$@"; }   # standard input passed through
+gq_not_quiet() { echo "the guest is not quiet, so it is not measured:"; printf '%s\n' "$1" | tee "$STAGE/.gq-not-quiet"; return 1; }
+gq_quiet() { local out; out=$(gq_run quiet -- as_root_in_vm) || gq_not_quiet "$out"; }
+gq_start() { local out; out=$(gq_run start "$GQ_ID" -- as_root_in_vm) || gq_not_quiet "$out" || return 1; : > "$STAGE/.gq-started"; }
 set +e
 # The measure step runs in the background, in a process group of its own (set -m), and run.sh waits for it: bash acts
 # on a trapped INT, TERM or HUP during wait at once, and cleanup then ends the whole group. A watcher in the group ends it
@@ -212,13 +226,20 @@ set -m
   {
   limactl shell "$VM" -- bash -c "rm -rf \"\$HOME/ba/res/$MODE\"" &&
   "$HERE/vm/sync.sh" &&
+  gq_quiet &&
   limactl shell "$VM" -- bash -c 'bash "$HOME/ba/vm/provision.sh"' &&
+  gq_start &&
   limactl shell "$VM" -- bash -c "bash \"\$HOME/ba/vm/exec.sh\" bash vm/measure.sh $MODE $SRC_HASH"
 } 2>&1 | tee "$STAGE/measure.log" ) < /dev/null &   # pipefail: the status is the step's, unless tee failed
 MEASURE=$!
 set +m
 wait "$MEASURE"; status=$?
 end_group "$MEASURE"; MEASURE=   # the watcher
+gq_reasons='' gq_line="guest package state: not compared, the measurement did not start"
+if [ -e "$STAGE/.gq-started" ]; then
+  gq_reasons=$(gq_run end "$GQ_ID" -- as_root_in_vm) || true
+  gq_line=$(gq_record "$gq_reasons")
+fi
 # Everything the VM produced is copied out whatever the outcome, so a rejected run can be examined.
 limactl shell "$VM" -- bash -c "tar -C \"\$HOME/ba/res/$MODE\" -cf - ." | tar -C "$STAGE" -xf -
 copied=$?
@@ -241,6 +262,7 @@ census_sample "$STAGE/.census"
   echo "host Sleep entries in the window (pmset -g log):"
   pmset -g log | awk -v s="$START_TS" -v e="$END_TS" '$3 ~ /^[+-][0-9]+$/ && $4 == "Sleep" && ($1 " " $2) >= s && ($1 " " $2) <= e' | cut -c1-200
   echo "(end of list)"
+  echo "$gq_line"
 } > "$STAGE/host-power.txt"
 {
   echo "host model: $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB memory"
@@ -251,8 +273,14 @@ census_sample "$STAGE/.census"
 
 reasons=()
 if [ "$status" -ne 0 ]; then
-  # a failed check, or any other failed step (a failed offline test among them: vm/measure.sh runs them first)
-  if grep -qs '^CHECK FAILED' "$STAGE/checks.txt"; then reasons+=(checks-failed); else reasons+=(step-failed); fi
+  # a guest not quiet, a failed check, or any other failed step (a failed offline test among them: vm/measure.sh runs
+  # them first)
+  if [ -s "$STAGE/.gq-not-quiet" ]; then reasons+=(guest-not-quiet)
+  elif grep -qs '^CHECK FAILED' "$STAGE/checks.txt"; then reasons+=(checks-failed); else reasons+=(step-failed); fi
+fi
+if [ -n "$gq_reasons" ]; then
+  echo "guest-changed: the guest's package state changed during the measurement or could not be read:" >&2
+  printf '%s\n' "$gq_reasons" >&2; reasons+=(guest-changed)
 fi
 [ "$copied" -eq 0 ] || reasons+=(copy-failed)
 # Read whole, not piped into grep -q: under pipefail, grep -q leaving at its first line can kill awk with SIGPIPE while
@@ -274,7 +302,7 @@ if [ "$MODE" = full ]; then
       t = $2; w = $4 }' "$STAGE/.census") || gap="(.census not read)"
   [ -z "$gap" ] || { echo "sample-gap: $gap, over $GAP_S s" >&2; reasons+=(sample-gap); }
 fi
-rm -f "$STAGE/.samples" "$STAGE/.census" "$STAGE/.started-vm"
+rm -f "$STAGE/.samples" "$STAGE/.census" "$STAGE/.started-vm" "$STAGE/.gq-not-quiet" "$STAGE/.gq-started"
 # Leaks: results are committed, and must not name the host's user, machine or place, or a home directory (the VM's home
 # is /home/<host user>.guest). Every staged file but a PNG image is searched, as text, for fixed strings: 1 the host
 # user name, 2 the host's LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name (readlink /etc/localtime,
