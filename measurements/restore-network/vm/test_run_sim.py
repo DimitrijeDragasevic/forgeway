@@ -395,7 +395,7 @@ class RunSim(unittest.TestCase):
     def vm_steps(self):
         steps = []
         for line in (self.sim / "calls").read_text().splitlines():
-            for step in ("python3 -I - quiet", "python3 -I - start", "vm/setup.sh", "vm/measure.sh", "python3 -I - end"):
+            for step in ("python3 -I -B - quiet", "python3 -I -B - start", "vm/setup.sh", "vm/measure.sh", "python3 -I -B - end"):
                 if line.startswith("shell ") and step in line:
                     steps.append(step.split()[-1])
         return steps

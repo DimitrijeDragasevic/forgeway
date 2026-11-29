@@ -1,6 +1,6 @@
 """Keeps Ubuntu's automatic package jobs out of a measurement, and proves the guest's package state did not change
 under it (README.md here, "guest-quiet"). Runs in the guest as root, standard library only; guest-quiet.sh pipes it in
-on standard input (python3 -I - STEP ...), so no slice has to copy it.
+on standard input (python3 -I -B - STEP ...), so no slice has to copy it.
 
   quiet      mask apt-daily.timer, apt-daily-upgrade.timer and unattended-upgrades.service and stop the two timers;
              wait, killing nothing, up to WAIT_S for an upgrade that runs to end; finish a package change that was cut

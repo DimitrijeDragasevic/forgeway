@@ -7,7 +7,7 @@
 #   gq_record REASONS          the line a slice writes into the record of its run
 #
 # CMD runs its arguments as root in the guest with standard input passed through (`limactl shell VM sudo`, or a
-# function of the caller's that does that); gq_run runs `CMD python3 -I - STEP [ID]` with guest-quiet.py on standard
+# function of the caller's that does that); gq_run runs `CMD python3 -I -B - STEP [ID]` with guest-quiet.py on standard
 # input. It prints the reasons to refuse the run, one per line, and returns 1 when there is one; it prints nothing and
 # returns 0 when there is none. A helper that could not run (CMD failed, no python3) is a reason too:
 # guest_quiet_failed STEP exit N.
@@ -20,7 +20,7 @@ gq_run() {
   if [[ $step != quiet ]]; then args+=("$1"); shift; fi
   [[ ${1:-} == -- ]] || { echo "usage: gq_run quiet|start ID|end ID -- CMD..." >&2; return 2; }
   shift
-  out=$("$@" python3 -I - "${args[@]}" < "$GQ_PY") || rc=$?
+  out=$("$@" python3 -I -B - "${args[@]}" < "$GQ_PY") || rc=$?
   case $rc in
     0) [[ -z $out ]] || { printf '%s\n' "$out"; return 1; } ;;
     1) if [[ -n $out ]]; then printf '%s\n' "$out"; else echo "guest_quiet_failed $step exit 1"; fi; return 1 ;;
