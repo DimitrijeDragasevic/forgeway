@@ -1,10 +1,13 @@
-//! Outbound-only HTTP/1.1 control-plane client (`product-plan.md §3.6`).
+//! Outbound-only HTTPS/HTTP control-plane client (`product-plan.md §3.6`).
 //!
 //! VPC cluster runners open **zero** inbound ports: all job claiming and lease
-//! completion calls dial outbound over HTTP/1.1 with `Authorization: Bearer <token>`
-//! and strict 16 MiB response body caps (`http_body_util::Limited`).
+//! completion calls dial outbound via `reqwest::Client` (`rustls-tls`, supporting
+//! both `https://` and `http://` origins plus custom PEM root certificates) with
+//! `Authorization: Bearer <token>` and strict 16 MiB streaming response body caps.
 
-use bytes::Bytes;
+use std::time::Duration;
+
+use bytes::{Bytes, BytesMut};
 use http::header::{HeaderValue, ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST};
 use http::{Method, Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -17,9 +20,12 @@ use crate::WorkerError;
 /// Maximum permitted HTTP response body size read by the worker client (16 MiB).
 pub const MAX_CLIENT_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+const DEFAULT_CONTROL_PLANE_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedHttpOrigin {
     pub(crate) raw: String,
+    pub(crate) scheme: String,
     pub(crate) connect_host: String,
     pub(crate) port: u16,
     pub(crate) authority: String,
@@ -50,15 +56,18 @@ impl ParsedHttpOrigin {
                     reason: e.to_string(),
                 })?;
 
-        match uri.scheme_str() {
-            Some("http") | None => {}
+        let scheme = match uri.scheme_str() {
+            Some("https") => "https".to_string(),
+            Some("http") | None => "http".to_string(),
             Some(other) => {
                 return Err(WorkerError::InvalidUri {
                     uri: raw.to_string(),
-                    reason: format!("unsupported URI scheme `{other}` (expected `http`)"),
+                    reason: format!(
+                        "unsupported URI scheme `{other}` (expected `https` or `http`)"
+                    ),
                 });
             }
-        }
+        };
 
         let authority = uri
             .authority()
@@ -86,7 +95,8 @@ impl ParsedHttpOrigin {
             });
         }
 
-        let port = uri.port_u16().unwrap_or(80);
+        let default_port = if scheme == "https" { 443 } else { 80 };
+        let port = uri.port_u16().unwrap_or(default_port);
         let path = uri.path().trim_end_matches('/');
         let base_path = if path.is_empty() || path == "/" {
             String::new()
@@ -96,6 +106,7 @@ impl ParsedHttpOrigin {
 
         Ok(Self {
             raw: raw.to_string(),
+            scheme,
             connect_host,
             port,
             authority,
@@ -120,6 +131,15 @@ impl ParsedHttpOrigin {
             format!("{}{}", self.base_path, normalized_ep)
         }
     }
+
+    pub(crate) fn resolve_url(&self, endpoint_path: &str) -> String {
+        format!(
+            "{}://{}{}",
+            self.scheme,
+            self.authority,
+            self.resolve_path(endpoint_path)
+        )
+    }
 }
 
 pub(crate) struct BoundedHttpResponse {
@@ -127,6 +147,7 @@ pub(crate) struct BoundedHttpResponse {
     pub(crate) body: Bytes,
 }
 
+/// Loopback HTTP/1.1 probe helper used by [`crate::ManagedServiceProcess`].
 pub(crate) async fn send_outbound_http1(
     origin: &ParsedHttpOrigin,
     method: Method,
@@ -221,29 +242,33 @@ pub(crate) async fn send_outbound_http1(
     })
 }
 
-/// Outbound-only HTTP/1.1 client for claiming signed jobs and reporting lease completion
-/// to a Makefast `ControlPlaneServer`.
+/// Outbound-only HTTPS/HTTP client (`reqwest` + `rustls-tls`) for claiming signed jobs
+/// and reporting lease completion to a Makefast `ControlPlaneServer`.
 #[derive(Clone)]
 pub struct ControlPlaneClient {
     origin: ParsedHttpOrigin,
     auth_header: Option<HeaderValue>,
+    extra_root_certs_pem: Vec<Vec<u8>>,
+    http_client: reqwest::Client,
 }
 
 impl std::fmt::Debug for ControlPlaneClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ControlPlaneClient")
             .field("control_plane_origin", &self.origin.raw)
+            .field("scheme", &self.origin.scheme)
             .field(
                 "agent_token",
                 &self.auth_header.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("extra_root_certs", &self.extra_root_certs_pem.len())
             .finish()
     }
 }
 
 impl ControlPlaneClient {
-    /// Creates an outbound HTTP/1.1 client targeting `control_plane_origin` with
-    /// `Authorization: Bearer <agent_token>` (when `agent_token` is non-empty).
+    /// Creates an outbound HTTPS/HTTP (`rustls-tls`) client targeting `control_plane_origin`
+    /// with `Authorization: Bearer <agent_token>` (when `agent_token` is non-empty).
     pub fn new(
         control_plane_origin: impl Into<String>,
         agent_token: impl Into<String>,
@@ -264,15 +289,32 @@ impl ControlPlaneClient {
             Some(hv)
         };
 
+        let http_client = build_control_plane_reqwest_client(&[])?;
+
         Ok(Self {
             origin,
             auth_header,
+            extra_root_certs_pem: Vec::new(),
+            http_client,
         })
+    }
+
+    /// Trusts an additional PEM-encoded root CA certificate (or PEM bundle) in `rustls`
+    /// for self-hosted or VPC-internal `https://` `ControlPlaneServer` deployments.
+    pub fn with_root_certificate_pem(mut self, cert_pem: &[u8]) -> Result<Self, WorkerError> {
+        self.extra_root_certs_pem.push(cert_pem.to_vec());
+        self.http_client = build_control_plane_reqwest_client(&self.extra_root_certs_pem)?;
+        Ok(self)
     }
 
     /// Returns the configured control-plane origin string.
     pub fn control_plane_origin(&self) -> &str {
         &self.origin.raw
+    }
+
+    /// Returns `"https"` or `"http"` for the configured control-plane origin.
+    pub fn scheme(&self) -> &str {
+        &self.origin.scheme
     }
 
     /// Dials `POST /api/v1/jobs/claim` for `worker_id`.
@@ -294,15 +336,9 @@ impl ControlPlaneClient {
             worker_id: trimmed_worker.to_string(),
         })?;
 
-        let resp = send_outbound_http1(
-            &self.origin,
-            Method::POST,
-            "/api/v1/jobs/claim",
-            self.auth_header.as_ref(),
-            Some(Bytes::from(payload)),
-            MAX_CLIENT_BODY_BYTES,
-        )
-        .await?;
+        let resp = self
+            .send_json_post("/api/v1/jobs/claim", Bytes::from(payload))
+            .await?;
 
         match resp.status {
             StatusCode::NO_CONTENT => Ok(None),
@@ -333,15 +369,9 @@ impl ControlPlaneClient {
             worker_id: trimmed_worker.to_string(),
         })?;
 
-        let resp = send_outbound_http1(
-            &self.origin,
-            Method::POST,
-            "/api/v1/jobs/complete",
-            self.auth_header.as_ref(),
-            Some(Bytes::from(payload)),
-            MAX_CLIENT_BODY_BYTES,
-        )
-        .await?;
+        let resp = self
+            .send_json_post("/api/v1/jobs/complete", Bytes::from(payload))
+            .await?;
 
         match resp.status {
             StatusCode::OK | StatusCode::CONFLICT => {
@@ -355,4 +385,81 @@ impl ControlPlaneClient {
             }),
         }
     }
+
+    async fn send_json_post(
+        &self,
+        endpoint_path: &str,
+        json_body: Bytes,
+    ) -> Result<BoundedHttpResponse, WorkerError> {
+        let url = self.origin.resolve_url(endpoint_path);
+        let mut req_builder = self
+            .http_client
+            .post(&url)
+            .header(ACCEPT, HeaderValue::from_static("application/json"))
+            .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
+            .body(json_body);
+
+        if let Some(ref auth) = self.auth_header {
+            req_builder = req_builder.header(AUTHORIZATION, auth.clone());
+        }
+
+        let mut resp = req_builder
+            .send()
+            .await
+            .map_err(|e| WorkerError::HttpTransport {
+                target: self.origin.raw.clone(),
+                reason: e.to_string(),
+            })?;
+
+        let status = resp.status();
+        if let Some(len) = resp.content_length() {
+            if len > MAX_CLIENT_BODY_BYTES as u64 {
+                return Err(WorkerError::ResponseTooLarge {
+                    max_bytes: MAX_CLIENT_BODY_BYTES,
+                });
+            }
+        }
+
+        let mut body = BytesMut::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| WorkerError::HttpTransport {
+            target: self.origin.raw.clone(),
+            reason: format!("failed reading HTTP response body: {e}"),
+        })? {
+            if body.len().saturating_add(chunk.len()) > MAX_CLIENT_BODY_BYTES {
+                return Err(WorkerError::ResponseTooLarge {
+                    max_bytes: MAX_CLIENT_BODY_BYTES,
+                });
+            }
+            body.extend_from_slice(&chunk);
+        }
+
+        Ok(BoundedHttpResponse {
+            status,
+            body: body.freeze(),
+        })
+    }
+}
+
+pub(crate) fn build_control_plane_reqwest_client(
+    extra_root_certs_pem: &[Vec<u8>],
+) -> Result<reqwest::Client, WorkerError> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let mut builder = reqwest::Client::builder()
+        .use_rustls_tls()
+        .no_proxy()
+        .timeout(DEFAULT_CONTROL_PLANE_TIMEOUT);
+
+    for pem_bytes in extra_root_certs_pem {
+        let certs = reqwest::Certificate::from_pem_bundle(pem_bytes).map_err(|e| {
+            WorkerError::InvalidConfig(format!("invalid root certificate PEM: {e}"))
+        })?;
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+
+    builder
+        .build()
+        .map_err(|e| WorkerError::HttpBuild(format!("failed to build reqwest rustls client: {e}")))
 }

@@ -1079,3 +1079,322 @@ fn is_executable_file(path: &Path) -> bool {
         true
     }
 }
+
+// ---------------------------------------------------------------------------
+// Live Neon Database Branching API v2 Client & Post-Fork Postgres Probe
+// ---------------------------------------------------------------------------
+
+const DEFAULT_NEON_API_ORIGIN: &str = "https://console.neon.tech";
+const DEFAULT_NEON_HTTP_TIMEOUT_SECS: u64 = 30;
+const MAX_NEON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Metadata returned when creating an ephemeral Copy-on-Write Neon PostgreSQL branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeonBranchHandle {
+    pub branch_id: String,
+    pub host: String,
+    pub connection_uri: String,
+    pub duration_ms: u64,
+}
+
+/// HTTPS/HTTP client for Neon's Pageserver/Control-Plane Branching API v2
+/// (`POST /api/v2/projects/{project_id}/branches` and
+/// `DELETE /api/v2/projects/{project_id}/branches/{branch_id}`).
+#[derive(Clone)]
+pub struct NeonBranchClient {
+    api_origin: String,
+    api_key: String,
+    extra_root_certs_pem: Vec<Vec<u8>>,
+    http_client: reqwest::Client,
+}
+
+impl std::fmt::Debug for NeonBranchClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NeonBranchClient")
+            .field("api_origin", &self.api_origin)
+            .field("api_key", &"[REDACTED]")
+            .field("extra_root_certs", &self.extra_root_certs_pem.len())
+            .finish()
+    }
+}
+
+impl NeonBranchClient {
+    /// Creates a [`NeonBranchClient`] targeting `api_origin` (e.g. `https://console.neon.tech`
+    /// or a self-hosted Neon control plane) authenticated with `api_key`.
+    pub fn new(
+        api_origin: impl Into<String>,
+        api_key: impl Into<String>,
+    ) -> Result<Self, ForkError> {
+        let raw_origin = api_origin.into();
+        let trimmed_origin = raw_origin.trim().trim_end_matches('/').to_string();
+        if trimmed_origin.is_empty()
+            || (!trimmed_origin.starts_with("https://") && !trimmed_origin.starts_with("http://"))
+        {
+            return Err(ForkError::NeonApi {
+                status: 0,
+                message: format!(
+                    "Neon api_origin `{raw_origin}` must start with `https://` or `http://`"
+                ),
+            });
+        }
+
+        let api_key = api_key.into().trim().to_string();
+        if api_key.is_empty() {
+            return Err(ForkError::NeonApi {
+                status: 0,
+                message: "Neon api_key must not be empty".to_string(),
+            });
+        }
+
+        let http_client = build_neon_reqwest_client(&[])?;
+        Ok(Self {
+            api_origin: trimmed_origin,
+            api_key,
+            extra_root_certs_pem: Vec::new(),
+            http_client,
+        })
+    }
+
+    /// Creates a [`NeonBranchClient`] pointing at `https://console.neon.tech`.
+    pub fn default_cloud(api_key: impl Into<String>) -> Result<Self, ForkError> {
+        Self::new(DEFAULT_NEON_API_ORIGIN, api_key)
+    }
+
+    /// Trusts an additional PEM-encoded root CA certificate (`rustls`) for self-hosted
+    /// or enterprise TLS-intercepted Neon API endpoints.
+    pub fn with_root_certificate_pem(mut self, cert_pem: &[u8]) -> Result<Self, ForkError> {
+        self.extra_root_certs_pem.push(cert_pem.to_vec());
+        self.http_client = build_neon_reqwest_client(&self.extra_root_certs_pem)?;
+        Ok(self)
+    }
+
+    /// Returns the configured Neon API base origin.
+    pub fn api_origin(&self) -> &str {
+        &self.api_origin
+    }
+
+    /// Creates an instant Copy-on-Write PostgreSQL branch (`read_write` compute endpoint)
+    /// under `project_id` (optionally forked from `parent_id`).
+    pub async fn create_branch(
+        &self,
+        project_id: &str,
+        parent_id: Option<&str>,
+    ) -> Result<NeonBranchHandle, ForkError> {
+        validate_safe_neon_segment(project_id, "project_id")?;
+        if let Some(pid) = parent_id {
+            validate_safe_neon_segment(pid, "parent_id")?;
+        }
+
+        let url = format!("{}/api/v2/projects/{project_id}/branches", self.api_origin);
+        let mut body_obj = serde_json::Map::new();
+        let mut branch_spec = serde_json::Map::new();
+        if let Some(pid) = parent_id {
+            body_obj.insert(
+                "parent_id".to_string(),
+                serde_json::Value::String(pid.to_string()),
+            );
+            branch_spec.insert(
+                "parent_id".to_string(),
+                serde_json::Value::String(pid.to_string()),
+            );
+        }
+        body_obj.insert("branch".to_string(), serde_json::Value::Object(branch_spec));
+        body_obj.insert(
+            "endpoints".to_string(),
+            serde_json::json!([{ "type": "read_write" }]),
+        );
+
+        let started = std::time::Instant::now();
+        let resp = self
+            .http_client
+            .post(&url)
+            .bearer_auth(&self.api_key)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&serde_json::Value::Object(body_obj))
+            .send()
+            .await
+            .map_err(|e| ForkError::NeonApi {
+                status: 0,
+                message: format!("POST `{url}` transport error: {e}"),
+            })?;
+
+        let status = resp.status();
+        let raw_bytes = read_bounded_reqwest_bytes(resp, MAX_NEON_RESPONSE_BYTES).await?;
+        let duration_ms = started.elapsed().as_millis() as u64;
+
+        if !status.is_success() {
+            return Err(ForkError::NeonApi {
+                status: status.as_u16(),
+                message: String::from_utf8_lossy(&raw_bytes).into_owned(),
+            });
+        }
+
+        let parsed: serde_json::Value = serde_json::from_slice(&raw_bytes)?;
+        let branch_id = parsed
+            .pointer("/branch/id")
+            .or_else(|| parsed.get("branch_id"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ForkError::NeonApi {
+                status: status.as_u16(),
+                message: "Neon create_branch response missing `branch.id`".to_string(),
+            })?
+            .to_string();
+
+        let host = parsed
+            .pointer("/endpoints/0/host")
+            .or_else(|| parsed.get("host"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("localhost")
+            .to_string();
+
+        let connection_uri = parsed
+            .pointer("/connection_uris/0/connection_uri")
+            .or_else(|| parsed.get("connection_uri"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("postgresql://{host}/neondb"));
+
+        Ok(NeonBranchHandle {
+            branch_id,
+            host,
+            connection_uri,
+            duration_ms,
+        })
+    }
+
+    /// Deletes an ephemeral Neon PostgreSQL branch via
+    /// `DELETE {api_origin}/api/v2/projects/{project_id}/branches/{branch_id}`.
+    pub async fn delete_branch(&self, project_id: &str, branch_id: &str) -> Result<(), ForkError> {
+        validate_safe_neon_segment(project_id, "project_id")?;
+        validate_safe_neon_segment(branch_id, "branch_id")?;
+
+        let url = format!(
+            "{}/api/v2/projects/{project_id}/branches/{branch_id}",
+            self.api_origin
+        );
+        let resp = self
+            .http_client
+            .delete(&url)
+            .bearer_auth(&self.api_key)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|e| ForkError::NeonApi {
+                status: 0,
+                message: format!("DELETE `{url}` transport error: {e}"),
+            })?;
+
+        let status = resp.status();
+        let raw_bytes = read_bounded_reqwest_bytes(resp, MAX_NEON_RESPONSE_BYTES).await?;
+        if !status.is_success() && status.as_u16() != 404 {
+            return Err(ForkError::NeonApi {
+                status: status.as_u16(),
+                message: String::from_utf8_lossy(&raw_bytes).into_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Connects to `postgres_url` via `tokio_postgres::connect` (`NoTls`), executes `SELECT 1`
+/// to confirm query readiness, and automatically retries once if the first connection
+/// encounters a post-fork / post-restore TCP reset (`measurements/real-app stage B`).
+pub async fn probe_postgres_ready_with_retry(
+    postgres_url: &str,
+) -> Result<ForkConnectionOutcome<()>, ForkError> {
+    let trimmed = postgres_url.trim();
+    if trimmed.is_empty() {
+        return Err(ForkError::PostgresConnect {
+            reason: "postgres_url must not be empty".to_string(),
+        });
+    }
+
+    connect_with_fork_retry_async(|| async {
+        let (client, connection) = tokio_postgres::connect(trimmed, tokio_postgres::NoTls)
+            .await
+            .map_err(|e| ForkError::PostgresConnect {
+                reason: e.to_string(),
+            })?;
+
+        let conn_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        let query_res =
+            client
+                .simple_query("SELECT 1")
+                .await
+                .map_err(|e| ForkError::PostgresConnect {
+                    reason: e.to_string(),
+                });
+        drop(client);
+        let _ = conn_task.await;
+        query_res?;
+        Ok(())
+    })
+    .await
+}
+
+fn build_neon_reqwest_client(extra_pems: &[Vec<u8>]) -> Result<reqwest::Client, ForkError> {
+    let mut builder = reqwest::Client::builder()
+        .use_rustls_tls()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(
+            DEFAULT_NEON_HTTP_TIMEOUT_SECS,
+        ));
+
+    for pem in extra_pems {
+        let certs = reqwest::Certificate::from_pem_bundle(pem).map_err(|e| ForkError::NeonApi {
+            status: 0,
+            message: format!("invalid root certificate PEM: {e}"),
+        })?;
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+
+    builder.build().map_err(|e| ForkError::NeonApi {
+        status: 0,
+        message: format!("failed to build Neon reqwest rustls client: {e}"),
+    })
+}
+
+async fn read_bounded_reqwest_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ForkError> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| ForkError::NeonApi {
+        status: resp.status().as_u16(),
+        message: format!("error reading Neon HTTP body: {e}"),
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ForkError::NeonApi {
+                status: resp.status().as_u16(),
+                message: format!("Neon HTTP response body exceeded {max_bytes} byte limit"),
+            });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+fn validate_safe_neon_segment(value: &str, field: &str) -> Result<(), ForkError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed != value
+        || trimmed.contains('/')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(ForkError::NeonApi {
+            status: 0,
+            message: format!("invalid `{field}` identifier `{value}`"),
+        });
+    }
+    Ok(())
+}

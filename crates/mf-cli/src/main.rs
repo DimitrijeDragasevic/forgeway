@@ -11,7 +11,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use indicatif::{ProgressBar, ProgressStyle};
 use mf_agent::{
     build_sandbox_command, default_host_sandbox_backend, quarantine_untrusted_data,
-    run_command_in_sandbox,
+    run_command_in_sandbox, run_multiturn_autonomous_agent, HttpsGitHubForgeAdapter, ModelGateway,
+    ModelProvider, MultiTurnAgentRequest, TrustedAgentPolicy,
 };
 use mf_browser::{
     build_deterministic_preload_js, build_headless_chromium_args, export_playwright_test_ts,
@@ -19,8 +20,8 @@ use mf_browser::{
 };
 use mf_cli::{detect_and_build_config, MakefastEngine};
 use mf_cloud::{
-    generate_cloud_plan, render_node_autoscaling_manifest, write_cloud_plan, CloudUpOptions,
-    NodeAutoscalingSpec,
+    generate_cloud_plan, parse_terraform_lock_hcl, render_node_autoscaling_manifest,
+    write_cloud_plan, CloudUpOptions, IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec,
 };
 use mf_control::{
     AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcJwksVerifier,
@@ -38,9 +39,11 @@ use mf_forge_mcp::{
     parse_slack_interaction_payload, verify_slack_signature, MakefastPlatformExtensions, McpServer,
     PrApprovalRecord,
 };
+use mf_fork::{FirecrackerDriver, NeonBranchClient};
 use mf_gate::{
     evaluate_migration_governance, generate_ghost_command_plan, generate_pgroll_migration_plan,
-    lint_migrations_dir, lint_sql_migrations, SignedChangeLogEntry,
+    lint_migrations_dir, lint_sql_migrations, AiCouncilLlmConfig, AiCouncilProviderKind,
+    SignedChangeLogEntry,
 };
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
@@ -57,15 +60,16 @@ use mf_rollout::{
 use mf_runner::{
     detect_preferred_local_runtime, execute_workflow_job, parse_workflow_str,
     record_workflow_job_run, replay_recorded_workflow_job, IsolationRuntimeSpec, PinnedImageDigest,
-    RecordedWorkflowBundle, WorkflowRecordRequest,
+    ReapiCacheConfig, ReapiCacheServer, RecordedWorkflowBundle, WorkflowRecordRequest,
 };
 use mf_telemetry::{
-    format_cli_alarm_banner, generate_service_observability, render_clickhouse_schema_sql,
-    write_observability_bundle, AlarmEngine, AlarmStore, AwsEmulatorServer, TelemetryGatewayServer,
+    evaluate_promql_instant, format_cli_alarm_banner, generate_service_observability,
+    render_clickhouse_schema_sql, write_observability_bundle, AlarmEngine, AlarmStore,
+    AwsEmulatorServer, ClickHouseClient, ClickHouseConfig, TelemetryGatewayServer,
 };
 use mf_ui::{
-    render_snapshot_with_alarms_headless, run_tui_interactive, start_interactive_ui_server,
-    InteractiveConsoleHandler, TuiTab,
+    render_snapshot_with_alarms_headless, run_tui_interactive,
+    start_interactive_ui_server_with_vapid, InteractiveConsoleHandler, TuiTab, WebPushClient,
 };
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
 
@@ -203,9 +207,15 @@ enum Commands {
         action: ForkCommands,
     },
 
-    /// Score an OpenTofu or Terraform `plan.json` for blast radius and monthly cost delta.
+    /// Score an OpenTofu or Terraform `plan.json` (or run a live `tofu`/`terraform` workspace via `--live-dir`).
     Plan {
-        path: PathBuf,
+        path: Option<PathBuf>,
+        #[arg(long)]
+        live_dir: Option<PathBuf>,
+        #[arg(long)]
+        iac_binary: Option<PathBuf>,
+        #[arg(long)]
+        verify_lockfile: Option<PathBuf>,
         #[arg(long)]
         engine: Option<String>,
     },
@@ -312,6 +322,16 @@ enum Commands {
         snapshot_root: Option<PathBuf>,
         #[arg(long)]
         resume_step: Option<usize>,
+    },
+
+    /// Start the Bazel Remote Execution API (REAPI v2) Content-Addressable Build Cache server.
+    ReapiCache {
+        #[arg(long, default_value = "127.0.0.1:8980")]
+        bind: SocketAddr,
+        #[arg(long)]
+        storage_dir: Option<PathBuf>,
+        #[arg(long)]
+        read_only_untrusted: bool,
     },
 
     /// Build network-denied agent sandboxes and quarantine untrusted inputs (`GitInject` defense).
@@ -494,6 +514,16 @@ struct ProveArgs {
     #[arg(long)]
     approver: Option<String>,
     #[arg(long)]
+    diff_patch: Option<PathBuf>,
+    #[arg(long)]
+    ai_council_endpoint: Option<String>,
+    #[arg(long, default_value = "gpt-4o")]
+    ai_council_model: String,
+    #[arg(long)]
+    ai_council_api_key: Option<String>,
+    #[arg(long)]
+    ai_council_ca_cert: Option<PathBuf>,
+    #[arg(long)]
     comment_out: Option<PathBuf>,
     #[arg(long)]
     receipt_out: Option<PathBuf>,
@@ -521,6 +551,30 @@ enum ForkCommands {
     List,
     Destroy {
         fork_id: String,
+    },
+    /// Restore a Firecracker microVM snapshot over its Unix domain API socket (`PUT /snapshot/load`).
+    FirecrackerRestore {
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        mem_file: PathBuf,
+        #[arg(long)]
+        resume: bool,
+    },
+    /// Create an instant Copy-on-Write PostgreSQL branch via Neon API v2 (`POST /api/v2/projects/{id}/branches`).
+    NeonBranch {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        parent_id: Option<String>,
+        #[arg(long, default_value = "https://console.neon.tech")]
+        api_origin: String,
+        #[arg(long)]
+        api_key: Option<String>,
+        #[arg(long)]
+        ca_cert: Option<PathBuf>,
     },
 }
 
@@ -566,6 +620,8 @@ struct WorkerArgs {
     token: String,
     #[arg(long)]
     pubkey: Option<String>,
+    #[arg(long)]
+    ca_cert: Option<PathBuf>,
     #[arg(long, default_value = "vpc-worker-1")]
     worker_id: String,
     #[arg(long)]
@@ -621,6 +677,40 @@ enum AgentCommands {
         #[arg(long, default_value = "pr_diff")]
         source: String,
     },
+    /// Run the multi-turn autonomous Fork-Fix-Prove-PR remediation loop inside an OS sandbox + git branch.
+    RunAutonomous(Box<RunAutonomousArgs>),
+}
+
+#[derive(Debug, Args)]
+struct RunAutonomousArgs {
+    #[arg(long)]
+    endpoint: String,
+    #[arg(long, default_value = "openai")]
+    provider: String,
+    #[arg(long, default_value = "gpt-4o")]
+    model: String,
+    #[arg(long)]
+    api_key: Option<String>,
+    #[arg(long)]
+    ca_cert: Option<PathBuf>,
+    #[arg(long)]
+    task: String,
+    #[arg(long, default_value = "")]
+    incident_log: String,
+    #[arg(long, default_value = "local/repo")]
+    repo: String,
+    #[arg(long, default_value = "abcdef1234567")]
+    base_commit: String,
+    #[arg(long, default_value_t = 6)]
+    max_turns: usize,
+    #[arg(long)]
+    commit_git: bool,
+    #[arg(long)]
+    git_remote: Option<String>,
+    #[arg(long)]
+    github_api_url: Option<String>,
+    #[arg(long)]
+    github_token: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -837,10 +927,20 @@ struct UpArgs {
 
 #[derive(Debug, Subcommand)]
 enum TelemetryCommands {
-    /// Start the HTTP/1.1 OTLP Telemetry Gateway (`/v1/traces`, `/v1/metrics`, `/v1/logs`, `/api/v1/query`).
+    /// Start the HTTP/1.1 OTLP (JSON, Protobuf, gRPC) & PromQL Telemetry Gateway, optionally forwarding to ClickHouse.
     Gateway {
         #[arg(long, default_value = "127.0.0.1:4318")]
         bind: SocketAddr,
+        #[arg(long)]
+        clickhouse_url: Option<String>,
+        #[arg(long, default_value = "makefast")]
+        clickhouse_db: String,
+        #[arg(long)]
+        clickhouse_user: Option<String>,
+        #[arg(long)]
+        clickhouse_password: Option<String>,
+        #[arg(long)]
+        clickhouse_ca_cert: Option<PathBuf>,
     },
     /// Generate zero-config Perses dashboards and SLO alert rules from `makefast.toml` & live spans.
     Generate {
@@ -860,6 +960,12 @@ enum TelemetryCommands {
         #[arg(long, default_value_t = 500)]
         window: usize,
     },
+    /// Evaluate a full PromQL query (`rate`, `histogram_quantile`, `sum by`, etc.) against local telemetry.
+    Promql {
+        query: String,
+        #[arg(long)]
+        time_ms: Option<i64>,
+    },
     /// Print the production ClickHouse `MergeTree` schema DDL for unified OTel storage.
     ClickhouseDdl,
 }
@@ -871,12 +977,16 @@ enum AlarmCommands {
         #[arg(long)]
         all: bool,
     },
-    /// Evaluate generated SLO alert rules against the local telemetry store.
+    /// Evaluate generated SLO alert rules against the local telemetry store (and broadcast VAPID Web Push alerts).
     Eval {
         #[arg(long, default_value_t = 0.99)]
         slo: f64,
         #[arg(long, default_value_t = 250.0)]
         p99_ms: f64,
+        #[arg(long, default_value = "mailto:oncall@makefast.local")]
+        push_subject: String,
+        #[arg(long)]
+        push_ca_cert: Option<PathBuf>,
     },
     /// Acknowledge a firing alarm by actor handle.
     Ack {
@@ -1012,7 +1122,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 (n_opt, m_opt) => (n_opt, m_opt.map(Into::into).unwrap_or(ApprovalMode::Shadow)),
             };
 
-            let spinner = maybe_tty_spinner(!cli.no_prompt && !cli.json, "Initializing Makefast state...");
+            let spinner = maybe_tty_spinner(
+                !cli.no_prompt && !cli.json,
+                "Initializing Makefast state...",
+            );
             let cfg = detect_and_build_config(&cli.root, resolved_name.as_deref(), resolved_mode);
             let toml_text = cfg.to_toml_pretty()?;
             fs::write(&cfg_path, &toml_text)?;
@@ -1120,12 +1233,88 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                     Ok(ExitCode::SUCCESS)
                 }
+                ForkCommands::FirecrackerRestore {
+                    socket,
+                    snapshot,
+                    mem_file,
+                    resume,
+                } => {
+                    let drv = FirecrackerDriver::new();
+                    let rep = drv
+                        .restore_snapshot(&socket, &snapshot, &mem_file, resume)
+                        .await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Restored Firecracker snapshot `{}` ({} us, resume={})",
+                            rep.snapshot_path, rep.duration_us, rep.resume_vm
+                        );
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                ForkCommands::NeonBranch {
+                    project_id,
+                    parent_id,
+                    api_origin,
+                    api_key,
+                    ca_cert,
+                } => {
+                    let key = api_key
+                        .or_else(|| std::env::var("NEON_API_KEY").ok())
+                        .ok_or_else(|| anyhow::anyhow!("provide --api-key or NEON_API_KEY"))?;
+                    let mut client = NeonBranchClient::new(api_origin, key)?;
+                    if let Some(ca) = ca_cert {
+                        client = client.with_root_certificate_pem(&fs::read(ca)?)?;
+                    }
+                    let handle = client
+                        .create_branch(&project_id, parent_id.as_deref())
+                        .await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&handle)?);
+                    } else {
+                        println!(
+                            "Created Neon branch `{}` -> {} ({} ms)",
+                            handle.branch_id, handle.host, handle.duration_ms
+                        );
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
             }
         }
 
-        Commands::Plan { path, engine } => {
-            let raw = fs::read_to_string(&path)?;
-            let report = mf_gate::score_plan_json(&raw, engine.as_deref())?;
+        Commands::Plan {
+            path,
+            live_dir,
+            iac_binary,
+            verify_lockfile,
+            engine,
+        } => {
+            if let Some(lock_path) = verify_lockfile {
+                let raw_lock = fs::read_to_string(&lock_path)?;
+                let parsed = parse_terraform_lock_hcl(&raw_lock)?;
+                if parsed.providers.is_empty() {
+                    anyhow::bail!("lockfile `{}` contains zero providers", lock_path.display());
+                }
+            }
+            let (raw, detected_engine) = if let Some(tf_dir) = live_dir {
+                let pref = match engine.as_deref() {
+                    Some(e) if e.eq_ignore_ascii_case("terraform") => {
+                        Some(IacEngineKind::Terraform)
+                    }
+                    Some(_) => Some(IacEngineKind::OpenTofu),
+                    None => None,
+                };
+                let drv = IacWorkspaceDriver::discover(&tf_dir, pref, iac_binary.as_deref())?;
+                let out = drv.run_full_plan_pipeline().await?;
+                (out.plan_json, Some(out.engine.binary_name().to_string()))
+            } else {
+                let p = path.ok_or_else(|| {
+                    anyhow::anyhow!("provide either <plan.json> path or --live-dir <workspace>")
+                })?;
+                (fs::read_to_string(&p)?, engine)
+            };
+            let report = mf_gate::score_plan_json(&raw, detected_engine.as_deref())?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -1249,6 +1438,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 environment,
                 actor,
                 approver,
+                diff_patch,
+                ai_council_endpoint,
+                ai_council_model,
+                ai_council_api_key,
+                ai_council_ca_cert,
                 comment_out,
                 receipt_out,
             } = *prove_args;
@@ -1331,7 +1525,36 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 input.tri_fork = Some(tri);
             }
 
-            let (decision, receipt, comment_md) = engine.prove_evaluate(input)?;
+            let patch_str = match diff_patch {
+                Some(p) => Some(fs::read_to_string(p)?),
+                None => None,
+            };
+            let (decision, receipt, comment_md) = if let Some(ep) = ai_council_endpoint {
+                let key = ai_council_api_key
+                    .or_else(|| std::env::var("MAKEFAST_AI_COUNCIL_API_KEY").ok())
+                    .unwrap_or_else(|| "byok-key".to_string());
+                let mut cfg = AiCouncilLlmConfig::new(
+                    ep,
+                    key,
+                    ai_council_model,
+                    AiCouncilProviderKind::OpenAiCompatible,
+                );
+                if let Some(ca) = ai_council_ca_cert {
+                    cfg = cfg.with_root_cert_pem(fs::read(ca)?);
+                }
+                let (d, r, _council, _chg, md) = engine
+                    .prove_evaluate_with_live_council(
+                        input,
+                        patch_str.as_deref(),
+                        &cfg,
+                        "Automated PR proof evaluation",
+                        "Evaluated with live 3-role AI Review Council",
+                    )
+                    .await?;
+                (d, r, md)
+            } else {
+                engine.prove_evaluate(input)?
+            };
 
             if let Some(out_md) = comment_out {
                 fs::write(out_md, &comment_md)?;
@@ -1625,7 +1848,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 cp_cfg,
             )
             .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone());
-            if let Some(pg_url) = database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
+            if let Some(pg_url) =
+                database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
             {
                 let pg_store = PostgresControlStore::connect_notls(&pg_url).await?;
                 pg_store.ensure_schema().await?;
@@ -1662,6 +1886,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 control_plane,
                 token,
                 pubkey,
+                ca_cert,
                 worker_id,
                 once,
                 poll_ms,
@@ -1676,8 +1901,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 work_root: engine.state_dir().join("worker"),
                 makefast_config: engine.config().clone(),
             };
-            let worker =
-                ClusterAgentWorker::new(w_cfg, engine.signer().clone(), engine.store_arc())?;
+            let worker = if let Some(ca_path) = ca_cert {
+                let pem = fs::read(ca_path)?;
+                ClusterAgentWorker::new(
+                    w_cfg.with_root_certificate_pem(&pem),
+                    engine.signer().clone(),
+                    engine.store_arc(),
+                )?
+            } else {
+                ClusterAgentWorker::new(w_cfg, engine.signer().clone(), engine.store_arc())?
+            };
 
             if once {
                 let outcome = worker.poll_and_execute_once().await?;
@@ -1874,6 +2107,25 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
+        Commands::ReapiCache {
+            bind,
+            storage_dir,
+            read_only_untrusted,
+        } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let dir = storage_dir.unwrap_or_else(|| engine.state_dir().join("reapi-cache"));
+            fs::create_dir_all(&dir)?;
+            let cfg = ReapiCacheConfig::new(dir).with_read_only_for_untrusted(read_only_untrusted);
+            let handle = ReapiCacheServer::new(cfg).start(bind).await?;
+            eprintln!(
+                "Makefast Bazel REAPI v2 Cache server listening on {}",
+                handle.base_url()
+            );
+            tokio::signal::ctrl_c().await?;
+            handle.shutdown().await;
+            Ok(ExitCode::SUCCESS)
+        }
+
         Commands::Agent { action } => match *action {
             AgentCommands::SandboxPlan {
                 backend,
@@ -1944,6 +2196,120 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     );
                 } else {
                     println!("{}", quarantined.tagged_block);
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            AgentCommands::RunAutonomous(run_args) => {
+                let RunAutonomousArgs {
+                    endpoint,
+                    provider,
+                    model,
+                    api_key,
+                    ca_cert,
+                    task,
+                    incident_log,
+                    repo,
+                    base_commit,
+                    max_turns,
+                    commit_git,
+                    git_remote,
+                    github_api_url,
+                    github_token,
+                } = *run_args;
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let key = api_key
+                    .or_else(|| std::env::var("MAKEFAST_LLM_API_KEY").ok())
+                    .unwrap_or_else(|| "byok-key".to_string());
+                let ca_bytes = match ca_cert {
+                    Some(p) => Some(fs::read(p)?),
+                    None => None,
+                };
+                let mut gw = ModelGateway::new(&endpoint, key)?;
+                if let Some(ref pem) = ca_bytes {
+                    gw = gw.with_root_certificate_pem(pem)?;
+                }
+                let prov = match provider.to_ascii_lowercase().as_str() {
+                    "anthropic" => ModelProvider::Anthropic,
+                    "bedrock" => ModelProvider::Bedrock,
+                    "vertex" => ModelProvider::Vertex,
+                    _ => ModelProvider::OpenAi,
+                };
+                let base_policy = TrustedAgentPolicy::from_explicit_config(
+                    &base_commit,
+                    engine.config().clone(),
+                    "Fix the reported bug with minimal surface area and prove it in the sandbox.",
+                )?;
+                let forge_opt = match (github_api_url, github_token) {
+                    (Some(url), Some(tok)) => {
+                        let mut f = HttpsGitHubForgeAdapter::new(url, tok, "makefast-agent/1.0")?;
+                        if let Some(ref pem) = ca_bytes {
+                            f = f.with_root_certificate_pem(pem)?;
+                        }
+                        Some(f)
+                    }
+                    _ => None,
+                };
+                let fork_state = engine.state_dir().join("agent-fork-meta");
+                let canonical_root = cli.root.canonicalize()?;
+                let root_hash =
+                    &mf_protocol::sha256_hex(canonical_root.to_string_lossy().as_bytes())[..12];
+                let fork_target = canonical_root
+                    .parent()
+                    .unwrap_or_else(|| Path::new("/tmp"))
+                    .join(format!(".makefast-agent-forks-{root_hash}"));
+                if let Ok(meta) = fs::symlink_metadata(&fork_target) {
+                    if meta.file_type().is_symlink() {
+                        anyhow::bail!(
+                            "refusing symlinked agent fork target {}",
+                            fork_target.display()
+                        );
+                    }
+                }
+                fs::create_dir_all(&fork_state)?;
+                fs::create_dir_all(&fork_target)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&fork_target, fs::Permissions::from_mode(0o700))?;
+                }
+                let forge_ref = forge_opt
+                    .as_ref()
+                    .map(|f| f as &dyn mf_forge_mcp::ForgeAdapter);
+                let outcome = run_multiturn_autonomous_agent(MultiTurnAgentRequest {
+                    session_id: format!("cli-{}", now_utc_rfc3339()),
+                    repo,
+                    base_policy,
+                    change_category: Some("bugfix".to_string()),
+                    environment: Some("staging".to_string()),
+                    source_repo_dir: cli.root.clone(),
+                    fork_state_dir: fork_state,
+                    fork_target_root: fork_target,
+                    incident_source_kind: "otel_alarm".to_string(),
+                    incident_logs_or_diff: incident_log,
+                    user_task: task,
+                    gateway: &gw,
+                    provider: prov,
+                    model,
+                    max_tokens: 2048,
+                    max_turns,
+                    sandbox_backend: default_host_sandbox_backend(),
+                    sandbox_env: BTreeMap::new(),
+                    sandbox_timeout: Duration::from_secs(30),
+                    required_verification_command: None,
+                    commit_in_git: commit_git,
+                    git_author_name: "Makefast Agent".to_string(),
+                    git_author_email: "agent@makefast.local".to_string(),
+                    git_remote,
+                    forge: forge_ref,
+                })
+                .await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&outcome)?);
+                } else {
+                    println!(
+                        "Autonomous remediation completed in {} turn(s) -> branch `{}` ({:?})",
+                        outcome.turns_used, outcome.proposed_branch, outcome.disposition
+                    );
                 }
                 Ok(ExitCode::SUCCESS)
             }
@@ -2550,8 +2916,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 
         Commands::Ui { bind, token } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
+            let vapid = engine.vapid_keys().clone();
             let handler: Arc<dyn InteractiveConsoleHandler> = engine;
-            let handle = start_interactive_ui_server(bind, handler, token).await?;
+            let handle =
+                start_interactive_ui_server_with_vapid(bind, handler, token, vapid).await?;
             eprintln!(
                 "Makefast Interactive Web Console + PWA listening on http://{}",
                 handle.local_addr()
@@ -2741,7 +3109,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
 
         Commands::Telemetry { action } => match *action {
-            TelemetryCommands::Gateway { bind } => {
+            TelemetryCommands::Gateway {
+                bind,
+                clickhouse_url,
+                clickhouse_db,
+                clickhouse_user,
+                clickhouse_password,
+                clickhouse_ca_cert,
+            } => {
                 let engine = MakefastEngine::open_or_default(&cli.root)?;
                 let discovered = engine.telemetry_store().discovered_services()?;
                 let obs = generate_service_observability(engine.config(), &discovered, 0.99, 250.0);
@@ -2749,10 +3124,27 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     Arc::clone(engine.alarm_store()),
                     obs.alert_rules,
                 ));
-                let gw = Arc::new(TelemetryGatewayServer::with_alarm_engine(
+                let mut gw = TelemetryGatewayServer::with_alarm_engine(
                     Arc::clone(engine.telemetry_store()),
                     alarm_engine,
-                ));
+                );
+                let resolved_ch = clickhouse_url.or_else(|| std::env::var("CLICKHOUSE_URL").ok());
+                if let Some(ch_url) = resolved_ch {
+                    let mut ch_cfg = ClickHouseConfig::new(ch_url, clickhouse_db);
+                    if let Some(u) = clickhouse_user {
+                        ch_cfg = ch_cfg.with_username(u);
+                    }
+                    if let Some(p) = clickhouse_password {
+                        ch_cfg = ch_cfg.with_password(p);
+                    }
+                    if let Some(ca_path) = clickhouse_ca_cert {
+                        ch_cfg = ch_cfg.with_root_certificate_pem(&fs::read(ca_path)?);
+                    }
+                    let ch_client = Arc::new(ClickHouseClient::new(ch_cfg)?);
+                    ch_client.ensure_schema().await?;
+                    gw = gw.with_clickhouse_client(ch_client);
+                }
+                let gw = Arc::new(gw);
                 let handle = gw.start_http_server(bind).await?;
                 eprintln!(
                     "Makefast OTLP Telemetry Gateway listening on http://{}",
@@ -2814,6 +3206,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 Ok(ExitCode::SUCCESS)
             }
+            TelemetryCommands::Promql { query, time_ms } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let eval = evaluate_promql_instant(engine.telemetry_store(), &query, time_ms)?;
+                let api_json = eval.to_prometheus_api_json();
+                println!("{}", serde_json::to_string_pretty(&api_json)?);
+                Ok(ExitCode::SUCCESS)
+            }
             TelemetryCommands::ClickhouseDdl => {
                 print!("{}", render_clickhouse_schema_sql());
                 Ok(ExitCode::SUCCESS)
@@ -2843,13 +3242,31 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                     Ok(ExitCode::SUCCESS)
                 }
-                AlarmCommands::Eval { slo, p99_ms } => {
+                AlarmCommands::Eval {
+                    slo,
+                    p99_ms,
+                    push_subject,
+                    push_ca_cert,
+                } => {
                     let discovered = engine.telemetry_store().discovered_services()?;
                     let obs =
                         generate_service_observability(engine.config(), &discovered, slo, p99_ms);
                     let active = engine
                         .alarm_engine()
                         .evaluate_service_rules(engine.telemetry_store(), &obs.alert_rules)?;
+                    if !active.is_empty() && !engine.push_store().is_empty()? {
+                        let mut push_client =
+                            WebPushClient::new(engine.vapid_keys().clone(), push_subject)?;
+                        if let Some(ca_path) = push_ca_cert {
+                            push_client =
+                                push_client.with_root_certificate_pem(&fs::read(ca_path)?)?;
+                        }
+                        for alarm in &active {
+                            let _ = push_client
+                                .broadcast_alarm(engine.push_store(), alarm)
+                                .await;
+                        }
+                    }
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&active)?);
                     } else {

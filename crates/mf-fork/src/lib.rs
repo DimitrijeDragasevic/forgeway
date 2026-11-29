@@ -4,12 +4,14 @@
 pub mod live_db;
 pub mod manager;
 pub mod masker;
+pub mod microvm;
 pub mod postgres;
 pub mod storage;
 
 pub use live_db::*;
 pub use manager::*;
 pub use masker::*;
+pub use microvm::*;
 pub use postgres::*;
 pub use storage::*;
 
@@ -37,6 +39,26 @@ pub enum ForkError {
 
     #[error("symlink rejected at `{path}`: {reason}")]
     SymlinkRejected { path: String, reason: String },
+
+    #[error("{driver} API `{endpoint}` failed (HTTP {status}): {body}")]
+    HypervisorApi {
+        driver: &'static str,
+        endpoint: String,
+        status: u16,
+        body: String,
+    },
+
+    #[error("compute fork `{backend}` failed: {reason}")]
+    ComputeFork {
+        backend: &'static str,
+        reason: String,
+    },
+
+    #[error("Neon API failed (HTTP {status}): {message}")]
+    NeonApi { status: u16, message: String },
+
+    #[error("PostgreSQL live probe failed: {reason}")]
+    PostgresConnect { reason: String },
 
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),

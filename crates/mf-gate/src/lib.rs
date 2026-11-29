@@ -46,6 +46,12 @@ pub enum GateError {
 
     #[error("invalid gate input: {0}")]
     InvalidInput(String),
+
+    #[error("AI review council upstream transport error: {0}")]
+    UpstreamTransport(String),
+
+    #[error("AI review council upstream HTTP {status}: {body}")]
+    UpstreamHttpStatus { status: u16, body: String },
 }
 
 impl From<GateError> for ProtocolError {

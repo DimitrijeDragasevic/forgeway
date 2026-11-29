@@ -1,46 +1,36 @@
-# Makefast v1.0 End-to-End Platform Status
+# Makefast v1.0 Production End-to-End Platform Status
 
-Makefast is implemented as a unified 17-crate Rust workspace (`edition = "2021"`, `Apache-2.0`) delivering stateful Copy-on-Write (CoW) system forks, deterministic L7/browser/CI replay, zero-downtime database migration proofs, OS-sandboxed autonomous remediation, progressive rollouts, multi-cloud OpenTofu (`MPL-2.0`) BYOC infrastructure across AWS, GCP, and Azure, OIDC-authenticated control plane & signed audit logs, air-gapped Web Console + PWA & `ratatui` TUI, and a 16-tool `2026-07-28` MCP server.
+Makefast is implemented as a production 17-crate Rust workspace (`edition = "2021"`, `Apache-2.0`) plus an embedded air-gapped React 19 + TypeScript 5 + Vite Web Console (`ui/` -> `ui/dist/` embedded via `rust-embed`), replacing every prototype stand-in with real cryptographic, wire-protocol, runtime, and cloud/VMM drivers.
 
-## 1. Workspace Crates (17 Crates)
+## 1. Production Architecture Across All 17 Crates + `ui/`
 
-| Crate | Responsibility |
+| Subsystem | Production Implementation |
 | :--- | :--- |
-| `mf-protocol` | Shared `makefast.toml` schema, cross-cloud (`Aws`, `Gcp`, `Azure`) domain contracts, DSSE receipt & proof models |
-| `mf-gate` | OpenTofu/Terraform `plan.json` blast-radius & cost scorer, PostgreSQL/MySQL expand-contract (`pgroll`/`gh-ost`) governance, 3-role AI Review Council, Ed25519 DSSE & `SignedChangeLogEntry` |
-| `mf-fork` | APFS/Btrfs/XFS/ZFS CoW cloning, relational SQLite PK/FK-preserving PII & secret masking (`ShadowMasker`), `PostgresForkDaemon`, post-fork 1-retry connection recovery |
-| `mf-replay` | L7 recording proxy, sealed outbound egress stubbing, Tri-Fork noise-calibrated proof, live concurrent SQLite migration lock & query-plan regression prover |
-| `mf-browser` | `#![forbid(unsafe_code)]` pure-Rust RFC 1950/1951/2083 PNG codec & heatmap diff, supervised stock Headless Chrome CDP controller, Mode-5 5 ms network replayer, Twin-Fork `DeFlaker`, Playwright `.spec.ts` exporter |
-| `mf-forge-mcp` | SQLite WAL state/approval/changelog store, live GitHub REST v3 & GitLab REST v4 single-comment proof upserts/checks/merges, Slack `v0` HMAC ChatOps, Bearer-protected 16-tool `2026-07-28` MCP server |
-| `mf-incident` | PagerDuty/Datadog/OTel alert parser, pre-incident CoW snapshot selector, automated crash reproduction & candidate fix prover |
-| `mf-control` | Async Hyper HTTP/SSE control plane, OpenAPI `3.1.0` (`/openapi.json`), OIDC JWT (`EdDSA`/`HS256`) auth, Ed25519 `ActionAuditStore` (`/api/v1/audit`), GitHub App webhooks, signed VPC job queue |
-| `mf-ui` | Strictly air-gapped interactive Web Console + offline PWA + Web Push (`makefast ui`) with loopback CSRF & Bearer auth, plus `ratatui` Terminal UI (`makefast tui`) with `[ALARM FIRING]` banners |
-| `mf-cloud` | Validated OpenTofu (`MPL-2.0`) AWS, GCP, and Azure (`Standard_L8s_v3` NVMe VMSS, AKS Cilium/NAP, Entra OIDC) BYOC generator, cross-cloud Node Autoscaling adapter, Flux OCI GitOps |
-| `mf-runner` | Local & cloud GitHub Actions workflow runner, `${{ }}` expression evaluator, CoW step snapshots, secret-redacted `RecordedWorkflowBundle` deterministic replay, SLSA v1.0 provenance |
-| `mf-agent` | Live macOS Seatbelt (`sandbox-exec`) & Linux `bubblewrap` network-denied execution, autonomous incident-to-PR loop (`Propose`/`Ask`/`Auto`), `GitInject` quarantine, BYOK OTel GenAI gateway |
-| `mf-worker` | Outbound-only VPC cluster agent verifying Ed25519 `SignedJobEnvelope`s before executing workloads |
-| `mf-drift` | AWS, GCP, and Azure ARM brownfield drift detector, `0-diff` OpenTofu `import` codifier, 13-component digest-pinned Stack Catalogue, CEL policy engine, `#![forbid(unsafe_code)]` fuel-metered WebAssembly 1.0 check VM & OCI Image Layout v1.0 packager |
-| `mf-rollout` | Canary SLO analyzer (`Argo Rollouts` `provider.web` + KEDA), speculative bisecting Merge Queue, Rust/TS/Go/Python TIA, SQLite WAL `FlakyTestStore`, incident hotspot attribution, tri-cloud FOCUS 1.2 FinOps |
-| `mf-telemetry` | OTLP HTTP `/v1/{traces,metrics,logs}` gateway, Prometheus text parser/scraper, ClickHouse DDL, zero-config Perses dashboards & SLO alert rules, `AlarmEngine` escalation, local AWS S3/SQS/DynamoDB/STS emulator |
-| `mf-cli` | Unified `makefast` single-binary CLI & `MakefastEngine` orchestrating all 17 crates |
+| **TLS, Forge, OIDC JWKS & Postgres (`mf-forge-mcp`, `mf-control`)** | `reqwest` (`rustls-tls`) HTTPS clients with custom root CA PEMs, exponential retry on `429`/`502`/`503`, and secret redaction; `GitHubAppCredentials` (`RS256` JWT -> `/app/installations/{id}/access_tokens`); RFC 9728 hosted MCP OAuth (`/.well-known/oauth-protected-resource`); live `OidcJwksVerifier` (`/.well-known/openid-configuration` -> `jwks_uri` `RS256`/`ES256`/`EdDSA` key rotation + unknown-`kid` DoS rate-limiting); `PostgresControlStore` (`tokio-postgres` with `FOR UPDATE SKIP LOCKED` job claiming, idempotent `delivery_id`, and `control_audit_log`). |
+| **Wasmtime WASI, OCI v1.1, Live Cloud Discovery & Flagd (`mf-drift`, `mf-rollout`)** | `#![forbid(unsafe_code)]` `wasmtime` 49 + `wasmtime-wasi` 49 check runtime (`consume_fuel(true)`, `StoreLimitsBuilder` memory cap, zero host mounts/sockets/env); TLS 1.3 `OciRegistryClient` (`401 WWW-Authenticate: Bearer` token realm exchange + push/pull) & air-gapped `.tar.gz` bundles; RFC-compliant `sign_aws_sigv4_headers` + `AwsLiveDiscoveryClient`, `GcpLiveDiscoveryClient`, `AzureLiveDiscoveryClient`, and `KubernetesDiscoveryClient`; `FlagEvaluator` (JSONLogic + `fractional`, `sem_ver`, `starts_with`, `ends_with`) & OFREP HTTP server (`start_flagd_ofrep_server`). |
+| **OTLP Protobuf/gRPC, ClickHouse, PromQL & 9-Service AWS Emulator (`mf-telemetry`)** | Binary `opentelemetry-proto` + `prost` trace/metric/log decoders, 32 MiB bounded `gzip`/`zstd` decompression (`413` bomb defense), and 5-byte gRPC `/opentelemetry.proto.collector.*Service/Export` framing; TLS 1.3 `ClickHouseClient` (`ensure_schema`, `JSONEachRow`, `quantileTDigest`); `promql-parser` AST evaluator (`rate`, `increase`, `histogram_quantile`, `*_over_time`, `sum`/`avg`/`min`/`max`/`count`/`topk` `by`/`without`); 9-service `AwsEmulatorServer` with real `Aes256Gcm` KMS, Secrets Manager, SSM `SecureString`, IAM, EventBridge, S3 `Range`/`ListObjectsV2`, SQS FIFO, DynamoDB `Scan`/`DeleteItem`, and STS surviving CoW snapshots. |
+| **Live IaC Driver, MicroVM/PG Forker, REAPI v2 & HTTPS Worker (`mf-cloud`, `mf-fork`, `mf-runner`, `mf-worker`)** | Sandboxed `IacWorkspaceDriver` (`tofu` / customer `terraform` `init` -> `validate -json` -> `plan` -> `show -json`) + `.terraform.lock.hcl` `zh:` SHA-256 & 128 MiB tar-bomb verifier; `FirecrackerDriver` & `CloudHypervisorDriver` Unix-socket HTTP/1.1 snapshot restore, `CriuCheckpointDriver` (`GODEBUG=multipathtcp=0`), `PreparedNetnsPool` (`100.64.x.y/30`), `LimaVmDriver`, `NeonBranchClient` TLS API v2, and `probe_postgres_ready_with_retry`; Bazel REAPI v2 `ReapiCacheServer` (CAS + SQLite WAL ActionCache + `403` untrusted PR cache-poisoning guard); TLS 1.3 `ClusterAgentWorker`. |
+| **Multi-Turn Sandboxed Agent, Git Driver & Live 3-Role AI Council (`mf-agent`, `mf-gate`)** | `ModelGateway` (`reqwest` `rustls-tls` + AWS Bedrock `AWS4-HMAC-SHA256` SigV4 + multi-turn tool calling across OpenAI, Anthropic, Bedrock Converse, and Vertex); `GitBranchDriver` executing scrubbed `/usr/bin/git` branch/commit/diff/push while blocking `main`/`master`/`production`/`release/*`; `run_multiturn_autonomous_agent` self-correcting inside live Seatbelt/Bubblewrap `(deny network*)`; 3-role concurrent HTTPS `evaluate_ai_council_live` (`tokio::try_join!`) anchored on the deterministic static floor. |
+| **React 19 + TypeScript + Vite Console & VAPID Web Push (`ui/`, `mf-ui`, `mf-cli`)** | Air-gapped React 19 + TypeScript 5 + Vite SPA & PWA (`ui/src/*` -> `ui/dist/*`) embedded into the single Rust binary via `#[derive(rust_embed::RustEmbed)] pub struct ConsoleDistAssets`; RFC 8291 (`aes128gcm` P-256 ECDH + HKDF-SHA256, verified against IETF RFC 8291 Appendix A) + RFC 8292 (`VAPID` `ES256` JWT) + SQLite WAL `PushSubscriptionStore` + TLS 1.3 `WebPushClient`; interactive TTY `inquire`/`indicatif` + headless `--no-prompt` CLI. |
 
-## 2. Sequential Subsystem Merges & Cumulative `1..N` E2E Verification
+## 2. Sequential Production Merges & Cumulative `1..N` E2E Suites
 
-Every subsystem was implemented and tested in isolation, merged one by one onto `main`, and verified with cumulative multi-subsystem integration tests proving `1..N` interoperability:
+Every production subsystem was implemented and tested in an isolated worktree, merged sequentially (`--no-ff`) onto `main`, wired into `mf-cli`, and verified with cumulative `1..k` E2E integration suites:
 
-1. **S1 (`mf-telemetry`)**: `crates/mf-cli/tests/cumulative_e2e_s1.rs`
-2. **S1..S2 (`+ Live Forge, AI Council, Slack, Signed Changelog`)**: `crates/mf-cli/tests/cumulative_e2e_s2.rs`
-3. **S1..S3 (`+ Relational DB Masking, Migration Gov & Live Lock Prover`)**: `crates/mf-cli/tests/cumulative_e2e_s3.rs`
-4. **S1..S4 (`+ Pure-Rust PNG Codec, Live Headless Chrome & Session Replay`)**: `crates/mf-cli/tests/cumulative_e2e_s4.rs`
-5. **S1..S5 (`+ Live OS Sandbox Exec, Autonomous Agent & Workflow Replay`)**: `crates/mf-cli/tests/cumulative_e2e_s5.rs`
-6. **S1..S6 (`+ OIDC JWT Auth, Signed Action Audit Log, Interactive PWA & 16-Tool MCP`)**: `crates/mf-cli/tests/cumulative_e2e_s6.rs`
-7. **S1..S7 (`+ Azure BYOC/Drift/FOCUS, Cross-Cloud Autoscaling, Wasm VM/OCI, Flaky Quarantine & Dogfood CI`)**: `crates/mf-cli/tests/cumulative_e2e_s7_all.rs`
+1. **`P1` (`TLS 1.3 Forge/Slack, GitHub App RS256, OIDC JWKS Rotation, MCP OAuth & Postgres`)**: `crates/mf-cli/tests/prod_cumulative_e2e_p1.rs`
+2. **`P1..P2` (`+ Wasmtime WASI, TLS 1.3 OCI Registry, AWS SigV4/Azure/K8s Discovery & Flagd OFREP`)**: `crates/mf-cli/tests/prod_cumulative_e2e_p2.rs`
+3. **`P1..P3` (`+ OTLP Protobuf/gRPC, TLS 1.3 ClickHouse, PromQL & 9-Service AES-256-GCM AWS Emulator`)**: `crates/mf-cli/tests/prod_cumulative_e2e_p3.rs`
+4. **`P1..P4` (`+ Live OpenTofu Driver, Firecracker/Neon Forker, REAPI v2 Cache & HTTPS Worker`)**: `crates/mf-cli/tests/prod_cumulative_e2e_p4.rs`
+5. **`P1..P5` (`+ Multi-Turn Sandboxed LLM Agent, Git Driver, AWS Bedrock SigV4 & Live 3-Role AI Council`)**: `crates/mf-cli/tests/prod_cumulative_e2e_p5.rs`
+6. **`P1..P6` (`+ Embedded React 19 / TypeScript / Vite Console in Headless Chrome & RFC 8291/8292 VAPID Web Push`)**: `crates/mf-cli/tests/prod_cumulative_e2e_p6_all.rs`
+   *(Plus earlier baseline cumulative suites `cumulative_e2e_s1.rs` .. `cumulative_e2e_s7_all.rs` — all retained and passing.)*
 
 ## 3. Verification Commands
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo run -p mf-cli -- stack --audit
+./scripts/cargo-safe.sh clippy --workspace --all-targets -- -D warnings
+./scripts/cargo-safe.sh test --workspace
+(cd ui && npm ci && npm run typecheck && npm test && npm run build)
+./scripts/cargo-safe.sh run -p mf-cli -- stack --audit
 ```

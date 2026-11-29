@@ -40,3 +40,31 @@ jobs:
       - id: stack_audit
         name: Audit digest-pinned open-source stack catalogue and SPDX licenses
         run: cargo run -p mf-cli -- stack --audit
+
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck React + TypeScript console
+        run: npm run typecheck
+
+      - name: Run Vitest component tests
+        run: npm test
+
+      - name: Build air-gapped Vite bundle
+        run: npm run build
