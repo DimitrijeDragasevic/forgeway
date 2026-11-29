@@ -509,6 +509,16 @@ rm -rf "$S/results/sample/stage-b"
 # opens, and that a failed scrub, a refused open or a failed manifest stops the run.
 # at_line LABEL REGEX: the number of the first call in LABEL's calls.log that matches, or 0.
 at_line() { local n; n=$(grep -nE -m1 -- "$2" "$WORK/fake/$1/calls.log" | cut -d: -f1); echo "${n:-0}"; }
+# guard_order LABEL: in the run's VM calls, each net.sh data comes right after a net.sh
+# state (which read the guard loaded) or close (which loaded it), and each scrub right
+# after a net.sh data; there is at least one scrub.
+guard_order() {
+  grep -E 'net\.sh (state|close|data)|py scrub' "$WORK/fake/$1/calls.log" | awk '
+    /net\.sh data/ { if (prev != "state" && prev != "close") bad = 1 }
+    /py scrub/ { if (prev != "data") bad = 1; n++ }
+    { prev = /net\.sh state/ ? "state" : /net\.sh close/ ? "close" : /net\.sh data/ ? "data" : "scrub" }
+    END { exit (bad || n == 0) }'
+}
 for label in created stage-b-created; do
   plain=$(grep -cE "net\.sh open run $label$" "$WORK/fake/$label/calls.log")
   if [[ $label == created ]]; then want=1; else want=3; fi
@@ -520,6 +530,8 @@ for label in created stage-b-created; do
   result "$([[ $(grep -cE "py scrub $label$" <<<"$scrubs") -ge 2 && $(tail -n 1 <<<"$scrubs") == *"py scrub" \
     && $(grep -cE 'py scrub$' <<<"$scrubs") == 1 ]] && echo 1 || echo 0)" \
     "$label: every scrub before the stage names the run, whose folder it keeps; only the cleanup's names none"
+  result "$(guard_order "$label" && echo 1 || echo 0)" \
+    "$label: every scrub, the cleanup's included, comes after the guard is read loaded or loaded and then the data disk mounted"
   # The scrub before each setup window and the one before the install (its window's) show
   # their counts; the cleanup's does not.
   shown=$(grep -cE '^[0-9]{2}:[0-9]{2}:[0-9]{2} scrub installs: checked 0, removed with no manifest 0, removed as changed 0, kept 0$' "$WORK/fake/$label/terminal.txt")
@@ -573,10 +585,19 @@ rm -rf "$S/results/sample/full"
 # is one): no guard has closed it, so its first window is closed first, and that close
 # makes the users the guard's rule set names before setup has run.
 fullrun fresh-guest FAKE_VM=absent FAKE_SETUP=needed
-o=$(at_line fresh-guest 'net\.sh open') c=$(at_line fresh-guest 'net\.sh close')
-result "$([[ $RC == 0 && $(at_line fresh-guest 'net\.sh state') -gt 0 && $c -gt 0 && $c -lt $o \
-  && $o -lt $(at_line fresh-guest 'setup\.sh') ]] && echo 1 || echo 0)" \
-  "fresh-guest: a VM just made is closed before its first window opens, setup having not yet made the users the guard names, and the run is accepted"
+o=$(at_line fresh-guest 'net\.sh open') c=$(at_line fresh-guest 'net\.sh close') d=$(at_line fresh-guest 'net\.sh data')
+result "$([[ $RC == 0 && $(at_line fresh-guest 'net\.sh state') -gt 0 && $c -gt 0 && $c -lt $d \
+  && $d -lt $(at_line fresh-guest 'py scrub') && $o -lt $(at_line fresh-guest 'setup\.sh') ]] && guard_order fresh-guest && echo 1 || echo 0)" \
+  "fresh-guest: a VM just made is closed (the guard loaded) before the data disk's mount, its first scrub and its first window, setup having not yet made the users the guard names, and the run is accepted"
+# A failure after that first close leaves the guard loaded, as the message says.
+rm -rf "$S/results/sample/full"
+fullrun fresh-scrub-fail FAKE_VM=absent FAKE_SETUP=needed FAKE_CLEANUP=window_scrub_fail
+result "$([[ $RC == 1 && $TERM_OUT == *"[run] the scrub before the setup window failed; the route stays closed"* \
+  && $(at_line fresh-scrub-fail 'net\.sh close') -gt 0 \
+  && $(at_line fresh-scrub-fail 'net\.sh close') -lt $(at_line fresh-scrub-fail 'py scrub') \
+  && $(at_line fresh-scrub-fail 'net\.sh open') == 0 && -e $WORK/fake/fresh-scrub-fail/state/closed \
+  && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "fresh-scrub-fail: a VM just made whose first scrub fails stops with the guard loaded before that scrub, and no window opens"
 rm -rf "$S/results/sample/full"
 fullrun fresh-users-fail FAKE_SETUP=needed FAKE_GUEST=users_fail
 result "$([[ $RC != 0 && $TERM_OUT == *"[run] closing the route failed"* && $(at_line fresh-users-fail 'net\.sh open') == 0 \
@@ -592,20 +613,36 @@ result "$([[ $RC != 0 && $TERM_OUT == *"opening the route was refused; it stays 
 # route open: it is mounted before the first scrub and in every open (fake-host.sh:
 # FAKE_DATA; a scrub before a window while it is unmounted fails there).
 fullrun kept-data FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=kept
+c=$(at_line kept-data 'net\.sh close') d=$(at_line kept-data 'net\.sh data')
 result "$([[ $RC != 0 && $TERM_OUT == *"opening the route was refused; it stays closed"* \
-  && $(at_line kept-data 'net\.sh data') -gt 0 && $(at_line kept-data 'net\.sh data') -lt $(at_line kept-data 'py scrub') \
-  && $(at_line kept-data 'setup\.sh') == 0 && -e $WORK/fake/kept-data/state/closed && $VM_END != Running ]] && echo 1 || echo 0)" \
-  "kept-data: a VM just made over a kept data disk that holds a dump mounts it before the first scrub; the open's check sees the dump and refuses, the route stays closed and setup does not run"
+  && $c -gt 0 && $c -lt $d && $d -lt $(at_line kept-data 'py scrub') \
+  && $(at_line kept-data 'setup\.sh') == 0 && -e $WORK/fake/kept-data/state/closed && $VM_END != Running ]] \
+  && guard_order kept-data && echo 1 || echo 0)" \
+  "kept-data: a VM just made over a kept data disk that holds a dump is closed, then mounts it, then scrubs; the open's check sees the dump and refuses, the route stays closed and setup does not run"
 fullrun kept-empty FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=kept_empty
-result "$([[ $RC == 0 && $(at_line kept-empty 'net\.sh data') -gt 0 && $(at_line kept-empty 'net\.sh data') -lt $(at_line kept-empty 'py scrub') \
-  && $(at_line kept-empty 'setup\.sh') -gt $(at_line kept-empty 'net\.sh open') ]] && echo 1 || echo 0)" \
-  "kept-empty: the same over a kept disk that holds nothing: mounted before the first scrub, the window opens, setup runs and the run is accepted"
+c=$(at_line kept-empty 'net\.sh close') d=$(at_line kept-empty 'net\.sh data')
+result "$([[ $RC == 0 && $c -gt 0 && $c -lt $d && $d -lt $(at_line kept-empty 'py scrub') \
+  && $(at_line kept-empty 'setup\.sh') -gt $(at_line kept-empty 'net\.sh open') ]] && guard_order kept-empty && echo 1 || echo 0)" \
+  "kept-empty: the same over a kept disk that holds nothing: closed, mounted, scrubbed, the window opens, setup runs and the run is accepted"
 rm -rf "$S/results/sample/full"
 fullrun mount-fail FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=mount_fail
+c=$(at_line mount-fail 'net\.sh close')
 result "$([[ $RC != 0 && $TERM_OUT == *"[run] mounting the data disk failed; the route stays closed"* \
+  && $c -gt 0 && $c -lt $(at_line mount-fail 'net\.sh data') && -e $WORK/fake/mount-fail/state/closed \
   && $(at_line mount-fail 'net\.sh open') == 0 && $(at_line mount-fail 'py scrub [a-z]') == 0 \
   && $(at_line mount-fail 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
-  "mount-fail: a kept data disk that cannot be mounted stops the run before the first scrub: no window opens and setup does not run"
+  "mount-fail: a kept data disk that cannot be mounted stops the run before the first scrub, with the guard loaded before the mount: no window opens and setup does not run"
+# The cleanup's scrub: a run stopped before its first scrub (here at the upgrades' mask)
+# has not mounted the kept disk; the cleanup loads the guard, mounts it, then scrubs.
+fullrun cleanup-kept FAKE_VM=absent FAKE_DISK=listed FAKE_DATA=kept FAKE_APT=quiet_fail
+result "$([[ $RC == 1 && $TERM_OUT != *"did not complete"* && $(at_line cleanup-kept 'py scrub$') -gt 0 \
+  && -e $WORK/fake/cleanup-kept/state/closed ]] && guard_order cleanup-kept && echo 1 || echo 0)" \
+  "cleanup-kept: a run stopped before its first scrub has the cleanup load the guard and mount the kept disk before its scrub"
+fullrun cleanup-mount-fail FAKE_VM=absent FAKE_DISK=listed FAKE_DATA=mount_fail FAKE_APT=quiet_fail
+result "$([[ $RC == 3 && $TERM_OUT == *"[run] mounting the data disk for the scrub failed (exit 1); the subject's data may stay"* \
+  && $TERM_OUT == *"the cleanup did not complete"* && $(at_line cleanup-mount-fail 'py scrub$') -gt 0 \
+  && -e $WORK/fake/cleanup-mount-fail/state/closed ]] && echo 1 || echo 0)" \
+  "cleanup-mount-fail: a kept disk the cleanup cannot mount is stated as unfinished (exit 3); the guard stays loaded and the scrub still runs"
 for c in state-fail:state_fail:"reading the route's state failed" state-odd:state_odd:"the route's state is not one net.sh states"; do
   IFS=: read -r label fault msg <<<"$c"
   fullrun "$label" FAKE_SETUP=needed FAKE_NET="$fault"

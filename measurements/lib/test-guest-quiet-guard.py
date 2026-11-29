@@ -11,7 +11,10 @@ A call counts only where it runs. Comments (whole lines, and a shell line's trai
 strings (`echo "skipping gq_quiet"`; a `$(...)` inside double quotes runs, so it is kept) are left out, and so is
 the body of a shell function that nothing calls: a function counts when its name is used outside its own definition,
 in code that itself runs, so a wrapper (`gq_quiet() { gq_run quiet -- ...; }`) counts at the places it is called and
-not at its definition. A slice that measures in more than one VM (VMS) must reach each step once for each of its VMs:
+not at its definition. Known limits of that reading: quotes are read one line at a time, so the text of a string
+that spans lines, or of a heredoc, is read as code, and so is a quoted string inside a `$(...)` that is itself inside
+double quotes (whose `)` can also end the `$(...)` early); a call that cannot run (`false && gq_quiet`) still counts.
+A slice that measures in more than one VM (VMS) must reach each step once for each of its VMs:
 each step needs a call site whose line names that VM's variable. A slice whose wrapper takes its VM as an argument
 (`gq_run ... -- CMD "$1"`) must be named in VMS, so that a second VM cannot go unchecked.
 

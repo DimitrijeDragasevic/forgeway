@@ -204,9 +204,12 @@ closed and `net.sh check` has passed. Every open names its run (`net.sh open run
 [install NAME]`), and only that run's own folder may be there, holding nothing but the
 records of its earlier windows (`window-setup`, `window-setup-b`, `window-setup-neon`,
 `window-setup-cd`, each exactly `destinations.txt` and `lookups.txt`, plain files); any other run's folder,
-which a cleanup that failed can leave, refuses. Before each window `run.sh` reads
-`net.sh state` and closes a route it finds open (a run cut off in a window, or a VM
-just made, which no guard has closed yet), so that the check runs, and scrubs the VM.
+which a cleanup that failed can leave, refuses. Before anything else of each window,
+and before every scrub, `run.sh` loads the guard: it reads `net.sh state` and closes a
+route it finds open (a run cut off in a window, or a VM just made, which no guard has
+closed yet). The order before a window is that load, `net.sh data`, the scrub, the load
+again and `net.sh open`, so anything that fails after the first load leaves the guard
+loaded.
 The guard's rule set names `mfapp` and `postgres`, which `nft` refuses while either
 user is missing, so `net.sh close` first makes whichever is missing: `mfapp` as
 `setup.sh` does, and `postgres` as postgresql-common's postinst does (Ubuntu 26.04's
@@ -215,13 +218,17 @@ user is missing, so `net.sh close` first makes whichever is missing: `mfapp` as
 postinst skips when the user exists). A VM just made, and one whose setup stopped
 between the two, is then closed like any other. The data disk Lima keeps when a VM is
 deleted is used again by the next VM, which mounts it on `/data` only in its
-setup, with the route open; so before every scrub `run.sh` runs `net.sh data`, and
-`net.sh open` does the same before its checks: the disk labelled `mfdata`, when there
-is one, is mounted on `/data` with the route closed, and the scrub and `appdata.py`
-see what it holds. A disk that cannot be found or mounted stops the run before the
-scrub, as a state that cannot be read or is neither closed nor open does, and as a
-close that fails does; that scrub (`mf.py scrub RUN`) keeps the run's own folder and removes every other,
-and the cleanup's scrub, which names no run, removes them all. Every scrub also removes
+setup, with the route open; so before every scrub, once the guard is loaded, `run.sh`
+runs `net.sh data`, and `net.sh open` does the same before its checks: the disk
+labelled `mfdata`, when there is one, is mounted on `/data` with the route closed, and
+the scrub and `appdata.py` see what it holds. A disk that cannot be found or mounted
+stops the run before the scrub, with the guard loaded, as a state that cannot be read
+or is neither closed nor open does, and as a close that fails does; that scrub
+(`mf.py scrub RUN`) keeps the run's own folder and removes every other, and the
+cleanup's scrub, which names no run, removes them all. The cleanup also loads the
+guard and runs `net.sh data` before its scrub (a run stopped before its first scrub has
+not mounted a kept disk); either failing is stated as an unfinished cleanup step
+(exit 3), and the scrub runs anyway. Every scrub also removes
 each install under `/data/app` that does not match its manifest, one without a manifest
 included, and keeps one that matches; it touches nothing else there, and prints only
 counts (`scrub installs: checked N, removed with no manifest N, removed as changed N,
@@ -1616,13 +1623,19 @@ outside one. Its scenarios:
   the earlier install is removed before the install window opens and its manifest is
   recorded after the window's record is kept; only `profile.json` and the source are
   in the VM during the install window; a route found open is closed before the next
-  open; a VM just made is closed before its first window opens and the run is
-  accepted, a close there that cannot make the users stops the run before the open and
-  the setup, and its refused open stops the run before setup; over a kept data disk
-  (the fake's guest fails a scrub before a window while that disk is unmounted), the
-  disk is mounted before the first scrub, and one holding a dump refuses the open
-  with the route closed and no setup, one holding nothing opens and the run is
-  accepted, and one that cannot be mounted stops the run before any scrub or open; a
+  open; every scrub, the cleanup's included, comes right after `net.sh data`, which
+  comes right after the guard is read loaded or loaded (the fake's guest fails
+  `net.sh data` while the route is open); a VM just made is closed before its first
+  mount, scrub and window and the run is accepted, a close there that cannot make the
+  users stops the run before the open and the setup, its first scrub failing stops
+  the run with the guard loaded, and its refused open stops the run before setup;
+  over a kept data disk (the fake's guest fails a scrub before a window while that
+  disk is unmounted), the disk is mounted after the close and before the first scrub,
+  and one holding a dump refuses the open with the route closed and no setup, one
+  holding nothing opens and the run is accepted, and one that cannot be mounted stops
+  the run with the guard loaded, before any scrub or open; a run stopped before its
+  first scrub has the cleanup load the guard and mount the kept disk before its scrub,
+  and a disk the cleanup cannot mount is an unfinished cleanup (exit 3); a
   route state that fails or is unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
   run before the route opens and before that setup runs; and a refused open and a
   manifest that cannot be recorded each stop the run;
