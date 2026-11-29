@@ -50,6 +50,7 @@ use mf_telemetry::{
 use mf_ui::{
     AckAlarmRequest, ApprovePrRequest, ConsoleExtendedSnapshot, DestroyForkRequest,
     InteractiveConsoleHandler, PushSubscriptionRegistry, PushSubscriptionRequest,
+    PushSubscriptionStore, VapidKeyPair,
 };
 
 /// Unified runtime engine wiring forks, state store, incidents, telemetry, alarms, audit log, job queue, policy config, and DSSE signing.
@@ -65,6 +66,8 @@ pub struct MakefastEngine {
     audit_store: Arc<ActionAuditStore>,
     flaky_store: Arc<FlakyTestStore>,
     push_registry: PushSubscriptionRegistry,
+    push_store: Arc<PushSubscriptionStore>,
+    vapid_keys: VapidKeyPair,
     job_queue: Arc<JobQueue>,
     signer: ReceiptSigner,
 }
@@ -97,6 +100,8 @@ impl MakefastEngine {
         let audit_store = Arc::new(ActionAuditStore::open(state_dir.join("audit.db"))?);
         let flaky_store = Arc::new(FlakyTestStore::open(state_dir.join("flaky.db"))?);
         let push_registry = PushSubscriptionRegistry::new();
+        let push_store = Arc::new(PushSubscriptionStore::open(state_dir.join("push-subs.db"))?);
+        let vapid_keys = push_store.load_or_create_vapid_keypair()?;
         let job_queue = Arc::new(JobQueue::open(state_dir.join("jobs.db"))?);
         let signer = load_or_create_signer(&state_dir.join("signing.seed"))?;
 
@@ -112,6 +117,8 @@ impl MakefastEngine {
             audit_store,
             flaky_store,
             push_registry,
+            push_store,
+            vapid_keys,
             job_queue,
             signer,
         })
@@ -155,6 +162,14 @@ impl MakefastEngine {
 
     pub fn alarm_engine(&self) -> AlarmEngine {
         AlarmEngine::new(Arc::clone(&self.alarm_store))
+    }
+
+    pub fn push_store(&self) -> &Arc<PushSubscriptionStore> {
+        &self.push_store
+    }
+
+    pub fn vapid_keys(&self) -> &VapidKeyPair {
+        &self.vapid_keys
     }
 
     /// Formats a CLI warning banner when one or more alarms are currently `Firing`.
@@ -641,7 +656,10 @@ impl InteractiveConsoleHandler for MakefastEngine {
             active_alarms,
             dashboards: obs.dashboards,
             changelog,
-            push_subscriptions_count: self.push_registry.len(),
+            push_subscriptions_count: self
+                .push_store
+                .len()
+                .unwrap_or_else(|_| self.push_registry.len()),
         })
     }
 
@@ -710,7 +728,11 @@ impl InteractiveConsoleHandler for MakefastEngine {
         &self,
         sub: PushSubscriptionRequest,
     ) -> Result<(), ProtocolError> {
-        let count = self.push_registry.upsert(sub.clone());
+        let count = self
+            .push_store
+            .upsert(&sub)
+            .map_err(|e| ProtocolError::Operation(e.to_string()))?;
+        let _ = self.push_registry.upsert(sub.clone());
         let _ = self.record_audit(
             AuditSurface::Console,
             "console-pwa",
@@ -720,6 +742,10 @@ impl InteractiveConsoleHandler for MakefastEngine {
             &serde_json::json!({ "push_subscriptions_count": count }),
         );
         Ok(())
+    }
+
+    fn vapid_public_key_base64url(&self) -> Option<String> {
+        Some(self.vapid_keys.public_key_base64url())
     }
 }
 

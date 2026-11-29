@@ -68,8 +68,8 @@ use mf_telemetry::{
     AwsEmulatorServer, ClickHouseClient, ClickHouseConfig, TelemetryGatewayServer,
 };
 use mf_ui::{
-    render_snapshot_with_alarms_headless, run_tui_interactive, start_interactive_ui_server,
-    InteractiveConsoleHandler, TuiTab,
+    render_snapshot_with_alarms_headless, run_tui_interactive,
+    start_interactive_ui_server_with_vapid, InteractiveConsoleHandler, TuiTab, WebPushClient,
 };
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
 
@@ -977,12 +977,16 @@ enum AlarmCommands {
         #[arg(long)]
         all: bool,
     },
-    /// Evaluate generated SLO alert rules against the local telemetry store.
+    /// Evaluate generated SLO alert rules against the local telemetry store (and broadcast VAPID Web Push alerts).
     Eval {
         #[arg(long, default_value_t = 0.99)]
         slo: f64,
         #[arg(long, default_value_t = 250.0)]
         p99_ms: f64,
+        #[arg(long, default_value = "mailto:oncall@makefast.local")]
+        push_subject: String,
+        #[arg(long)]
+        push_ca_cert: Option<PathBuf>,
     },
     /// Acknowledge a firing alarm by actor handle.
     Ack {
@@ -1118,7 +1122,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 (n_opt, m_opt) => (n_opt, m_opt.map(Into::into).unwrap_or(ApprovalMode::Shadow)),
             };
 
-            let spinner = maybe_tty_spinner(!cli.no_prompt && !cli.json, "Initializing Makefast state...");
+            let spinner = maybe_tty_spinner(
+                !cli.no_prompt && !cli.json,
+                "Initializing Makefast state...",
+            );
             let cfg = detect_and_build_config(&cli.root, resolved_name.as_deref(), resolved_mode);
             let toml_text = cfg.to_toml_pretty()?;
             fs::write(&cfg_path, &toml_text)?;
@@ -1841,7 +1848,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 cp_cfg,
             )
             .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone());
-            if let Some(pg_url) = database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
+            if let Some(pg_url) =
+                database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
             {
                 let pg_store = PostgresControlStore::connect_notls(&pg_url).await?;
                 pg_store.ensure_schema().await?;
@@ -2243,9 +2251,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 };
                 let fork_state = engine.state_dir().join("agent-fork-meta");
                 let canonical_root = cli.root.canonicalize()?;
-                let root_hash = &mf_protocol::sha256_hex(
-                    canonical_root.to_string_lossy().as_bytes(),
-                )[..12];
+                let root_hash =
+                    &mf_protocol::sha256_hex(canonical_root.to_string_lossy().as_bytes())[..12];
                 let fork_target = canonical_root
                     .parent()
                     .unwrap_or_else(|| Path::new("/tmp"))
@@ -2909,8 +2916,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 
         Commands::Ui { bind, token } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
+            let vapid = engine.vapid_keys().clone();
             let handler: Arc<dyn InteractiveConsoleHandler> = engine;
-            let handle = start_interactive_ui_server(bind, handler, token).await?;
+            let handle =
+                start_interactive_ui_server_with_vapid(bind, handler, token, vapid).await?;
             eprintln!(
                 "Makefast Interactive Web Console + PWA listening on http://{}",
                 handle.local_addr()
@@ -3233,13 +3242,31 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                     Ok(ExitCode::SUCCESS)
                 }
-                AlarmCommands::Eval { slo, p99_ms } => {
+                AlarmCommands::Eval {
+                    slo,
+                    p99_ms,
+                    push_subject,
+                    push_ca_cert,
+                } => {
                     let discovered = engine.telemetry_store().discovered_services()?;
                     let obs =
                         generate_service_observability(engine.config(), &discovered, slo, p99_ms);
                     let active = engine
                         .alarm_engine()
                         .evaluate_service_rules(engine.telemetry_store(), &obs.alert_rules)?;
+                    if !active.is_empty() && !engine.push_store().is_empty()? {
+                        let mut push_client =
+                            WebPushClient::new(engine.vapid_keys().clone(), push_subject)?;
+                        if let Some(ca_path) = push_ca_cert {
+                            push_client =
+                                push_client.with_root_certificate_pem(&fs::read(ca_path)?)?;
+                        }
+                        for alarm in &active {
+                            let _ = push_client
+                                .broadcast_alarm(engine.push_store(), alarm)
+                                .await;
+                        }
+                    }
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&active)?);
                     } else {
