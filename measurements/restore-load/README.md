@@ -248,7 +248,7 @@ It takes a sample:
 - the machine list cannot be read;
 - any Lima machine other than `mf-restore-load` is Running: another measurement's, the owner's, or one of this slice's own load VMs;
 - the census's first sample fails (the message gives the sample's reason, then any other line the census helper printed, such as a usage error);
-- this directory or `../lib/vm-census.sh` has uncommitted changes;
+- this directory, `../lib/vm-census.sh`, `../lib/guest-quiet.sh` or `../lib/guest-quiet.py` has uncommitted changes;
 - `versions.sh` fails.
 
 **When a run is rejected.** A rejected run leaves the output directory as it was and prints where its output stays. A run is rejected when:
@@ -283,7 +283,7 @@ The counts are printed last.
 - `first-answer-vs-load.svg`: the time to first answer against the achieved load. Each copy is a dot, and each step's median a diamond. The y axis is logarithmic, with the 1,000 ms line. A copy with no answer is a cross above the plot.
 - `vcpu-wait-vs-load.svg`: the vCPU wait against the achieved load, drawn the same way. A copy without a wait reading is left out, and a wait under 0.01 ms is drawn at 0.01 ms. Every mark in both plots has a tooltip.
 - `measure.log`;
-- `versions.txt`: the commit, source hash, the census helper's SHA-256, times, power, host cores, sleeps, machine lists, the census report with the other VMs unnamed, the VMs' package-state verdict, and tool versions;
+- `versions.txt`: the commit, source hash, the census helper's SHA-256, the guest-quiet helper's two SHA-256s, times, power, host cores, sleeps, machine lists, the census report with the other VMs unnamed, the VMs' package-state verdict, and tool versions;
 - `lima-machines-during-run.txt`: every 30 s, the host's load averages, its CPU busy share and the machine list;
 - `timesync-journal.txt`.
 

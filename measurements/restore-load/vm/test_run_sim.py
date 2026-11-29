@@ -833,7 +833,7 @@ class Refusals(Sim):
         (self.repo / "vm" / "new.sh").write_text("echo\n")
         rc = self.run_sh()
         self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under restore-load/ or in "
-                                "../lib/vm-census.sh:\n?? vm/new.sh")
+                                "../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py:\n?? vm/new.sh")
         self.assertIsNone(self.state(VM), "the VM was created")
 
     def test_uncommitted_changes_to_the_census_helper_refuse_a_full_run(self):
@@ -985,8 +985,10 @@ class Census(Sim):
         self.assertRegex(versions, r"(?m)^  at the start: other VM 1 started \S+ \S+$")
         self.assertRegex(versions, r"census helper measurements/lib/vm-census.sh \(not in the source hash\): SHA-256 "
                                    r"[0-9a-f]{64}\n")
-        self.assertIn("uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh at "
-                      "start: 0\n", versions)
+        self.assertRegex(versions, r"guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py "
+                                   r"\(not in the source hash\): SHA-256 [0-9a-f]{64}, SHA-256 [0-9a-f]{64}\n")
+        self.assertIn("uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh, "
+                      "measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py at start: 0\n", versions)
         # The restore VM and the load VMs, all started after the first sample and busy, are this run's own
         # machines: none is new, and none is another VM.
         self.assertIn("  new since the start (not an own VM): none\n", versions)

@@ -45,8 +45,8 @@
 # machine list cannot be read, when any Lima machine other than this slice's
 # restore VM is Running (another measurement's, the owner's, or one of this
 # slice's own load VMs), when the census's first sample fails, when the host
-# is not on mains power, when this directory or ../lib/vm-census.sh has
-# uncommitted changes, or when versions.sh fails in the restore VM. It stops
+# is not on mains power, when this directory, ../lib/vm-census.sh or
+# ../lib/guest-quiet.sh or .py has uncommitted changes, or when versions.sh fails in the restore VM. It stops
 # at a failed step and is rejected. It is rejected at the end when anything
 # made its timings untrustworthy: another Lima machine Running in a sample or
 # at the end, a sample whose machine list could not be read, a VM the census
@@ -143,7 +143,8 @@ done
 LOAD_VM_NAMES=${LOAD_VM_NAMES# }
 # The census helper, read-only, runs on the host and is not copied into the
 # VMs, so it is not in the source hash; a full run needs it committed, and
-# versions.txt records its SHA-256. Its own machines are the restore VM and
+# versions.txt records its SHA-256; so does the guest-quiet helper, which runs
+# in the VMs from ../lib. Its own machines are the restore VM and
 # this run's load VMs.
 CENSUS=$HERE/../lib/vm-census.sh
 # shellcheck source=../lib/guest-quiet.sh
@@ -164,11 +165,11 @@ fi
 # README.md, as they are copied in.
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 src_commit=$(git -C "$HERE" rev-parse HEAD)
-src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh | wc -l | tr -d ' ')
+src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py | wc -l | tr -d ' ')
 src_hash=$(cd "$HERE" && tracked | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 if [[ -z $QUICK && $src_dirty != 0 ]]; then
-  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh:" >&2
-  git -C "$HERE" status --short -- . ../lib/vm-census.sh >&2
+  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py:" >&2
+  git -C "$HERE" status --short -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py >&2
   exit 1
 fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
@@ -763,9 +764,10 @@ fi
   echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
-  echo "uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh at start: $src_dirty"
+  echo "uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh, measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py at start: $src_dirty"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
   echo "census helper measurements/lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
+  echo "guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py (not in the source hash): $(gq_hashes)"
   gq_record "$gq_reasons"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
