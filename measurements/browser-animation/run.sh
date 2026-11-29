@@ -93,9 +93,10 @@ fi
 # --- sources: the commit, uncommitted changes, and one hash over the files vm/sync.sh sends and run.sh itself. The
 # hash also goes to vm/measure.sh, which records it in summary.json, so harness/compare.js can refuse two series of
 # different sources. The census helper judges the host, not the series: it is not in the hash, but a full run needs it
-# committed too, and source.txt records its own hash.
+# committed too, and source.txt records its own hash. So does the guest-quiet helper (../lib/guest-quiet.sh and .py),
+# which runs in the guest in every run.
 COMMIT=$(git -C "$HERE" rev-parse HEAD)
-DIRTY=$(cd "$HERE" && git status --porcelain -- $SOURCES run.sh ../lib/vm-census.sh)
+DIRTY=$(cd "$HERE" && git status --porcelain -- $SOURCES run.sh ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py)
 SRC_LIST=$("$HERE/vm/sync.sh" --list; echo run.sh)
 SRC_HASH=$(cd "$HERE" && tr '\n' '\0' <<<"$SRC_LIST" | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 SRC_FILES=$(wc -l <<<"$SRC_LIST" | tr -d ' ')
@@ -156,9 +157,10 @@ trap 'exit 129' HUP
 caffeinate -i -w $$ &
 {
   echo "commit: $COMMIT"
-  echo "uncommitted changes in $SOURCES run.sh ../lib/vm-census.sh: ${DIRTY:-none}"
+  echo "uncommitted changes in $SOURCES run.sh ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py: ${DIRTY:-none}"
   echo "sources hash (SHA-256 of the SHA-256 list of the $SRC_FILES files git lists in $SOURCES, and run.sh): $SRC_HASH"
   echo "vm census helper (../lib/vm-census.sh, not in the sources hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
+  echo "guest-quiet helper (../lib/guest-quiet.sh and ../lib/guest-quiet.py, not in the sources hash): $(gq_hashes)"
 } > "$STAGE/source.txt"
 
 state=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null || true)

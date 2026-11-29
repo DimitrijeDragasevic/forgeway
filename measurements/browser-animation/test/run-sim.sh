@@ -240,7 +240,7 @@ expect '[ "$(cat $H/.quick-results/table.md)" = new ] && clean && [ "$(cat $F/st
 expect 'h=$(sed -n "s/^sources hash .*: \([0-9a-f]\{64\}\)$/\1/p" $H/.quick-results/source.txt) && [ -n "$h" ] && grep -q "vm/measure.sh quick $h\$" $F/measure-cmd'
 expect '! grep -q "id=" $H/.quick-results/host-power.txt && grep -q "AC Power" $H/.quick-results/host-power.txt && grep -q "^[0-9:]* running: " $H/.quick-results/host-power.txt'
 name=full-accepted-replaces; setup_repo $name; old_results; run $name 0 ""
-expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh ../lib/vm-census.sh: none" $H/results/source.txt'
+expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py: none" $H/results/source.txt && grep -q "^guest-quiet helper (.*): SHA-256 [0-9a-f]\{64\}, SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
 name="step-failed"; setup_repo $name; old_results; run $name 3 "" STUB_STATUS=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = step-failed ] && clean && [ "$(cat $F/state)" = Stopped ]'
 name=checks-failed; setup_repo $name; old_results; run $name 3 "" STUB_CHECKS=fail
