@@ -26,6 +26,10 @@
 #   exit 2  limactl list -q failing
 #   exit 2  a full run whose first census sample fails
 #   exit 10 the provisioning or its checks of ZFS, XFS and Btrfs failed: no bench
+#   exit 11 the guest's automatic package jobs cannot be masked: nothing provisioned or run
+#           (control: the mask before the provisioning, the package state taken just before the
+#           bench and compared just after it, unchanged -> 0)
+#   exit 12 the guest's packages, or unattended-upgrades' log, changed during the bench, full and quick
 #   exit 3  a host sleep inside the run (control: no sleep -> 0)
 #   exit 3  a host sleep log (pmset -g log) that cannot be read
 #   exit 4  the bench past the time limit, stopped by run.sh (control: within the limit -> 0)
@@ -45,7 +49,7 @@
 #           machine idle -> 0, and a quick run with it busy -> 0, the census
 #           recorded); exit 6 when the output also names the user
 #   exit 143 a TERM during the bench: the VM is stopped and no output is kept
-# Every rejection (3 to 9) leaves the output in staging, not in the results
+# Every rejection (3 to 9, 12) leaves the output in staging, not in the results
 # directory; every machine started is stopped at the end; no run leaves its
 # census samples behind. A quick run gives the bench --quick and lands in
 # results-quick/. The accepted full run's host.txt names the commit and the
@@ -159,12 +163,18 @@ echo "    1 Mon Nov 23 09:00:00 2026      1:02.03   1024 /sbin/launchd"
       "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$rss" "$X"
   done
 EOF
-# sudo, as the VM's user has it, for the one command run.sh runs as root: `sudo -n rm -rf DIR`, which, as root
-# would, removes what the user cannot (a directory without write permission stands in for one root owns). Every
+# sudo, as the VM's user has it, for the commands run.sh runs as root: `sudo -n rm -rf DIR`, which, as root
+# would, removes what the user cannot (a directory without write permission stands in for one root owns), and
+# guest-quiet's `sudo -n python3 -I -B - STEP [ID]`, run against the guest stand-ins (../lib/guest-quiet-standins) and
+# also logged to $GQ_STANDIN_EVENTS, so an arm sees its order among the provisioning's and the bench's. Every
 # call is logged; any other call is recorded as unexpected and fails, so no test reaches the host's own sudo.
 cat > "$tmp/bin/sudo" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> @TMP@/sudo.log
+if [ "$1" = -n ] && [ "$2" = python3 ] && [ "$3" = -I ] && [ "$4" = -B ] && [ "$5" = - ]; then
+  [ -z "${GQ_STANDIN_EVENTS:-}" ] || printf 'sudo %s\n' "$*" >> "$GQ_STANDIN_EVENTS"
+  shift; exec "$@"
+fi
 [ "$1" = -n ] && [ "$2" = rm ] && [ "$3" = -rf ] && [ $# = 4 ] || { printf '%s\n' "$*" >> @TMP@/sudo-unexpected; exit 1; }
 [ ! -e "$4" ] || chmod -R u+w "$4"
 exec rm -rf "$4"
@@ -185,7 +195,11 @@ CPU_LIMIT=$(bash "$here/../lib/vm-census.sh" limit)
 : > "$tmp/limactl.log"
 printf "Now drawing from 'AC Power'\n" > "$tmp/ac"
 printf "Now drawing from 'Battery Power'\n" > "$tmp/battery"
-export PATH="$tmp/bin:$PATH" FF_AWAKE=1
+# The guest's systemctl, journalctl and dpkg for guest-quiet, first on PATH; each arm has its own guest's / (run()),
+# and the arms that call run.sh themselves share this one.
+STANDINS="$repo/lib/guest-quiet-standins"
+export PATH="$STANDINS:$tmp/bin:$PATH" FF_AWAKE=1 MF_GUEST_QUIET_ROOT="$tmp/guest-shared"
+python3 -I "$STANDINS/standin.py" make-guest
 failed=0
 done="echo {} > ~/ff/out/summary.json"
 
@@ -204,7 +218,8 @@ run() {
   local arm=$1 bench=$2; shift 2
   mkdir -p "$tmp/vm-$arm/lima"
   [ -e "$tmp/pmset-$arm" ] || : > "$tmp/pmset-$arm"
-  FF_TEST_VM="$tmp/vm-$arm" FF_TEST_BENCH="$(bench_of "$bench")" FF_TEST_PROVISION="${PROV:-$PROVISION_OK}" \
+  [ -e "$tmp/vm-$arm/guest" ] || MF_GUEST_QUIET_ROOT="$tmp/vm-$arm/guest" python3 -I "$STANDINS/standin.py" make-guest
+  MF_GUEST_QUIET_ROOT="$tmp/vm-$arm/guest" FF_TEST_VM="$tmp/vm-$arm" FF_TEST_BENCH="$(bench_of "$bench")" FF_TEST_PROVISION="${PROV:-$PROVISION_OK}" \
     FF_TEST_PMSET_LOG="${PMLOG:-$tmp/pmset-$arm}" FF_TEST_PMSET_BATT="${BATT:-$tmp/ac}" FF_TEST_LIMIT_S="${LIMIT:-3600}" \
     FF_TEST_POLL_S=1 "$slice/run.sh" "$@" > "$tmp/out-$arm" 2>&1
 }
@@ -267,7 +282,8 @@ grep -q "^source commit: $(git -C "$repo" rev-parse HEAD)$" "$host" &&
   [ -e "$tmp/vm-clean/ff/provisioned" ] && grep -qx "bench args:" "$tmp/vm-clean/results/console.log" &&
   grep -q "fake bench" "$tmp/vm-clean/results/console.log" && [ ! -e "$tmp/vm-clean/results.incoming" ] &&
   grep -q "^machine shape (cpus, memory and disk in bytes, VM type, arch, plain, disks): $GOOD$" "$host" &&
-  grep -q "^other Lima machines (not named mf-\*): 1, of which 1 Running$" "$host" && ! grep -q gm-bench-other "$host"
+  grep -q "^other Lima machines (not named mf-\*): 1, of which 1 Running$" "$host" && ! grep -q gm-bench-other "$host" &&
+  grep -q "^guest package state from the measurement's start to its end (.*): unchanged$" "$host"
 expect "control: committed full run on mains power makes its disks and machine and is accepted" 0 "$s" $?
 
 # exit 2 for lima.yaml and vm/disks.conf naming different disks
@@ -348,6 +364,39 @@ grep -q "the provisioning or a check of ZFS, XFS or Btrfs in the VM failed (abov
   [ ! -e "$tmp/vm-provision/results-quick" ] && [ ! -e "$tmp/vm-provision/results-quick.incoming" ] &&
   grep -qx "stop $VM" "$tmp/vm-provision/lima/log"
 expect "failed provisioning refused, no bench run, the VM stopped" 10 "$s" $?
+
+# guest-quiet (../lib/README.md): the automatic package jobs are masked before the provisioning installs packages,
+# and the package state is snapshotted after it, just before the bench, and compared just after the bench.
+events="$tmp/order-events"
+GQ_STANDIN_EVENTS="$events" PROV="echo provision >> $events; $PROVISION_OK" run order "echo bench >> $events; $done" --quick
+s=$?
+steps=$(sed -nE 's/^sudo -n python3 -I -B - (quiet|start|end).*/\1/p; /^(provision|bench)$/p' "$events" | paste -sd ' ' -)
+mask=$(grep -n "^systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service$" "$events" | cut -d: -f1)
+[ "$steps" = "quiet provision start bench end" ] && [ -n "$mask" ] && [ "$mask" -lt "$(grep -n '^provision$' "$events" | cut -d: -f1)" ] &&
+  grep -q ": unchanged$" "$tmp/vm-order/results-quick/host.txt"
+expect "control: the package jobs masked before the provisioning, the state checked around the bench ($steps)" 0 "$s" $?
+# exit 12: an automatic upgrade during the bench (browser-determinism's repeat had 21 packages changed), full and quick
+run upgraded "python3 -I $STANDINS/standin.py change dpkg; echo fake bench; $done"
+s=$?
+staged_only_full "$tmp/vm-upgraded" &&
+  grep -q "the guest's package state changed during the bench or could not be read; the run's timings are not valid" "$tmp/out-upgraded" &&
+  grep -qx packages_changed "$tmp/out-upgraded" &&
+  grep -q "^guest package state from the measurement's start to its end (.*): changed or not read: packages_changed$" \
+    "$tmp/vm-upgraded/results.incoming/host.txt"
+expect "full run whose guest packages changed during the bench rejected, output only in staging" 12 "$s" $?
+run upgraded-quick "python3 -I $STANDINS/standin.py change unattended; echo fake bench; $done" --quick
+s=$?
+staged_only "$tmp/vm-upgraded-quick" &&
+  grep -qx "apt_log_changed /var/log/unattended-upgrades/unattended-upgrades.log" "$tmp/out-upgraded-quick"
+expect "quick run whose guest ran unattended-upgrades during the bench rejected, output only in staging" 12 "$s" $?
+# exit 11: the units cannot be masked; nothing is provisioned or run, and the VM is stopped
+GQ_STANDIN_MASK_FAILS=1 run unmasked "echo fake bench; $done" --quick
+s=$?
+grep -q "the guest's automatic package jobs could not be masked, so nothing was measured" "$tmp/out-unmasked" &&
+  grep -qx "not_masked apt-daily.timer" "$tmp/out-unmasked" && grep -q "Failed to mask unit: Access denied" "$tmp/out-unmasked" &&
+  [ ! -e "$tmp/vm-unmasked/ff/provisioned" ] && [ ! -e "$tmp/vm-unmasked/ff/out" ] &&
+  [ ! -e "$tmp/vm-unmasked/results-quick.incoming" ] && grep -qx "stop $VM" "$tmp/vm-unmasked/lima/log"
+expect "guest whose package jobs cannot be masked refused, nothing provisioned or run, the VM stopped" 11 "$s" $?
 
 # exit 3, and the control without the sleep entry, which is also the quick path
 run sleep "$(sleep_entry "$tmp/pmset-sleep"); sleep 1; echo fake bench; $done" --quick

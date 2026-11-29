@@ -17,15 +17,19 @@
 # virtual machines failed; lima.yaml and vm/disks.conf naming different disks;
 # a VM or a data disk whose shape is not the one asked for; limactl or jq
 # missing); 10 the provisioning in the VM or one of its checks of ZFS, XFS and
-# Btrfs failed, so nothing was measured; 3 the host slept during the run, or
-# pmset -g log could not be read; 4 the bench passed the time limit; 5 the code in the VM is not the code hashed on the
+# Btrfs failed, so nothing was measured; 11 the guest's automatic package jobs
+# could not be masked, or the guest was not quiet as the bench was to start
+# (../lib/README.md, "guest-quiet"), so nothing was measured; 3 the host slept
+# during the run, or pmset -g log could not be read; 12 the guest's package
+# state changed during the bench or could not be read (any run, a quick one
+# too); 4 the bench passed the time limit; 5 the code in the VM is not the code hashed on the
 # host, before or after the bench; 8 the output could not be copied out of the
 # VM; 7 the bench did not finish (an exit status other than 0 or 1, or no
 # summary.json); 6 the output names the local user; 9 (a full run only) the
 # census found a virtual machine new since the start, the other virtual
 # machines over its CPU limit, or a census sample that failed. When more than
-# one of 3 to 9 applies, the first in that order is given. With 3 to 9 the
-# output is kept in results*.incoming/, not results*/.
+# one of 3 to 9 and 12 applies, the first in the order 3, 12, 4, 5, 8, 7, 6, 9
+# is given. With 3 to 9 and 12 the output is kept in results*.incoming/, not results*/.
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 HERE=$(dirname "$SELF")
@@ -93,6 +97,8 @@ fi
 # method and is not run. The census helper runs on the host and judges the
 # host, not the bench, so it is not in the hash; host.txt records its own.
 CENSUS=$HERE/../lib/vm-census.sh
+# shellcheck source=../lib/guest-quiet.sh
+. "$HERE/../lib/guest-quiet.sh"
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 SRC_COMMIT=$(git -C "$HERE" rev-parse HEAD)
 SRC_DIRTY=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh | wc -l | tr -d ' ')
@@ -202,6 +208,9 @@ if [ "$(limactl list --format '{{.Status}}' "$VM")" != Running ]; then
   limactl start --tty=false "$VM"
 fi
 in_vm() { limactl shell --workdir=/ "$VM" bash -c "$1"; }
+# Its arguments as root in the VM, standard input passed through: for guest-quiet,
+# whose arguments hold no spaces or quotes.
+as_root_in_vm() { in_vm "sudo -n $*"; }
 [ -z "$FAKE" ] || DEST="$FAKE/$(basename "$DEST")"
 
 # Lima's machines: those named mf-* with their state, and only a count of the
@@ -230,12 +239,27 @@ if [ "$GUEST_BEFORE" != "$SRC_HASH" ]; then
   echo "the files in the VM do not match the source hash ($GUEST_BEFORE against $SRC_HASH); nothing was run" >&2
   exit 5
 fi
+# Ubuntu's automatic package jobs are masked before the provisioning installs
+# packages, and the guest's package state is compared from the bench's start
+# to its end (../lib/README.md, "guest-quiet"). A guest that cannot be quieted
+# is not measured; one whose packages changed rejects the run, a quick one too.
+GQ_ID=fork-filesystems-$$
+if ! gq_out=$(gq_run quiet -- as_root_in_vm); then
+  echo "the guest's automatic package jobs could not be masked, so nothing was measured:" >&2
+  printf '%s\n' "$gq_out" >&2
+  exit 11
+fi
 # The packages, then the checks that ZFS, XFS and Btrfs are what the measurement
 # needs (vm/filesystems.py): a failure refuses the run, and no filesystem is
 # ever left out of it.
 if ! in_vm "$PROVISION"; then
   echo "the provisioning or a check of ZFS, XFS or Btrfs in the VM failed (above); nothing was measured" >&2
   exit 10
+fi
+if ! gq_out=$(gq_run start "$GQ_ID" -- as_root_in_vm); then
+  echo "the guest is not quiet at the bench's start, so nothing was measured:" >&2
+  printf '%s\n' "$gq_out" >&2
+  exit 11
 fi
 
 # The bench runs detached inside the VM and the host only polls for its exit
@@ -265,6 +289,7 @@ until in_vm 'test -f ~/ff/out/exit-status' 2>/dev/null; do
 done
 in_vm "sed -n '$((shown + 1)),\$p' ~/ff/out/console.log" || true
 status=$(in_vm 'cat ~/ff/out/exit-status 2>/dev/null' || true)
+gq_reasons=$(gq_run end "$GQ_ID" -- as_root_in_vm) || true
 GUEST_AFTER=$(guest_hash || true)
 END=$(date '+%Y-%m-%d %H:%M:%S')
 census
@@ -300,6 +325,7 @@ fi
   echo "census helper ../lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
   echo "guest hash before the bench: $GUEST_BEFORE"
   echo "guest hash after the bench:  $GUEST_AFTER"
+  gq_record "$gq_reasons"
   echo "power at start:"; echo "$POWER_START"
   echo "power at end:"; batt || true
   echo "Lima machines at start:"; echo "$VMS_START"
@@ -319,6 +345,11 @@ fi
 if [ -n "$slept" ] || ! ((sleeplog_ok)); then
   echo "the host slept during the run, or pmset -g log could not be read; $KEPT" >&2
   exit 3
+fi
+if [ -n "$gq_reasons" ]; then
+  echo "the guest's package state changed during the bench or could not be read; the run's timings are not valid; $KEPT:" >&2
+  printf '%s\n' "$gq_reasons" >&2
+  exit 12
 fi
 if [ -n "$timed_out" ]; then
   echo "the bench did not finish within ${LIMIT_S}s and was stopped; $KEPT" >&2
