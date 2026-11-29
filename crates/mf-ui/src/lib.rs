@@ -1,9 +1,11 @@
-//! Phase 2 Subsystem 3: Embedded air-gapped Web Console + PWA (`makefast ui`)
+//! Phase 2 Subsystem 3 & Production P6: Embedded air-gapped React + Vite Web Console + PWA (`makefast ui`),
+//! RFC 8291 (`aes128gcm`) + RFC 8292 (`VAPID` `ES256`) Web Push engine,
 //! and `ratatui` Terminal UI (`makefast tui`).
 
 pub mod error;
 pub mod tui;
 pub mod web;
+pub mod web_push;
 
 pub use error::UiError;
 pub use tui::{
@@ -11,9 +13,16 @@ pub use tui::{
     render_snapshot_with_alarms_headless, run_tui_interactive, TuiApp, TuiTab,
 };
 pub use web::{
-    start_interactive_ui_server, start_ui_server, AckAlarmRequest, ApprovePrRequest,
-    ConsoleExtendedSnapshot, DestroyForkRequest, InteractiveConsoleHandler,
-    PushSubscriptionRegistry, PushSubscriptionRequest, SnapshotProvider, UiServerHandle,
-    CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML, MANIFEST_JSON, MAX_UI_POST_BODY_BYTES,
-    SERVICE_WORKER_JS,
+    start_interactive_ui_server, start_interactive_ui_server_with_vapid, start_ui_server,
+    AckAlarmRequest, ApprovePrRequest, ConsoleDistAssets, ConsoleExtendedSnapshot,
+    DestroyForkRequest, InteractiveConsoleHandler, PushSubscriptionRegistry,
+    PushSubscriptionRequest, SnapshotProvider, UiServerHandle, CONTENT_SECURITY_POLICY, ICON_SVG,
+    INDEX_HTML, MANIFEST_JSON, MAX_UI_POST_BODY_BYTES, SERVICE_WORKER_JS,
+};
+pub use web_push::{
+    decrypt_web_push_rfc8291, encrypt_web_push_rfc8291, extract_push_origin,
+    validate_subscriber_keys, verify_vapid_authorization_header, PushBroadcastReport,
+    PushDeliveryStatus, PushSubscriptionStore, SubscriberPushKeys, VapidClaims, VapidKeyPair,
+    WebPushClient, AES128GCM_HEADER_LEN, DEFAULT_PUSH_TTL_SECS, MAX_WEB_PUSH_PLAINTEXT_BYTES,
+    WEB_PUSH_RECORD_SIZE,
 };
