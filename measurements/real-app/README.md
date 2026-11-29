@@ -205,14 +205,22 @@ closed and `net.sh check` has passed. Every open names its run (`net.sh open run
 records of its earlier windows (`window-setup`, `window-setup-b`, `window-setup-neon`,
 `window-setup-cd`, each exactly `destinations.txt` and `lookups.txt`, plain files); any other run's folder,
 which a cleanup that failed can leave, refuses. Before each window `run.sh` reads
-`net.sh state` and closes a route it finds open (a run cut off in a window), so that
-the check runs, and scrubs the VM. A guest the guard was never written in is left as
-it is only while it is fresh: no `/var/lib/mf/guard.sha256`, no `inet mfguard` table,
-neither `mfapp` nor `postgres` a user (`getent passwd`), no private file of a run, and
-nothing `appdata.py` finds. Nothing can run as those users there yet, and the guard's
-rule set, which names them, cannot load until setup has made them. A guest where only
-some of these hold is open and is closed first. A state that cannot be read or is none
-of closed, fresh and open stops the run, as a close that fails does; that scrub (`mf.py scrub RUN`) keeps the run's own folder and removes every other,
+`net.sh state` and closes a route it finds open (a run cut off in a window, or a VM
+just made, which no guard has closed yet), so that the check runs, and scrubs the VM.
+The guard's rule set names `mfapp` and `postgres`, which `nft` refuses while either
+user is missing, so `net.sh close` first makes whichever is missing: `mfapp` as
+`setup.sh` does, and `postgres` as postgresql-common's postinst does (Ubuntu 26.04's
+290ubuntu1: `adduser --system --quiet --home /var/lib/postgresql --no-create-home
+--shell /bin/bash --group --gecos "PostgreSQL administrator" postgres`, which the
+postinst skips when the user exists). A VM just made, and one whose setup stopped
+between the two, is then closed like any other. The data disk Lima keeps when a VM is
+deleted is used again by the next VM, which mounts it on `/data` only in its
+setup, with the route open; so before every scrub `run.sh` runs `net.sh data`, and
+`net.sh open` does the same before its checks: the disk labelled `mfdata`, when there
+is one, is mounted on `/data` with the route closed, and the scrub and `appdata.py`
+see what it holds. A disk that cannot be found or mounted stops the run before the
+scrub, as a state that cannot be read or is neither closed nor open does, and as a
+close that fails does; that scrub (`mf.py scrub RUN`) keeps the run's own folder and removes every other,
 and the cleanup's scrub, which names no run, removes them all. Every scrub also removes
 each install under `/data/app` that does not match its manifest, one without a manifest
 included, and keeps one that matches; it touches nothing else there, and prints only
@@ -1581,7 +1589,14 @@ whatever the profile's name and the run id.
 `net.sh open` is run on a copy whose paths are moved into a scratch folder, with the
 machine's commands stubbed: it opens with nothing of a run left, and refuses with a
 run's private notes, its bulk folder or an empty run folder, either file beside the
-secrets, a database or application process, a running stage, or a dump. The watch is shown to count the processes in the
+secrets, a database or application process, a running stage, or a dump; it mounts a
+kept data disk that is not mounted before its checks, and refuses when that disk holds
+a dump or a run's private file, or cannot be found or mounted (`net.sh data` alone
+mounts it or fails). `net.sh state` reads closed only with the guard's table, and
+`net.sh close` on a guest without the users makes both, with the arguments of
+`setup.sh`'s `useradd` and the postinst's `adduser`, makes only `mfapp` where
+`postgres` exists, makes none where both do, and fails with no guard loaded when one
+cannot be made. The watch is shown to count the processes in the
 events it reads, to fail on an overflow and on a watch that could not start, and to
 close each events file. A small server shows that two runs of the session against the
 same address send the same bytes, cookies passed on included.
@@ -1623,11 +1638,14 @@ outside one. Its scenarios:
   the earlier install is removed before the install window opens and its manifest is
   recorded after the window's record is kept; only `profile.json` and the source are
   in the VM during the install window; a route found open is closed before the next
-  open; a fresh guest's first window opens with no close before it, while a guest
-  whose guard was never written but whose application user exists is closed first,
-  and a failing close there stops the run before the open and the setup; a fresh
-  guest's refused open stops the run before setup; a route state that fails or is
-  unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
+  open; a VM just made is closed before its first window opens and the run is
+  accepted, a close there that cannot make the users stops the run before the open and
+  the setup, and its refused open stops the run before setup; over a kept data disk
+  (the fake's guest fails a scrub before a window while that disk is unmounted), the
+  disk is mounted before the first scrub, and one holding a dump refuses the open
+  with the route closed and no setup, one holding nothing opens and the run is
+  accepted, and one that cannot be mounted stops the run before any scrub or open; a
+  route state that fails or is unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
   run before the route opens and before that setup runs; and a refused open and a
   manifest that cannot be recorded each stop the run;
 - interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,

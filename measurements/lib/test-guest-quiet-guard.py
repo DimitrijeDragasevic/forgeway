@@ -7,7 +7,8 @@ measurement's start and its end. A slice does both through guest-quiet.sh: it so
 calls instead (OWN), for the mask or for both. A slice that does neither fails here, and so does a slice that starts a VM in a file this scan
 reads but calls the helper nowhere. Results, rejected and superseded runs are records, not code, and are not read.
 
-A call counts only where it runs. Comments (whole lines, and a shell line's trailing ` # ...`) are left out, and so is
+A call counts only where it runs. Comments (whole lines, and a shell line's trailing ` # ...`) and the text of quoted
+strings (`echo "skipping gq_quiet"`; a `$(...)` inside double quotes runs, so it is kept) are left out, and so is
 the body of a shell function that nothing calls: a function counts when its name is used outside its own definition,
 in code that itself runs, so a wrapper (`gq_quiet() { gq_run quiet -- ...; }`) counts at the places it is called and
 not at its definition. A slice that measures in more than one VM (VMS) must reach each step once for each of its VMs:
@@ -97,8 +98,43 @@ def split_functions(lines):
     return top, funcs
 
 
+def unquoted(line):
+    """The line with the text of its quoted strings left out (their quotes stay, so `"$RUN"` is still a word), which
+    names no call (`echo "skipping gq_quiet"`); a command substitution inside double quotes (`out="$(gq_quiet)"`)
+    runs, so it is kept."""
+    out, i, quote, depth = [], 0, None, 0
+    while i < len(line):
+        c = line[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+                out.append(c)
+        elif quote == '"' and not depth:
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                quote = None
+                out.append(c)
+            elif line.startswith("$(", i):
+                depth, i = 1, i + 1
+                out.append(" ")
+        elif c == "\\":
+            out.append(line[i:i + 2])
+            i += 1
+        elif c in "'\"" and not depth:
+            quote = c
+            out.append(c)
+        else:
+            if depth:
+                depth += (c == "(") - (c == ")")
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def calls(line, funcs):
-    return {f for f in funcs if re.search(rf"(?<![\w$./-]){re.escape(f)}(?![\w-])", line)}
+    bare = unquoted(line)
+    return {f for f in funcs if re.search(rf"(?<![\w$./-]){re.escape(f)}(?![\w-])", bare)}
 
 
 def reachable(slice_dir):
@@ -132,7 +168,7 @@ def reachable(slice_dir):
         return memo[f]
 
     def line_steps(line, seen=()):
-        direct = {s for s, rx in STEPS.items() if rx.search(line)}
+        direct = {s for s, rx in STEPS.items() if rx.search(unquoted(line))}
         return direct.union(*(steps_of(f, seen) for f in calls(line, funcs)))
 
     return lines, line_steps
@@ -282,6 +318,15 @@ class Guard(unittest.TestCase):
 
     def test_wrappers_count_where_they_are_called(self):
         self.assertEqual(problems(self.tree({"a/run.sh": WRAPPED})), (["a"], []))
+        # called inside a double-quoted command substitution, it still runs
+        inside = WRAPPED.replace("\ngq_quiet\n", '\nout="$(gq_quiet)"\n')
+        self.assertEqual(problems(self.tree({"a/run.sh": inside})), (["a"], []))
+
+    def test_a_call_named_only_in_a_quoted_string_does_not_count(self):
+        for said in ('echo "skipping gq_quiet"', "echo 'skipping gq_quiet'", 'echo "gq_run quiet -- vm sudo"'):
+            with self.subTest(said):
+                out = problems(self.tree({"a/run.sh": WRAPPED.replace("\ngq_quiet\n", f"\n{said}\n")}))[1]
+                self.assertEqual(out, ["a: no gq_run quiet call that runs"])
 
     def test_a_wrapper_that_is_defined_but_not_called_fails(self):
         # the review's case: deleting the call sites left the definitions, which named gq_run, and the guard passed
