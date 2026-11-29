@@ -221,14 +221,19 @@ deleted is used again by the next VM, which mounts it on `/data` only in its
 setup, with the route open; so before every scrub, once the guard is loaded, `run.sh`
 runs `net.sh data`, and `net.sh open` does the same before its checks: the disk
 labelled `mfdata`, when there is one, is mounted on `/data` with the route closed, and
-the scrub and `appdata.py` see what it holds. A disk that cannot be found or mounted
+the scrub and `appdata.py` see what it holds. `net.sh data` itself refuses unless the
+guard's table is loaded and its hash is the one `net.sh close` wrote to
+`/var/lib/mf/guard.sha256` (the first close makes that folder, and a close that cannot
+write the hash fails), so the disk is never mounted on an open route, whatever its
+caller ran first. A disk that cannot be found or mounted
 stops the run before the scrub, with the guard loaded, as a state that cannot be read
 or is neither closed nor open does, and as a close that fails does; that scrub
 (`mf.py scrub RUN`) keeps the run's own folder and removes every other, and the
 cleanup's scrub, which names no run, removes them all. The cleanup also loads the
 guard and runs `net.sh data` before its scrub (a run stopped before its first scrub has
 not mounted a kept disk); either failing is stated as an unfinished cleanup step
-(exit 3), and the scrub runs anyway. Every scrub also removes
+(exit 3), and the scrub runs anyway. A guard that cannot be loaded after the cleanup's
+own close of the route has failed is that failure, stated once. Every scrub also removes
 each install under `/data/app` that does not match its manifest, one without a manifest
 included, and keeps one that matches; it touches nothing else there, and prints only
 counts (`scrub installs: checked N, removed with no manifest N, removed as changed N,
@@ -367,10 +372,14 @@ also drop the page cache.
    in the install window only (the install, and a network build). Every build and
    server run after it, a microVM's included, has the run-time home
    `/data/run/NAME/home`, which the stage makes and every scrub removes. Every command
-   of the application, the install window's included, and the browser have the
-   temporary folder `/data/run/NAME/tmp` (`TMPDIR`), which the install window and the
-   stage make and every scrub removes with the homes, so that a temporary file holding
-   the application's data is not left in `/tmp`. Within a stage
+   of the application, the install window's included, has the temporary folder
+   `/data/run/NAME/tmp` (`TMPDIR`), which the install window and the stage make and
+   every scrub removes with the homes, so that a temporary file holding the
+   application's data is not left in `/tmp`. The browser of step 10 runs as root and
+   has a temporary folder of its own, `/data/run/NAME/browser-tmp`, root's, made at the
+   start of its step and removed by the same scrub. Each folder is mode 0700 and
+   belongs to the user its processes run as. Chromium cannot make its shared memory
+   in a folder of another user, and its page then crashes. Within a stage
    a build can find what an earlier build or server run of that stage left there, and
    nothing the application writes while it runs lands in the install, whose manifest
    (see [The VM and its route out](#the-vm-and-its-route-out)) would no longer match. The record
@@ -474,7 +483,15 @@ also drop the page cache.
     bundled Chromium. It logs in through the form by label and button name, opens
     page steps as navigations and fetches data steps with the browser's cookies.
     Every step must answer as expected (`browser_steps`), and no step may end on
-    another page than it asked for (`browser_not_redirected`).
+    another page than it asked for (`browser_not_redirected`). The browser runs as
+    root, so the guard counts what it sends apart from the application. Its
+    temporary folder is `/data/run/NAME/browser-tmp` (step 1). A session that fails
+    writes one `diagnostic` line to the run's private notes. That line holds counts and
+    fixed words only: where the session stopped, the login page's status, whether
+    the page crashed, its page errors, console errors and failed requests, the
+    browser's failures to make its shared memory, Chromium's version, the number of
+    font files, the free space in `/dev/shm`, and, for a page that did not crash,
+    its labels and fields as counts. It holds no page text and no browser log line.
 
 A quick run makes two of everything a full run repeats: builds, restores, timed
 runs, statement-count runs, pairs and browser runs. So no loop's second round, and
@@ -909,6 +926,11 @@ the word's length.
 One full run, at commit 4dd3a35, on 2026-11-25 from 19:34 to 20:17 host local time.
 It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
 package logs from it were not read afterwards, so there is no evidence either way.
+It also predates d0c8b23 (2026-11-26). From that commit until the browser got a
+temporary folder of its own (Method, step 1), the browser was given the application
+user's folder, and every browser step failed. This run is unaffected, and so are the
+other stages' committed results: stages B and C have no browser step, and stage D's
+browsers make a folder of their own.
 The host was on mains power throughout, with no sleep entries, and no other
 machine ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 232 checks pass. Figures are medians, with the
 minimum to maximum and the number of repetitions; `results/real/full/summary.md`
@@ -1476,8 +1498,13 @@ with the route closed keeps the earlier one current; the source, the node versio
 and the install command each make a kept install stale; a new install removes the
 earlier window file and empties the home; only the install window uses the install's
 home, and every build and server run the run-time home, which the stage makes for the
-application's user; every command of the application and the browser get the run's
-temporary folder, which the install window and the stage make; `mf.py` and
+application's user; every command of the application gets the run's temporary
+folder, which the install window and the stage make; the browser gets a temporary
+folder of root's, the user it runs as, which its step makes, not the application's;
+every process the guest code gives a `TMPDIR` is listed with the user it runs as and
+a test that the folder is that user's, and a new one fails until it is; the
+browser's diagnostic of a failed session holds counts and fixed words only, with no
+page text and no browser log line; `mf.py` and
 `stage_b.py` turn cores off for themselves and their children; an install changed since its window is needed again; `mf.py
 uninstall` leaves nothing of the install nor its manifest; the scrub removes every
 run's folder but the one it is given (all of them when it is given none), follows no
@@ -1581,7 +1608,10 @@ mounts it or fails). `net.sh state` reads closed only with the guard's table, an
 `net.sh close` on a guest without the users makes both, with the arguments of
 `setup.sh`'s `useradd` and the postinst's `adduser`, makes only `mfapp` where
 `postgres` exists, makes none where both do, and fails with no guard loaded when one
-cannot be made. The watch is shown to count the processes in the
+cannot be made. `net.sh data` refuses to mount with no guard table, with a table but no
+hash, and with a table whose hash is not the one close wrote, and mounts after a
+close; a close on a guest with no `/var/lib/mf` makes it and writes the hash, and a
+close that cannot write the hash fails. The watch is shown to count the processes in the
 events it reads, to fail on an overflow and on a watch that could not start, and to
 close each events file. A small server shows that two runs of the session against the
 same address send the same bytes, cookies passed on included.
@@ -1635,7 +1665,9 @@ outside one. Its scenarios:
   holding nothing opens and the run is accepted, and one that cannot be mounted stops
   the run with the guard loaded, before any scrub or open; a run stopped before its
   first scrub has the cleanup load the guard and mount the kept disk before its scrub,
-  and a disk the cleanup cannot mount is an unfinished cleanup (exit 3); a
+  and a disk the cleanup cannot mount, or a guard only the cleanup cannot load (with
+  the close's command, no mount, and the scrub still run), is an unfinished cleanup
+  (exit 3); a
   route state that fails or is unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
   run before the route opens and before that setup runs; and a refused open and a
   manifest that cannot be recorded each stop the run;

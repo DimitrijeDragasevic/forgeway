@@ -444,7 +444,7 @@ unfinished() {
 }
 INCOMPLETE=0
 finish() {
-  local rc=$? r
+  local rc=$? r unclosed=0
   # A second Ctrl-C or kill during the cleanup is ignored: it must not leave the
   # subject's data or a running VM behind. Each command is ended after CLEANUP_LIMIT
   # seconds instead, so that a hung one cannot keep the VM from being stopped.
@@ -466,11 +466,11 @@ finish() {
   fi
   if ((ROUTE_FAULT)); then
     r=0; vm sudo bash -c 'bash /opt/mf/net.sh close && networkctl reconfigure eth0' >/dev/null 2>&1 || r=$?
-    ((r == 0)) || unfinished "closing the route the fault test left open" "$r" "$route"
+    ((r == 0)) || { unclosed=1; unfinished "closing the route the fault test left open" "$r" "$route"; }
   fi
   if ((OPEN)); then
     r=0; vm sudo bash /opt/mf/net.sh close >/dev/null 2>&1 || r=$?
-    ((r == 0)) || unfinished "closing the route out" "$r" "$route"
+    ((r == 0)) || { unclosed=1; unfinished "closing the route out" "$r" "$route"; }
   fi
   if ((TOUCHED)); then
     if ((!FETCHED)); then
@@ -479,10 +479,11 @@ finish() {
     fi
     # A run stopped before its first scrub has not mounted a kept data disk: the guard is
     # loaded and the disk mounted first, as before every other scrub (data_disk), so that
-    # the scrub reaches what it holds. The scrub runs either way.
+    # the scrub reaches what it holds. The scrub runs either way. A guard that cannot be
+    # loaded after a close above failed is that failure, already stated.
     r=0; cleanup_guard || r=$?
     if ((r != 0)); then
-      unfinished "loading the guard before the scrub" "$r" "$route; the data disk was not mounted for the scrub"
+      ((unclosed)) || unfinished "loading the guard before the scrub" "$r" "$route"
     else
       r=0; vm sudo bash /opt/mf/net.sh data >/dev/null 2>>"$PRIV/vm-stderr.log" || r=$?
       ((r == 0)) || unfinished "mounting the data disk for the scrub" "$r" \
