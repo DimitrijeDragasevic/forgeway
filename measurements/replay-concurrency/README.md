@@ -552,8 +552,9 @@ zone, and PostgreSQL reports its zone to every client, which the recordings
 keep, so `vm/provision.sh` sets the guest and PostgreSQL to UTC on every run,
 and `bench.py` stops with exit 7 before any run if either is not UTC.
 
-A full run needs mains power, no uncommitted change in this directory or in
-the census helper `../lib/vm-census.sh`, and a first census sample of the
+A full run needs mains power, no uncommitted change in this directory, in
+the census helper `../lib/vm-census.sh` or in the guest-quiet helper
+`../lib/guest-quiet.sh` and `../lib/guest-quiet.py`, and a first census sample of the
 host's virtual machines that succeeds, and is refused otherwise (exit 2, before
 the VM is touched). Any run is refused the same way when `limactl list` fails,
 since it then cannot show whether the VM exists. The census
@@ -592,7 +593,7 @@ Output, in `results/`:
 
 | file | what it holds |
 |---|---|
-| `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the guest package-state verdict, the census helper's hash, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
+| `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the guest package-state verdict, the census helper's hash, the guest-quiet helper's two hashes, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
 | `versions.txt` | kernel, the guest's UTC offset, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, the DWARF offsets the tracer used, the upgrade units' states, `provision.sh`'s notes, and each unattended upgrade the guest made (start, packages planned, of them installed) |
 | `runs.jsonl.gz` | compressed with `gzip -n`, so the same runs give the same bytes; one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
 | `summary.json` | per arm: Job 1 the recordings with a differing replay and their 95% Wilson interval, the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |

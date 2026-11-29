@@ -178,7 +178,7 @@ s=$?
 host="$tmp/vm-clean/results/host.txt"
 hash=$(sed -n 's/^source hash .*: //p' "$host")
 grep -q "^source commit: $(git -C "$repo" rev-parse HEAD)$" "$host" &&
-  grep -q "^uncommitted changes under slice/ and in ../lib/vm-census.sh at start: 0$" "$host" &&
+  grep -q "^uncommitted changes under slice/ and in ../lib/vm-census.sh, ../lib/guest-quiet.sh and ../lib/guest-quiet.py at start: 0$" "$host" &&
   [ ${#hash} = 64 ] && grep -q "^guest hash before the bench: $hash$" "$host" &&
   grep -q "^guest hash after the bench:  $hash$" "$host" &&
   grep -q "^guest package state from the measurement's start to its end (.*): unchanged$" "$host" &&
@@ -391,7 +391,8 @@ s=$?
 host="$tmp/vm-census-idle/results/host.txt"
 grep -q "^  census verdict: pass$" "$host" && grep -q "^  at the start: other VM 1 started " "$host" &&
   ! names_pid "$host" && ! grep -q "$tmp" "$host" &&
-  grep -q "^census helper ../lib/vm-census.sh (not in the source hash): SHA-256 [0-9a-f]\{64\}$" "$host"
+  grep -q "^census helper ../lib/vm-census.sh (not in the source hash): SHA-256 [0-9a-f]\{64\}$" "$host" &&
+  grep -q "^guest-quiet helper ../lib/guest-quiet.sh and ../lib/guest-quiet.py (not in the source hash): SHA-256 [0-9a-f]\{64\}, SHA-256 [0-9a-f]\{64\}$" "$host"
 expect "control: a full run beside an idle virtual machine accepted, reported anonymously" 0 "$s" $?
 # The same machine busy
 : > "$tmp/vms"; other_vm 3
