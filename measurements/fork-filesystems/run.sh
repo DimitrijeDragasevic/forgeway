@@ -95,17 +95,19 @@ fi
 # and one SHA-256 over every tracked file of this directory outside results/
 # and README.md. Only those files are copied in: the README describes the
 # method and is not run. The census helper runs on the host and judges the
-# host, not the bench, so it is not in the hash; host.txt records its own.
+# host, not the bench, so it is not in the hash; host.txt records its own. The
+# guest-quiet helper below runs in the guest in every run but lives in ../lib:
+# a full run needs it committed too, and host.txt records its two hashes.
 CENSUS=$HERE/../lib/vm-census.sh
 # shellcheck source=../lib/guest-quiet.sh
 . "$HERE/../lib/guest-quiet.sh"
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 SRC_COMMIT=$(git -C "$HERE" rev-parse HEAD)
-SRC_DIRTY=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh | wc -l | tr -d ' ')
+SRC_DIRTY=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py | wc -l | tr -d ' ')
 SRC_HASH=$(tracked | (cd "$HERE" && xargs -0 shasum -a 256) | shasum -a 256 | cut -d' ' -f1)
 if [ -z "$QUICK" ] && [ "$SRC_DIRTY" != 0 ]; then
-  echo "refusing to run: a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh:" >&2
-  git -C "$HERE" status --short -- . ../lib/vm-census.sh >&2
+  echo "refusing to run: a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py:" >&2
+  git -C "$HERE" status --short -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py >&2
   exit 2
 fi
 
@@ -320,9 +322,10 @@ fi
   echo "run start $START"
   echo "run end   $END"
   echo "source commit: $SRC_COMMIT"
-  echo "uncommitted changes under ${HERE##*/}/ and in ../lib/vm-census.sh at start: $SRC_DIRTY"
+  echo "uncommitted changes under ${HERE##*/}/ and in ../lib/vm-census.sh, ../lib/guest-quiet.sh and ../lib/guest-quiet.py at start: $SRC_DIRTY"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $SRC_HASH"
   echo "census helper ../lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
+  echo "guest-quiet helper ../lib/guest-quiet.sh and ../lib/guest-quiet.py (not in the source hash): $(gq_hashes)"
   echo "guest hash before the bench: $GUEST_BEFORE"
   echo "guest hash after the bench:  $GUEST_AFTER"
   gq_record "$gq_reasons"
