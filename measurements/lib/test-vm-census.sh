@@ -4,7 +4,8 @@
 # Each case takes samples of a made-up host and checks the reasons and the report: the pass case, each reject reason
 # (a VM that appeared, the other VMs over the limit, a failed sample), the limit's boundary, how the own VM is told
 # apart, a host with no VM at all, a VM that ends between the listing and the lsof read, the joining of a short last
-# interval, and that the report names no process, path, other instance or user. The memory figure is top's footprint,
+# interval, and that the report names no process, path, other instance or user, and with one own machine has no word
+# outside real-app's vocabulary (its stage B rejects a run for one). The memory figure is top's footprint,
 # never ps's rss, which the stand-in makes three times larger: in every case no figure exceeds a made-up VM's memory,
 # and top's units, malformed or missing values, a failed top and a pid list that changes before the top read are
 # checked. Then several own machines (one starting between or during samples, seen before it holds its disk, stopped
@@ -18,6 +19,8 @@ CENSUS="$(cd "$(dirname "$0")" && pwd)/vm-census.sh"
 W=$(mktemp -d "${TMPDIR:-/tmp}/vm-census-test.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 LIMIT=$(bash "$CENSUS" limit)
+VOCAB=$(dirname "$CENSUS")/../real-app/vocab-check.sh
+[ -x "$VOCAB" ] || { echo "FAILED: $VOCAB is missing, so the report's words are not checked"; exit 1; }
 SIM=$W/sim
 mkdir -p "$W/bin"
 # ps: the census's own call lists launchd and the VMs of $SIM/vms ("pid start-epoch cpu-seconds cpu-rate
@@ -213,6 +216,10 @@ check() { # description, wanted reasons, wanted report exit
   # in every case, no VM's reported memory exceeds the made-up VMs' 4 GiB, though ps's rss of the busiest is 12 GiB
   big=$(grep -oE "[0-9]+ MiB" "$W/report" | awk '$1 > 4096' | head -n 1)
   [ -z "$big" ] || { echo "FAILED: $name: the report gives $big, more than a made-up VM's 4 GiB"; fails=$((fails + 1)); }
+  # real-app's stage B writes the report of its one machine into its host.txt, and a word outside its vocabulary
+  # rejects the run
+  [[ $OWNS == *,* ]] || "$VOCAB" files "$W/report" > /dev/null 2> "$W/vocab" ||
+    { echo "FAILED: $name: the report has a word outside real-app's vocabulary.txt:"; sed 's/^/    /' "$W/vocab"; fails=$((fails + 1)); }
   same_as_before "$got" "$rc"
 }
 expect() { if eval "$1"; then :; else echo "  FAILED: $name: $1"; sed 's/^/    /' "$W/report" "$W/samples"; fails=$((fails + 1)); fi; }
@@ -350,7 +357,7 @@ name=memory-is-footprint; fresh; sample; tick 30; sample
 check "the memory figure is top's footprint, not ps's rss" "" 0
 expect '[ "$(ps -A -o pid= -o lstart= -o time= -o rss= -o comm= | awk "\$1 == 500 { print \$8 }")" = 12582912 ]'
 expect '[ "$(grep -c "^vm 500 [0-9]* [0-9-]* [0-9:]* [0-9.]* 4194304 own$" $W/samples)" = 2 ] && grep -q "; mf-x 4.000 core 4096 MiB$" $W/report'
-expect 'grep -q "^  per interval: core = CPU seconds per second, memory = physical footprint (MEM in top) in MiB at the interval end$" $W/report'
+expect 'grep -q "^  per interval: core = CPU seconds per second, memory = own memory of the VM process (MEM in top) in MiB at the interval end$" $W/report'
 # one top call per sample, for exactly the listed VM pids (not launchd, which ps also lists)
 expect '[ "$(sort -u $SIM/top-calls)" = "-l 1 -stats pid,mem,command -pid 500 -pid 701 -pid 702 -pid 703" ] && [ "$(grep -c . $SIM/top-calls)" = 2 ]'
 # top's units: B, K, M and G, whole or with a fraction, with or without its change mark (+ or -)
@@ -367,12 +374,12 @@ printf '%s\n' "500 -3M" "701 4096" "702 1.2.3G" "703 G" > "$SIM/mem"; sample
 check "malformed or missing footprints" "" 0
 expect '[ "$(grep -cE "^vm [0-9]+ .* - (own|other)$" $W/samples)" = 8 ] && ! grep -q " 0 MiB" $W/report'
 expect 'grep -q "others together $(share 0.7 | cut -c1-5) core; other VM 1 [0-9.]* core memory unread; .*; mf-x 4.000 core memory unread$" $W/report'
-expect 'grep -q "^  memory unread in 8 of the VM readings: top gave no footprint for them$" $W/report'
+expect 'grep -q "^  memory unread in 8 VM samples: top reported no value for them$" $W/report'
 # top failed: every VM of that sample unread, the sample itself stands
 name=memory-top-failed; fresh; sample; tick 30; touch "$SIM/topfail"; sample
 check "top failed in one sample" "" 0
 expect '[ "$(grep -c "^census .* ok$" $W/samples)" = 2 ] && [ "$(grep -cE "^vm [0-9]+ .* - (own|other)$" $W/samples)" = 4 ]'
-expect 'grep -q "^  memory unread in 4 of the VM readings" $W/report && grep -q "; mf-x 4.000 core memory unread$" $W/report'
+expect 'grep -q "^  memory unread in 4 VM samples: top reported no value for them$" $W/report && grep -q "; mf-x 4.000 core memory unread$" $W/report'
 # the pid list changes between ps and top: a VM that ended after the listing has no row in top, so its memory is
 # unread in that sample, and it is reported ended as before; a pid that another process took since the listing is
 # not a VM in top, so its memory is unread too

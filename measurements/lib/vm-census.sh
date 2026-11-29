@@ -218,8 +218,8 @@ judge() { # mode vm file
       for (i = 1; i <= nn; i++) s = s ", " label[newvm[i]] " started " startstr[newvm[i]] ", first seen " when[first[newvm[i]]]
       sub(/^, /, "", s); print "  new since the start (not " (index(me, ",") ? "an" : "the") " own VM): " (s == "" ? "none" : s)
       if (ni) printf "  other VMs together: highest %.3f core (%s..%s), mean %.3f core over %.0f s\n", peak, hm(substr(when[ia[peaki]], 12)), hm(substr(when[ib[peaki]], 12)), (span > 0 ? sum / span : 0), span
-      print "  per interval: core = CPU seconds per second, memory = physical footprint (MEM in top) in MiB at the interval end"
-      if (unread) printf "  memory unread in %d of the VM readings: top gave no footprint for them\n", unread
+      print "  per interval: core = CPU seconds per second, memory = own memory of the VM process (MEM in top) in MiB at the interval end"
+      if (unread) printf "  memory unread in %d VM samples: top reported no value for them\n", unread
       for (i = 1; i <= ni; i++) { p = ia[i]; q = ib[i]
         line = sprintf("    %s..%s %5.1f s: others together %.3f core%s", substr(when[p], 12), substr(when[q], 12), t[q] - t[p], others[i], (others[i] > limit + 0 ? " (over the limit)" : ""))
         for (j = 1; j <= no; j++) { k = ord[j]; if (has[i, k]) line = line sprintf("; %s %.3f core %s", label[k], c[i, k], mib(q, k)) }
