@@ -70,17 +70,18 @@ if [[ -z $QUICK && $power_start != *"'AC Power'"* ]]; then
   exit 1
 fi
 # Which code makes the run: the commit, the number of uncommitted changes
-# under this directory (a full run needs 0, so its results name a commit), and
-# one SHA-256 over every tracked file of this directory outside results/ and
-# README.md, as they are copied in. Only those files are copied: the README
-# describes the method and is not run.
+# under this directory and in the guest-quiet helper (../lib/guest-quiet.sh and
+# .py, which run in every run; a full run needs 0, so its results name a
+# commit), one SHA-256 over every tracked file of this directory outside
+# results/ and README.md, as they are copied in, and the helper's own SHA-256s.
+# Only those files are copied: the README describes the method and is not run.
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 src_commit=$(git -C "$HERE" rev-parse HEAD)
-src_dirty=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
+src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/guest-quiet.sh ../lib/guest-quiet.py | wc -l | tr -d ' ')
 src_hash=$(cd "$HERE" && tracked | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 if [[ -z $QUICK && $src_dirty != 0 ]]; then
-  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/:" >&2
-  git -C "$HERE" status --short -- . >&2
+  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/guest-quiet.sh or ../lib/guest-quiet.py:" >&2
+  git -C "$HERE" status --short -- . ../lib/guest-quiet.sh ../lib/guest-quiet.py >&2
   exit 1
 fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
@@ -259,8 +260,9 @@ fi
   echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"  # pipe-ok: pmset writes its two lines (106 bytes) in one write, before head reads
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
-  echo "uncommitted changes under measurements/compute-fork at start: $src_dirty"
+  echo "uncommitted changes under measurements/compute-fork and in measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py at start: $src_dirty"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
+  echo "guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py (not in the source hash): $(gq_hashes)"
   gq_record "$gq_reasons"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"

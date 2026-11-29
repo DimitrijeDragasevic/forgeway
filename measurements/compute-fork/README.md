@@ -144,7 +144,7 @@ The host-side tests need no VM: `cd measurements/compute-fork/vm && python3 -I -
 
 A full run is only valid with the Mac to itself. While it runs, `run.sh` records the host's load averages and the state of every Lima machine named `mf-*` (and a count of the others) every 30 s into `lima-machines-during-run.txt`, and again at the end. The sampler has limits: a machine Running for less than 30 s between two samples is not seen; Lima machines not named `mf-*` are counted, not tested; and Colima profiles and Docker Desktop are not in Lima's machine list at all.
 
-`run.sh` refuses to start, and measures nothing, when `limactl` is missing, when the files in the VM do not match the source hash, when `vm/setup.sh` fails, or when `vm/versions.sh` fails (which it does when KVM does not run in the VM). A full run is also refused when the host is not on mains power, when Lima's machine list cannot be read, when another `mf-*` machine is Running, or when this directory has uncommitted changes.
+`run.sh` refuses to start, and measures nothing, when `limactl` is missing, when the files in the VM do not match the source hash, when `vm/setup.sh` fails, or when `vm/versions.sh` fails (which it does when KVM does not run in the VM). A full run is also refused when the host is not on mains power, when Lima's machine list cannot be read, when another `mf-*` machine is Running, or when this directory, `../lib/guest-quiet.sh` or `../lib/guest-quiet.py` (which run in every run) has uncommitted changes.
 
 Before `vm/setup.sh`, `run.sh` masks the guest's automatic package jobs (`apt-daily`, `apt-daily-upgrade`, `unattended-upgrades`) and waits out one that is running, and it checks the guest's package state from just before `vm/measure.sh` to just after it ([`../lib/README.md`](../lib/README.md), "guest-quiet"). Every run, a quick run and a hunt too, is refused when the units cannot be masked or the guest is not quiet at the start. It is rejected as below when the dpkg status, the apt, dpkg or unattended-upgrades logs or the apt periodic stamps changed, an apt job ran, or any of these could not be read; `versions.txt` records the verdict.
 
@@ -162,7 +162,7 @@ A full run is also rejected in the same way, and a quick run or a hunt only prin
 - `samples.jsonl`: one JSON object per measurement, ending with an `end` record that holds the run's counts;
 - `summary.md` and `summary.json`: computed from `samples.jsonl` and `conntrack-events.txt` by `vm/summarize.py`;
 - `measure.log`;
-- `versions.txt`;
+- `versions.txt` (among its lines the commit, the uncommitted changes in this directory and the guest-quiet helper, the source hash, and the helper's two SHA-256s, which are not in the source hash);
 - `conntrack-events.txt`;
 - `lima-machines-during-run.txt`;
 - `timesync-journal.txt`: the VM's clock services' journal (chrony, systemd-timesyncd, and the Lima guest agent's clock lines), which shows whether and when the VM's wall clock was set during the run. Durations use the monotonic clock; the wall clock places conntrack events and packet captures;

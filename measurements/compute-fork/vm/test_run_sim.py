@@ -278,6 +278,14 @@ class RunSim(unittest.TestCase):
         lines = "".join(f"{hashlib.sha256((self.repo / n).read_bytes()).hexdigest()}  {n}\n" for n in names if n)
         self.assertIn(f"outside results/ and README.md): {hashlib.sha256(lines.encode()).hexdigest()}\n",
                       (res / "versions.txt").read_text())
+        # The guest-quiet helper runs in every run but is outside this directory: its own hashes, and its clean state.
+        helper = [hashlib.sha256((self.root / "lib" / n).read_bytes()).hexdigest() for n in ("guest-quiet.sh",
+                                                                                         "guest-quiet.py")]
+        self.assertIn("guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py (not in the source "
+                      "hash): "
+                      f"SHA-256 {helper[0]}, SHA-256 {helper[1]}\n", (res / "versions.txt").read_text())
+        self.assertIn("uncommitted changes under measurements/compute-fork and in measurements/lib/guest-quiet.sh and "
+                      "measurements/lib/guest-quiet.py at start: 0\n", (res / "versions.txt").read_text())
         samples = (res / "lima-machines-during-run.txt").read_text()
         self.assertRegex(samples, r"(?m)^sample \d+ \S+ \S+ load averages \{ [\d.]+ [\d.]+ [\d.]+ \}$")
         self.assertIn("  other Lima machines (not named mf-*): 2, of which 1 Running\n", samples)
@@ -383,8 +391,21 @@ class RunSim(unittest.TestCase):
     def test_uncommitted_changes_refuse_a_full_run(self):
         (self.repo / "vm" / "new.sh").write_text("echo\n")
         rc = self.run_sh()
-        self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under compute-fork/:\n?? vm/new.sh")
+        self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under compute-fork/ or in "
+                                "../lib/guest-quiet.sh or ../lib/guest-quiet.py:\n?? vm/new.sh")
         self.assertFalse((self.sim / "vmstate").exists(), "the VM was created")
+
+    def test_uncommitted_changes_to_the_guest_quiet_helper_refuse_a_full_run(self):
+        for name in ("guest-quiet.py", "guest-quiet.sh"):
+            with self.subTest(name):
+                helper = self.root / "lib" / name
+                kept = helper.read_bytes()
+                with open(helper, "a") as f:
+                    f.write("# changed\n")
+                rc = self.run_sh()
+                helper.write_bytes(kept)
+                self.assert_refused(rc, f" M ../lib/{name}")
+                self.assertFalse((self.sim / "vmstate").exists(), "the VM was created")
 
     def test_a_failed_versions_check_refuses_the_run_before_measuring(self):
         rc = self.run_sh(versions_rc=1)
