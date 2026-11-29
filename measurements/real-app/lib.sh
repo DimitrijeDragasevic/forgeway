@@ -23,6 +23,12 @@ tools_dirty() {
 # count, so that a full stage B run judges by the helper of its commit.
 helper_dirty() { git -C "$SLICE" status --porcelain --untracked-files=all -- ../lib/vm-census.sh | grep -c . || true; }
 
+# The same for the shared guest-quiet helper (../lib/guest-quiet.sh, and guest-quiet.py, which it
+# runs in the guest), which every stage runs, so that a full run is judged by the helper of its commit.
+gq_files_dirty() {
+  git -C "$SLICE" status --porcelain --untracked-files=all -- ../lib/guest-quiet.sh ../lib/guest-quiet.py | grep -c . || true
+}
+
 # The base of this slice's own commits, so that BASE..HEAD holds every one of them: where
 # HEAD left main, or, on main itself (or on a branch with nothing past main), the parent
 # of the slice's first commit. Fails when there is no main, or when the slice's first
@@ -184,13 +190,16 @@ census_sample() {
 }
 
 # Whether Lima lists the data disk DATA_DISK: 0 listed, 1 not listed, 2 the listing
-# failed. The listing is read whole and then matched: piped into grep -q, grep would stop
-# at the match while limactl was still writing, limactl would die of SIGPIPE, and under
-# pipefail an existing disk would read as missing (and run.sh would create it again).
+# failed or could not be read. `limactl disk list --json` prints one JSON object per disk
+# (`disk list` takes no --format); /usr/bin/jq, part of macOS, reads each one's name.
+# The listing is read whole and then matched: piped into grep -q, grep would stop at the
+# match while limactl was still writing, limactl would die of SIGPIPE, and under pipefail
+# an existing disk would read as missing (and run.sh would create it again).
 data_disk_listed() {
-  local disks
-  disks=$(limactl disk list --format '{{.Name}}' 2>/dev/null) || return 2
-  grep -qxF -- "$DATA_DISK" <<<"$disks"
+  local disks names
+  disks=$(limactl disk list --json 2>/dev/null) || return 2
+  names=$(/usr/bin/jq -r '.name' <<<"$disks" 2>/dev/null) || return 2
+  grep -qxF -- "$DATA_DISK" <<<"$names"
 }
 
 # How the guest changed between the stage's start and its end, from guest/aptquiet.py
@@ -220,7 +229,8 @@ guard_reasons() {
 # NAMES_CHANGED (1 when a run of the sample wrote names lists other than leak-names.txt's),
 # CENSUS (stage B's census samples, ../lib/vm-census.sh; empty for the other stages,
 # which take none), GUARD_START and GUARD_END (the guest's state at the stage's start and
-# end, guard_reasons; unset, no guard is judged).
+# end, guard_reasons; unset, no guard is judged), GQ (../lib/guest-quiet.sh's reasons at
+# the stage's end; empty when the guest's package state did not change).
 reject_reasons() {
   [[ $STAGE_RC == 0 ]] || echo stage_failed
   [[ $LEAK_RC == 0 ]] || echo leak_check_failed
@@ -230,6 +240,7 @@ reject_reasons() {
   [[ $POWER_END == ac ]] || echo not_on_ac_power
   [[ -z $FAULT ]] || echo fault_injected
   [[ -z ${GUARD_START:-} ]] || guard_reasons "$GUARD_START" "${GUARD_END:-}"
+  [[ -z ${GQ:-} ]] || echo guest_package_state_changed
   if [[ $MODE == full ]]; then
     local j
     j=$(judge_samples "$SAMPLES" "$VM")

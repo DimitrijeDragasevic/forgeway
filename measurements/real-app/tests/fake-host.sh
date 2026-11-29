@@ -21,7 +21,16 @@
 #                   manifest_fail: recording the install's manifest fails
 #   FAKE_NET        close_fail: closing the route fails; open: the route check fails;
 #                   open_refused: net.sh open refuses (subject data found); left_open: the
-#                   route is open until the first close (a run cut off in a window)
+#                   route is open until the first close (a run cut off in a window);
+#                   state_fail: net.sh state fails; state_odd: it prints neither state
+#   FAKE_GUEST      the guard never written (no rule set until the first close): fresh: a
+#                   guest just made, with neither user the rule set names until setup.sh
+#                   creates them, as every VM limactl create makes is; users: those users
+#                   exist. net.sh state answers as net.sh does: fresh while the users are
+#                   absent and no run's folder or private file is there, else open. As nft
+#                   does, close cannot load the rule set while the users are absent ("User
+#                   does not exist"), so a fresh guest's path that loads the rules fails
+#                   here as it does in a real VM
 #   FAKE_BUSY       yes: an earlier stage unit is active
 #   FAKE_LEFT       run_folder: an earlier run's folder is in /var/lib/mf/run (its own
 #                   cleanup failed); as appdata.py does, net.sh open refuses while any run's
@@ -63,12 +72,17 @@
 #                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails;
 #                   window_scrub_fail: the first scrub of the run fails
 #   FAKE_SCRUB      fail: every scrub fails
-#   FAKE_DISK       none (default): limactl disk list lists no data disk; listed: it lists
-#                   each stage's data disk, waits, and writes more, so a reader that stopped
-#                   at the match would kill it with SIGPIPE; list_fail: the listing fails
+#   FAKE_DISK       none (default): limactl disk list --json lists no data disk; listed: it
+#                   lists each stage's data disk, waits, and writes more, so a reader that
+#                   stopped at the match would kill it with SIGPIPE; list_fail: the listing
+#                   fails. Any flag but --json fails, as with Lima 2.3
 #   FAKE_APT        guest/aptquiet.py: quiet_fail (quiet fails, apt_busy), busy_start (an
 #                   upgrade runs at the stage's start), or the guard after the stage:
 #                   rebooted, packages, postgres (the start's postmaster gone), unreadable
+#   FAKE_GQ         ../lib/guest-quiet.py, run for real against its stand-in guest:
+#                   unmasked (aptquiet.py quiet leaves the units unmasked), or a change
+#                   the stage makes to the guest (dpkg, history, unattended, stamp,
+#                   journal or invocation; ../lib/guest-quiet-standins/standin.py change)
 #
 # Left in FAKE/state for the test: profile-at-install and profile-at-stage, the profile
 # folder's entries when the install unit and the stage unit start.
@@ -102,11 +116,22 @@ if [[ ! -e $st/init ]]; then
   if [[ ${FAKE_LEFT:-} == run_folder ]]; then
     mkdir -p "$VMD/var/lib/mf/run/an-earlier-run"; echo "phase restore" > "$VMD/var/lib/mf/run/an-earlier-run/stdout"
   fi
+  case ${FAKE_GUEST:-} in
+    fresh) touch "$st/no-users" "$st/guard-unwritten" ;;
+    users) touch "$st/guard-unwritten" ;;
+  esac
 fi
 
 # A VM path in the fake VM's folder; also maps the paths inside a shell string.
 map() { local s=$1 p; for p in /data /opt/mf /var/lib/mf /var/log; do s=${s//$p/$VMD$p}; done; printf '%s' "$s"; }
 power() { if [[ -e $st/power-battery ]]; then echo battery; else echo "${FAKE_POWER:-ac}"; fi; }
+# The shared helper's stand-in guest in the fake VM's folder, its units not masked until
+# aptquiet.py quiet masks them; its systemctl, journalctl and dpkg first on PATH.
+gq_env() {
+  local s=$FAKE_SLICE/../lib/guest-quiet-standins
+  export MF_GUEST_QUIET_ROOT=$VMD/guest-quiet PATH="$s:$PATH"
+  [[ -d $MF_GUEST_QUIET_ROOT ]] || python3 -I "$s/standin.py" make-guest
+}
 status() { cat "$st/vm-status" 2>/dev/null; }
 # The census's VM processes now: the run's VM (101) while it runs and two others (102, 103);
 # once the stage has started, FAKE_CENSUS=new adds a third other (104) and FAKE_CENSUS=ended
@@ -266,14 +291,18 @@ case $1 in
     exit 0 ;;
   disk)
     [[ $2 == list ]] || exit 0   # disk create
+    # as Lima 2.3's disk list: --json is its only flag, one JSON object per disk
+    [[ $# == 3 && $3 == --json ]] || { echo "unknown flag: $3" >&2; exit 1; }
     case ${FAKE_DISK:-none} in
-      listed) printf '%s\n' mf-real-app-data mf-real-app-b-data mf-real-app-cd-data; /bin/sleep 0.3
-              for i in $(seq 1 2000); do echo "other-disk-$i"; done ;;
+      listed) printf '{"name":"%s","format":"raw"}\n' mf-real-app-data mf-real-app-b-data mf-real-app-cd-data
+              /bin/sleep 0.3
+              for i in $(seq 1 2000); do echo "{\"name\":\"other-disk-$i\",\"format\":\"raw\"}"; done ;;
       list_fail) exit 1 ;;
     esac
     exit 0 ;;
   create | edit)
-    [[ $1 == create ]] && echo Stopped > "$st/vm-status"
+    # a VM just made: a fresh guest (FAKE_GUEST above)
+    [[ $1 == create ]] && echo Stopped > "$st/vm-status" && touch "$st/no-users" "$st/guard-unwritten"
     [[ $1 == edit && ${FAKE_LIMA:-} == edit_fail ]] && exit 1
     if [[ $* == *' | .memory = "12GiB"'* ]]; then echo 12884901888 > "$st/vm-memory"
     elif [[ $1 == create ]]; then echo 8589934592 > "$st/vm-memory"; fi
@@ -312,6 +341,10 @@ stage() {
     echo 'done' > "$priv.bulk/node-discover.log"; echo '[]' > "$priv.bulk/pages.json"; echo 'ready' > "$priv.bulk/postgres.log"
   fi
   date '+%Y-%m-%d %H:%M:%S' > "$st/stage-time"
+  case ${FAKE_GQ:-} in
+    ''|unmasked) ;;
+    *) (gq_env; python3 -I "$FAKE_SLICE/../lib/guest-quiet-standins/standin.py" change "$FAKE_GQ") ;;
+  esac
   [[ ${FAKE_POWER_END:-} != battery ]] || touch "$st/power-battery"
   echo "PASS run_completed mode=$mode" > "$out/checks.txt"
   echo "Stage $letter, $mode run: every check passed." > "$out/summary.md"
@@ -367,6 +400,13 @@ case $cmd in
     [[ $1 == -c ]] || exit 97
     sh -c "$(map "$2")" ;;
   python3)
+    # ../lib/guest-quiet.py on standard input: run for real against the shared helper's
+    # stand-in guest (../lib/guest-quiet-standins) in the fake VM's folder; aptquiet.py
+    # quiet below masks its units, as the real one does.
+    if [[ $1 == -I && $2 == -B && $3 == - ]]; then
+      gq_env
+      exec python3 "$@"
+    fi
     if [[ $2 == */aptquiet.py ]]; then
       # quiet: masked and quiet, or (FAKE_APT=quiet_fail) an upgrade that outlasts the
       # wait. guard: the guest's state; before the stage ran, an upgrade running
@@ -375,6 +415,10 @@ case $cmd in
       if [[ $3 == quiet ]]; then
         echo "upgrades: units masked 3 of 3, waited 0 s, dpkg finished 0"
         [[ ${FAKE_APT:-} != quiet_fail ]] || { echo apt_busy; exit 1; }
+        if [[ ${FAKE_GQ:-} != unmasked ]]; then
+          gq_env
+          systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service > /dev/null || exit 1
+        fi
         exit 0
       fi
       [[ $3 == guard ]] || { echo "fake-host: aptquiet.py $3 is not handled" >&2; exit 97; }
@@ -428,6 +472,7 @@ case $cmd in
       if [[ $2 == *setup.sh* ]]; then
         [[ ${FAKE_SETUP:-} != fail ]] || exit 1
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"
+        rm -f "$st/no-users"   # setup creates the application's user; its packages, postgres
       fi
       if [[ $2 =~ setup-cd\.sh\ ([0-9a-f]+) ]]; then   # stages C and D: the marker names its key
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-cd-${BASH_REMATCH[1]}"
@@ -451,7 +496,16 @@ case $cmd in
       exit 0
     fi
     case $2 in
-      state) if [[ ${FAKE_NET:-} == left_open && ! -e $st/closed ]]; then echo open; else echo closed; fi ;;
+      state)
+        case ${FAKE_NET:-} in state_fail) exit 1 ;; state_odd) echo unsure; exit 0 ;; esac
+        if [[ -e $st/closed ]]; then echo closed
+        elif [[ ${FAKE_NET:-} == left_open ]]; then echo open
+        elif [[ -e $st/guard-unwritten ]]; then
+          runs=("$VMD"/var/lib/mf/run/*)
+          if [[ -e $st/no-users && ! -e ${runs[0]} && -z $(ls -A "$VMD/data/private" 2>/dev/null) ]]; then
+            echo fresh
+          else echo open; fi
+        else echo closed; fi ;;
       open)
         [[ ${FAKE_NET:-} != open_refused ]] || { echo "appdata databases 1" >&2; exit 1; }
         for d in "$VMD"/var/lib/mf/run/*; do
@@ -459,6 +513,8 @@ case $cmd in
         done ;;
       close)
         [[ ${FAKE_NET:-} != close_fail ]] || exit 1
+        # nft: the rule set's meta skuid "mfapp" and "postgres" name users that must exist
+        [[ ! -e $st/no-users ]] || { echo "Error: User does not exist" >&2; exit 1; }
         touch "$st/closed"
         if [[ -n ${3:-} ]]; then   # the window's record, as record_window writes it
           mkdir -p "$(map "$3")"; : > "$(map "$3")/destinations.txt"; : > "$(map "$3")/lookups.txt"

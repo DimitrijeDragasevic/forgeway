@@ -19,7 +19,9 @@
 #                              only when every probe is blocked and the rule set is the one
 #                              close wrote
 #   net.sh counters            the guard's packet counters, as "name packets"
-#   net.sh state               "closed" or "open"
+#   net.sh state               "closed" (the guard's rule set is loaded), "fresh" (a guest the
+#                              guard was never written in, where nothing can yet run as the
+#                              users it names: see fresh below), or "open"
 #   net.sh rules               print the rule set close writes, without loading it
 #
 # Lima reaches this VM's ssh over AF_VSOCK (systemd's sshd-vsock.socket), not over IP,
@@ -43,6 +45,30 @@ PROBE_IMAGE=built-compute   # stage B's Neon compute image, present after its se
 MARKS=/var/lib/mf           # where setup-neon.sh leaves setup-b-neon-KEY once it is done
 
 gateway() { ip -4 route show default 2>/dev/null | awk '{print $3; exit}'; }
+
+# A run's private notes and bulk folder (recordings, pages, server output), or the files a
+# run writes beside the secrets (the visitor's login, stage D's config).
+run_private_files() {
+  [ -n "$(ls -A /data/private 2>/dev/null)" ] \
+    || [ -e /var/lib/mf/secrets/creds.json ] || [ -e /var/lib/mf/secrets/stage-d.json ]
+}
+
+# A fresh guest: the guard was never written (no hash of it, no table of it), neither user
+# its rule set names exists (getent passwd says so: 2), and nothing of a subject
+# application or a run is there (the private files above, and appdata.py's plain check).
+# Its rule set cannot load before setup creates those users, and nothing can run as them
+# yet, so run.sh opens its first window without closing first. Anything else is not fresh.
+fresh() {
+  local u rc
+  [ ! -e "$SUM" ] || return 1
+  ! nft list table inet mfguard >/dev/null 2>&1 || return 1
+  for u in mfapp postgres; do
+    getent passwd "$u" >/dev/null 2>&1; rc=$?
+    [ "$rc" = 2 ] || return 1
+  done
+  ! run_private_files || return 1
+  python3 -I /opt/mf/appdata.py >/dev/null 2>&1
+}
 
 ruleset() {
   local gw dhcp_to i j
@@ -212,10 +238,7 @@ case "${1:-}" in
     if ! [[ ${#rest[@]} == 0 || (${#rest[@]} == 2 && ${rest[0]} == install) ]]; then
       echo "usage: net.sh open [run RUN] [install NAME]" >&2; exit 2
     fi
-    # A run's private notes and bulk folder (recordings, pages, server output), and the
-    # files a run writes beside the secrets (the visitor's login, stage D's config).
-    if [ -n "$(ls -A /data/private 2>/dev/null)" ] \
-      || [ -e /var/lib/mf/secrets/creds.json ] || [ -e /var/lib/mf/secrets/stage-d.json ]; then
+    if run_private_files; then
       echo "[net] refusing to open the route: a run's private files are present" >&2; exit 1
     fi
     if ! found=$(python3 -I /opt/mf/appdata.py ${mode[@]+"${mode[@]}"} 2>&1); then
@@ -245,7 +268,9 @@ EOF
     sleep 1
     ;;
   state)
-    nft list table inet mfguard >/dev/null 2>&1 && echo closed || echo open
+    if nft list table inet mfguard >/dev/null 2>&1; then echo closed
+    elif fresh; then echo fresh
+    else echo open; fi
     ;;
   check)
     # Each probe must fail. With the guard in place a dropped packet fails at once

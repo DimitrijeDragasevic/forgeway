@@ -2668,12 +2668,11 @@ NET_STUBS = {
 }
 
 
-class NetOpen(unittest.TestCase):
-    """net.sh open's refusals, run on a copy of the script whose absolute paths are moved
-    into a scratch folder, with the machine's commands stubbed: pgrep finds no process,
-    systemctl lists no running stage, and nft notes each call (the route opening). The
-    copy's appdata.py (the database, application, stage and dump refusals) is the
-    slice's, rooted at the scratch folder."""
+class NetCopy(unittest.TestCase):
+    """A copy of net.sh whose absolute paths are moved into a scratch folder, with the
+    machine's commands stubbed (STUBS): pgrep finds no process, systemctl lists no running
+    stage. The copy's appdata.py is the slice's, rooted at the scratch folder."""
+    STUBS = NET_STUBS
 
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="mf-net-test.")
@@ -2698,12 +2697,23 @@ class NetOpen(unittest.TestCase):
             f.write(moved)
         bin_dir = os.path.join(r, "bin")
         os.makedirs(bin_dir)
-        for name, body in NET_STUBS.items():
+        for name, body in self.STUBS.items():
             write_script_sh(bin_dir, name, body)
         for d in ("data/private", "data/dumps", "var/lib/mf/secrets", "etc"):
             os.makedirs(os.path.join(r, d))
         self.nft_log = os.path.join(r, "nft.log")
-        self.env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_NFT_LOG": self.nft_log}
+        self.env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_NFT_LOG": self.nft_log, "FAKE_ROOT": r}
+
+    def put(self, rel):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+        return path
+
+
+class NetOpen(NetCopy):
+    """net.sh open's refusals; nft notes each call (the route opening). appdata.py makes
+    the database, application, stage and dump refusals."""
 
     def open(self, **env):
         if os.path.exists(self.nft_log):
@@ -2712,12 +2722,6 @@ class NetOpen(unittest.TestCase):
         p = subprocess.run(["/bin/bash", self.script, "open"], env={**self.env, **env}, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=30)
         return p.returncode, p.stderr, os.path.exists(self.nft_log)
-
-    def put(self, rel):
-        path = os.path.join(self.root, rel)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        open(path, "w").close()
-        return path
 
     def test_with_nothing_of_a_run_left_the_route_opens(self):
         rc, err, opened = self.open()
@@ -2748,6 +2752,92 @@ class NetOpen(unittest.TestCase):
                 self.assertEqual((rc, opened), (1, False))
                 if path:
                     os.unlink(path)
+
+
+# A guest's users are the lines of FAKE_ROOT/passwd; getent passwd answers as glibc's does
+# (0 found, 2 not found) or with FAKE_GETENT_RC. nft keeps the guard's table as the file
+# FAKE_ROOT/table, and, as the real nft, refuses to load a rule set whose meta skuid names a
+# user that does not exist, so a path that loads the guard on a guest without its users
+# fails here as it does in a VM just made.
+NET_STATE_STUBS = {
+    **NET_STUBS,
+    "getent": '[ -z "${FAKE_GETENT_RC:-}" ] || exit "$FAKE_GETENT_RC"\n'
+              '[ "$1" = passwd ] && grep -qx -- "$2" "$FAKE_ROOT/passwd" 2>/dev/null || exit 2\n'
+              'echo "$2:x:999:999::/:/usr/sbin/nologin"\n',
+    "nft": 'case "$*" in\n'
+           '  "list table inet mfguard") [ -e "$FAKE_ROOT/table" ] || exit 1; echo "table inet mfguard {" ;;\n'
+           '  "list table inet mfopen"|"list counter"*) exit 1 ;;\n'
+           '  "-f "*) for u in $(grep -oE \'skuid "[^"]+"\' "$2" | cut -d\'"\' -f2 | sort -u); do\n'
+           '      grep -qx -- "$u" "$FAKE_ROOT/passwd" 2>/dev/null || { echo "Error: User does not exist" >&2; exit 1; }\n'
+           '    done; touch "$FAKE_ROOT/table" ;;\n'
+           '  "delete table inet mfguard") rm -f "$FAKE_ROOT/table" ;;\n'
+           'esac\n',
+    "pkill": "exit 1\n",
+    "conntrack": "exit 0\n",
+}
+
+
+class NetState(NetCopy):
+    """net.sh state: "fresh" only on a guest the guard was never written in (no hash of it,
+    no table of it), where neither user its rule set names exists and nothing of a run or a
+    subject application is there; "closed" with the guard's table; "open" otherwise. And
+    net.sh close on such a guest fails, as nft refuses rules for users not there."""
+    STUBS = NET_STATE_STUBS
+
+    def run_net(self, *args, **env):
+        p = subprocess.run(["/bin/bash", self.script, *args], env={**self.env, **env}, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+        return p.returncode, p.stdout.strip(), p.stderr
+
+    def state(self, **env):
+        rc, out, err = self.run_net("state", **env)
+        self.assertEqual(rc, 0, err)
+        return out
+
+    def add_user(self, name):
+        with open(os.path.join(self.root, "passwd"), "a") as f:
+            f.write(name + "\n")
+
+    def test_a_guest_never_set_up_is_fresh(self):
+        self.assertEqual(self.state(), "fresh")
+
+    def test_any_one_sign_of_setup_or_of_a_run_makes_it_open(self):
+        for name, change, env in (
+                ("guard hash", lambda: self.put("var/lib/mf/guard.sha256"), {}),
+                ("mfapp exists", lambda: self.add_user("mfapp"), {}),
+                ("postgres exists", lambda: self.add_user("postgres"), {}),
+                ("getent fails", None, {"FAKE_GETENT_RC": "1"}),
+                ("getent cannot enumerate", None, {"FAKE_GETENT_RC": "3"}),
+                ("a run's folder", lambda: os.makedirs(os.path.join(self.root, "var/lib/mf/run/r1")), {}),
+                ("a run's private file", lambda: self.put("data/private/sample/r1/run.log"), {}),
+                ("the visitor's login", lambda: self.put("var/lib/mf/secrets/creds.json"), {}),
+                ("a dump", lambda: self.put("data/dumps/app.dump"), {}),
+                ("a database running", None, {"FAKE_PGREP": "0"})):
+            with self.subTest(case=name):
+                saved = os.path.join(self.root + ".saved")
+                shutil.copytree(self.root, saved, symlinks=True)
+                try:
+                    if change:
+                        change()
+                    self.assertEqual(self.state(**env), "open")
+                finally:
+                    shutil.rmtree(self.root)
+                    shutil.move(saved, self.root)
+
+    def test_the_guards_table_reads_closed(self):
+        self.put("table")
+        self.assertEqual(self.state(), "closed")
+
+    def test_close_on_a_fresh_guest_fails_and_leaves_it_fresh(self):
+        rc, _, err = self.run_net("close")
+        self.assertEqual(rc, 1)
+        self.assertIn("User does not exist", err)
+        self.assertEqual(self.state(), "fresh")
+        # once setup has made the users, the same close loads the guard
+        self.add_user("mfapp")
+        self.add_user("postgres")
+        self.assertEqual(self.run_net("close")[0], 0)
+        self.assertEqual(self.state(), "closed")
 
 
 def write_script_sh(root, name, body):
