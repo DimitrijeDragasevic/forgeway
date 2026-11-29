@@ -686,6 +686,8 @@ class Full(Sim):
         self.assertEqual(plan["host"], {"ncpu": 14, "perflevel0_logicalcpu": 10, "perflevel1_logicalcpu": 4})
         self.assertIn("host cores at start: hw.ncpu=14 hw.perflevel0.logicalcpu=10 (performance)",
                       (res / "versions.txt").read_text())
+        # the clock services' journal comes from this sim's journalctl, which guest-quiet's stand-in hands it to
+        self.assertEqual((res / "timesync-journal.txt").read_text(), "-- No entries --\n")
         # Other machines appear only as counts, in every file; the samples hold the host's busy share.
         samples = (res / "lima-machines-during-run.txt").read_text()
         self.assertIn("  other Lima machines (not named mf-*): 2, of which 0 Running\n", samples)

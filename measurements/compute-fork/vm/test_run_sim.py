@@ -294,6 +294,8 @@ class RunSim(unittest.TestCase):
             if f.is_file():
                 self.assertNotIn("privatebox", f.read_text(), f)
         self.assertIn("kvm_boot: sim", (res / "versions.txt").read_text())
+        # the clock services' journal comes from this sim's journalctl, which guest-quiet's stand-in hands it to
+        self.assertEqual((res / "timesync-journal.txt").read_text(), "-- No entries --\n-- No entries --\n")
         self.assertRegex((res / "versions.txt").read_text(), r"(?m)^guest package state from the measurement's start "
                                                              r"to its end \(.*\): unchanged$")
 

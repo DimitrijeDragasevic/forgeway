@@ -3,21 +3,29 @@ that use it (README.md here, "guest-quiet"). Each is a wrapper script beside thi
 `standin.py NAME ARGS`. Their state is under $MF_GUEST_QUIET_ROOT/standin/ (the folder that stands for the guest's /):
 
   masked                 the units systemctl mask masked, one per line
-  active-UNIT            UNIT's ActiveState (default inactive)
+  active-UNIT            UNIT's ActiveState (default inactive); systemctl stop makes it inactive
   invocation-UNIT        UNIT's InvocationID (default none)
   journal                the lines journalctl prints
   audit                  what dpkg --audit prints; dpkg --configure -a empties it
 
 Every call is appended, as "NAME ARGS", to $GQ_STANDIN_EVENTS (default standin/calls), so that a slice's test can
 put the guest's calls in one log with its own and check their order. GQ_STANDIN_MASK_FAILS=1 makes systemctl mask
-fail as a guest without root would, with its error on standard error.
+fail as a guest without root would, with its error on standard error, and GQ_STANDIN_STOP_FAILS=1 does the same for
+systemctl stop, which then leaves each unit's ActiveState as it was.
+
+journalctl answers only guest-quiet's own call (one that names apt-daily.service). Any other call, such as a slice's
+read of its clock services, goes to the next journalctl on PATH after this folder, so a slice's own journalctl
+stand-in still answers it; with none, it fails with exit 127.
 
 Change the package state mid-run with standin.py's change(): change(root, kind) for kind in dpkg (a package was
 upgraded), history (apt wrote its history), unattended (unattended-upgrades wrote its log), stamp (apt's periodic
 job stamped), journal (an apt service wrote to the journal) and invocation (apt-daily-upgrade.service ran again).
 """
 import os
+import shutil
 import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
 
 
 def state(root, name):
@@ -80,6 +88,12 @@ def systemctl(root, args):
         append(state(root, "masked"), "".join(u + "\n" for u in args[1:]))
         return 0
     if args[0] == "stop":
+        if os.environ.get("GQ_STANDIN_STOP_FAILS"):
+            print("Failed to stop unit: Access denied", file=sys.stderr)
+            return 1
+        for u in args[1:]:
+            with open(state(root, "active-" + u), "w") as f:
+                f.write("inactive\n")
         return 0
     if args[0] == "show":
         unit = args[-1]
@@ -100,7 +114,20 @@ def systemctl(root, args):
     return 1
 
 
+def next_on_path(name):
+    """The next NAME on PATH after this folder; None when there is none."""
+    rest = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d and os.path.realpath(d) != HERE]
+    return shutil.which(name, path=os.pathsep.join(rest))
+
+
 def journalctl(root, args):
+    if "apt-daily.service" not in args:
+        other = next_on_path("journalctl")
+        if other is None:
+            print("stand-in journalctl: not guest-quiet's call, and no other journalctl on PATH", file=sys.stderr)
+            return 127
+        sys.stdout.flush()
+        os.execv(other, [other, *args])
     if os.environ.get("GQ_STANDIN_JOURNAL_FAILS"):
         return 1
     sys.stdout.write(read(root, "journal"))

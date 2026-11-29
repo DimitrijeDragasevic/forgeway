@@ -2,13 +2,15 @@
 
 Each test runs the helper through gq_run, as a slice's run.sh does, with `env` for the command that reaches the guest,
 a scratch folder for the guest's / and the stand-ins of guest-quiet-standins/ first on PATH (systemctl, journalctl,
-dpkg). No VM, sudo or systemd is used."""
+dpkg). No VM, sudo or systemd is used. Both waits are cut to 0 s (MF_GUEST_QUIET_WAIT_S) unless a test sets its own."""
 import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -18,6 +20,7 @@ sys.path.insert(0, str(STANDINS))
 import standin  # noqa: E402
 
 UNITS = ("apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service")
+TIMERS = UNITS[:2]
 
 
 class GuestQuiet(unittest.TestCase):
@@ -25,7 +28,8 @@ class GuestQuiet(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="gq-test-")
         self.addCleanup(shutil.rmtree, self.root)
         standin.make_guest(self.root)
-        self.env = dict(os.environ, MF_GUEST_QUIET_ROOT=self.root, PATH=f"{STANDINS}:{os.environ['PATH']}")
+        self.env = dict(os.environ, MF_GUEST_QUIET_ROOT=self.root, PATH=f"{STANDINS}:{os.environ['PATH']}",
+                        MF_GUEST_QUIET_WAIT_S="0")
         self.env.pop("GQ_STANDIN_EVENTS", None)
 
     def gq(self, *args, cmd="env", **extra):
@@ -51,6 +55,48 @@ class GuestQuiet(unittest.TestCase):
         self.assertEqual((rc, out), (1, [f"not_masked {u}" for u in UNITS]))
         self.assertIn("Access denied", err)
 
+    def timers(self, state):
+        for t in TIMERS:
+            Path(self.root, f"standin/active-{t}").write_text(state)
+
+    def upgrade_running(self):
+        os.makedirs(f"{self.root}/proc/4242", exist_ok=True)
+        Path(self.root, "proc/4242/cmdline").write_bytes(b"/usr/bin/python3\0/usr/bin/unattended-upgrade\0")
+
+    def test_quiet_stops_both_timers(self):
+        self.timers("active")
+        self.assertEqual(self.gq("quiet"), (0, [], ""))
+        self.assertIn("systemctl stop " + " ".join(TIMERS), self.calls())
+
+    def test_quiet_refuses_timers_it_cannot_stop_after_a_bounded_wait(self):
+        # systemctl stop's exit code was not read: a timer still armed could start apt-daily under the measurement
+        self.timers("active")
+        rc, out, err = self.gq("quiet", GQ_STANDIN_STOP_FAILS="1", MF_GUEST_QUIET_WAIT_S="1")
+        self.assertEqual((rc, out), (1, [f"timer_active {t}" for t in TIMERS]))
+        self.assertIn("systemctl stop exited 1", err)
+        self.assertIn("waited 1 s", err)
+        self.assertGreater(self.calls().count("systemctl stop " + " ".join(TIMERS)), 1)  # stopped again while waiting
+
+    def test_start_refuses_an_active_timer_or_an_upgrade_after_a_bounded_wait(self):
+        self.assertEqual(self.gq("quiet")[:2], (0, []))
+        Path(self.root, "standin/active-apt-daily.timer").write_text("active")
+        self.upgrade_running()
+        rc, out, err = self.gq("start", "r1", MF_GUEST_QUIET_WAIT_S="1")
+        self.assertEqual((rc, out), (1, ["timer_active apt-daily.timer", "apt_running"]))
+        self.assertIn("waited 1 s", err)
+
+    def test_start_waits_for_an_upgrade_that_ends_within_its_wait(self):
+        self.assertEqual(self.gq("quiet")[:2], (0, []))
+        self.upgrade_running()
+        ends = threading.Timer(1, os.remove, [f"{self.root}/proc/4242/cmdline"])
+        ends.start()
+        self.addCleanup(ends.cancel)
+        t0 = time.monotonic()
+        rc, out, err = self.gq("start", "r1", MF_GUEST_QUIET_WAIT_S="60")
+        self.assertEqual((rc, out), (0, []))
+        self.assertIn("guest-quiet: waited", err)
+        self.assertLess(time.monotonic() - t0, 30)
+
     def test_quiet_finishes_a_package_change_cut_off(self):
         Path(self.root, "standin/audit").write_text("The following packages are only half configured:\n libc6\n")
         self.assertEqual(self.gq("quiet")[:2], (0, []))
@@ -58,8 +104,7 @@ class GuestQuiet(unittest.TestCase):
         self.assertFalse(Path(self.root, "usr/sbin/policy-rc.d").exists())
 
     def test_quiet_refuses_while_an_upgrade_runs_past_its_wait(self):
-        os.makedirs(f"{self.root}/proc/4242")
-        Path(self.root, "proc/4242/cmdline").write_bytes(b"/usr/bin/python3\0/usr/bin/unattended-upgrade\0")
+        self.upgrade_running()
         spec = importlib.util.spec_from_file_location("gq", LIB / "guest-quiet.py")
         os.environ.update(MF_GUEST_QUIET_ROOT=self.root, PATH=self.env["PATH"])
         try:

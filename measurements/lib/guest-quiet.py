@@ -2,12 +2,14 @@
 under it (README.md here, "guest-quiet"). Runs in the guest as root, standard library only; guest-quiet.sh pipes it in
 on standard input (python3 -I -B - STEP ...), so no slice has to copy it.
 
-  quiet      mask apt-daily.timer, apt-daily-upgrade.timer and unattended-upgrades.service and stop the two timers;
-             wait, killing nothing, up to WAIT_S for an upgrade that runs to end; finish a package change that was cut
-             off (dpkg --configure -a, with every service start denied); then require the three units masked, no
-             upgrade running and dpkg's audit empty.
-  start ID   take the start snapshot of run ID and keep it in the guest (STATE/ID.start.json); refuse when a unit is
-             not masked, an upgrade is running or a value could not be read.
+  quiet      mask apt-daily.timer, apt-daily-upgrade.timer and unattended-upgrades.service and stop the two timers
+             (each exit code checked); wait, killing nothing, up to WAIT_S for an upgrade that runs to end and for
+             both timers to be inactive, stopping them again; finish a package change that was cut off (dpkg
+             --configure -a, with every service start denied); then require the three units masked, both timers
+             inactive, no upgrade running and dpkg's audit empty.
+  start ID   wait up to START_WAIT_S for an upgrade that runs to end and for both timers to be inactive; then take
+             the start snapshot of run ID and keep it in the guest (STATE/ID.start.json); refuse when a unit is not
+             masked, a timer is not inactive, an upgrade is running or a value could not be read.
   end ID     take the end snapshot and compare it with run ID's start snapshot.
 
 Each step prints the reasons it refuses for, one per line, each a fixed identifier and at most a unit name, a path
@@ -17,7 +19,8 @@ say) is passed on to standard error, never dropped.
 
 A snapshot holds the boot id, the sha256 of /var/lib/dpkg/status, the size and modification time of apt's and dpkg's
 logs, of unattended-upgrades' logs and of apt's periodic stamps, the state and invocation id of apt-daily.service and
-apt-daily-upgrade.service, the unit file state of the three masked units, and the number of upgrades running. end also
+apt-daily-upgrade.service, the unit file state of the three masked units, the ActiveState of the two timers, and the
+number of upgrades running. end also
 counts the journal lines the two apt services wrote since the start snapshot was taken: a oneshot service that ran and
 was unloaded leaves no trace in its unit state, but its lines stay in the journal. A value that could not be read is
 None, and it is a reason: a check that cannot see is no pass.
@@ -26,9 +29,10 @@ An upgrade is a process whose program or first argument is apt, apt-get, dpkg, u
 (unattended-upgrade-shutdown, the helper that waits for a shutdown, is none), or one of the two apt services not
 inactive.
 
-MF_GUEST_QUIET_ROOT (default /) is the root every path is read under; the offline tests point it at a scratch folder
-and put the stand-ins of guest-quiet-standins/ first on PATH. In a guest it is never set: sudo and limactl shell pass
-no environment from the host.
+MF_GUEST_QUIET_ROOT (default /) is the root every path is read under, and MF_GUEST_QUIET_WAIT_S (seconds) replaces
+both waits; the offline tests point the root at a scratch folder, shorten the waits and put the stand-ins of
+guest-quiet-standins/ first on PATH. In a guest neither is set: sudo and limactl shell pass no environment from the
+host.
 """
 import glob
 import hashlib
@@ -53,7 +57,10 @@ STAMPS = "var/lib/apt/periodic/*"
 POLICY = "usr/sbin/policy-rc.d"
 STATE = "var/lib/mf-guest-quiet"
 RUN_ID = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
-WAIT_S = 1800   # how long quiet waits for an upgrade to end
+WAIT_S = 1800        # how long quiet waits for an upgrade to end and the timers to stop
+START_WAIT_S = 300   # how long start waits for the same
+if os.environ.get("MF_GUEST_QUIET_WAIT_S"):
+    WAIT_S = START_WAIT_S = float(os.environ["MF_GUEST_QUIET_WAIT_S"])
 POLL_S = 5
 
 
@@ -111,6 +118,44 @@ def unit_file_states():
     return states
 
 
+def timer_states():
+    """Timer -> its ActiveState, read one timer at a time; None when one cannot be read."""
+    states = {}
+    for t in TIMERS:
+        rc, out = command(["systemctl", "show", "--property=ActiveState", "--value", t])
+        if rc != 0 or not out.strip():
+            return None
+        states[t] = out.strip()
+    return states
+
+
+def timers_active(states):
+    return [f"timer_active {t}" for t in TIMERS if states.get(t) != "inactive"]
+
+
+def stop_timers():
+    rc, _ = command(["systemctl", "stop", *TIMERS])
+    if rc != 0:
+        print(f"guest-quiet: systemctl stop exited {rc}", file=sys.stderr)
+
+
+def busy():
+    """Whether an upgrade runs or a timer is not inactive; what cannot be read is left to the step's own check."""
+    states = timer_states()
+    return bool(upgrades() or (states is not None and timers_active(states)))
+
+
+def wait_quiet(limit, stop):
+    """Wait, killing nothing, up to limit seconds while busy(); stop the timers again on each poll when stop is set.
+    Returns the seconds waited."""
+    start = time.monotonic()
+    while busy() and time.monotonic() - start < limit:
+        time.sleep(max(0, min(POLL_S, limit - (time.monotonic() - start))))
+        if stop:
+            stop_timers()
+    return round(time.monotonic() - start)
+
+
 def dpkg_unfinished():
     """Whether a package change is left unfinished: dpkg's audit names a package (or cannot run), or its journal of
     updates holds a file."""
@@ -147,18 +192,17 @@ def quiet():
     rc, _ = command(["systemctl", "mask", *UNITS])
     if rc != 0:
         print(f"guest-quiet: systemctl mask exited {rc}", file=sys.stderr)
-    command(["systemctl", "stop", *TIMERS])
-    start = time.monotonic()
-    while (upgrades() or 0) and time.monotonic() - start < WAIT_S:
-        time.sleep(POLL_S)
-    waited = round(time.monotonic() - start)
+    stop_timers()
+    waited = wait_quiet(WAIT_S, stop=True)
     if waited:
-        print(f"guest-quiet: waited {waited} s for an upgrade to end", file=sys.stderr)
+        print(f"guest-quiet: waited {waited} s for an upgrade to end and the timers to stop", file=sys.stderr)
     if upgrades() == 0 and dpkg_unfinished():
         finish_dpkg()
         print("guest-quiet: finished a package change that was cut off (dpkg --configure -a)", file=sys.stderr)
     states = unit_file_states()
     reasons = ["unreadable unit_file_states"] if states is None else not_masked(states)
+    timers = timer_states()
+    reasons += ["unreadable timers"] if timers is None else timers_active(timers)
     n = upgrades()
     if n is None:
         reasons.append("unreadable upgrades")
@@ -215,18 +259,22 @@ def snapshot():
     take("apt_files", apt_files)
     take("services", services)
     s["unit_file_states"] = unit_file_states()
+    s["timers"] = timer_states()
     s["upgrades"] = upgrades()
     return s
 
 
-FIELDS = ("boot_id", "dpkg_status_sha256", "apt_files", "services", "unit_file_states", "upgrades")
+FIELDS = ("boot_id", "dpkg_status_sha256", "apt_files", "services", "unit_file_states", "timers", "upgrades")
 
 
 def snapshot_problems(s):
-    """The reasons a snapshot is no state to measure in: a value not read, a unit not masked, an upgrade running."""
+    """The reasons a snapshot is no state to measure in: a value not read, a unit not masked, a timer not inactive,
+    an upgrade running."""
     out = [f"unreadable {k}" for k in FIELDS if s.get(k) is None]
     if s.get("unit_file_states") is not None:
         out += not_masked(s["unit_file_states"])
+    if s.get("timers") is not None:
+        out += timers_active(s["timers"])
     if s.get("upgrades"):
         out.append("apt_running")
     return out
@@ -275,6 +323,9 @@ def state_file(run_id):
 
 
 def start(run_id):
+    waited = wait_quiet(START_WAIT_S, stop=False)
+    if waited:
+        print(f"guest-quiet: waited {waited} s for an upgrade to end and the timers to stop", file=sys.stderr)
     s = snapshot()
     os.makedirs(path(STATE), exist_ok=True)
     with open(state_file(run_id), "w") as f:
