@@ -30,6 +30,15 @@ EXPERIMENTS = [
 ]
 
 
+def md_row(*cells):
+    """One markdown table row. A `|` inside a cell (a method label, a stop reason) is escaped, so it cannot add a column."""
+    return "| " + " | ".join(str(c).replace("|", "\\|") for c in cells) + " |"
+
+
+def label(m):
+    return NAMES.get(m, m)
+
+
 def num(x):
     try:
         return float(x)
@@ -77,7 +86,7 @@ def ratios(rows):
           "| slowest transaction, no fork |\n|---|---|---|---|---|")
     for m in methods:
         c = [cell(g[(m, n, e)], "", None, {}) if g[(m, n, e)] else "-" for n in ("tps", "lat") for e in ("loaded", "loaded_nofork")]
-        print(f"| {NAMES.get(m, m)} | {' | '.join(c)} |")
+        print(md_row(label(m), *c))
     print()
 
 
@@ -110,8 +119,8 @@ def left_in_source(rows):
         d = g[m]
         if not d["left_src_xact_bytes"]:     # Neon: its storage has no source cluster to split
             continue
-        print(f"| {NAMES.get(m, m)} | {len(d['left_src_xact_bytes'])} | {plain(d['left_src_xact_bytes'])} "
-              f"| {plain(d['left_src_other_bytes'])} | {plain(d['write_xacts'])} | {plain(d['per_xact'], ',.2f')} |")
+        print(md_row(label(m), len(d['left_src_xact_bytes']), plain(d['left_src_xact_bytes']), plain(d['left_src_other_bytes']),
+                     plain(d['write_xacts']), plain(d['per_xact'], ',.2f')))
     print()
 
 
@@ -181,7 +190,7 @@ def main():
             continue
         print(f"## {title}\n\n| method | metric | n | median (min to max) |\n|---|---|---|---|")
         for (m, k), vals in sorted(g.items(), key=lambda x: (ORDER.index(x[0][0]) if x[0][0] in ORDER else 99, x[0][1])):
-            print(f"| {NAMES.get(m, m)} | {k} | {len(vals)} | {cell(vals, units[k], quantity(k), fl)} |")
+            print(md_row(label(m), k, len(vals), cell(vals, units[k], quantity(k), fl)))
         print()
     held_wal(rows)
     left_in_source(rows)
@@ -204,14 +213,14 @@ def main():
         print("## Series: forks made one after another (fan: each from the source; chain: each from the previous)\n")
         print("| method | mode | forks made | stopped by |\n|---|---|---|---|")
         for key in sorted(made, key=lambda x: (ORDER.index(x[0]) if x[0] in ORDER else 99, x[1])):
-            print(f"| {NAMES.get(key[0], key[0])} | {key[1]} | {cell(made[key], '', None, fl)} | {'; '.join(sorted(stops[key]))} |")
+            print(md_row(label(key[0]), key[1], cell(made[key], '', None, fl), '; '.join(sorted(stops[key]))))
         print("\n| method | mode | metric | fork k | n | median (min to max) |\n|---|---|---|---|---|---|")
         for key in sorted(s, key=lambda x: (ORDER.index(x[0]) if x[0] in ORDER else 99, x[1])):
             ks = sorted({k for _, k in s[key]})
             for (metric, k), vals in sorted(s[key].items()):
                 if metric == "time_to_answer_ms" and k not in (1, 2, 10, 100, ks[-1]):
                     continue
-                print(f"| {NAMES.get(key[0], key[0])} | {key[1]} | {metric} | {k} | {len(vals)} | {cell(vals, units[metric], quantity(metric), fl)} |")
+                print(md_row(label(key[0]), key[1], metric, k, len(vals), cell(vals, units[metric], quantity(metric), fl)))
         print()
     answers = [r for r in rows if r["experiment"] == "loaded" and r["metric"] == "time_to_answer_ms"]
     if answers:

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use indicatif::{ProgressBar, ProgressStyle};
 use mf_agent::{
     build_sandbox_command, default_host_sandbox_backend, quarantine_untrusted_data,
     run_command_in_sandbox,
@@ -22,12 +23,16 @@ use mf_cloud::{
     NodeAutoscalingSpec,
 };
 use mf_control::{
-    AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, SignedActionAuditEntry,
+    AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcJwksVerifier,
+    PostgresControlStore, SignedActionAuditEntry,
 };
 use mf_drift::{
     audit_catalogue_entries, builtin_stack_catalogue, detect_drift_and_generate_imports,
-    evaluate_policies, execute_wasm_check, load_wasm_oci_layout, package_wasm_oci_layout,
-    parse_cloud_inventory_json, PolicyRule, WasmExtensionManifest, DEFAULT_WASM_MAX_FUEL,
+    evaluate_policies, execute_wasi_check_module, execute_wasm_check, export_airgapped_oci_bundle,
+    import_airgapped_oci_bundle, load_wasm_oci_layout, package_wasm_oci_layout,
+    parse_cloud_inventory_json, AwsCredentials, AwsLiveDiscoveryClient, AzureLiveDiscoveryClient,
+    GcpLiveDiscoveryClient, KubernetesDiscoveryClient, OciRegistryClient, PolicyRule,
+    WasmExtensionManifest, DEFAULT_WASM_MAX_FUEL,
 };
 use mf_forge_mcp::{
     parse_slack_interaction_payload, verify_slack_signature, MakefastPlatformExtensions, McpServer,
@@ -45,8 +50,9 @@ use mf_protocol::{
 };
 use mf_replay::{load_corpus, prove_sqlite_migrations_under_replay, run_trifork_proof_live};
 use mf_rollout::{
-    evaluate_canary_slo, ingest_focus_1_2_csv, select_impacted_tests, start_slo_webhook_server,
-    CanaryTelemetryWindow, FlakyTestStore, SpeculativeMergeQueue,
+    evaluate_canary_slo, ingest_focus_1_2_csv, select_impacted_tests, start_flagd_ofrep_server,
+    start_slo_webhook_server, CanaryTelemetryWindow, FlagEvaluator, FlakyTestStore,
+    SpeculativeMergeQueue,
 };
 use mf_runner::{
     detect_preferred_local_runtime, execute_workflow_job, parse_workflow_str,
@@ -77,6 +83,10 @@ struct Cli {
     /// Emit machine-readable JSON instead of human text summaries.
     #[arg(long, global = true)]
     json: bool,
+
+    /// Disable interactive prompts and spinners for CI / headless automation.
+    #[arg(long, global = true)]
+    no_prompt: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -181,8 +191,8 @@ enum Commands {
     Init {
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, value_enum, default_value_t = ModeArg::Shadow)]
-        mode: ModeArg,
+        #[arg(long, value_enum)]
+        mode: Option<ModeArg>,
         #[arg(long)]
         force: bool,
     },
@@ -265,7 +275,7 @@ enum Commands {
         action: Box<IncidentCommands>,
     },
 
-    /// Start the HTTP/SSE Control Plane server (GitHub webhooks, OIDC JWT auth, signed audit log, VPC job queue).
+    /// Start the HTTP/SSE Control Plane server (GitHub webhooks, OIDC JWT/JWKS auth, Postgres/SQLite job queue).
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
         bind: SocketAddr,
@@ -274,11 +284,17 @@ enum Commands {
         #[arg(long)]
         agent_token: Option<String>,
         #[arg(long)]
+        database_url: Option<String>,
+        #[arg(long)]
         oidc_issuer: Option<String>,
         #[arg(long)]
         oidc_audience: Option<String>,
         #[arg(long)]
         oidc_eddsa_pubkey: Option<String>,
+        #[arg(long)]
+        oidc_jwks_discovery: bool,
+        #[arg(long)]
+        oidc_ca_cert: Option<PathBuf>,
     },
 
     /// Run the outbound-only VPC Cluster Agent worker verifying Ed25519 job envelopes.
@@ -378,12 +394,16 @@ enum Commands {
         out: Option<PathBuf>,
     },
 
-    /// Start the `2026-07-28` 16-tool MCP server over stdio (default) or Streamable HTTP.
+    /// Start the `2026-07-28` 16-tool MCP server over stdio (default) or Streamable HTTP (CI token or hosted OAuth).
     Mcp {
         #[arg(long)]
         http: Option<SocketAddr>,
         #[arg(long)]
         token: Option<String>,
+        #[arg(long)]
+        oauth_issuer: Option<String>,
+        #[arg(long)]
+        oauth_resource: Option<String>,
     },
 
     /// OTLP Telemetry Gateway, generated Perses dashboards/SLO rules, and ClickHouse DDL.
@@ -607,8 +627,27 @@ enum AgentCommands {
 struct DriftArgs {
     #[arg(long, value_enum)]
     cloud: CloudArg,
+    /// Offline inventory JSON path; if omitted, live read-only cloud discovery runs over HTTPS.
     #[arg(long)]
-    inventory: PathBuf,
+    inventory: Option<PathBuf>,
+    #[arg(long)]
+    live_endpoint: Option<String>,
+    #[arg(long, default_value = "us-east-1")]
+    aws_region: String,
+    #[arg(long)]
+    aws_access_key: Option<String>,
+    #[arg(long)]
+    aws_secret_key: Option<String>,
+    #[arg(long)]
+    gcp_project: Option<String>,
+    #[arg(long, value_delimiter = ',')]
+    azure_subscriptions: Vec<String>,
+    #[arg(long)]
+    k8s_namespace: Option<String>,
+    #[arg(long)]
+    bearer_token: Option<String>,
+    #[arg(long)]
+    ca_cert: Option<PathBuf>,
     #[arg(long)]
     tfstate: Option<PathBuf>,
     #[arg(long)]
@@ -617,7 +656,7 @@ struct DriftArgs {
 
 #[derive(Debug, Subcommand)]
 enum WasmCommands {
-    /// Execute a hermetic `.wasm` policy check module (from `--oci-dir` or `--manifest` + `--module`).
+    /// Execute a hermetic `.wasm` or WASI Preview 1 (`--wasi`) policy check module via `wasmtime`.
     Exec {
         #[arg(long)]
         oci_dir: Option<PathBuf>,
@@ -629,6 +668,8 @@ enum WasmCommands {
         input: PathBuf,
         #[arg(long, default_value_t = DEFAULT_WASM_MAX_FUEL)]
         max_fuel: u64,
+        #[arg(long)]
+        wasi: bool,
     },
     /// Package a verified `.wasm` check extension into an OCI Image Layout v1.0 directory.
     PackageOci {
@@ -638,6 +679,58 @@ enum WasmCommands {
         module: PathBuf,
         #[arg(long)]
         out_dir: PathBuf,
+    },
+    /// Push a verified `.wasm` extension artifact to a live OCI Distribution v1.1 registry.
+    PushOci {
+        #[arg(long)]
+        oci_ref: String,
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        module: PathBuf,
+        #[arg(long)]
+        username: Option<String>,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        ca_cert: Option<PathBuf>,
+        #[arg(long)]
+        insecure_http: bool,
+    },
+    /// Pull and verify a `.wasm` extension artifact from a live OCI Distribution v1.1 registry into an OCI layout directory.
+    PullOci {
+        #[arg(long)]
+        oci_ref: String,
+        #[arg(long)]
+        out_dir: PathBuf,
+        #[arg(long)]
+        username: Option<String>,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        ca_cert: Option<PathBuf>,
+        #[arg(long)]
+        insecure_http: bool,
+    },
+    /// Export a verified `.wasm` extension into an air-gapped `.tar.gz` OCI Image Layout bundle.
+    ExportAirgap {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        module: PathBuf,
+        #[arg(long)]
+        archive: PathBuf,
+    },
+    /// Import and cryptographically verify an air-gapped `.tar.gz` OCI Image Layout bundle.
+    ImportAirgap {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        extract_dir: PathBuf,
     },
 }
 
@@ -670,6 +763,21 @@ enum RolloutCommands {
     MergeQueue {
         #[command(subcommand)]
         action: MergeQueueCommands,
+    },
+    /// Evaluate `flagd` JSONLogic / `fractional` / `sem_ver` feature flags locally.
+    FlagdEval {
+        flags_path: PathBuf,
+        #[arg(long)]
+        flag: Option<String>,
+        #[arg(long)]
+        context: Option<String>,
+    },
+    /// Start the OpenFeature Remote Evaluation Protocol (OFREP) HTTP server (`/ofrep/v1/evaluate/flags`).
+    FlagdServe {
+        #[arg(long, default_value = "127.0.0.1:8016")]
+        bind: SocketAddr,
+        #[arg(long)]
+        flags_path: PathBuf,
     },
 }
 
@@ -836,11 +944,26 @@ fn emit_active_alarm_warning_if_any(root: &Path) {
     }
 }
 
+fn maybe_tty_spinner(enabled: bool, message: &str) -> Option<ProgressBar> {
+    if !enabled || !io::stderr().is_terminal() {
+        return None;
+    }
+    let pb = ProgressBar::new_spinner();
+    if let Ok(style) = ProgressStyle::with_template("{spinner:.cyan} {msg}") {
+        pb.set_style(style);
+    }
+    pb.set_message(message.to_string());
+    pb.enable_steady_tick(Duration::from_millis(80));
+    Some(pb)
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     if !matches!(&cli.command, Commands::Alarm { action } if matches!(**action, AlarmCommands::Ack { .. } | AlarmCommands::Resolve { .. }))
     {
         emit_active_alarm_warning_if_any(&cli.root);
     }
+    let interactive_tty =
+        !cli.no_prompt && !cli.json && io::stdin().is_terminal() && io::stdout().is_terminal();
 
     match cli.command {
         Commands::Init { name, mode, force } => {
@@ -852,10 +975,51 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     cfg_path.display()
                 );
             }
-            let cfg = detect_and_build_config(&cli.root, name.as_deref(), mode.into());
+            let (resolved_name, resolved_mode) = match (name, mode) {
+                (Some(n), Some(m)) => (Some(n), m.into()),
+                (n_opt, m_opt) if interactive_tty => {
+                    let default_name = cli
+                        .root
+                        .canonicalize()
+                        .ok()
+                        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+                        .unwrap_or_else(|| "makefast-service".to_string());
+                    let chosen_name = match n_opt {
+                        Some(n) => n,
+                        None => inquire::Text::new("Project name:")
+                            .with_default(&default_name)
+                            .prompt()?,
+                    };
+                    let chosen_mode = match m_opt {
+                        Some(m) => m.into(),
+                        None => {
+                            let options = vec!["ask", "auto", "propose", "shadow"];
+                            let picked = inquire::Select::new(
+                                "Default approval mode for Makefast changes:",
+                                options,
+                            )
+                            .prompt()?;
+                            match picked {
+                                "auto" => ApprovalMode::Auto,
+                                "propose" => ApprovalMode::Propose,
+                                "shadow" => ApprovalMode::Shadow,
+                                _ => ApprovalMode::Ask,
+                            }
+                        }
+                    };
+                    (Some(chosen_name), chosen_mode)
+                }
+                (n_opt, m_opt) => (n_opt, m_opt.map(Into::into).unwrap_or(ApprovalMode::Shadow)),
+            };
+
+            let spinner = maybe_tty_spinner(!cli.no_prompt && !cli.json, "Initializing Makefast state...");
+            let cfg = detect_and_build_config(&cli.root, resolved_name.as_deref(), resolved_mode);
             let toml_text = cfg.to_toml_pretty()?;
             fs::write(&cfg_path, &toml_text)?;
             let engine = MakefastEngine::open_or_default(&cli.root)?;
+            if let Some(pb) = spinner {
+                pb.finish_and_clear();
+            }
 
             if cli.json {
                 println!(
@@ -1442,9 +1606,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             bind,
             webhook_secret,
             agent_token,
+            database_url,
             oidc_issuer,
             oidc_audience,
             oidc_eddsa_pubkey,
+            oidc_jwks_discovery,
+            oidc_ca_cert,
         } => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let cp_cfg = ControlPlaneConfig {
@@ -1458,9 +1625,26 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 cp_cfg,
             )
             .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone());
+            if let Some(pg_url) = database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
+            {
+                let pg_store = PostgresControlStore::connect_notls(&pg_url).await?;
+                pg_store.ensure_schema().await?;
+                server = server
+                    .with_postgres_store(Arc::new(pg_store))
+                    .with_postgres_audit_signer(engine.signer().clone());
+            }
             if let (Some(issuer), Some(audience)) = (oidc_issuer, oidc_audience) {
-                let pubkey = oidc_eddsa_pubkey.unwrap_or_else(|| engine.public_key_hex());
-                server = server.with_oidc_config(OidcConfig::eddsa(issuer, audience, pubkey));
+                if oidc_jwks_discovery {
+                    let mut verifier = OidcJwksVerifier::new(issuer, audience)?;
+                    if let Some(ca_path) = oidc_ca_cert {
+                        let pem = fs::read(ca_path)?;
+                        verifier = verifier.with_root_certificate_pem(&pem)?;
+                    }
+                    server = server.with_jwks_verifier(Arc::new(verifier));
+                } else {
+                    let pubkey = oidc_eddsa_pubkey.unwrap_or_else(|| engine.public_key_hex());
+                    server = server.with_oidc_config(OidcConfig::eddsa(issuer, audience, pubkey));
+                }
             }
             let server = Arc::new(server);
             let handle = server.start_http_server(bind).await?;
@@ -1769,11 +1953,109 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let DriftArgs {
                 cloud,
                 inventory,
+                live_endpoint,
+                aws_region,
+                aws_access_key,
+                aws_secret_key,
+                gcp_project,
+                azure_subscriptions,
+                k8s_namespace,
+                bearer_token,
+                ca_cert,
                 tfstate,
                 import_out,
             } = *d_args;
-            let raw_inv = fs::read_to_string(inventory)?;
-            let parsed_inv = parse_cloud_inventory_json(&raw_inv)?;
+            let ca_pem = match ca_cert {
+                Some(ref p) => Some(fs::read(p)?),
+                None => None,
+            };
+            let parsed_inv = if let Some(inv_path) = inventory {
+                let raw_inv = fs::read_to_string(inv_path)?;
+                parse_cloud_inventory_json(&raw_inv)?
+            } else if let Some(ns) = k8s_namespace {
+                let api_url = live_endpoint
+                    .clone()
+                    .or_else(|| std::env::var("KUBERNETES_SERVER_URL").ok())
+                    .unwrap_or_else(|| "https://kubernetes.default.svc".to_string());
+                let tok = bearer_token
+                    .or_else(|| std::env::var("MAKEFAST_CLOUD_BEARER_TOKEN").ok())
+                    .unwrap_or_default();
+                let mut client = KubernetesDiscoveryClient::new(api_url, tok);
+                if let Some(ref pem) = ca_pem {
+                    client = client.with_root_certificate_pem(pem)?;
+                }
+                client.discover_namespace(&ns).await?
+            } else {
+                match CloudProvider::from(cloud) {
+                    CloudProvider::Aws => {
+                        let ak = aws_access_key
+                            .or_else(|| std::env::var("AWS_ACCESS_KEY_ID").ok())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("AWS live discovery requires --aws-access-key or AWS_ACCESS_KEY_ID")
+                            })?;
+                        let sk = aws_secret_key
+                            .or_else(|| std::env::var("AWS_SECRET_ACCESS_KEY").ok())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("AWS live discovery requires --aws-secret-key or AWS_SECRET_ACCESS_KEY")
+                            })?;
+                        let sess = std::env::var("AWS_SESSION_TOKEN").ok();
+                        let mut client = AwsLiveDiscoveryClient::new(
+                            AwsCredentials::new(ak, sk, sess),
+                            aws_region,
+                        );
+                        if let Some(ref ep) = live_endpoint {
+                            client = client.with_endpoints(ep.clone(), ep.clone());
+                        }
+                        if let Some(ref pem) = ca_pem {
+                            client = client.with_root_certificate_pem(pem)?;
+                        }
+                        client.discover_all().await?
+                    }
+                    CloudProvider::Gcp => {
+                        let proj = gcp_project
+                            .or_else(|| std::env::var("GOOGLE_CLOUD_PROJECT").ok())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("GCP live discovery requires --gcp-project or GOOGLE_CLOUD_PROJECT")
+                            })?;
+                        let tok = bearer_token
+                            .or_else(|| std::env::var("MAKEFAST_CLOUD_BEARER_TOKEN").ok())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("GCP live discovery requires --bearer-token or MAKEFAST_CLOUD_BEARER_TOKEN")
+                            })?;
+                        let mut client = GcpLiveDiscoveryClient::new(proj, tok);
+                        if let Some(ref ep) = live_endpoint {
+                            client = client.with_base_url(ep.clone());
+                        }
+                        if let Some(ref pem) = ca_pem {
+                            client = client.with_root_certificate_pem(pem)?;
+                        }
+                        client.discover_cloud_assets().await?
+                    }
+                    CloudProvider::Azure => {
+                        let subs = if azure_subscriptions.is_empty() {
+                            std::env::var("AZURE_SUBSCRIPTION_ID")
+                                .ok()
+                                .map(|s| vec![s])
+                                .unwrap_or_default()
+                        } else {
+                            azure_subscriptions
+                        };
+                        let tok = bearer_token
+                            .or_else(|| std::env::var("MAKEFAST_CLOUD_BEARER_TOKEN").ok())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("Azure live discovery requires --bearer-token or MAKEFAST_CLOUD_BEARER_TOKEN")
+                            })?;
+                        let mut client = AzureLiveDiscoveryClient::new(subs, tok);
+                        if let Some(ref ep) = live_endpoint {
+                            client = client.with_base_url(ep.clone());
+                        }
+                        if let Some(ref pem) = ca_pem {
+                            client = client.with_root_certificate_pem(pem)?;
+                        }
+                        client.discover_resources().await?
+                    }
+                }
+            };
             let raw_state = match tfstate {
                 Some(p) => Some(fs::read_to_string(p)?),
                 None => None,
@@ -1856,6 +2138,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 module,
                 input,
                 max_fuel,
+                wasi,
             } => {
                 let (ext_manifest, wasm_bytes) = if let Some(dir) = oci_dir {
                     load_wasm_oci_layout(&dir)?
@@ -1871,8 +2154,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     (ext, bytes)
                 };
                 let json_bytes = fs::read(input)?;
-                let outcome =
-                    execute_wasm_check(&ext_manifest, &wasm_bytes, &json_bytes, max_fuel)?;
+                let outcome = if wasi {
+                    execute_wasi_check_module(&ext_manifest, &wasm_bytes, &json_bytes, max_fuel)?
+                } else {
+                    execute_wasm_check(&ext_manifest, &wasm_bytes, &json_bytes, max_fuel)?
+                };
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&outcome)?);
                 } else {
@@ -1906,6 +2192,129 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         "Packaged Wasm OCI layout at {} (manifest={})",
                         meta.root_dir.display(),
                         meta.manifest_digest
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            WasmCommands::PushOci {
+                oci_ref,
+                manifest,
+                module,
+                username,
+                password,
+                token,
+                ca_cert,
+                insecure_http,
+            } => {
+                let ext: WasmExtensionManifest =
+                    serde_json::from_str(&fs::read_to_string(manifest)?)?;
+                let wasm_bytes = fs::read(module)?;
+                let mut client = OciRegistryClient::new().with_insecure_http(insecure_http);
+                if let Some(ca) = ca_cert {
+                    client = client.with_root_certificate_pem(&fs::read(ca)?)?;
+                }
+                if let (Some(u), Some(p)) = (username, password) {
+                    client = client.with_credentials(u, p);
+                } else if let Some(tok) = token {
+                    client = client.with_bearer_token(tok);
+                }
+                let digest = client
+                    .push_wasm_extension(&oci_ref, &ext, &wasm_bytes)
+                    .await?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "oci_ref": oci_ref,
+                            "manifest_digest": digest,
+                        }))?
+                    );
+                } else {
+                    println!("Pushed `{}` -> {}", oci_ref, digest);
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            WasmCommands::PullOci {
+                oci_ref,
+                out_dir,
+                username,
+                password,
+                token,
+                ca_cert,
+                insecure_http,
+            } => {
+                let mut client = OciRegistryClient::new().with_insecure_http(insecure_http);
+                if let Some(ca) = ca_cert {
+                    client = client.with_root_certificate_pem(&fs::read(ca)?)?;
+                }
+                if let (Some(u), Some(p)) = (username, password) {
+                    client = client.with_credentials(u, p);
+                } else if let Some(tok) = token {
+                    client = client.with_bearer_token(tok);
+                }
+                let (ext, wasm_bytes) = client.pull_wasm_extension(&oci_ref, None).await?;
+                let meta = package_wasm_oci_layout(&out_dir, &ext, &wasm_bytes)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&meta)?);
+                } else {
+                    println!(
+                        "Pulled `{}` into {} (manifest={})",
+                        oci_ref,
+                        meta.root_dir.display(),
+                        meta.manifest_digest
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            WasmCommands::ExportAirgap {
+                manifest,
+                module,
+                archive,
+            } => {
+                let ext: WasmExtensionManifest =
+                    serde_json::from_str(&fs::read_to_string(manifest)?)?;
+                let wasm_bytes = fs::read(module)?;
+                let staging = cli.root.join(".makefast").join("airgap-staging");
+                fs::create_dir_all(&staging)?;
+                let meta = export_airgapped_oci_bundle(&staging, &archive, &ext, &wasm_bytes)?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "archive": archive,
+                            "manifest_digest": meta.manifest_digest,
+                            "wasm_layer_digest": meta.wasm_layer_digest,
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "Exported air-gapped OCI bundle {} ({})",
+                        archive.display(),
+                        meta.manifest_digest
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            WasmCommands::ImportAirgap {
+                archive,
+                extract_dir,
+            } => {
+                let (ext, wasm_bytes) = import_airgapped_oci_bundle(&archive, &extract_dir)?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "extension": ext.name,
+                            "extract_dir": extract_dir,
+                            "wasm_bytes": wasm_bytes.len(),
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "Imported air-gapped OCI bundle `{}` ({} bytes) into {}",
+                        ext.name,
+                        wasm_bytes.len(),
+                        extract_dir.display()
                     );
                 }
                 Ok(ExitCode::SUCCESS)
@@ -2089,6 +2498,54 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                 }
             }
+            RolloutCommands::FlagdEval {
+                flags_path,
+                flag,
+                context,
+            } => {
+                let raw = fs::read_to_string(flags_path)?;
+                let evaluator = FlagEvaluator::from_json_str(&raw)?;
+                let ctx_val: serde_json::Value = match context {
+                    Some(c) => serde_json::from_str(&c)?,
+                    None => serde_json::json!({}),
+                };
+                if let Some(key) = flag {
+                    let res = evaluator.evaluate_flag(&key, &ctx_val)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!(
+                            "Flag `{}` -> {} (variant={:?}, reason={:?})",
+                            res.key, res.value, res.variant, res.reason
+                        );
+                    }
+                } else {
+                    let all = evaluator.evaluate_all(&ctx_val)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&all)?);
+                    } else {
+                        for r in all {
+                            println!(
+                                "Flag `{}` -> {} (variant={:?}, reason={:?})",
+                                r.key, r.value, r.variant, r.reason
+                            );
+                        }
+                    }
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            RolloutCommands::FlagdServe { bind, flags_path } => {
+                let raw = fs::read_to_string(flags_path)?;
+                let evaluator = FlagEvaluator::from_json_str(&raw)?;
+                let handle = start_flagd_ofrep_server(bind, evaluator).await?;
+                eprintln!(
+                    "Makefast flagd OFREP server listening on http://{}/ofrep/v1/evaluate/flags",
+                    handle.local_addr()
+                );
+                tokio::signal::ctrl_c().await?;
+                handle.shutdown().await;
+                Ok(ExitCode::SUCCESS)
+            }
         },
 
         Commands::Ui { bind, token } => {
@@ -2230,7 +2687,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Mcp { http, token } => {
+        Commands::Mcp {
+            http,
+            token,
+            oauth_issuer,
+            oauth_resource,
+        } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             let ext: Arc<dyn MakefastPlatformExtensions> =
                 Arc::clone(&engine) as Arc<dyn MakefastPlatformExtensions>;
@@ -2253,6 +2715,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 });
             if let Some(tok) = token {
                 server = server.with_bearer_token(tok);
+            }
+            if let Some(issuer) = oauth_issuer {
+                let res = oauth_resource.unwrap_or_else(|| match http {
+                    Some(addr) => format!("http://{addr}/mcp"),
+                    None => "https://mcp.makefast.internal/mcp".to_string(),
+                });
+                server = server.with_oauth_resource_metadata(issuer, res);
             }
             let server = Arc::new(server);
             if let Some(addr) = http {
