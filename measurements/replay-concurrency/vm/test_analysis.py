@@ -346,13 +346,27 @@ class GuestGuard(unittest.TestCase):
         self.assertEqual(A.unattended_upgrades(uu_log, history),
                          [("2026-11-20 06:10:01", 1, 1), ("2026-11-27 12:45:17", 4, 2)])
         self.assertEqual(A.unattended_upgrades("", ""), [])
+        # An entry cut off before its End-Date (the VM stopped mid-upgrade) installed nothing it can vouch for.
+        cut = history.replace("End-Date: 2026-11-27  12:46:00", "")
+        self.assertEqual(A.unattended_upgrades(uu_log, cut), [("2026-11-20 06:10:01", 1, 1), ("2026-11-27 12:45:17", 4, 0)])
 
     def test_an_apt_or_dpkg_process_at_the_start_is_a_reason_not_to_start(self):
-        self.assertEqual(A.package_jobs(""), [])
-        self.assertEqual(A.package_jobs("\n"), [])
-        reasons = A.package_jobs("812 unattended-upgr\n901 dpkg\n")
+        # pgrep exits 1 when nothing matched, 0 when something did
+        self.assertEqual(A.package_jobs(1, ""), [])
+        self.assertEqual(A.package_jobs(1, "\n"), [])
+        reasons = A.package_jobs(0, "812 unattended-upgr\n901 dpkg\n")
         self.assertEqual(len(reasons), 1)
         self.assertIn("unattended-upgr, dpkg", reasons[0])
+
+    def test_a_pgrep_that_failed_or_disagrees_with_its_output_is_a_reason_not_to_start(self):
+        # 2: a bad pattern, 3: a fatal error; either prints nothing, which alone would read as no package job
+        for rc, out, err in [(2, "", "pgrep: invalid regex"), (3, "", ""), (0, "", ""), (1, "812 dpkg\n", ""),
+                             (-9, "", "")]:
+            with self.subTest(rc=rc, out=out):
+                reasons = A.package_jobs(rc, out, err)
+                self.assertEqual(len(reasons), 1, reasons)
+                self.assertIn(f"pgrep exited {rc}", reasons[0])
+        self.assertIn("invalid regex", A.package_jobs(2, "", "pgrep: invalid regex\n")[0])
 
     def test_each_change_of_the_guest_under_the_bench_has_its_own_reason(self):
         start = {"boot_id": "b1", "postmaster_start": "t1", "dpkg_status_sha": "s1"}
@@ -530,6 +544,16 @@ class Evaluate(unittest.TestCase):
         self.assertEqual((s["recordings"], s["recordings_differing"], s["recordings_differing_wilson95"]),
                          (3, 2, A.wilson(2, 3)))
 
+    def test_a_recording_with_no_replay_fails_and_stays_in_the_rate(self):
+        runs = [startup_run(f"rec{i}", mode="record", rec=f"rec{i}") for i in range(3)]
+        runs += [startup_run("rep0", rec="rec0"), startup_run("rep1", rec="rec2")]
+        summary, failures = A.evaluate(runs)
+        self.assertEqual(failures, ["startup observed: recording rec1 has no replay"])
+        s = summary["startup"]["observed"]
+        self.assertEqual((s["recordings"], s["per_recording"]["rec1"]), (3, {"replays": 0, "differing": 0}))
+        # control: every recording replayed
+        self.assertEqual(A.evaluate(runs + [startup_run("rep2", rec="rec1")])[1], [])
+
     def test_summary_regenerates_from_the_compressed_runs_file(self):
         runs = self.runs()
         with tempfile.TemporaryDirectory() as d:
@@ -586,6 +610,104 @@ class Evaluate(unittest.TestCase):
             runs[i]["obs"][0]["m"] = 3
             _, failures = A.evaluate(runs)
             self.assertTrue(any(f.startswith(runs[i]["name"] + ": locked arm") for f in failures), failures)
+
+
+def import_bench():
+    """vm/bench.py as a module, with a stand-in psycopg2 (installed only in the VM): its parameters and main()'s
+    wiring are tested, never a run."""
+    sys.modules.setdefault("psycopg2", type(sys)("psycopg2"))
+    sys.modules["psycopg2"].Error = Exception
+    import bench
+    return bench
+
+
+class BenchStart(unittest.TestCase):
+    """bench.main()'s guard, with every call that reaches the guest replaced: the bench does not start beside a
+    package job or when pgrep could not tell, and fails when the guest changed under it, whether its runs ended or
+    raised."""
+
+    def setUp(self):
+        from unittest import mock
+        self.B = B = import_bench()
+        self.out = tempfile.TemporaryDirectory()
+        self.addCleanup(self.out.cleanup)
+        self.pgrep = (1, "", "")
+        self.states = []
+        self.started = []
+        self.run_raises = None
+        test = self
+
+        def run(cmd, **kw):
+            if cmd[0] == "pgrep":
+                rc, out, err = test.pgrep
+                return subprocess.CompletedProcess(cmd, rc, out, err)
+            if cmd[0] == "gzip":
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise AssertionError(f"unexpected command {cmd}")
+
+        class FakeBench:
+            def __init__(self, out, quick):
+                test.started.append(out)
+                self.p, self.runs = {}, []
+                self.runs_fh = open(os.path.join(out, "runs.jsonl"), "w")
+                test.addCleanup(self.runs_fh.close)
+
+            def run(self):
+                if test.run_raises:
+                    raise test.run_raises
+
+        real = os.path.realpath
+        for target, value in [
+            ("subprocess.run", run), ("fresh", lambda p: p), ("versions", lambda out: None), ("Bench", FakeBench),
+            ("guest_state", lambda: test.states.pop(0)), ("db_query", lambda sql: [("UTC",)]),
+            ("Pricing.ensure", lambda running: None), ("log", lambda *a: None),
+            ("os.path.realpath", lambda p: "/usr/share/zoneinfo/Etc/UTC" if p == "/etc/localtime" else real(p))]:
+            p = mock.patch(f"bench.{target}" if not target.startswith(("subprocess", "os")) else target, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(sys, "argv", ["bench.py", "--out", self.out.name])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def state(self, **kw):
+        return dict({"boot_id": "b", "postmaster_start": "t", "dpkg_status_sha": "s"}, **kw)
+
+    def test_control_a_quiet_guest_runs_and_writes_the_summary_last(self):
+        self.states = [self.state(), self.state()]
+        self.B.main()
+        self.assertEqual(len(self.started), 1)
+        self.assertTrue(os.path.exists(os.path.join(self.out.name, "summary.json")))
+
+    def test_a_package_job_or_a_failed_pgrep_stops_the_bench_before_it_starts(self):
+        for pgrep, want in [((0, "812 unattended-upgr\n", ""), "unattended-upgr"),
+                            ((2, "", "pgrep: bad pattern"), "pgrep exited 2"), ((0, "", ""), "pgrep exited 0")]:
+            with self.subTest(pgrep=pgrep):
+                self.pgrep, self.started = pgrep, []
+                with self.assertRaisesRegex(RuntimeError, want):
+                    self.B.main()
+                self.assertEqual(self.started, [])
+
+    def test_a_guest_that_changed_under_the_bench_fails_it_whether_its_runs_ended_or_raised(self):
+        for raises in (None, OSError("connection refused")):
+            with self.subTest(raises=raises):
+                self.states, self.run_raises = [self.state(), self.state(postmaster_start="t2")], raises
+                with self.assertRaisesRegex(RuntimeError, "PostgreSQL restarted"):
+                    self.B.main()
+                self.assertFalse(os.path.exists(os.path.join(self.out.name, "summary.json")))
+
+
+class BenchParameters(unittest.TestCase):
+    def test_a_quick_load_run_is_as_long_as_a_full_one_and_the_in_flight_check_stays_exact(self):
+        # 100 requests gave the service too few spells with all 16 requests in their handlers (README, In flight):
+        # 2 of 4 quick runs failed the check. A quick run differs from a full one only in how many runs it makes.
+        B = import_bench()
+        self.assertEqual(B.QUICK["load_n"], B.FULL["load_n"])
+        self.assertLess(B.QUICK["load_recs"] * B.QUICK["load_replays"], B.FULL["load_recs"] * B.FULL["load_replays"])
+        run = {"name": "r", "clients": 16, "in_flight": 16, "service_in_flight": 16}
+        self.assertIsNone(A.check_in_flight(run))
+        for k in ("in_flight", "service_in_flight"):
+            for n in (15, 17):
+                self.assertIsNotNone(A.check_in_flight(dict(run, **{k: n})), (k, n))
 
 
 if __name__ == "__main__":
