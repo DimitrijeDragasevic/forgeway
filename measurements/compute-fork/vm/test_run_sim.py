@@ -2,7 +2,8 @@
 
 run.sh runs under /bin/bash (3.2 on macOS) in a throwaway git repository that
 holds this directory's tracked files and, beside them, ../lib (guest-quiet),
-with stand-ins first on PATH for limactl, pmset, caffeinate, sleep, date and
+with stand-ins first on PATH for limactl, pmset, caffeinate, sleep, date,
+readlink (the host's time zone, so no test depends on the machine's) and
 the guest's systemctl, journalctl and dpkg, and with stand-ins
 for the scripts it runs in the VM (setup.sh, versions.sh, measure.sh,
 summarize.py). The stand-in limactl runs "VM" commands on the host, in a
@@ -129,6 +130,14 @@ else
 fi
 ''',
     "journalctl": "#!/bin/bash\necho '-- No entries --'\n",
+    # The host's time zone, as run.sh reads it from /etc/localtime: the scenario's, never the machine's.
+    "readlink": r'''#!/bin/bash
+if [[ $* == /etc/localtime ]]; then
+  [[ -z ${SIM_ZONE_UNREADABLE:-} ]] || exit 1
+  echo "/var/db/timezone/zoneinfo/${SIM_ZONE:-Asia/Tokyo}"; exit 0
+fi
+exec /usr/bin/readlink "$@"
+''',
 }
 
 GUEST_SCRIPTS = {
@@ -421,16 +430,52 @@ class RunSim(unittest.TestCase):
         self.assertTrue(self.out.endswith("[run] measure.sh counted 0 failed checks, 2 failed copies (no answer), "
                                           "3 missing diagnostic readings\n"), self.out)
 
-    def test_a_user_name_after_an_invalid_utf8_byte_rejects_the_run(self):
-        # The host's grep (BSD) finds no fixed-string match after a byte that is not UTF-8 when the locale is UTF-8,
-        # so the scan runs in the C locale. 0xe9 reaches the output as the guest's own bytes would.
-        name = pwd.getpwuid(os.getuid()).pw_name
-        rc = self.run_sh(lang="en_US.UTF-8", leak=f'{{"e":"caf\udce9"}} {name}')
-        self.assert_rejected(rc, "the output contains the local user name:")
+    def assert_leak(self, rc, pattern):
+        # rejected, with the stand-in guest's log listed under the pattern's number
+        self.assert_rejected(rc, f"[run] the output contains pattern {pattern} (")
+        listed = self.out.split(f"contains pattern {pattern} (", 1)[1].split("\n", 1)[1].split("[run]", 1)[0]
+        self.assertEqual(listed, "  console/a.log\n", self.out)
 
-    def test_a_battery_id_after_an_invalid_utf8_byte_rejects_the_run(self):
-        rc = self.run_sh(lang="en_US.UTF-8", leak='{"e":"caf\udce9"} -InternalBattery-0 (id=4242)')
-        self.assert_rejected(rc, "the output contains the battery's id")
+    def test_output_naming_the_user_the_host_a_home_path_the_time_zone_its_city_or_the_battery_is_rejected(self):
+        user = pwd.getpwuid(os.getuid()).pw_name
+        host = subprocess.run(["/usr/sbin/scutil", "--get", "LocalHostName"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        for leak, pattern in [(f"/x/{user.upper()}/y", 1), (f"{host.lower()}.local", 2), ("see /Users/x/y", 3),
+                              ("see /home/x/y", 4), ("tz asia/tokyo", 5), ("in tokyo at noon", 6), ("in Tokyo.", 6),
+                              ('{"place":"Tokyo"}', 6), ("Tokyo, first on its line", 6),
+                              (" -InternalBattery-0 (id=4242)", 7)]:
+            with self.subTest(pattern=pattern, leak=leak if pattern > 2 else "(a name of this machine, not shown)"):
+                self.setUp()
+                self.assert_leak(self.run_sh(leak=leak), pattern)
+
+    def test_a_name_after_an_invalid_utf8_byte_rejects_the_run(self):
+        # The host's grep (BSD) finds no match after a byte that is not UTF-8 when the locale is UTF-8, so the scan
+        # runs in the C locale. 0xe9 reaches the output as the guest's own bytes would.
+        user = pwd.getpwuid(os.getuid()).pw_name
+        for leak, pattern in [(f'{{"e":"caf\udce9"}} {user}', 1), ('{"e":"caf\udce9"} in Tokyo', 6),
+                              ('{"e":"caf\udce9"} -InternalBattery-0 (id=4242)', 7)]:
+            with self.subTest(pattern=pattern):
+                self.setUp()
+                self.assert_leak(self.run_sh(lang="en_US.UTF-8", leak=leak), pattern)
+
+    def test_a_city_with_an_underscore_is_found_written_with_a_space_or_the_underscore(self):
+        for leak in ("in new york at noon", "tz_new_york.log"):
+            with self.subTest(leak=leak):
+                self.setUp()
+                self.assert_leak(self.run_sh(leak=leak, zone="America/New_York"), 6)
+
+    def test_a_city_inside_a_longer_word_or_a_zone_as_an_offset_is_not_a_leak(self):
+        for zone, leak in [("Asia/Tokyo", "Tokyoites x Tokyo2 Tokyos at +0900 UTC"),
+                           ("America/New_York", "New Yorkers x New_Yorky")]:
+            with self.subTest(zone=zone):
+                self.setUp()
+                rc = self.run_sh(leak=leak, zone=zone)
+                self.assertEqual(rc, 0, self.out)
+
+    def test_a_time_zone_that_cannot_be_read_rejects_the_run(self):
+        rc = self.run_sh(zone_unreadable=1)
+        self.assert_rejected(rc, "[run] the output could not be checked for patterns 5 and 6 (the host's time zone): "
+                                 "it could not be read")
 
     def test_a_quick_run_notes_another_machine_and_keeps_its_output(self):
         rc = self.run_sh("--quick", other_running="sample")
