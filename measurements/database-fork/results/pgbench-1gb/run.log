@@ -1,0 +1,193 @@
+[14:07:18] pgbench-1gb: warm-up
+[14:07:54] pgbench-1gb: harness overhead
+[14:08:23] pgbench-1gb: idle_ckpt source 1/5
+[14:09:56] pgbench-1gb: idle_ckpt dump 1/5
+[14:11:37] pgbench-1gb: idle_ckpt wal_log 1/5
+[14:13:14] pgbench-1gb: idle_ckpt file_copy 1/5
+[14:14:50] pgbench-1gb: idle_ckpt file_clone 1/5
+[14:16:27] pgbench-1gb: idle_ckpt snap 1/5
+[14:18:04] pgbench-1gb: idle_ckpt dump 2/5
+[14:19:44] pgbench-1gb: idle_ckpt wal_log 2/5
+[14:21:21] pgbench-1gb: idle_ckpt file_copy 2/5
+[14:22:57] pgbench-1gb: idle_ckpt file_clone 2/5
+[14:24:33] pgbench-1gb: idle_ckpt snap 2/5
+[14:26:10] pgbench-1gb: idle_ckpt source 2/5
+[14:27:44] pgbench-1gb: idle_ckpt wal_log 3/5
+[14:29:22] pgbench-1gb: idle_ckpt file_copy 3/5
+[14:30:58] pgbench-1gb: idle_ckpt file_clone 3/5
+[14:32:33] pgbench-1gb: idle_ckpt snap 3/5
+[14:34:09] pgbench-1gb: idle_ckpt source 3/5
+[14:35:43] pgbench-1gb: idle_ckpt dump 3/5
+[14:37:25] pgbench-1gb: idle_ckpt file_copy 4/5
+[14:39:01] pgbench-1gb: idle_ckpt file_clone 4/5
+[14:40:37] pgbench-1gb: idle_ckpt snap 4/5
+[14:42:14] pgbench-1gb: idle_ckpt source 4/5
+[14:43:48] pgbench-1gb: idle_ckpt dump 4/5
+[14:45:29] pgbench-1gb: idle_ckpt wal_log 4/5
+[14:47:07] pgbench-1gb: idle_ckpt file_clone 5/5
+[14:48:43] pgbench-1gb: idle_ckpt snap 5/5
+[14:50:20] pgbench-1gb: idle_ckpt source 5/5
+[14:51:54] pgbench-1gb: idle_ckpt dump 5/5
+[14:53:35] pgbench-1gb: idle_ckpt wal_log 5/5
+[14:55:12] pgbench-1gb: idle_ckpt file_copy 5/5
+[14:56:48] pgbench-1gb: idle_dirty dump 1/5
+[14:57:39] pgbench-1gb: idle_dirty wal_log 1/5
+[14:58:01] pgbench-1gb: idle_dirty file_copy 1/5
+[14:58:23] pgbench-1gb: idle_dirty file_clone 1/5
+[14:58:54] pgbench-1gb: idle_dirty snap 1/5
+[14:59:41] pgbench-1gb: idle_dirty wal_log 2/5
+[15:00:15] pgbench-1gb: idle_dirty file_copy 2/5
+[15:00:47] pgbench-1gb: idle_dirty file_clone 2/5
+[15:01:33] pgbench-1gb: idle_dirty snap 2/5
+[15:02:19] pgbench-1gb: idle_dirty dump 2/5
+[15:02:57] pgbench-1gb: idle_dirty file_copy 3/5
+[15:03:19] pgbench-1gb: idle_dirty file_clone 3/5
+[15:04:06] pgbench-1gb: idle_dirty snap 3/5
+[15:04:51] pgbench-1gb: idle_dirty dump 3/5
+[15:05:29] pgbench-1gb: idle_dirty wal_log 3/5
+[15:05:56] pgbench-1gb: idle_dirty file_clone 4/5
+[15:06:28] pgbench-1gb: idle_dirty snap 4/5
+[15:07:14] pgbench-1gb: idle_dirty dump 4/5
+[15:07:51] pgbench-1gb: idle_dirty wal_log 4/5
+[15:08:15] pgbench-1gb: idle_dirty file_copy 4/5
+[15:09:01] pgbench-1gb: idle_dirty snap 5/5
+[15:09:34] pgbench-1gb: idle_dirty dump 5/5
+[15:10:12] pgbench-1gb: idle_dirty wal_log 5/5
+[15:10:34] pgbench-1gb: idle_dirty file_copy 5/5
+[15:11:22] pgbench-1gb: idle_dirty file_clone 5/5
+[15:12:08] pgbench-1gb: pristine control dump
+[15:12:46] pgbench-1gb: pristine control wal_log
+[15:12:54] pgbench-1gb: pristine control file_copy
+[15:13:03] pgbench-1gb: pristine control file_clone
+[15:13:35] pgbench-1gb: pristine control snap
+[15:14:08] pgbench-1gb: loaded dump 1/5
+[15:15:31] pgbench-1gb: loaded wal_log 1/5
+[15:16:40] pgbench-1gb: loaded file_clone 1/5
+[15:17:32] pgbench-1gb: loaded snap 1/5
+[15:18:27] pgbench-1gb: loaded cpreflink 1/5
+[15:19:39] pgbench-1gb: loaded without a fork 1/5
+[15:20:45] pgbench-1gb: loaded wal_log 2/5
+[15:21:51] pgbench-1gb: loaded file_clone 2/5
+[15:22:54] pgbench-1gb: loaded snap 2/5
+[15:23:47] pgbench-1gb: loaded cpreflink 2/5
+[15:25:00] pgbench-1gb: loaded dump 2/5
+[15:26:25] pgbench-1gb: loaded without a fork 2/5
+[15:27:30] pgbench-1gb: loaded file_clone 3/5
+[15:28:24] pgbench-1gb: loaded snap 3/5
+[15:29:18] pgbench-1gb: loaded cpreflink 3/5
+[15:30:30] pgbench-1gb: loaded dump 3/5
+[15:31:55] pgbench-1gb: loaded wal_log 3/5
+[15:33:04] pgbench-1gb: loaded without a fork 3/5
+[15:33:51] pgbench-1gb: loaded snap 4/5
+[15:35:02] pgbench-1gb: loaded cpreflink 4/5
+[15:36:14] pgbench-1gb: loaded dump 4/5
+[15:37:39] pgbench-1gb: loaded wal_log 4/5
+[15:38:49] pgbench-1gb: loaded file_clone 4/5
+[15:39:51] pgbench-1gb: loaded without a fork 4/5
+[15:40:51] pgbench-1gb: loaded cpreflink 5/5
+[15:41:58] pgbench-1gb: loaded dump 5/5
+[15:43:23] pgbench-1gb: loaded wal_log 5/5
+[15:44:32] pgbench-1gb: loaded file_clone 5/5
+[15:45:20] pgbench-1gb: loaded snap 5/5
+[15:46:13] pgbench-1gb: loaded without a fork 5/5
+[15:47:19] pgbench-1gb: series dump fan 1/5
+[15:56:49] pgbench-1gb: series dump chain 1/5
+[16:06:32] disk reading: 1 removed WAL segments still open, 2 extents (2 of them only theirs): counted 16785408 bytes as WAL, metadata within +-49152 bytes: mf/pgbench-1gb/src/pg_wal/00000001000000190000009A held by background writer
+[16:06:35] disk reading: 1 removed WAL segments still open, 2 extents (2 of them only theirs): counted 16785408 bytes as WAL, metadata within +-49152 bytes: mf/pgbench-1gb/src/pg_wal/00000001000000190000009A held by background writer
+[16:06:35] disk reading: 1 removed WAL segments still open, 2 extents (2 of them only theirs): counted 16785408 bytes as WAL, metadata within +-49152 bytes: mf/pgbench-1gb/src/pg_wal/00000001000000190000009A held by background writer
+[16:06:35] disk reading: 1 removed WAL segments still open, 2 extents (2 of them only theirs): counted 16785408 bytes as WAL, metadata within +-49152 bytes: mf/pgbench-1gb/src/pg_wal/00000001000000190000009A held by background writer
+[16:06:35] pgbench-1gb: series wal_log fan 1/5
+[16:10:00] pgbench-1gb: series wal_log chain 1/5
+[16:13:48] pgbench-1gb: series file_copy fan 1/5
+[16:15:32] pgbench-1gb: series file_copy chain 1/5
+[16:17:11] pgbench-1gb: series file_clone fan 1/5
+[16:17:55] pgbench-1gb: series file_clone chain 1/5
+[16:18:39] pgbench-1gb: series snap fan_running 1/5
+[16:19:17] pgbench-1gb: series snap fan_stopped 1/5
+[16:19:59] pgbench-1gb: series snap chain 1/5
+[16:20:40] pgbench-1gb: series dump chain 2/5
+[16:30:28] pgbench-1gb: series wal_log fan 2/5
+[16:33:50] pgbench-1gb: series wal_log chain 2/5
+[16:37:36] pgbench-1gb: series file_copy fan 2/5
+[16:39:26] pgbench-1gb: series file_copy chain 2/5
+[16:41:14] pgbench-1gb: series file_clone fan 2/5
+[16:41:59] pgbench-1gb: series file_clone chain 2/5
+[16:42:42] pgbench-1gb: series snap fan_running 2/5
+[16:43:21] pgbench-1gb: series snap fan_stopped 2/5
+[16:44:03] pgbench-1gb: series snap chain 2/5
+[16:44:44] pgbench-1gb: series dump fan 2/5
+[16:54:21] pgbench-1gb: series wal_log fan 3/5
+[16:57:46] pgbench-1gb: series wal_log chain 3/5
+[17:01:29] pgbench-1gb: series file_copy fan 3/5
+[17:03:19] pgbench-1gb: series file_copy chain 3/5
+[17:05:01] pgbench-1gb: series file_clone fan 3/5
+[17:05:46] pgbench-1gb: series file_clone chain 3/5
+[17:06:29] pgbench-1gb: series snap fan_running 3/5
+[17:07:08] pgbench-1gb: series snap fan_stopped 3/5
+[17:07:50] pgbench-1gb: series snap chain 3/5
+[17:08:31] pgbench-1gb: series dump fan 3/5
+[17:18:13] pgbench-1gb: series dump chain 3/5
+[17:28:03] pgbench-1gb: series wal_log chain 4/5
+[17:31:48] pgbench-1gb: series file_copy fan 4/5
+[17:33:28] pgbench-1gb: series file_copy chain 4/5
+[17:35:13] pgbench-1gb: series file_clone fan 4/5
+[17:35:57] pgbench-1gb: series file_clone chain 4/5
+[17:36:40] pgbench-1gb: series snap fan_running 4/5
+[17:37:19] pgbench-1gb: series snap fan_stopped 4/5
+[17:38:00] pgbench-1gb: series snap chain 4/5
+[17:38:41] pgbench-1gb: series dump fan 4/5
+[17:48:20] pgbench-1gb: series dump chain 4/5
+[17:58:15] pgbench-1gb: series wal_log fan 4/5
+[18:01:41] pgbench-1gb: series file_copy fan 5/5
+[18:03:23] pgbench-1gb: series file_copy chain 5/5
+[18:05:07] pgbench-1gb: series file_clone fan 5/5
+[18:05:51] pgbench-1gb: series file_clone chain 5/5
+[18:06:33] pgbench-1gb: series snap fan_running 5/5
+[18:07:12] pgbench-1gb: series snap fan_stopped 5/5
+[18:07:54] pgbench-1gb: series snap chain 5/5
+[18:08:35] pgbench-1gb: series dump fan 5/5
+[18:18:18] pgbench-1gb: series dump chain 5/5
+[18:28:15] pgbench-1gb: series wal_log fan 5/5
+[18:31:42] pgbench-1gb: series wal_log chain 5/5
+[18:35:47] pgbench-1gb: neon golden
+[18:36:29] pgbench-1gb: neon idle_ckpt neon_source 1/5
+[18:37:33] pgbench-1gb: neon idle_ckpt neon 1/5
+[18:39:00] pgbench-1gb: neon idle_ckpt neon 2/5
+[18:40:20] pgbench-1gb: neon idle_ckpt neon_source 2/5
+[18:41:24] pgbench-1gb: neon idle_ckpt neon_source 3/5
+[18:42:28] pgbench-1gb: neon idle_ckpt neon 3/5
+[18:43:57] pgbench-1gb: neon idle_ckpt neon 4/5
+[18:45:18] pgbench-1gb: neon idle_ckpt neon_source 4/5
+[18:46:22] pgbench-1gb: neon idle_ckpt neon_source 5/5
+[18:47:27] pgbench-1gb: neon idle_ckpt neon 5/5
+[18:49:07] pgbench-1gb: neon idle_dirty 1/5
+[18:49:23] pgbench-1gb: neon idle_dirty 2/5
+[18:49:39] pgbench-1gb: neon idle_dirty 3/5
+[18:49:56] pgbench-1gb: neon idle_dirty 4/5
+[18:50:13] pgbench-1gb: neon idle_dirty 5/5
+[18:50:30] pgbench-1gb: neon loaded 1/5
+[18:51:14] pgbench-1gb: neon loaded without a fork 1/5
+[18:51:42] pgbench-1gb: neon loaded 2/5
+[18:52:27] pgbench-1gb: neon loaded without a fork 2/5
+[18:52:55] pgbench-1gb: neon loaded 3/5
+[18:53:40] pgbench-1gb: neon loaded without a fork 3/5
+[18:54:08] pgbench-1gb: neon loaded 4/5
+[18:54:52] pgbench-1gb: neon loaded without a fork 4/5
+[18:55:20] pgbench-1gb: neon loaded 5/5
+[18:56:05] pgbench-1gb: neon loaded without a fork 5/5
+[18:56:33] pgbench-1gb: neon series fan_stopped 1/5
+[18:57:51] pgbench-1gb: neon series chain 1/5
+[18:59:31] pgbench-1gb: neon series fan_running 1/5
+[19:00:24] pgbench-1gb: neon series chain 2/5
+[19:02:11] pgbench-1gb: neon series fan_running 2/5
+[19:03:05] pgbench-1gb: neon series fan_stopped 2/5
+[19:04:32] pgbench-1gb: neon series fan_running 3/5
+[19:05:25] pgbench-1gb: neon series fan_stopped 3/5
+[19:06:51] pgbench-1gb: neon series chain 3/5
+[19:08:53] pgbench-1gb: neon series fan_stopped 4/5
+[19:10:13] pgbench-1gb: neon series chain 4/5
+[19:12:15] pgbench-1gb: neon series fan_running 4/5
+[19:13:28] pgbench-1gb: neon series chain 5/5
+[19:15:13] pgbench-1gb: neon series fan_running 5/5
+[19:16:07] pgbench-1gb: neon series fan_stopped 5/5
+[19:17:46] pgbench-1gb: checks exit 0

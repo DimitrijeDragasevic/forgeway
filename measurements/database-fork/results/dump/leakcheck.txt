@@ -1,0 +1,3 @@
+names from the restored catalog: 1556; exempt as harness vocabulary: 36; checked: 1520
+planted name found by the scan: yes
+files scanned: 7; lines with a name: 0

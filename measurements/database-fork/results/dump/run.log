@@ -1,0 +1,210 @@
+[02:50:21] dump: warm-up
+[02:51:03] dump: harness overhead
+[02:51:10] dump: idle_ckpt source 1/5
+[02:52:43] dump: idle_ckpt dump 1/5
+[02:54:28] dump: idle_ckpt wal_log 1/5
+[02:56:05] dump: idle_ckpt file_copy 1/5
+[02:57:41] dump: idle_ckpt file_clone 1/5
+[02:59:16] dump: idle_ckpt snap 1/5
+[03:00:51] dump: idle_ckpt dump 2/5
+[03:02:36] dump: idle_ckpt wal_log 2/5
+[03:04:13] dump: idle_ckpt file_copy 2/5
+[03:05:50] dump: idle_ckpt file_clone 2/5
+[03:07:27] dump: idle_ckpt snap 2/5
+[03:09:02] dump: idle_ckpt source 2/5
+[03:10:36] dump: idle_ckpt wal_log 3/5
+[03:12:13] dump: idle_ckpt file_copy 3/5
+[03:13:49] dump: idle_ckpt file_clone 3/5
+[03:15:24] dump: idle_ckpt snap 3/5
+[03:16:59] dump: idle_ckpt source 3/5
+[03:18:34] dump: idle_ckpt dump 3/5
+[03:20:18] dump: idle_ckpt file_copy 4/5
+[03:21:54] dump: idle_ckpt file_clone 4/5
+[03:23:29] dump: idle_ckpt snap 4/5
+[03:25:05] dump: idle_ckpt source 4/5
+[03:26:39] dump: idle_ckpt dump 4/5
+[03:28:23] dump: idle_ckpt wal_log 4/5
+[03:30:00] dump: idle_ckpt file_clone 5/5
+[03:31:36] dump: idle_ckpt snap 5/5
+[03:33:11] dump: idle_ckpt source 5/5
+[03:34:45] dump: idle_ckpt dump 5/5
+[03:36:29] dump: idle_ckpt wal_log 5/5
+[03:38:06] dump: idle_ckpt file_copy 5/5
+[03:39:42] dump: idle_dirty dump 1/5
+[03:40:37] dump: idle_dirty wal_log 1/5
+[03:41:03] dump: idle_dirty file_copy 1/5
+[03:41:49] dump: idle_dirty file_clone 1/5
+[03:42:21] dump: idle_dirty snap 1/5
+[03:42:55] dump: idle_dirty wal_log 2/5
+[03:43:29] dump: idle_dirty file_copy 2/5
+[03:44:02] dump: idle_dirty file_clone 2/5
+[03:44:34] dump: idle_dirty snap 2/5
+[03:45:08] dump: idle_dirty dump 2/5
+[03:45:50] dump: idle_dirty file_copy 3/5
+[03:46:10] dump: idle_dirty file_clone 3/5
+[03:46:43] dump: idle_dirty snap 3/5
+[03:47:16] dump: idle_dirty dump 3/5
+[03:47:59] dump: idle_dirty wal_log 3/5
+[03:48:50] dump: idle_dirty file_clone 4/5
+[03:49:35] dump: idle_dirty snap 4/5
+[03:50:08] dump: idle_dirty dump 4/5
+[03:50:51] dump: idle_dirty wal_log 4/5
+[03:51:18] dump: idle_dirty file_copy 4/5
+[03:52:03] dump: idle_dirty snap 5/5
+[03:52:36] dump: idle_dirty dump 5/5
+[03:53:19] dump: idle_dirty wal_log 5/5
+[03:53:40] dump: idle_dirty file_copy 5/5
+[03:54:26] dump: idle_dirty file_clone 5/5
+[03:54:58] dump: pristine control dump
+[03:55:30] dump: pristine control wal_log
+[03:55:39] dump: pristine control file_copy
+[03:56:14] dump: pristine control file_clone
+[03:56:46] dump: pristine control snap
+[03:57:19] dump: loaded dump 1/5
+[03:59:10] dump: loaded wal_log 1/5
+[04:00:20] dump: loaded file_clone 1/5
+[04:01:19] dump: loaded snap 1/5
+[04:02:17] dump: loaded cpreflink 1/5
+[04:03:27] disk reading: try 1 of 5 was not accepted (the allocation moved: data -16777216, metadata -32768 bytes); taking it again in 5 s
+[04:03:32] disk reading: accepted at try 2 of 5; earlier tries: the allocation moved: data -16777216, metadata -32768 bytes
+[04:03:32] dump: loaded without a fork 1/5
+[04:04:50] dump: loaded wal_log 2/5
+[04:05:36] dump: loaded file_clone 2/5
+[04:06:35] dump: loaded snap 2/5
+[04:07:35] dump: loaded cpreflink 2/5
+[04:08:46] dump: loaded dump 2/5
+[04:10:38] dump: loaded without a fork 2/5
+[04:11:55] dump: loaded file_clone 3/5
+[04:12:42] dump: loaded snap 3/5
+[04:13:46] dump: loaded cpreflink 3/5
+[04:14:57] dump: loaded dump 3/5
+[04:16:49] dump: loaded wal_log 3/5
+[04:17:59] dump: loaded without a fork 3/5
+[04:19:01] dump: loaded snap 4/5
+[04:19:53] disk reading: try 1 of 5 was not accepted (the allocation moved: data -16777216, metadata -16384 bytes); taking it again in 5 s
+[04:19:58] disk reading: accepted at try 2 of 5; earlier tries: the allocation moved: data -16777216, metadata -16384 bytes
+[04:19:58] dump: loaded cpreflink 4/5
+[04:21:08] dump: loaded dump 4/5
+[04:23:00] dump: loaded wal_log 4/5
+[04:24:10] dump: loaded file_clone 4/5
+[04:25:04] dump: loaded without a fork 4/5
+[04:26:08] dump: loaded cpreflink 5/5
+[04:26:58] dump: loaded dump 5/5
+[04:28:50] dump: loaded wal_log 5/5
+[04:30:00] dump: loaded file_clone 5/5
+[04:31:04] dump: loaded snap 5/5
+[04:32:00] dump: loaded without a fork 5/5
+[04:33:17] dump: series dump fan 1/5
+[04:46:38] dump: series dump chain 1/5
+[05:00:23] dump: series wal_log fan 1/5
+[05:04:09] dump: series wal_log chain 1/5
+[05:08:07] dump: series file_copy fan 1/5
+[05:09:53] dump: series file_copy chain 1/5
+[05:11:46] dump: series file_clone fan 1/5
+[05:12:38] dump: series file_clone chain 1/5
+[05:13:33] dump: series snap fan_running 1/5
+[05:14:12] dump: series snap fan_stopped 1/5
+[05:14:54] dump: series snap chain 1/5
+[05:15:36] dump: series dump chain 2/5
+[05:29:16] disk reading: 1 removed WAL segments still open, 1 extents (1 of them only theirs): counted 16777216 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/00000001000000080000009B held by background writer
+[05:29:18] disk reading: 1 removed WAL segments still open, 1 extents (1 of them only theirs): counted 16777216 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/00000001000000080000009B held by background writer
+[05:29:18] disk reading: 1 removed WAL segments still open, 1 extents (1 of them only theirs): counted 16777216 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/00000001000000080000009B held by background writer
+[05:29:18] disk reading: 1 removed WAL segments still open, 1 extents (1 of them only theirs): counted 16777216 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/00000001000000080000009B held by background writer
+[05:29:18] dump: series wal_log fan 2/5
+[05:32:59] dump: series wal_log chain 2/5
+[05:36:52] dump: series file_copy fan 2/5
+[05:38:38] dump: series file_copy chain 2/5
+[05:40:38] dump: series file_clone fan 2/5
+[05:41:30] dump: series file_clone chain 2/5
+[05:42:22] dump: series snap fan_running 2/5
+[05:43:01] dump: series snap fan_stopped 2/5
+[05:43:43] dump: series snap chain 2/5
+[05:44:25] dump: series dump fan 2/5
+[05:57:51] dump: series wal_log fan 3/5
+[06:01:35] dump: series wal_log chain 3/5
+[06:05:29] dump: series file_copy fan 3/5
+[06:07:14] dump: series file_copy chain 3/5
+[06:09:13] dump: series file_clone fan 3/5
+[06:10:05] dump: series file_clone chain 3/5
+[06:11:02] dump: series snap fan_running 3/5
+[06:11:41] dump: series snap fan_stopped 3/5
+[06:12:23] dump: series snap chain 3/5
+[06:13:05] dump: series dump fan 3/5
+[06:26:43] dump: series dump chain 3/5
+[06:40:17] dump: series wal_log chain 4/5
+[06:44:14] dump: series file_copy fan 4/5
+[06:45:53] dump: series file_copy chain 4/5
+[06:47:46] dump: series file_clone fan 4/5
+[06:48:39] dump: series file_clone chain 4/5
+[06:49:32] dump: series snap fan_running 4/5
+[06:50:11] dump: series snap fan_stopped 4/5
+[06:50:53] dump: series snap chain 4/5
+[06:51:35] dump: series dump fan 4/5
+[07:05:01] disk reading: 1 removed WAL segments still open, 1 extents (1 of them only theirs): counted 16777216 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/0000000100000013000000E1 held by background writer
+[07:05:03] disk reading: 1 removed WAL segments still open, 1 extents (1 of them only theirs): counted 16777216 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/0000000100000013000000E1 held by background writer
+[07:05:04] disk reading: 1 removed WAL segments still open, 1 extents (1 of them only theirs): counted 16777216 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/0000000100000013000000E1 held by background writer
+[07:05:04] disk reading: 1 removed WAL segments still open, 1 extents (1 of them only theirs): counted 16777216 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/0000000100000013000000E1 held by background writer
+[07:05:04] dump: series dump chain 4/5
+[07:18:51] dump: series wal_log fan 4/5
+[07:22:32] dump: series file_copy fan 5/5
+[07:24:15] dump: series file_copy chain 5/5
+[07:26:10] dump: series file_clone fan 5/5
+[07:27:03] dump: series file_clone chain 5/5
+[07:27:55] dump: series snap fan_running 5/5
+[07:28:34] dump: series snap fan_stopped 5/5
+[07:29:16] dump: series snap chain 5/5
+[07:29:58] dump: series dump fan 5/5
+[07:43:35] disk reading: 1 removed WAL segments still open, 9 extents (9 of them only theirs): counted 16842752 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/000000010000001900000025 held by background writer
+[07:43:37] disk reading: 1 removed WAL segments still open, 9 extents (9 of them only theirs): counted 16842752 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/000000010000001900000025 held by background writer
+[07:43:37] disk reading: 1 removed WAL segments still open, 9 extents (9 of them only theirs): counted 16842752 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/000000010000001900000025 held by background writer
+[07:43:38] disk reading: 1 removed WAL segments still open, 9 extents (9 of them only theirs): counted 16842752 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/000000010000001900000025 held by background writer
+[07:43:38] dump: series dump chain 5/5
+[07:57:09] disk reading: 1 removed WAL segments still open, 33 extents (33 of them only theirs): counted 17039360 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/000000010000000B0000003B held by background writer
+[07:57:11] disk reading: 1 removed WAL segments still open, 33 extents (33 of them only theirs): counted 17039360 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/000000010000000B0000003B held by background writer
+[07:57:12] disk reading: 1 removed WAL segments still open, 33 extents (33 of them only theirs): counted 17039360 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/000000010000000B0000003B held by background writer
+[07:57:12] disk reading: 1 removed WAL segments still open, 33 extents (33 of them only theirs): counted 17039360 bytes as WAL, metadata within +-49152 bytes: mf/dump/src/pg_wal/000000010000000B0000003B held by background writer
+[07:57:12] dump: series wal_log fan 5/5
+[08:00:49] dump: series wal_log chain 5/5
+[08:04:48] dump: neon golden
+[08:06:16] dump: neon idle_ckpt neon_source 1/5
+[08:07:24] dump: neon idle_ckpt neon 1/5
+[08:09:06] dump: neon idle_ckpt neon 2/5
+[08:10:45] dump: neon idle_ckpt neon_source 2/5
+[08:11:53] dump: neon idle_ckpt neon_source 3/5
+[08:13:01] dump: neon idle_ckpt neon 3/5
+[08:14:45] dump: neon idle_ckpt neon 4/5
+[08:16:26] dump: neon idle_ckpt neon_source 4/5
+[08:17:34] dump: neon idle_ckpt neon_source 5/5
+[08:18:42] dump: neon idle_ckpt neon 5/5
+[08:20:28] dump: neon idle_dirty 1/5
+[08:20:51] dump: neon idle_dirty 2/5
+[08:21:14] dump: neon idle_dirty 3/5
+[08:21:38] dump: neon idle_dirty 4/5
+[08:22:02] dump: neon idle_dirty 5/5
+[08:22:26] dump: neon loaded 1/5
+[08:23:08] dump: neon loaded without a fork 1/5
+[08:23:40] dump: neon loaded 2/5
+[08:24:21] dump: neon loaded without a fork 2/5
+[08:24:52] dump: neon loaded 3/5
+[08:25:33] dump: neon loaded without a fork 3/5
+[08:26:04] dump: neon loaded 4/5
+[08:26:45] dump: neon loaded without a fork 4/5
+[08:27:16] dump: neon loaded 5/5
+[08:27:57] dump: neon loaded without a fork 5/5
+[08:28:28] dump: neon series fan_stopped 1/5
+[08:30:12] dump: neon series chain 1/5
+[08:32:32] dump: neon series fan_running 1/5
+[08:34:05] dump: neon series chain 2/5
+[08:36:32] dump: neon series fan_running 2/5
+[08:38:04] dump: neon series fan_stopped 2/5
+[08:39:49] dump: neon series fan_running 3/5
+[08:41:24] dump: neon series fan_stopped 3/5
+[08:43:11] dump: neon series chain 3/5
+[08:45:30] dump: neon series fan_stopped 4/5
+[08:47:26] dump: neon series chain 4/5
+[08:49:46] dump: neon series fan_running 4/5
+[08:51:19] dump: neon series chain 5/5
+[08:53:46] dump: neon series fan_running 5/5
+[08:55:21] dump: neon series fan_stopped 5/5
+[08:57:19] dump: checks exit 0
+[08:57:19] dump: leak check exit 0

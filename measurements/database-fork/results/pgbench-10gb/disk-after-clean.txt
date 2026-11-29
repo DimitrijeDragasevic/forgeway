@@ -1,0 +1,27 @@
+subvolumes: 0
+entries: 0
+Overall:
+    Device size:		      118111600640
+    Device allocated:		       74100768768
+    Device unallocated:		       44010831872
+    Device missing:		                 0
+    Device slack:		                 0
+    Used:			            147456
+    Free (estimated):		      115951534080	(min: 115951534080)
+    Free (statfs, df):		      115950485504
+    Data ratio:			              1.00
+    Metadata ratio:		              1.00
+    Global reserve:		         119570432	(used: 0)
+    Multiple profiles:		                no
+
+Data,single: Size:71940702208, Used:0 (0.00%)
+   /dev/vdb	71940702208
+
+Metadata,single: Size:2155872256, Used:131072 (0.01%)
+   /dev/vdb	2155872256
+
+System,single: Size:4194304, Used:16384 (0.39%)
+   /dev/vdb	   4194304
+
+Unallocated:
+   /dev/vdb	44010831872
