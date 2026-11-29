@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 # Usage (on the host, by hand, from a clean checkout; needs bash, git and python3, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
-# slice in a temporary directory, with stand-ins for limactl, pmset and caffeinate: an accepted run replaces its
+# slice and of ../lib in a temporary repository, with stand-ins for limactl, pmset, caffeinate, id, scutil and readlink
+# and the guest stand-ins of
+# ../lib/guest-quiet-standins (the guest's package jobs masked before provisioning, its package state taken before the
+# measurement and compared after it, a changed or unquiet guest rejected): an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
 # sent and run.sh; a repeat replays the first run's recordings, checked against the first run's record of them before
 # anything runs (vm/measure.sh), and needs that record and the first run's tryout; TERM, INT and HUP end a run at once
 # and a machine Running at the start is left Running; a run in a terminal with tostop set (under script) is not stopped
 # by its own output; after a KILL the next call says whether the killed run started the machine and whether it is
-# Running. Exits 1 if any scenario fails.
+# Running; a full run with ../lib/guest-quiet.py uncommitted is refused; an output that names the stand-in user, host,
+# time zone or city, or a home directory, is rejected (leak), also after a byte that is not valid UTF-8 under a UTF-8
+# locale, and a pattern that cannot be read rejects the run (leak-check-failed); versions.txt records the guest's UTC
+# offset and same or different against the host's zone, never the zone's name (a fake zone). Exits 1 if any scenario
+# fails.
 unset BD_TEST_SAMPLE_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
 # nothing started here outlives the test, whatever a scenario left running
@@ -30,6 +37,9 @@ case "$1" in
   stop) echo Stopped > $F/state ;;
   shell)
     case "$*" in
+      *" python3 -I -B - "*)  # guest-quiet's helper (../lib/guest-quiet.sh), run as root against the guest stand-ins
+        a=("$@"); while [ "${a[0]}" != python3 ]; do a=("${a[@]:1}"); done
+        MF_GUEST_QUIET_ROOT=$F/guest PATH="$STUB_HERE/../lib/guest-quiet-standins:$PATH" exec "${a[@]}" ;;
       *"-cf -"*) tar -C $F/out -cf - . ;;
       *measure.sh*)
         date '+%Y-%m-%d %H:%M:%S' > $F/measure-time
@@ -42,9 +52,43 @@ case "$1" in
           replaced) mkdir -p "$STUB_HERE/.replaced" ;;
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
+          gq-*) MF_GUEST_QUIET_ROOT=$F/guest python3 -I "$STUB_HERE/../lib/guest-quiet-standins/standin.py" change "${STUB_DURING#gq-}" ;;  # the guest's packages change under the measurement
         esac
         mkdir -p $F/out/har; echo new > $F/out/table.md; echo '[]' > $F/out/summary.json; echo '{}' > $F/out/har/recordings.json
         echo '{}' > $F/out/har-hash.json; echo '{}' > $F/out/tryout.json
+        # STUB_LEAK=N: an output that holds a leak pattern of run.sh (the stand-in id, scutil and readlink give 1, 2
+        # and 5): 1 in other case, 4 in a nested file, 5 as the zone name (5), the city in other case (6) and the city
+        # with spaces (7); 8 the versions.txt that vm/measure.sh writes; 9 the user in a text file that also
+        # holds a NUL; 10 a PNG image whose bytes spell the user; 11 the user after a byte that is not valid UTF-8
+        case "${STUB_LEAK:-}" in
+          1) echo "browser: /x/SimUser.guest/pw" > $F/out/versions.txt ;;
+          2) echo "built on sim-host" > $F/out/versions.txt ;;
+          3) echo "at /Users/x" > $F/out/versions.txt ;;
+          4) mkdir -p $F/out/examples/a; echo "<p>/home/x</p>" > $F/out/examples/a/dom.html ;;
+          5) echo "system timezone: Sim_Area/Sim_City" > $F/out/versions.txt ;;
+          6) echo "near SIM_CITY" > $F/out/versions.txt ;;
+          7) echo "<p>Sim City</p>" > $F/out/examples.html ;;
+          8) # the versions.txt that the real vm/measure.sh writes, run in a stand-in VM whose time zone is the host's
+            # (STUB_ZONE, as readlink gives it below), readable where an Ubuntu VM keeps it: /etc/timezone, the link
+            # /etc/localtime and timedatectl. The commands it would run in the VM are functions here, which win over
+            # any command of the path it sets; node, pkill and the server do nothing, and no test or browser runs.
+            V=$F/vm-home; rm -rf $V; mkdir -p $V/bd/vm; cp "$STUB_HERE/vm/measure.sh" $V/bd/vm/
+            echo 'exit 0' > $V/bd/vm/server.sh
+            export STUB_VM_ZONE=${STUB_GUEST_ZONE:-${STUB_ZONE:-Sim_Area/Sim_City}} PRETTY_NAME="Ubuntu 24.04.5 LTS"  # no /etc/os-release here
+            uname() { case "$*" in -s) echo Linux ;; *) echo "Linux 6.8.0 aarch64" ;; esac; }
+            node() { case "${1:-}" in -v) echo v22.11.0 ;; -p) echo stand-in ;; esac; }
+            pkill() { :; }; nproc() { echo 4; }; free() { echo "Mem: 3904 1 1"; }
+            cat() { if [ "$*" = /etc/timezone ]; then echo "$STUB_VM_ZONE"; else command cat "$@"; fi; }
+            readlink() { if [ "$*" = /etc/localtime ]; then echo "/usr/share/zoneinfo/$STUB_VM_ZONE"; else command readlink "$@"; fi; }
+            timedatectl() { echo "$STUB_VM_ZONE"; }
+            export -f uname node pkill nproc free cat readlink timedatectl
+            a="$*"; m=${a##*vm/measure.sh }
+            (cd $V/bd && HOME=$V bash vm/measure.sh "$m") > $F/vm-measure.out 2>&1
+            command cat $V/bd/res/"$m"/versions.txt > $F/out/versions.txt ;;
+          9) printf '{"error":"x\\u0000"}\0\n{"browser":"/x/SimUser.guest/pw"}\n' > $F/out/runs.jsonl ;;
+          10) mkdir -p $F/out/examples/a; printf '\211PNG\r\n\032\n\0\0\0\rIHDR\0\0\3\40SimUser\0' > $F/out/examples/a/g1.png ;;
+          11) printf '{"error":"caf\351"} {"browser":"/x/SimUser.guest/pw"}\n' > $F/out/runs.jsonl ;;
+        esac
         case "${STUB_CHECKS:-ok}" in
           fail) echo "CHECK FAILED: x" > $F/out/checks.txt; exit 1 ;;
           controls-fail) rm -f $F/out/checks.txt; echo "CHECK FAILED: x" > $F/out/controls-checks.txt; exit 1 ;;  # measure.sh stops before analyze
@@ -53,6 +97,10 @@ case "$1" in
         esac
         exit "${STUB_STATUS:-0}" ;;
       *compare.js*) echo compared >> $F/compare; echo "$*" > $F/compare-args ;;
+      *"date +%z"*)  # the guest's UTC offset and zone: the host's zone (STUB_ZONE) unless STUB_GUEST_ZONE names another;
+        # STUB_GUEST_TZ=fail: the read fails
+        [ "${STUB_GUEST_TZ:-}" != fail ] || exit 1
+        echo +0100; echo "${STUB_GUEST_ZONE:-${STUB_ZONE:-Sim_Area/Sim_City}}" ;;
       *'find "$HOME/bd/site"'*) cat > $F/sync.tar ;;
       *'"$HOME/bd/first"'*) cat > $F/first.tar ;;
       *) [ -t 0 ] || cat > /dev/null ;;
@@ -65,6 +113,26 @@ case "$*" in
   "-g batt") printf "Now drawing from '%s'\n -InternalBattery-0 (id=4653155)\t%s; charging; present: true\n" "${STUB_SOURCE:-AC Power}" "${STUB_PCT:-90%}" ;;
   "-g log") [ "${STUB_SLEPT:-0}" = 1 ] && [ -f $STUB/measure-time ] && echo "$(cat $STUB/measure-time) +0100 Sleep               	Entering Sleep state due to 'Idle Sleep'" ; true ;;
 esac
+EOF
+# id -un and scutil --get LocalHostName, for run.sh's leak check: a user and a host name the stand-in outputs can hold
+# (and readlink, below, a time zone); STUB_NONAME makes the host name unreadable. Any other call: the real command.
+cat > "$W/bin/id" <<'EOF'
+#!/usr/bin/env bash
+if [ "$*" = -un ]; then echo simuser; else exec /usr/bin/id "$@"; fi
+EOF
+cat > "$W/bin/scutil" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = "--get LocalHostName" ] || exec /usr/sbin/scutil "$@"
+if [ -n "${STUB_NONAME:-}" ]; then echo "LocalHostName: not set" >&2; exit 1; fi
+echo sim-host
+EOF
+# readlink /etc/localtime, the host's time zone for the leak check and the zone comparison: Sim_Area/Sim_City, or
+# STUB_ZONE's zone; STUB_ZONE=none makes it unreadable. Any other call: the real command.
+cat > "$W/bin/readlink" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = /etc/localtime ] || exec /usr/bin/readlink "$@"
+[ "${STUB_ZONE:-}" != none ] || exit 1
+echo "/var/db/timezone/zoneinfo/${STUB_ZONE:-Sim_Area/Sim_City}"
 EOF
 cat > "$W/bin/caffeinate" <<'EOF'
 #!/usr/bin/env bash
@@ -88,10 +156,13 @@ chmod +x "$W/mvfail/mv"
 fails=0
 name=no-early-exit-pipes; if python3 -I "$SLICE/test/pipe_guard.py" >"$W/$name.out" 2>&1; then tail -1 "$W/$name.out"; else echo "FAILED: $name"; cat "$W/$name.out"; fails=$((fails+1)); fi
 # case <name> <expected exit> <setup function> <run.sh arg> [VAR=value ...]; then checks given as further commands
-setup_repo() { # a committed copy of the slice in $H
-  H=$W/$1; mkdir -p "$H"; cp -R "$SLICE/run.sh" "$SLICE/site" "$SLICE/harness" "$SLICE/test" "$SLICE/vm" "$H/"
+setup_repo() { # a committed copy of the slice in $H and of ../lib beside it (the guest-quiet helper), in the repository
+  # $R; its guest (units not masked) in $F/guest
+  R=$W/$1; H=$R/browser-determinism; mkdir -p "$H"; cp -R "$SLICE/run.sh" "$SLICE/site" "$SLICE/harness" "$SLICE/test" "$SLICE/vm" "$H/"
+  cp -R "$SLICE/../lib" "$R/lib"
   F=$W/$1.stub; mkdir -p "$F"; echo Stopped > "$F/state"
-  (cd "$H" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm x)
+  MF_GUEST_QUIET_ROOT=$F/guest python3 -I "$R/lib/guest-quiet-standins/standin.py" make-guest
+  (cd "$R" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm x)
 }
 run() { # name expected-exit arg env...
   local name=$1 want=$2 arg=$3; shift 3
@@ -111,7 +182,7 @@ name=quick-accepted; setup_repo $name; run $name 0 --quick
 expect '[ "$(cat $H/.quick-results/table.md)" = new ] && clean && [ "$(cat $F/state)" = Stopped ] && grep -q "^commit: " $H/.quick-results/source.txt'
 expect '! grep -q "id=" $H/.quick-results/host-power.txt && grep -q "AC Power" $H/.quick-results/host-power.txt && grep -q "^[0-9:]* running: " $H/.quick-results/host-power.txt'
 name=full-accepted-replaces; setup_repo $name; old_results; run $name 0 ""
-expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh: none" $H/results/source.txt'
+expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py: none" $H/results/source.txt && grep -q "^guest-quiet helper (.*): SHA-256 [0-9a-f]\{64\}, SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
 name='step-failed'; setup_repo $name; old_results; run $name 3 "" STUB_STATUS=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = step-failed ] && clean && [ "$(cat $F/state)" = Stopped ]'
 name=checks-failed; setup_repo $name; old_results; run $name 3 "" STUB_CHECKS=fail
@@ -222,7 +293,47 @@ expect '[ "$(cat $H/results/repeat/table.md)" = rep ] && [ "$(cat $H/results/tab
 name=dirty-full-refused; setup_repo $name; echo "// x" >> $H/harness/lib.js; run $name 2 ""
 expect '! vm_started && grep -q "needs committed sources" $W/$name.out'
 name=dirty-quick-allowed; setup_repo $name; echo "// x" >> $H/harness/lib.js; run $name 0 --quick
-expect 'grep -q "M harness/lib.js" $H/.quick-results/source.txt'
+expect 'grep -q "M browser-determinism/harness/lib.js" $H/.quick-results/source.txt'
+# the guest-quiet helper runs in the guest in every run: a full run needs it committed too
+name=dirty-guest-quiet-refused; setup_repo $name; echo "# x" >> $R/lib/guest-quiet.py; run $name 2 ""
+expect '! vm_started && grep -q "needs committed sources" $W/$name.out && grep -q "M lib/guest-quiet.py" $W/$name.out'
+# an output naming the host user, the host, its time zone or city, or a home directory is rejected, in a full and in a
+# quick run; the run's messages name the file and the pattern's number, never the text matched
+for n in 1 2 3 4 5 6 7; do
+  name=leak-pattern-$n; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=$n
+  expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && ! grep -qiE "simuser|sim-host|/Users/x|/home/x|sim.city|sim_area" $W/$name.out'
+done
+expect 'grep -q "^leak: versions.txt holds pattern 3$" $W/leak-pattern-3.out && grep -q "^leak: examples/a/dom.html holds pattern 4$" $W/leak-pattern-4.out'
+# the zone name and its city both hit versions.txt: one line
+expect '[ "$(grep -c "^leak: " $W/leak-pattern-5.out)" = 1 ] && grep -q "^leak: versions.txt holds pattern 5$" $W/leak-pattern-5.out && grep -q "^leak: examples.html holds pattern 5$" $W/leak-pattern-7.out'
+# a text file that holds a NUL is still searched: grep -I would take it for binary and skip it
+name=leak-in-a-file-with-a-nul; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=9
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && grep -q "^leak: runs.jsonl holds pattern 1$" $W/$name.out'
+# the same after a byte that is not valid UTF-8, under a UTF-8 locale: a search by characters would find no match
+name=leak-after-an-invalid-utf8-byte; setup_repo $name; old_results; run $name 3 "" STUB_LEAK=11 LC_ALL=en_US.UTF-8
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak ] && grep -q "^leak: runs.jsonl holds pattern 1$" $W/$name.out'
+# a PNG image whose bytes spell a pattern is not searched: the screenshots' compressed pixels could by chance
+name=png-image-not-searched; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=10
+expect '[ "$(cat $H/results/table.md)" = new ] && [ -e $H/results/examples/a/g1.png ]'
+# versions.txt from the real vm/measure.sh in a VM whose zone is the host's (a fake zone with a place), and run.sh's
+# line on the guest's zone: the UTC offset and "same", never the zone's name or its city, so the run is accepted
+name=zone-offset-only; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=8
+expect '[ "$(cat $H/results/table.md)" = new ] && grep -q "^cpus: 4 " $H/results/versions.txt && ! grep -qiE "sim.area|sim.city" $H/results/versions.txt && grep -qx "guest UTC offset: +0100; guest time zone against the host.s: same (every browser context sets UTC)" $H/results/versions.txt'
+# a guest in another zone: "different", and its name is not written either
+name=zone-differs; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=8 STUB_GUEST_ZONE=Fake_Land/Fake_Town
+expect '[ "$(cat $H/results/table.md)" = new ] && ! grep -qiE "fake.land|fake.town" $H/results/versions.txt && grep -q "guest time zone against the host.s: different " $H/results/versions.txt'
+# a guest zone that cannot be read: "not read", nothing else
+name=zone-guest-not-read; setup_repo $name; old_results; run $name 0 "" STUB_GUEST_TZ=fail
+expect 'grep -qx "guest UTC offset: not read; guest time zone against the host.s: not read (every browser context sets UTC)" $H/results/versions.txt'
+name=zone-without-a-place; setup_repo $name; old_results; run $name 0 "" STUB_LEAK=8 STUB_ZONE=Etc/UTC
+expect '[ "$(cat $H/results/table.md)" = new ] && grep -q "^cpus: 4 " $H/results/versions.txt && grep -q "against the host.s: same " $H/results/versions.txt'
+name=zone-unreadable; setup_repo $name; old_results; run $name 3 "" STUB_ZONE=none
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak-check-failed ] && grep -q "pattern 5 could not be read" $W/$name.out'
+name=leak-in-a-quick-run; setup_repo $name; run $name 3 --quick STUB_LEAK=2
+expect '[ ! -e $H/.quick-results ] && [ "$(rejected)" = leak ] && grep -q "^leak: versions.txt holds pattern 2$" $W/$name.out'
+# a pattern that cannot be read: the check did not run, and the run is rejected
+name=leak-check-failed; setup_repo $name; old_results; run $name 3 "" STUB_NONAME=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = leak-check-failed ] && grep -q "pattern 2 could not be read" $W/$name.out'
 name=low-battery; setup_repo $name; run $name 4 --quick STUB_SOURCE="Battery Power" STUB_PCT=40%
 expect '! vm_started'
 name=full-on-battery; setup_repo $name; run $name 4 "" STUB_SOURCE="Battery Power" STUB_PCT=90%
@@ -273,7 +384,7 @@ for v in RUNS MODES CONC; do
   if [ "$got" = 2 ] && grep -q "a full run takes no $v" "$W/$name.out"; then echo "ok: $name exit 2"; else echo "FAILED: $name exit $got, wanted 2"; fails=$((fails+1)); fi
 done
 # sources: a file git ignores is neither hashed nor sent, so it does not block a repeat; a committed change to run.sh does
-name=repeat-ignores-ignored-file; setup_repo $name; run full-first-$name 0 ""; echo x > $H/harness/scratch.tmp; echo harness/scratch.tmp >> $H/.git/info/exclude; rm -f $F/sync.tar; run $name 0 --repeat
+name=repeat-ignores-ignored-file; setup_repo $name; run full-first-$name 0 ""; echo x > $H/harness/scratch.tmp; echo browser-determinism/harness/scratch.tmp >> $R/.git/info/exclude; rm -f $F/sync.tar; run $name 0 --repeat
 expect '[ "$(cat $H/results/repeat/table.md)" = new ] && l=$(tar -tf $F/sync.tar) && grep -q "harness/lib.js" <<<"$l" && ! grep -q scratch.tmp <<<"$l"'
 name=repeat-run-sh-changed; setup_repo $name; run full-first-$name 0 ""; echo "# x" >> $H/run.sh; (cd $H && git -c user.name=t -c user.email=t@t commit -qam y); rm -f $F/calls; run $name 2 --repeat
 expect 'grep -q "sources differ" $W/$name.out && ! vm_started'
@@ -302,4 +413,27 @@ done
 name=measure-accepts-same-recordings; measure_from; got=$?
 if [ "$got" = 2 ] && grep -q "recordings: the first run's" "$W/$name.out" && grep -q "runs inside the VM" "$W/$name.out"; then echo "ok: $name"; else echo "FAILED: $name exit $got"; tail -3 "$W/$name.out"; fails=$((fails+1)); fi
 expect '[ "$(cat $M/bd/res/marker)" = keep ]'
+# guest-quiet (../lib/guest-quiet.sh), against the guest stand-ins of ../lib/guest-quiet-standins in $F/guest. An
+# unchanged guest: its units masked before provisioning, its state taken before vm/measure.sh and compared after it, the
+# verdict in host-power.txt. line_of PATTERN: the first line of the stand-in limactl's calls that holds it.
+line_of() { awk -v p="$1" 'index($0, p) { print NR; exit }' $F/calls; }
+name=guest-quiet-masked-then-compared; setup_repo $name; old_results; run $name 0 ""
+expect 'grep -q "^systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service$" $F/guest/standin/calls && grep -q "^guest package state from the measurement.s start to its end (.*): unchanged$" $H/results/host-power.txt'
+expect 'q=$(line_of " - quiet") p=$(line_of provision.sh) s=$(line_of " - start ") m=$(line_of measure.sh) e=$(line_of " - end ") && [ "$q" -lt "$p" ] && [ "$p" -lt "$s" ] && [ "$s" -lt "$m" ] && [ "$m" -lt "$e" ]'
+# a repeat: the state is taken before the first run's recordings are copied in, and compared after the measure step
+name=guest-quiet-repeat; setup_repo $name; run full-first-$name 0 ""; rm -f $F/calls; run $name 0 --repeat
+expect 's=$(line_of " - start ") c=$(line_of "\"\$HOME/bd/first\"") m=$(line_of measure.sh) e=$(line_of " - end ") && [ "$s" -lt "$c" ] && [ "$c" -lt "$m" ] && [ "$m" -lt "$e" ] && grep -q ": unchanged$" $H/results/repeat/host-power.txt'
+# the guest's packages change under the measurement: a full run is rejected, the reason printed and recorded
+name=guest-changed-full; setup_repo $name; old_results; run $name 3 "" STUB_DURING=gq-dpkg
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = guest-changed ] && grep -qx packages_changed $W/$name.out && grep -q "^guest package state .*: changed or not read: packages_changed$" $H/.rejected/*/host-power.txt'
+# an unattended upgrade under a quick run: rejected too
+name=guest-changed-quick; setup_repo $name; run $name 3 --quick STUB_DURING=gq-unattended
+expect '[ ! -e $H/.quick-results ] && [ "$(rejected)" = guest-changed ] && grep -qx "apt_log_changed /var/log/unattended-upgrades/unattended-upgrades.log" $W/$name.out'
+# an apt job that ran under a repeat (the kind of change that voided the first repeat): the repeat is rejected
+name=guest-changed-repeat; setup_repo $name; run full-first-$name 0 ""; run $name 3 --repeat STUB_DURING=gq-invocation
+expect '[ ! -e $H/results/repeat ] && [ "$(rejected)" = guest-changed ] && grep -q "^apt_job_ran " $W/$name.out'
+# the units cannot be masked: the guest is neither provisioned nor measured, and the run is rejected as not quiet (and
+# copy-failed, as after any step that fails before vm/measure.sh: there is no output in the VM to copy)
+name=guest-not-quiet; setup_repo $name; old_results; run $name 3 "" GQ_STANDIN_MASK_FAILS=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = guest-not-quiet+copy-failed ] && [ -z "$(line_of measure.sh)" ] && [ -z "$(line_of provision.sh)" ] && grep -qx "not_masked apt-daily.timer" $W/$name.out && grep -q "not compared, the measurement did not start" $H/.rejected/*/host-power.txt'
 echo "failures: $fails"; exit $((fails > 0))

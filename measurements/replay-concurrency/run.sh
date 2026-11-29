@@ -14,15 +14,18 @@
 # Exit status: the bench's (0, or 1 when a check of vm/analysis.py failed);
 # 2 refused before the VM is touched (a stray test variable, a full run off
 # mains power, with uncommitted changes, or whose first census of the host's
-# virtual machines failed; any run whose limactl list failed); 3 the host
-# slept during the run; 4 the bench passed the time limit; 5 the code in the
+# virtual machines failed; any run whose limactl list failed); 11 the guest
+# was not quiet as the bench was to start (its package jobs not masked, an apt
+# or dpkg job running or unfinished), so nothing was run; 3 the host
+# slept during the run; 12 the guest's package state changed during the bench
+# or could not be read (../lib/guest-quiet.sh); 4 the bench passed the time limit; 5 the code in the
 # VM is not the code hashed on the host, before or after the bench; 8 the
 # output could not be copied out of the VM; 7 the bench did not finish (an
 # exit status other than 0 or 1, or no summary.json); 6 the output names the
 # local user or the host's time zone; 9 (a full run only) the census found a virtual machine new since
 # the start, the other virtual machines over its CPU limit, or a census sample
 # that failed. When more than one applies, the first in that order is given.
-# With 3 to 9 the output is kept in results*.incoming/, not results*/.
+# With 3 to 9 and 12 the output is kept in results*.incoming/, not results*/.
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 HERE=$(dirname "$SELF")
@@ -83,15 +86,19 @@ fi
 # and one SHA-256 over every tracked file of this directory outside results/
 # and README.md. Only those files are copied in: the README describes the
 # method and is not run. The census helper runs on the host and judges the
-# host, not the bench, so it is not in the hash; host.txt records its own.
+# host, not the bench, so it is not in the hash; host.txt records its own. The
+# guest-quiet helper below runs in the guest in every run but lives in ../lib:
+# a full run needs it committed too, and host.txt records its two hashes.
 CENSUS=$HERE/../lib/vm-census.sh
+# shellcheck source=../lib/guest-quiet.sh
+. "$HERE/../lib/guest-quiet.sh"
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 SRC_COMMIT=$(git -C "$HERE" rev-parse HEAD)
-SRC_DIRTY=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh | wc -l | tr -d ' ')
+SRC_DIRTY=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py | wc -l | tr -d ' ')
 SRC_HASH=$(tracked | (cd "$HERE" && xargs -0 shasum -a 256) | shasum -a 256 | cut -d' ' -f1)
 if [ -z "$QUICK" ] && [ "$SRC_DIRTY" != 0 ]; then
-  echo "refusing to run: a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh:" >&2
-  git -C "$HERE" status --short -- . ../lib/vm-census.sh >&2
+  echo "refusing to run: a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py:" >&2
+  git -C "$HERE" status --short -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py >&2
   exit 2
 fi
 
@@ -139,6 +146,8 @@ if ! grep -qx -- "$VM" <<<"$LIMA_VMS"; then
 fi
 if [ -n "$FAKE" ]; then
   in_vm() { HOME="$FAKE" bash -c "$1"; }
+  # test/exits.sh's guest is ../lib/guest-quiet-standins on its PATH: no sudo.
+  as_root_in_vm() { "$@"; }
   DEST="$FAKE/$(basename "$DEST")"
 else
   if [ "$(limactl list --format '{{.Status}}' "$VM")" != Running ]; then
@@ -146,6 +155,7 @@ else
   fi
   trap 'rm -f "$CENSUS_SAMPLES"; limactl stop "$VM" >/dev/null 2>&1 || true' EXIT
   in_vm() { limactl shell --workdir=/ "$VM" bash -c "$1"; }
+  as_root_in_vm() { limactl shell --workdir=/ "$VM" sudo -n "$@"; }
 fi
 
 # Lima's machines: those named mf-* with their state, and only a count of the
@@ -172,6 +182,17 @@ if [ "$GUEST_BEFORE" != "$SRC_HASH" ]; then
   exit 5
 fi
 [ -n "$FAKE" ] || in_vm 'bash ~/rc/code/vm/provision.sh'
+# vm/provision.sh masked Ubuntu's automatic package jobs. The guest's package
+# state is taken now and compared once the bench has ended: dpkg's status, the
+# apt, dpkg and unattended-upgrades logs, apt's periodic stamps and the apt
+# services' runs (../lib/README.md, "guest-quiet"). bench.py's own check
+# compares only dpkg's status, and only from its first run to its last.
+GQ_ID=replay-concurrency-$$
+if ! gq_out=$(gq_run start "$GQ_ID" -- as_root_in_vm); then
+  echo "the guest is not quiet as the bench is to start, so nothing was run:" >&2
+  printf '%s\n' "$gq_out" >&2
+  exit 11
+fi
 
 # The bench runs detached inside the VM and the host only polls for its exit
 # status, so a dropped SSH session (the host sleeping, for one) does not end
@@ -200,6 +221,7 @@ until in_vm 'test -f ~/rc/out/exit-status' 2>/dev/null; do
 done
 in_vm "sed -n '$((shown + 1)),\$p' ~/rc/out/console.log" || true
 status=$(in_vm 'cat ~/rc/out/exit-status 2>/dev/null' || true)
+gq_reasons=$(gq_run end "$GQ_ID" -- as_root_in_vm) || true
 GUEST_AFTER=$(guest_hash || true)
 END=$(date '+%Y-%m-%d %H:%M:%S')
 census
@@ -228,11 +250,13 @@ fi
   echo "run start $START"
   echo "run end   $END"
   echo "source commit: $SRC_COMMIT"
-  echo "uncommitted changes under ${HERE##*/}/ and in ../lib/vm-census.sh at start: $SRC_DIRTY"
+  echo "uncommitted changes under ${HERE##*/}/ and in ../lib/vm-census.sh, ../lib/guest-quiet.sh and ../lib/guest-quiet.py at start: $SRC_DIRTY"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $SRC_HASH"
   echo "census helper ../lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
+  echo "guest-quiet helper ../lib/guest-quiet.sh and ../lib/guest-quiet.py (not in the source hash): $(gq_hashes)"
   echo "guest hash before the bench: $GUEST_BEFORE"
   echo "guest hash after the bench:  $GUEST_AFTER"
+  gq_record "$gq_reasons"
   echo "power at start:"; echo "$POWER_START"
   echo "power at end:"; batt || true
   echo "Lima machines at start:"; echo "$VMS_START"
@@ -252,6 +276,12 @@ fi
 if [ -n "$slept" ] || ! ((sleeplog_ok)); then
   echo "the host slept during the run, or pmset -g log could not be read; $KEPT" >&2
   exit 3
+fi
+# A quick run too: an upgrade under the bench makes its timings suspect.
+if [ -n "$gq_reasons" ]; then
+  echo "the guest's package state changed during the bench or could not be read; the run's timings are not valid; $KEPT:" >&2
+  printf '%s\n' "$gq_reasons" >&2
+  exit 12
 fi
 if [ -n "$timed_out" ]; then
   echo "the bench did not finish within ${LIMIT_S}s and was stopped; $KEPT" >&2

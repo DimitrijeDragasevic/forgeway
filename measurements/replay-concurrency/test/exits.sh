@@ -21,6 +21,10 @@
 #   exit 4  the bench past the time limit, its processes gone (control: within the limit -> 0)
 #   exit 3  the limit passed and the host also slept
 #   exit 5  the code in the VM changed by the bench
+#   exit 11 a guest whose package jobs are not masked: no bench runs (control:
+#           the guest read before the bench and after it, unchanged -> 0)
+#   exit 12 the guest's packages changed under the bench, in a full run and,
+#           by an unattended upgrade, in a quick one
 #   exit 8  the output cannot be copied out of the VM
 #   exit 7  the bench crashed: another exit status, or exit 1 without
 #           summary.json; earlier results stay (control: exit 1 with
@@ -40,7 +44,7 @@
 #           names the user
 #   143     run.sh sent SIGTERM while a census sample is in progress: no
 #           process of the sample outlives run.sh, and its samples file is gone
-# Every rejection (3 to 9) leaves the output in staging, not in the results
+# Every rejection (3 to 9 and 12) leaves the output in staging, not in the results
 # directory, and no run leaves its census samples behind. The accepted full
 # run's host.txt names the commit and the hash.
 # A bench that finishes writes summary.json last, as bench.py does ($done).
@@ -118,12 +122,23 @@ CPU_LIMIT=$(bash "$here/../lib/vm-census.sh" limit)
 : > "$tmp/limactl.log"
 printf "Now drawing from 'AC Power'\n" > "$tmp/ac"
 printf "Now drawing from 'Battery Power'\n" > "$tmp/battery"
-export PATH="$tmp/bin:$PATH" RC_AWAKE=1
+# Each arm's guest, for guest-quiet (run.sh runs it on the host here): its files under $tmp/vm-ARM/guest, read by
+# the stand-ins for systemctl, journalctl and dpkg first on PATH. Its units start masked, as vm/provision.sh leaves
+# them, unless the arm sets UNPROVISIONED.
+STANDINS="$repo/lib/guest-quiet-standins"
+export PATH="$STANDINS:$tmp/bin:$PATH" RC_AWAKE=1
 failed=0
 done="echo {} > ~/rc/out/summary.json"
 
 expect() { # name, wanted exit, got exit, extra condition (0 = holds)
   if [ "$3" = "$2" ] && [ "$4" = 0 ]; then echo "ok   $1 (exit $3)"; else echo "FAIL $1: exit $3, wanted $2, condition $4"; failed=1; fi
+}
+# make_guest DIR: an arm's guest-quiet guest, once; its units masked unless UNPROVISIONED is set.
+make_guest() {
+  [ ! -e "$1" ] || return 0
+  MF_GUEST_QUIET_ROOT="$1" python3 -I "$STANDINS/standin.py" make-guest
+  [ -n "${UNPROVISIONED:-}" ] || MF_GUEST_QUIET_ROOT="$1" GQ_STANDIN_EVENTS=/dev/null \
+    "$STANDINS/systemctl" mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
 }
 # run ARM BENCH [run.sh args]: run.sh against a fresh fake VM home $tmp/vm-ARM.
 # LIMIT, PMSET_LOG and BATT may be set by the caller.
@@ -131,7 +146,8 @@ run() {
   local arm=$1 bench=$2; shift 2
   mkdir -p "$tmp/vm-$arm"
   [ -e "$tmp/pmset-$arm" ] || : > "$tmp/pmset-$arm"
-  RC_TEST_VM="$tmp/vm-$arm" RC_TEST_BENCH="$bench" RC_TEST_PMSET_LOG="$tmp/pmset-$arm" \
+  make_guest "$tmp/vm-$arm/guest"
+  MF_GUEST_QUIET_ROOT="$tmp/vm-$arm/guest" RC_TEST_VM="$tmp/vm-$arm" RC_TEST_BENCH="$bench" RC_TEST_PMSET_LOG="$tmp/pmset-$arm" \
     RC_TEST_PMSET_BATT="${BATT:-$tmp/ac}" RC_TEST_LIMIT_S="${LIMIT:-3600}" RC_TEST_POLL_S=1 \
     "$slice/run.sh" "$@" > "$tmp/out-$arm" 2>&1
 }
@@ -177,9 +193,10 @@ s=$?
 host="$tmp/vm-clean/results/host.txt"
 hash=$(sed -n 's/^source hash .*: //p' "$host")
 grep -q "^source commit: $(git -C "$repo" rev-parse HEAD)$" "$host" &&
-  grep -q "^uncommitted changes under slice/ and in ../lib/vm-census.sh at start: 0$" "$host" &&
+  grep -q "^uncommitted changes under slice/ and in ../lib/vm-census.sh, ../lib/guest-quiet.sh and ../lib/guest-quiet.py at start: 0$" "$host" &&
   [ ${#hash} = 64 ] && grep -q "^guest hash before the bench: $hash$" "$host" &&
   grep -q "^guest hash after the bench:  $hash$" "$host" &&
+  grep -q "^guest package state from the measurement's start to its end (.*): unchanged$" "$host" &&
   grep -q "fake bench" "$tmp/vm-clean/results/console.log" && [ ! -e "$tmp/vm-clean/results.incoming" ]
 expect "control: committed full run on mains power accepted, commit and hash recorded" 0 "$s" $?
 
@@ -212,6 +229,34 @@ run tamper "echo x >> ~/rc/code/vm/analysis.py; $done" --quick
 s=$?
 staged_only "$tmp/vm-tamper" && grep -q "changed during the bench" "$tmp/out-tamper"
 expect "code in the VM changed during the bench rejected" 5 "$s" $?
+
+# exit 11 and 12: guest-quiet (../lib/guest-quiet.sh). The guest is read before the bench starts and again after it
+# ends (control: the order arm); a guest whose units are not masked runs no bench; a package change under the bench
+# rejects a full run and a quick one.
+events="$tmp/order-events"
+GQ_STANDIN_EVENTS="$events" run order "echo bench >> $events; $done" --quick
+s=$?
+first_bench=$(grep -n '^bench$' "$events" | cut -d: -f1)
+[ -n "$first_bench" ] && [ "$first_bench" -gt 1 ] && [ "$(wc -l < "$events")" -gt "$first_bench" ] &&
+  grep -q "^guest package state from the measurement's start to its end (.*): unchanged$" \
+    "$tmp/vm-order/results-quick/host.txt"
+expect "control: the guest's package state taken before the bench and compared after it, unchanged" 0 "$s" $?
+UNPROVISIONED=1 run unmasked "echo bench > ~/bench-ran; $done" --quick
+s=$?
+grep -q "the guest is not quiet as the bench is to start, so nothing was run:" "$tmp/out-unmasked" &&
+  grep -qx "not_masked apt-daily.timer" "$tmp/out-unmasked" && [ ! -e "$tmp/vm-unmasked/bench-ran" ] &&
+  [ ! -e "$tmp/vm-unmasked/results-quick" ] && [ ! -e "$tmp/vm-unmasked/results-quick.incoming" ]
+expect "guest with its package jobs not masked runs no bench" 11 "$s" $?
+run upgraded "python3 -I $STANDINS/standin.py change dpkg; echo fake bench; $done"
+s=$?
+staged_only_full "$tmp/vm-upgraded" && grep -qx "packages_changed" "$tmp/out-upgraded" &&
+  grep -q "^guest package state .*: changed or not read: packages_changed$" "$tmp/vm-upgraded/results.incoming/host.txt"
+expect "full run whose guest packages changed under the bench rejected, output only in staging" 12 "$s" $?
+run upgraded-quick "python3 -I $STANDINS/standin.py change unattended; echo fake bench; $done" --quick
+s=$?
+staged_only "$tmp/vm-upgraded-quick" &&
+  grep -qx "apt_log_changed /var/log/unattended-upgrades/unattended-upgrades.log" "$tmp/out-upgraded-quick"
+expect "quick run whose guest ran an unattended upgrade under the bench rejected" 12 "$s" $?
 
 # exit 8: a file in the output that the copy out of the VM cannot read
 run uncopied "$done; echo x > ~/rc/out/locked; chmod 000 ~/rc/out/locked" --quick
@@ -362,7 +407,8 @@ host="$tmp/vm-census-idle/results/host.txt"
 grep -q "^  census verdict: pass$" "$host" && grep -q "^  at the start: other VM 1 started " "$host" &&
   ! names_pid "$host" && ! grep -q "$tmp" "$host" &&
   grep -q "^census helper ../lib/vm-census.sh (not in the source hash): SHA-256 [0-9a-f]\{64\}$" "$host" &&
-  grep -q "; other VM 1 [0-9.]* core 75 MiB" "$host" && ! grep -q " 300 MiB" "$host"
+  grep -q "; other VM 1 [0-9.]* core 75 MiB" "$host" && ! grep -q " 300 MiB" "$host" &&
+  grep -q "^guest-quiet helper ../lib/guest-quiet.sh and ../lib/guest-quiet.py (not in the source hash): SHA-256 [0-9a-f]\{64\}, SHA-256 [0-9a-f]\{64\}$" "$host"
 expect "control: a full run beside an idle virtual machine accepted, reported anonymously, its memory its footprint" 0 "$s" $?
 # The same machine busy
 : > "$tmp/vms"; other_vm 3
@@ -474,7 +520,8 @@ expect "run whose limactl list fails refused before the VM, no machine created" 
 # once one is under way.
 : > "$tmp/slow-pids"
 mkdir -p "$tmp/vm-signalled"; : > "$tmp/pmset-signalled"
-RC_TEST_VM="$tmp/vm-signalled" RC_TEST_BENCH="touch $tmp/psslow; $done" RC_TEST_PMSET_LOG="$tmp/pmset-signalled" \
+make_guest "$tmp/vm-signalled/guest"
+MF_GUEST_QUIET_ROOT="$tmp/vm-signalled/guest" RC_TEST_VM="$tmp/vm-signalled" RC_TEST_BENCH="touch $tmp/psslow; $done" RC_TEST_PMSET_LOG="$tmp/pmset-signalled" \
   RC_TEST_PMSET_BATT="$tmp/ac" RC_TEST_LIMIT_S=3600 RC_TEST_POLL_S=1 \
   "$slice/run.sh" --quick > "$tmp/out-signalled" 2>&1 &
 rp=$!

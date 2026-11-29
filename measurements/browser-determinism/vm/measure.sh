@@ -59,7 +59,7 @@ node harness/recordings.js --hash "$RES/har" > "$RES/har-hash.json"
 {
   echo "date: $(date -u +%FT%TZ)"
   echo "uname: $(uname -srm)"; echo "os: $(. /etc/os-release; echo "$PRETTY_NAME")"
-  echo "cpus: $(nproc)  memory_mb: $(free -m | awk '/Mem:/{print $2}')  system timezone: $(cat /etc/timezone 2>/dev/null || date +%Z) (every browser context sets UTC)"
+  echo "cpus: $(nproc)  memory_mb: $(free -m | awk '/Mem:/{print $2}')"  # the time zone: run.sh, without its name
   echo "node: $(node -v)"
   echo "playwright: $(node -p "require('playwright/package.json').version")"
   echo "pngjs: $(node -p "require('pngjs/package.json').version")"

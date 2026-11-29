@@ -48,6 +48,7 @@ python3 -I tests/test_stage_cd.py   # stages C and D: every acceptance rule, bot
 python3 -I tests/test_stage_b.py    # stage B's checks, cleanup and faults (below)
 python3 -I tests/test_appdata.py    # the check before the route opens (below)
 python3 -I tests/test_aptquiet.py   # Ubuntu's own upgrades masked, and the guest's state (below)
+python3 -I tests/test_limactl_flags.py  # every flag passed to limactl exists in this host's limactl (Fault tests)
 ./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
 ./refresh-sample-names.sh .runs/ID  # rewrites sample/profile/leak-names.txt from a run of the sample (below)
 ```
@@ -74,8 +75,10 @@ reach the terminal: lines from the VM pass through the vocabulary filter
 `vocabulary.txt`.
 
 `run.sh` keeps the Mac awake with `caffeinate -i` and refuses to start on battery or,
-for a full run, with uncommitted changes in this directory (untracked files
-included; for stage B also in the census helper `../lib/vm-census.sh`). It starts the VM if it is stopped, stops it again at the end, and samples
+for a full run, with uncommitted changes in this directory or in the shared
+guest-quiet helper `../lib/guest-quiet.sh` and `../lib/guest-quiet.py`, which every
+stage runs (untracked files included; for stage B also in the census helper
+`../lib/vm-census.sh`). It starts the VM if it is stopped, stops it again at the end, and samples
 `limactl list` and the power source every 30 s. On an interrupt (INT or TERM) it
 stops the stage's unit in the VM, then removes every copy of the subject's data from
 the VM, then ends the sampler with the sample or sleep it is in (it runs in a process
@@ -201,10 +204,36 @@ closed and `net.sh check` has passed. Every open names its run (`net.sh open run
 [install NAME]`), and only that run's own folder may be there, holding nothing but the
 records of its earlier windows (`window-setup`, `window-setup-b`, `window-setup-neon`,
 `window-setup-cd`, each exactly `destinations.txt` and `lookups.txt`, plain files); any other run's folder,
-which a cleanup that failed can leave, refuses. Before each window `run.sh` closes a
-route it finds open (a run cut off in a window), so that the check runs, and scrubs the
-VM; that scrub (`mf.py scrub RUN`) keeps the run's own folder and removes every other,
-and the cleanup's scrub, which names no run, removes them all. Every scrub also removes
+which a cleanup that failed can leave, refuses. Before anything else of each window,
+and before every scrub, `run.sh` loads the guard: it reads `net.sh state` and closes a
+route it finds open (a run cut off in a window, or a VM just made, which no guard has
+closed yet). The order before a window is that load, `net.sh data`, the scrub, the load
+again and `net.sh open`, so anything that fails after the first load leaves the guard
+loaded.
+The guard's rule set names `mfapp` and `postgres`, which `nft` refuses while either
+user is missing, so `net.sh close` first makes whichever is missing: `mfapp` as
+`setup.sh` does, and `postgres` as postgresql-common's postinst does (Ubuntu 26.04's
+290ubuntu1: `adduser --system --quiet --home /var/lib/postgresql --no-create-home
+--shell /bin/bash --group --gecos "PostgreSQL administrator" postgres`, which the
+postinst skips when the user exists). A VM just made, and one whose setup stopped
+between the two, is then closed like any other. The data disk Lima keeps when a VM is
+deleted is used again by the next VM, which mounts it on `/data` only in its
+setup, with the route open; so before every scrub, once the guard is loaded, `run.sh`
+runs `net.sh data`, and `net.sh open` does the same before its checks: the disk
+labelled `mfdata`, when there is one, is mounted on `/data` with the route closed, and
+the scrub and `appdata.py` see what it holds. `net.sh data` itself refuses unless the
+guard's table is loaded and its hash is the one `net.sh close` wrote to
+`/var/lib/mf/guard.sha256` (the first close makes that folder, and a close that cannot
+write the hash fails), so the disk is never mounted on an open route, whatever its
+caller ran first. A disk that cannot be found or mounted
+stops the run before the scrub, with the guard loaded, as a state that cannot be read
+or is neither closed nor open does, and as a close that fails does; that scrub
+(`mf.py scrub RUN`) keeps the run's own folder and removes every other, and the
+cleanup's scrub, which names no run, removes them all. The cleanup also loads the
+guard and runs `net.sh data` before its scrub (a run stopped before its first scrub has
+not mounted a kept disk); either failing is stated as an unfinished cleanup step
+(exit 3), and the scrub runs anyway. A guard that cannot be loaded after the cleanup's
+own close of the route has failed is that failure, stated once. Every scrub also removes
 each install under `/data/app` that does not match its manifest, one without a manifest
 included, and keeps one that matches; it touches nothing else there, and prints only
 counts (`scrub installs: checked N, removed with no manifest N, removed as changed N,
@@ -299,6 +328,16 @@ read). `host.txt` states the result in one line. No postmaster is expected at th
 start: `guest/setup.sh` leaves the system's PostgreSQL service disabled with no
 cluster, and each stage starts and stops its databases itself. An upgrade that
 restarted one of those would change dpkg's status, which `packages_changed` catches.
+
+Beside that guard, every stage takes the shared helper's snapshot
+(`../lib/guest-quiet.sh`, described in [`../lib/README.md`](../lib/README.md)) right
+after the guard's first read, and compares it right after the stage ends: dpkg's
+status, apt's, dpkg's and unattended-upgrades' logs, apt's periodic stamps and the runs
+of `apt-daily.service` and `apt-daily-upgrade.service`. A guest that is not quiet at the
+start (a unit not masked, a package job running) runs no stage. A state that changed or
+could not be read rejects the run, quick or full, as `guest_package_state_changed`.
+`host.txt` says whether the guest's packages changed, in words of the vocabulary; the
+helper's record line with its reasons is `guest-quiet.txt` in the run's private folder.
 
 Stage B's microVMs need neither: their root filesystem is a copy of the VM's, but
 their first process is `/sbin/mf-fc-boot`, which runs `fc-init.sh` from the
@@ -851,16 +890,20 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
   start and end, a hash over this directory's tracked files except `results/` and
   this README, one over the profile's files, power at both ends, the host's 1, 5 and
   15 minute load averages at both ends (`sysctl vm.loadavg`, or `unreadable`), sleep entries, and
-  the machine samples (this slice's machines by name, others as a count); for stages
+  the machine samples (this slice's machines by name, others as a count), whether the
+  guest changed from the stage's start to its end ([Ubuntu's own
+  upgrades](#ubuntus-own-upgrades)); for stages
   C and D also the stage and hashes over slice 3's tools and slice 4's harness as
-  copied into the VM; for stage B also the census helper's SHA-256 and its report on
-  the host's virtual machines;
+  copied into the VM; the guest-quiet helper's two SHA-256s ("shared helper for the
+  guest packages", `../lib/guest-quiet.sh` and `../lib/guest-quiet.py`, counted in the
+  uncommitted-file counts); for stage B also the census helper's SHA-256 and its
+  report on the host's virtual machines;
 - `net-*.txt` and `route-windows.txt`;
 - `leak-check.txt`.
 
 The hashes in them cover: the dump file's bytes (`samples.jsonl`), this directory's
 tracked files except `results/` and this README, the profile's files, for stages
-C and D the other slices' tools, and for stage B the census helper (`host.txt`). Nothing else is hashed into the results.
+C and D the other slices' tools, the guest-quiet helper, and for stage B the census helper (`host.txt`). Nothing else is hashed into the results.
 
 Every word in them must be in `vocabulary.txt`. `vocab-check.sh files` checks that
 for every run. It reports counts only, and each offending place as file, line and
@@ -869,6 +912,8 @@ the word's length.
 ### Stage A, real profile
 
 One full run, at commit 4dd3a35, on 2026-11-25 from 19:34 to 20:17 host local time.
+It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
+package logs from it were not read afterwards, so there is no evidence either way.
 The host was on mains power throughout, with no sleep entries, and no other
 machine ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 232 checks pass. Figures are medians, with the
 minimum to maximum and the number of repetitions; `results/real/full/summary.md`
@@ -913,6 +958,8 @@ destinations.
 ### Stage C, real profile
 
 One full run, at commit 8ff80af, on 2026-11-26 from 08:32 to 09:23 host local time.
+It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
+package logs from it were not read afterwards, so there is no evidence either way.
 The host was on mains power throughout, with no sleep entries, and no other machine
 ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 444 checks pass. Figures are medians, with the minimum to
 maximum and the number of samples; `results/real/stage-c/full/summary.md` has every
@@ -965,6 +1012,8 @@ each time 14 probes were blocked, 2 found no route, and none got through.
 ### Stage D, real profile
 
 One full run, at commit 811ef2c, on 2026-11-26 from 09:33 to 11:53 host local time.
+It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
+package logs from it were not read afterwards, so there is no evidence either way.
 The host was on mains power throughout, with no sleep entries, and no other machine
 ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 60 checks pass. `results/real/stage-d/full/summary.md` has
 every table.
@@ -1302,10 +1351,17 @@ private list was filled.
     while printing leaves a failed line and the run goes on, such a sample between
     two good ones rejects a full run (`census_failed`), no sample is taken without a
     census file, and a census file that cannot be written does not stop the run;
-  - the data disk: with a stand-in `limactl` that writes on after listing the disk
-    (so a reader that stopped at it would kill the listing with SIGPIPE), the disk
-    reads as listed, a missing disk as missing, and a failed listing apart from both,
-    for `run.sh` to refuse; and `tests/pipe-guard.sh` passes: no shell, Python or
+  - the data disk: `run.sh` reads `limactl disk list --json` (one JSON object per disk)
+    whole and takes each disk's name with `/usr/bin/jq`. With a stand-in `limactl` that,
+    as Lima 2.3, takes no flag but `--json` and writes on after listing the disk (so a
+    reader that stopped at it would kill the listing with SIGPIPE), the disk reads as
+    listed, a missing disk and an empty listing as missing, and a failed listing and one
+    that is not JSON apart from both, for `run.sh` to refuse;
+    `tests/test_limactl_flags.py` reads every `limactl` call in the slice's scripts and
+    requires each long flag it passes in the help of this host's `limactl` for that
+    command (it proves it reports `disk list --format`, and skips, saying why, when
+    `limactl` is absent), so a stand-in cannot answer a flag the real tool lacks; and
+    `tests/pipe-guard.sh` passes: no shell, Python or
     JavaScript file of the slice pipes into a reader that stops early (`grep -q`,
     `--quiet`, `--silent`, `-m`, `-l`, `-L`, or `head`), which under `pipefail` can fail
     a pipeline that found its answer. The guard first proves it flags the bad forms,
@@ -1523,7 +1579,17 @@ whatever the profile's name and the run id.
 `net.sh open` is run on a copy whose paths are moved into a scratch folder, with the
 machine's commands stubbed: it opens with nothing of a run left, and refuses with a
 run's private notes, its bulk folder or an empty run folder, either file beside the
-secrets, a database or application process, a running stage, or a dump. The watch is shown to count the processes in the
+secrets, a database or application process, a running stage, or a dump; it mounts a
+kept data disk that is not mounted before its checks, and refuses when that disk holds
+a dump or a run's private file, or cannot be found or mounted (`net.sh data` alone
+mounts it or fails). `net.sh state` reads closed only with the guard's table, and
+`net.sh close` on a guest without the users makes both, with the arguments of
+`setup.sh`'s `useradd` and the postinst's `adduser`, makes only `mfapp` where
+`postgres` exists, makes none where both do, and fails with no guard loaded when one
+cannot be made. `net.sh data` refuses to mount with no guard table, with a table but no
+hash, and with a table whose hash is not the one close wrote, and mounts after a
+close; a close on a guest with no `/var/lib/mf` makes it and writes the hash, and a
+close that cannot write the hash fails. The watch is shown to count the processes in the
 events it reads, to fail on an overflow and on a watch that could not start, and to
 close each events file. A small server shows that two runs of the session against the
 same address send the same bytes, cookies passed on included.
@@ -1565,7 +1631,22 @@ outside one. Its scenarios:
   the earlier install is removed before the install window opens and its manifest is
   recorded after the window's record is kept; only `profile.json` and the source are
   in the VM during the install window; a route found open is closed before the next
-  open; a scrub failing before the setup, stage B setup or Neon setup window stops the
+  open; every scrub, the cleanup's included, comes right after `net.sh data`, which
+  comes right after the guard is read loaded or loaded (the fake's guest fails
+  `net.sh data` while the route is open); a VM just made is closed before its first
+  mount, scrub and window and the run is accepted, a close there that cannot make the
+  users stops the run before the open and the setup, its first scrub failing stops
+  the run with the guard loaded, and its refused open stops the run before setup;
+  over a kept data disk (the fake's guest fails a scrub before a window while that
+  disk is unmounted), the disk is mounted after the close and before the first scrub,
+  and one holding a dump refuses the open with the route closed and no setup, one
+  holding nothing opens and the run is accepted, and one that cannot be mounted stops
+  the run with the guard loaded, before any scrub or open; a run stopped before its
+  first scrub has the cleanup load the guard and mount the kept disk before its scrub,
+  and a disk the cleanup cannot mount, or a guard only the cleanup cannot load (with
+  the close's command, no mount, and the scrub still run), is an unfinished cleanup
+  (exit 3); a
+  route state that fails or is unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
   run before the route opens and before that setup runs; and a refused open and a
   manifest that cannot be recorded each stop the run;
 - interrupted: a TERM while `run.sh` waits for the stage stops the stage's unit,
@@ -1592,7 +1673,8 @@ outside one. Its scenarios:
   and the VM stopped;
 - refused, one each: not on mains power, a bad profile name, a missing source or
   dump, no dump named, no `notes_dir`, an unknown fault, a fault with another profile,
-  a bad run name, uncommitted slice files, an uncommitted change to slice 4's harness
+  a bad run name, uncommitted slice files, an uncommitted change to `../lib/guest-quiet.py`,
+  an uncommitted change to slice 4's harness
   (stage D) or an untracked file in slice 3's sources (stage C), an existing private
   folder, `lima.yaml`
   unreadable, the boot provision not updated, the VM not starting, setup or install
@@ -1610,7 +1692,12 @@ outside one. Its scenarios:
   whether the guest changed; a failed mask (`apt_busy`) stops the run before any
   window opens, an upgrade running at the stage's start before the stage starts; a
   reboot, changed packages, a restarted postmaster and an unread state each reject
-  the run, a quick one included;
+  the run, a quick one included; against the shared helper's stand-in guest
+  (`../lib/guest-quiet-standins`), its snapshot is taken after the masking and before
+  the stage unit in stages A to D and compared after it, a guest whose units were not
+  masked runs no stage, and a package change under the stage (dpkg's status in a full
+  run of stage A, unattended-upgrades' log in a quick one, apt's history in stage C, an
+  apt job run in stage D) rejects the run (`guest_package_state_changed`);
 - the sample's names file: a run of the sample whose lists differ from it is
   rejected (`sample_names_changed`) and names the refresh command, and so is one
   whose file holds a line outside the four lists; a profile inside this directory
@@ -1713,7 +1800,9 @@ the way stage A runs, with these differences:
 - slice 1's code (`measurements/database-fork/guest`) is taken from the pinned commit
   `S1_COMMIT` in `run.sh` with `git archive`, and the run refuses when the hash over its
   files differs from `S1_SHA`. `run.sh` copies it to `/opt/mf/s1` in the VM, and
-  `host.txt` records the commit and the hash;
+  `host.txt` records the commit and the hash. The local tag `real-app-stage-b-slice1`
+  points at that commit so that a gc cannot prune it, and
+  `tests/test_stage_b.py` fails when no ref contains it;
 - `--servers`, for a quick run only, limits the run to the pairs of the listed server
   methods (`cold`, `criu`, `fc`, `fc_both`, separated by commas), so that a quick run
   can be split to stay short; `host.txt` records the list (`server methods:`). `run.sh`
@@ -3074,6 +3163,9 @@ stage A reading no host memory and keeping 8 GiB.
 
 ## Not covered
 
+- The shared helper's snapshot and comparison are proved offline only against its
+  stand-in guest; they run for real only in the VM. A change to the guest made by
+  something other than apt and dpkg (a snap refresh, for example) is not seen.
 - Stages C and D make their fresh copies by stage A's restore path, not by stage B's
   forks.
 - Stage C's replays answer the application's clock and random reads through the
