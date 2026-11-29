@@ -33,6 +33,9 @@ LIB = SLICE.parent / "lib"
 LIMIT_TEXT = subprocess.run(["bash", str(LIB / "vm-census.sh"), "limit"], check=True, capture_output=True,
                             text=True).stdout.strip()
 LIMIT = float(LIMIT_TEXT)
+# The guest's systemctl, journalctl and dpkg for guest-quiet (../lib/README.md), and the change an upgrade makes.
+sys.path.insert(0, str(LIB / "guest-quiet-standins"))
+import standin  # noqa: E402
 
 LIMACTL = r'''#!/usr/bin/env python3
 import os, subprocess, sys
@@ -259,6 +262,8 @@ else
 fi
 # a virtual machine that starts late in the measurement, idle: after the sampler stopped, so only the census at the
 # end can see it
+# an automatic upgrade in the guest during the measurement
+[[ -z ${SIM_PACKAGE_CHANGE:-} ]] || python3 -I "$SIM_GQ_STANDINS/standin.py" change "$SIM_PACKAGE_CHANGE"
 [[ -z ${SIM_NEW_VM:-} ]] || echo "702 $(/bin/date +%s) $(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f", time') 0 102400" >>"$MF_SIM/vms"
 if [[ -n ${SIM_HOST_SLEPT:-} ]]; then
   printf '%s Sleep               \tEntering Sleep state due to Idle Sleep\n' "$(/bin/date '+%Y-%m-%d %H:%M:%S %z')" \
@@ -304,6 +309,9 @@ class RunSim(unittest.TestCase):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         (self.sim / "clock").write_text("1700000000\n")
+        # The guest's / as guest-quiet reads it: dpkg's status, apt's logs, the units' states.
+        self.guest_root = self.sim / "guest-root"
+        standin.make_guest(self.guest_root)
         files = subprocess.run(["git", "ls-files", "-z", "--", ".", ":!results"], cwd=SLICE, check=True,
                                capture_output=True).stdout.decode().split("\0")
         for f in filter(None, files):
@@ -323,8 +331,10 @@ class RunSim(unittest.TestCase):
         (self.repo / "vm" / "__pycache__" / "stale.pyc").write_text("untracked\n")
 
     def env(self, **scenario):
-        env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
-               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C"} | self.locale
+        standins = self.root / "lib" / "guest-quiet-standins"
+        env = {"PATH": f"{standins}:{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
+               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": "C",
+               "MF_GUEST_QUIET_ROOT": str(self.guest_root), "SIM_GQ_STANDINS": str(standins)} | self.locale
         return env | {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
 
     def run_sh(self, *args, **scenario):
@@ -393,6 +403,48 @@ class RunSim(unittest.TestCase):
             if f.is_file():
                 self.assertNotIn("privatebox", f.read_text(), f)
         self.assertIn("kvm_boot: sim", (res / "versions.txt").read_text())
+        # the clock services' journal comes from this sim's journalctl, which guest-quiet's stand-in hands it to
+        self.assertEqual((res / "timesync-journal.txt").read_text(), "-- No entries --\n-- No entries --\n")
+        self.assertRegex((res / "versions.txt").read_text(), r"(?m)^guest package state from the measurement's start "
+                                                             r"to its end \(.*\): unchanged$")
+
+    # guest-quiet (../lib/README.md): the order of the VM commands run.sh sent, as the stand-in limactl logged them.
+    def vm_steps(self):
+        steps = []
+        for line in (self.sim / "calls").read_text().splitlines():
+            for step in ("python3 -I -B - quiet", "python3 -I -B - start", "vm/setup.sh", "vm/measure.sh", "python3 -I -B - end"):
+                if line.startswith("shell ") and step in line:
+                    steps.append(step.split()[-1])
+        return steps
+
+    def test_the_package_jobs_are_masked_before_setup_and_checked_around_the_measurement(self):
+        rc = self.run_sh()
+        self.assertEqual(rc, 0, self.out)
+        self.assertEqual(self.vm_steps(), ["quiet", "vm/setup.sh", "start", "vm/measure.sh", "end"])
+        self.assertIn("systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service",
+                      (self.guest_root / "standin" / "calls").read_text().splitlines())
+
+    def test_a_guest_whose_packages_changed_during_the_measurement_rejects_the_run(self):
+        # browser-determinism's repeat: an automatic upgrade changed 21 packages while it measured
+        for args in ((), ("--quick",)):
+            with self.subTest(args=args):
+                self.setUp()
+                rc = self.run_sh(*args, package_change="dpkg")
+                self.assertEqual(rc, 1, self.out)
+                self.assertIn("[run] the guest's package state changed during the measurement or could not be read; "
+                              "the run's timings are not valid:\npackages_changed\n", self.out)
+                self.assertFalse((self.repo / "quick-results").exists())
+                self.assertEqual(self.results(), ["earlier.txt"])
+                stage = Path(self.out.rsplit("output stays in ", 1)[1].split()[0])
+                self.assertIn(": changed or not read: packages_changed\n", (stage / "versions.txt").read_text())
+
+    def test_a_guest_whose_package_jobs_cannot_be_masked_is_not_measured(self):
+        self.locale = {"GQ_STANDIN_MASK_FAILS": "1"}
+        rc = self.run_sh()
+        self.assert_refused(rc, "the guest's automatic package jobs could not be masked, so nothing was measured:\n"
+                                "not_masked apt-daily.timer\n")
+        self.assertEqual(self.vm_steps(), ["quiet"])
+        self.assertEqual((self.sim / "vmstate").read_text(), "Stopped")
 
     def test_another_measurement_machine_at_the_start_refuses_the_run(self):
         rc = self.run_sh(other_running="start")
@@ -547,7 +599,7 @@ class RunSim(unittest.TestCase):
         (self.repo / "vm" / "new.sh").write_text("echo\n")
         rc = self.run_sh()
         self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under restore-network/ or in "
-                                "../lib/vm-census.sh:\n?? vm/new.sh")
+                                "../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py:\n?? vm/new.sh")
         self.assertFalse((self.sim / "vmstate").exists(), "the VM was created")
 
     def test_uncommitted_changes_to_the_census_helper_refuse_a_full_run(self):
@@ -596,6 +648,8 @@ class RunSim(unittest.TestCase):
         # the other VM's memory is its footprint (75 MiB), not its resident memory in ps (300 MiB)
         self.assertRegex(versions, r"; other VM 1 [0-9.]+ core 75 MiB\n")
         self.assertNotIn("memory unread", versions)
+        self.assertRegex(versions, r"guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py "
+                                   r"\(not in the source hash\): SHA-256 [0-9a-f]{64}, SHA-256 [0-9a-f]{64}\n")
         # the report names no process id, path or other machine, and the samples are not in the output
         self.assertNotRegex(versions, r"(?<![\w.:])(701|500)(?![\w.:])")  # the pids, not digits of a hash or figure
         for word in (str(self.tmp), "privatebox", "Virtualization.VirtualMachine.xpc"):

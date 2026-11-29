@@ -21,7 +21,18 @@
 #                   manifest_fail: recording the install's manifest fails
 #   FAKE_NET        close_fail: closing the route fails; open: the route check fails;
 #                   open_refused: net.sh open refuses (subject data found); left_open: the
-#                   route is open until the first close (a run cut off in a window)
+#                   route is open until the first close (a run cut off in a window);
+#                   state_fail: net.sh state fails; state_odd: it prints neither state
+#   FAKE_GUEST      fresh: a guest just made, as every VM limactl create makes is: the guard
+#                   never written, so net.sh state answers open until the first close, and
+#                   neither user its rule set names there, which close makes (net.sh users);
+#                   users_fail: the same, and making them fails, so close fails
+#   FAKE_DATA       a data disk an earlier VM left, which Lima kept, not yet mounted on
+#                   /data: kept: it holds a database dump; kept_empty: it holds nothing;
+#                   mount_fail: mounting it fails. net.sh data, net.sh open and setup.sh
+#                   mount it as theirs do; a scrub given a run (one before a window) while
+#                   it is unmounted fails (exit 98), since what it checks would not see it,
+#                   and net.sh open refuses while /data holds a dump (appdata.py's dumps)
 #   FAKE_BUSY       yes: an earlier stage unit is active
 #   FAKE_LEFT       run_folder: an earlier run's folder is in /var/lib/mf/run (its own
 #                   cleanup failed); as appdata.py does, net.sh open refuses while any run's
@@ -63,12 +74,17 @@
 #                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails;
 #                   window_scrub_fail: the first scrub of the run fails
 #   FAKE_SCRUB      fail: every scrub fails
-#   FAKE_DISK       none (default): limactl disk list lists no data disk; listed: it lists
-#                   each stage's data disk, waits, and writes more, so a reader that stopped
-#                   at the match would kill it with SIGPIPE; list_fail: the listing fails
+#   FAKE_DISK       none (default): limactl disk list --json lists no data disk; listed: it
+#                   lists each stage's data disk, waits, and writes more, so a reader that
+#                   stopped at the match would kill it with SIGPIPE; list_fail: the listing
+#                   fails. Any flag but --json fails, as with Lima 2.3
 #   FAKE_APT        guest/aptquiet.py: quiet_fail (quiet fails, apt_busy), busy_start (an
 #                   upgrade runs at the stage's start), or the guard after the stage:
 #                   rebooted, packages, postgres (the start's postmaster gone), unreadable
+#   FAKE_GQ         ../lib/guest-quiet.py, run for real against its stand-in guest:
+#                   unmasked (aptquiet.py quiet leaves the units unmasked), or a change
+#                   the stage makes to the guest (dpkg, history, unattended, stamp,
+#                   journal or invocation; ../lib/guest-quiet-standins/standin.py change)
 #
 # Left in FAKE/state for the test: profile-at-install and profile-at-stage, the profile
 # folder's entries when the install unit and the stage unit start.
@@ -102,12 +118,30 @@ if [[ ! -e $st/init ]]; then
   if [[ ${FAKE_LEFT:-} == run_folder ]]; then
     mkdir -p "$VMD/var/lib/mf/run/an-earlier-run"; echo "phase restore" > "$VMD/var/lib/mf/run/an-earlier-run/stdout"
   fi
+  [[ -z ${FAKE_GUEST:-} ]] || touch "$st/no-users" "$st/guard-unwritten"
+  if [[ -n ${FAKE_DATA:-} ]]; then
+    mkdir -p "$st/disk"; touch "$st/unmounted"
+    [[ $FAKE_DATA != kept ]] || { mkdir -p "$st/disk/dumps"; echo dump > "$st/disk/dumps/app.dump"; }
+  fi
 fi
 
 # A VM path in the fake VM's folder; also maps the paths inside a shell string.
 map() { local s=$1 p; for p in /data /opt/mf /var/lib/mf /var/log; do s=${s//$p/$VMD$p}; done; printf '%s' "$s"; }
 power() { if [[ -e $st/power-battery ]]; then echo battery; else echo "${FAKE_POWER:-ac}"; fi; }
+# The shared helper's stand-in guest in the fake VM's folder, its units not masked until
+# aptquiet.py quiet masks them; its systemctl, journalctl and dpkg first on PATH.
+gq_env() {
+  local s=$FAKE_SLICE/../lib/guest-quiet-standins
+  export MF_GUEST_QUIET_ROOT=$VMD/guest-quiet PATH="$s:$PATH"
+  [[ -d $MF_GUEST_QUIET_ROOT ]] || python3 -I "$s/standin.py" make-guest
+}
 status() { cat "$st/vm-status" 2>/dev/null; }
+# The kept data disk (FAKE_DATA) mounted on the fake VM's /data, as mount does.
+mount_data() {
+  [[ -e $st/unmounted ]] || return 0
+  [[ ${FAKE_DATA:-} != mount_fail ]] || { echo "mount: /data: wrong fs type" >&2; return 1; }
+  mkdir -p "$VMD/data"; cp -R "$st/disk/." "$VMD/data/"; rm -f "$st/unmounted"
+}
 # The census's VM processes now: the run's VM (101) while it runs and two others (102, 103);
 # once the stage has started, FAKE_CENSUS=new adds a third other (104) and FAKE_CENSUS=ended
 # drops 103.
@@ -266,14 +300,18 @@ case $1 in
     exit 0 ;;
   disk)
     [[ $2 == list ]] || exit 0   # disk create
+    # as Lima 2.3's disk list: --json is its only flag, one JSON object per disk
+    [[ $# == 3 && $3 == --json ]] || { echo "unknown flag: $3" >&2; exit 1; }
     case ${FAKE_DISK:-none} in
-      listed) printf '%s\n' mf-real-app-data mf-real-app-b-data mf-real-app-cd-data; /bin/sleep 0.3
-              for i in $(seq 1 2000); do echo "other-disk-$i"; done ;;
+      listed) printf '{"name":"%s","format":"raw"}\n' mf-real-app-data mf-real-app-b-data mf-real-app-cd-data
+              /bin/sleep 0.3
+              for i in $(seq 1 2000); do echo "{\"name\":\"other-disk-$i\",\"format\":\"raw\"}"; done ;;
       list_fail) exit 1 ;;
     esac
     exit 0 ;;
   create | edit)
-    [[ $1 == create ]] && echo Stopped > "$st/vm-status"
+    # a VM just made: a fresh guest (FAKE_GUEST=fresh above)
+    [[ $1 == create ]] && echo Stopped > "$st/vm-status" && touch "$st/no-users" "$st/guard-unwritten"
     [[ $1 == edit && ${FAKE_LIMA:-} == edit_fail ]] && exit 1
     if [[ $* == *' | .memory = "12GiB"'* ]]; then echo 12884901888 > "$st/vm-memory"
     elif [[ $1 == create ]]; then echo 8589934592 > "$st/vm-memory"; fi
@@ -312,6 +350,10 @@ stage() {
     echo 'done' > "$priv.bulk/node-discover.log"; echo '[]' > "$priv.bulk/pages.json"; echo 'ready' > "$priv.bulk/postgres.log"
   fi
   date '+%Y-%m-%d %H:%M:%S' > "$st/stage-time"
+  case ${FAKE_GQ:-} in
+    ''|unmasked) ;;
+    *) (gq_env; python3 -I "$FAKE_SLICE/../lib/guest-quiet-standins/standin.py" change "$FAKE_GQ") ;;
+  esac
   [[ ${FAKE_POWER_END:-} != battery ]] || touch "$st/power-battery"
   echo "PASS run_completed mode=$mode" > "$out/checks.txt"
   echo "Stage $letter, $mode run: every check passed." > "$out/summary.md"
@@ -367,6 +409,13 @@ case $cmd in
     [[ $1 == -c ]] || exit 97
     sh -c "$(map "$2")" ;;
   python3)
+    # ../lib/guest-quiet.py on standard input: run for real against the shared helper's
+    # stand-in guest (../lib/guest-quiet-standins) in the fake VM's folder; aptquiet.py
+    # quiet below masks its units, as the real one does.
+    if [[ $1 == -I && $2 == -B && $3 == - ]]; then
+      gq_env
+      exec python3 "$@"
+    fi
     if [[ $2 == */aptquiet.py ]]; then
       # quiet: masked and quiet, or (FAKE_APT=quiet_fail) an upgrade that outlasts the
       # wait. guard: the guest's state; before the stage ran, an upgrade running
@@ -375,6 +424,10 @@ case $cmd in
       if [[ $3 == quiet ]]; then
         echo "upgrades: units masked 3 of 3, waited 0 s, dpkg finished 0"
         [[ ${FAKE_APT:-} != quiet_fail ]] || { echo apt_busy; exit 1; }
+        if [[ ${FAKE_GQ:-} != unmasked ]]; then
+          gq_env
+          systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service > /dev/null || exit 1
+        fi
         exit 0
       fi
       [[ $3 == guard ]] || { echo "fake-host: aptquiet.py $3 is not handled" >&2; exit 97; }
@@ -406,6 +459,11 @@ case $cmd in
         if [[ -e $st/hang-scrub ]]; then rm -f "$st/hang-scrub"; exec /bin/sleep 60; fi
         [[ ${FAKE_CLEANUP:-} != scrub_fail || ! -e $st/stage-time ]] || exit 1
         [[ ${FAKE_SCRUB:-} != fail ]] || exit 1
+        # The class guard: a scrub before a window that reads /data while the kept disk is
+        # not mounted on it would miss what that disk holds.
+        if [[ -n ${4:-} && -e $st/unmounted ]]; then
+          echo "fake-host: a scrub ran before the kept data disk was mounted on /data" >&2; exit 98
+        fi
         if [[ ${FAKE_CLEANUP:-} == window_scrub_fail && ! -e $st/scrub-failed ]]; then
           touch "$st/scrub-failed"; exit 1
         fi
@@ -426,6 +484,7 @@ case $cmd in
   bash)
     if [[ $1 == -c ]]; then   # setup, the route fault and its repair
       if [[ $2 == *setup.sh* ]]; then
+        mount_data || exit 1   # setup.sh mounts the disk labelled mfdata on /data
         [[ ${FAKE_SETUP:-} != fail ]] || exit 1
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"
       fi
@@ -451,14 +510,26 @@ case $cmd in
       exit 0
     fi
     case $2 in
-      state) if [[ ${FAKE_NET:-} == left_open && ! -e $st/closed ]]; then echo open; else echo closed; fi ;;
+      state)
+        case ${FAKE_NET:-} in state_fail) exit 1 ;; state_odd) echo unsure; exit 0 ;; esac
+        if [[ -e $st/closed ]]; then echo closed
+        elif [[ ${FAKE_NET:-} == left_open || -e $st/guard-unwritten ]]; then echo open
+        else echo closed; fi ;;
+      data) mount_data || exit 1 ;;
       open)
+        mount_data || { echo "[net] refusing to open the route: the data disk is not mounted" >&2; exit 1; }
         [[ ${FAKE_NET:-} != open_refused ]] || { echo "appdata databases 1" >&2; exit 1; }
+        [[ -z $(ls -A "$VMD/data/dumps" 2>/dev/null) ]] || { echo "appdata dumps 1" >&2; exit 1; }
         for d in "$VMD"/var/lib/mf/run/*; do
           [[ ! -e $d || (${3:-} == run && ${d##*/} == "${4:-}") ]] || { echo "appdata run-folders 1" >&2; exit 1; }
         done ;;
       close)
         [[ ${FAKE_NET:-} != close_fail ]] || exit 1
+        # net.sh users: close makes the users its rule set names (meta skuid) where missing
+        if [[ -e $st/no-users ]]; then
+          [[ ${FAKE_GUEST:-} != users_fail ]] || { echo "[net] making the users the rule set names failed" >&2; exit 1; }
+          rm -f "$st/no-users"
+        fi
         touch "$st/closed"
         if [[ -n ${3:-} ]]; then   # the window's record, as record_window writes it
           mkdir -p "$(map "$3")"; : > "$(map "$3")/destinations.txt"; : > "$(map "$3")/lookups.txt"

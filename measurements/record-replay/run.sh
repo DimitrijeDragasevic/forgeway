@@ -8,7 +8,10 @@
 #   run.sh --quick   every method once, 3 replays per cell (a few minutes) -> results-quick/
 #
 # Either form works from any directory. The VM is stopped when the script
-# ends, whether it succeeds or not.
+# ends, whether it succeeds or not. Either run is accepted only when Ubuntu's
+# automatic package units were masked before provisioning and the guest's
+# package state was the same after the bench as before it (../lib/guest-quiet.sh).
+# A full run needs this directory and the guest-quiet helper committed (exit 2).
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$SELF")"
@@ -31,6 +34,9 @@ if [ -z "${RR_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
   RR_AWAKE=1 exec caffeinate -i "$SELF" "$@"
 fi
 
+# shellcheck source=../lib/guest-quiet.sh
+. ../lib/guest-quiet.sh # Ubuntu's automatic package jobs kept out of the bench (../lib/README.md)
+
 VM=mf-record-replay
 QUICK=
 DEST=results
@@ -38,12 +44,27 @@ LIMIT_S=5400 # the bench is abandoned after this long (a full run takes about 20
 if [ "${1:-}" = "--quick" ]; then QUICK=--quick; DEST=results-quick; LIMIT_S=1200; fi
 DEST="$PWD/$DEST"
 
+# Which code makes the run: the commit, the number of uncommitted changes in this directory and in the guest-quiet
+# helper (../lib/guest-quiet.sh and .py, which run in every run; a full run needs 0, so its results name a commit and
+# are refused otherwise, before any VM is touched), one SHA-256 over every tracked file of this directory outside
+# results/ and README.md, and the helper's own SHA-256s. The README describes the method and is not run.
+tracked() { git ls-files -z -- . ':!results' ':!README.md'; }
+src_commit=$(git rev-parse HEAD)
+src_dirty=$(git status --porcelain -- . ../lib/guest-quiet.sh ../lib/guest-quiet.py | wc -l | tr -d ' ')
+src_hash=$(tracked | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
+if [ -z "$QUICK" ] && [ "$src_dirty" != 0 ]; then
+  echo "refusing to run: a full run needs a clean tree; uncommitted changes under record-replay/ or in ../lib/guest-quiet.sh or ../lib/guest-quiet.py:" >&2
+  git status --short -- . ../lib/guest-quiet.sh ../lib/guest-quiet.py >&2
+  exit 2
+fi
+
 FAKE=${RR_TEST_VM:-}
 LIMIT_S=${RR_TEST_LIMIT_S:-$LIMIT_S}
 BENCH=${RR_TEST_BENCH:-"python3 ~/rr/vm/bench.py --out ~/rr/out $QUICK"}
 
 if [ -n "$FAKE" ]; then
   in_vm() { HOME="$FAKE" bash -c "$1"; }
+  as_root_in_vm() { "$@"; } # test/exits.sh points it at the guest stand-ins (MF_GUEST_QUIET_ROOT and PATH)
   DEST="$FAKE/$(basename "$DEST")"
 else
   vms=$(limactl list -q 2>/dev/null || true)
@@ -56,6 +77,7 @@ else
   fi
   trap 'limactl stop "$VM" >/dev/null 2>&1 || true' EXIT
   in_vm() { limactl shell --workdir=/ "$VM" bash -c "$1"; }
+  as_root_in_vm() { limactl shell --workdir=/ "$VM" sudo -n "$@"; } # standard input passed through
 fi
 
 START=$(date '+%Y-%m-%d %H:%M:%S')
@@ -67,7 +89,15 @@ VMS_START=$(limactl list 2>/dev/null || true)
 
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - src vm |
   in_vm 'mkdir -p ~/rr && rm -rf ~/rr/src ~/rr/vm && tar -xf - -C ~/rr'
+# Guest-quiet (../lib/guest-quiet.sh): before provisioning, Ubuntu's automatic package units are masked and a running
+# package job waited out; just before the bench the guest's package state is taken, and right after it compared. A guest
+# that cannot be quieted, or is not quiet at the start, runs no bench (exit 11); a state that changed or could not be
+# read keeps the output out of the results directory (exit 12), a quick run's too.
+GQ_ID=record-replay-$$
+not_quiet() { echo "the guest is not quiet, so the bench is not run:" >&2; printf '%s\n' "$1" >&2; exit 11; }
+gq_out=$(gq_run quiet -- as_root_in_vm) || not_quiet "$gq_out"
 [ -n "$FAKE" ] || in_vm 'bash ~/rr/vm/provision.sh'
+gq_out=$(gq_run start "$GQ_ID" -- as_root_in_vm) || not_quiet "$gq_out"
 
 # The bench runs detached inside the VM and the host only polls for its exit
 # status, so a dropped SSH session (the host sleeping, for one) does not end
@@ -94,6 +124,7 @@ until in_vm 'test -f ~/rr/out/exit-status' 2>/dev/null; do
 done
 in_vm "sed -n '$((shown + 1)),\$p' ~/rr/out/console.log" || true
 status=$(in_vm 'cat ~/rr/out/exit-status 2>/dev/null' || true)
+gq_reasons=$(gq_run end "$GQ_ID" -- as_root_in_vm) || true
 
 END=$(date '+%Y-%m-%d %H:%M:%S')
 
@@ -113,6 +144,10 @@ slept=
   echo "host model: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo unknown), $(sysctl -n hw.ncpu 2>/dev/null) cores, $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 )) GiB"
   echo "host OS: $(sw_vers -productName 2>/dev/null) $(sw_vers -productVersion 2>/dev/null) ($(uname -sr))"
   echo "lima: $(limactl --version 2>/dev/null)"
+  echo "source commit: $src_commit"
+  echo "uncommitted changes under measurements/record-replay and in measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py at start: $src_dirty"
+  echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
+  echo "guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py (not in the source hash): $(gq_hashes)"
   echo "run start $START"; echo "run end   $END"
   echo "power at start:"; echo "$BATT_START"
   echo "power at end:"; batt || true
@@ -125,6 +160,7 @@ slept=
   fi
   echo "${slept:-none}"
   [ -z "$timed_out" ] || echo "the bench passed the time limit of ${LIMIT_S}s and was stopped"
+  gq_record "$gq_reasons"
 } > "$STAGE/host.txt"
 if [ -n "$slept" ]; then
   echo "the host slept during the run; output kept in $STAGE, not in $DEST" >&2
@@ -133,6 +169,11 @@ fi
 if [ -n "$timed_out" ]; then
   echo "the bench did not finish within ${LIMIT_S}s and was stopped; output kept in $STAGE, not in $DEST" >&2
   exit 4
+fi
+if [ -n "$gq_reasons" ]; then
+  echo "the guest's package state changed during the bench or could not be read; output kept in $STAGE, not in $DEST:" >&2
+  printf '%s\n' "$gq_reasons" >&2
+  exit 12
 fi
 rm -rf "$DEST" && mv "$STAGE" "$DEST"
 echo "results in $DEST (bench exit $status)"

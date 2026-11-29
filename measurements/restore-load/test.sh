@@ -7,7 +7,8 @@
 #
 # The Python tests (checks, summary, plot, load.py, lib.sh, and run.sh under
 # stand-ins), the tests of the census helper run.sh uses
-# (../lib/test-vm-census.sh), then, when Go is installed, gofmt, go vet (for
+# (../lib/test-vm-census.sh) and of its guest-quiet helper
+# (../lib/test-guest-quiet.py), then, when Go is installed, gofmt, go vet (for
 # this OS and for linux/arm64, where the code runs) and go test of each Go
 # module. test_run_sim.py needs the slice's files tracked by git (it copies
 # them as run.sh does) and takes about ten minutes.
@@ -20,6 +21,8 @@ for t in "$HERE"/vm/test_*.py; do
 done
 echo "== ../lib/test-vm-census.sh"
 nice -n 10 bash "$HERE/../lib/test-vm-census.sh" || rc=1
+echo "== ../lib/test-guest-quiet.py"
+nice -n 10 python3 -I "$HERE/../lib/test-guest-quiet.py" || rc=1
 if command -v go >/dev/null; then
   export GOTOOLCHAIN=local
   for m in "$HERE"/src/*/; do

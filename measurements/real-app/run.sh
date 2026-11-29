@@ -46,6 +46,10 @@ SLICE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(git -C "$SLICE" rev-parse --show-toplevel)
 # shellcheck source=lib.sh
 . "$SLICE/lib.sh"
+# The guest's package state from the stage's start to its end, beside guest/aptquiet.py's
+# guard (README.md, "Ubuntu's own upgrades").
+# shellcheck source=../lib/guest-quiet.sh
+. "$SLICE/../lib/guest-quiet.sh"
 MODE=full
 STAGE=a
 PROFILE=$SLICE/sample/profile
@@ -181,19 +185,19 @@ RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 CLEANUP_LIMIT=${MF_CLEANUP_LIMIT:-300}
 [[ $CLEANUP_LIMIT =~ ^[1-9][0-9]*$ ]] || die "MF_CLEANUP_LIMIT must be a number of seconds"
 
-# Stages C and D count the other slices' tools they copy with the slice's files, and
-# stage B the census helper it runs.
+# Every stage counts the shared guest-quiet helper it runs with the slice's files, stages C
+# and D also the other slices' tools they copy, and stage B the census helper it runs.
 dirty() {
   case $STAGE in
-    c | d) echo $(($(slice_dirty) + $(tools_dirty))) ;;
-    b) echo $(($(slice_dirty) + $(helper_dirty))) ;;
-    *) slice_dirty ;;
+    c | d) echo $(($(slice_dirty) + $(gq_files_dirty) + $(tools_dirty))) ;;
+    b) echo $(($(slice_dirty) + $(gq_files_dirty) + $(helper_dirty))) ;;
+    *) echo $(($(slice_dirty) + $(gq_files_dirty))) ;;
   esac
 }
 DIRTY_START=$(dirty)
 if [[ $MODE != quick && $DIRTY_START != 0 ]]; then
-  [[ $STAGE != b ]] || die "refusing a full run: the slice or ../lib/vm-census.sh has uncommitted changes"
-  die "refusing a full run: the slice has uncommitted changes"
+  [[ $STAGE != b ]] || die "refusing a full run: the slice, ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
+  die "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 fi
 
 if [[ -n $NOTES ]]; then PRIV=$NOTES/$RUN_NAME; else PRIV=$SLICE/.runs/$RUN_NAME; fi
@@ -373,12 +377,19 @@ close_route() {
 # but its unchanged installs is on disk or running, or any run's folder but this run's
 # with its earlier windows' records (guest/appdata.py); the install window's form also
 # allows profile NAME's profile.json and source. A route found open (a run cut off in a
-# window) is closed first, so that the check runs before every window.
+# window, or a VM just made, which no guard has closed yet) is closed first, so that the
+# check runs before every window; net.sh close makes the users the guard names where they
+# are missing, so a VM just made closes too. net.sh open mounts the data disk before its
+# checks (data_disk). A state that cannot be read, or reads as anything else, stops the run.
 open_route() {
+  local state
+  state=$(vm sudo bash /opt/mf/net.sh state 2>/dev/null) || die "reading the route's state failed"
+  case $state in
+    closed) ;;
+    open) vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed" ;;
+    *) die "the route's state is not one net.sh states" ;;
+  esac
   vm sudo mkdir -p "$VR"
-  if [[ $(vm sudo bash /opt/mf/net.sh state 2>/dev/null || echo open) != closed ]]; then
-    vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed"
-  fi
   vm sudo bash /opt/mf/net.sh open run "$RUN_NAME" "$@" || die "opening the route was refused; it stays closed"
   OPEN=1
 }
@@ -387,8 +398,17 @@ open_route() {
 # left (the VM stopped under it), and every install not exactly as its manifest recorded
 # it; it prints the installs' counts.
 window_scrub() {
+  data_disk
   vm sudo "${SCRUB[@]}" "$RUN_NAME" 2>>"$PRIV/vm-stderr.log" | show \
     || die "the scrub before the $1 window failed; the route stays closed"
+}
+# The data disk a VM keeps (Lima keeps it when the VM is deleted, and a listed disk is
+# used again) holds what earlier runs left on /data, which a VM just made mounts only in
+# its setup. So before every scrub, and in net.sh open before its checks, the disk is
+# mounted, with the route closed (net.sh data); one that cannot be mounted stops the run.
+data_disk() {
+  vm sudo bash /opt/mf/net.sh data 2>>"$PRIV/vm-stderr.log" \
+    || die "mounting the data disk failed; the route stays closed"
 }
 
 # unfinished STEP EXIT AFTERMATH: a step of the cleanup that did not complete (EXIT 137 is
@@ -566,6 +586,7 @@ if [[ $STAGE == c || $STAGE == d ]]; then
     close_route setup-cd
   fi
 fi
+data_disk
 vm sudo "${SCRUB[@]}" "$RUN_NAME" | show
 vm sudo mkdir -p "$GP" "$VR"
 # Only what the install needs is in the VM before its window: profile.json and the
@@ -649,6 +670,11 @@ case $(awk '$1 == "apt" { print $2 }' "$GUARD_START") in
   '') die "reading the guest's state before the stage failed" ;;
   *) die "an upgrade is running in the VM at the stage's start (apt_running_at_start)" ;;
 esac
+# The shared helper's snapshot (../lib/guest-quiet.sh), kept in the guest: the units masked,
+# no package job running, dpkg's status, apt's, dpkg's and unattended-upgrades' logs, apt's
+# periodic stamps and the apt services' runs. A guest it finds not quiet runs no stage.
+GQ_ID=real-app-$RUN_NAME
+gq=$(gq_run start "$GQ_ID" -- vm sudo) || die "the guest is not quiet at the stage's start: $(paste -sd ' ' - <<<"$gq")"
 UNIT=mf-stage-$STAGE-$RUN_NAME
 if [[ $STAGE == b ]]; then
   # The stage's own faults go in through its environment; route_open is the harness's.
@@ -678,6 +704,8 @@ UNIT=''
 say "stage $STAGE_UC exited $STAGE_RC"
 vm sudo python3 -I /opt/mf/aptquiet.py guard > "$GUARD_END" 2>>"$PRIV/vm-stderr.log" || true
 GUARD=$(guard_reasons "$GUARD_START" "$GUARD_END")
+GQ=$(gq_run end "$GQ_ID" -- vm sudo) || true
+gq_record "$GQ" > "$PRIV/guest-quiet.txt"
 fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
 end_sampler "$SAMPLER"
@@ -702,9 +730,9 @@ LOAD_END=$(host_load)
   echo "run: $MODE, $T_START to $T_END (host local time)"
   echo "commit: $COMMIT"
   if [[ $STAGE == b ]]; then
-    echo "slice files and ../lib/vm-census.sh changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+    echo "slice files, ../lib/vm-census.sh and the shared helper changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
   else
-    echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+    echo "slice files and the shared helper changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
   fi
   echo "sha256 over the slice's tracked files except results and the README: $SLICE_SHA"
   echo "sha256 over the profile's files: $PROFILE_SHA"
@@ -722,6 +750,10 @@ LOAD_END=$(host_load)
     echo "VM memory: $VM_MEM; host memory at start (vm_stat): $((MEM_FREE / 1000000)) MB free, $((MEM_INACTIVE / 1000000)) MB inactive, $((MEM_SPEC / 1000000)) MB speculative; needed: $HOST_FLOOR"
   fi
   echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
+  # In the vocabulary; the helper's record line and reasons are in guest-quiet.txt.
+  echo "guest packages from the stage's start to its end (shared helper): $(if [[ -z $GQ ]]; then echo unchanged; else echo changed; fi)"
+  # ../lib/guest-quiet.sh and .py, in the vocabulary's words
+  echo "shared helper for the guest packages (not in the slice's sha256): $(gq_hashes)"
   echo "power: $POWER_START at start, $POWER_END at end"
   echo "host load averages (1, 5 and 15 minutes): $LOAD_START at start, $LOAD_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"
@@ -763,7 +795,7 @@ fi
 # ------------------------------------------------------------------ accept or reject
 reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
   SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT NAMES_CHANGED=$NAMES_CHANGED \
-  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END reject_reasons)
+  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END GQ=$GQ reject_reasons)
 DONE=1
 # After a real profile's run: the gate before every commit of the slice, with this
 # run's names lists; finish prints it as the run's last message.
