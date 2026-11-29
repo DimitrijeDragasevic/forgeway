@@ -1741,7 +1741,9 @@ the way stage A runs, with these differences:
 - slice 1's code (`measurements/database-fork/guest`) is taken from the pinned commit
   `S1_COMMIT` in `run.sh` with `git archive`, and the run refuses when the hash over its
   files differs from `S1_SHA`. `run.sh` copies it to `/opt/mf/s1` in the VM, and
-  `host.txt` records the commit and the hash;
+  `host.txt` records the commit and the hash. The local tag `real-app-stage-b-slice1`
+  points at that commit so that a gc cannot prune it, and
+  `tests/test_stage_b.py` fails when no ref contains it;
 - `--servers`, for a quick run only, limits the run to the pairs of the listed server
   methods (`cold`, `criu`, `fc`, `fc_both`, separated by commas), so that a quick run
   can be split to stay short; `host.txt` records the list (`server methods:`). `run.sh`
