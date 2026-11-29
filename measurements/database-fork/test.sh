@@ -16,7 +16,8 @@
 #      (data and unaccounted; metadata within the sum of the two readings' bounds), with a snap fork sharing part of
 #      its extents, with none, with a segment written under load, and with a snap fork sharing all of a segment
 #      written under load; mutants of the count are caught, each on the figure it breaks, and the reading of 18b566b
-#      stops the run. Skipped with --no-vm.
+#      stops the run. Skipped with --no-vm. It first takes this slice's entry in the shared machine lock, in the
+#      directory MF_VM_LOCK_DIR names, and does not start without it (test-host/vm-entry.sh; step 1 proves it).
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NOVM=0; [ "${1:-}" = --no-vm ] && NOVM=1
@@ -70,6 +71,49 @@ LC_ALL=en_US.UTF-8 has_text "$(id -un)" "$PT" && ok "private-text check: finds t
   bad "private-text check: misses the user name after a byte that is not UTF-8"
 LC_ALL=en_US.UTF-8 grep -qF -- "$(id -un)" "$PT" && echo "note: this host's grep finds it in a UTF-8 locale too" || echo "note: this host's grep misses it in a UTF-8 locale"
 rm -f "$PT"
+# step 3's entry in the shared machine lock (test-host/vm-entry.sh), against a scratch lock directory: refused while a
+# final holds or waits for the machine, or another test of this slice holds the entry, and removed however the shell
+# holding it ends
+ML=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-lock.XXXXXX")
+ENTRY="$ML/mf-vm.tests/database-fork"
+hold() { MF_VM_LOCK_DIR=$1 bash -c '. "$0"; hold_vm_entry "test.sh probe" || exit 9; '"${2:-exit 0}" "$HERE/test-host/vm-entry.sh" 2>/dev/null; }
+hold "" ; [ $? = 9 ] && [ ! -e "$ML/mf-vm.tests" ] && ok "vm entry: refused with no lock directory named" || bad "vm entry: taken with no lock directory named"
+for m in mf-vm.lock mf-vm.next; do
+  mkdir "$ML/$m"; echo "a final" > "$ML/$m/owner"
+  hold "$ML"; [ $? = 9 ] && [ ! -e "$ENTRY" ] && [ "$(cat "$ML/$m/owner")" = "a final" ] &&
+    ok "vm entry: refused while $m exists, and nothing left" || bad "vm entry: taken, or left behind, while $m exists"
+  rm -r "${ML:?}/$m"
+done
+mkdir -p "$ENTRY"; echo "another test" > "$ENTRY/owner"
+hold "$ML"; [ $? = 9 ] && [ "$(cat "$ENTRY/owner")" = "another test" ] && ok "vm entry: refused while this slice's entry is held, which is left as it was" ||
+  bad "vm entry: taken over, or removed, while another test held it"
+rm -r "$ENTRY"
+hold "$ML" 'grep -qx "slice database-fork" "$VM_ENTRY/owner" && grep -q "^time 20" "$VM_ENTRY/owner" && grep -qx "command test.sh probe" "$VM_ENTRY/owner"'
+[ $? = 0 ] && [ ! -e "$ENTRY" ] && ok "vm entry: held with its owner (slice, time, command) and removed at exit" || bad "vm entry: owner file wrong, or entry left after exit"
+hold "$ML" 'exit 3'; [ $? = 3 ] && [ ! -e "$ENTRY" ] && ok "vm entry: removed when the shell fails" || bad "vm entry: left after a failure"
+# (started in the background, the shell would begin with INT ignored, which it then cannot trap; perl restores the
+# defaults a shell started from a terminal has)
+for sig in HUP INT TERM; do
+  MF_VM_LOCK_DIR=$ML perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT TERM); exec @ARGV' bash -c \
+    '. "$0"; hold_vm_entry probe || exit 9; while :; do sleep 0.1; done' "$HERE/test-host/vm-entry.sh" 2>/dev/null & pid=$!
+  seen=0; for _ in $(seq 50); do [ -e "$ENTRY/owner" ] && { seen=1; break; }; sleep 0.1; done
+  kill -"$sig" "$pid"
+  for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid"; wait "$pid" 2>/dev/null
+  [ $seen = 1 ] && [ ! -e "$ENTRY" ] && ok "vm entry: removed on $sig" || bad "vm entry: not held, or left after $sig (held: $seen)"
+  rm -rf "$ENTRY"
+done
+rm -r "$ML"
+# and step 3 holds it before it touches the VM: the call comes before the first line of step 3 that runs limactl or
+# run.sh. The guard is shown to catch a step 3 that calls run.sh first, or never takes the entry.
+entry_first() { awk '/^# ---- 3/ { s = 1; next } s && /hold_vm_entry/ { exit 0 } s && /limactl|run\.sh/ && !/^#/ { exit 1 } END { if (!s) exit 1 }' "$1" && grep -q '^\. "\$HERE/test-host/vm-entry.sh"' "$1"; }
+EF=$(mktemp "${TMPDIR:-/tmp}/mf-dbfork-step3.XXXXXX")
+sed '/^# ---- 3/a\
+"$HERE/run.sh" --quick' "$HERE/test.sh" > "$EF"; entry_first "$EF"; early=$?
+grep -v 'hold_vm_entry' "$HERE/test.sh" > "$EF"; entry_first "$EF"; never=$?
+rm -f "$EF"
+entry_first "$HERE/test.sh" && [ $early = 1 ] && [ $never = 1 ] && ok "step 3 takes its vm entry before it runs limactl or run.sh (and the guard catches either mistake)" ||
+  bad "step 3 can touch the VM without its vm entry (guard on test.sh: $?, early $early, never $never)"
 
 # ---- 2
 FP=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-fullpath.XXXXXX")
@@ -298,6 +342,11 @@ esac
 
 # ---- 3
 [ $NOVM = 1 ] && { echo "skip step 3 (--no-vm)"; exit $FAIL; }
+# Step 3 boots the VM, so it first takes this slice's entry in the shared machine lock (test-host/vm-entry.sh;
+# MF_VM_LOCK_DIR names its directory) and keeps it until the script ends.
+# shellcheck source=test-host/vm-entry.sh
+. "$HERE/test-host/vm-entry.sh"
+hold_vm_entry "test.sh $*" || { bad "step 3: no entry in the machine lock, so the VM is not started"; exit 1; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-test.XXXXXX")
 printf 'not a real dump\n' > "$T/a dump with spaces.dump"
 mkdir -p "$HERE/results-quick/pgbench-1gb"
