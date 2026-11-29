@@ -111,7 +111,13 @@ bench's process group: processes that left it, such as PostgreSQL or a `runsc`
 sandbox, keep running until `run.sh` stops the VM on exit. The sleep check
 comes first, since a long host sleep also passes the limit. `results/host.txt`
 records the run's start and end, the power source and `limactl list` at both
-ends, which shows what ran beside it.
+ends, which shows what ran beside it, and the code that made the run: the
+commit, the number of uncommitted changes in this directory and in
+`../lib/guest-quiet.sh` and `../lib/guest-quiet.py` (which run in every run),
+one SHA-256 over the `sha256sum` lines of this directory's tracked files outside
+`results/` and `README.md`, and the two helper files' own SHA-256s. A full run
+with any of those changes uncommitted is refused before any VM is touched
+(exit 2); a quick run is not, and records the count.
 
 Before provisioning, `run.sh` masks Ubuntu's automatic package units in the
 guest (`apt-daily.timer`, `apt-daily-upgrade.timer`,
@@ -137,7 +143,11 @@ measurements/record-replay/test/exits.sh    # about two minutes, no VM
 
 runs the host side of `run.sh` without a VM, through `RR_TEST_*` variables;
 `run.sh` refuses to start (exit 2) if any of them is set without
-`RR_TEST_VM`, so a stray one cannot switch off a real run's checks. The test
+`RR_TEST_VM`, so a stray one cannot switch off a real run's checks. It runs
+`run.sh` from a committed copy of this directory and `../lib` in a scratch
+repository, and proves the clean-tree refusal (exit 2, no bench) for a full
+run with an uncommitted change in `vm/bench.py` and in `../lib/guest-quiet.py`,
+against a quick run with the same change, which runs. The test
 proves exit 3 for a host sleep inside the run, exit 4 for a bench past its
 limit with its processes gone, exit 3 rather than 4 when both happen, each
 with the output left in staging, and exit 2 before any VM is touched; the two
