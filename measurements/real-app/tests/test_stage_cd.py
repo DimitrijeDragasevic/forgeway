@@ -2665,6 +2665,14 @@ NET_STUBS = {
     "systemd-run": "exit 0\n",
     "sleep": "exit 0\n",
     "nft": 'echo "nft $*" >> "$FAKE_NFT_LOG"; cat > /dev/null\n',
+    # The data disk: blkid -L finds it with FAKE_BLKID=0 (by default it finds none: 2, or
+    # fails with any other code); mount copies FAKE_ROOT/disk onto its target, as a kept
+    # disk's files appear on /data, or fails with FAKE_MOUNT_RC; mountpoint answers whether
+    # it was. Each mount's arguments go to FAKE_ROOT/mount.log.
+    "blkid": 'rc=${FAKE_BLKID:-2}; [ "$rc" != 0 ] || echo /dev/vdb; exit "$rc"\n',
+    "mountpoint": '[ -e "$FAKE_ROOT/mounted" ]\n',
+    "mount": 'echo "$*" >> "$FAKE_ROOT/mount.log"; [ "${FAKE_MOUNT_RC:-0}" = 0 ] || exit "$FAKE_MOUNT_RC"\n'
+             'for t; do :; done; cp -R "$FAKE_ROOT/disk/." "$t/" && touch "$FAKE_ROOT/mounted"\n',
 }
 
 
@@ -2684,8 +2692,10 @@ class NetCopy(unittest.TestCase):
         with open(appdata, "w") as f:
             f.write(f"import sys\nsys.path.insert(0, {os.path.join(SLICE, 'guest')!r})\nimport appdata\n"
                     f"appdata.ROOT = {r!r}\nsys.exit(appdata.main(sys.argv))\n")
+        self.assertEqual(text.count("DATA=/data "), 1)
         moved = text.replace("/data/", f"{r}/data/").replace("/var/lib/mf/", f"{r}/var/lib/mf/") \
-            .replace("/etc/nftables.conf", f"{r}/etc/nftables.conf").replace("/opt/mf/appdata.py", appdata)
+            .replace("/etc/nftables.conf", f"{r}/etc/nftables.conf").replace("/opt/mf/appdata.py", appdata) \
+            .replace("DATA=/data ", f"DATA={r}/data ")
         # every path the refusals read is moved, and none is left pointing at the machine
         for p in ("/data/private", "/appdata.py", "/var/lib/mf/secrets/creds.json", "/var/lib/mf/secrets/stage-d.json"):
             self.assertTrue(r + p in moved, p)
@@ -2753,17 +2763,86 @@ class NetOpen(NetCopy):
                 if path:
                     os.unlink(path)
 
+    # A data disk an earlier VM left, which Lima kept and run.sh uses again, is not yet
+    # mounted on a VM just made: what it holds is seen only once open has mounted it.
+    def kept(self, rel=None):
+        os.makedirs(os.path.join(self.root, "disk"))
+        if rel:
+            self.put(os.path.join("disk", rel))
+
+    def mounts(self):
+        try:
+            with open(os.path.join(self.root, "mount.log")) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def test_a_kept_data_disk_holding_subject_data_is_mounted_and_keeps_the_route_closed(self):
+        for rel, says in (("dumps/app.dump", "subject data or a process of it is present"),
+                          ("private/sample/r1/run.log", "a run's private files are present")):
+            with self.subTest(holds=rel):
+                saved = self.root + ".saved"
+                shutil.copytree(self.root, saved, symlinks=True)
+                try:
+                    self.kept(rel)
+                    rc, err, opened = self.open(FAKE_BLKID="0")
+                    self.assertEqual((rc, opened), (1, False), err)
+                    self.assertIn(says, err)
+                    self.assertEqual(self.mounts(), [f"-o noatime /dev/vdb {self.root}/data"])
+                finally:
+                    shutil.rmtree(self.root)
+                    shutil.move(saved, self.root)
+
+    def test_a_kept_data_disk_holding_nothing_is_mounted_and_the_route_opens(self):
+        self.kept()
+        rc, err, opened = self.open(FAKE_BLKID="0")
+        self.assertEqual((rc, opened), (0, True), err)
+        self.assertEqual(len(self.mounts()), 1)
+
+    def test_a_data_disk_already_mounted_is_not_mounted_again(self):
+        self.kept()
+        self.put("mounted")
+        self.assertEqual(self.open(FAKE_BLKID="0")[0::2], (0, True))
+        self.assertEqual(self.mounts(), [])
+
+    def test_a_data_disk_that_cannot_be_mounted_or_found_keeps_the_route_closed(self):
+        self.kept()
+        for name, env in (("mount fails", {"FAKE_BLKID": "0", "FAKE_MOUNT_RC": "32"}),
+                          ("blkid fails", {"FAKE_BLKID": "4"})):
+            with self.subTest(case=name):
+                rc, err, opened = self.open(**env)
+                self.assertEqual((rc, opened), (1, False), err)
+                self.assertIn("refusing to open the route: the data disk is not mounted", err)
+
+    def test_net_sh_data_mounts_the_kept_disk_and_fails_when_it_cannot(self):
+        self.kept("dumps/app.dump")
+
+        def run(**env):
+            return subprocess.run(["/bin/bash", self.script, "data"], env={**self.env, **env},
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run().returncode, 0)   # no disk labelled mfdata: nothing to mount
+        self.assertEqual(self.mounts(), [])
+        p = run(FAKE_BLKID="0", FAKE_MOUNT_RC="32")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("mounting the data disk failed", p.stderr)
+        self.assertEqual(run(FAKE_BLKID="0").returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "data/dumps/app.dump")))
+
 
 # A guest's users are the lines of FAKE_ROOT/passwd; getent passwd answers as glibc's does
-# (0 found, 2 not found) or with FAKE_GETENT_RC. nft keeps the guard's table as the file
+# (0 found, 2 not found). useradd and adduser log their arguments to FAKE_ROOT/users.log
+# and add the user, or fail with FAKE_USERADD_RC. nft keeps the guard's table as the file
 # FAKE_ROOT/table, and, as the real nft, refuses to load a rule set whose meta skuid names a
-# user that does not exist, so a path that loads the guard on a guest without its users
-# fails here as it does in a VM just made.
+# user that does not exist, so a close that loads the guard before its users exist fails
+# here as it does in a VM just made.
 NET_STATE_STUBS = {
     **NET_STUBS,
-    "getent": '[ -z "${FAKE_GETENT_RC:-}" ] || exit "$FAKE_GETENT_RC"\n'
-              '[ "$1" = passwd ] && grep -qx -- "$2" "$FAKE_ROOT/passwd" 2>/dev/null || exit 2\n'
+    "getent": '[ "$1" = passwd ] && grep -qx -- "$2" "$FAKE_ROOT/passwd" 2>/dev/null || exit 2\n'
               'echo "$2:x:999:999::/:/usr/sbin/nologin"\n',
+    "useradd": 'echo "useradd $*" >> "$FAKE_ROOT/users.log"; [ "${FAKE_USERADD_RC:-0}" = 0 ] || exit "$FAKE_USERADD_RC"\n'
+               'for u; do :; done; echo "$u" >> "$FAKE_ROOT/passwd"\n',
+    "adduser": 'echo "adduser $*" >> "$FAKE_ROOT/users.log"; [ "${FAKE_USERADD_RC:-0}" = 0 ] || exit "$FAKE_USERADD_RC"\n'
+               'for u; do :; done; echo "$u" >> "$FAKE_ROOT/passwd"\n',
     "nft": 'case "$*" in\n'
            '  "list table inet mfguard") [ -e "$FAKE_ROOT/table" ] || exit 1; echo "table inet mfguard {" ;;\n'
            '  "list table inet mfopen"|"list counter"*) exit 1 ;;\n'
@@ -2776,12 +2855,18 @@ NET_STATE_STUBS = {
     "conntrack": "exit 0\n",
 }
 
+# The users as their owners make them: mfapp as setup.sh does (its useradd line, read
+# from it), postgres as postgresql-common's postinst does (Ubuntu 26.04's 290ubuntu1, with
+# the --quiet it passes under dpkg), so that its later adduser, skipped when getent passwd
+# postgres succeeds, finds the one it would have made.
+POSTGRES_ADDUSER = ("adduser --system --quiet --home /var/lib/postgresql --no-create-home "
+                    "--shell /bin/bash --group --gecos PostgreSQL administrator postgres")
+
 
 class NetState(NetCopy):
-    """net.sh state: "fresh" only on a guest the guard was never written in (no hash of it,
-    no table of it), where neither user its rule set names exists and nothing of a run or a
-    subject application is there; "closed" with the guard's table; "open" otherwise. And
-    net.sh close on such a guest fails, as nft refuses rules for users not there."""
+    """net.sh state: "closed" with the guard's table, "open" without it, a VM just made
+    included. net.sh close makes the users its rule set names where they are missing, so it
+    closes a VM just made, and one whose setup stopped between making postgres and mfapp."""
     STUBS = NET_STATE_STUBS
 
     def run_net(self, *args, **env):
@@ -2798,46 +2883,48 @@ class NetState(NetCopy):
         with open(os.path.join(self.root, "passwd"), "a") as f:
             f.write(name + "\n")
 
-    def test_a_guest_never_set_up_is_fresh(self):
-        self.assertEqual(self.state(), "fresh")
+    def made(self):
+        try:
+            with open(os.path.join(self.root, "users.log")) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
 
-    def test_any_one_sign_of_setup_or_of_a_run_makes_it_open(self):
-        for name, change, env in (
-                ("guard hash", lambda: self.put("var/lib/mf/guard.sha256"), {}),
-                ("mfapp exists", lambda: self.add_user("mfapp"), {}),
-                ("postgres exists", lambda: self.add_user("postgres"), {}),
-                ("getent fails", None, {"FAKE_GETENT_RC": "1"}),
-                ("getent cannot enumerate", None, {"FAKE_GETENT_RC": "3"}),
-                ("a run's folder", lambda: os.makedirs(os.path.join(self.root, "var/lib/mf/run/r1")), {}),
-                ("a run's private file", lambda: self.put("data/private/sample/r1/run.log"), {}),
-                ("the visitor's login", lambda: self.put("var/lib/mf/secrets/creds.json"), {}),
-                ("a dump", lambda: self.put("data/dumps/app.dump"), {}),
-                ("a database running", None, {"FAKE_PGREP": "0"})):
-            with self.subTest(case=name):
-                saved = os.path.join(self.root + ".saved")
-                shutil.copytree(self.root, saved, symlinks=True)
-                try:
-                    if change:
-                        change()
-                    self.assertEqual(self.state(**env), "open")
-                finally:
-                    shutil.rmtree(self.root)
-                    shutil.move(saved, self.root)
+    def setup_useradd(self):
+        with open(os.path.join(SLICE, "guest", "setup.sh")) as f:
+            line = [l for l in f if "useradd " in l]
+        self.assertEqual(len(line), 1)
+        return "useradd " + line[0].split("useradd ", 1)[1].strip().replace("/data/", f"{self.root}/data/")
 
-    def test_the_guards_table_reads_closed(self):
+    def test_without_the_guards_table_it_reads_open_and_with_it_closed(self):
+        self.assertEqual(self.state(), "open")   # a VM just made: no guard, no users
         self.put("table")
         self.assertEqual(self.state(), "closed")
 
-    def test_close_on_a_fresh_guest_fails_and_leaves_it_fresh(self):
+    def test_close_on_a_vm_just_made_makes_both_users_as_their_owners_do_and_loads_the_guard(self):
         rc, _, err = self.run_net("close")
-        self.assertEqual(rc, 1)
-        self.assertIn("User does not exist", err)
-        self.assertEqual(self.state(), "fresh")
-        # once setup has made the users, the same close loads the guard
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.made(), [self.setup_useradd(), POSTGRES_ADDUSER])
+        self.assertEqual(self.state(), "closed")
+
+    def test_close_after_a_setup_stopped_between_postgres_and_mfapp_makes_mfapp_and_loads(self):
+        self.add_user("postgres")
+        rc, _, err = self.run_net("close")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.made(), [self.setup_useradd()])
+        self.assertEqual(self.state(), "closed")
+
+    def test_close_with_both_users_there_makes_none(self):
         self.add_user("mfapp")
         self.add_user("postgres")
         self.assertEqual(self.run_net("close")[0], 0)
-        self.assertEqual(self.state(), "closed")
+        self.assertEqual(self.made(), [])
+
+    def test_close_that_cannot_make_a_user_fails_and_loads_nothing(self):
+        rc, _, err = self.run_net("close", FAKE_USERADD_RC="9")
+        self.assertEqual(rc, 1)
+        self.assertIn("making the users the rule set names failed", err)
+        self.assertEqual(self.state(), "open")
 
 
 def write_script_sh(root, name, body):

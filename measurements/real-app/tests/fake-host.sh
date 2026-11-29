@@ -23,14 +23,16 @@
 #                   open_refused: net.sh open refuses (subject data found); left_open: the
 #                   route is open until the first close (a run cut off in a window);
 #                   state_fail: net.sh state fails; state_odd: it prints neither state
-#   FAKE_GUEST      the guard never written (no rule set until the first close): fresh: a
-#                   guest just made, with neither user the rule set names until setup.sh
-#                   creates them, as every VM limactl create makes is; users: those users
-#                   exist. net.sh state answers as net.sh does: fresh while the users are
-#                   absent and no run's folder or private file is there, else open. As nft
-#                   does, close cannot load the rule set while the users are absent ("User
-#                   does not exist"), so a fresh guest's path that loads the rules fails
-#                   here as it does in a real VM
+#   FAKE_GUEST      fresh: a guest just made, as every VM limactl create makes is: the guard
+#                   never written, so net.sh state answers open until the first close, and
+#                   neither user its rule set names there, which close makes (net.sh users);
+#                   users_fail: the same, and making them fails, so close fails
+#   FAKE_DATA       a data disk an earlier VM left, which Lima kept, not yet mounted on
+#                   /data: kept: it holds a database dump; kept_empty: it holds nothing;
+#                   mount_fail: mounting it fails. net.sh data, net.sh open and setup.sh
+#                   mount it as theirs do; a scrub given a run (one before a window) while
+#                   it is unmounted fails (exit 98), since what it checks would not see it,
+#                   and net.sh open refuses while /data holds a dump (appdata.py's dumps)
 #   FAKE_BUSY       yes: an earlier stage unit is active
 #   FAKE_LEFT       run_folder: an earlier run's folder is in /var/lib/mf/run (its own
 #                   cleanup failed); as appdata.py does, net.sh open refuses while any run's
@@ -116,10 +118,11 @@ if [[ ! -e $st/init ]]; then
   if [[ ${FAKE_LEFT:-} == run_folder ]]; then
     mkdir -p "$VMD/var/lib/mf/run/an-earlier-run"; echo "phase restore" > "$VMD/var/lib/mf/run/an-earlier-run/stdout"
   fi
-  case ${FAKE_GUEST:-} in
-    fresh) touch "$st/no-users" "$st/guard-unwritten" ;;
-    users) touch "$st/guard-unwritten" ;;
-  esac
+  [[ -z ${FAKE_GUEST:-} ]] || touch "$st/no-users" "$st/guard-unwritten"
+  if [[ -n ${FAKE_DATA:-} ]]; then
+    mkdir -p "$st/disk"; touch "$st/unmounted"
+    [[ $FAKE_DATA != kept ]] || { mkdir -p "$st/disk/dumps"; echo dump > "$st/disk/dumps/app.dump"; }
+  fi
 fi
 
 # A VM path in the fake VM's folder; also maps the paths inside a shell string.
@@ -133,6 +136,12 @@ gq_env() {
   [[ -d $MF_GUEST_QUIET_ROOT ]] || python3 -I "$s/standin.py" make-guest
 }
 status() { cat "$st/vm-status" 2>/dev/null; }
+# The kept data disk (FAKE_DATA) mounted on the fake VM's /data, as mount does.
+mount_data() {
+  [[ -e $st/unmounted ]] || return 0
+  [[ ${FAKE_DATA:-} != mount_fail ]] || { echo "mount: /data: wrong fs type" >&2; return 1; }
+  mkdir -p "$VMD/data"; cp -R "$st/disk/." "$VMD/data/"; rm -f "$st/unmounted"
+}
 # The census's VM processes now: the run's VM (101) while it runs and two others (102, 103);
 # once the stage has started, FAKE_CENSUS=new adds a third other (104) and FAKE_CENSUS=ended
 # drops 103.
@@ -301,7 +310,7 @@ case $1 in
     esac
     exit 0 ;;
   create | edit)
-    # a VM just made: a fresh guest (FAKE_GUEST above)
+    # a VM just made: a fresh guest (FAKE_GUEST=fresh above)
     [[ $1 == create ]] && echo Stopped > "$st/vm-status" && touch "$st/no-users" "$st/guard-unwritten"
     [[ $1 == edit && ${FAKE_LIMA:-} == edit_fail ]] && exit 1
     if [[ $* == *' | .memory = "12GiB"'* ]]; then echo 12884901888 > "$st/vm-memory"
@@ -450,6 +459,11 @@ case $cmd in
         if [[ -e $st/hang-scrub ]]; then rm -f "$st/hang-scrub"; exec /bin/sleep 60; fi
         [[ ${FAKE_CLEANUP:-} != scrub_fail || ! -e $st/stage-time ]] || exit 1
         [[ ${FAKE_SCRUB:-} != fail ]] || exit 1
+        # The class guard: a scrub before a window that reads /data while the kept disk is
+        # not mounted on it would miss what that disk holds.
+        if [[ -n ${4:-} && -e $st/unmounted ]]; then
+          echo "fake-host: a scrub ran before the kept data disk was mounted on /data" >&2; exit 98
+        fi
         if [[ ${FAKE_CLEANUP:-} == window_scrub_fail && ! -e $st/scrub-failed ]]; then
           touch "$st/scrub-failed"; exit 1
         fi
@@ -470,9 +484,9 @@ case $cmd in
   bash)
     if [[ $1 == -c ]]; then   # setup, the route fault and its repair
       if [[ $2 == *setup.sh* ]]; then
+        mount_data || exit 1   # setup.sh mounts the disk labelled mfdata on /data
         [[ ${FAKE_SETUP:-} != fail ]] || exit 1
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-v2"
-        rm -f "$st/no-users"   # setup creates the application's user; its packages, postgres
       fi
       if [[ $2 =~ setup-cd\.sh\ ([0-9a-f]+) ]]; then   # stages C and D: the marker names its key
         mkdir -p "$VMD/var/lib/mf"; touch "$VMD/var/lib/mf/setup-cd-${BASH_REMATCH[1]}"
@@ -499,22 +513,23 @@ case $cmd in
       state)
         case ${FAKE_NET:-} in state_fail) exit 1 ;; state_odd) echo unsure; exit 0 ;; esac
         if [[ -e $st/closed ]]; then echo closed
-        elif [[ ${FAKE_NET:-} == left_open ]]; then echo open
-        elif [[ -e $st/guard-unwritten ]]; then
-          runs=("$VMD"/var/lib/mf/run/*)
-          if [[ -e $st/no-users && ! -e ${runs[0]} && -z $(ls -A "$VMD/data/private" 2>/dev/null) ]]; then
-            echo fresh
-          else echo open; fi
+        elif [[ ${FAKE_NET:-} == left_open || -e $st/guard-unwritten ]]; then echo open
         else echo closed; fi ;;
+      data) mount_data || exit 1 ;;
       open)
+        mount_data || { echo "[net] refusing to open the route: the data disk is not mounted" >&2; exit 1; }
         [[ ${FAKE_NET:-} != open_refused ]] || { echo "appdata databases 1" >&2; exit 1; }
+        [[ -z $(ls -A "$VMD/data/dumps" 2>/dev/null) ]] || { echo "appdata dumps 1" >&2; exit 1; }
         for d in "$VMD"/var/lib/mf/run/*; do
           [[ ! -e $d || (${3:-} == run && ${d##*/} == "${4:-}") ]] || { echo "appdata run-folders 1" >&2; exit 1; }
         done ;;
       close)
         [[ ${FAKE_NET:-} != close_fail ]] || exit 1
-        # nft: the rule set's meta skuid "mfapp" and "postgres" name users that must exist
-        [[ ! -e $st/no-users ]] || { echo "Error: User does not exist" >&2; exit 1; }
+        # net.sh users: close makes the users its rule set names (meta skuid) where missing
+        if [[ -e $st/no-users ]]; then
+          [[ ${FAKE_GUEST:-} != users_fail ]] || { echo "[net] making the users the rule set names failed" >&2; exit 1; }
+          rm -f "$st/no-users"
+        fi
         touch "$st/closed"
         if [[ -n ${3:-} ]]; then   # the window's record, as record_window writes it
           mkdir -p "$(map "$3")"; : > "$(map "$3")/destinations.txt"; : > "$(map "$3")/lookups.txt"

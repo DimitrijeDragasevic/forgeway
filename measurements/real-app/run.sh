@@ -377,17 +377,15 @@ close_route() {
 # but its unchanged installs is on disk or running, or any run's folder but this run's
 # with its earlier windows' records (guest/appdata.py); the install window's form also
 # allows profile NAME's profile.json and source. A route found open (a run cut off in a
-# window) is closed first, so that the check runs before every window. A fresh guest
-# (net.sh state: the guard never written, neither user it names there, nothing of an
-# application or a run) cannot load the guard's rule set before setup creates those users,
-# and nothing can run as them yet: its first window opens without closing first. The state
-# is read before this run's folder is made, which a fresh guest does not have. A state
-# that cannot be read, or reads as anything else, stops the run.
+# window, or a VM just made, which no guard has closed yet) is closed first, so that the
+# check runs before every window; net.sh close makes the users the guard names where they
+# are missing, so a VM just made closes too. net.sh open mounts the data disk before its
+# checks (data_disk). A state that cannot be read, or reads as anything else, stops the run.
 open_route() {
   local state
   state=$(vm sudo bash /opt/mf/net.sh state 2>/dev/null) || die "reading the route's state failed"
   case $state in
-    closed | fresh) ;;
+    closed) ;;
     open) vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed" ;;
     *) die "the route's state is not one net.sh states" ;;
   esac
@@ -400,8 +398,17 @@ open_route() {
 # left (the VM stopped under it), and every install not exactly as its manifest recorded
 # it; it prints the installs' counts.
 window_scrub() {
+  data_disk
   vm sudo "${SCRUB[@]}" "$RUN_NAME" 2>>"$PRIV/vm-stderr.log" | show \
     || die "the scrub before the $1 window failed; the route stays closed"
+}
+# The data disk a VM keeps (Lima keeps it when the VM is deleted, and a listed disk is
+# used again) holds what earlier runs left on /data, which a VM just made mounts only in
+# its setup. So before every scrub, and in net.sh open before its checks, the disk is
+# mounted, with the route closed (net.sh data); one that cannot be mounted stops the run.
+data_disk() {
+  vm sudo bash /opt/mf/net.sh data 2>>"$PRIV/vm-stderr.log" \
+    || die "mounting the data disk failed; the route stays closed"
 }
 
 # unfinished STEP EXIT AFTERMATH: a step of the cleanup that did not complete (EXIT 137 is
@@ -579,6 +586,7 @@ if [[ $STAGE == c || $STAGE == d ]]; then
     close_route setup-cd
   fi
 fi
+data_disk
 vm sudo "${SCRUB[@]}" "$RUN_NAME" | show
 vm sudo mkdir -p "$GP" "$VR"
 # Only what the install needs is in the VM before its window: profile.json and the

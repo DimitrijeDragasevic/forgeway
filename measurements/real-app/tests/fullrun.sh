@@ -569,33 +569,49 @@ result "$([[ $RC == 0 && $(at_line left-open 'net\.sh close') -gt 0 \
   && $(at_line left-open 'net\.sh close') -lt $(at_line left-open 'net\.sh open') ]] && echo 1 || echo 0)" \
   "left-open: a route found open (a run cut off in a window) is closed before the next window's open, so its check runs"
 rm -rf "$S/results/sample/full"
-# A fresh guest (fake-host.sh: FAKE_GUEST; every VM the fake's limactl create makes is one):
-# the guard's rule set names users that setup creates, so it cannot load before setup.
-fullrun fresh-guest FAKE_SETUP=needed FAKE_GUEST=fresh
+# A VM just made (fake-host.sh: FAKE_GUEST=fresh; every VM the fake's limactl create makes
+# is one): no guard has closed it, so its first window is closed first, and that close
+# makes the users the guard's rule set names before setup has run.
+fullrun fresh-guest FAKE_VM=absent FAKE_SETUP=needed
 o=$(at_line fresh-guest 'net\.sh open') c=$(at_line fresh-guest 'net\.sh close')
-result "$([[ $RC == 0 && $(at_line fresh-guest 'net\.sh state') -gt 0 && $o -gt 0 && $c -gt $o \
-  && $(at_line fresh-guest 'setup\.sh') -lt $c ]] && echo 1 || echo 0)" \
-  "fresh-guest: the first window of a guest never set up opens without a close before it; setup makes the users, and its window's close then loads the guard"
+result "$([[ $RC == 0 && $(at_line fresh-guest 'net\.sh state') -gt 0 && $c -gt 0 && $c -lt $o \
+  && $o -lt $(at_line fresh-guest 'setup\.sh') ]] && echo 1 || echo 0)" \
+  "fresh-guest: a VM just made is closed before its first window opens, setup having not yet made the users the guard names, and the run is accepted"
 rm -rf "$S/results/sample/full"
-fullrun fresh-users FAKE_SETUP=needed FAKE_GUEST=users
-result "$([[ $RC == 0 && $(at_line fresh-users 'net\.sh close') -gt 0 \
-  && $(at_line fresh-users 'net\.sh close') -lt $(at_line fresh-users 'net\.sh open') ]] && echo 1 || echo 0)" \
-  "fresh-users: a guest the guard was never written in, but where the application's user exists, is not fresh: it is closed before the first window opens"
-rm -rf "$S/results/sample/full"
-fullrun fresh-users-close-fail FAKE_SETUP=needed FAKE_GUEST=users FAKE_NET=close_fail
-result "$([[ $RC != 0 && $TERM_OUT == *"[run] closing the route failed"* && $(at_line fresh-users-close-fail 'net\.sh open') == 0 \
-  && $(at_line fresh-users-close-fail 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
-  "fresh-users-close-fail: when that close fails, the run stops: the route is not opened and setup does not run"
+fullrun fresh-users-fail FAKE_SETUP=needed FAKE_GUEST=users_fail
+result "$([[ $RC != 0 && $TERM_OUT == *"[run] closing the route failed"* && $(at_line fresh-users-fail 'net\.sh open') == 0 \
+  && $(at_line fresh-users-fail 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "fresh-users-fail: when that close cannot make the users, the run stops: the route is not opened and setup does not run"
 fullrun fresh-refused FAKE_SETUP=needed FAKE_GUEST=fresh FAKE_NET=open_refused
 result "$([[ $RC != 0 && $TERM_OUT == *"opening the route was refused; it stays closed"* \
+  && $(at_line fresh-refused 'net\.sh close') -lt $(at_line fresh-refused 'net\.sh open') \
   && $(at_line fresh-refused 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
-  "fresh-refused: a fresh guest's first window still opens only through net.sh open's check; refused, setup does not run"
+  "fresh-refused: a fresh guest's first window opens only through net.sh open's check; refused, setup does not run"
+# A data disk an earlier VM left (Lima keeps it when the VM is deleted, and a listed disk
+# is used again) is not mounted on a VM just made until its setup, which runs with the
+# route open: it is mounted before the first scrub and in every open (fake-host.sh:
+# FAKE_DATA; a scrub before a window while it is unmounted fails there).
+fullrun kept-data FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=kept
+result "$([[ $RC != 0 && $TERM_OUT == *"opening the route was refused; it stays closed"* \
+  && $(at_line kept-data 'net\.sh data') -gt 0 && $(at_line kept-data 'net\.sh data') -lt $(at_line kept-data 'py scrub') \
+  && $(at_line kept-data 'setup\.sh') == 0 && -e $WORK/fake/kept-data/state/closed && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "kept-data: a VM just made over a kept data disk that holds a dump mounts it before the first scrub; the open's check sees the dump and refuses, the route stays closed and setup does not run"
+fullrun kept-empty FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=kept_empty
+result "$([[ $RC == 0 && $(at_line kept-empty 'net\.sh data') -gt 0 && $(at_line kept-empty 'net\.sh data') -lt $(at_line kept-empty 'py scrub') \
+  && $(at_line kept-empty 'setup\.sh') -gt $(at_line kept-empty 'net\.sh open') ]] && echo 1 || echo 0)" \
+  "kept-empty: the same over a kept disk that holds nothing: mounted before the first scrub, the window opens, setup runs and the run is accepted"
+rm -rf "$S/results/sample/full"
+fullrun mount-fail FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=mount_fail
+result "$([[ $RC != 0 && $TERM_OUT == *"[run] mounting the data disk failed; the route stays closed"* \
+  && $(at_line mount-fail 'net\.sh open') == 0 && $(at_line mount-fail 'py scrub [a-z]') == 0 \
+  && $(at_line mount-fail 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "mount-fail: a kept data disk that cannot be mounted stops the run before the first scrub: no window opens and setup does not run"
 for c in state-fail:state_fail:"reading the route's state failed" state-odd:state_odd:"the route's state is not one net.sh states"; do
   IFS=: read -r label fault msg <<<"$c"
   fullrun "$label" FAKE_SETUP=needed FAKE_NET="$fault"
   result "$([[ $RC != 0 && $TERM_OUT == *"[run] $msg"* && $(at_line "$label" 'net\.sh open') == 0 \
     && $(at_line "$label" 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
-    "$label: a route state that $( [[ $fault == state_fail ]] && echo "cannot be read" || echo "is neither closed, fresh nor open") stops the run before any window"
+    "$label: a route state that $( [[ $fault == state_fail ]] && echo "cannot be read" || echo "is neither closed nor open") stops the run before any window"
 done
 
 # ------------------------------------------------------------------ refusals
