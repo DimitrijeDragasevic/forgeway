@@ -372,10 +372,14 @@ also drop the page cache.
    in the install window only (the install, and a network build). Every build and
    server run after it, a microVM's included, has the run-time home
    `/data/run/NAME/home`, which the stage makes and every scrub removes. Every command
-   of the application, the install window's included, and the browser have the
-   temporary folder `/data/run/NAME/tmp` (`TMPDIR`), which the install window and the
-   stage make and every scrub removes with the homes, so that a temporary file holding
-   the application's data is not left in `/tmp`. Within a stage
+   of the application, the install window's included, has the temporary folder
+   `/data/run/NAME/tmp` (`TMPDIR`), which the install window and the stage make and
+   every scrub removes with the homes, so that a temporary file holding the
+   application's data is not left in `/tmp`. The browser of step 10 runs as root and
+   has a temporary folder of its own, `/data/run/NAME/browser-tmp`, root's, made at the
+   start of its step and removed by the same scrub. Each folder is mode 0700 and
+   belongs to the user its processes run as. Chromium cannot make its shared memory
+   in a folder of another user, and its page then crashes. Within a stage
    a build can find what an earlier build or server run of that stage left there, and
    nothing the application writes while it runs lands in the install, whose manifest
    (see [The VM and its route out](#the-vm-and-its-route-out)) would no longer match. The record
@@ -479,7 +483,15 @@ also drop the page cache.
     bundled Chromium. It logs in through the form by label and button name, opens
     page steps as navigations and fetches data steps with the browser's cookies.
     Every step must answer as expected (`browser_steps`), and no step may end on
-    another page than it asked for (`browser_not_redirected`).
+    another page than it asked for (`browser_not_redirected`). The browser runs as
+    root, so the guard counts what it sends apart from the application. Its
+    temporary folder is `/data/run/NAME/browser-tmp` (step 1). A session that fails
+    writes one `diagnostic` line to the run's private notes. That line holds counts and
+    fixed words only: where the session stopped, the login page's status, whether
+    the page crashed, its page errors, console errors and failed requests, the
+    browser's failures to make its shared memory, Chromium's version, the number of
+    font files, the free space in `/dev/shm`, and, for a page that did not crash,
+    its labels and fields as counts. It holds no page text and no browser log line.
 
 A quick run makes two of everything a full run repeats: builds, restores, timed
 runs, statement-count runs, pairs and browser runs. So no loop's second round, and
@@ -914,6 +926,11 @@ the word's length.
 One full run, at commit 4dd3a35, on 2026-11-25 from 19:34 to 20:17 host local time.
 It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
 package logs from it were not read afterwards, so there is no evidence either way.
+It also predates d0c8b23 (2026-11-26). From that commit until the browser got a
+temporary folder of its own (Method, step 1), the browser was given the application
+user's folder, and every browser step failed. This run is unaffected, and so are the
+other stages' committed results: stages B and C have no browser step, and stage D's
+browsers make a folder of their own.
 The host was on mains power throughout, with no sleep entries, and no other
 machine ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 232 checks pass. Figures are medians, with the
 minimum to maximum and the number of repetitions; `results/real/full/summary.md`
@@ -1481,8 +1498,13 @@ with the route closed keeps the earlier one current; the source, the node versio
 and the install command each make a kept install stale; a new install removes the
 earlier window file and empties the home; only the install window uses the install's
 home, and every build and server run the run-time home, which the stage makes for the
-application's user; every command of the application and the browser get the run's
-temporary folder, which the install window and the stage make; `mf.py` and
+application's user; every command of the application gets the run's temporary
+folder, which the install window and the stage make; the browser gets a temporary
+folder of root's, the user it runs as, which its step makes, not the application's;
+every process the guest code gives a `TMPDIR` is listed with the user it runs as and
+a test that the folder is that user's, and a new one fails until it is; the
+browser's diagnostic of a failed session holds counts and fixed words only, with no
+page text and no browser log line; `mf.py` and
 `stage_b.py` turn cores off for themselves and their children; an install changed since its window is needed again; `mf.py
 uninstall` leaves nothing of the install nor its manifest; the scrub removes every
 run's folder but the one it is given (all of them when it is given none), follows no

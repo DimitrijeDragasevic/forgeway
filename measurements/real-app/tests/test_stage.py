@@ -190,7 +190,6 @@ class InstallRecord(Machine):
         for section in ("start", "build", "install"):
             self.assertEqual(mf.app_env(prof, section, {})["TMPDIR"], prof.run_tmp)
         self.assertEqual(mf.app_env(prof, "install", {}, home=own)["TMPDIR"], prof.run_tmp)
-        self.assertEqual(mf.browser_env(prof)["TMPDIR"], prof.run_tmp)
         self.assertEqual(mf.Profile(prof.dir).run_tmp, "/data/run/t/tmp")
 
     def test_the_stage_and_its_children_write_no_core_dump(self):
@@ -691,6 +690,185 @@ class StageEnd(Stage):
         self.route["route_closed_end"] = "raise"
         self.assertEqual(self.st.run(), 1)
         self.assertTrue(any(c.startswith("FAIL route_closed_end") for c in self.outputs()))
+
+
+class BrowserPhase(Stage):
+    def launch(self):
+        """phase_browser with its server, database and node replaced: (the command, the
+        environment, how many of mf.run's commands came before it) for each launch."""
+        st = self.stage(session={"steps": [{"name": "s"}]}, ready_path="/")
+        st.creds, st.pg = {}, mock.Mock()
+        launched = []
+
+        def node(cmd, **k):
+            launched.append((cmd, k["env"], len(self.ran)))
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        secrets = os.path.join(self.root, "secrets")
+        os.makedirs(secrets)
+        with mock.patch.object(mf, "SECRETS_DIR", secrets), mock.patch.object(mf.subprocess, "run", node), \
+                mock.patch.object(mf, "write_counters", lambda pg: {}), mock.patch.object(mf.time, "sleep", lambda s: None), \
+                mock.patch.object(st, "reset", lambda cold: None), mock.patch.object(st, "new_server", mock.Mock()), \
+                mock.patch.object(st, "after_run", lambda where, written: None):
+            st.phase_browser()
+        self.assertEqual(len(launched), st.n["browser"])
+        return st, launched
+
+    def test_the_browser_gets_a_temporary_folder_of_its_own_user_root_not_the_applications(self):
+        # The defect: the browser, run as root, was given the application user's 0700
+        # folder; Chromium could not make its shared memory there, and its page crashed
+        # right after loading, so every browser step failed.
+        st, launched = self.launch()
+        for cmd, env, before in launched:
+            self.assertEqual(cmd[0], "node")   # run as the stage's own user, root, not through as_app_user
+            tmp = env["TMPDIR"]
+            self.assertIn(["install", "-d", "-o", "root", "-g", "root", "-m", "0700", tmp], self.ran[:before])
+            self.assertNotEqual(tmp, st.prof.run_tmp)
+        self.assertEqual(mf.Profile(st.prof.dir).browser_tmp, "/data/run/t/browser-tmp")   # under what the scrub empties
+
+
+# A stand-in for Playwright, put in place of the guest's by a module loaded first: its page
+# loads with 200, the browser logs its shared memory failure (with a page's words beside it),
+# the page crashes or not as CRASH says, and filling the login form times out.
+FAKE_PLAYWRIGHT = r"""
+const Module = require("module");
+const resolve = Module._resolveFilename;
+Module._resolveFilename = function (req, ...rest) {
+  return req === "/opt/mf-tools/node_modules/playwright" ? __filename : resolve.call(this, req, ...rest);
+};
+const crash = process.env.CRASH === "1";
+const handlers = {};
+const page = {
+  on: (ev, f) => { handlers[ev] = f; },
+  goto: async () => {
+    process.stderr.write("  pw:browser [pid=7][err] Creating shared memory in /data/run/t/tmp/.org.chromium.Chromium.x " +
+      "failed: Permission denied (13) PAGE-WORDS\n  pw:browser [pid=7][err] other PAGE-WORDS\n");
+    if (crash) handlers.crash();
+    handlers.pageerror(new Error("PAGE-WORDS"));
+    return { status: () => 200 };
+  },
+  url: () => "http://127.0.0.1:1/login?next=PAGE-WORDS",
+  evaluate: async () => ({ ready_state: "complete", labels: 2, inputs: 2, labels_matching: [1, 1], body_chars: 40 }),
+  getByLabel: () => ({ count: async () => 1, fill: async () => { throw new Error("fill: Timeout 30000ms exceeded PAGE-WORDS"); } }),
+};
+module.exports = { chromium: { launch: async () => ({ version: () => "149.0.7827.0", close: async () => {},
+  newContext: async () => ({ newPage: async () => page }) }) } };
+"""
+
+
+class BrowserDiagnostic(unittest.TestCase):
+    """session_browser.cjs's line on a failed session holds counts and harness words only."""
+
+    WORDS = {"where": {"launch", "login_page", "login_fields", "login_submit", "steps"}, "url_scheme": {"http", "https"},
+             "ready_state": {"loading", "interactive", "complete"}}
+
+    def diagnostic(self, crash):
+        d = tempfile.mkdtemp(prefix="mf-browser-test.")
+        self.addCleanup(shutil.rmtree, d)
+        files = {"pw.cjs": FAKE_PLAYWRIGHT, "creds.json": json.dumps({"LOGIN": "v", "PASSWORD": "p"}),
+                 "profile.json": json.dumps({"session": {"steps": [], "login": {"browser": {
+                     "path": "/login", "fields": [{"label": "Login", "value": "{LOGIN}"}, {"label": "Password", "value": "{PASSWORD}"}],
+                     "submit": "Log in", "wait_path": "/"}}}})}
+        for name, text in files.items():
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        r = subprocess.run(["node", "-r", os.path.join(d, "pw.cjs"), os.path.join(SLICE, "guest", "session_browser.cjs"),
+                            os.path.join(d, "profile.json"), "http://127.0.0.1:1", os.path.join(d, "creds.json")],
+                           capture_output=True, text=True, timeout=60, env={**os.environ, "CRASH": str(int(crash))})
+        self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr[-500:])
+        lines = [ln for ln in r.stderr.splitlines() if ln.startswith("diagnostic ")]
+        self.assertEqual(len(lines), 1, r.stderr[-500:])
+        self.assertNotIn("pw:browser", r.stderr)
+        return json.loads(lines[0][len("diagnostic "):])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_a_crashed_page_is_named_with_the_browsers_shared_memory_failures_counted(self):
+        d = self.diagnostic(crash=True)
+        self.assertEqual({k: d[k] for k in ("where", "goto_status", "crashed", "shm_failures", "page_errors")},
+                         {"where": "login_fields", "goto_status": 200, "crashed": True, "shm_failures": 1, "page_errors": 1})
+        self.assertNotIn("labels", d)   # a crashed page is not read
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_the_diagnostic_holds_numbers_and_harness_words_only(self):
+        for crash in (True, False):
+            with self.subTest(crash=crash):
+                d = self.diagnostic(crash)
+                self.assertNotIn("PAGE-WORDS", json.dumps(d))
+                for k, v in d.items():
+                    if isinstance(v, str):
+                        self.assertTrue(v in self.WORDS.get(k, ()) or (k == "browser_version" and re.fullmatch(r"[0-9.]+", v)), k)
+                    else:
+                        self.assertTrue(v is None or isinstance(v, (bool, int, float))
+                                        or (isinstance(v, list) and all(isinstance(x, int) for x in v)), k)
+                if not crash:
+                    self.assertEqual((d["on_login_path"], d["fields_found"], d["labels_matching"]), (True, [1, 1], [1, 1]))
+
+
+def temporary_folder_sites(sources):
+    """sources: {file name: text} of guest Python. The functions that hand a process a
+    TMPDIR: {(file, function)} for each dict key "TMPDIR", env["TMPDIR"] = ... or
+    TMPDIR=... keyword."""
+    found = set()
+    for name, text in sources.items():
+        for fn in ast.walk(ast.parse(text)):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                keys = []
+                if isinstance(node, ast.Dict):
+                    keys = node.keys
+                elif isinstance(node, (ast.Assign, ast.AugAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    keys = [t.slice for t in targets if isinstance(t, ast.Subscript)]
+                elif isinstance(node, ast.Call):
+                    keys = [ast.Constant(k.arg) for k in node.keywords]
+                if any(isinstance(k, ast.Constant) and k.value == "TMPDIR" for k in keys):
+                    found.add((name, fn.name))
+    return found
+
+
+class TemporaryFolderOwners(unittest.TestCase):
+    """Every process the stages give a TMPDIR runs as the user who owns that folder: a
+    folder of another user, 0700, is one the process cannot write (the browser's defect)."""
+
+    # (file, function) -> (the user its process runs as, the test proving the folder is that user's)
+    SITES = {
+        ("mf.py", "app_env"): ("mfapp", "test_stage.StageEnd.test_the_stage_makes_the_run_time_home_and_temporary_folder_for_the_application_user"),
+        ("mf.py", "framework_version"): ("mfapp", "test_stage.StageEnd.test_the_stage_makes_the_run_time_home_and_temporary_folder_for_the_application_user"),
+        ("mf.py", "browser_env"): ("root", "test_stage.BrowserPhase.test_the_browser_gets_a_temporary_folder_of_its_own_user_root_not_the_applications"),
+        ("stage_cd.py", "node"): ("root", "test_stage_cd.StageDFlow.test_stage_d_node_gets_a_temporary_folder_of_its_own_user"),
+    }
+
+    def test_every_process_given_a_temporary_folder_has_its_owner_proved(self):
+        guest = os.path.join(SLICE, "guest")
+        sources = {}
+        for name in os.listdir(guest):
+            if name.endswith(".py"):
+                with open(os.path.join(guest, name)) as f:
+                    sources[name] = f.read()
+        self.assertGreaterEqual(len(sources), 5)
+        self.assertEqual(temporary_folder_sites(sources), set(self.SITES),
+                         "a new TMPDIR: add it here with its process's user and a test that the folder is that user's")
+        for site, (user, test) in self.SITES.items():
+            with self.subTest(site=site):
+                module, cls, method = test.split(".")
+                with open(os.path.join(HERE, module + ".py")) as f:
+                    tree = ast.parse(f.read())
+                methods = {(c.name, m.name) for c in tree.body if isinstance(c, ast.ClassDef)
+                           for m in c.body if isinstance(m, ast.FunctionDef)}
+                self.assertIn((cls, method), methods, test)
+        # The other files hand no process a TMPDIR of their own.
+        for name in os.listdir(guest):
+            if not name.endswith(".py") and os.path.isfile(os.path.join(guest, name)):
+                with open(os.path.join(guest, name), errors="replace") as f:
+                    code = [ln for ln in f if not ln.lstrip().startswith(("#", "//", "*"))]
+                self.assertEqual([ln for ln in code if re.search(r"\bTMPDIR\s*[=:]", ln)], [], name)
+
+    def test_the_scan_finds_each_form_of_a_temporary_folder(self):
+        for bad in ('def f(p):\n    return {"TMPDIR": p}\n', 'def f(env):\n    env["TMPDIR"] = "/tmp/x"\n',
+                    'def f(p):\n    return dict(PATH="/bin", TMPDIR=p)\n'):
+            with self.subTest(bad=bad):
+                self.assertEqual(temporary_folder_sites({"stage_x.py": bad}), {("stage_x.py", "f")})
+        self.assertEqual(temporary_folder_sites({"stage_x.py": 'def f(env):\n    return env.get("TMPDIR")\n'}), set())
 
 
 class BuildMeasuredInRun(Stage):
