@@ -285,7 +285,13 @@ The guest is guarded as well, by `bench.py` with functions of `vm/analysis.py` a
 - **Provisioning.** `vm/provision.sh` stops and masks the guest's own upgrade units (`apt-daily.timer`,
   `apt-daily-upgrade.timer` and `unattended-upgrades.service`). It runs `dpkg --configure -a` to finish an
   upgrade left unconfigured, and fails unless `systemctl is-enabled` reports every unit masked
-  (`unmasked_units`) and `dpkg --audit` lists nothing.
+  (`unmasked_units`) and `dpkg --audit` lists nothing. It reads each unit's state on its own, so a unit
+  systemctl does not know is named as having no state.
+- **Around the bench.** `run.sh` also runs the shared guest check (`../lib/guest-quiet.sh`) just before the
+  bench and just after it. That check compares dpkg's status hash, apt's history log, the
+  unattended-upgrades logs, the units' last runs and the journal entries of apt and dpkg. A guest whose
+  units are not masked, or that is running a package job, runs no bench (exit 11). A changed or unreadable
+  state rejects the run, a quick one too (exit 12), and `host.txt` records the verdict.
 
 ## Results
 
@@ -294,6 +300,9 @@ commit ed903c5 with source hash `10773f60…776e0aa5`.
 
 - **Outcome.** The bench exited 0 (`exit-status`), and every check passed: `failures.json` is empty, and
   `console.log` ends with "all checks passed".
+- **Guest check.** This final ran with the units masked by `provision.sh` and `bench.py`'s own guard, but
+  before `run.sh`'s shared guest check was added. A later audit of the guest's logs found no package job or
+  package change in its window: clean.
 - **Sources.** Each figure is from `summary.json` unless another file is named. Where a figure is a range, it is
   the `summary.json` triple: the lowest value, the middle one and the highest.
 - **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from a host-load
@@ -551,9 +560,12 @@ since it then cannot show whether the VM exists. The census
 ([`../lib/README.md`](../lib/README.md)) covers the Virtualization.framework
 virtual machines on the host, Colima's and Docker Desktop's included: one
 sample before the VM starts, one when the bench starts, one at each 15 s poll
-and one at the end. The output lands in `results.incoming/` and replaces
+and one at the end. A guest that is not quiet as the bench is to start (its
+package jobs not masked, an apt or dpkg job running or unfinished) runs no
+bench (exit 11). The output lands in `results.incoming/` and replaces
 `results/` only if `pmset -g log` shows no host sleep during the run (exit 3),
-the bench finished within 2 hours (25 minutes for `--quick`; past that its
+the guest's package state is unchanged from the bench's start to its end and
+could be read (exit 12, a quick run too; Checks), the bench finished within 2 hours (25 minutes for `--quick`; past that its
 process group is stopped, exit 4), the code in the VM still hashes as on the
 host (exit 5), the output was copied out of the VM in full (exit 8), the bench
 finished (exit 7: it exited with a status other than 0 or 1, as `bench.py`
@@ -580,7 +592,7 @@ Output, in `results/`:
 
 | file | what it holds |
 |---|---|
-| `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the census helper's hash, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
+| `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the guest package-state verdict, the census helper's hash, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
 | `versions.txt` | kernel, the guest's UTC offset, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, the DWARF offsets the tracer used, the upgrade units' states, `provision.sh`'s notes, and each unattended upgrade the guest made (start, packages planned, of them installed) |
 | `runs.jsonl.gz` | compressed with `gzip -n`, so the same runs give the same bytes; one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
 | `summary.json` | per arm: Job 1 the recordings with a differing replay and their 95% Wilson interval, the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
@@ -591,15 +603,21 @@ Output, in `results/`:
 `python3 -I vm/analysis.py results/runs.jsonl.gz` prints the summary again
 from the runs alone: `summary.json` less its `parameters`.
 
-`test.sh` runs `vm/test_analysis.py`, `test/exits.sh`, `test/pipe-guard.sh`
-and the tests of the census helper `run.sh` uses (`../lib/test-vm-census.sh`).
+`test.sh` runs `vm/test_analysis.py`, `test/exits.sh`, `test/pipe-guard.sh`,
+`test/provision-units.sh` and the tests of the census and guest-quiet helpers
+`run.sh` uses (`../lib/test-vm-census.sh`, `../lib/test-guest-quiet.py`).
+`test/provision-units.sh` runs `vm/provision.sh`'s masking with stand-ins for
+`sudo`, `systemctl`, `dpkg` and `apt-get`: a unit systemctl does not know is
+named as having no state, and a failed mask stops provisioning with
+systemctl's error shown.
 `test/pipe-guard.sh` fails if a shell script of the slice pipes a command into
 `grep -q`, which can end the writer with SIGPIPE and, under `pipefail`, fail
 the pipeline although the match was found. `test/exits.sh` runs the
 host side of `run.sh` without a VM, through `RC_TEST_*` variables, on a copy of
 this directory and `../lib` committed in a throwaway repository, with a
-stand-in `limactl` that only lists and stand-ins for the `ps` and `lsof` the
-census reads; `run.sh` refuses to start (exit 2) if any of the variables is
+stand-in `limactl` that only lists, stand-ins for the `ps` and `lsof` the
+census reads, and the guest stand-ins of `../lib/guest-quiet-standins/` for
+each arm's guest; `run.sh` refuses to start (exit 2) if any of the variables is
 set without `RC_TEST_VM`. It proves each exit status above against a control
 that differs only in that condition, that an accepted full run's
 `host.txt` names the commit and the hash, that a VM which `limactl list`
@@ -637,9 +655,10 @@ that sample behind.
   UTC rests on `bench.py`'s refusal to start otherwise.
 - Setting the guest and PostgreSQL to UTC is exercised only in the VM; the
   offline tests cover the check `bench.py` makes of it.
-- Masking the guest's upgrade units, and the readings the guest guard compares
-  (boot id, PostgreSQL's start time, dpkg's database), are exercised only in
-  the VM; the offline tests cover the decisions made from them. A package job
+- Masking the guest's upgrade units, and the readings the guest guards compare
+  (boot id, PostgreSQL's start time, dpkg's database, apt's and
+  unattended-upgrades' logs, the journal), are exercised only in the VM; the
+  offline tests cover the decisions made from them, with stand-ins. A package job
   started by anything other than those units, such as PackageKit, is seen only
   if it changes dpkg's database or restarts PostgreSQL during the run, or runs
   as apt or dpkg at its start.
