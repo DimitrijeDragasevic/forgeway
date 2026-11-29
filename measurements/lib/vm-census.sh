@@ -13,7 +13,7 @@
 # the slice starts any of its machines. A sample holds process ids, so FILE stays out of results/; the report names no
 # process, path, instance other than the own ones, or user.
 #
-# It reads only: ps, lsof and `limactl list`. It installs nothing and never signals or changes a process.
+# It reads only: ps, lsof, top and `limactl list`. It installs nothing and never signals or changes a process.
 set -euo pipefail
 
 # The limit for the VMs other than the slice's own, together: their CPU time over an interval between samples, divided
@@ -59,18 +59,21 @@ now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time' 2>/dev/null || date +
 
 # One sample. Lines:
 #   census EPOCH DATE TIME ok
-#   vm PID START_EPOCH START_DATE START_TIME CPU_S RSS_KB own|other
+#   vm PID START_EPOCH START_DATE START_TIME CPU_S MEM_KIB own|other
 # or a single "census EPOCH DATE TIME failed WHY" (exit 1). With more than one own machine, an own line ends
-# "own NAME", the machine whose disk that process holds.
+# "own NAME", the machine whose disk that process holds. MEM_KIB is the process's physical footprint, or "-" when it
+# was not read.
 sample() {
-  local vm t stamp procs lima home dir status line pid lstart cpu rss start owners held n try again name disks paths disk
+  local vm t stamp procs lima home dir status line pid lstart cpu start owners held n try again name disks paths disk
+  local mems m pids
   failed() { echo "census $t $stamp failed $*"; exit 1; }
   home=${LIMA_HOME:-$HOME/.lima}
   for try in $(seq "$VM_CENSUS_TRIES"); do
     t=$(now); stamp=$(date -r "${t%.*}" '+%Y-%m-%d %H:%M:%S')
     # The list and the figures in one call (pid, start, cumulative CPU time (user + system), resident memory in KiB,
     # executable path), so no VM can end between being listed and being read. ps -A lists whatever runs; it exits
-    # non-zero only when it cannot list.
+    # non-zero only when it cannot list. The resident memory is read but not used (the footprint below is); the call
+    # stays as it was because the slices' tests stand in for ps by its exact arguments.
     procs=$(LC_ALL=C ps -A -o pid= -o lstart= -o time= -o rss= -o comm=) || failed "ps failed"
     procs=$(awk -v p="$VM_PROCESS" '$NF == p || substr($NF, length($NF) - length(p)) == "/" p' <<<"$procs")
     # Own: a VM process listed above that holds an own machine's disk open, LIMA_HOME/VM/disk as Lima lays it out.
@@ -129,7 +132,22 @@ sample() {
   done
   echo "census $t $stamp ok"
   [ -n "$procs" ] || return 0
-  while read -r pid lstart_a lstart_b lstart_c lstart_d lstart_e cpu rss _; do
+  # The memory figure: each listed VM process's physical footprint, top's MEM (its own memory, compressed pages
+  # included, mapped file pages left out), from one top call for the listed pids. ps's rss is no measure of a VM:
+  # macOS counts every resident page once per mapping, file pages included, so it can exceed the VM's memory and the
+  # host's. top lists only those of the pids that still run, so a VM that ended after the listing has no footprint, and
+  # one that started since is in neither. A row counts only for a VM process (top shows its name cut short), so a pid
+  # taken by another process since the listing has no footprint either. mems: "pid KiB" lines. A VM without one (top
+  # failed, or gave no row or no readable value for it) is written "-", never 0.
+  pids=()
+  while read -r pid _; do pids+=(-pid "$pid"); done <<<"$procs"
+  mems=$(top -l 1 -stats pid,mem,command "${pids[@]}" 2>/dev/null | awk -v p="$VM_PROCESS" '
+    hdr && $1 ~ /^[0-9]+$/ && !($1 in done) && index(p, $3) == 1 && length($3) >= 12 && $2 ~ /^[0-9]+(\.[0-9]+)?[BKMGT][+-]?$/ {
+      v = $2; sub(/[+-]$/, "", v); u = substr(v, length(v)); v = substr(v, 1, length(v) - 1) + 0
+      f = (u == "B" ? 1 / 1024 : u == "K" ? 1 : u == "M" ? 1024 : u == "G" ? 1048576 : 1073741824)
+      done[$1] = 1; printf "%s %.0f\n", $1, v * f }
+    $1 == "PID" && $2 == "MEM" { hdr = 1 }') || mems=
+  while read -r pid lstart_a lstart_b lstart_c lstart_d lstart_e cpu _; do
     lstart="$lstart_a $lstart_b $lstart_c $lstart_d $lstart_e"
     start=$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$lstart" '+%s %Y-%m-%d %H:%M:%S' 2>/dev/null) || failed "unreadable start time"
     cpu=$(awk -v c="$cpu" 'BEGIN { s = 0; d = 0; if (c ~ /-/) { split(c, x, "-"); d = x[1]; c = x[2] }
@@ -138,7 +156,9 @@ sample() {
     name=$'\n'$owners
     case $name in *$'\n'"$pid "*) name=${name#*$'\n'"$pid "}; name=${name%%$'\n'*} ;; *) name= ;; esac
     if [ -z "$name" ]; then o=other; elif [ "${#OWN[@]}" -gt 1 ]; then o="own $name"; else o=own; fi
-    echo "vm $pid $start $cpu $rss $o"
+    m=$'\n'$mems
+    case $m in *$'\n'"$pid "*) m=${m#*$'\n'"$pid "}; m=${m%%$'\n'*} ;; *) m=- ;; esac
+    echo "vm $pid $start $cpu $m $o"
   done <<<"$procs"
 }
 
@@ -150,7 +170,8 @@ judge() { # mode vm file
     $1 == "census" { n++; t[n] = $2; when[n] = $3 " " $4; ok[n] = ($5 == "ok")
       if (!ok[n]) { nf++; why = $0; sub(/^census [^ ]+ [^ ]+ [^ ]+ failed /, "", why); failwhy[nf] = $4 " (" why ")" }
       next }
-    $1 == "vm" && n && ok[n] { k = $2 "@" $3; seen[n, k] = 1; cpu[n, k] = $6; rss[n, k] = $7
+    function mib(q, k) { return mem[q, k] == "-" ? "memory unread" : sprintf("%d MiB", mem[q, k] / 1024) }
+    $1 == "vm" && n && ok[n] { k = $2 "@" $3; seen[n, k] = 1; cpu[n, k] = $6; mem[n, k] = $7; if ($7 == "-") unread++
       if (!(k in startat)) { startat[k] = $3; startstr[k] = $4 " " $5; first[k] = n; keys[++nk] = k }
       # own in any sample: own for the whole file, named by the machine it was first seen own for
       if ($8 == "own") { own[k] = 1; if (!(k in ownname)) ownname[k] = (NF >= 9 ? $9 : me) } }
@@ -197,11 +218,12 @@ judge() { # mode vm file
       for (i = 1; i <= nn; i++) s = s ", " label[newvm[i]] " started " startstr[newvm[i]] ", first seen " when[first[newvm[i]]]
       sub(/^, /, "", s); print "  new since the start (not " (index(me, ",") ? "an" : "the") " own VM): " (s == "" ? "none" : s)
       if (ni) printf "  other VMs together: highest %.3f core (%s..%s), mean %.3f core over %.0f s\n", peak, hm(substr(when[ia[peaki]], 12)), hm(substr(when[ib[peaki]], 12)), (span > 0 ? sum / span : 0), span
-      print "  per interval: core = CPU seconds per second, RSS in MiB at the interval end"
+      print "  per interval: core = CPU seconds per second, memory = physical footprint (MEM in top) in MiB at the interval end"
+      if (unread) printf "  memory unread in %d of the VM readings: top gave no footprint for them\n", unread
       for (i = 1; i <= ni; i++) { p = ia[i]; q = ib[i]
         line = sprintf("    %s..%s %5.1f s: others together %.3f core%s", substr(when[p], 12), substr(when[q], 12), t[q] - t[p], others[i], (others[i] > limit + 0 ? " (over the limit)" : ""))
-        for (j = 1; j <= no; j++) { k = ord[j]; if (has[i, k]) line = line sprintf("; %s %.3f core %d MiB", label[k], c[i, k], rss[q, k] / 1024) }
-        for (j = 1; j <= nk; j++) { k = keys[j]; if (k in own && has[i, k]) line = line sprintf("; %s %.3f core %d MiB", label[k], c[i, k], rss[q, k] / 1024) }
+        for (j = 1; j <= no; j++) { k = ord[j]; if (has[i, k]) line = line sprintf("; %s %.3f core %s", label[k], c[i, k], mib(q, k)) }
+        for (j = 1; j <= nk; j++) { k = keys[j]; if (k in own && has[i, k]) line = line sprintf("; %s %.3f core %s", label[k], c[i, k], mib(q, k)) }
         print line }
       for (i = 1; i <= ne; i++) print "  " ended[i]
       if (ng < 2) print "  fewer than two samples succeeded: the load of the other VMs is unknown"
