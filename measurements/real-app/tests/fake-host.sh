@@ -63,9 +63,10 @@
 #                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails;
 #                   window_scrub_fail: the first scrub of the run fails
 #   FAKE_SCRUB      fail: every scrub fails
-#   FAKE_DISK       none (default): limactl disk list lists no data disk; listed: it lists
-#                   each stage's data disk, waits, and writes more, so a reader that stopped
-#                   at the match would kill it with SIGPIPE; list_fail: the listing fails
+#   FAKE_DISK       none (default): limactl disk list --json lists no data disk; listed: it
+#                   lists each stage's data disk, waits, and writes more, so a reader that
+#                   stopped at the match would kill it with SIGPIPE; list_fail: the listing
+#                   fails. Any flag but --json fails, as with Lima 2.3
 #   FAKE_APT        guest/aptquiet.py: quiet_fail (quiet fails, apt_busy), busy_start (an
 #                   upgrade runs at the stage's start), or the guard after the stage:
 #                   rebooted, packages, postgres (the start's postmaster gone), unreadable
@@ -277,9 +278,12 @@ case $1 in
     exit 0 ;;
   disk)
     [[ $2 == list ]] || exit 0   # disk create
+    # as Lima 2.3's disk list: --json is its only flag, one JSON object per disk
+    [[ $# == 3 && $3 == --json ]] || { echo "unknown flag: $3" >&2; exit 1; }
     case ${FAKE_DISK:-none} in
-      listed) printf '%s\n' mf-real-app-data mf-real-app-b-data mf-real-app-cd-data; /bin/sleep 0.3
-              for i in $(seq 1 2000); do echo "other-disk-$i"; done ;;
+      listed) printf '{"name":"%s","format":"raw"}\n' mf-real-app-data mf-real-app-b-data mf-real-app-cd-data
+              /bin/sleep 0.3
+              for i in $(seq 1 2000); do echo "{\"name\":\"other-disk-$i\",\"format\":\"raw\"}"; done ;;
       list_fail) exit 1 ;;
     esac
     exit 0 ;;

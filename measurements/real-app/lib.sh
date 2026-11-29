@@ -190,13 +190,16 @@ census_sample() {
 }
 
 # Whether Lima lists the data disk DATA_DISK: 0 listed, 1 not listed, 2 the listing
-# failed. The listing is read whole and then matched: piped into grep -q, grep would stop
-# at the match while limactl was still writing, limactl would die of SIGPIPE, and under
-# pipefail an existing disk would read as missing (and run.sh would create it again).
+# failed or could not be read. `limactl disk list --json` prints one JSON object per disk
+# (`disk list` takes no --format); /usr/bin/jq, part of macOS, reads each one's name.
+# The listing is read whole and then matched: piped into grep -q, grep would stop at the
+# match while limactl was still writing, limactl would die of SIGPIPE, and under pipefail
+# an existing disk would read as missing (and run.sh would create it again).
 data_disk_listed() {
-  local disks
-  disks=$(limactl disk list --format '{{.Name}}' 2>/dev/null) || return 2
-  grep -qxF -- "$DATA_DISK" <<<"$disks"
+  local disks names
+  disks=$(limactl disk list --json 2>/dev/null) || return 2
+  names=$(/usr/bin/jq -r '.name' <<<"$disks" 2>/dev/null) || return 2
+  grep -qxF -- "$DATA_DISK" <<<"$names"
 }
 
 # How the guest changed between the stage's start and its end, from guest/aptquiet.py

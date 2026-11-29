@@ -48,6 +48,7 @@ python3 -I tests/test_stage_cd.py   # stages C and D: every acceptance rule, bot
 python3 -I tests/test_stage_b.py    # stage B's checks, cleanup and faults (below)
 python3 -I tests/test_appdata.py    # the check before the route opens (below)
 python3 -I tests/test_aptquiet.py   # Ubuntu's own upgrades masked, and the guest's state (below)
+python3 -I tests/test_limactl_flags.py  # every flag passed to limactl exists in this host's limactl (Fault tests)
 ./commit-check.sh NAMES_DIR         # the gate before every commit of this slice (below)
 ./refresh-sample-names.sh .runs/ID  # rewrites sample/profile/leak-names.txt from a run of the sample (below)
 ```
@@ -1324,10 +1325,17 @@ private list was filled.
     while printing leaves a failed line and the run goes on, such a sample between
     two good ones rejects a full run (`census_failed`), no sample is taken without a
     census file, and a census file that cannot be written does not stop the run;
-  - the data disk: with a stand-in `limactl` that writes on after listing the disk
-    (so a reader that stopped at it would kill the listing with SIGPIPE), the disk
-    reads as listed, a missing disk as missing, and a failed listing apart from both,
-    for `run.sh` to refuse; and `tests/pipe-guard.sh` passes: no shell, Python or
+  - the data disk: `run.sh` reads `limactl disk list --json` (one JSON object per disk)
+    whole and takes each disk's name with `/usr/bin/jq`. With a stand-in `limactl` that,
+    as Lima 2.3, takes no flag but `--json` and writes on after listing the disk (so a
+    reader that stopped at it would kill the listing with SIGPIPE), the disk reads as
+    listed, a missing disk and an empty listing as missing, and a failed listing and one
+    that is not JSON apart from both, for `run.sh` to refuse;
+    `tests/test_limactl_flags.py` reads every `limactl` call in the slice's scripts and
+    requires each long flag it passes in the help of this host's `limactl` for that
+    command (it proves it reports `disk list --format`, and skips, saying why, when
+    `limactl` is absent), so a stand-in cannot answer a flag the real tool lacks; and
+    `tests/pipe-guard.sh` passes: no shell, Python or
     JavaScript file of the slice pipes into a reader that stops early (`grep -q`,
     `--quiet`, `--silent`, `-m`, `-l`, `-L`, or `head`), which under `pipefail` can fail
     a pipeline that found its answer. The guard first proves it flags the bad forms,
