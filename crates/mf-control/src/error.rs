@@ -8,6 +8,9 @@ pub enum ControlError {
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 
+    #[error("postgres error: {0}")]
+    Postgres(#[from] tokio_postgres::Error),
+
     #[error("lock poisoned: {0}")]
     LockPoisoned(String),
 
