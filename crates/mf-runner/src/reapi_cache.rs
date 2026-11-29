@@ -1,0 +1,1264 @@
+//! Bazel Remote Execution API (REAPI v2) Content-Addressable Build Cache Server
+//! and deterministic HTTP recording/replay proxy (`product-plan.md §3.5, §8`).
+//!
+//! Security properties:
+//! - Content-addressed storage (`blobs/sha256/<hex>`) with strict SHA-256 + byte-length
+//!   verification on **every** write and read (`MAX_REAPI_BLOB_BYTES = 64 MiB`).
+//! - Atomic temporary-file + `rename` writes so concurrent readers never observe partial blobs.
+//! - SQLite WAL `reapi_action_cache` table storing serialized `ActionResult` manifests, verifying
+//!   every referenced output digest exists and passes SHA-256 verification in CAS before persisting.
+//! - Cacheract-class PR cache-poisoning defense: `read_only_for_untrusted: bool` OR request
+//!   header `X-Makefast-Untrusted-Trigger: true` rejects all `PUT`/`POST` cache mutations with
+//!   `403 Forbidden` while continuing to serve read-only cache hits.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use bytes::Bytes;
+use http::{header, Method, Request, Response, StatusCode};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use mf_protocol::{now_utc_rfc3339, sha256_hex};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio::sync::{oneshot, watch};
+use tokio::task::{JoinHandle, JoinSet};
+
+use crate::RunnerError;
+
+/// Maximum permitted REAPI CAS / ActionCache blob size (`64 MiB`).
+pub const MAX_REAPI_BLOB_BYTES: usize = 64 * 1024 * 1024;
+
+/// Request header marking an untrusted PR / fork workflow trigger; when set to `true` (or `1`),
+/// all `PUT` / `POST` cache writes are rejected with `403 Forbidden`.
+pub const UNTRUSTED_TRIGGER_HEADER: &str = "x-makefast-untrusted-trigger";
+
+static REAPI_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn deserialize_u64_or_string<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumOrStr {
+        Num(u64),
+        Str(String),
+    }
+
+    match NumOrStr::deserialize(deserializer)? {
+        NumOrStr::Num(n) => Ok(n),
+        NumOrStr::Str(s) => s.trim().parse::<u64>().map_err(serde::de::Error::custom),
+    }
+}
+
+/// REAPI v2 `Digest` (`{ hash, size_bytes }`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ReapiDigest {
+    pub hash: String,
+    #[serde(
+        alias = "sizeBytes",
+        default,
+        deserialize_with = "deserialize_u64_or_string"
+    )]
+    pub size_bytes: u64,
+}
+
+/// REAPI v2 `OutputFile` entry inside an [`ReapiActionResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReapiOutputFile {
+    pub path: String,
+    pub digest: ReapiDigest,
+    #[serde(default, alias = "isExecutable")]
+    pub is_executable: bool,
+}
+
+/// REAPI v2 `ActionResult` manifest stored in the SQLite WAL `reapi_action_cache` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReapiActionResult {
+    #[serde(default, alias = "outputFiles")]
+    pub output_files: Vec<ReapiOutputFile>,
+    #[serde(default, alias = "exitCode")]
+    pub exit_code: i32,
+    #[serde(
+        default,
+        alias = "stdoutDigest",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stdout_digest: Option<ReapiDigest>,
+    #[serde(
+        default,
+        alias = "stderrDigest",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stderr_digest: Option<ReapiDigest>,
+    #[serde(default, alias = "stdoutRaw", skip_serializing_if = "Option::is_none")]
+    pub stdout_raw_base64: Option<String>,
+    #[serde(default, alias = "stderrRaw", skip_serializing_if = "Option::is_none")]
+    pub stderr_raw_base64: Option<String>,
+}
+
+/// Request body for `POST /v2/{instance}/cas:findMissingBlobs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindMissingBlobsRequest {
+    #[serde(default, alias = "blobDigests")]
+    pub blob_digests: Vec<ReapiDigest>,
+}
+
+/// Response body for `POST /v2/{instance}/cas:findMissingBlobs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindMissingBlobsResponse {
+    pub missing_blob_digests: Vec<ReapiDigest>,
+}
+
+/// Single entry for `POST /v2/{instance}/cas:batchUpdateBlobs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchUpdateBlobRequestEntry {
+    pub digest: ReapiDigest,
+    pub data_base64: String,
+}
+
+/// Request body for `POST /v2/{instance}/cas:batchUpdateBlobs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchUpdateBlobsRequest {
+    #[serde(default)]
+    pub requests: Vec<BatchUpdateBlobRequestEntry>,
+}
+
+/// Per-blob status returned by `POST /v2/{instance}/cas:batchUpdateBlobs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchUpdateBlobResponseEntry {
+    pub digest: ReapiDigest,
+    pub status_code: u16,
+}
+
+/// Response body for `POST /v2/{instance}/cas:batchUpdateBlobs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchUpdateBlobsResponse {
+    pub responses: Vec<BatchUpdateBlobResponseEntry>,
+}
+
+/// Configuration for [`ReapiCacheServer`].
+#[derive(Debug, Clone)]
+pub struct ReapiCacheConfig {
+    pub storage_root: PathBuf,
+    pub read_only_for_untrusted: bool,
+}
+
+impl ReapiCacheConfig {
+    /// Creates a [`ReapiCacheConfig`] rooted at `storage_root`.
+    ///
+    /// By default `read_only_for_untrusted` is `false` (accepting trusted writes while still
+    /// rejecting any request carrying `X-Makefast-Untrusted-Trigger: true` with `403 Forbidden`).
+    /// Setting `read_only_for_untrusted = true` locks the entire server into read-only mode so
+    /// untrusted PR sandboxes cannot mutate CAS or ActionCache even without proxy headers.
+    pub fn new(storage_root: impl Into<PathBuf>) -> Self {
+        Self {
+            storage_root: storage_root.into(),
+            read_only_for_untrusted: false,
+        }
+    }
+
+    /// Sets `read_only_for_untrusted` on the server configuration.
+    pub fn with_read_only_for_untrusted(mut self, read_only: bool) -> Self {
+        self.read_only_for_untrusted = read_only;
+        self
+    }
+}
+
+struct ReapiState {
+    blobs_dir: PathBuf,
+    db: Mutex<Connection>,
+    read_only_for_untrusted: bool,
+}
+
+/// Running handle to a [`ReapiCacheServer`].
+pub struct ReapiCacheServerHandle {
+    local_addr: SocketAddr,
+    storage_root: PathBuf,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    join_handle: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for ReapiCacheServerHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReapiCacheServerHandle")
+            .field("local_addr", &self.local_addr)
+            .field("storage_root", &self.storage_root)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReapiCacheServerHandle {
+    /// Returns the bound TCP socket address.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Returns the HTTP origin (`http://<addr>`).
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.local_addr)
+    }
+
+    /// Returns the on-disk storage root containing `blobs/sha256/` and `reapi_action_cache.sqlite3`.
+    pub fn storage_root(&self) -> &Path {
+        &self.storage_root
+    }
+
+    /// Returns the path of a content-addressed CAS blob (`<storage_root>/blobs/sha256/<hash>`).
+    pub fn cas_blob_path(&self, sha256_hex_digest: &str) -> PathBuf {
+        self.storage_root
+            .join("blobs")
+            .join("sha256")
+            .join(sha256_hex_digest.to_ascii_lowercase())
+    }
+
+    /// Gracefully stops the REAPI HTTP server and awaits active connection tasks.
+    pub async fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(jh) = self.join_handle.take() {
+            let _ = jh.await;
+        }
+    }
+}
+
+impl Drop for ReapiCacheServerHandle {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(jh) = self.join_handle.take() {
+            jh.abort();
+        }
+    }
+}
+
+/// Bazel REAPI v2 Content-Addressable Storage (CAS) & ActionCache (AC) HTTP server.
+#[derive(Debug, Clone)]
+pub struct ReapiCacheServer {
+    config: ReapiCacheConfig,
+}
+
+impl ReapiCacheServer {
+    /// Creates a [`ReapiCacheServer`] with `config`.
+    pub fn new(config: ReapiCacheConfig) -> Self {
+        Self { config }
+    }
+
+    /// Initializes `blobs/sha256/` and the SQLite WAL `reapi_action_cache` database, then binds
+    /// and serves REAPI v2 HTTP endpoints on `bind_addr`.
+    pub async fn start(self, bind_addr: SocketAddr) -> Result<ReapiCacheServerHandle, RunnerError> {
+        verify_non_symlink_storage_root(&self.config.storage_root)?;
+        let blobs_dir = self.config.storage_root.join("blobs").join("sha256");
+        fs::create_dir_all(&blobs_dir)?;
+
+        let db_path = self.config.storage_root.join("reapi_action_cache.sqlite3");
+        let conn = Connection::open(&db_path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;\
+             PRAGMA synchronous = NORMAL;\
+             PRAGMA foreign_keys = ON;\
+             CREATE TABLE IF NOT EXISTS reapi_action_cache (\
+                 instance_name TEXT NOT NULL,\
+                 action_hash TEXT NOT NULL,\
+                 action_size INTEGER NOT NULL,\
+                 action_result_json BLOB NOT NULL,\
+                 updated_at_utc TEXT NOT NULL,\
+                 PRIMARY KEY (instance_name, action_hash, action_size)\
+             );",
+        )?;
+
+        let listener = TcpListener::bind(bind_addr).await?;
+        let local_addr = listener.local_addr()?;
+
+        let state = Arc::new(ReapiState {
+            blobs_dir,
+            db: Mutex::new(conn),
+            read_only_for_untrusted: self.config.read_only_for_untrusted,
+        });
+
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
+
+        let join_handle = tokio::spawn(async move {
+            let mut conn_tasks = JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => {
+                        let _ = conn_shutdown_tx.send(true);
+                        break;
+                    }
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else {
+                            continue;
+                        };
+                        let _ = stream.set_nodelay(true);
+                        let io = TokioIo::new(stream);
+                        let state = Arc::clone(&state);
+                        let mut watch_rx = conn_shutdown_rx.clone();
+
+                        conn_tasks.spawn(async move {
+                            let svc = service_fn(move |req: Request<Incoming>| {
+                                let state = Arc::clone(&state);
+                                async move {
+                                    Ok::<_, Infallible>(handle_reapi_request(state, req).await)
+                                }
+                            });
+
+                            let conn = http1::Builder::new().serve_connection(io, svc);
+                            tokio::pin!(conn);
+
+                            loop {
+                                tokio::select! {
+                                    res = conn.as_mut() => {
+                                        let _ = res;
+                                        break;
+                                    }
+                                    changed = watch_rx.changed() => {
+                                        if changed.is_err() || *watch_rx.borrow() {
+                                            conn.as_mut().graceful_shutdown();
+                                            let _ = conn.as_mut().await;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+
+            while conn_tasks.join_next().await.is_some() {}
+        });
+
+        Ok(ReapiCacheServerHandle {
+            local_addr,
+            storage_root: self.config.storage_root,
+            shutdown_tx: Some(shutdown_tx),
+            join_handle: Some(join_handle),
+        })
+    }
+}
+
+#[derive(Debug)]
+enum ReapiRoute {
+    CasBlob {
+        hash: String,
+        size: usize,
+    },
+    CasFindMissingBlobs,
+    CasBatchUpdateBlobs,
+    ActionCache {
+        instance: String,
+        hash: String,
+        size: usize,
+    },
+}
+
+fn parse_reapi_route(path: &str) -> Result<Option<ReapiRoute>, String> {
+    let Some(rest) = path.strip_prefix("/v2/") else {
+        return Ok(None);
+    };
+
+    if let Some(instance) = rest.strip_suffix("/cas:findMissingBlobs") {
+        validate_instance_name(instance)?;
+        return Ok(Some(ReapiRoute::CasFindMissingBlobs));
+    }
+
+    if let Some(instance) = rest.strip_suffix("/cas:batchUpdateBlobs") {
+        validate_instance_name(instance)?;
+        return Ok(Some(ReapiRoute::CasBatchUpdateBlobs));
+    }
+
+    // Match `/v2/{instance}/cas/{hash}/{size}` or `/v2/{instance}/ac/{hash}/{size}`
+    // where `{instance}` may be a single segment or slash-separated logical prefix.
+    let segments: Vec<&str> = rest.split('/').collect();
+    if segments.len() >= 4 {
+        let kind_idx = segments.len() - 3;
+        let kind = segments[kind_idx];
+        if kind == "cas" || kind == "ac" {
+            let instance = segments[..kind_idx].join("/");
+            validate_instance_name(&instance)?;
+            let hash = validate_sha256_hex(segments[kind_idx + 1])?;
+            let size = parse_blob_size(segments[kind_idx + 2])?;
+            return if kind == "cas" {
+                Ok(Some(ReapiRoute::CasBlob { hash, size }))
+            } else {
+                Ok(Some(ReapiRoute::ActionCache {
+                    instance,
+                    hash,
+                    size,
+                }))
+            };
+        }
+    }
+
+    Ok(None)
+}
+
+async fn handle_reapi_request(
+    state: Arc<ReapiState>,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let untrusted_request = state.read_only_for_untrusted || has_untrusted_trigger_header(&req);
+
+    let route = match parse_reapi_route(&path) {
+        Ok(Some(r)) => r,
+        Ok(None) => return reapi_error(StatusCode::NOT_FOUND, "unknown REAPI v2 endpoint"),
+        Err(msg) => return reapi_error(StatusCode::BAD_REQUEST, msg),
+    };
+
+    // Enforce Cacheract-class PR cache-poisoning isolation BEFORE reading write bodies!
+    let is_mutation = matches!(
+        (&method, &route),
+        (&Method::PUT, ReapiRoute::CasBlob { .. } | ReapiRoute::ActionCache { .. })
+            | (&Method::POST, ReapiRoute::CasBatchUpdateBlobs)
+            | (&Method::POST, ReapiRoute::CasFindMissingBlobs) if state.read_only_for_untrusted && has_untrusted_trigger_header(&req)
+    ) || matches!(
+        (&method, &route),
+        (
+            &Method::PUT,
+            ReapiRoute::CasBlob { .. } | ReapiRoute::ActionCache { .. }
+        ) | (&Method::POST, ReapiRoute::CasBatchUpdateBlobs)
+    );
+
+    if untrusted_request && is_mutation {
+        return reapi_error(
+            StatusCode::FORBIDDEN,
+            "cache writes are forbidden for untrusted PR triggers (read-only REAPI cache enforced)",
+        );
+    }
+
+    match (method, route) {
+        (Method::GET, ReapiRoute::CasBlob { hash, size }) => {
+            handle_cas_get_or_head(&state, &hash, size, false).await
+        }
+        (Method::HEAD, ReapiRoute::CasBlob { hash, size }) => {
+            handle_cas_get_or_head(&state, &hash, size, true).await
+        }
+        (Method::PUT, ReapiRoute::CasBlob { hash, size }) => {
+            let body = match read_bounded_reapi_body(req.into_body()).await {
+                Ok(b) => b,
+                Err(resp) => return resp,
+            };
+            handle_cas_put(&state, &hash, size, &body).await
+        }
+        (Method::POST, ReapiRoute::CasFindMissingBlobs) => {
+            let body = match read_bounded_reapi_body(req.into_body()).await {
+                Ok(b) => b,
+                Err(resp) => return resp,
+            };
+            handle_find_missing_blobs(&state, &body).await
+        }
+        (Method::POST, ReapiRoute::CasBatchUpdateBlobs) => {
+            let body = match read_bounded_reapi_body(req.into_body()).await {
+                Ok(b) => b,
+                Err(resp) => return resp,
+            };
+            handle_batch_update_blobs(&state, &body).await
+        }
+        (
+            Method::GET,
+            ReapiRoute::ActionCache {
+                instance,
+                hash,
+                size,
+            },
+        ) => handle_ac_get(&state, &instance, &hash, size).await,
+        (
+            Method::PUT,
+            ReapiRoute::ActionCache {
+                instance,
+                hash,
+                size,
+            },
+        ) => {
+            let body = match read_bounded_reapi_body(req.into_body()).await {
+                Ok(b) => b,
+                Err(resp) => return resp,
+            };
+            handle_ac_put(&state, &instance, &hash, size, &body).await
+        }
+        _ => reapi_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "HTTP method not allowed on REAPI v2 route",
+        ),
+    }
+}
+
+async fn handle_cas_get_or_head(
+    state: &ReapiState,
+    hash: &str,
+    expected_size: usize,
+    head_only: bool,
+) -> Response<Full<Bytes>> {
+    let blob_path = state.blobs_dir.join(hash);
+    match verify_cas_blob_on_disk(&blob_path, hash, expected_size).await {
+        Ok(Some(bytes)) => {
+            let payload = if head_only {
+                Bytes::new()
+            } else {
+                Bytes::from(bytes)
+            };
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, expected_size.to_string())
+                .body(Full::new(payload))
+                .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+        }
+        Ok(None) => reapi_error(
+            StatusCode::NOT_FOUND,
+            format!("CAS blob `{hash}/{expected_size}` not found"),
+        ),
+        Err(integrity_err) => reapi_error(StatusCode::INTERNAL_SERVER_ERROR, integrity_err),
+    }
+}
+
+async fn handle_cas_put(
+    state: &ReapiState,
+    expected_hash: &str,
+    expected_size: usize,
+    body: &[u8],
+) -> Response<Full<Bytes>> {
+    if body.len() != expected_size {
+        return reapi_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "CAS blob byte length mismatch: URL declared {expected_size} bytes, got {}",
+                body.len()
+            ),
+        );
+    }
+
+    let actual_hash = sha256_hex(body);
+    if actual_hash != expected_hash {
+        return reapi_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "CAS blob SHA-256 digest mismatch: expected `{expected_hash}`, computed `{actual_hash}`"
+            ),
+        );
+    }
+
+    match write_cas_blob_atomic(&state.blobs_dir, expected_hash, body).await {
+        Ok(()) => reapi_json(
+            StatusCode::OK,
+            &json!({
+                "hash": expected_hash,
+                "size_bytes": expected_size,
+            }),
+        ),
+        Err(err) => reapi_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed writing CAS blob `{expected_hash}`: {err}"),
+        ),
+    }
+}
+
+async fn handle_find_missing_blobs(state: &ReapiState, body: &[u8]) -> Response<Full<Bytes>> {
+    let req: FindMissingBlobsRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => {
+            return reapi_error(
+                StatusCode::BAD_REQUEST,
+                format!("invalid findMissingBlobs JSON: {e}"),
+            )
+        }
+    };
+
+    let mut missing = Vec::new();
+    for digest in req.blob_digests {
+        let normalized_hash = match validate_sha256_hex(&digest.hash) {
+            Ok(h) => h,
+            Err(msg) => return reapi_error(StatusCode::BAD_REQUEST, msg),
+        };
+        if digest.size_bytes > MAX_REAPI_BLOB_BYTES as u64 {
+            return reapi_error(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "digest `{normalized_hash}` size_bytes {} exceeds {MAX_REAPI_BLOB_BYTES}",
+                    digest.size_bytes
+                ),
+            );
+        }
+        let expected_size = digest.size_bytes as usize;
+        let blob_path = state.blobs_dir.join(&normalized_hash);
+        match verify_cas_blob_on_disk(&blob_path, &normalized_hash, expected_size).await {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => missing.push(ReapiDigest {
+                hash: normalized_hash,
+                size_bytes: digest.size_bytes,
+            }),
+        }
+    }
+
+    reapi_json(
+        StatusCode::OK,
+        &FindMissingBlobsResponse {
+            missing_blob_digests: missing,
+        },
+    )
+}
+
+async fn handle_batch_update_blobs(state: &ReapiState, body: &[u8]) -> Response<Full<Bytes>> {
+    let req: BatchUpdateBlobsRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => {
+            return reapi_error(
+                StatusCode::BAD_REQUEST,
+                format!("invalid batchUpdateBlobs JSON: {e}"),
+            )
+        }
+    };
+
+    let mut responses = Vec::with_capacity(req.requests.len());
+    for item in req.requests {
+        let Ok(hash) = validate_sha256_hex(&item.digest.hash) else {
+            return reapi_error(StatusCode::BAD_REQUEST, "invalid digest hash in batch");
+        };
+        let Ok(raw) = BASE64_STANDARD.decode(item.data_base64.trim()) else {
+            return reapi_error(StatusCode::BAD_REQUEST, "invalid base64 data in batch");
+        };
+        if raw.len() as u64 != item.digest.size_bytes
+            || raw.len() > MAX_REAPI_BLOB_BYTES
+            || sha256_hex(&raw) != hash
+        {
+            return reapi_error(
+                StatusCode::BAD_REQUEST,
+                format!("digest verification failed in batchUpdateBlobs for `{hash}`"),
+            );
+        }
+        if let Err(e) = write_cas_blob_atomic(&state.blobs_dir, &hash, &raw).await {
+            return reapi_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed persisting batch blob `{hash}`: {e}"),
+            );
+        }
+        responses.push(BatchUpdateBlobResponseEntry {
+            digest: ReapiDigest {
+                hash,
+                size_bytes: item.digest.size_bytes,
+            },
+            status_code: 0,
+        });
+    }
+
+    reapi_json(StatusCode::OK, &BatchUpdateBlobsResponse { responses })
+}
+
+async fn handle_ac_get(
+    state: &ReapiState,
+    instance: &str,
+    action_hash: &str,
+    action_size: usize,
+) -> Response<Full<Bytes>> {
+    let stored: Option<Vec<u8>> = {
+        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match db
+            .query_row(
+                "SELECT action_result_json FROM reapi_action_cache \
+                 WHERE instance_name = ?1 AND action_hash = ?2 AND action_size = ?3",
+                params![instance, action_hash, action_size as i64],
+                |row| row.get(0),
+            )
+            .optional()
+        {
+            Ok(val) => val,
+            Err(e) => {
+                return reapi_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("ActionCache SQLite read failed: {e}"),
+                )
+            }
+        }
+    };
+
+    let Some(raw_json) = stored else {
+        return reapi_error(
+            StatusCode::NOT_FOUND,
+            format!("ActionCache miss for `{action_hash}/{action_size}`"),
+        );
+    };
+
+    // Re-verify all referenced output blobs still exist & pass SHA-256 verification in CAS
+    // before returning a cache hit!
+    if let Ok(action_result) = serde_json::from_slice::<ReapiActionResult>(&raw_json) {
+        for digest in collect_action_result_digests(&action_result) {
+            if let Ok(norm_hash) = validate_sha256_hex(&digest.hash) {
+                let blob_path = state.blobs_dir.join(&norm_hash);
+                match verify_cas_blob_on_disk(&blob_path, &norm_hash, digest.size_bytes as usize)
+                    .await
+                {
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => {
+                        return reapi_error(
+                            StatusCode::NOT_FOUND,
+                            format!(
+                                "ActionCache entry references missing or corrupted CAS blob `{norm_hash}`"
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(raw_json)))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+}
+
+async fn handle_ac_put(
+    state: &ReapiState,
+    instance: &str,
+    action_hash: &str,
+    action_size: usize,
+    body: &[u8],
+) -> Response<Full<Bytes>> {
+    let action_result: ReapiActionResult = match serde_json::from_slice(body) {
+        Ok(ar) => ar,
+        Err(e) => {
+            return reapi_error(
+                StatusCode::BAD_REQUEST,
+                format!("invalid ActionResult JSON payload: {e}"),
+            )
+        }
+    };
+
+    for out_file in &action_result.output_files {
+        if out_file.path.is_empty()
+            || out_file.path.starts_with('/')
+            || out_file.path.contains('\\')
+            || out_file.path.contains('\0')
+            || out_file
+                .path
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return reapi_error(
+                StatusCode::BAD_REQUEST,
+                format!("unsafe ActionResult output_file path `{}`", out_file.path),
+            );
+        }
+    }
+
+    // Verify every referenced output blob digest already exists & passes SHA-256 check in CAS!
+    for digest in collect_action_result_digests(&action_result) {
+        let norm_hash = match validate_sha256_hex(&digest.hash) {
+            Ok(h) => h,
+            Err(msg) => return reapi_error(StatusCode::BAD_REQUEST, msg),
+        };
+        if digest.size_bytes > MAX_REAPI_BLOB_BYTES as u64 {
+            return reapi_error(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "ActionResult output digest `{norm_hash}` exceeds {MAX_REAPI_BLOB_BYTES} bytes"
+                ),
+            );
+        }
+        let blob_path = state.blobs_dir.join(&norm_hash);
+        match verify_cas_blob_on_disk(&blob_path, &norm_hash, digest.size_bytes as usize).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return reapi_error(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "ActionResult references missing CAS blob `{norm_hash}/{}`",
+                        digest.size_bytes
+                    ),
+                );
+            }
+            Err(err) => return reapi_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+        }
+    }
+
+    let canonical_json = match serde_json::to_vec(&action_result) {
+        Ok(v) => v,
+        Err(e) => {
+            return reapi_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed serializing ActionResult: {e}"),
+            )
+        }
+    };
+
+    let now = now_utc_rfc3339();
+    {
+        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = db.execute(
+            "INSERT INTO reapi_action_cache \
+                 (instance_name, action_hash, action_size, action_result_json, updated_at_utc) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(instance_name, action_hash, action_size) DO UPDATE SET \
+                 action_result_json = excluded.action_result_json, \
+                 updated_at_utc = excluded.updated_at_utc",
+            params![
+                instance,
+                action_hash,
+                action_size as i64,
+                &canonical_json,
+                now
+            ],
+        ) {
+            return reapi_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("ActionCache SQLite write failed: {e}"),
+            );
+        }
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(canonical_json)))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+}
+
+fn collect_action_result_digests(ar: &ReapiActionResult) -> Vec<&ReapiDigest> {
+    let mut out: Vec<&ReapiDigest> = ar.output_files.iter().map(|f| &f.digest).collect();
+    if let Some(ref d) = ar.stdout_digest {
+        out.push(d);
+    }
+    if let Some(ref d) = ar.stderr_digest {
+        out.push(d);
+    }
+    out
+}
+
+async fn verify_cas_blob_on_disk(
+    blob_path: &Path,
+    expected_hash: &str,
+    expected_size: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let meta = match tokio::fs::symlink_metadata(blob_path).await {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("CAS stat error for `{expected_hash}`: {e}")),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "CAS integrity violation: `{}` is not a regular file",
+            blob_path.display()
+        ));
+    }
+    if meta.len() > MAX_REAPI_BLOB_BYTES as u64 {
+        return Err(format!(
+            "CAS integrity violation: `{expected_hash}` exceeds {MAX_REAPI_BLOB_BYTES} bytes"
+        ));
+    }
+
+    let bytes = tokio::fs::read(blob_path)
+        .await
+        .map_err(|e| format!("CAS read error for `{expected_hash}`: {e}"))?;
+    if bytes.len() != expected_size {
+        return Err(format!(
+            "CAS size mismatch for `{expected_hash}`: expected {expected_size} bytes, on disk {}",
+            bytes.len()
+        ));
+    }
+    let computed = sha256_hex(&bytes);
+    if computed != expected_hash {
+        return Err(format!(
+            "CAS SHA-256 integrity failure on disk for `{expected_hash}` (computed `{computed}`)"
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+async fn write_cas_blob_atomic(blobs_dir: &Path, hash: &str, data: &[u8]) -> std::io::Result<()> {
+    let dst = blobs_dir.join(hash);
+    if let Ok(meta) = tokio::fs::symlink_metadata(&dst).await {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to write through symlinked CAS blob path",
+            ));
+        }
+        if meta.is_file() && meta.len() == data.len() as u64 {
+            if let Ok(existing) = tokio::fs::read(&dst).await {
+                if sha256_hex(&existing) == hash {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    let seq = REAPI_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = blobs_dir.join(format!(
+        ".mf_cas_tmp_{}_{}_{}",
+        std::process::id(),
+        seq,
+        hash
+    ));
+    if let Err(e) = tokio::fs::write(&tmp, data).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, &dst).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Recording / Offline-Replay HTTP Proxy (`product-plan.md §3.5`)
+// ---------------------------------------------------------------------------
+
+/// Recorded outbound HTTP response stored by [`RecordingHttpProxy`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedProxyExchange {
+    pub method: String,
+    pub target_url: String,
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body_sha256: String,
+    pub body_base64: String,
+}
+
+/// Recording and offline-replay HTTP proxy (`X-Makefast-Target-Url` or path-forwarded).
+#[derive(Debug, Clone)]
+pub struct RecordingHttpProxy {
+    entries: Arc<Mutex<BTreeMap<String, RecordedProxyExchange>>>,
+    replay_only: bool,
+}
+
+impl Default for RecordingHttpProxy {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl RecordingHttpProxy {
+    /// Creates a [`RecordingHttpProxy`]. When `replay_only` is `true`, unrecorded outbound
+    /// requests fail closed with `502 Bad Gateway` instead of dialing upstream.
+    pub fn new(replay_only: bool) -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(BTreeMap::new())),
+            replay_only,
+        }
+    }
+
+    /// Pre-loads recorded exchanges for deterministic offline replay.
+    pub fn from_recordings(recordings: impl IntoIterator<Item = RecordedProxyExchange>) -> Self {
+        let mut map = BTreeMap::new();
+        for rec in recordings {
+            let key = proxy_cache_key(&rec.method, &rec.target_url);
+            map.insert(key, rec);
+        }
+        Self {
+            entries: Arc::new(Mutex::new(map)),
+            replay_only: true,
+        }
+    }
+
+    /// Exports all recorded HTTP exchanges sorted deterministically by key.
+    pub fn export_recordings(&self) -> Vec<RecordedProxyExchange> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Starts the recording/replay HTTP proxy bound to `bind_addr`.
+    pub async fn start(
+        &self,
+        bind_addr: SocketAddr,
+    ) -> Result<ReapiCacheServerHandle, RunnerError> {
+        let listener = TcpListener::bind(bind_addr).await?;
+        let local_addr = listener.local_addr()?;
+        let entries = Arc::clone(&self.entries);
+        let replay_only = self.replay_only;
+        let upstream_client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .no_proxy()
+            .build()
+            .map_err(|e| RunnerError::ReapiCache(format!("proxy client init failed: {e}")))?;
+
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        let join_handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else {
+                            continue;
+                        };
+                        let io = TokioIo::new(stream);
+                        let entries = Arc::clone(&entries);
+                        let client = upstream_client.clone();
+                        tokio::spawn(async move {
+                            let svc = service_fn(move |req: Request<Incoming>| {
+                                let entries = Arc::clone(&entries);
+                                let client = client.clone();
+                                async move {
+                                    Ok::<_, Infallible>(
+                                        handle_recording_proxy_req(entries, client, replay_only, req).await,
+                                    )
+                                }
+                            });
+                            let _ = http1::Builder::new().serve_connection(io, svc).await;
+                        });
+                    }
+                }
+            }
+        });
+
+        Ok(ReapiCacheServerHandle {
+            local_addr,
+            storage_root: PathBuf::new(),
+            shutdown_tx: Some(shutdown_tx),
+            join_handle: Some(join_handle),
+        })
+    }
+}
+
+async fn handle_recording_proxy_req(
+    entries: Arc<Mutex<BTreeMap<String, RecordedProxyExchange>>>,
+    client: reqwest::Client,
+    replay_only: bool,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    let method = req.method().as_str().to_uppercase();
+    let Some(target_url) = req
+        .headers()
+        .get("x-makefast-target-url")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        .map(str::to_string)
+    else {
+        return reapi_error(
+            StatusCode::BAD_REQUEST,
+            "missing valid `X-Makefast-Target-Url` header",
+        );
+    };
+
+    let key = proxy_cache_key(&method, &target_url);
+    if let Some(hit) = entries
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        let raw = BASE64_STANDARD
+            .decode(hit.body_base64.trim())
+            .unwrap_or_default();
+        let mut builder = Response::builder()
+            .status(StatusCode::from_u16(hit.status).unwrap_or(StatusCode::OK))
+            .header("x-makefast-proxy-replay", "hit");
+        if let Some(ct) = hit.content_type {
+            builder = builder.header(header::CONTENT_TYPE, ct);
+        }
+        return builder
+            .body(Full::new(Bytes::from(raw)))
+            .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+    }
+
+    if replay_only {
+        return reapi_error(
+            StatusCode::BAD_GATEWAY,
+            format!("offline replay cache miss for `{method} {target_url}`"),
+        );
+    }
+
+    let req_method = match reqwest::Method::from_bytes(method.as_bytes()) {
+        Ok(m) => m,
+        Err(_) => return reapi_error(StatusCode::BAD_REQUEST, "invalid HTTP method"),
+    };
+    let req_body = match read_bounded_reapi_body(req.into_body()).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    let upstream_resp = match client
+        .request(req_method, &target_url)
+        .body(req_body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return reapi_error(
+                StatusCode::BAD_GATEWAY,
+                format!("upstream proxy fetch failed: {e}"),
+            )
+        }
+    };
+
+    let status_u16 = upstream_resp.status().as_u16();
+    let content_type = upstream_resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body_bytes = match upstream_resp.bytes().await {
+        Ok(b) if b.len() <= MAX_REAPI_BLOB_BYTES => b,
+        Ok(_) => return reapi_error(StatusCode::PAYLOAD_TOO_LARGE, "upstream body too large"),
+        Err(e) => return reapi_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    };
+
+    let rec = RecordedProxyExchange {
+        method,
+        target_url,
+        status: status_u16,
+        content_type: content_type.clone(),
+        body_sha256: sha256_hex(&body_bytes),
+        body_base64: BASE64_STANDARD.encode(&body_bytes),
+    };
+    entries
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, rec);
+
+    let mut builder = Response::builder()
+        .status(StatusCode::from_u16(status_u16).unwrap_or(StatusCode::OK))
+        .header("x-makefast-proxy-replay", "recorded");
+    if let Some(ct) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, ct);
+    }
+    builder
+        .body(Full::new(body_bytes))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+}
+
+fn proxy_cache_key(method: &str, url: &str) -> String {
+    sha256_hex(format!("{}:{url}", method.to_ascii_uppercase()).as_bytes())
+}
+
+// ---------------------------------------------------------------------------
+// Validation & Response Helpers
+// ---------------------------------------------------------------------------
+
+fn has_untrusted_trigger_header(req: &Request<Incoming>) -> bool {
+    req.headers()
+        .get(UNTRUSTED_TRIGGER_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|val| {
+            val.eq_ignore_ascii_case("true")
+                || val == "1"
+                || val.eq_ignore_ascii_case("yes")
+                || val.eq_ignore_ascii_case("untrusted")
+        })
+}
+
+fn validate_instance_name(instance: &str) -> Result<(), String> {
+    if instance.is_empty()
+        || instance.len() > 128
+        || instance.contains("..")
+        || instance.contains('\\')
+        || instance.contains('\0')
+        || !instance
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+    {
+        return Err(format!("invalid REAPI instance name `{instance}`"));
+    }
+    Ok(())
+}
+
+fn validate_sha256_hex(raw: &str) -> Result<String, String> {
+    if raw.len() != 64 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "invalid SHA-256 digest `{raw}` (expected 64 hexadecimal characters)"
+        ));
+    }
+    Ok(raw.to_ascii_lowercase())
+}
+
+fn parse_blob_size(raw: &str) -> Result<usize, String> {
+    let size = raw
+        .parse::<usize>()
+        .map_err(|_| format!("invalid REAPI blob size `{raw}`"))?;
+    if size > MAX_REAPI_BLOB_BYTES {
+        return Err(format!(
+            "REAPI blob size {size} exceeds {MAX_REAPI_BLOB_BYTES} byte limit"
+        ));
+    }
+    Ok(size)
+}
+
+fn verify_non_symlink_storage_root(root: &Path) -> Result<(), RunnerError> {
+    if root.as_os_str().is_empty() {
+        return Err(RunnerError::ReapiCache(
+            "storage_root must not be empty".to_string(),
+        ));
+    }
+    for ancestor in root.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(RunnerError::ReapiCache(format!(
+                        "refusing symlinked REAPI storage root `{}`",
+                        ancestor.display()
+                    )));
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(RunnerError::Io(e)),
+        }
+    }
+    fs::create_dir_all(root)?;
+    Ok(())
+}
+
+async fn read_bounded_reapi_body(body: Incoming) -> Result<Bytes, Response<Full<Bytes>>> {
+    match Limited::new(body, MAX_REAPI_BLOB_BYTES).collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(err) => {
+            if err.downcast_ref::<LengthLimitError>().is_some() {
+                Err(reapi_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("REAPI blob exceeds {MAX_REAPI_BLOB_BYTES} byte limit"),
+                ))
+            } else {
+                Err(reapi_error(
+                    StatusCode::BAD_REQUEST,
+                    format!("failed reading request body: {err}"),
+                ))
+            }
+        }
+    }
+}
+
+fn reapi_json<T: Serialize>(status: StatusCode, payload: &T) -> Response<Full<Bytes>> {
+    let body = serde_json::to_vec(payload)
+        .map(Bytes::from)
+        .unwrap_or_else(|_| Bytes::from_static(br#"{"error":"serialization failed"}"#));
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(body.clone()))
+        .unwrap_or_else(|_| Response::new(Full::new(body)))
+}
+
+fn reapi_error(status: StatusCode, message: impl Into<String>) -> Response<Full<Bytes>> {
+    let msg: Value = json!({ "error": message.into() });
+    reapi_json(status, &msg)
+}

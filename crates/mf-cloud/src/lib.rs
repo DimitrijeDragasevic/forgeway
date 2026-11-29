@@ -9,12 +9,14 @@ pub mod azure;
 pub mod flux;
 pub mod gcp;
 pub mod generator;
+pub mod iac_driver;
 pub mod validator;
 
 pub use autoscaling::{render_node_autoscaling_manifest, NodeAutoscalingSpec};
 pub use generator::{
     estimate_base_monthly_usd, generate_cloud_plan, write_cloud_plan, CloudUpOptions,
 };
+pub use iac_driver::*;
 pub use validator::{validate_hcl_syntax_balance, validate_yaml_manifest};
 
 /// Errors produced by the `mf-cloud` OpenTofu & GitOps generation subsystem.
@@ -34,6 +36,28 @@ pub enum CloudError {
 
     #[error("YAML validation failed{context}: {reason}")]
     YamlValidation { context: String, reason: String },
+
+    #[error("IaC binary not found: {reason}")]
+    IacBinaryNotFound { reason: String },
+
+    #[error("IaC command `{command}` failed (exit={exit_code:?}): {stderr}")]
+    IacCommandFailed {
+        command: String,
+        exit_code: Option<i32>,
+        stderr: String,
+    },
+
+    #[error("IaC command `{command}` timed out after {timeout_ms}ms")]
+    IacCommandTimeout { command: String, timeout_ms: u64 },
+
+    #[error(".terraform.lock.hcl verification failed: {reason}")]
+    LockfileVerification { reason: String },
+
+    #[error("provider archive verification failed: {reason}")]
+    ArchiveVerification { reason: String },
+
+    #[error("JSON serialization error: {0}")]
+    Json(#[from] serde_json::Error),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

@@ -6,6 +6,7 @@
 mod crypto;
 pub mod executor;
 pub mod expr;
+pub mod reapi_cache;
 pub mod runtime;
 pub mod slsa;
 pub mod standin;
@@ -13,6 +14,7 @@ pub mod workflow;
 
 pub use executor::*;
 pub use expr::*;
+pub use reapi_cache::*;
 pub use runtime::*;
 pub use slsa::*;
 pub use standin::*;
@@ -51,6 +53,9 @@ pub enum RunnerError {
     #[error("actions stand-in server error: {0}")]
     StandinServer(String),
 
+    #[error("REAPI build cache error: {0}")]
+    ReapiCache(String),
+
     #[error("invalid isolation runtime specification: {0}")]
     InvalidRuntimeSpec(String),
 
@@ -71,6 +76,9 @@ pub enum RunnerError {
 
     #[error("gate error: {0}")]
     Gate(#[from] mf_gate::GateError),
+
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
