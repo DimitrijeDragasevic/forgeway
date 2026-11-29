@@ -6,6 +6,7 @@
 pub mod autonomous;
 pub mod executor;
 pub mod gateway;
+pub mod git_driver;
 pub mod quarantine;
 pub mod sandbox;
 pub mod tools;
@@ -13,6 +14,7 @@ pub mod tools;
 pub use autonomous::*;
 pub use executor::*;
 pub use gateway::*;
+pub use git_driver::*;
 pub use quarantine::*;
 pub use sandbox::*;
 pub use tools::*;
