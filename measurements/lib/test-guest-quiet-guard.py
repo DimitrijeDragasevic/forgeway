@@ -7,6 +7,11 @@ measurement's start and its end. A slice does both through guest-quiet.sh: it so
 calls instead (OWN), for the mask or for both. A slice that does neither fails here, and so does a slice that starts a VM in a file this scan
 reads but calls the helper nowhere. Results, rejected and superseded runs are records, not code, and are not read.
 
+The helper's files take part in every run of a slice that uses its check, so such a slice must also name
+../lib/guest-quiet.sh and ../lib/guest-quiet.py in the `git status --porcelain` that its full run's clean-tree check
+counts (a `git status --short` that only prints the changes does not count) and record their
+hashes (`gq_hashes`) (FILES); otherwise a final could run with an edited helper and say nothing of it.
+
 The tests prove the scan catches the bad form on a scratch tree, then run it over the real slices."""
 import re
 import sys
@@ -20,6 +25,7 @@ CODE = {".sh", ".py", ".yaml", ".yml", ".js"}
 MAKES_VM = re.compile(r"\blimactl\s+(create|start)\b")
 SHARED = {"mask": [r"\.\./lib/guest-quiet\.sh|lib/guest-quiet\.sh", r"\bgq_run quiet --"],
           "check": [r"\bgq_run start \S+ --", r"\bgq_run end \S+ --"]}
+FILES = [r"\bstatus --porcelain\b[^\n]*\.\./lib/guest-quiet\.sh \.\./lib/guest-quiet\.py", r"\bgq_hashes\b"]
 # Slices with a guard of their own from before the shared helper, each call named here so that removing it fails.
 OWN = {
     # run.sh masks the three units in provisioning; guest/sysguard.py compares dpkg's status hash, the apt, dpkg and
@@ -58,16 +64,22 @@ def problems(measurements):
             for pattern in OWN.get(d.name, {}).get(need, SHARED[need]):
                 if not re.search(pattern, text):
                     out.append(f"{d.name}: no {need} call ({pattern})")
+        if "check" not in OWN.get(d.name, {}):
+            for pattern in FILES:
+                if not re.search(pattern, text):
+                    out.append(f"{d.name}: the helper's files not checked or recorded ({pattern})")
     return makers, out
 
 
 GOOD = '''#!/usr/bin/env bash
 . "$HERE/../lib/guest-quiet.sh"
+DIRTY=$(git -C "$HERE" status --porcelain -- . ../lib/guest-quiet.sh ../lib/guest-quiet.py)
 limactl start --tty=false "$VM"
 gq_run quiet -- vm sudo
 gq_run start "$RUN" -- vm sudo
 measure
 gq_run end "$RUN" -- vm sudo
+echo "helper: $(gq_hashes)" >> host.txt
 '''
 
 
@@ -86,12 +98,24 @@ class Guard(unittest.TestCase):
 
     def test_each_missing_call_fails(self):
         for line in GOOD.splitlines()[1:]:
-            if "gq" not in line:
+            if "gq" not in line and "guest-quiet.py" not in line:
                 continue
             with self.subTest(line):
                 makers, out = problems(self.tree({"a/run.sh": GOOD.replace(line + "\n", "")}))
                 self.assertEqual(makers, ["a"])
                 self.assertEqual(len(out), 1, out)
+
+    def test_a_clean_tree_check_without_the_py_fails(self):
+        # the count misses guest-quiet.py; the listing printed on a refusal names it, which does not make up for that
+        bad = GOOD.replace(" ../lib/guest-quiet.py)", ")") + \
+            'git -C "$HERE" status --short -- . ../lib/guest-quiet.sh ../lib/guest-quiet.py >&2\n'
+        self.assertEqual(len(problems(self.tree({"a/run.sh": bad}))[1]), 1)
+
+    def test_a_slice_with_its_own_check_is_not_held_to_the_files(self):
+        own = {"database-fork/run.sh": "limactl start mf-x\nsystemctl mask $APT_UNITS\nsysguard.py snap\n"
+                                       'APT_UNITS="apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service"\n'
+                                       "sysguard.py compare\n"}
+        self.assertEqual(problems(self.tree(own)), (["database-fork"], []))
 
     def test_a_call_in_a_comment_does_not_count(self):
         bad = GOOD.replace("gq_run end", "# gq_run end")

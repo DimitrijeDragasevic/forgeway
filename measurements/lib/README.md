@@ -49,11 +49,14 @@ gq_run quiet -- vm sudo            # before anything is measured
 gq_run start "$RUN_ID" -- vm sudo  # at the measurement's start
 gq_run end "$RUN_ID" -- vm sudo    # at its end; prints the reasons, returns 1 when there is one
 gq_record "$REASONS"               # the line for the run's record: unchanged, or the reasons
+gq_hashes                          # "SHA-256 A, SHA-256 B" of guest-quiet.sh and guest-quiet.py, for the same record
 python3 -I measurements/lib/test-guest-quiet.py        # offline tests of the helper
 python3 -I measurements/lib/test-guest-quiet-guard.py  # the class guard over every slice
 ```
 
 The command after `--` runs its arguments as root in the guest with standard input passed through: `limactl shell VM sudo`, or a function of the slice's that does that. `gq_run` pipes `guest-quiet.py` in on standard input (`python3 -I -B - STEP`), so no slice copies it. The guest needs only `python3`, which every Ubuntu cloud image has.
+
+Both files take part in every run of a slice that uses the helper, as `vm-census.sh` does in the runs of the slices that use it. So such a slice's full run counts uncommitted changes in `../lib/guest-quiet.sh` and `../lib/guest-quiet.py` in its clean-tree check (the `git status --porcelain` it counts names them) and refuses to start on any, and its record of the run holds `gq_hashes`, which is not in the slice's own source hash.
 
 - **quiet** masks `apt-daily.timer`, `apt-daily-upgrade.timer` and `unattended-upgrades.service` and stops the two timers. It waits, killing nothing, up to 30 minutes for a running upgrade to end, because an upgrade stopped in the middle leaves packages half-configured. It then finishes a package change that was cut off (`dpkg --configure -a`, with every service start denied). It refuses unless each unit's unit file state is `masked` (read one unit at a time), no upgrade runs and `dpkg --audit` is empty. The error output of `systemctl mask` and `dpkg` is passed on, never dropped.
 - **start ID** keeps a snapshot in the guest (`/var/lib/mf-guest-quiet/ID.start.json`). It holds the boot id, the sha256 of `/var/lib/dpkg/status`, and the size and modification time of apt's `history.log` and `term.log`, of `dpkg.log`, of both unattended-upgrades logs and of each stamp under `/var/lib/apt/periodic`. It also holds the state and invocation id of `apt-daily.service` and `apt-daily-upgrade.service`, the unit file states of the three units and the number of upgrades running. It refuses when a unit is not masked, an upgrade is running or a value could not be read.
@@ -63,7 +66,7 @@ Each reason is a fixed identifier with at most a unit name, a path under `/var` 
 
 **Offline tests.** `guest-quiet-standins/` holds stand-ins for the guest's `systemctl`, `journalctl` and `dpkg`. With them first on `PATH` and `MF_GUEST_QUIET_ROOT` naming a scratch folder that stands for the guest's `/`, the helper runs on the host. `standin.py make-guest` makes that folder, and `standin.py change KIND` changes its package state mid-run, as an upgrade would (see `standin.py`). Each slice's simulation of its `run.sh` uses them to prove three things: a run on a guest that changed is refused, a run on an unchanged guest passes, and the mask comes before the measurement.
 
-**The class guard** (`test-guest-quiet-guard.py`) fails when a `measurements/<slice>/` whose code creates or starts a Lima VM does not source `guest-quiet.sh` and call `gq_run quiet`, `gq_run start` and `gq_run end`. database-fork (`guest/sysguard.py`), replay-concurrency's mask (`vm/provision.sh`) and real-app's mask (`guest/aptquiet.py quiet`) predate the helper and are held to their own calls, which the guard names.
+**The class guard** (`test-guest-quiet-guard.py`) fails when a `measurements/<slice>/` whose code creates or starts a Lima VM does not source `guest-quiet.sh` and call `gq_run quiet`, `gq_run start` and `gq_run end`, and when such a slice counts no `../lib/guest-quiet.sh ../lib/guest-quiet.py` in a `git status --porcelain` or records no `gq_hashes`. database-fork (`guest/sysguard.py`), replay-concurrency's mask (`vm/provision.sh`) and real-app's mask (`guest/aptquiet.py quiet`) predate the helper and are held to their own calls, which the guard names; database-fork, which does not use the helper's check, is not held to its files.
 
 **What it does not cover:**
 
