@@ -18,7 +18,11 @@
 # A full run is refused before anything starts when Lima's machine list cannot
 # be read, when another measurement machine (mf-*) is Running, when the host
 # is not on mains power, when this directory has uncommitted changes, or when
-# versions.sh fails in the VM. It is rejected at the end when anything made its
+# versions.sh fails in the VM, or when the guest's automatic package jobs
+# cannot be masked or are not quiet at the measurement's start (a quick run and
+# a hunt too). It is rejected at the end, a quick run and a hunt too, when the
+# guest's package state changed during the measurement or could not be read
+# (../lib/guest-quiet.sh). It is rejected at the end when anything made its
 # timings untrustworthy: another mf-* machine Running in a sample or at the
 # end, a sample whose machine list could not be read, a sampler that died or
 # left a gap of more than SAMPLE_GAP_MAX seconds, a failed machine list at the
@@ -80,6 +84,8 @@ if [[ -z $QUICK && $src_dirty != 0 ]]; then
   exit 1
 fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
+# shellcheck source=../lib/guest-quiet.sh
+. "$HERE/../lib/guest-quiet.sh"
 # Lima's machines: those named mf-* (the measurement machines) with their
 # state, and only a count of the others, so no other machine's name reaches
 # the results. The directory column is left out (it holds the home directory,
@@ -145,6 +151,17 @@ if [[ $guest_hash != "$src_hash" ]]; then
   exit 1
 fi
 
+# Ubuntu's automatic package jobs are masked before setup installs anything,
+# and the guest's package state is checked from the measurement's start to its
+# end (../lib/README.md, "guest-quiet"). A guest that cannot be quieted is not
+# measured.
+GQ_ID=compute-fork-$$
+if ! gq_out=$(gq_run quiet -- vm sudo); then
+  echo "[run] the guest's automatic package jobs could not be masked, so nothing was measured:" >&2
+  printf '%s\n' "$gq_out" >&2
+  exit 1
+fi
+
 echo "[run] setup inside the VM"
 vm sudo bash "$GUEST_SRC/vm/setup.sh"
 
@@ -169,6 +186,11 @@ sample_machines() {
     sleep "$SAMPLE_EVERY"
   done
 }
+if ! gq_out=$(gq_run start "$GQ_ID" -- vm sudo); then
+  echo "[run] the guest is not quiet at the measurement's start, so nothing was measured:" >&2
+  printf '%s\n' "$gq_out" >&2
+  exit 1
+fi
 echo "[run] measuring (log: $STAGE/measure.log)"
 t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
 sample_machines &
@@ -186,6 +208,14 @@ if ((mrc != 0)); then
   echo "[run] measure.sh exited $mrc (a failed check or an error)" >&2
   rc=1
 fi
+# A guest whose package state changed under the measurement, or could not be
+# read, rejects the run, a quick run and a hunt too: its timings were taken on
+# another system than the one recorded.
+gq_reasons=$(gq_run end "$GQ_ID" -- vm sudo) || {
+  echo "[run] the guest's package state changed during the measurement or could not be read; the run's timings are not valid:" >&2
+  printf '%s\n' "$gq_reasons" >&2
+  rc=1
+}
 end_listing_ok=1
 machines_end=$(machines) || { end_listing_ok=0 machines_end='(limactl list failed)'; }
 { echo "end $e_end $t_end (end of the measurement)"; sed 's/^/  /' <<<"$machines_end"; } >>"$SAMPLES_TXT"
@@ -231,6 +261,7 @@ fi
   echo "source commit: $src_commit"
   echo "uncommitted changes under measurements/compute-fork at start: $src_dirty"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
+  gq_record "$gq_reasons"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
   else

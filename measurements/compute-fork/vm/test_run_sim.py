@@ -1,8 +1,9 @@
 """Simulation of run.sh on the host: python3 -I test_run_sim.py (run from vm/, on macOS).
 
 run.sh runs under /bin/bash (3.2 on macOS) in a throwaway git repository that
-holds this directory's tracked files, with stand-ins first on PATH for
-limactl, pmset, caffeinate, sleep, date and journalctl, and with stand-ins
+holds this directory's tracked files and, beside them, ../lib (guest-quiet),
+with stand-ins first on PATH for limactl, pmset, caffeinate, sleep, date and
+the guest's systemctl, journalctl and dpkg, and with stand-ins
 for the scripts it runs in the VM (setup.sh, versions.sh, measure.sh,
 summarize.py). The stand-in limactl runs "VM" commands on the host, in a
 directory that stands for the VM's /tmp/mf-compute-fork*, and reports a
@@ -25,6 +26,10 @@ SLICE = Path(__file__).resolve().parent.parent
 BASH = "/bin/bash"
 # run.sh copies and hashes this directory's tracked files, so the simulation takes them from a git checkout.
 IN_GIT = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=SLICE, capture_output=True).returncode == 0
+LIB = SLICE.parent / "lib"
+# The guest's systemctl, journalctl and dpkg for guest-quiet (../lib/README.md), and the change an upgrade makes.
+sys.path.insert(0, str(LIB / "guest-quiet-standins"))
+import standin  # noqa: E402
 
 LIMACTL = r'''#!/usr/bin/env python3
 import os, subprocess, sys
@@ -163,6 +168,8 @@ if [[ -n ${SIM_HOST_SLEPT:-} ]]; then
   printf '%s Sleep               \tEntering Sleep state due to Idle Sleep\n' "$(/bin/date '+%Y-%m-%d %H:%M:%S %z')" \
     >>"$MF_SIM/pmlog"
 fi
+# an automatic upgrade in the guest during the measurement
+[[ -z ${SIM_PACKAGE_CHANGE:-} ]] || python3 -I "$SIM_GQ_STANDINS/standin.py" change "$SIM_PACKAGE_CHANGE"
 mkdir -p "$out/pcap" "$out/console"
 echo '{"kind":"config"}' >"$out/samples.jsonl"
 echo '{"kind":"end","failed_checks":0,"failed_copies":2,"missing_readings_total":3}' >>"$out/samples.jsonl"
@@ -187,9 +194,14 @@ class RunSim(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="mf-run-sim."))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.bin, self.sim, self.repo = self.tmp / "bin", self.tmp / "sim", self.tmp / "repo"
-        for d in (self.bin, self.sim, self.repo):
+        # The repository holds the slice and, beside it, lib/ (guest-quiet), as the real one does.
+        self.bin, self.sim, self.root = self.tmp / "bin", self.tmp / "sim", self.tmp / "repo"
+        self.repo = self.root / "compute-fork"
+        for d in (self.bin, self.sim, self.root, self.repo):
             d.mkdir()
+        # The guest's / as guest-quiet reads it: dpkg's status, apt's logs, the units' states.
+        self.guest_root = self.sim / "guest-root"
+        standin.make_guest(self.guest_root)
         for name, text in STANDINS.items():
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
@@ -203,7 +215,8 @@ class RunSim(unittest.TestCase):
             (self.repo / f).write_text(text)
         (self.repo / "results").mkdir()
         (self.repo / "results" / "earlier.txt").write_text("from an earlier run\n")
-        git = ["git", "-C", str(self.repo), "-c", "user.name=sim", "-c", "user.email=sim@example.invalid"]
+        shutil.copytree(LIB, self.root / "lib")
+        git = ["git", "-C", str(self.root), "-c", "user.name=sim", "-c", "user.email=sim@example.invalid"]
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-qm", "sim"], check=True)
@@ -211,9 +224,11 @@ class RunSim(unittest.TestCase):
         (self.repo / "vm" / "__pycache__").mkdir()
         (self.repo / "vm" / "__pycache__" / "stale.pyc").write_text("untracked\n")
 
-    def run_sh(self, *args, lang="C", **scenario):
-        env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
-               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": lang}
+    def run_sh(self, *args, lang="C", extra=None, **scenario):
+        standins = self.root / "lib" / "guest-quiet-standins"
+        env = {"PATH": f"{standins}:{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
+               "TMPDIR": str(self.tmp), "MF_SIM": str(self.sim), "LANG": lang,
+               "MF_GUEST_QUIET_ROOT": str(self.guest_root), "SIM_GQ_STANDINS": str(standins)} | (extra or {})
         env |= {f"SIM_{k.upper()}": str(v) for k, v in scenario.items()}
         p = subprocess.run([BASH, str(self.repo / "run.sh"), *args], env=env, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120)
@@ -271,6 +286,45 @@ class RunSim(unittest.TestCase):
             if f.is_file():
                 self.assertNotIn("privatebox", f.read_text(), f)
         self.assertIn("kvm_boot: sim", (res / "versions.txt").read_text())
+        self.assertRegex((res / "versions.txt").read_text(), r"(?m)^guest package state from the measurement's start "
+                                                             r"to its end \(.*\): unchanged$")
+
+    # guest-quiet (../lib/README.md): the order of the VM commands run.sh sent, as the stand-in limactl logged them.
+    def vm_steps(self):
+        steps = []
+        for line in (self.sim / "calls").read_text().splitlines():
+            for step in ("python3 -I - quiet", "python3 -I - start", "vm/setup.sh", "vm/measure.sh", "python3 -I - end"):
+                if line.startswith("shell ") and step in line:
+                    steps.append(step.split()[-1])
+        return steps
+
+    def test_the_package_jobs_are_masked_before_setup_and_checked_around_the_measurement(self):
+        rc = self.run_sh()
+        self.assertEqual(rc, 0, self.out)
+        self.assertEqual(self.vm_steps(), ["quiet", "vm/setup.sh", "start", "vm/measure.sh", "end"])
+        self.assertIn("systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service",
+                      (self.guest_root / "standin" / "calls").read_text().splitlines())
+
+    def test_a_guest_whose_packages_changed_during_the_measurement_rejects_the_run(self):
+        # browser-determinism's repeat: an automatic upgrade changed 21 packages while it measured
+        for args in ((), ("--quick",)):
+            with self.subTest(args=args):
+                self.setUp()
+                rc = self.run_sh(*args, package_change="dpkg")
+                self.assertEqual(rc, 1, self.out)
+                self.assertIn("[run] the guest's package state changed during the measurement or could not be read; "
+                              "the run's timings are not valid:\npackages_changed\n", self.out)
+                self.assertFalse((self.repo / "quick-results").exists())
+                self.assertEqual(self.results(), ["earlier.txt"])
+                stage = Path(self.out.rsplit("output stays in ", 1)[1].split()[0])
+                self.assertIn(": changed or not read: packages_changed\n", (stage / "versions.txt").read_text())
+
+    def test_a_guest_whose_package_jobs_cannot_be_masked_is_not_measured(self):
+        rc = self.run_sh(extra={"GQ_STANDIN_MASK_FAILS": "1"})
+        self.assert_refused(rc, "the guest's automatic package jobs could not be masked, so nothing was measured:\n"
+                                "not_masked apt-daily.timer\n")
+        self.assertEqual(self.vm_steps(), ["quiet"])
+        self.assertEqual((self.sim / "vmstate").read_text(), "Stopped")
 
     def test_another_measurement_machine_at_the_start_refuses_the_run(self):
         rc = self.run_sh(other_running="start")
@@ -329,7 +383,7 @@ class RunSim(unittest.TestCase):
     def test_uncommitted_changes_refuse_a_full_run(self):
         (self.repo / "vm" / "new.sh").write_text("echo\n")
         rc = self.run_sh()
-        self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under repo/:\n?? vm/new.sh")
+        self.assert_refused(rc, "a full run needs a clean tree; uncommitted changes under compute-fork/:\n?? vm/new.sh")
         self.assertFalse((self.sim / "vmstate").exists(), "the VM was created")
 
     def test_a_failed_versions_check_refuses_the_run_before_measuring(self):
