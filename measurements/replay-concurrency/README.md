@@ -288,8 +288,11 @@ The guest is guarded as well, by `bench.py` with functions of `vm/analysis.py` a
   (`unmasked_units`) and `dpkg --audit` lists nothing. It reads each unit's state on its own, so a unit
   systemctl does not know is named as having no state.
 - **Around the bench.** `run.sh` also runs the shared guest check (`../lib/guest-quiet.sh`) just before the
-  bench and just after it. That check compares dpkg's status hash, apt's history log, the
-  unattended-upgrades logs, the units' last runs and the journal entries of apt and dpkg. A guest whose
+  bench and just after it. That check compares dpkg's status hash, apt's `history.log` and `term.log`,
+  `dpkg.log`, both unattended-upgrades logs, the stamps under `/var/lib/apt/periodic`, the invocation ids of
+  `apt-daily.service` and `apt-daily-upgrade.service` and the journal of those two services, and the units'
+  mask and timer states ([../lib/README.md](../lib/README.md#guest-quiet-no-automatic-package-job-under-a-measurement)
+  has the details). A guest whose
   units are not masked, or that is running a package job, runs no bench (exit 11). A changed or unreadable
   state rejects the run, a quick one too (exit 12), and `host.txt` records the verdict.
 
