@@ -1553,8 +1553,8 @@ same address send the same bytes, cookies passed on included.
 `tests/fullrun.sh` runs `run.sh` without `--quick`, under `/bin/bash` (bash 3.2 on a
 Mac), so that no line of a full run executes for the first time in a full run. It
 copies the slice into a scratch git repository and puts stand-ins for `limactl`,
-`pmset`, `caffeinate` and `sleep` first on `PATH` (`tests/fake-host.sh`, a fake VM in a
-folder, no network). It needs a git checkout of the slice and stops with that reason
+`pmset`, `caffeinate`, `sleep`, `vm_stat`, `ps`, `lsof`, `footprint` and `perl` first on
+`PATH` (`tests/fake-host.sh`, a fake VM in a folder, no network). It needs a git checkout of the slice and stops with that reason
 outside one. Its scenarios:
 
 - accepted: a VM that does not exist yet, created, set up and installed fresh with
@@ -1819,10 +1819,12 @@ in [../lib/README.md](../lib/README.md#vm-censussh-the-virtualizationframework-m
   notice of that kill goes to the private `sampler.log`, never the terminal.
 - `host.txt` gets the helper's SHA-256 and its report (`vm-census.sh report`), which
   names the run's own VM and writes every other only as "other VM 1", "other VM 2"
-  and so on, with no process ID, path or name. The report's "RSS in MiB" column is
-  wrong: for the stage B VM of the full run of 2026-11-28 it reads 9,800 to 39,333 MiB,
-  more than the VM's 12 GiB. It is a known defect of the helper. No check or reason
-  uses the column, so the run's judgment does not depend on it.
+  and so on, with no process ID, path or name. In the committed full run of 2026-11-28
+  the memory figure ("RSS in MiB") is macOS `ps` rss, which counts a page once for
+  each mapping and counts file pages, so it is not memory use: for the stage B VM it
+  reads 9,800 to 39,333 MiB, more than the VM's 12 GiB. The helper now reports each
+  VM's footprint from `footprint` instead ([../lib/README.md](../lib/README.md)). No check
+  or reason uses the figure, so the run's judgment does not depend on it.
 - A full run is rejected by the helper's reasons, written `new_vm` (another VM
   appeared after the first sample), `other_vm_cpu` (the other VMs together used more
   than the limit, 0.25 of a core, averaged over an interval) and `census_failed` (a
@@ -3083,7 +3085,7 @@ and its sha256 into the VM and kept out of `results/`, and refused without
 differs, and not needed for `cold` and `criu` alone; the handler's sha256 reaching
 `host.txt`;
 and an interrupt that stops stage B's unit, runs its scrub
-and then stops the VM. Its stand-ins for `lsof`, `ps`, `limactl list` and the census's
+and then stops the VM. Its stand-ins for `lsof`, `ps`, `footprint`, `limactl list` and the census's
 clock (perl's, 30 s per sample) prove the census: a sample before the VM starts, one
 with every machine sample and one at the end, the run's VM found by its disk;
 `host.txt` with the helper's SHA-256, the helper in the clean-tree count and its report,

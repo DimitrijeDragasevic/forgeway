@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Usage (on the host, by hand, from a clean checkout; needs bash and git, not the machine): test/run-sim.sh
 # Proves run.sh's acceptance, rejection, refusal and recovery by running the real run.sh on committed copies of the
-# slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, for the ps and lsof
-# that the census of the host's virtual machines reads and its clock (perl), and for the id, scutil and readlink of the leak check: an accepted run replaces its
+# slice and of ../lib in a temporary directory, with stand-ins for limactl, pmset, caffeinate, for the ps, lsof
+# and footprint that the census of the host's virtual machines reads and its clock (perl), and for the id, scutil and readlink of the leak check: an accepted run replaces its
 # destination; a rejected, refused or interrupted run leaves it unchanged; accepted results are never deleted before
 # their replacement is in place, whichever acceptance step was interrupted or failed; the sources hash covers what is
 # sent and run.sh, and a file git ignores is not sent; there is no repeat mode; TERM, INT and HUP end a run at once,
@@ -127,8 +127,9 @@ case "$*" in
 esac
 EOF
 # ps, for the census: launchd, the machine's VM process (pid 500) while it is Running, and the VMs of $STUB/vms
-# ("pid start-epoch since-epoch cpu-rate rss-kib", using rate cores of CPU since since-epoch); fails when $STUB/psfail
-# exists. Any other call: the real ps.
+# ("pid start-epoch since-epoch cpu-rate footprint-kib", using rate cores of CPU since since-epoch), each with a resident
+# memory of three times its footprint, as macOS counts a page once per mapping; fails when $STUB/psfail exists. Any
+# other call: the real ps.
 cat > "$W/bin/ps" <<'EOF'
 #!/usr/bin/env bash
 [ "$*" = "-A -o pid= -o lstart= -o time= -o rss= -o comm=" ] || exec /bin/ps "$@"
@@ -148,10 +149,25 @@ X=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com
 now=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 echo "    1 Mon Nov 23 09:00:00 2026      1:02.03   1024 /sbin/launchd"
 { [ "$(cat $STUB/state)" != Running ] || echo "500 1790000000 $now 2 4194304"; cat $STUB/vms 2>/dev/null; } |
-while read -r pid start since rate rss; do
+while read -r pid start since rate kib; do
   printf '%5d %s %12s %6d %s\n' "$pid" "$(LC_ALL=C /bin/date -j -r "$start" '+%a %b %e %T %Y')" \
-    "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$rss" "$X"
+    "$(awk -v r="$rate" -v a="$since" -v b="$now" 'BEGIN { s = r * (b - a); printf "%d:%05.2f", int(s / 60), s - 60 * int(s / 60) }')" "$((kib * 3))" "$X"
 done
+EOF
+# footprint -f bytes --noCategories -p P..., for the census: of the VMs the ps stand-in lists, a block for each one
+# asked for, as footprint prints it, with its footprint in bytes (the machine's 4 GiB). Any other call fails, so no
+# call reaches the host's footprint.
+cat > "$W/bin/footprint" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $2 $3" = "-f bytes --noCategories" ] || { echo "footprint stand-in: unexpected $*" >&2; exit 2; }
+shift 3; want=" "
+while [ $# -ge 2 ] && [ "$1" = -p ]; do want+="$2 "; shift 2; done
+[ $# = 0 ] || { echo "footprint stand-in: unexpected $*" >&2; exit 2; }
+{ [ "$(cat $STUB/state)" != Running ] || echo "500 - - - 4194304"; cat $STUB/vms 2>/dev/null; } |
+while read -r pid _ _ _ kib; do
+  [[ $want != *" $pid "* ]] || printf 'com.apple.Virtualization.VirtualMachine [%s]: 64-bit    Footprint: %s B (16384 bytes per page)\n\nAuxiliary data:\n    phys_footprint: %s B\n\n' "$pid" "$((kib * 1024))" "$((kib * 1024))"
+done
+exit 0
 EOF
 # lsof -t FILE, for the census: the machine's VM process holds its disk while it is Running; like lsof, exit 1 when no
 # process holds the file
@@ -458,7 +474,7 @@ name=census-anonymity-check
 printf 'commit: 3fa701bc500e\n  other VM 1 0.701 core 500.5 MiB\n' > $W/pid-hash; printf '  other VM pid 701 started\n' > $W/pid-named
 expect '! names_pid $W/pid-hash && names_pid $W/pid-named'
 name=census-other-vm-idle-accepted; setup_repo $name; old_results; echo Running > $F/state; other_vm 0.3; run $name 0 ""
-expect 'p=$H/results/host-power.txt; grep -q "census verdict: pass" $p && grep -q "^  at the start: mf-browser-animation (own) started .*, other VM 1 started" $p && grep -q "; mf-browser-animation [0-9.]* core 4096 MiB" $p'
+expect 'p=$H/results/host-power.txt; grep -q "census verdict: pass" $p && grep -q "^  at the start: mf-browser-animation (own) started .*, other VM 1 started" $p && grep -q "; mf-browser-animation [0-9.]* core 4096 MiB$" $p && grep -q "; other VM 1 [0-9.]* core 300 MiB;" $p'
 expect '! grep -q "$W" $H/results/host-power.txt && ! names_pid $H/results/host-power.txt && [ ! -e $H/results/.census ] && grep -q "^vm census helper .*: SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
 # the same machine busy: over the limit
 name=census-other-vm-busy; setup_repo $name; old_results; other_vm 3; run $name 3 ""

@@ -5,9 +5,9 @@
 # repository, so the clean-tree check sees a commit of its own and the real
 # tree is not touched. limactl is a stand-in that only answers list (the
 # slice's machine among others) and --version; every call is logged, and the
-# test fails if any other call, such as a create, is made. ps and lsof are
-# stand-ins for the census of the host's virtual machines, which lists the
-# machines of $tmp/vms.
+# test fails if any other call, such as a create, is made. ps, lsof and
+# footprint are stand-ins for the census of the host's virtual machines, which
+# lists the machines of $tmp/vms.
 #   exit 2  a test variable without RC_TEST_VM, before limactl is called at all
 #   exit 2  a full run on battery (control: a full run on mains power -> 0)
 #   exit 2  a full run with uncommitted changes, in the slice or in the census
@@ -99,7 +99,22 @@ EOF
 sed -i '' "s|@TMP@|$tmp|g" "$tmp/bin/ps"
 # lsof, for the census: no process holds the slice's machine, which never starts here (lsof's exit 1)
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/lsof"
-chmod +x "$tmp/bin/setsid" "$tmp/bin/limactl" "$tmp/bin/ps" "$tmp/bin/lsof"
+# footprint -f bytes --noCategories -p P..., for the census's memory read: a block for each asked machine of
+# $tmp/vms, as footprint prints it, with a footprint of a quarter of its resident memory in ps (other VM 701: 75 MiB),
+# so a figure taken from ps's rss would show. Any other call fails, so no test reaches the host's footprint.
+cat > "$tmp/bin/footprint" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $2 $3" = "-f bytes --noCategories" ] || { echo "footprint stand-in: unexpected $*" >&2; exit 2; }
+shift 3; want=" "
+while [ $# -ge 2 ] && [ "$1" = -p ]; do want+="$2 "; shift 2; done
+[ $# = 0 ] || { echo "footprint stand-in: unexpected $*" >&2; exit 2; }
+cat @TMP@/vms 2>/dev/null | while read -r pid _ _ _ rss; do
+  [[ $want != *" $pid "* ]] || printf 'com.apple.Virtualization.VirtualMachine [%s]: 64-bit    Footprint: %s B (16384 bytes per page)\n\nAuxiliary data:\n    phys_footprint: %s B\n\n' "$pid" "$((rss * 256))" "$((rss * 256))"
+done
+exit 0
+EOF
+sed -i '' "s|@TMP@|$tmp|g" "$tmp/bin/footprint"
+chmod +x "$tmp/bin/setsid" "$tmp/bin/limactl" "$tmp/bin/ps" "$tmp/bin/lsof" "$tmp/bin/footprint"
 # The census keeps its samples in TMPDIR; none may be left after a run.
 mkdir "$tmp/tmpdir"
 export TMPDIR="$tmp/tmpdir" LIMA_HOME="$tmp/lima"
@@ -392,8 +407,9 @@ host="$tmp/vm-census-idle/results/host.txt"
 grep -q "^  census verdict: pass$" "$host" && grep -q "^  at the start: other VM 1 started " "$host" &&
   ! names_pid "$host" && ! grep -q "$tmp" "$host" &&
   grep -q "^census helper ../lib/vm-census.sh (not in the source hash): SHA-256 [0-9a-f]\{64\}$" "$host" &&
+  grep -q "; other VM 1 [0-9.]* core 75 MiB" "$host" && ! grep -q " 300 MiB" "$host" &&
   grep -q "^guest-quiet helper ../lib/guest-quiet.sh and ../lib/guest-quiet.py (not in the source hash): SHA-256 [0-9a-f]\{64\}, SHA-256 [0-9a-f]\{64\}$" "$host"
-expect "control: a full run beside an idle virtual machine accepted, reported anonymously" 0 "$s" $?
+expect "control: a full run beside an idle virtual machine accepted, reported anonymously, its memory its footprint" 0 "$s" $?
 # The same machine busy
 : > "$tmp/vms"; other_vm 3
 run census-busy "sleep 2; $done"

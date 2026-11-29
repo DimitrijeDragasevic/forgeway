@@ -2,7 +2,7 @@
 # Usage: test/offline.sh [--node]
 # Runs the slice's offline tests: the Node tests (checks, the driver against a stand-in browser, analyze and compare),
 # then, on the host, test/pipe-guard.sh (no script pipes into grep -q), test/run-sim.sh (run.sh against stand-ins for
-# limactl, pmset, caffeinate, ps, lsof, perl (the census clock), id, scutil and readlink, and the guest stand-ins of
+# limactl, pmset, caffeinate, ps, lsof, footprint, perl (the census clock), id, scutil and readlink, and the guest stand-ins of
 # ../lib/guest-quiet-standins) and the tests of the census and guest-quiet helpers run.sh uses
 # (../lib/test-vm-census.sh, ../lib/test-guest-quiet.py). --node runs the Node tests only
 # (vm/measure.sh runs them so in the VM). No test starts a browser or a VM. Exits 1 if any test failed.

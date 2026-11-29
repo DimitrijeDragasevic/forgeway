@@ -3,7 +3,7 @@
 run.sh runs under /bin/bash (3.2 on macOS) in a throwaway git repository that
 holds this directory's tracked files and, beside them, ../lib (the census of the
 host's virtual machines), with stand-ins first on PATH for limactl, pmset,
-readlink (the host's time zone, so no test depends on the machine's), caffeinate, sleep, date, journalctl, and the ps and lsof the census reads, and
+readlink (the host's time zone, so no test depends on the machine's), caffeinate, sleep, date, journalctl, and the ps, lsof and footprint the census reads, and
 with stand-ins
 for the scripts it runs in the VM (setup.sh, versions.sh, measure.sh,
 summarize.py). The stand-in limactl runs "VM" commands on the host, in a
@@ -164,6 +164,21 @@ if [[ $* == "-t ${LIMA_HOME:-$HOME/.lima}/mf-restore-network/disk" && $(cat "$MF
   echo 500; exit 0
 fi
 exit 1
+''',
+    # footprint -f bytes --noCategories -p P..., for the census's memory read: a block for each asked VM that ps lists
+    # (as ps, by MF_SIM/vms and vmstate), as footprint prints it, with a footprint of a quarter of its resident memory
+    # there (the machine: 1024 MiB, other VM 701: 75 MiB), so a figure taken from ps's rss would show. Any other call
+    # fails, so no test reaches the host's footprint.
+    "footprint": r'''#!/bin/bash
+[[ "$1 $2 $3" == "-f bytes --noCategories" ]] || { echo "stand-in footprint: unknown arguments $*" >&2; exit 2; }
+shift 3; want=" "
+while [[ $# -ge 2 && $1 == -p ]]; do want+="$2 "; shift 2; done
+[[ $# == 0 ]] || { echo "stand-in footprint: unknown arguments $*" >&2; exit 2; }
+{ [[ $(cat "$MF_SIM/vmstate" 2>/dev/null) != Running ]] || echo "500 - - - 4194304"; cat "$MF_SIM/vms" 2>/dev/null; } |
+while read -r pid _ _ _ rss; do
+  [[ $want != *" $pid "* ]] || printf 'com.apple.Virtualization.VirtualMachine [%s]: 64-bit    Footprint: %s B (16384 bytes per page)\n\nAuxiliary data:\n    phys_footprint: %s B\n\n' "$pid" "$((rss * 256))" "$((rss * 256))"
+done
+exit 0
 ''',
     # The host's time zone, as run.sh reads it from /etc/localtime: the scenario's, never the machine's.
     "readlink": r'''#!/bin/bash
@@ -630,6 +645,9 @@ class RunSim(unittest.TestCase):
         self.assertRegex(versions, r"(?m)^  at the start: other VM 1 started \S+ \S+$")
         self.assertRegex(versions, r"census helper measurements/lib/vm-census.sh \(not in the source hash\): SHA-256 "
                                    r"[0-9a-f]{64}\n")
+        # the other VM's memory is its footprint (75 MiB), not its resident memory in ps (300 MiB)
+        self.assertRegex(versions, r"; other VM 1 [0-9.]+ core 75 MiB\n")
+        self.assertNotIn("memory unread", versions)
         self.assertRegex(versions, r"guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py "
                                    r"\(not in the source hash\): SHA-256 [0-9a-f]{64}, SHA-256 [0-9a-f]{64}\n")
         # the report names no process id, path or other machine, and the samples are not in the output
