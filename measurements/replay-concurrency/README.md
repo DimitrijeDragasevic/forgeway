@@ -598,7 +598,7 @@ and the tests of the census helper `run.sh` uses (`../lib/test-vm-census.sh`).
 the pipeline although the match was found. `test/exits.sh` runs the
 host side of `run.sh` without a VM, through `RC_TEST_*` variables, on a copy of
 this directory and `../lib` committed in a throwaway repository, with a
-stand-in `limactl` that only lists and stand-ins for the `ps` and `lsof` the
+stand-in `limactl` that only lists and stand-ins for the `ps`, `lsof` and `footprint` the
 census reads; `run.sh` refuses to start (exit 2) if any of the variables is
 set without `RC_TEST_VM`. It proves each exit status above against a control
 that differs only in that condition, that an accepted full run's
