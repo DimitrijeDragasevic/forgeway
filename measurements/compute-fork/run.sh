@@ -301,10 +301,11 @@ done
 # The output is committed, so it must not name the host, its user or its place.
 # Every output file is searched for 1 the local user name (Lima names the VM's
 # user after the host's), 2 the host's LocalHostName, 3 "/Users/", 4 "/home/",
-# 5 the host's time zone name (readlink /etc/localtime, after zoneinfo/), 6 its
-# city part alone as a whole word (not next to a letter or digit, so "Tokyo" is
-# found in "in Tokyo." but not in "Tokyoites"), also with spaces for
-# underscores, and 7 the battery's name or id; 1, 2, 5 and 6 ignoring case. A
+# 5 the host's time zone name (readlink /etc/localtime, after zoneinfo/), 6 each
+# part of it after the region alone as a whole word (not next to a letter or
+# digit, so "Tokyo" is found in "in Tokyo." but not in "Tokyoites"; both
+# "Argentina" and "Buenos_Aires" of America/Argentina/Buenos_Aires), also with
+# spaces for underscores, and 7 the battery's name or id; 1, 2, 5 and 6 ignoring case. A
 # zone that names no place (no "/", or under Etc/) gives no 5 or 6; the output
 # may give a zone only as a UTC offset. A match is reported by file and pattern
 # number, never by the text it matched; a name that cannot be read, or a search
@@ -348,8 +349,13 @@ case $tz in
   Etc/*) ;; # no place
   */*)
     leak 5 "the host's time zone" -iF -- "$tz"
-    city=${tz##*/}
-    leak 6 "the host's time zone city" -iE -e "$(word "$city")" -e "$(word "${city//_/ }")"
+    places=() parts=()
+    IFS=/ read -r -a parts <<<"${tz#*/}" || true
+    for p in ${parts[@]+"${parts[@]}"}; do
+      [[ -z $p ]] || places+=(-e "$(word "$p")" -e "$(word "${p//_/ }")")
+    done
+    if ((${#places[@]})); then leak 6 "the host's time zone places" -iE "${places[@]}"
+    else unread "pattern 6" "the host's time zone places"; fi
     ;;
   *) ;; # UTC, GMT: no place
 esac

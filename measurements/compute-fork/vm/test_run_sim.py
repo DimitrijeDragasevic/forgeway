@@ -138,6 +138,20 @@ if [[ $* == /etc/localtime ]]; then
 fi
 exec /usr/bin/readlink "$@"
 ''',
+    # The scan's other inputs, each failing on demand: the user name, the host name, and the search for pattern 3
+    # (grep exits 2, as on an unreadable file).
+    "id": r'''#!/bin/bash
+[[ -z ${SIM_ID_UNREADABLE:-} || $* != -un ]] || exit 1
+exec /usr/bin/id "$@"
+''',
+    "scutil": r'''#!/bin/bash
+[[ -z ${SIM_HOST_UNREADABLE:-} || $* != "--get LocalHostName" ]] || exit 1
+exec /usr/sbin/scutil "$@"
+''',
+    "grep": r'''#!/bin/bash
+[[ -z ${SIM_GREP_FAILS:-} || $1 != -rl || " $* " != *" /Users/ "* ]] || { echo "grep: stand-in failure" >&2; exit 2; }
+exec /usr/bin/grep "$@"
+''',
 }
 
 GUEST_SCRIPTS = {
@@ -443,7 +457,7 @@ class RunSim(unittest.TestCase):
         for leak, pattern in [(f"/x/{user.upper()}/y", 1), (f"{host.lower()}.local", 2), ("see /Users/x/y", 3),
                               ("see /home/x/y", 4), ("tz asia/tokyo", 5), ("in tokyo at noon", 6), ("in Tokyo.", 6),
                               ('{"place":"Tokyo"}', 6), ("Tokyo, first on its line", 6),
-                              (" -InternalBattery-0 (id=4242)", 7)]:
+                              ("-InternalBattery-0 (id removed)", 7), ("battery (id=4242)", 7)]:
             with self.subTest(pattern=pattern, leak=leak if pattern > 2 else "(a name of this machine, not shown)"):
                 self.setUp()
                 self.assert_leak(self.run_sh(leak=leak), pattern)
@@ -453,8 +467,8 @@ class RunSim(unittest.TestCase):
         # runs in the C locale. 0xe9 reaches the output as the guest's own bytes would.
         user = pwd.getpwuid(os.getuid()).pw_name
         for leak, pattern in [(f'{{"e":"caf\udce9"}} {user}', 1), ('{"e":"caf\udce9"} in Tokyo', 6),
-                              ('{"e":"caf\udce9"} -InternalBattery-0 (id=4242)', 7)]:
-            with self.subTest(pattern=pattern):
+                              ('{"e":"caf\udce9"} -InternalBattery-0', 7), ('{"e":"caf\udce9"} (id=4242)', 7)]:
+            with self.subTest(pattern=pattern, leak=leak if pattern > 1 else "(the user name)"):
                 self.setUp()
                 self.assert_leak(self.run_sh(lang="en_US.UTF-8", leak=leak), pattern)
 
@@ -476,6 +490,24 @@ class RunSim(unittest.TestCase):
         rc = self.run_sh(zone_unreadable=1)
         self.assert_rejected(rc, "[run] the output could not be checked for patterns 5 and 6 (the host's time zone): "
                                  "it could not be read")
+
+    def test_each_part_of_a_three_part_zone_after_its_region_is_found_as_a_whole_word(self):
+        for leak in ("from Argentina.", "in buenos aires"):
+            with self.subTest(leak=leak):
+                self.setUp()
+                self.assert_leak(self.run_sh(leak=leak, zone="America/Argentina/Buenos_Aires"), 6)
+        self.setUp()
+        rc = self.run_sh(leak="Argentinas x Buenos_Airesy", zone="America/Argentina/Buenos_Aires")
+        self.assertEqual(rc, 0, self.out)
+
+    def test_a_user_name_or_host_name_that_cannot_be_read_or_a_failed_search_rejects_the_run(self):
+        for scenario, message in [
+                ({"id_unreadable": 1}, "pattern 1 (the local user name): it could not be read"),
+                ({"host_unreadable": 1}, "pattern 2 (the host name): it could not be read"),
+                ({"grep_fails": 1}, "pattern 3 (a path under /Users/): grep exited 2")]:
+            with self.subTest(**scenario):
+                self.setUp()
+                self.assert_rejected(self.run_sh(**scenario), f"[run] the output could not be checked for {message}")
 
     def test_a_quick_run_notes_another_machine_and_keeps_its_output(self):
         rc = self.run_sh("--quick", other_running="sample")
