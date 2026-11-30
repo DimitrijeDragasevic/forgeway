@@ -10,17 +10,23 @@
 # two markers are looked at, so a final that checks for test entries and then takes the lock cannot start in between
 # unseen.
 #
-# vm_entry_stops VM, called before the VM is started, makes the release stop VM first. release_vm_entry removes the
-# entry only once VM is stopped (its stop succeeds, or limactl lists it as Stopped); otherwise it keeps the entry, so no
-# final starts beside the running VM, prints a fixed message saying so and returns 1. The exit path calls it, and so
-# can the script itself to see the stop's result.
+# vm_entry_stops VM, called before anything that may start the VM (run.sh included), makes the release stop VM first.
+# release_vm_entry removes the entry only once VM is stopped: its stop succeeds, limactl lists it as Stopped, or VM does
+# not exist (its status listing fails and the listing of all names succeeds without it). Otherwise (another status, or
+# no listing that can be read) it keeps the entry, so no final starts beside the running VM, prints a fixed message
+# saying so and returns 1. The exit path calls it, and so can the script itself to see the stop's result.
 VM_ENTRY=
 VM_ENTRY_VM=
 vm_entry_stops() { VM_ENTRY_VM=$1; }
+vm_stopped() { # VM: listed as Stopped, or not there at all
+  local status names
+  if status=$(limactl list --format '{{.Status}}' "$1" 2>/dev/null); then [ "$status" = Stopped ]; return; fi
+  names=$(limactl list --format '{{.Name}}' 2>/dev/null) || return 1
+  case $'\n'"$names"$'\n' in *$'\n'"$1"$'\n'*) return 1 ;; esac
+}
 release_vm_entry() {
   [ -n "$VM_ENTRY" ] || return 0
-  if [ -n "$VM_ENTRY_VM" ] && ! limactl stop "$VM_ENTRY_VM" >/dev/null 2>&1 &&
-    [ "$(limactl list --format '{{.Status}}' "$VM_ENTRY_VM" 2>/dev/null)" != Stopped ]; then
+  if [ -n "$VM_ENTRY_VM" ] && ! limactl stop "$VM_ENTRY_VM" >/dev/null 2>&1 && ! vm_stopped "$VM_ENTRY_VM"; then
     echo "the VM could not be stopped: the machine lock entry mf-vm.tests/database-fork is kept, so no final starts" \
       "beside it; stop the VM, then remove the entry" >&2
     VM_ENTRY='' VM_ENTRY_VM=''

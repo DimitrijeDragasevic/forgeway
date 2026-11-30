@@ -3,9 +3,15 @@
 #   list --format '{{.Name}} {{.Status}}'   the machine listing run.sh samples; call n (counted in $MF_STUB_DIR/list.n)
 #                                           fails when n is in MF_STUB_LIST_FAIL_AT and lists mf-other as Running
 #                                           when n is in MF_STUB_RUNNING_AT
-#   list --format '{{.Status}}'             Stopped; Running with MF_STUB_VM_RUNNING=1; nothing (no such VM, so run.sh
-#                                           creates it) with MF_STUB_NO_VM=1
+#   list --format '{{.Status}}'             Stopped; Running with MF_STUB_VM_RUNNING=1; with MF_STUB_NO_VM=1 nothing and
+#                                           exit 1, as Lima's for a VM that does not exist (so run.sh creates it); after
+#                                           a failed stop, MF_STUB_STOP_FAILS
+#   list --format '{{.Name}}'               the names: default, mf-idle and (without MF_STUB_NO_VM) mf-database-fork
 #   list --format '{{.Config.Plain}}'       MF_STUB_PLAIN (true by default)
+#   stop                                    succeeds; with MF_STUB_STOP_FAILS=STATUS it fails, and the VM is then listed
+#                                           with STATUS
+#   any call matching the pattern MF_STUB_HANG_ON (a case pattern over the arguments) creates $MF_STUB_DIR/hung, then
+#   waits until $MF_STUB_DIR/release exists (20 s at most) before it does what it does
 #   shell VM -- CMD...                      runs CMD on the host in a stand-in guest home ($MF_STUB_DIR/home) with
 #                                           test-host/guest-bin first on PATH; package installs are not run, id -un
 #                                           answers mfguest, and the wait for no apt or dpkg process ends at once
@@ -32,14 +38,23 @@ bench_signal() { # $1: -INT, -TERM or -KILL, sent to the benchmark stand-in
   mode=$(cat "$MF_STUB_DIR/bench.alive")
   case "$mode:$1" in :*|ignores-int:-TERM|ignores-int:-KILL|needs-kill:-KILL|immortal:-KILL|outlives-kill:-KILL) dies=1 ;; esac
   [ $dies = 1 ] || return 0
+  # shellcheck disable=SC2046 # one word per pid
   kill -KILL $(cat "$MF_STUB_DIR/bench.pids" 2>/dev/null) 2>/dev/null
   case $mode in immortal|outlives-kill) ;; *) rm -f "$MF_STUB_DIR/bench.alive" ;; esac
 }
 echo "$*" >> "$MF_STUB_DIR/limactl-calls.txt"
+if [ -n "${MF_STUB_HANG_ON:-}" ]; then
+  # shellcheck disable=SC2254 # the variable is the pattern
+  case "$*" in $MF_STUB_HANG_ON)
+    touch "$MF_STUB_DIR/hung"
+    for _ in $(seq 200); do [ -e "$MF_STUB_DIR/release" ] && break; sleep 0.1; done ;;
+  esac
+fi
 case "${1:-}" in
   --version) echo "limactl version 0.0.0-stub" ;;
   disk) [ "${2:-}" = ls ] && printf 'NAME SIZE FORMAT LOCKED\nmf-database-fork-data 110GiB raw\n' ;;
-  create|start|stop|copy) ;;
+  stop) [ -z "${MF_STUB_STOP_FAILS:-}" ] || { touch "$MF_STUB_DIR/stop.failed"; echo "stub: stop failed" >&2; exit 1; } ;;
+  create|start|copy) ;;
   list)
     case "${3:-}" in
       '{{.Name}} {{.Status}}')
@@ -47,7 +62,11 @@ case "${1:-}" in
         in_list $n "${MF_STUB_LIST_FAIL_AT:-}" && { echo "stub: listing failed" >&2; exit 1; }
         echo "default Running"; echo "mf-database-fork Running"; echo "mf-idle Stopped"
         if in_list $n "${MF_STUB_RUNNING_AT:-}"; then echo "mf-other Running"; fi ;;
-      '{{.Status}}') [ "${MF_STUB_NO_VM:-0}" = 1 ] || { [ "${MF_STUB_VM_RUNNING:-0}" = 1 ] && echo Running || echo Stopped; } ;;
+      '{{.Status}}')
+        if [ -e "$MF_STUB_DIR/stop.failed" ]; then echo "$MF_STUB_STOP_FAILS"
+        elif [ "${MF_STUB_NO_VM:-0}" = 1 ]; then echo "stub: no instance matching $4 found" >&2; exit 1
+        elif [ "${MF_STUB_VM_RUNNING:-0}" = 1 ]; then echo Running; else echo Stopped; fi ;;
+      '{{.Name}}') echo default; [ "${MF_STUB_NO_VM:-0}" = 1 ] || echo mf-database-fork; echo mf-idle ;;
       '{{.Config.Plain}}') echo "${MF_STUB_PLAIN:-true}" ;;
       *) echo "mf-database-fork Running cpus=4 memory=4GiB" ;;
     esac ;;
