@@ -24,12 +24,7 @@ Slice README: [compute-fork/README.md](compute-fork/README.md).
 
 **Question.** How long from "restore" until a running service answers its first request, compared with starting it cold, and does the restored copy keep what it had in memory?
 
-**Headline** ([results/summary.md](compute-fork/results/summary.md), caches warm, Go build):
-
-- Time to first answer, cold start against restore: Podman + CRIU 163 ms [159–167] against 183 ms [174–192]; Firecracker 11,615 ms [9,288–13,628] against 192 ms [161–283]. The Python build gives 179 ms and 200 ms for CRIU, 15,802 ms and 241 ms for Firecracker.
-- State kept: every restored copy had its state, CRIU 108 of 108 (Go) and 106 of 106 (Python), Firecracker 1038 of 1038 for each build ("State kept").
-- Memory: each further copy adds 202.4 MiB with CRIU and 4.3 MiB with Firecracker, after reads only ("At equal copy counts, and what each further copy adds").
-- Firecracker reached 50 copies in every series. 10 of 250 Go copies in the plain series took 1,000 ms or more to answer ("Many copies of one snapshot").
+**Headline** ([results/summary.md](compute-fork/results/summary.md), caches warm, Go build): time to first answer, Podman + CRIU cold start 163 ms [159–167] against restore 183 ms [174–192]; Firecracker 11,615 ms [9,288–13,628] against 192 ms [161–283]. Every restored copy kept its state. All figures, with the Python build, the copy counts and the memory per copy: [compute-fork/README.md](compute-fork/README.md#results).
 
 **Limits** (README, "What this does not cover").
 
@@ -45,12 +40,7 @@ Slice README: [record-replay/README.md](record-replay/README.md).
 
 **Question.** What does it cost a service to have everything it takes from outside recorded, and when the recording is replayed, how often is the result exactly the same?
 
-**Headline** ([results/summary.md](record-replay/results/summary.md), 100 replays per cell; "identical" means byte-identical response bodies and database content):
-
-- Recording cost, Python build, 1 client: 2602 rps (2229-2662) with no recording, 1531 rps (1340-1675) with boundary recording. Go build, 16 clients: 17385 rps (15889-18999) against 10168 rps (9536-10749). Python build, 16 clients: 3785 rps (3683-4063) with no recording against 3952 rps (3382-4234) with boundary recording; the ranges overlap, so no cost is resolved.
-- Exact replay was reached only for the Python build with one request in flight at a time: control at 1 client 100/100 identical, control-serial at 16 clients 100/100. The boundary method alone gives 0/100, and 100/100 only with service-generated fields masked (1 client).
-- Go build: 0/100 identical in every replay cell, control and control-serial included.
-- Python control at 16 clients: 0/100.
+**Headline** ([results/summary.md](record-replay/results/summary.md), 100 replays per cell; "identical" means byte-identical response bodies and database content): exact replay was reached only for the Python build with one request in flight at a time (control at 1 client, 100/100 identical); the Go build gave 0/100 in every replay cell. Recording the Python build at 1 client costs 2602 rps (2229-2662) with no recording against 1531 rps (1340-1675). All figures, with the 16-client cells and the controls: [record-replay/README.md](record-replay/README.md#results).
 
 **Limits** (README, "What this does not cover").
 
@@ -68,18 +58,18 @@ Slice README: [browser-determinism/README.md](browser-determinism/README.md).
 **Headline** ([results/table.md](browser-determinism/results/table.md), 100 runs per cell; cells are runs identical to the first run / largest group / distinct outcomes):
 
 - With no controls (mode 1) `timers` and `random` give 1 / 1 / 100 on screenshot and serialised page; `static` gives 100 / 100 / 1 in every mode.
-- `slow` is already deterministic under the ordered replay alone: 8 of 8 recordings give one outcome in every run in modes 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4 and 5. Only Playwright's HAR replay (modes 2, 3h, 5h) gives 0 of 8, with the largest group of identical runs 68–88 in mode 2 ("Spread over recordings").
-- Virtual time with frame control (mode 4) gives 100 / 100 / 1 on all four signals for `timers` and for `app` in 7 of 7 recordings. `random` needs the injected random sources of mode 5, where it gives 100 / 100 / 1; mode 4 gives 1 / 1 / 100.
-- The repeat run replayed the first run's recordings with the same controls ([results/repeat/comparison.md](browser-determinism/results/repeat/comparison.md)): of 235 cells, 148 match on every signal.
-- 3 `app` cells (one recording, modes 4v, 4, 5) were left out because every try stalled ([results/checks.txt](browser-determinism/results/checks.txt)).
+- `slow` is already deterministic under the ordered replay alone: 8 of 8 recordings give one outcome in every run in modes 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4 and 5. Only Playwright's HAR replay (modes 2, 3h, 5h) gives 0 of 8, with the largest group of identical runs 75–86 on the screenshot, serialised page and console in mode 2 ("Spread over recordings", [results/table.md](browser-determinism/results/table.md)).
+- Virtual time with frame control (mode 4) gives 100 / 100 / 1 on all four signals for `timers` and for `app` in 6 of 6 recordings. `random` needs the injected random sources of mode 5, where it gives 100 / 100 / 1; mode 4 gives 1 / 1 / 100.
+- The repeat run replayed the first run's recordings with the same controls ([results/repeat/comparison.md](browser-determinism/results/repeat/comparison.md)): of 232 cells, 142 match on every signal.
+- 6 `app` cells (two recordings, modes 4v, 4, 5) were left out because every try stalled ([results/checks.txt](browser-determinism/results/checks.txt)).
 
 **Limits** (README, "What this does not cover").
 
 - One machine (a Lima guest with software rendering), two builds of one Chromium version (the full build and chrome-headless-shell, both 159.0.8154.6), five pages; a page that fetches only after virtual time has passed is not among them. Identical pixels across machines, GPUs or other builds are not tested.
-- The 3 left-out cells were judged after a 5000 ms wait of real time; a longer wait was not tried.
+- The 6 left-out cells were judged after a 5000 ms wait of real time; a longer wait was not tried.
 - One series of 40 live visits per page; a class that did not occur in it is not measured.
 - How the timing-dependent figures move on an idle host is not measured; they differ between the two runs.
-- Run conditions: two full runs of commit 5dfca3e on 2026-11-25; the host was in use and partly on battery (pmset log, not committed) (see [Run conditions](browser-determinism/README.md#run-conditions); each run's `host-power.txt` has its power and machine samples). Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
+- Run conditions: a full run and its repeat of commit `3810c56`, 2026-11-29 21:27 to 2026-11-30 02:41 host local time, both started and ended on mains power, no Sleep entry, no other `mf-*` machine running (see [Run conditions](browser-determinism/README.md#run-conditions); each run's `host-power.txt` has its power and machine samples). Docker Desktop's machine and the Colima machines were running and not part of the run's check; their load was not recorded.
 
 ## real-app stage A: restore and start
 
@@ -89,16 +79,16 @@ Slice README: [real-app/README.md](real-app/README.md); [Results](real-app/READM
 
 **Headline** ([results/real/full/summary.md](real-app/results/real/full/summary.md); 5 repetitions, the build once):
 
-- `pg_restore` takes 6.6 s (6.5 to 6.7); process start to the complete workspace page, logged in, takes 1,150 ms (1,132 to 1,217); the same page again, warm, takes 28.8 ms (28.4 to 30.8).
-- The server holds 257.7 MiB RSS after two sessions and 0 database connections after 120 s idle.
+- `pg_restore` takes 6.4 s (6.2 to 6.5); process start to the complete workspace page, logged in, takes 1,108 ms (1,091 to 1,153); the same page again, warm, takes 28.4 ms (28.1 to 28.5).
+- The server holds 254.8 MiB RSS after two sessions and 0 database connections after 120 s idle.
 - Across 20 pairs of sessions over the same state, steps B to F gave identical bodies 20 of 20.
-- All 232 checks pass; the application sent 0 packets out.
+- All 233 checks pass; the application sent 0 packets out.
 
 **Limits** (README, "Deviation", "Not covered").
 
-- The dump is 11 migration files behind the source; they are applied inside the VM as a separate timed step, so the database is not what a fresh migration would give.
+- The dump is behind the source by migration files that are applied inside the VM as a separate timed step (README, "Deviation").
 - Stage A restores the dump; it is not a fork of the running application (stage B).
-- Run conditions ([results/real/full/host.txt](real-app/results/real/full/host.txt)): 2026-11-25, 19:34 to 20:17 host local time, commit 4dd3a35, on mains power at start and end, no sleep entry, no other measurement VM running. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
+- Run conditions: run 20261130-132725-14346, commit a159f73; see [results/real/full/host.txt](real-app/results/real/full/host.txt) and the README's [stage A results](real-app/README.md#stage-a-real-profile).
 
 ## real-app stage B: fork of the running application
 
@@ -116,7 +106,7 @@ Slice README: [real-app/README.md, stage B](real-app/README.md#stage-b); [Result
 | `neon` | 936 (902 to 1,150) | 525 (481 to 687) | 1,093 (907 to 1,305) |
 
 - `fc_both`, with the database inside the microVM: 2,085 (1,808 to 2,461). Every copy kept the session from before the fork (195 of 195).
-- Writes: each of the 65 write tests wrote in its copy and left the source and the second copy unchanged. `fc` on `snap` met a dead restored database connection on its first attempt in 5 of 5 and wrote on the retry; no other server and method's write test did. Why is not established; those copies restored 9 of the source's connections and the other `fc` copies 1 or 2, but `criu` on `cpreflink` also restored up to 9 and met none.
+- Writes: all 65 write tests stayed in their copy; `fc` on `snap` met a dead restored database connection on its first attempt in 5 of 5 and wrote on the retry (README, "Stage B, real profile").
 - Memory at the signed-in page, PSS plus hugetlb, the uffd handler left out: 201 to 262 MiB for `cold` and `criu`, 387 to 408 MiB for `fc`, 516 MiB for `fc_both`. A microVM copy's memory grows after its page (`fc_both` to 1,338 to 1,414 MiB of hugetlb), and the pool reserves 592 MiB per `fc` copy and 1,770 MiB per `fc_both` copy; a capacity estimate uses the reserved bound plus the copy's PSS (README, "Stage B, real profile").
 - Exclusive disk per copy: 0.4 MB on `snap` and `cpreflink` for `cold` and `criu`, about 78 MB on `neon`, about 1.2 GB on `dump`; 806 to 883 MB for `fc` outside `dump`.
 
@@ -138,16 +128,16 @@ Slice README: [real-app/README.md, stage C](real-app/README.md#stage-c-record-an
 
 - Replay against a fresh copy with the clock and random control: 50 of 60 responses identical. The 10 that differ are all step A (0 of 10): 10 listed-header and 10 declared-part units, 0 unexplained segments. The clock control accounts for the gain (20 difference units with it, 80 without); the random control had no visible effect (20 with and without it).
 - The same replay without the control: 0 of 60. Replay against the recording alone, with no database, is also 0 of 60 with or without the control: every one of its 60 replayed steps answered with another status than recorded, with 230 unexplained segments. It shows the application's error path, not a working replay.
-- Recording adds -0.1 to 6.7 ms per step of the session ("What recording costs").
-- Clock alignment ("Clock alignment in the replays with full control"): the fresh copy with control was out of line in 0 of 10 replays. The no-database replay with control was out of line in 10 of 10, with 0 reads past the end and 1482 recorded reads left unused: it made 311 clock reads against 1793 for the fresh copy.
+- Recording adds -0.3 to 7.7 ms per step of the session ("What recording costs").
+- Clock alignment ("Clock alignment in the replays with full control"): the fresh copy with control was out of line in 0 of 10 replays. The no-database replay with control was out of line in 10 of 10, with 0 reads past the end and 1486 recorded reads left unused: it made 311 clock reads against 1797 for the fresh copy.
 - Stand-in ("The stand-in"): in each arm without a database, 60 of 60 connections had one message as recorded and the next differing.
 
 **Limits** (summary.md and the README's [stage C section](real-app/README.md#stage-c-record-and-replay)).
 
-- The control is slice 3's preload library, not its tracer: a read it does not intercept stays real. The random control had no visible effect, so it is not shown to work.
+- The control is slice 3's preload library, not its tracer, so a read it does not intercept stays real; the random control is not shown to work (README, stage C).
 - The boundary's inbound hop is not used, so its cost is slice 3's figure.
 - The copy is made by restore, not by a fork.
-- Run conditions ([results/real/stage-c/full/host.txt](real-app/results/real/stage-c/full/host.txt)): 2026-11-26, 08:32 to 09:23 host local time, commit 8ff80af, on mains power at start and end, no sleep entry, no other measurement VM running; 444 of 444 checks pass. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
+- Run conditions: run 20261130-140923-36221, commit a159f73, 445 of 445 checks pass; see [results/real/stage-c/full/host.txt](real-app/results/real/stage-c/full/host.txt) and the README's [stage C results](real-app/README.md#stage-c-real-profile).
 
 ## real-app stage D: pages in the browser modes
 
@@ -157,9 +147,9 @@ Slice README: [real-app/README.md, stage D](real-app/README.md#stage-d-the-pages
 
 **Headline** ([results/real/stage-d/full/summary.md](real-app/results/real/stage-d/full/summary.md); 2 pages, 100 runs per cell, 8 recordings each):
 
-- With no controls (mode 1) the screenshot differs between runs: 34 / 34 / 7 on page A and 9 / 21 / 13 on page B (identical / largest group / distinct outcomes). Page A's serialised page, request order and console are 100 / 100 / 1; page B's serialised page is 15 / 59 / 6 and its request order 65 / 65 / 2.
-- Mode 4 and mode 5 give 100 / 100 / 1 on all four signals in every one of the 16 cells (2 pages, 8 recordings). Mode 5h gives 15 of its 16 cells at 100 / 100 / 1; page A with recording 6 gives 99 / 99 / 2.
-- Tryout: 381 cells, none stalled or left out.
+- With no controls (mode 1) the screenshot differs between runs: 23 / 33 / 6 on page A and 7 / 25 / 9 on page B (identical / largest group / distinct outcomes). Page A's serialised page, request order and console are 100 / 100 / 1; page B's serialised page is 18 / 61 / 7 and its request order 38 / 62 / 2.
+- Modes 4, 5 and 5h give 100 / 100 / 1 on all four signals in every one of their 16 cells each (2 pages, 8 recordings).
+- Tryout: 384 cells, none stalled or left out.
 
 **Limits** (summary.md and the README's [stage D section](real-app/README.md#stage-d-the-pages-in-the-browser-modes)).
 
@@ -167,4 +157,4 @@ Slice README: [real-app/README.md, stage D](real-app/README.md#stage-d-the-pages
 - A page's requests to other hosts fail with the route closed, in the live visits too.
 - The browser's own icon requests are answered outside the recorded order (finding; "Icon requests" in the summary).
 - Two pages only: the login page and one data page.
-- Run conditions ([results/real/stage-d/full/host.txt](real-app/results/real/stage-d/full/host.txt)): 2026-11-26, 09:33 to 11:53 host local time, commit 811ef2c, on mains power at start and end, no sleep entry, no other measurement VM running; 60 of 60 checks pass. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
+- Run conditions: run 20261130-150055-63325, commit a159f73, 61 of 61 checks pass; see [results/real/stage-d/full/host.txt](real-app/results/real/stage-d/full/host.txt) and the README's [stage D results](real-app/README.md#stage-d-real-profile).

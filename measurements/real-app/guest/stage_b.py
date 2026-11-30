@@ -4816,22 +4816,35 @@ def scrub(keep_run=None):
     keeps keep_run's folder, the run that is going on, and no other run's). Fails when
     sweep-b.sh failed, or a stage B namespace, a database or application process, a
     forwarder, a microVM, a uffd handler or a container, running or stopped, is still there (a container
-    list that cannot be read counts as one)."""
+    list that cannot be read counts as one). As in mf.py's scrub, a step that fails does
+    not stop the later ones: mf.py's scrub (the subject's data, the core dumps last) runs
+    whatever tree could not be removed, and the scrub then fails with the first error."""
+    errors = []
+
+    def step(fn, *args):
+        try:
+            fn(*args)
+        except Exception as e:
+            errors.append(e)
+
+    def remove_copies(root):
+        for name in os.listdir(root) if os.path.isdir(root) else []:
+            d = os.path.join(root, name)
+            for e in os.listdir(d) if os.path.isdir(d) else []:
+                if re.fullmatch(r"copy\d+|bsrc|nlive|fcsrc\d+|fcdiag\d+|fcstage", e):
+                    step(remove_tree, os.path.join(d, e))
+
     swept = run(["bash", f"{HERE}/sweep-b.sh"], check=False).returncode
     if swept == 3:
         mf.say("scrub: Docker did not start")
     swept = swept == 0
     for root in ("/data/app", "/data/pg"):
-        for name in os.listdir(root) if os.path.isdir(root) else []:
-            d = os.path.join(root, name)
-            for e in os.listdir(d) if os.path.isdir(d) else []:
-                if re.fullmatch(r"copy\d+|bsrc|nlive|fcsrc\d+|fcdiag\d+|fcstage", e):
-                    remove_tree(os.path.join(d, e))
+        step(remove_copies, root)
     shutil.rmtree(COPY_SOCK, ignore_errors=True)
     shutil.rmtree(CRIU_IMG, ignore_errors=True)
     shutil.rmtree(FC_RUN, ignore_errors=True)
     shutil.rmtree(NEON_ROOT, ignore_errors=True)
-    mf.scrub(keep_run)
+    step(mf.scrub, keep_run)
     left = sum(1 for n in netns_list() if re.fullmatch(r"mfbs?\d+", n))
     left += sum(1 for pid, comm, uid in processes()
                 if comm in ("postgres", "firecracker", UFFD_COMM) or "nsfwd.py" in cmdline(pid))
@@ -4839,8 +4852,9 @@ def scrub(keep_run=None):
     left += appdata.running()["containers"]
     if left or not swept:
         print("scrub: something of stage B is still there", file=sys.stderr)
-        return 1
-    return 0
+    if errors:
+        raise errors[0]
+    return 1 if left or not swept else 0
 
 
 def main(argv):

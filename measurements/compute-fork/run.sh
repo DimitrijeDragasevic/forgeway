@@ -18,7 +18,11 @@
 # A full run is refused before anything starts when Lima's machine list cannot
 # be read, when another measurement machine (mf-*) is Running, when the host
 # is not on mains power, when this directory has uncommitted changes, or when
-# versions.sh fails in the VM. It is rejected at the end when anything made its
+# versions.sh fails in the VM, or when the guest's automatic package jobs
+# cannot be masked or are not quiet at the measurement's start (a quick run and
+# a hunt too). It is rejected at the end, a quick run and a hunt too, when the
+# guest's package state changed during the measurement or could not be read
+# (../lib/guest-quiet.sh). It is rejected at the end when anything made its
 # timings untrustworthy: another mf-* machine Running in a sample or at the
 # end, a sample whose machine list could not be read, a sampler that died or
 # left a gap of more than SAMPLE_GAP_MAX seconds, a failed machine list at the
@@ -66,20 +70,23 @@ if [[ -z $QUICK && $power_start != *"'AC Power'"* ]]; then
   exit 1
 fi
 # Which code makes the run: the commit, the number of uncommitted changes
-# under this directory (a full run needs 0, so its results name a commit), and
-# one SHA-256 over every tracked file of this directory outside results/ and
-# README.md, as they are copied in. Only those files are copied: the README
-# describes the method and is not run.
+# under this directory and in the guest-quiet helper (../lib/guest-quiet.sh and
+# .py, which run in every run; a full run needs 0, so its results name a
+# commit), one SHA-256 over every tracked file of this directory outside
+# results/ and README.md, as they are copied in, and the helper's own SHA-256s.
+# Only those files are copied: the README describes the method and is not run.
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 src_commit=$(git -C "$HERE" rev-parse HEAD)
-src_dirty=$(git -C "$HERE" status --porcelain -- . | wc -l | tr -d ' ')
+src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/guest-quiet.sh ../lib/guest-quiet.py | wc -l | tr -d ' ')
 src_hash=$(cd "$HERE" && tracked | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 if [[ -z $QUICK && $src_dirty != 0 ]]; then
-  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/:" >&2
-  git -C "$HERE" status --short -- . >&2
+  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/guest-quiet.sh or ../lib/guest-quiet.py:" >&2
+  git -C "$HERE" status --short -- . ../lib/guest-quiet.sh ../lib/guest-quiet.py >&2
   exit 1
 fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
+# shellcheck source=../lib/guest-quiet.sh
+. "$HERE/../lib/guest-quiet.sh"
 # Lima's machines: those named mf-* (the measurement machines) with their
 # state, and only a count of the others, so no other machine's name reaches
 # the results. The directory column is left out (it holds the home directory,
@@ -145,6 +152,17 @@ if [[ $guest_hash != "$src_hash" ]]; then
   exit 1
 fi
 
+# Ubuntu's automatic package jobs are masked before setup installs anything,
+# and the guest's package state is checked from the measurement's start to its
+# end (../lib/README.md, "guest-quiet"). A guest that cannot be quieted is not
+# measured.
+GQ_ID=compute-fork-$$
+if ! gq_out=$(gq_run quiet -- vm sudo); then
+  echo "[run] the guest's automatic package jobs could not be masked, so nothing was measured:" >&2
+  printf '%s\n' "$gq_out" >&2
+  exit 1
+fi
+
 echo "[run] setup inside the VM"
 vm sudo bash "$GUEST_SRC/vm/setup.sh"
 
@@ -169,6 +187,11 @@ sample_machines() {
     sleep "$SAMPLE_EVERY"
   done
 }
+if ! gq_out=$(gq_run start "$GQ_ID" -- vm sudo); then
+  echo "[run] the guest is not quiet at the measurement's start, so nothing was measured:" >&2
+  printf '%s\n' "$gq_out" >&2
+  exit 1
+fi
 echo "[run] measuring (log: $STAGE/measure.log)"
 t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
 sample_machines &
@@ -186,6 +209,14 @@ if ((mrc != 0)); then
   echo "[run] measure.sh exited $mrc (a failed check or an error)" >&2
   rc=1
 fi
+# A guest whose package state changed under the measurement, or could not be
+# read, rejects the run, a quick run and a hunt too: its timings were taken on
+# another system than the one recorded.
+gq_reasons=$(gq_run end "$GQ_ID" -- vm sudo) || {
+  echo "[run] the guest's package state changed during the measurement or could not be read; the run's timings are not valid:" >&2
+  printf '%s\n' "$gq_reasons" >&2
+  rc=1
+}
 end_listing_ok=1
 machines_end=$(machines) || { end_listing_ok=0 machines_end='(limactl list failed)'; }
 { echo "end $e_end $t_end (end of the measurement)"; sed 's/^/  /' <<<"$machines_end"; } >>"$SAMPLES_TXT"
@@ -229,8 +260,10 @@ fi
   echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"  # pipe-ok: pmset writes its two lines (106 bytes) in one write, before head reads
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
-  echo "uncommitted changes under measurements/compute-fork at start: $src_dirty"
+  echo "uncommitted changes under measurements/compute-fork and in measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py at start: $src_dirty"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
+  echo "guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py (not in the source hash): $(gq_hashes)"
+  gq_record "$gq_reasons"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
   else
@@ -265,19 +298,68 @@ done
 for d in pcap console; do
   limactl copy -r "$VM:$GUEST_OUT/$d" "$STAGE/" || { echo "[run] $d/ is missing in the VM" >&2; rc=1; }
 done
-# The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's) nor carry the battery's id. The greps run in the C
-# locale: the host's grep finds no match after a byte that is not UTF-8 in a
-# UTF-8 locale, and every pattern is ASCII.
-if LC_ALL=C grep -rqiF "$(id -un)" "$STAGE"; then
-  echo "[run] the output contains the local user name:" >&2
-  LC_ALL=C grep -rliF "$(id -un)" "$STAGE" >&2
+# The output is committed, so it must not name the host, its user or its place.
+# Every output file is searched for 1 the local user name (Lima names the VM's
+# user after the host's), 2 the host's LocalHostName, 3 "/Users/", 4 "/home/",
+# 5 the host's time zone name (readlink /etc/localtime, after zoneinfo/), 6 each
+# part of it after the region alone as a whole word (not next to a letter or
+# digit, so "Tokyo" is found in "in Tokyo." but not in "Tokyoites"; both
+# "Argentina" and "Buenos_Aires" of America/Argentina/Buenos_Aires), also with
+# spaces for underscores, and 7 the battery's name or id; 1, 2, 5 and 6 ignoring case. A
+# zone that names no place (no "/", or under Etc/) gives no 5 or 6; the output
+# may give a zone only as a UTC offset. A match is reported by file and pattern
+# number, never by the text it matched; a name that cannot be read, or a search
+# that fails, is reported as a check that did not run. Either rejects the run.
+# The greps run in the C locale: the host's grep finds no match after a byte
+# that is not UTF-8 in a UTF-8 locale, and every pattern is ASCII. Under C,
+# [[:alnum:]] is ASCII only, so a city next to a non-ASCII letter counts as a
+# whole word: stricter, never weaker.
+leak() { # N WHAT GREP-ARGS...
+  local n=$1 what=$2 files r=0
+  shift 2
+  files=$(LC_ALL=C grep -rl "$@" "$STAGE") || r=$?
+  ((r != 1)) || return 0
   rc=1
-fi
-if LC_ALL=C grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
-  echo "[run] the output contains the battery's id" >&2
+  if ((r != 0)); then
+    echo "[run] the output could not be checked for pattern $n ($what): grep exited $r" >&2
+  else
+    echo "[run] the output contains pattern $n ($what), in:" >&2
+    printf '%s\n' "${files//"$STAGE"\//}" | sed 's/^/  /' >&2
+  fi
+}
+unread() { # PATTERNS WHAT
+  echo "[run] the output could not be checked for $1 ($2): it could not be read" >&2
   rc=1
-fi
+}
+word() { # TEXT: an ERE that matches TEXT only between non-alphanumerics or the ends of a line
+  local t
+  t=$(LC_ALL=C sed 's/[].+*?^$(){}|[\\]/\\&/g' <<<"$1")
+  printf '(^|[^[:alnum:]])%s($|[^[:alnum:]])' "$t"
+}
+if name=$(id -un 2>/dev/null) && [[ -n $name ]]; then leak 1 "the local user name" -iF -- "$name"
+else unread "pattern 1" "the local user name"; fi
+if name=$(scutil --get LocalHostName 2>/dev/null) && [[ -n $name ]]; then leak 2 "the host name" -iF -- "$name"
+else unread "pattern 2" "the host name"; fi
+leak 3 "a path under /Users/" -F -- /Users/
+leak 4 "a path under /home/" -F -- /home/
+tz=$(readlink /etc/localtime 2>/dev/null) || tz=''
+tz=${tz##*zoneinfo/}
+case $tz in
+  '' | /*) unread "patterns 5 and 6" "the host's time zone" ;;
+  Etc/*) ;; # no place
+  */*)
+    leak 5 "the host's time zone" -iF -- "$tz"
+    places=() parts=()
+    IFS=/ read -r -a parts <<<"${tz#*/}" || true
+    for p in ${parts[@]+"${parts[@]}"}; do
+      [[ -z $p ]] || places+=(-e "$(word "$p")" -e "$(word "${p//_/ }")")
+    done
+    if ((${#places[@]})); then leak 6 "the host's time zone places" -iE "${places[@]}"
+    else unread "pattern 6" "the host's time zone places"; fi
+    ;;
+  *) ;; # UTC, GMT: no place
+esac
+leak 7 "the battery's name or id" -E -- 'InternalBattery|\(id=[0-9]+\)'
 # What measure.sh counted: failed checks, copies that did not answer, and
 # diagnostic readings that are missing. It is the last line printed, after the
 # VM is stopped.

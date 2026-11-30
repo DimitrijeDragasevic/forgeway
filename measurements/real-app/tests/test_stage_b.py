@@ -694,6 +694,34 @@ class Sweep(unittest.TestCase):
             self.assertEqual(self.scrub(swept=False), 1)
         self.assertEqual(said, ["scrub: Docker did not start"])
 
+    def test_a_copys_tree_that_cannot_be_removed_stops_no_later_step_and_fails_with_the_first_error(self):
+        # As mf.py's scrub: every tree and mf.py's scrub (the subject's data, the core
+        # dumps last) still run, and the scrub then fails with the first error.
+        trees = {"/data/app": ["shop"], "/data/pg": ["shop"],
+                 "/data/app/shop": ["copy1", "copy2", "live"], "/data/pg/shop": ["copy1"]}
+        tried, scrubbed = [], []
+
+        def remove_tree(path):
+            tried.append(path)
+            if path.endswith("/copy1"):
+                raise OSError(f"stuck {path}")
+        result = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(B, "run", lambda cmd, **k: result), \
+                mock.patch.object(B, "remove_tree", remove_tree), \
+                mock.patch.object(B.shutil, "rmtree", lambda *a, **k: None), \
+                mock.patch.object(B.os.path, "isdir", lambda path: path in trees), \
+                mock.patch.object(B.os, "listdir", lambda path: trees[path]), \
+                mock.patch.object(B.mf, "scrub", lambda keep=None: scrubbed.append(keep) or 0), \
+                mock.patch.object(B.mf.Server, "pids", lambda: []), \
+                mock.patch.object(B, "netns_list", lambda: []), \
+                mock.patch.object(B, "processes", lambda: []), \
+                mock.patch.object(B.appdata, "running", lambda: collections.Counter(containers=0)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OSError, "^stuck /data/app/shop/copy1$"):
+                B.scrub("r-1")
+        self.assertEqual(tried, ["/data/app/shop/copy1", "/data/app/shop/copy2", "/data/pg/shop/copy1"])
+        self.assertEqual(scrubbed, ["r-1"])
+
     def test_the_scrub_keeps_only_the_run_it_is_given(self):
         # mf.py's scrub removes every run's folder but this one (tests/test_stage.py RunFolders).
         for argv, want in (([], None), (["r-1"], "r-1")):
@@ -2095,6 +2123,18 @@ def slice1_code(dest):
     return d
 
 
+class SliceOneCommit(unittest.TestCase):
+    def test_the_pinned_commit_is_reachable_from_a_ref(self):
+        # ab724eb was reachable from no ref: a gc could prune it, and stage B would then refuse every run
+        commit = run_sh_value("S1_COMMIT")
+        git = ["git", "-C", SLICE]
+        exists = subprocess.run(git + ["cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
+        self.assertEqual(exists.returncode, 0, f"S1_COMMIT {commit} is not a commit of this repository")
+        refs = subprocess.run(git + ["for-each-ref", "--contains", commit, "--format=%(refname)"],
+                              capture_output=True, text=True, check=True).stdout.split()
+        self.assertTrue(refs, f"S1_COMMIT {commit} is reachable from no ref (tag it: real-app-stage-b-slice1)")
+
+
 @unittest.skipIf(sys.version_info < (3, 12), "slice 1's code needs Python 3.12 or later, as the VM has")
 class SliceOneFork(unittest.TestCase):
     """stage B's make_bench around slice 1's own Bench.fork, with a stand-in for the
@@ -2275,6 +2315,14 @@ class RootfsBuild(unittest.TestCase):
                      "/var/lib/docker", "/var/lib/containerd", "/var/lib/mf", "/opt/mf-neon", "/mnt", "/media"):
             with self.subTest(path=path):
                 self.assertIn(path, excluded)
+
+    def test_every_store_of_core_dumps_is_left_out_of_the_copy(self):
+        # A core dump holds a crashed process's memory; the scrub's stores are the list.
+        m = re.search(r"^rsync .*?/ /data/fc/root/$", self.script(), re.S | re.M)
+        excluded = set(re.findall(r"--exclude=(\S+)", m.group(0)))
+        for store in B.mf.corequiet.STORES:
+            with self.subTest(store=store):
+                self.assertIn("/" + store, excluded)
 
 
 def neon_config_step():

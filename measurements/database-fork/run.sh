@@ -82,10 +82,36 @@ if [ $QUICK = 0 ]; then
   [ -z "$O" ] || { echo "refusing a full run: other machines are running: $O" >&2; exit 4; }
 fi
 command -v limactl >/dev/null || { echo "limactl not found (brew install lima)" >&2; exit 1; }
+vm_stopped() { # 0 when the VM is listed as Stopped, or is not there at all (its status listing fails and the listing
+  # of all names, which succeeds, does not hold it)
+  local status names
+  if status=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null); then [ "$status" = Stopped ]; return; fi
+  names=$(limactl list --format '{{.Name}}' 2>/dev/null) || return 1
+  case $'\n'"$names"$'\n' in *$'\n'"$VM"$'\n'*) return 1 ;; esac
+}
+stop_vm() { # 0 once the VM is stopped (or found stopped, or absent); otherwise 1, saying the VM may still run
+  limactl stop "$VM" >/dev/null 2>&1 || vm_stopped && return 0
+  echo "the VM $VM could not be stopped and may still run: stop it with limactl stop $VM" >&2
+  return 1
+}
+# A signal before the run begins (from here until the trap below takes over: the VM's create, start and the checks
+# before the guest is changed) stops the VM again, unless it was found running, and touches no benchmark, which may be
+# another run's. FOUND is the status found, or Running until it is read (nothing is started before). A trap runs inside
+# the call it interrupted, with that call's redirections (sh_vm ... 2>/dev/null), so both traps first take back
+# run.sh's own stderr, kept on fd 9.
+exec 9>&2
+FOUND=Running
+on_early_signal() {
+  exec 2>&9
+  echo "interrupted before the run began" >&2
+  [ "$FOUND" = Running ] || stop_vm || exit 1
+  exit 130
+}
+trap on_early_signal HUP INT QUIT TERM
 
 # ---- VM: Ubuntu 24.04 arm64, vz, 4 CPUs, 4 GiB, 20 GiB root disk, a 110 GiB sparse raw data disk, no host mounts
 limactl disk ls 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$DISK" || limactl disk create "$DISK" --size 110GiB --format raw -y || exit 1
-STATUS=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null)
+STATUS=$(limactl list --format '{{.Status}}' "$VM" 2>/dev/null); FOUND=$STATUS
 LIMALOG=${TMPDIR:-/tmp}/mf-database-fork-lima.log   # emptied only after the benchmark check below
 # Plain mode runs no Lima guest agent, so nothing steps the guest clock to the host's (the agent does so whenever
 # the two differ by more than 100 ms). The guest is reached over ssh only; it needs no mounts or port forwards.
@@ -98,7 +124,6 @@ PLAIN=$(limactl list --format '{{.Config.Plain}}' "$VM" 2>/dev/null)
 # A quick run is the rehearsal of the full run, so it refuses the same machine.
 [ "$PLAIN" = true ] || { echo "refusing to run: $VM was made without Lima's plain mode, whose guest agent steps the guest clock; delete it (limactl delete $VM; the data disk is kept) and run.sh makes it again" >&2; exit 4; }
 [ "$STATUS" = Running ] || limactl start "$VM" >>"$LIMALOG" 2>&1 || { echo "limactl start failed: $LIMALOG" >&2; exit 1; }
-stop_vm() { limactl stop "$VM" >/dev/null 2>&1; }
 sh_vm() { limactl shell "$VM" -- "$@"; }
 bench_alive() { # 0 when a bench.py runs in the guest, 1 when none does, 2 when that could not be read
   sh_vm pgrep -f 'mf/bench\.py' < /dev/null >/dev/null 2>&1
@@ -119,12 +144,14 @@ stop_bench() { # INT (bench.py's cleanup runs), then TERM, then KILL, each follo
 # below is done, and the VM is left as it was found (stopped again only when this run started it)
 bench_alive; [ $? = 1 ] || { echo "refusing to run: a benchmark is already running in $VM, or that could not be read; the VM is left as it was" >&2; [ "$STATUS" = Running ] || stop_vm; exit 4; }
 : > "$LIMALOG"   # not before: a refused run keeps the log it found (with this run's create or start output appended)
+# from here a signal stops the guest run and the VM (exit 130; 1 when the VM may still run)
 on_signal() {
+  exec 2>&9
   echo "interrupted: stopping the guest run" >&2
   sh_vm pkill -INT -f 'mf/bench\.py' >/dev/null 2>&1
-  rm -f "${SAMPLES:-}"; stop_vm; exit 130
+  rm -f "${SAMPLES:-}"; stop_vm || exit 1; exit 130
 }
-trap on_signal INT TERM
+trap on_signal HUP INT QUIT TERM
 
 # ---- every run: no package change under a run (README.md "Guest system"). Ubuntu's apt-daily-upgrade.timer runs
 # unattended-upgrade, which upgrades packages and, through needrestart, restarts services such as postgres and docker
@@ -375,5 +402,5 @@ done
 # in the VM (no sudo, no stop), so the dump's copy stays in it
 [ -z "${BENCH_LEFT:-}" ] || { echo "a benchmark is still running in $VM after the last subject, or that could not be read; the VM is left running${DUMP:+, with the copy of the dump in /var/tmp/mf-dump}" >&2; exit 4; }
 [ -n "$DUMP" ] && sh_vm sudo rm -rf /var/tmp/mf-dump
-stop_vm
+stop_vm || [ "$RC" != 0 ] || RC=1
 exit $RC

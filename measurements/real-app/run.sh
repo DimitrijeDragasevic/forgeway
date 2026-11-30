@@ -46,6 +46,10 @@ SLICE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(git -C "$SLICE" rev-parse --show-toplevel)
 # shellcheck source=lib.sh
 . "$SLICE/lib.sh"
+# The guest's package state from the stage's start to its end, beside guest/aptquiet.py's
+# guard (README.md, "Ubuntu's own upgrades").
+# shellcheck source=../lib/guest-quiet.sh
+. "$SLICE/../lib/guest-quiet.sh"
 MODE=full
 STAGE=a
 PROFILE=$SLICE/sample/profile
@@ -181,19 +185,19 @@ RUN_NAME=${MF_RUN_NAME:-$(date '+%Y%m%d-%H%M%S')-$$}
 CLEANUP_LIMIT=${MF_CLEANUP_LIMIT:-300}
 [[ $CLEANUP_LIMIT =~ ^[1-9][0-9]*$ ]] || die "MF_CLEANUP_LIMIT must be a number of seconds"
 
-# Stages C and D count the other slices' tools they copy with the slice's files, and
-# stage B the census helper it runs.
+# Every stage counts the shared guest-quiet helper it runs with the slice's files, stages C
+# and D also the other slices' tools they copy, and stage B the census helper it runs.
 dirty() {
   case $STAGE in
-    c | d) echo $(($(slice_dirty) + $(tools_dirty))) ;;
-    b) echo $(($(slice_dirty) + $(helper_dirty))) ;;
-    *) slice_dirty ;;
+    c | d) echo $(($(slice_dirty) + $(gq_files_dirty) + $(tools_dirty))) ;;
+    b) echo $(($(slice_dirty) + $(gq_files_dirty) + $(helper_dirty))) ;;
+    *) echo $(($(slice_dirty) + $(gq_files_dirty))) ;;
   esac
 }
 DIRTY_START=$(dirty)
 if [[ $MODE != quick && $DIRTY_START != 0 ]]; then
-  [[ $STAGE != b ]] || die "refusing a full run: the slice or ../lib/vm-census.sh has uncommitted changes"
-  die "refusing a full run: the slice has uncommitted changes"
+  [[ $STAGE != b ]] || die "refusing a full run: the slice, ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
+  die "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 fi
 
 if [[ -n $NOTES ]]; then PRIV=$NOTES/$RUN_NAME; else PRIV=$SLICE/.runs/$RUN_NAME; fi
@@ -287,6 +291,15 @@ vm() {
   if [[ -n $LIMIT ]]; then limited "$LIMIT" limactl shell --workdir / "$VM" -- "$@" 2>>"$PRIV/vm-stderr.log"
   else limactl shell --workdir / "$VM" -- "$@" 2>>"$PRIV/vm-stderr.log"; fi
 }
+# refuse_busy: an earlier stage still running is another run's, and is refused; so is a
+# list of the stage units that cannot be read, since a failed call (ssh, the bus) is no
+# list of none.
+refuse_busy() {
+  local units r=0
+  units=$(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') || r=$?
+  ((r == 0)) || die "reading the VM's stage units failed (exit $r)"
+  [[ -z $units ]] || die "an earlier stage is still running in the VM"
+}
 export COPYFILE_DISABLE=1
 untar() { vm sudo tar --no-same-owner --warning=no-unknown-keyword -C "$1" -xf -; }
 # Lines from the VM reach the terminal only through the vocabulary filter.
@@ -356,10 +369,14 @@ fetch_outputs() {
   return "$r"
 }
 
-# Closes the route; with a label, keeps what the window contacted in the private folder
-# and its count in the output.
+# close_route [LABEL [tolerate]]: closes the route; with a label, keeps what the window
+# contacted in the private folder and its count in the output, and stops the run when
+# the journal logged a crash since the window opened (open_route's cursor), naming its
+# program through the vocabulary's filter, or cannot be read. With tolerate (the Neon
+# setup's window, whose failure stage B tolerates too), a crash is stated and counted in
+# CORES_WINDOWS instead.
 close_route() {
-  local label=${1:-} line
+  local label=${1:-} line n
   if [[ -n $label ]]; then
     line=$(vm sudo bash /opt/mf/net.sh close "$VR/window-$label") || die "closing the route failed"
     echo "$label: ${line:-window destinations unknown}" >> "$OUT/route-windows.txt"
@@ -367,28 +384,115 @@ close_route() {
     vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed"
   fi
   OPEN=0
+  if [[ -n $label ]]; then
+    core_since "$CORE_CURSOR" "$PRIV/cores-window-$label.txt" \
+      || die "reading the VM's journal after the $label window failed"
+    n=$(awk '$1 == "cores" { print $2 }' "$PRIV/cores-window-$label.txt")
+    [[ $n =~ ^[0-9]+$ ]] || die "reading the VM's journal after the $label window failed"
+    if ((n > 0)); then
+      line="a core dump during the $label window: program $(core_programs "$PRIV/cores-window-$label.txt" | show)"
+      [[ ${2:-} == tolerate ]] || die "$line"
+      say "$line; this window tolerates it, as stage B does a failed Neon setup"
+      CORES_WINDOWS=$((CORES_WINDOWS + n))
+    fi
+  fi
 }
 
 # open_route [install NAME]: net.sh open refuses while anything of a subject application
 # but its unchanged installs is on disk or running, or any run's folder but this run's
 # with its earlier windows' records (guest/appdata.py); the install window's form also
-# allows profile NAME's profile.json and source. A route found open (a run cut off in a
-# window) is closed first, so that the check runs before every window.
+# allows profile NAME's profile.json and source. The guard is loaded first (guard), so
+# that the check runs before every window; net.sh open mounts the data disk before its
+# checks. The journal's cursor is taken before the open, for close_route's count of the
+# window's crashes.
 open_route() {
+  guard
+  CORE_CURSOR=$(core_cursor) || die "reading the VM's journal failed; the route stays closed"
   vm sudo mkdir -p "$VR"
-  if [[ $(vm sudo bash /opt/mf/net.sh state 2>/dev/null || echo open) != closed ]]; then
-    vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed"
-  fi
   vm sudo bash /opt/mf/net.sh open run "$RUN_NAME" "$@" || die "opening the route was refused; it stays closed"
   OPEN=1
 }
 # The scrub before a window: one that fails stops the run, with the route closed. It keeps
 # this run's folder and removes every other run's, which that run's own cleanup may have
 # left (the VM stopped under it), and every install not exactly as its manifest recorded
-# it; it prints the installs' counts.
+# it; it prints the installs' counts. The guard is loaded and the data disk mounted
+# before it (data_disk).
 window_scrub() {
-  vm sudo "${SCRUB[@]}" "$RUN_NAME" 2>>"$PRIV/vm-stderr.log" | show \
+  data_disk
+  vm sudo "${SCRUB[@]}" "$RUN_NAME" 2>>"$PRIV/vm-stderr.log" | scrub_out \
     || die "the scrub before the $1 window failed; the route stays closed"
+}
+# The scrub's output on its way to the terminal: the line of each core dump it removed
+# (its program and time, mf.py remove_core_dumps) goes only to core-dumps.txt in the
+# private folder, their count to both.
+scrub_out() {
+  awk -v f="$PRIV/core-dumps.txt" '
+    / core dump removed: / { print >> f; next }
+    / scrub core dumps: / { print >> f }
+    { print }' | show
+}
+# The VM's journal (corequiet.py, README "Core dumps"): core_cursor prints its cursor now,
+# checked to hold only a cursor's characters (it is passed to the VM as an argument);
+# core_since CURSOR FILE writes the crashes the journal logged after it ("cores N", then
+# "program NAME" for each) and fails when the journal cannot be read; core_programs FILE
+# prints their programs, each once.
+core_cursor() {
+  local c re='^[A-Za-z0-9=;_-]+$'
+  c=$(vm sudo python3 -I /opt/mf/corequiet.py cursor 2>>"$PRIV/vm-stderr.log") || return 1
+  [[ $c =~ $re ]] || return 1
+  printf '%s\n' "$c"
+}
+core_since() {
+  vm sudo python3 -I /opt/mf/corequiet.py since "$1" > "$2" 2>>"$PRIV/vm-stderr.log"
+}
+core_programs() {
+  awk '$1 == "program" { print $2 }' "$1" | sort -u | paste -sd ' ' -
+}
+# core_check WHEN: corequiet.py check, its output in core-check-WHEN.txt in the private
+# folder: the handler's pattern still set and no systemd-coredump installed. Fails
+# printing its reasons.
+core_check() {
+  local f=$PRIV/core-check-$1.txt
+  vm sudo python3 -I /opt/mf/corequiet.py check > "$f" 2>>"$PRIV/vm-stderr.log" && return 0
+  awk 'NR > 1 && /^(pattern_not_handler|coredump_installed|coredump_state_unreadable)$/' "$f" | paste -sd ' ' -
+  return 1
+}
+# The guard loaded: net.sh state reads it, and a route it reads open (a run cut off in a
+# window, a VM just made, which no guard has closed yet, or any VM booted since its last
+# close, whose guard lima.yaml's boot rules changed) is closed (net.sh close, which
+# makes the users the guard names where they are missing, so a VM just made closes too).
+# A state that cannot be read, or reads as anything else, stops the run. It runs before
+# every mount of the data disk, scrub and window, so that anything that fails after it
+# leaves the guard loaded.
+guard() {
+  local state
+  state=$(vm sudo bash /opt/mf/net.sh state 2>/dev/null) || die "reading the route's state failed"
+  case $state in
+    closed) ;;
+    open) vm sudo bash /opt/mf/net.sh close >/dev/null || die "closing the route failed" ;;
+    *) die "the route's state is not one net.sh states" ;;
+  esac
+}
+# The data disk a VM keeps (Lima keeps it when the VM is deleted, and a listed disk is
+# used again) holds what earlier runs left on /data, which a VM just made mounts only in
+# its setup. So before every scrub, the guard is loaded and then the disk mounted (net.sh
+# data; net.sh open does the same before its checks); one that cannot be mounted stops
+# the run, with the guard loaded.
+data_disk() {
+  guard
+  vm sudo bash /opt/mf/net.sh data 2>>"$PRIV/vm-stderr.log" \
+    || die "mounting the data disk failed; the route stays closed"
+}
+# guard for the cleanup, which states a failure instead of stopping: its exit is the
+# failed step's, or 1 for a state net.sh does not state.
+cleanup_guard() {
+  local state
+  state=$(vm sudo bash /opt/mf/net.sh state 2>/dev/null) || return
+  case $state in
+    closed) ;;
+    open) vm sudo bash /opt/mf/net.sh close >/dev/null 2>&1 || return ;;
+    *) return 1 ;;
+  esac
 }
 
 # unfinished STEP EXIT AFTERMATH: a step of the cleanup that did not complete (EXIT 137 is
@@ -403,7 +507,7 @@ unfinished() {
 }
 INCOMPLETE=0
 finish() {
-  local rc=$? r
+  local rc=$? r unclosed=0
   # A second Ctrl-C or kill during the cleanup is ignored: it must not leave the
   # subject's data or a running VM behind. Each command is ended after CLEANUP_LIMIT
   # seconds instead, so that a hung one cannot keep the VM from being stopped.
@@ -425,21 +529,35 @@ finish() {
   fi
   if ((ROUTE_FAULT)); then
     r=0; vm sudo bash -c 'bash /opt/mf/net.sh close && networkctl reconfigure eth0' >/dev/null 2>&1 || r=$?
-    ((r == 0)) || unfinished "closing the route the fault test left open" "$r" "$route"
+    ((r == 0)) || { unclosed=1; unfinished "closing the route the fault test left open" "$r" "$route"; }
   fi
   if ((OPEN)); then
     r=0; vm sudo bash /opt/mf/net.sh close >/dev/null 2>&1 || r=$?
-    ((r == 0)) || unfinished "closing the route out" "$r" "$route"
+    ((r == 0)) || { unclosed=1; unfinished "closing the route out" "$r" "$route"; }
   fi
   if ((TOUCHED)); then
     if ((!FETCHED)); then
       r=0; fetch_outputs 2>>"$PRIV/vm-stderr.log" || r=$?
       ((r == 0)) || unfinished "fetching the run's files from the VM" "$r" "some of them may be missing from its private folder"
     fi
+    # A run stopped before its first scrub has not mounted a kept data disk: the guard is
+    # loaded and the disk mounted first, as before every other scrub (data_disk), so that
+    # the scrub reaches what it holds. The scrub runs either way. A guard that cannot be
+    # loaded after a close above failed is that failure, already stated.
+    r=0; cleanup_guard || r=$?
+    if ((r != 0)); then
+      ((unclosed)) || unfinished "loading the guard before the scrub" "$r" "$route"
+    else
+      r=0; vm sudo bash /opt/mf/net.sh data >/dev/null 2>>"$PRIV/vm-stderr.log" || r=$?
+      ((r == 0)) || unfinished "mounting the data disk for the scrub" "$r" \
+        "the subject's data may stay on the data disk until the next run's first scrub"
+    fi
     # Without a run to keep, the scrub removes every run's folder, this one's included.
-    r=0; vm sudo "${SCRUB[@]}" >/dev/null || r=$?
+    # Its output stays in the private folder, the core dumps' lines with the others'.
+    r=0; vm sudo "${SCRUB[@]}" > "$PRIV/cleanup-scrub.txt" || r=$?
     ((r == 0)) || unfinished "the scrub in the VM" "$r" \
       "the subject's data may stay on the VM's disks until the next run's first scrub"
+    grep -E ' (core dump removed|scrub core dumps): ' "$PRIV/cleanup-scrub.txt" >> "$PRIV/core-dumps.txt" || true
     r=0; vm sudo rm -rf "$VR" || r=$?
     ((r == 0)) || unfinished "removing the run's folder in the VM" "$r" "its files stay in the VM; remove them with: limactl shell $VM sudo rm -rf $VR"
   fi
@@ -483,6 +601,10 @@ sampler < /dev/null > "$PRIV/machine-samples.txt" 2>>"$PRIV/sampler.log" &
 SAMPLER=$!
 set +m
 
+# An earlier stage still running is another run's: refused before anything in the VM is
+# touched, the cleanup's scrub included, since the first close already kills the
+# application's processes. The stage's start looks again (below).
+refuse_busy
 TOUCHED=1
 say "copying the harness"
 vm sudo mkdir -p /opt/mf
@@ -508,9 +630,21 @@ if ! vm sudo python3 -I /opt/mf/aptquiet.py quiet > "$PRIV/apt-quiet.txt" 2>>"$P
   r=$(awk 'NR > 1 && /^(not_masked|apt_busy|dpkg_unfinished)$/' "$PRIV/apt-quiet.txt" | paste -sd ' ' -)
   die "the VM's own upgrades are not quiet: ${r:-for a reason not stated}"
 fi
+# Then the VM's core dumps off: apport masked, each crash one journal line naming its
+# program and no file, proved by a crash of sleep (README, "Core dumps"). A dump stored
+# before this goes in the scrub before the first window.
+say "turning the VM's core dumps off"
+if ! vm sudo python3 -I /opt/mf/corequiet.py quiet > "$PRIV/core-quiet.txt" 2>>"$PRIV/vm-stderr.log"; then
+  r=$(awk 'NR > 1 && /^(apport_not_masked|pattern_not_handler|journal_unreadable|probe_not_logged_once|probe_stored)$/' "$PRIV/core-quiet.txt" | paste -sd ' ' -)
+  die "the VM's core dumps are not off: ${r:-for a reason not stated}"
+fi
+# The run's crashes are counted from here, right after the probe's, to the end of the
+# stage's fetch; CORES_WINDOWS holds those a window tolerated (close_route).
+RUN_CURSOR=$(core_cursor) || die "reading the VM's journal at the run's start failed"
+CORES_WINDOWS=0
 if ! vm sudo test -e /var/lib/mf/setup-v2; then
   say "setup, with the route open"
-  window_scrub setup
+  window_scrub setup   # on a VM just made, this loads the guard first
   open_route
   vm sudo bash -c 'bash /opt/mf/setup.sh > /var/log/mf-setup.log 2>&1' || die "setup failed; its log is in the VM"
   close_route setup
@@ -528,7 +662,7 @@ if [[ $STAGE == b ]] && ! vm sudo test -e "/var/lib/mf/setup-b-neon-$NEON_KEY"; 
   open_route
   vm sudo bash -c "bash /opt/mf/setup-neon.sh $NEON_KEY > /var/log/mf-setup-neon.log 2>&1" \
     || say "the Neon setup failed; stage B reports Neon as unavailable"
-  close_route setup-neon
+  close_route setup-neon tolerate
 fi
 if [[ $STAGE == c || $STAGE == d ]]; then
   # Stages C and D use slice 3's boundary, clock and random control and its comparison
@@ -566,7 +700,9 @@ if [[ $STAGE == c || $STAGE == d ]]; then
     close_route setup-cd
   fi
 fi
-vm sudo "${SCRUB[@]}" "$RUN_NAME" | show
+data_disk
+vm sudo "${SCRUB[@]}" "$RUN_NAME" 2>>"$PRIV/vm-stderr.log" | scrub_out \
+  || die "the scrub before the install failed; the route stays closed"
 vm sudo mkdir -p "$GP" "$VR"
 # Only what the install needs is in the VM before its window: profile.json and the
 # source. The rest of the profile comes in once the route is closed and checked.
@@ -637,9 +773,9 @@ if [[ $FAULT == route_open ]]; then
 fi
 
 # ------------------------------------------------------------------ the stage, detached from this ssh session
-if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') ]]; then
-  die "an earlier stage is still running in the VM"
-fi
+# A stage another run started after this run's first look is refused before this one's
+# unit starts.
+refuse_busy
 # The guest's state at the stage's start, compared with its end's (guard_reasons). An
 # upgrade running now refuses the run.
 GUARD_START=$PRIV/guard-start.txt GUARD_END=$PRIV/guard-end.txt
@@ -649,6 +785,16 @@ case $(awk '$1 == "apt" { print $2 }' "$GUARD_START") in
   '') die "reading the guest's state before the stage failed" ;;
   *) die "an upgrade is running in the VM at the stage's start (apt_running_at_start)" ;;
 esac
+# The handler is checked again (a pattern changed or systemd-coredump installed since
+# quiet stops the run), and the journal's crashes during the stage are counted from here
+# (README, "Core dumps").
+r=$(core_check start) || die "the VM's core dumps are not off at the stage's start: ${r:-for a reason not stated}"
+STAGE_CURSOR=$(core_cursor) || die "reading the VM's journal before the stage failed"
+# The shared helper's snapshot (../lib/guest-quiet.sh), kept in the guest: the units masked,
+# no package job running, dpkg's status, apt's, dpkg's and unattended-upgrades' logs, apt's
+# periodic stamps and the apt services' runs. A guest it finds not quiet runs no stage.
+GQ_ID=real-app-$RUN_NAME
+gq=$(gq_run start "$GQ_ID" -- vm sudo) || die "the guest is not quiet at the stage's start: $(paste -sd ' ' - <<<"$gq")"
 UNIT=mf-stage-$STAGE-$RUN_NAME
 if [[ $STAGE == b ]]; then
   # The stage's own faults go in through its environment; route_open is the harness's.
@@ -678,7 +824,37 @@ UNIT=''
 say "stage $STAGE_UC exited $STAGE_RC"
 vm sudo python3 -I /opt/mf/aptquiet.py guard > "$GUARD_END" 2>>"$PRIV/vm-stderr.log" || true
 GUARD=$(guard_reasons "$GUARD_START" "$GUARD_END")
+GQ=$(gq_run end "$GQ_ID" -- vm sudo) || true
+gq_record "$GQ" > "$PRIV/guest-quiet.txt"
+CORES_STAGE=unreadable
+if core_since "$STAGE_CURSOR" "$PRIV/cores-stage.txt"; then
+  CORES_STAGE=$(awk '$1 == "cores" { print $2 }' "$PRIV/cores-stage.txt")
+  [[ $CORES_STAGE =~ ^[0-9]+$ ]] || CORES_STAGE=unreadable
+fi
+if [[ $CORES_STAGE == unreadable ]]; then
+  say "core dumps during the stage: the journal could not be read"
+elif ((CORES_STAGE > 0)); then
+  say "core dumps during the stage: $CORES_STAGE, program $(core_programs "$PRIV/cores-stage.txt" | show)"
+fi
+CORE_HANDLER_END=kept
+if ! r=$(core_check end); then
+  CORE_HANDLER_END=not_kept
+  say "the VM's core dumps are not off at the stage's end: ${r:-for a reason not stated}"
+fi
 fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
+# The run's crashes from RUN_CURSOR to here, less the stage's and those a window
+# tolerated: a crash between two windows, or one whose line was logged after its
+# window's or the stage's count.
+CORES_OUTSIDE=unreadable
+if [[ $CORES_STAGE != unreadable ]] && core_since "$RUN_CURSOR" "$PRIV/cores-run.txt"; then
+  n=$(awk '$1 == "cores" { print $2 }' "$PRIV/cores-run.txt")
+  if [[ $n =~ ^[0-9]+$ ]] && ((n >= CORES_STAGE + CORES_WINDOWS)); then CORES_OUTSIDE=$((n - CORES_STAGE - CORES_WINDOWS)); fi
+fi
+if [[ $CORES_OUTSIDE == unreadable ]]; then
+  say "core dumps during the run outside its windows and the stage: the journal could not be read"
+elif ((CORES_OUTSIDE > 0)); then
+  say "core dumps during the run outside its windows and the stage: $CORES_OUTSIDE"
+fi
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
 end_sampler "$SAMPLER"
 SAMPLER=''
@@ -702,9 +878,9 @@ LOAD_END=$(host_load)
   echo "run: $MODE, $T_START to $T_END (host local time)"
   echo "commit: $COMMIT"
   if [[ $STAGE == b ]]; then
-    echo "slice files and ../lib/vm-census.sh changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+    echo "slice files, ../lib/vm-census.sh and the shared helper changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
   else
-    echo "slice files changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
+    echo "slice files and the shared helper changed, added or untracked: $DIRTY_START at start, $DIRTY_END at end"
   fi
   echo "sha256 over the slice's tracked files except results and the README: $SLICE_SHA"
   echo "sha256 over the profile's files: $PROFILE_SHA"
@@ -722,6 +898,17 @@ LOAD_END=$(host_load)
     echo "VM memory: $VM_MEM; host memory at start (vm_stat): $((MEM_FREE / 1000000)) MB free, $((MEM_INACTIVE / 1000000)) MB inactive, $((MEM_SPEC / 1000000)) MB speculative; needed: $HOST_FLOOR"
   fi
   echo "guest from the stage's start to its end (boot, packages, database servers): $(if [[ -z $GUARD ]]; then echo unchanged; else paste -sd ' ' - <<<"$GUARD"; fi)"
+  # In the vocabulary; the helper's record line and reasons are in guest-quiet.txt.
+  echo "guest packages from the stage's start to its end (shared helper): $(if [[ -z $GQ ]]; then echo unchanged; else echo changed; fi)"
+  # Counts only: the programs are in the private folder (core-quiet.txt, core-dumps.txt,
+  # cores-stage.txt, cores-run.txt).
+  echo "core dump probe at the run's start: $(sed -n '1s/.*, probe logged \([0-9]*\), probe stored \([0-9]*\)$/logged \1, stored \2/p' "$PRIV/core-quiet.txt")"
+  echo "core dumps removed by the scrubs before the stage: $(awk '/ scrub core dumps: removed / { n += $NF } END { print n + 0 }' "$PRIV/core-dumps.txt" 2>/dev/null || echo 0)"
+  echo "core dumps during the stage (journal): $CORES_STAGE"
+  echo "core dumps during the run outside its windows and the stage (journal): $CORES_OUTSIDE"
+  echo "core dump handler from the stage's start to its end: $(if [[ $CORE_HANDLER_END == kept ]]; then echo kept; else echo not kept; fi)"
+  # ../lib/guest-quiet.sh and .py, in the vocabulary's words
+  echo "shared helper for the guest packages (not in the slice's sha256): $(gq_hashes)"
   echo "power: $POWER_START at start, $POWER_END at end"
   echo "host load averages (1, 5 and 15 minutes): $LOAD_START at start, $LOAD_END at end"
   echo "sleep entries in the power log during the run: $n_sleep"
@@ -763,7 +950,7 @@ fi
 # ------------------------------------------------------------------ accept or reject
 reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
   SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT NAMES_CHANGED=$NAMES_CHANGED \
-  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END reject_reasons)
+  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END GQ=$GQ CORES_STAGE=$CORES_STAGE CORES_OUTSIDE=$CORES_OUTSIDE CORE_HANDLER_END=$CORE_HANDLER_END reject_reasons)
 DONE=1
 # After a real profile's run: the gate before every commit of the slice, with this
 # run's names lists; finish prints it as the run's last message.

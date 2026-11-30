@@ -27,6 +27,9 @@ application's source as PROFILE_DIR/source(.tar.gz). Layout on the btrfs data di
                                package manager's cache
   /data/run/<name>/home        the application user's home for everything else (builds,
                                servers, the visitor's hash); emptied by the scrub
+  /data/run/<name>/tmp         the application user's temporary folder; emptied by the scrub
+  /data/run/<name>/browser-tmp the browser's temporary folder, root's (the browser runs as
+                               root); emptied by the scrub
   /data/pg/<name>/golden       read-only: the restored, prepared database with the visitor
   /data/pg/<name>/live         writable snapshot of golden for one run of the server
   /data/dumps/<name>.dump      the dump (copied in by run.sh after the route is closed)
@@ -41,6 +44,7 @@ from __future__ import annotations
 import collections
 import datetime
 import hashlib
+import itertools
 import json
 import os
 import pwd
@@ -58,6 +62,7 @@ import typing
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import appdata  # noqa: E402
+import corequiet  # noqa: E402
 import diffclass  # noqa: E402
 import session_http  # noqa: E402
 
@@ -199,6 +204,7 @@ class Profile:
         self.app_root = f"/data/app/{self.name}"
         self.run_home = f"/data/run/{self.name}/home"
         self.run_tmp = f"/data/run/{self.name}/tmp"
+        self.browser_tmp = f"/data/run/{self.name}/browser-tmp"
         self.pg_root = f"/data/pg/{self.name}"
         self.dump = f"/data/dumps/{self.name}.dump"
         self.network_build = bool(self.p["build"].get("network"))
@@ -264,17 +270,22 @@ def app_command(prof: Profile, section: str, port=APP_PORT):
     return session_http.substitute(prof.p[section]["command"], {"PORT": str(port), "BASE_URL": f"http://127.0.0.1:{port}"})
 
 
-def make_run_dirs(*dirs):
-    """The application user's run-time folders (app_env's HOME and TMPDIR), under
-    /data/run, which the scrub empties."""
+def make_run_dirs(*dirs, user="mfapp"):
+    """Run-time folders under /data/run, which the scrub empties, each owned by the user
+    whose processes are given it: the application user's for app_env's HOME and TMPDIR
+    (the default), root's for the browser's TMPDIR (browser_env). A folder of another
+    user is no use as a temporary folder: Chromium, run as root, cannot make its shared
+    memory in the application user's 0700 folder, and its page then crashes."""
     for d in dirs:
-        run(["install", "-d", "-o", "mfapp", "-g", "mfapp", "-m", "0700", d])
+        run(["install", "-d", "-o", user, "-g", user, "-m", "0700", d])
 
 
 def browser_env(prof: Profile):
-    """The browser's environment. Its profile and cache hold the pages, so its temporary
-    folder is the run's, which the scrub removes."""
-    return {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root", "TMPDIR": prof.run_tmp,
+    """The browser's environment. It runs as root, so the firewall counts what it sends
+    apart from the application's. Its profile and cache hold the pages, so its temporary
+    folder is under /data/run, which the scrub removes: prof.browser_tmp, root's own, which
+    phase_browser makes."""
+    return {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root", "TMPDIR": prof.browser_tmp,
             "PLAYWRIGHT_BROWSERS_PATH": "/opt/mf-browsers"}
 
 
@@ -291,6 +302,12 @@ def as_app_user(command):
 
 def route_state():
     return run(["bash", f"{HERE}/net.sh", "state"], capture=True).stdout.strip()
+
+
+def window_state():
+    """"open" only in a window (net.sh window); a guard changed since its close, which
+    route_state reads open, is "closed"."""
+    return run(["bash", f"{HERE}/net.sh", "window"], capture=True).stdout.strip()
 
 
 # ---------------------------------------------------------------- install (route open)
@@ -376,7 +393,7 @@ def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only
     if not fresh and install_current(prof, key):
         say("install: current")
         return 0
-    if route_state() != "open":
+    if window_state() != "open":
         say("install: refused, the route is closed")
         return 1
     root = prof.app_root
@@ -1203,7 +1220,8 @@ class StageA:
                                 unexplained_segments=cmp["unexplained"])
 
     def phase_browser(self):
-        creds_path = "/var/lib/mf/secrets/creds.json"
+        make_run_dirs(self.prof.browser_tmp, user="root")
+        creds_path = f"{SECRETS_DIR}/creds.json"
         fd = os.open(creds_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(self.creds, f)
@@ -1663,42 +1681,138 @@ def remove_temp_files():
     return n
 
 
+# The file names in each store of core dumps (corequiet.STORES), the program's part
+# grouped: apport's reports (/var/crash, the program's path with / written _) and cores
+# (core.PATH.UID.BOOT.PID.TIME), and systemd-coredump's cores (core.NAME.UID.BOOT.PID.TIME,
+# compressed or not, with \xNN escapes).
+CORE_NAMES = {
+    "var/crash": re.compile(r"(_.*)\.[0-9]+\.(crash|upload|uploaded|lock)"),
+    "var/lib/apport/coredump": re.compile(r"core\.(_.*)\.[0-9]+\.[0-9a-f-]{32,36}\.[0-9]+\.[0-9]+"),
+    "var/lib/systemd/coredump": re.compile(r"core\.(.+)\.[0-9]+\.[0-9a-f]{32}\.[0-9]+\.[0-9]+(\.[a-z0-9]+)?"),
+}
+
+
+def apport_program(mangled):
+    """The program of an apport file name's path, its / written _: the last part of the
+    first reading of each _ as / or _ that names a file on this machine, or else what
+    follows the last _."""
+    parts = mangled[1:].split("_")
+    if 1 < len(parts) <= 12:
+        for seps in itertools.product("/_", repeat=len(parts) - 1):
+            p = parts[0] + "".join(s + q for s, q in zip(seps, parts[1:]))
+            if os.path.isfile(appdata.at(p)):
+                return os.path.basename(p)
+    return parts[-1]
+
+
+def core_program(store, name):
+    """The program a core dump's file name names, and no other part of the name."""
+    m = CORE_NAMES[store].fullmatch(name)
+    if not m:
+        return "unnamed"
+    if store == "var/lib/systemd/coredump":
+        prog = re.sub(r"\\x([0-9a-f]{2})", lambda x: chr(int(x.group(1), 16)), m.group(1))
+    else:
+        prog = apport_program(m.group(1))
+    return corequiet.clean(prog)
+
+
+def remove_core_dumps():
+    """Empties every store of core dumps without opening an entry, and says of each only
+    its program (core_program) and when it was written. An entry gone before its removal
+    is skipped; one that cannot be removed does not keep the others, and fails the scrub
+    once every other is gone. Returns how many it removed."""
+    n, stuck = 0, False
+    for store in corequiet.STORES:
+        d = appdata.at(store)
+        try:
+            names = sorted(os.listdir(d))
+        except FileNotFoundError:
+            continue
+        for name in names:
+            p = os.path.join(d, name)
+            try:
+                st = os.lstat(p)
+                shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                stuck = True
+                continue
+            when = datetime.datetime.fromtimestamp(st.st_mtime, datetime.timezone.utc)
+            say(f"core dump removed: program {core_program(store, name)}, modified {when:%Y-%m-%dT%H:%M:%SZ}")
+            n += 1
+    if stuck:
+        # No traceback names the OSError, whose text holds the entry's path.
+        raise RuntimeError("scrub: a core dump could not be removed") from None
+    if any(appdata.entries(appdata.at(s)) for s in corequiet.STORES):
+        raise RuntimeError("scrub: a core dump is still there")
+    say(f"scrub core dumps: removed {n}")
+    return n
+
+
 def scrub(keep_run=None):
     """Removes every copy of subject data: dumps, database directories, builds, notes
     and outputs, the run homes and temporary folders, a killed database's shared memory
-    segments, a run's files beside the secrets, and every run's folder but keep_run's. Keeps installed dependencies
-    that are exactly as their manifest recorded them, and removes every other install.
-    Nothing may be running."""
+    segments, a run's files beside the secrets, every run's folder but keep_run's, and
+    last the stored core dumps (unread). Keeps installed dependencies that are exactly as
+    their manifest recorded them, and removes every other install. Nothing may be
+    running. A step that fails does not stop the later ones: the scrub fails with the
+    first step's error once all have run, so that a stuck entry anywhere leaves nothing
+    else behind."""
     if run(["pgrep", "-x", "postgres"], check=False, capture=True).returncode == 0:
         raise RuntimeError("postgres is running")
     run(["pkill", "-KILL", "-u", "mfapp"], check=False)
-    files, segments = remove_temp_files(), remove_pg_segments()
-    say(f"scrub outside data: files removed {files}, database memory segments removed {segments}")
-    for root in ("/data/pg", "/data/private", "/data/out", "/data/dumps", "/data/profile", "/data/run"):
-        if not os.path.isdir(root):
-            continue
-        for entry in os.listdir(root):
-            p = os.path.join(root, entry)
-            if root == "/data/pg" and os.path.isdir(p):
-                for sub in os.listdir(p):
-                    q = os.path.join(p, sub)
-                    if run(["btrfs", "subvolume", "show", q], check=False, capture=True).returncode == 0:
-                        btrfs_delete(q)
-            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+    errors = []
+
+    def step(fn, *args):
+        try:
+            return fn(*args)
+        except Exception as e:
+            errors.append(e)
+            return None
+
+    files, segments = step(remove_temp_files), step(remove_pg_segments)
+    if files is not None and segments is not None:
+        say(f"scrub outside data: files removed {files}, database memory segments removed {segments}")
+    for root in ("pg", "private", "out", "dumps", "profile", "run"):
+        step(remove_data_root, root)
     # The run's own trees go first: an install's manifest is taken without them.
     app_dir = appdata.at("data", "app")
     for name in os.listdir(app_dir) if os.path.isdir(app_dir) else []:
         for sub in ("live", "golden", "buildrep"):
-            btrfs_delete(os.path.join(app_dir, name, sub))
-    # A run's files beside the generated secrets: the visitor's login (stage A's browser
-    # phase) and stage D's config, which holds the login and the pages' paths. The
-    # generated secrets stay; they are random and hold no subject data.
+            step(btrfs_delete, os.path.join(app_dir, name, sub))
+    step(remove_secrets_run_files)
+    step(scrub_installs)
+    step(remove_runs, keep_run)
+    step(remove_core_dumps)
+    if errors:
+        raise errors[0]
+    return 0
+
+
+def remove_data_root(root):
+    """Removes every entry in /data/ROOT; in /data/pg, each entry's btrfs subvolumes first."""
+    d = appdata.at("data", root)
+    if not os.path.isdir(d):
+        return
+    for entry in os.listdir(d):
+        p = os.path.join(d, entry)
+        if root == "pg" and os.path.isdir(p):
+            for sub in os.listdir(p):
+                q = os.path.join(p, sub)
+                if run(["btrfs", "subvolume", "show", q], check=False, capture=True).returncode == 0:
+                    btrfs_delete(q)
+        shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+
+
+def remove_secrets_run_files():
+    """A run's files beside the generated secrets: the visitor's login (stage A's browser
+    phase) and stage D's config, which holds the login and the pages' paths. The
+    generated secrets stay; they are random and hold no subject data."""
     for name in SECRETS_RUN_FILES:
         if os.path.lexists(f"{SECRETS_DIR}/{name}"):
             os.unlink(f"{SECRETS_DIR}/{name}")
-    scrub_installs()
-    remove_runs(keep_run)
-    return 0
 
 
 def main(argv):

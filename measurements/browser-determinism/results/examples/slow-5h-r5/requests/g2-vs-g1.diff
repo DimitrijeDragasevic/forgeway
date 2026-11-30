@@ -1,13 +1,13 @@
 --- g1 run-000
-+++ g2 run-030
-@@ -11,7 +11,7 @@
++++ g2 run-009
+@@ -9,8 +9,8 @@
+ GET http://127.0.0.1:8765/api/slow?id=8
+ GET http://127.0.0.1:8765/api/detail?id=1
  GET http://127.0.0.1:8765/api/detail?id=2
- GET http://127.0.0.1:8765/api/detail?id=3
+-GET http://127.0.0.1:8765/api/detail?id=3
  GET http://127.0.0.1:8765/api/detail?id=4
--GET http://127.0.0.1:8765/api/detail?id=5
--GET http://127.0.0.1:8765/api/detail?id=6
++GET http://127.0.0.1:8765/api/detail?id=3
+ GET http://127.0.0.1:8765/api/detail?id=5
+ GET http://127.0.0.1:8765/api/detail?id=6
  GET http://127.0.0.1:8765/api/detail?id=7
- GET http://127.0.0.1:8765/api/detail?id=8
-+GET http://127.0.0.1:8765/api/detail?id=5
-+GET http://127.0.0.1:8765/api/detail?id=6
 

@@ -4,12 +4,11 @@
  </head>
  <body>
  <div id="count">count: 10</div>
--<div id="clock">now: 2026-11-25T00:55:41.241Z</div>
--<div id="frames">frames: 63</div>
--<div id="box" style="left: 257.025px;">
-+<div id="clock">now: 2026-11-25T00:58:11.247Z</div>
-+<div id="frames">frames: 62</div>
-+<div id="box" style="left: 253.675px;">
+-<div id="clock">now: 2026-11-29T20:59:38.865Z</div>
++<div id="clock">now: 2026-11-29T21:02:11.291Z</div>
+ <div id="frames">frames: 62</div>
+-<div id="box" style="left: 255.15px;">
++<div id="box" style="left: 255.425px;">
  </div>
  <div id="css">
  </div>

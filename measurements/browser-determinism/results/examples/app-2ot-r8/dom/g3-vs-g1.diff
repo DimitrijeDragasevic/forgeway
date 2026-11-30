@@ -4,8 +4,8 @@
  				<input id="toggle-all" type="checkbox">
  				<label for="toggle-all">Mark all as complete</label>
  				<ul id="todo-list">
--<li data-id="1795568179046" class="">
-+<li data-id="1795568329158" class="">
+-<li data-id="1795986017227" class="">
++<li data-id="1795986169684" class="">
  <div class="view">
  <input class="toggle" type="checkbox">
  <label>Buy milk</label>
@@ -13,8 +13,8 @@
  </button>
  </div>
  </li>
--<li data-id="1795568179113" class="completed">
-+<li data-id="1795568329219" class="completed">
+-<li data-id="1795986017285" class="completed">
++<li data-id="1795986169747" class="completed">
  <div class="view">
  <input class="toggle" type="checkbox" checked="">
  <label>Walk the dog</label>
@@ -22,8 +22,8 @@
  </button>
  </div>
  </li>
--<li data-id="1795568179168" class="">
-+<li data-id="1795568329278" class="">
+-<li data-id="1795986017342" class="">
++<li data-id="1795986169804" class="">
  <div class="view">
  <input class="toggle" type="checkbox">
  <label>Write the final report</label>

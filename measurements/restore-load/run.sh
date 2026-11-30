@@ -45,8 +45,8 @@
 # machine list cannot be read, when any Lima machine other than this slice's
 # restore VM is Running (another measurement's, the owner's, or one of this
 # slice's own load VMs), when the census's first sample fails, when the host
-# is not on mains power, when this directory or ../lib/vm-census.sh has
-# uncommitted changes, or when versions.sh fails in the restore VM. It stops
+# is not on mains power, when this directory, ../lib/vm-census.sh or
+# ../lib/guest-quiet.sh or .py has uncommitted changes, or when versions.sh fails in the restore VM. It stops
 # at a failed step and is rejected. It is rejected at the end when anything
 # made its timings untrustworthy: another Lima machine Running in a sample or
 # at the end, a sample whose machine list could not be read, a VM the census
@@ -63,6 +63,13 @@
 # output directory as it was, prints where its output stays, and exits 1. A
 # quick run notes the machine and census findings instead of refusing or
 # rejecting on them.
+#
+# In every VM, the restore VM before setup.sh and each load VM as it starts,
+# Ubuntu's automatic package jobs are masked, and each VM's package state is
+# compared from its part of the measurement's start to its end
+# (../lib/guest-quiet.sh). Any run, a quick one too, stops when a VM's units
+# cannot be masked or the VM is not quiet then, and is rejected when a VM's
+# package state changed or could not be read.
 set -euo pipefail
 # A sleeping Mac pauses the VMs, and every timing taken across the pause is
 # wrong, so the run holds the host awake (caffeinate is part of macOS).
@@ -82,11 +89,14 @@ SAMPLE_EVERY=30 SAMPLE_GAP_MAX=75
 # averaged over each interval, so a longer interval averages a burst away: 0.5
 # core for 30 s is over the 0.25-core limit over 30 s or 45 s, under it over
 # 75 s. An interval outside a start or stop of this run's machines may last up
-# to CENSUS_GAP_MAX s: the period and 15 s for a slow sample. A sample took
-# 0.5 to 0.8 s on the host with four listed machines, so about 4.4 s at most
-# with its two retries 1 s apart; run.sh waits up to CENSUS_LOCK_WAIT_S s, a
-# few times that, for the sampler to finish one before it starts or stops a
-# machine.
+# to CENSUS_GAP_MAX s: the period and 15 s for a slow sample. A sample
+# (../lib/vm-census.sh) reads the machines once, or up to VM_CENSUS_TRIES (3)
+# times VM_CENSUS_RETRY_S (1 s) apart while one of this run's machines is
+# Running but held by no VM process, then reads their memory with one
+# footprint call. Whole samples took 0.2 to 0.8 s on the host, so one with
+# both retries takes about 2 s plus three reads, under 5 s; run.sh waits up to
+# CENSUS_LOCK_WAIT_S s, a few times that, for the sampler to finish one before
+# it starts or stops a machine.
 CENSUS_GAP_MAX=45 CENSUS_LOCK_WAIT_S=20
 # Seconds the load runs alone between its start reading and its settled
 # reading; checks.py judges the load's achieved figure over that window.
@@ -136,9 +146,12 @@ done
 LOAD_VM_NAMES=${LOAD_VM_NAMES# }
 # The census helper, read-only, runs on the host and is not copied into the
 # VMs, so it is not in the source hash; a full run needs it committed, and
-# versions.txt records its SHA-256. Its own machines are the restore VM and
+# versions.txt records its SHA-256; so does the guest-quiet helper, which runs
+# in the VMs from ../lib. Its own machines are the restore VM and
 # this run's load VMs.
 CENSUS=$HERE/../lib/vm-census.sh
+# shellcheck source=../lib/guest-quiet.sh
+. "$HERE/../lib/guest-quiet.sh"
 CENSUS_VMS="$VM,${LOAD_VM_NAMES// /,}"
 
 command -v limactl >/dev/null || { echo "limactl not found: install Lima first" >&2; exit 1; }
@@ -155,11 +168,11 @@ fi
 # README.md, as they are copied in.
 tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
 src_commit=$(git -C "$HERE" rev-parse HEAD)
-src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh | wc -l | tr -d ' ')
+src_dirty=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py | wc -l | tr -d ' ')
 src_hash=$(cd "$HERE" && tracked | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 if [[ -z $QUICK && $src_dirty != 0 ]]; then
-  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh:" >&2
-  git -C "$HERE" status --short -- . ../lib/vm-census.sh >&2
+  echo "[run] a full run needs a clean tree; uncommitted changes under ${HERE##*/}/ or in ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py:" >&2
+  git -C "$HERE" status --short -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py >&2
   exit 1
 fi
 vm() { limactl shell --workdir / "$VM" -- "$@"; }
@@ -395,6 +408,27 @@ if [[ $status != Running ]]; then
 fi
 vm sudo rm -rf "$GUEST_OUT"
 copy_in "$VM" sudo
+# Ubuntu's automatic package jobs are masked in each VM before it is used, and
+# each VM's package state is compared from its part of the measurement's start
+# to the end (../lib/README.md, "guest-quiet"); each VM keeps its start under
+# its own id. gq_quiet VM: masks VM's units and takes its start; fails the run otherwise.
+GQ_ID=restore-load-$$ gq_reasons=''
+gq_quiet() {
+  local out
+  out=$(gq_run quiet -- lvm "$1" sudo) ||
+    fail "the automatic package jobs of $1 could not be masked, so it was not used:"$'\n'"$out"
+}
+gq_start() {
+  local out
+  out=$(gq_run start "$GQ_ID-$1" -- lvm "$1" sudo) ||
+    fail "$1 is not quiet at its measurement's start, so it was not used:"$'\n'"$out"
+}
+# gq_end VM: adds VM's reasons, each after its name, to gq_reasons.
+gq_end() {
+  local out
+  out=$(gq_run end "$GQ_ID-$1" -- lvm "$1" sudo) || gq_reasons+="${gq_reasons:+$'\n'}$(sed "s/^/$1: /" <<<"$out")"
+}
+gq_quiet "$VM"
 echo "[run] setup inside the VM"
 vm sudo bash "$GUEST_SRC/vm/setup.sh"
 # versions.sh checks that KVM runs in the VM, Go's version and the pressure
@@ -564,6 +598,8 @@ start_load_vms() {
       census_op limactl start --tty=false "$v" || fail "limactl start $v failed"
     fi
     copy_in "$v"
+    gq_quiet "$v"
+    gq_start "$v"
     out=$(load_py "$v" versions) || fail "load.py versions failed in $v"
     [[ $(jq -r .nproc <<<"$out") == "$LOAD_VM_CPUS" ]] ||
       fail "load VM $v has $(jq -r .nproc <<<"$out") CPUs, not lima-load.yaml's $LOAD_VM_CPUS"
@@ -620,6 +656,7 @@ sample_machines() {
     sleep "$SAMPLE_EVERY"
   done
 }
+gq_start "$VM"
 echo "[run] measuring (log: $STAGE/measure.log)"
 t_start=$(date '+%Y-%m-%d %H:%M:%S') e_start=$(date +%s)
 # The census samples so far: the gap check starts at the sampler's first.
@@ -647,9 +684,11 @@ calibrate_all start
 # shellcheck disable=SC2086
 run_arm beside $BESIDE_STEPS
 calibrate_all end
+for v in $LOAD_VM_NAMES; do gq_end "$v"; done
 stop_load_vms census
 
 vm sudo bash "$GUEST_SRC/vm/measure.sh" finish --out "$GUEST_OUT" 2>&1 | tee -a "$STAGE/measure.log" || mrc=$?
+gq_end "$VM"
 t_end=$(date '+%Y-%m-%d %H:%M:%S') e_end=$(date +%s)
 sampler_alive=1
 kill -0 "$sampler" 2>/dev/null || sampler_alive=0
@@ -661,6 +700,12 @@ census_unlock
 census_add >/dev/null
 if ((mrc != 0)); then
   echo "[run] measure.sh exited $mrc (an error stopped the measurement)" >&2
+  rc=1
+fi
+# A quick run too: an upgrade under the measurement makes every timing in it suspect.
+if [[ -n $gq_reasons ]]; then
+  echo "[run] a VM's package state changed during the measurement or could not be read; the run's timings are not valid:" >&2
+  printf '%s\n' "$gq_reasons" >&2
   rc=1
 fi
 end_listing_ok=1
@@ -722,9 +767,11 @@ fi
   echo "host power at end: $(pmset -g batt | head -1) ($(pmset -g batt | sed -n 2p | cut -f2))"
   echo "measurement ran: $t_start to $t_end (host local time)"
   echo "source commit: $src_commit"
-  echo "uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh at start: $src_dirty"
+  echo "uncommitted changes under measurements/restore-load and in measurements/lib/vm-census.sh, measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py at start: $src_dirty"
   echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $src_hash"
   echo "census helper measurements/lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
+  echo "guest-quiet helper measurements/lib/guest-quiet.sh and measurements/lib/guest-quiet.py (not in the source hash): $(gq_hashes)"
+  gq_record "$gq_reasons"
   if ((sleeplog_ok)); then
     echo "host Sleep entries in pmset -g log during the measurement: ${slept:-none}"
   else
@@ -752,19 +799,59 @@ fi
 for f in samples.jsonl summary.json summary.md first-answer-vs-load.svg vcpu-wait-vs-load.svg; do
   limactl copy "$VM:$GUEST_OUT/$f" "$STAGE/$f" || { echo "[run] $f is missing in the VM" >&2; rc=1; }
 done
-# The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's) nor carry the battery's id. The greps run in the C
-# locale: the host's grep finds no match after a byte that is not UTF-8 in a
-# UTF-8 locale, and every pattern is ASCII.
-if LC_ALL=C grep -rqiF "$(id -un)" "$STAGE"; then
-  echo "[run] the output contains the local user name:" >&2
-  LC_ALL=C grep -rliF "$(id -un)" "$STAGE" >&2
+# The output is committed, so it must not name the host or its place: the local
+# user (Lima names the VM's user after the host's), the host's name, a home path,
+# the host's time zone or any part of it after the region (the city, and a
+# three-part zone's middle part) as a whole word, or the battery. A match is listed by file and
+# pattern number, never by the text found, and a name that cannot be read fails
+# the scan. The greps run in the C locale: the host's grep finds no match after a
+# byte that is not UTF-8 in a UTF-8 locale.
+leak() { # N WHAT GREP-ARGS...
+  local n=$1 what=$2 files r=0
+  shift 2
+  files=$(LC_ALL=C grep -rl "$@" "$STAGE") || r=$?
+  ((r != 1)) || return 0
   rc=1
-fi
-if LC_ALL=C grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
-  echo "[run] the output contains the battery's id" >&2
+  if ((r != 0)); then
+    echo "[run] the output could not be checked for pattern $n ($what): grep exited $r" >&2
+  else
+    echo "[run] the output contains pattern $n ($what), in:" >&2
+    printf '%s\n' "${files//"$STAGE"\//}" | sed 's/^/  /' >&2
+  fi
+}
+unread() { # PATTERNS WHAT
+  echo "[run] the output could not be checked for $1 ($2): it could not be read" >&2
   rc=1
-fi
+}
+word() { # TEXT: an ERE that matches TEXT only between non-alphanumerics or the ends of a line
+  local t
+  t=$(LC_ALL=C sed 's/[].+*?^$(){}|[\\]/\\&/g' <<<"$1")
+  printf '(^|[^[:alnum:]])%s($|[^[:alnum:]])' "$t"
+}
+if name=$(id -un 2>/dev/null) && [[ -n $name ]]; then leak 1 "the local user name" -iF -- "$name"
+else unread "pattern 1" "the local user name"; fi
+if name=$(scutil --get LocalHostName 2>/dev/null) && [[ -n $name ]]; then leak 2 "the host name" -iF -- "$name"
+else unread "pattern 2" "the host name"; fi
+leak 3 "a path under /Users/" -F -- /Users/
+leak 4 "a path under /home/" -F -- /home/
+tz=$(readlink /etc/localtime 2>/dev/null) || tz=''
+tz=${tz##*zoneinfo/}
+case $tz in
+  '' | /*) unread "patterns 5 and 6" "the host's time zone" ;;
+  Etc/*) ;; # no place
+  */*)
+    leak 5 "the host's time zone" -iF -- "$tz"
+    places=() parts=()
+    IFS=/ read -r -a parts <<<"${tz#*/}" || true
+    for p in ${parts[@]+"${parts[@]}"}; do
+      [[ -z $p ]] || places+=(-e "$(word "$p")" -e "$(word "${p//_/ }")")
+    done
+    if ((${#places[@]})); then leak 6 "the host's time zone places" -iE "${places[@]}"
+    else unread "pattern 6" "the host's time zone places"; fi
+    ;;
+  *) ;; # UTC, GMT: no place
+esac
+leak 7 "the battery's name or id" -E -- 'InternalBattery|\(id=[0-9]+\)'
 # What summarize.py counted. It is the last line printed, after the VM is stopped.
 counts=$(jq -r '.counts | "\(.failed_checks) failed checks, \(.failed_copies) failed copies (no answer), \(.slow_copies) slow copies, \(.off_target) off-target load readings during series, \(.missing_readings) missing readings"' \
   "$STAGE/summary.json" 2>/dev/null || true)
