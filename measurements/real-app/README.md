@@ -1240,7 +1240,11 @@ A microVM copy's memory grows after its page, as its guest touches more of its m
 Per copy (MiB): at the page, as above and then with the handler's PSS added (medians);
 the guest's hugetlb memory just before the copy was stopped (`copy_in_pool`, lowest to
 highest); and the bound the pool reserves for each live copy from before the source
-boots (see "The pool" under [Firecracker](#firecracker)):
+boots (see "The pool" under [Firecracker](#firecracker)). The at-page column is the
+copies' median in `results/real/stage-b/full/summary.md`; the handler column is the median
+over the copies of PSS plus hugetlb plus the handler's PSS, from `samples.jsonl` in
+the same folder; the hugetlb range is the lowest to highest `copy_in_pool`
+`hugetlb_kib` in its `checks.txt`:
 
 | server | database | at the page | at the page, with the handler | hugetlb before the stop | reserved bound |
 |---|---|---|---|---|---|
@@ -1307,7 +1311,9 @@ this stack's second level of nesting.
 
 **The boot diagnostic** ([Stage B's boot diagnostic](#stage-bs-boot-diagnostic)): a
 quick run at 2f9ea97 on 2026-11-27, 10 boots, the cap 180 s, on AC power throughout, no
-sleep, 50 of 50 checks passed. Times are ms from the guest kernel's first console line,
+sleep, 50 of 50 checks passed (quick-run output is not committed, so the table and the
+notes below have no file here to check against).
+Times are ms from the guest kernel's first console line,
 `ready_ms` from Firecracker's start:
 
 | server | MiB | pages | boot | `ready_ms` | `smp_ms` | `clocksource_ms` | `init_ms` | `last_mount_ms` |
@@ -1335,6 +1341,8 @@ sleep, 50 of 50 checks passed. Times are ms from the guest kernel's first consol
 **The restore diagnostic** ([Stage B's restore diagnostic](#stage-bs-restore-diagnostic)):
 a quick run at 6fb1d16 on 2026-11-28, 830 s, on AC power throughout, no sleep, 92 of 92
 checks passed; 18 copies, 6 per arm, each restored, answered and kept the session.
+The output of this quick run is not committed, so the figures below have no file here
+to check against.
 
 | source | pages | `ready_ms` | hugetlb KiB | resident peak KiB | minor faults | major faults |
 |---|---|---|---|---|---|---|
@@ -1409,11 +1417,12 @@ words, so `generic-words.txt` holds computing words any application may use (suc
 `email`, `metadata` and `row_count`), never a name of one application. With these
 rules an application needs no `leak_allow` entry for an ordinary word: the sample's
 list is empty, and the commit check passes with the real profile's latest names and
-its list emptied. `leak_allow` remains for a word the rules miss. What the rules let
+its list emptied (the commit check's output is not committed). `leak_allow` remains for a word the rules miss. What the rules let
 through is every name that is an ordinary word: a leaked name of that kind is not
 found. Of the real profile's latest names they check 987 of the 1,061 catalog names
-and 1 of the 11 path segments; the dictionary rule alone checked 995 and 4 with no
-allow list, and 989 and 2 with the profile's.
+and 1 of the 11 path segments (`results/real/full/leak-check.txt`); the dictionary rule
+alone checked 995 and 4 with no allow list, and 989 and 2 with the profile's (no committed
+output gives these).
 
 The rule depends on the host's `/usr/share/dict/words`: on a host with a different
 word list it checks a different set of names.
@@ -2338,11 +2347,11 @@ method and not a starved setup.
   directory's MiB (`vcpus`, `mem_mib`, `data_mib`). With the real profile, the
   microVM's memory is 3110 MiB, of which 2213.0 MiB is for the data directory
   (`results/real/stage-b/full/summary.md`). The guest kernel reported 3108 MiB of
-  memory in quick runs 1 to 3. Every measured microVM's memory is rounded up to whole 2 MiB
+  memory in quick runs 1 to 3 (quick-run output is not committed). Every measured microVM's memory is rounded up to whole 2 MiB
   pages, since it boots on huge pages ([Firecracker](#firecracker)). Its vCPUs are `fc`'s 2, so the
   database it holds runs on fewer CPUs than in the process arm, where it shares the
   VM's 4 unbounded.
-- **`fc_both`'s source was never ready on 4 KiB pages**, for the cause under
+- **`fc_both`'s source was never ready on 4 KiB pages** (the quick runs below; their output is not committed), for the cause under
   [The cost of 4 KiB pages under nesting](#the-cost-of-4-kib-pages-under-nesting). Its
   source microVM did not answer its ready page within 300 s in the real profile's first full run or
   in any of the 3 quick runs after it. Runs 1 and 2 gave it 4 vCPUs, `fc`'s 2 plus the
@@ -2370,7 +2379,7 @@ method and not a starved setup.
   the VM's CPUs stay free, because steal fell with them.
 - **The VM.** 12 GiB. Besides the microVMs, the VM holds about 0.95 GiB: its system
   (about 250 MiB), the process source's database (230 MiB) and application (255 MiB),
-  the harness (100 MiB) and Docker (100 MiB). One source microVM runs at a time (see
+  the harness (100 MiB) and Docker (100 MiB) (no committed file reports these). One source microVM runs at a time (see
   [Firecracker](#firecracker), "The microVM sources"), so `fc`'s (768 MiB) is stopped
   before `fc_both`'s starts.
   - Every measured microVM's memory is in the huge page pool, which is reserved
@@ -2509,7 +2518,7 @@ once, as one snapshot of a microVM that runs both.
   guest's memory. The most seen
   (`COPY_HUGETLB_MAX_KIB`) is the largest `copy_in_pool` `hugetlb_kib` of every copy,
   a retried write's copy too, in the last four quick runs of 2026-11-28 with every
-  server. Each is from copy 1 of a repetition, the copy that takes the write test's
+  server (output not committed). Each is from copy 1 of a repetition, the copy that takes the write test's
   sign-in:
   - `fc`: 403456 KiB (the last run's `snap` copy, stale at the first attempt and
     written at the second), so its bound is 592 MiB of 768;
@@ -3048,8 +3057,8 @@ the longest psql call that ended (`longest_query_ms`), the longest fingerprint
 bound is set to at least 4 times the quick run's longest of what it bounds, and never
 below its value before.
 
-They rest on the real profile's quick run of stage B of 2026-11-27, with every pair,
-at commit fa6579f with `REQUEST_S` 30 s and `QUERY_S` 300 s. It took 29.7 min and
+They rest on the real profile's quick run of stage B of 2026-11-27 (output not
+committed), with every pair, at commit fa6579f with `REQUEST_S` 30 s and `QUERY_S` 300 s. It took 29.7 min and
 reached the end phase. Its longest answered step took 25774 ms, so `REQUEST_S` is
 104 s (4 times that, rounded up). Its longest psql call took 10797 ms; 4 times that is
 under 300 s, so `QUERY_S` stays 300 s. It took 57 fingerprints, the longest 6627 ms;

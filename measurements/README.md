@@ -86,9 +86,9 @@ Slice README: [real-app/README.md](real-app/README.md); [Results](real-app/READM
 
 **Limits** (README, "Deviation", "Not covered").
 
-- The dump is 11 migration files behind the source; they are applied inside the VM as a separate timed step, so the database is not what a fresh migration would give.
+- The dump is behind the source by migration files that are applied inside the VM as a separate timed step (README, "Deviation").
 - Stage A restores the dump; it is not a fork of the running application (stage B).
-- Run conditions ([results/real/full/host.txt](real-app/results/real/full/host.txt)): run 20261130-132725-14346, 2026-11-30, 13:27 to 14:09 host local time, commit a159f73, on mains power at start and end, no sleep entry, no other Lima machine running in 85 samples, the guest and its packages unchanged from start to end, no core dump during the stage. Colima's and Docker Desktop's machines are outside that check, and whether they ran was not recorded.
+- Run conditions: run 20261130-132725-14346, commit a159f73; see [results/real/full/host.txt](real-app/results/real/full/host.txt) and the README's [stage A results](real-app/README.md#stage-a-real-profile).
 
 ## real-app stage B: fork of the running application
 
@@ -106,7 +106,7 @@ Slice README: [real-app/README.md, stage B](real-app/README.md#stage-b); [Result
 | `neon` | 936 (902 to 1,150) | 525 (481 to 687) | 1,093 (907 to 1,305) |
 
 - `fc_both`, with the database inside the microVM: 2,085 (1,808 to 2,461). Every copy kept the session from before the fork (195 of 195).
-- Writes: each of the 65 write tests wrote in its copy and left the source and the second copy unchanged. `fc` on `snap` met a dead restored database connection on its first attempt in 5 of 5 and wrote on the retry; no other server and method's write test did. Why is not established; those copies restored 9 of the source's connections and the other `fc` copies 1 or 2, but `criu` on `cpreflink` also restored up to 9 and met none.
+- Writes: all 65 write tests stayed in their copy; `fc` on `snap` met a dead restored database connection on its first attempt in 5 of 5 and wrote on the retry (README, "Stage B, real profile").
 - Memory at the signed-in page, PSS plus hugetlb, the uffd handler left out: 201 to 262 MiB for `cold` and `criu`, 387 to 408 MiB for `fc`, 516 MiB for `fc_both`. A microVM copy's memory grows after its page (`fc_both` to 1,338 to 1,414 MiB of hugetlb), and the pool reserves 592 MiB per `fc` copy and 1,770 MiB per `fc_both` copy; a capacity estimate uses the reserved bound plus the copy's PSS (README, "Stage B, real profile").
 - Exclusive disk per copy: 0.4 MB on `snap` and `cpreflink` for `cold` and `criu`, about 78 MB on `neon`, about 1.2 GB on `dump`; 806 to 883 MB for `fc` outside `dump`.
 
@@ -134,10 +134,10 @@ Slice README: [real-app/README.md, stage C](real-app/README.md#stage-c-record-an
 
 **Limits** (summary.md and the README's [stage C section](real-app/README.md#stage-c-record-and-replay)).
 
-- The control is slice 3's preload library, not its tracer: a read it does not intercept stays real. The random control had no visible effect, so it is not shown to work.
+- The control is slice 3's preload library, not its tracer, so a read it does not intercept stays real; the random control is not shown to work (README, stage C).
 - The boundary's inbound hop is not used, so its cost is slice 3's figure.
 - The copy is made by restore, not by a fork.
-- Run conditions ([results/real/stage-c/full/host.txt](real-app/results/real/stage-c/full/host.txt)): run 20261130-140923-36221, 2026-11-30, 14:09 to 15:00 host local time, commit a159f73, on mains power at start and end, no sleep entry, no other Lima machine running in 104 samples, the guest and its packages unchanged from start to end, no core dump during the stage; 445 of 445 checks pass. Colima's and Docker Desktop's machines are outside that check, and whether they ran was not recorded.
+- Run conditions: run 20261130-140923-36221, commit a159f73, 445 of 445 checks pass; see [results/real/stage-c/full/host.txt](real-app/results/real/stage-c/full/host.txt) and the README's [stage C results](real-app/README.md#stage-c-real-profile).
 
 ## real-app stage D: pages in the browser modes
 
@@ -157,4 +157,4 @@ Slice README: [real-app/README.md, stage D](real-app/README.md#stage-d-the-pages
 - A page's requests to other hosts fail with the route closed, in the live visits too.
 - The browser's own icon requests are answered outside the recorded order (finding; "Icon requests" in the summary).
 - Two pages only: the login page and one data page.
-- Run conditions ([results/real/stage-d/full/host.txt](real-app/results/real/stage-d/full/host.txt)): run 20261130-150055-63325, 2026-11-30, 15:00 to 17:20 host local time, commit a159f73, on mains power at start and end, no sleep entry, no other Lima machine running in 279 samples, the guest and its packages unchanged from start to end, no core dump during the stage; 61 of 61 checks pass. The host's 1-minute load average rose from 1.99 at the start to 4.50 at the end. Colima's and Docker Desktop's machines are outside that check, and whether they ran was not recorded.
+- Run conditions: run 20261130-150055-63325, commit a159f73, 61 of 61 checks pass; see [results/real/stage-d/full/host.txt](real-app/results/real/stage-d/full/host.txt) and the README's [stage D results](real-app/README.md#stage-d-real-profile).
