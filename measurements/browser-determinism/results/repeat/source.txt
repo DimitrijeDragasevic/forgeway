@@ -1,3 +1,4 @@
-commit: 5dfca3ea169ebf3a35abc136f4e02a6281b310b7
-uncommitted changes in site harness test vm run.sh: none
-sources hash (SHA-256 of the SHA-256 list of the 31 files git lists in site harness test vm, and run.sh): 07b65140dd1605eb3117a249d365e19ccf4f1bf112381503cacf2a8501062cee
+commit: 3810c564b232994d18afe0345cba331107dd41e6
+uncommitted changes in site harness test vm run.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py: none
+sources hash (SHA-256 of the SHA-256 list of the 32 files git lists in site harness test vm, and run.sh): 4585bd3ee7f95cabfa3f4f008cf2036df3517108d6c87662b4f43bc40f1ea7d8
+guest-quiet helper (../lib/guest-quiet.sh and ../lib/guest-quiet.py, not in the sources hash): SHA-256 02225eb24a8c18972d8338967c96bd25bce0c5b1602f330fcada47dd2ef9dce9, SHA-256 222cc4e9176e5927bd55b4f07039e95ee95c1a6e40af260cfefed85d7af6f76e

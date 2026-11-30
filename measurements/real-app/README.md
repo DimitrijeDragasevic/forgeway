@@ -206,8 +206,11 @@ records of its earlier windows (`window-setup`, `window-setup-b`, `window-setup-
 `window-setup-cd`, each exactly `destinations.txt` and `lookups.txt`, plain files); any other run's folder,
 which a cleanup that failed can leave, refuses. Before anything else of each window,
 and before every scrub, `run.sh` loads the guard: it reads `net.sh state` and closes a
-route it finds open (a run cut off in a window, or a VM just made, which no guard has
-closed yet). The order before a window is that load, `net.sh data`, the scrub, the load
+route it finds open. `net.sh state` reads closed only with the guard's table loaded as
+the last close left it (its hash the one in `/var/lib/mf/guard.sha256`), so a run cut
+off in a window, a VM just made, which no guard has closed yet, and every VM booted
+since its last close, whose guard has the boot provision's two rules, read open and
+are closed. The order before a window is that load, `net.sh data`, the scrub, the load
 again and `net.sh open`, so anything that fails after the first load leaves the guard
 loaded.
 The guard's rule set names `mfapp` and `postgres`, which `nft` refuses while either
@@ -1604,7 +1607,9 @@ run's private notes, its bulk folder or an empty run folder, either file beside 
 secrets, a database or application process, a running stage, or a dump; it mounts a
 kept data disk that is not mounted before its checks, and refuses when that disk holds
 a dump or a run's private file, or cannot be found or mounted (`net.sh data` alone
-mounts it or fails). `net.sh state` reads closed only with the guard's table, and
+mounts it or fails). `net.sh state` reads open with no guard table, with a table but no
+hash, and with a table whose hash is not the one close wrote, and closed after a close
+reloads it, and
 `net.sh close` on a guest without the users makes both, with the arguments of
 `setup.sh`'s `useradd` and the postinst's `adduser`, makes only `mfapp` where
 `postgres` exists, makes none where both do, and fails with no guard loaded when one
@@ -1667,7 +1672,14 @@ outside one. Its scenarios:
   first scrub has the cleanup load the guard and mount the kept disk before its scrub,
   and a disk the cleanup cannot mount, or a guard only the cleanup cannot load (with
   the close's command, no mount, and the scrub still run), is an unfinished cleanup
-  (exit 3); a
+  (exit 3); on an existing VM (the fake's `net.sh state` and `net.sh data` are the
+  slice's own, run on the fake VM's guard table and hash; each `limactl start` inserts
+  the rules `lima.yaml`'s boot provision inserts, and a test requires it to insert
+  one), each run is made with the guard as the last close left it and with those
+  rules inserted: a full stage A run on a stopped VM and quick runs of stages A, B, C
+  and D on running ones are accepted, and the cleanup of a run stopped before its
+  first scrub mounts the kept disk and scrubs, each with the guard reloaded by a close
+  before the disk's first mount where the rules were inserted; a
   route state that fails or is unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
   run before the route opens and before that setup runs; and a refused open and a
   manifest that cannot be recorded each stop the run;
@@ -1686,7 +1698,8 @@ outside one. Its scenarios:
   the hung scrub above; a scrub that fails after an accepted run, which stays
   accepted, and after a rejected run, whose rejection is still written and printed; a
   `limactl stop` that hangs, ended at the limit with the VM left running; the route
-  not closing (the run is refused, and the cleanup's close fails too); closing the
+  not closing, after a window and as the guard's load on a booted VM (the run is
+  refused, and the cleanup's close, or its load, fails too, stated once); closing the
   route the fault test left open failing; the stage's unit not stopping while it
   still runs (a unit that has ended and is gone, after a stage without an exit file
   or with another run's, is no failure: exit 1); the cleanup's fetch of the run's

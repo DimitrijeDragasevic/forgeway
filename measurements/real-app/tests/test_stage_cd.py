@@ -2893,8 +2893,8 @@ POSTGRES_ADDUSER = ("adduser --system --quiet --home /var/lib/postgresql --no-cr
 
 
 class NetState(NetCopy):
-    """net.sh state: "closed" with the guard's table, "open" without it, a VM just made
-    included. net.sh close makes the users its rule set names where they are missing, so it
+    """net.sh state: "closed" with the guard's table as close left it, "open" otherwise, a
+    VM just made included. net.sh close makes the users its rule set names where they are missing, so it
     closes a VM just made, and one whose setup stopped between making postgres and mfapp."""
     STUBS = NET_STATE_STUBS
 
@@ -2925,9 +2925,19 @@ class NetState(NetCopy):
         self.assertEqual(len(line), 1)
         return "useradd " + line[0].split("useradd ", 1)[1].strip().replace("/data/", f"{self.root}/data/")
 
-    def test_without_the_guards_table_it_reads_open_and_with_it_closed(self):
+    # Closed only with the guard as close left it: a table close did not write (an existing
+    # VM's, to which lima.yaml adds its ssh rule on every boot) reads open, so that run.sh
+    # closes it again before anything else.
+    def test_state_reads_closed_only_with_the_guard_as_close_left_it(self):
         self.assertEqual(self.state(), "open")   # a VM just made: no guard, no users
         self.put("table")
+        self.assertEqual(self.state(), "open")   # a table but no hash
+        self.load_guard("0" * 64)
+        self.assertEqual(self.state(), "open")   # a table whose hash differs
+        self.load_guard()
+        self.assertEqual(self.state(), "closed")
+        self.load_guard("0" * 64)
+        self.assertEqual(self.run_net("close")[0], 0)
         self.assertEqual(self.state(), "closed")
 
     def test_close_on_a_vm_just_made_makes_both_users_as_their_owners_do_and_loads_the_guard(self):

@@ -22,7 +22,8 @@
 #                              only when every probe is blocked and the rule set is the one
 #                              close wrote
 #   net.sh counters            the guard's packet counters, as "name packets"
-#   net.sh state               "closed" (the guard's rule set is loaded) or "open"
+#   net.sh state               "closed" (the guard's rule set is loaded as close left it,
+#                              guarded below) or "open"
 #   net.sh data                mount the data disk on /data if one is there and /data is not
 #                              mounted (data below); exit 1 if that fails or the guard
 #                              is not loaded as close left it
@@ -299,7 +300,9 @@ EOF
     sleep 1
     ;;
   state)
-    nft list table inet mfguard >/dev/null 2>&1 && echo closed || echo open
+    # Closed only as close left it: a guard changed since (lima.yaml's ssh rule, added on
+    # every boot) reads open, so that the next close reloads it.
+    if guarded; then echo closed; else echo open; fi
     ;;
   data)
     data || exit 1
