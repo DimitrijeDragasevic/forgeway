@@ -228,5 +228,6 @@ PASS writes_login_only browser=5 tables_written=2 tables_outside=0
 PASS state_matches_golden browser=5 tables=61 tables_differing=0
 PASS browser_steps browser=5 exit=0 steps=6 failing=0
 PASS browser_not_redirected browser=5 redirected=0
+PASS forwarded_none forwarded=0 expected_forwarded=0
 PASS route_closed_end probes_blocked=14 probes_reached=0 probes_without_route=2 rule_set_closed=1
 PASS run_completed phase=9

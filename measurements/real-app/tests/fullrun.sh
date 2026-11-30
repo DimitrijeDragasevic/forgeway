@@ -936,6 +936,61 @@ fullrun apt-unreadable FAKE_APT=unreadable; rejected apt-unreadable guard_unread
 # A quick run is judged by the guard too.
 fullrun apt-packages-quick FAKE_APT=packages -- --quick; rejected apt-packages-quick packages_changed
 
+# ------------------------------------------------------------------ core dumps
+# guest/corequiet.py's own tests are tests/test_corequiet.py, and mf.py's removal's are in
+# tests/test_stage.py; these prove run.sh's side. Every stage turns core dumps off once,
+# after the upgrades are masked and before any window.
+# (stage-d opens no window: its VM is set up and its install current.)
+for label in created stage-c stage-d stage-b-created; do
+  q=$(at_line "$label" 'corequiet\.py quiet$') o=$(at_line "$label" 'net\.sh open')
+  result "$([[ $(grep -cE 'corequiet\.py quiet$' "$WORK/fake/$label/calls.log") == 1 \
+    && $(at_line "$label" 'aptquiet\.py quiet$') -lt $q && ($o == 0 || $q -lt $o) \
+    && $q -lt $(at_line "$label" 'unit=mf-stage-') ]] && echo 1 || echo 0)" \
+    "$label: core dumps are turned off once, after the upgrades are masked and before any window and the stage"
+done
+# Dumps an earlier run left (an apport report of sleep, a systemd-coredump core of node):
+# the scrub before the first window removes them unread, the private core-dumps.txt names
+# each by its program and time, the output holds only their count, and the window opens.
+fullrun core-dump-scrub FAKE_CORE=dump FAKE_SETUP=needed
+d=$(at_line core-dump-scrub 'py scrub core-dump-scrub$') o=$(at_line core-dump-scrub 'net\.sh open')
+result "$([[ $RC == 0 && $d -gt 0 && $d -lt $o && -z $(ls -A "$FAKE/vm/var/crash") && -z $(ls -A "$FAKE/vm/var/lib/systemd/coredump") ]] \
+  && echo 1 || echo 0)" "core-dump-scrub: the scrub before the first window removes the dumps, the window opens and the run is accepted"
+result "$([[ $(grep -cE '^[0-9:]{8} core dump removed: program sleep, modified 2025-11-29T10:00:00Z$' "$PRIVATE/core-dumps.txt") == 1 \
+  && $(grep -cE '^[0-9:]{8} core dump removed: program node, modified 2025-11-30T11:30:00Z$' "$PRIVATE/core-dumps.txt") == 1 \
+  && $(grep -c 'scrub core dumps: removed 2$' "$PRIVATE/core-dumps.txt") == 1 ]] && echo 1 || echo 0)" \
+  "core-dump-scrub: the private core-dumps.txt names each dump by its program and time, and counts them"
+result "$([[ $TERM_OUT == *"scrub core dumps: removed 2"* && $TERM_OUT != *"core dump removed"* ]] \
+  && ! grep -rqE '_usr_bin|\.crash|0123456789abcdef|core\.node|program (sleep|node)' "$FAKE/terminal.txt" "$PRIVATE/out" \
+  && grep -qx 'core dumps removed by the scrubs before the stage: 2' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dump probe at the run.s start: logged 1, stored 0' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dumps during the stage (journal): 0' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-dump-scrub: the terminal and the output hold only the dumps' count, and host.txt the probe's, the scrubs' and the stage's counts"
+rm -rf "$S/results/sample/full"
+# A dump that cannot be removed stops the run before any window; the cleanup's scrub
+# fails as well.
+fullrun core-remove-fail FAKE_SETUP=needed FAKE_CORE=remove_fail
+result "$([[ $RC == 3 && $TERM_OUT == *"the scrub before the setup window failed; the route stays closed"* \
+  && $(at_line core-remove-fail 'net\.sh open') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "core-remove-fail: a core dump that cannot be removed stops the run with the route closed, the VM stopped"
+fullrun core-quiet-fail FAKE_CORE=quiet_fail
+refused core-quiet-fail "the VM's core dumps are not off: probe_stored"
+result "$([[ $(at_line core-quiet-fail 'net\.sh open') == 0 && $(at_line core-quiet-fail 'unit=mf-') == 0 ]] && echo 1 || echo 0)" \
+  "core-quiet-fail: no route opens and nothing is installed or run"
+# A crash in a window fails that window, naming only the program; one during the stage
+# rejects the run, as does a journal that cannot be read after it.
+fullrun core-crash-window FAKE_CORE=crash_install FAKE_INSTALL=needed
+refused core-crash-window "a core dump during the install window: program node"
+result "$([[ $(at_line core-crash-window 'unit=mf-stage-') == 0 && $(at_line core-crash-window 'corequiet\.py since s=fake;i=0$') -gt 0 ]] \
+  && grep -qx 'cores 1' "$PRIVATE/cores-window-install.txt" && echo 1 || echo 0)" \
+  "core-crash-window: the window's crashes are counted from its open's cursor, and no stage runs"
+fullrun core-crash-stage FAKE_CORE=crash_stage; rejected core-crash-stage core_dump_during_stage
+result "$([[ $TERM_OUT == *"[run] core dumps during the stage: 1, program chrome"* ]] \
+  && grep -qx 'core dumps during the stage (journal): 1' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-crash-stage: the terminal names the program, and host.txt holds the count"
+fullrun core-unreadable FAKE_CORE=unreadable; rejected core-unreadable core_journal_unreadable
+result "$(grep -qx 'core dumps during the stage (journal): unreadable' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-unreadable: host.txt says the journal could not be read"
+
 # ------------------------------------------------------------------ the sample's names file
 # A run of the sample whose names lists differ from sample/profile/leak-names.txt is
 # rejected, and says which lists differ and the command that refreshes the file.

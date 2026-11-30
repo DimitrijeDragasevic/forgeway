@@ -44,6 +44,7 @@ from __future__ import annotations
 import collections
 import datetime
 import hashlib
+import itertools
 import json
 import os
 import pwd
@@ -61,6 +62,7 @@ import typing
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import appdata  # noqa: E402
+import corequiet  # noqa: E402
 import diffclass  # noqa: E402
 import session_http  # noqa: E402
 
@@ -1673,15 +1675,79 @@ def remove_temp_files():
     return n
 
 
+# The file names in each store of core dumps (corequiet.STORES), the program's part
+# grouped: apport's reports (/var/crash, the program's path with / written _) and cores
+# (core.PATH.UID.BOOT.PID.TIME), and systemd-coredump's cores (core.NAME.UID.BOOT.PID.TIME,
+# compressed or not, with \xNN escapes).
+CORE_NAMES = {
+    "var/crash": re.compile(r"(_.*)\.[0-9]+\.(crash|upload|uploaded|lock)"),
+    "var/lib/apport/coredump": re.compile(r"core\.(_.*)\.[0-9]+\.[0-9a-f-]{32,36}\.[0-9]+\.[0-9]+"),
+    "var/lib/systemd/coredump": re.compile(r"core\.(.+)\.[0-9]+\.[0-9a-f]{32}\.[0-9]+\.[0-9]+(\.[a-z0-9]+)?"),
+}
+
+
+def apport_program(mangled):
+    """The program of an apport file name's path, its / written _: the last part of the
+    first reading of each _ as / or _ that names a file on this machine, or else what
+    follows the last _."""
+    parts = mangled[1:].split("_")
+    if 1 < len(parts) <= 12:
+        for seps in itertools.product("/_", repeat=len(parts) - 1):
+            p = parts[0] + "".join(s + q for s, q in zip(seps, parts[1:]))
+            if os.path.isfile(appdata.at(p)):
+                return os.path.basename(p)
+    return parts[-1]
+
+
+def core_program(store, name):
+    """The program a core dump's file name names, and no other part of the name."""
+    m = CORE_NAMES[store].fullmatch(name)
+    if not m:
+        return "unnamed"
+    if store == "var/lib/systemd/coredump":
+        prog = re.sub(r"\\x([0-9a-f]{2})", lambda x: chr(int(x.group(1), 16)), m.group(1))
+    else:
+        prog = apport_program(m.group(1))
+    return corequiet.clean(prog)
+
+
+def remove_core_dumps():
+    """Empties every store of core dumps without opening an entry, and says of each only
+    its program (core_program) and when it was written. Returns how many it removed."""
+    n = 0
+    for store in corequiet.STORES:
+        d = appdata.at(store)
+        try:
+            names = sorted(os.listdir(d))
+        except FileNotFoundError:
+            continue
+        for name in names:
+            p = os.path.join(d, name)
+            try:
+                st = os.lstat(p)
+                shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+            except OSError:
+                raise RuntimeError("scrub: a core dump could not be removed") from None
+            when = datetime.datetime.fromtimestamp(st.st_mtime, datetime.timezone.utc)
+            say(f"core dump removed: program {core_program(store, name)}, modified {when:%Y-%m-%dT%H:%M:%SZ}")
+            n += 1
+    if any(appdata.entries(appdata.at(s)) for s in corequiet.STORES):
+        raise RuntimeError("scrub: a core dump is still there")
+    say(f"scrub core dumps: removed {n}")
+    return n
+
+
 def scrub(keep_run=None):
     """Removes every copy of subject data: dumps, database directories, builds, notes
     and outputs, the run homes and temporary folders, a killed database's shared memory
-    segments, a run's files beside the secrets, and every run's folder but keep_run's. Keeps installed dependencies
+    segments, the stored core dumps (unread), a run's files beside the secrets, and every
+    run's folder but keep_run's. Keeps installed dependencies
     that are exactly as their manifest recorded them, and removes every other install.
     Nothing may be running."""
     if run(["pgrep", "-x", "postgres"], check=False, capture=True).returncode == 0:
         raise RuntimeError("postgres is running")
     run(["pkill", "-KILL", "-u", "mfapp"], check=False)
+    remove_core_dumps()
     files, segments = remove_temp_files(), remove_pg_segments()
     say(f"scrub outside data: files removed {files}, database memory segments removed {segments}")
     for root in ("/data/pg", "/data/private", "/data/out", "/data/dumps", "/data/profile", "/data/run"):

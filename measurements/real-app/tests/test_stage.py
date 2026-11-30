@@ -433,6 +433,123 @@ class InstallScrub(unittest.TestCase):
             self.scrub()
 
 
+class CoreDumpScrub(unittest.TestCase):
+    """The scrub removes every entry in the stores of core dumps without opening one, and
+    prints of each only its program, read from its file name, and its time."""
+
+    SLEEP = "_usr_bin_sleep.0.crash"
+    NODE = "core.node.1001.0123456789abcdef0123456789abcdef.4242.1764500000000000.zst"
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="mf-cores-test.")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        p = mock.patch.object(appdata, "ROOT", self.root)
+        p.start()
+        self.addCleanup(p.stop)
+        os.makedirs(self.at("usr/bin"))
+        open(self.at("usr/bin/sleep"), "w").close()
+
+    def at(self, rel):
+        return os.path.join(self.root, rel)
+
+    def dump(self, store, name, when=1764496800):   # 2025-11-30T10:00:00Z
+        os.makedirs(self.at(store), exist_ok=True)
+        p = self.at(os.path.join(store, name))
+        with open(p, "w") as f:
+            f.write("memory")
+        os.chmod(p, 0)
+        os.utime(p, (when, when))
+        return p
+
+    def remove(self):
+        stores = tuple(self.at(s) + os.sep for s in mf.corequiet.STORES)
+        real_open = open
+
+        def no_dump_opened(path, *a, **k):
+            assert not str(path).startswith(stores), "a core dump was opened"
+            return real_open(path, *a, **k)
+        with mock.patch("builtins.open", no_dump_opened), contextlib.redirect_stdout(io.StringIO()) as out:
+            n = mf.remove_core_dumps()
+        return n, [re.sub(r"^\d\d:\d\d:\d\d ", "", line) for line in out.getvalue().splitlines()]
+
+    def test_every_store_is_emptied_unread_and_each_dump_named_only_by_its_program_and_time(self):
+        self.dump("var/crash", self.SLEEP)
+        self.dump("var/lib/systemd/coredump", self.NODE, when=1764500000)
+        self.dump("var/lib/apport/coredump", "core._usr_bin_sleep.0.6f1e2d3c-4b5a-4968-8776-655443322110.4242.1764500000",
+                  when=1764503000)
+        n, out = self.remove()
+        self.assertEqual(n, 3)
+        self.assertEqual(out, ["core dump removed: program sleep, modified 2025-11-30T10:00:00Z",
+                               "core dump removed: program node, modified 2025-11-30T10:53:20Z",
+                               "core dump removed: program sleep, modified 2025-11-30T11:43:20Z",
+                               "scrub core dumps: removed 3"])
+        for s in mf.corequiet.STORES:
+            self.assertEqual(os.listdir(self.at(s)), [], s)
+
+    def test_no_part_of_a_dumps_file_name_but_its_program_is_printed(self):
+        self.dump("var/crash", "_data_app_qzxshop_server.1001.crash")
+        _, out = self.remove()
+        self.assertEqual(out[0], "core dump removed: program server, modified 2025-11-30T10:00:00Z")
+        self.assertNotIn("qzxshop", "\n".join(out))
+        self.assertNotIn("1001", "\n".join(out))
+
+    def test_a_link_is_removed_and_its_target_kept_and_a_folder_is_removed(self):
+        target = self.at("kept")
+        with open(target, "w") as f:
+            f.write("x")
+        os.makedirs(self.at("var/crash"))
+        os.symlink(target, self.at("var/crash/" + self.SLEEP))
+        os.makedirs(self.at("var/lib/systemd/coredump/" + self.NODE + "/inner"))
+        n, out = self.remove()
+        self.assertEqual(n, 2)
+        self.assertTrue(os.path.exists(target))
+        self.assertEqual(os.listdir(self.at("var/crash")), [])
+        self.assertEqual(os.listdir(self.at("var/lib/systemd/coredump")), [])
+
+    def test_no_store_is_no_dump(self):
+        self.assertEqual(self.remove(), (0, ["scrub core dumps: removed 0"]))
+
+    def test_a_dump_that_cannot_be_removed_fails_the_scrub_naming_no_part_of_it(self):
+        self.dump("var/crash", self.SLEEP)
+
+        def refuse(p):
+            raise PermissionError(13, "Permission denied", p)
+        with mock.patch.object(mf.os, "unlink", refuse), self.assertRaises(RuntimeError) as e:
+            self.remove()
+        self.assertEqual(str(e.exception), "scrub: a core dump could not be removed")
+        # raised from None: no traceback shows the OSError, whose text holds the path
+        self.assertTrue(e.exception.__suppress_context__)
+
+    def test_a_dump_still_there_after_its_removal_fails_the_scrub(self):
+        self.dump("var/crash", self.SLEEP)
+        with mock.patch.object(mf.os, "unlink", lambda p: None), self.assertRaises(RuntimeError) as e:
+            self.remove()
+        self.assertEqual(str(e.exception), "scrub: a core dump is still there")
+
+    def test_the_scrubs_stores_include_every_store_the_windows_check_refuses(self):
+        self.assertLessEqual(set(appdata.CORE_DIRS), set(mf.corequiet.STORES))
+
+    def test_the_program_read_from_each_stores_file_names(self):
+        os.makedirs(self.at("usr/lib/postgresql/16/bin"))
+        open(self.at("usr/lib/postgresql/16/bin/pg_ctl"), "w").close()
+        hexid, boot = "0123456789abcdef0123456789abcdef", "6f1e2d3c-4b5a-4968-8776-655443322110"
+        for store, name, want in (
+                ("var/crash", "_usr_bin_sleep.0.crash", "sleep"),
+                ("var/crash", "_usr_bin_sleep.0.upload", "sleep"),
+                ("var/crash", "_usr_lib_postgresql_16_bin_pg_ctl.113.crash", "pg_ctl"),
+                # a path no longer there: what follows its last _
+                ("var/crash", "_opt_gone_bin_my_server.1001.crash", "server"),
+                ("var/crash", ".lock", "unnamed"),
+                ("var/crash", "notes.txt", "unnamed"),
+                ("var/lib/apport/coredump", f"core._usr_bin_sleep.0.{boot}.42.1764500000", "sleep"),
+                ("var/lib/systemd/coredump", f"core.node.1001.{hexid}.42.1764500000000000.zst", "node"),
+                ("var/lib/systemd/coredump", f"core.Chrome_IOThread.1001.{hexid}.42.1764500000000000", "Chrome_IOThread"),
+                ("var/lib/systemd/coredump", f"core.Web\\x20Content.1001.{hexid}.42.1764500000000000.zst", "Web_Content"),
+                ("var/lib/systemd/coredump", "core.node", "unnamed")):
+            with self.subTest(name=name):
+                self.assertEqual(mf.core_program(store, name), want)
+
+
 class RunFolders(unittest.TestCase):
     """The scrub removes every run's folder (run.sh's /var/lib/mf/run/RUN) but that of the
     run it is given: one a run's own cleanup failed to remove is removed by the next run."""
