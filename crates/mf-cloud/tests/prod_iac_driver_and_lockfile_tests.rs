@@ -1,8 +1,10 @@
 //! Integration tests for `mf_cloud::iac_driver`:
-//! - `IacWorkspaceDriver` against a stand-in engine script: the command sequence, the scrubbed
-//!   environment, the plan file kept out of the workspace, the engine identity check,
-//!   symlinked workspace rejection and the wall-clock timeout. Real-engine runs are in
-//!   `engine_plan_reader_tests.rs`.
+//! - `IacWorkspaceDriver` against a stand-in engine script, which proves only what the driver
+//!   itself does: the arguments of each command (var files included), which environment
+//!   variables reach the engine, the plan file kept out of the workspace, the engine identity
+//!   check, symlinked workspace rejection and the timeout. What an engine does with a plan is
+//!   proved against real engines in `engine_plan_reader_tests.rs` and the `plan` command
+//!   tests in `mf-cli`.
 //! - `.terraform.lock.hcl` parsing (`zh:<64hex>` + `h1:` hashes) and pre-decompression SHA-256 checks.
 //! - Decompression bomb (`> 128 MiB`), `..` traversal, leading `/`, embedded NUL, symlink (`'2'`),
 //!   and hardlink (`'1'`) tar entry rejection.
@@ -36,7 +38,7 @@ fn stand_in_engine_script(trace: &Path, version_line: &str) -> String {
         r#"#!/bin/sh
 set -eu
 echo "CMD:$*" >> "{trace}"
-echo "ENV:TF_IN_AUTOMATION=${{TF_IN_AUTOMATION:-}}:CHECKPOINT_DISABLE=${{CHECKPOINT_DISABLE:-}}:TF_VAR_region=${{TF_VAR_region:-}}:LD_PRELOAD=${{LD_PRELOAD:-}}:CARGO_PKG_NAME=${{CARGO_PKG_NAME:-}}" >> "{trace}"
+echo "ENV:TF_IN_AUTOMATION=${{TF_IN_AUTOMATION:-}}:CHECKPOINT_DISABLE=${{CHECKPOINT_DISABLE:-}}:TF_VAR_region=${{TF_VAR_region:-}}:LD_PRELOAD=${{LD_PRELOAD:-}}:TF_CLI_ARGS_plan=${{TF_CLI_ARGS_plan:-}}:CARGO_PKG_NAME=${{CARGO_PKG_NAME:-}}" >> "{trace}"
 case "${{1:-}}" in
   version) echo "{version_line}"; echo "on darwin_arm64" ;;
   init) mkdir -p .terraform ;;
@@ -58,7 +60,7 @@ esac
 
 #[cfg(unix)]
 #[tokio::test]
-async fn driver_runs_version_init_plan_show_with_scrubbed_env_and_no_plan_file_in_workspace() {
+async fn driver_runs_version_init_plan_show_with_user_env_and_no_plan_file_in_workspace() {
     let tmp = TempDir::new().expect("tempdir");
     let ws_dir = tmp.path().join("workspace");
     fs::create_dir_all(&ws_dir).expect("mkdir ws");
@@ -69,13 +71,19 @@ async fn driver_runs_version_init_plan_show_with_scrubbed_env_and_no_plan_file_i
         &stand_in_engine_script(&trace_log, "OpenTofu v1.13.11"),
     );
 
-    // `cargo test` sets CARGO_PKG_NAME in this process; the driver must not pass it on.
-    assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+    // `cargo test` sets CARGO_PKG_NAME in this process: an ordinary variable of the user's
+    // environment, which the engine receives.
+    assert_eq!(std::env::var("CARGO_PKG_NAME").unwrap(), "mf-cloud");
 
     let out = IacWorkspaceDriver::locate(&ws_dir, IacEngineKind::OpenTofu, Some(&tofu))
         .expect("driver")
         .with_env("TF_VAR_region", "us-east-1")
         .with_env("LD_PRELOAD", "/tmp/hijack.so")
+        .with_env("TF_CLI_ARGS_plan", "-destroy")
+        .with_var_file("common.tfvars")
+        .unwrap()
+        .with_var_file(tmp.path().join("prod.tfvars"))
+        .unwrap()
         .with_timeout(Duration::from_secs(10))
         .plan_json()
         .await
@@ -93,16 +101,29 @@ async fn driver_runs_version_init_plan_show_with_scrubbed_env_and_no_plan_file_i
     assert_eq!(cmds[0], "version");
     // The backend is initialised, so the plan is made against real state.
     assert_eq!(cmds[1], "init -input=false -no-color");
-    assert!(cmds[2].starts_with("plan -input=false -lock=false -no-color -out="));
+    // Var files go to `plan` only, absolute (the engine runs in the module directory), in
+    // the order given, so a later file overrides an earlier one as with the engine's flag.
+    let cwd = std::env::current_dir().unwrap();
+    let plan_prefix = format!(
+        "plan -input=false -lock=false -no-color -var-file={} -var-file={} -out=",
+        cwd.join("common.tfvars").display(),
+        tmp.path().join("prod.tfvars").display()
+    );
+    assert!(cmds[2].starts_with(&plan_prefix), "{}", cmds[2]);
     assert!(cmds[3].starts_with("show -json -no-color "));
-    let plan_path = cmds[2].trim_start_matches("plan -input=false -lock=false -no-color -out=");
+    let plan_path = cmds[2].trim_start_matches(&plan_prefix);
     assert!(
         !Path::new(plan_path).starts_with(&ws_dir),
         "plan file must not be written into the customer's directory: {plan_path}"
     );
     assert!(!Path::new(plan_path).exists(), "plan file is removed");
-    assert!(trace.lines().all(|l| !l.starts_with("ENV:")
-        || l == "ENV:TF_IN_AUTOMATION=1:CHECKPOINT_DISABLE=1:TF_VAR_region=us-east-1:LD_PRELOAD=:CARGO_PKG_NAME="));
+    let env_lines: Vec<&str> = trace.lines().filter(|l| l.starts_with("ENV:")).collect();
+    assert_eq!(env_lines.len(), 4);
+    assert!(
+        env_lines.iter().all(|l| *l
+            == "ENV:TF_IN_AUTOMATION=1:CHECKPOINT_DISABLE=1:TF_VAR_region=us-east-1:LD_PRELOAD=:TF_CLI_ARGS_plan=:CARGO_PKG_NAME=mf-cloud"),
+        "{trace}"
+    );
     let leftovers: Vec<String> = fs::read_dir(&ws_dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -157,6 +178,11 @@ async fn driver_rejects_symlinked_workspace_and_times_out_a_hung_engine() {
         .await
         .expect_err("hung engine must time out");
     assert!(matches!(timeout_err, CloudError::IacCommandTimeout { .. }));
+    assert_eq!(
+        timeout_err.to_string(),
+        "`tofu version` did not finish within 60ms and was stopped. Raise the limit with \
+         `--timeout` or `timeout` under [iac] in makefast.toml"
+    );
 }
 
 #[test]

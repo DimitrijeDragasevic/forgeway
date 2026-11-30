@@ -3,6 +3,7 @@
 //! archive verifier.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,78 +25,164 @@ use crate::CloudError;
 /// zip/gzip decompression bombs before any filesystem writes occur.
 pub const MAX_PROVIDER_ARCHIVE_DECOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
 
-const DEFAULT_IAC_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long one engine command may run before it is stopped (`init` downloading providers
+/// and `plan` refreshing a large state can both take minutes).
+pub const DEFAULT_ENGINE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const DEFAULT_SAFE_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 static ARCHIVE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Host and cloud SDK environment variables passed to the engine's `version`, `init`,
-/// `plan -lock=false` and `show -json` invocations. Everything else is cleared.
-const SAFE_IAC_ENV_ALLOWLIST: &[&str] = &[
-    "PATH",
-    "HOME",
-    "TMPDIR",
-    "TMP",
-    "TEMP",
-    "TZ",
-    "LANG",
-    "LC_ALL",
-    "USER",
-    "SYSTEMROOT",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "NO_PROXY",
-    "AWS_REGION",
-    "AWS_DEFAULT_REGION",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_WEB_IDENTITY_TOKEN_FILE",
-    "AWS_ROLE_ARN",
-    "AWS_PROFILE",
-    "AWS_SHARED_CREDENTIALS_FILE",
-    "AWS_CONFIG_FILE",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "GOOGLE_CLOUD_PROJECT",
-    "CLOUDSDK_CONFIG",
-    "ARM_CLIENT_ID",
-    "ARM_TENANT_ID",
-    "ARM_SUBSCRIPTION_ID",
-    "ARM_USE_OIDC",
-    "ARM_OIDC_TOKEN",
-];
+/// True for the environment variables the engine never receives: those that change how
+/// the dynamic loader starts it (`LD_*`, `DYLD_*`) or add arguments to its commands
+/// (`TF_CLI_ARGS`, `TF_CLI_ARGS_<command>`). Matched without regard to case.
+pub fn is_blocked_engine_env(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("LD_")
+        || upper.starts_with("DYLD_")
+        || upper == "TF_CLI_ARGS"
+        || upper.starts_with("TF_CLI_ARGS_")
+}
 
-/// Dynamic linker and CLI hook variables blocked even if passed in explicit overrides.
-const FORBIDDEN_IAC_ENV_KEYS: &[&str] = &[
-    "LD_PRELOAD",
-    "LD_AUDIT",
-    "LD_LIBRARY_PATH",
-    "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH",
-    "DYLD_FALLBACK_LIBRARY_PATH",
-    "DYLD_FRAMEWORK_PATH",
-    "BASH_ENV",
-    "ENV",
-    "TF_CLI_ARGS",
-    "TF_CLI_CONFIG_FILE",
-];
+/// The environment the engine runs with: the user's own (so every credential, proxy and
+/// plugin setting the engine and its providers read is there) minus the variables
+/// [`is_blocked_engine_env`] names, plus `overrides`, filtered the same way, and the
+/// variables that keep the engine non-interactive.
+fn engine_environment(
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+    overrides: &BTreeMap<String, String>,
+) -> BTreeMap<OsString, OsString> {
+    let mut env: BTreeMap<OsString, OsString> = inherited
+        .into_iter()
+        .filter(|(name, _)| !is_blocked_engine_env(&name.to_string_lossy()))
+        .collect();
+    if !env.contains_key(OsStr::new("PATH")) {
+        env.insert("PATH".into(), DEFAULT_SAFE_PATH.into());
+    }
+    for (name, value) in overrides {
+        let name = name.trim();
+        if name.is_empty()
+            || name.contains('=')
+            || name.contains('\0')
+            || value.contains('\0')
+            || is_blocked_engine_env(name)
+        {
+            continue;
+        }
+        env.insert(name.into(), value.into());
+    }
+    env.insert("TF_IN_AUTOMATION".into(), "1".into());
+    env.insert("CHECKPOINT_DISABLE".into(), "1".into());
+    env
+}
 
-/// Environment variable prefixes passed through to the engine: input variables, registry
-/// credentials, and the provider plugin cache. Their values reach the engine only and are
-/// never printed by Makefast.
-const SAFE_IAC_ENV_PREFIXES: &[&str] = &["TF_VAR_", "TF_TOKEN_"];
+/// Parses an engine timeout such as `90s`, `30m` or `2h`. The unit is required, so a bare
+/// number cannot be misread, and zero is refused.
+pub fn parse_engine_timeout(raw: &str) -> Result<Duration, CloudError> {
+    let invalid = |reason: &str| CloudError::InvalidInput {
+        field: "timeout",
+        reason: format!("`{raw}`: {reason}"),
+    };
+    let trimmed = raw.trim();
+    let split = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .ok_or_else(|| invalid("add a unit: s, m or h (for example 30m)"))?;
+    let (number, unit) = trimmed.split_at(split);
+    let number: u64 = number
+        .parse()
+        .map_err(|_| invalid("expected a whole number followed by s, m or h"))?;
+    let seconds = match unit {
+        "s" => Some(number),
+        "m" => number.checked_mul(60),
+        "h" => number.checked_mul(3600),
+        _ => return Err(invalid("the unit must be s, m or h")),
+    }
+    .ok_or_else(|| invalid("too long"))?;
+    if seconds == 0 {
+        return Err(invalid("must be more than zero"));
+    }
+    Ok(Duration::from_secs(seconds))
+}
 
-/// Individual engine variables passed through to the engine.
-const SAFE_IAC_ENV_NAMES: &[&str] = &["TF_PLUGIN_CACHE_DIR", "TF_WORKSPACE"];
+/// Writes a duration the way [`parse_engine_timeout`] reads it (`30m`, `90s`).
+pub fn format_engine_timeout(timeout: Duration) -> String {
+    let secs = timeout.as_secs();
+    if secs > 0 && secs.is_multiple_of(3600) {
+        format!("{}h", secs / 3600)
+    } else if secs > 0 && secs.is_multiple_of(60) {
+        format!("{}m", secs / 60)
+    } else if secs > 0 {
+        format!("{secs}s")
+    } else {
+        format!("{}ms", timeout.as_millis())
+    }
+}
+
+/// A root module directory confined to a repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleDir {
+    /// Canonical path, with symlinks resolved; the engine runs here.
+    pub path: PathBuf,
+    /// Path relative to the repository root with `/` separators, `.` for the root itself.
+    pub relative: String,
+}
+
+/// Resolves `dir` (relative to `repo_root`, or absolute) and requires it to be a directory
+/// inside the repository once symlinks and `..` are resolved, so a plan never runs an
+/// engine against configuration outside the repository it was asked about.
+pub fn resolve_module_dir(repo_root: &Path, dir: &Path) -> Result<ModuleDir, CloudError> {
+    let unsafe_path = |reason: String| CloudError::UnsafePath {
+        path: dir.display().to_string(),
+        reason,
+    };
+    let root = fs::canonicalize(repo_root).map_err(|e| CloudError::UnsafePath {
+        path: repo_root.display().to_string(),
+        reason: format!("cannot read the repository root: {e}"),
+    })?;
+    let path = fs::canonicalize(repo_root.join(dir))
+        .map_err(|e| unsafe_path(format!("cannot read the directory: {e}")))?;
+    let relative = path.strip_prefix(&root).map_err(|_| {
+        unsafe_path(format!(
+            "it resolves to `{}`, outside the repository `{}`",
+            path.display(),
+            root.display()
+        ))
+    })?;
+    if !path.is_dir() {
+        return Err(unsafe_path("it is not a directory".to_string()));
+    }
+    let relative = if relative.as_os_str().is_empty() {
+        ".".to_string()
+    } else {
+        relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    Ok(ModuleDir { path, relative })
+}
+
+/// A temporary directory only the current user can open, for the binary plan file: the
+/// plan holds every attribute value, sensitive ones included.
+fn private_temp_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("makefast-plan-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
 
 pub use mf_protocol::IacEngineKind;
 
 /// Finds the binary for `engine`. The other engine is never substituted: a customer who
 /// chose Terraform gets a Terraform plan or a clear error, never an OpenTofu plan.
 ///
-/// - `explicit_path` (from `[iac].binary` or `--iac-binary`) must be an executable file.
+/// - `explicit_path` (from `[iac].binary` or `--iac-binary`) must be an executable file. A
+///   relative path is taken from the current directory and returned absolute, because the
+///   engine runs in the module directory, where a relative path would mean something else.
 /// - Otherwise each `PATH` entry is searched for `tofu` or `terraform`.
 pub fn locate_engine_binary(
     engine: IacEngineKind,
@@ -103,7 +190,7 @@ pub fn locate_engine_binary(
 ) -> Result<PathBuf, CloudError> {
     if let Some(path) = explicit_path {
         if is_executable_regular_file(path) {
-            return Ok(path.to_path_buf());
+            return Ok(std::path::absolute(path)?);
         }
         return Err(CloudError::IacBinaryNotFound {
             reason: format!(
@@ -159,8 +246,8 @@ pub struct IacPlanOutput {
     pub plan_json: String,
 }
 
-/// Runs `tofu` or `terraform` in one root module with a scrubbed environment and a
-/// per-command timeout.
+/// Runs `tofu` or `terraform` in one root module with the user's environment (less the
+/// variables [`is_blocked_engine_env`] names) and a per-command timeout.
 #[derive(Debug, Clone)]
 pub struct IacWorkspaceDriver {
     engine: IacEngineKind,
@@ -168,11 +255,13 @@ pub struct IacWorkspaceDriver {
     working_dir: PathBuf,
     timeout: Duration,
     extra_env: BTreeMap<String, String>,
+    var_files: Vec<PathBuf>,
 }
 
 impl IacWorkspaceDriver {
     /// Creates a driver after checking `working_dir` is a real non-symlink directory and
-    /// `binary_path` is an executable file.
+    /// `binary_path` is an executable file. A relative `binary_path` is made absolute
+    /// against the current directory.
     pub fn new(
         engine: IacEngineKind,
         binary_path: impl Into<PathBuf>,
@@ -193,10 +282,11 @@ impl IacWorkspaceDriver {
 
         Ok(Self {
             engine,
-            binary_path,
+            binary_path: std::path::absolute(&binary_path)?,
             working_dir,
-            timeout: DEFAULT_IAC_COMMAND_TIMEOUT,
+            timeout: DEFAULT_ENGINE_TIMEOUT,
             extra_env: BTreeMap::new(),
+            var_files: Vec::new(),
         })
     }
 
@@ -210,17 +300,24 @@ impl IacWorkspaceDriver {
         Self::new(engine, binary_path, working_dir)
     }
 
-    /// Overrides the per-command wall-clock timeout (default `120s`).
+    /// Overrides the per-command wall-clock timeout ([`DEFAULT_ENGINE_TIMEOUT`] by default).
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// Injects an explicit environment variable. Dynamic-linker and CLI-hook variables
-    /// (`LD_PRELOAD`, `DYLD_*`, `TF_CLI_ARGS*`) are stripped before spawning.
+    /// Sets an environment variable for the engine, over the inherited one. Names that
+    /// [`is_blocked_engine_env`] refuses are dropped here too.
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.extra_env.insert(key.into(), value.into());
         self
+    }
+
+    /// Adds a `-var-file` to `plan`, after any added before it (later files win, as with the
+    /// engine's own flag). A relative path is made absolute against the current directory.
+    pub fn with_var_file(mut self, path: impl AsRef<Path>) -> Result<Self, CloudError> {
+        self.var_files.push(std::path::absolute(path.as_ref())?);
+        Ok(self)
     }
 
     pub fn engine(&self) -> IacEngineKind {
@@ -258,27 +355,29 @@ impl IacWorkspaceDriver {
     }
 
     /// Produces the engine's JSON plan without changing any infrastructure:
-    /// `version` (identity check), `init -input=false`, `plan -lock=false -out=<private temp file>`,
-    /// then `show -json`. `init` uses the configured backend, so the plan is made against the
-    /// real state. The binary plan file never lands in the customer's directory.
+    /// `version` (identity check), `init -input=false`,
+    /// `plan -lock=false [-var-file=…] -out=<private temp file>`, then `show -json`. `init`
+    /// uses the configured backend, so the plan is made against the real state. The binary
+    /// plan file is written to a directory only the current user can open, never to the
+    /// customer's directory.
     pub async fn plan_json(&self) -> Result<IacPlanOutput, CloudError> {
         let engine_version = self.verify_engine().await?;
         self.run_checked_command(&["init", "-input=false", "-no-color"])
             .await?;
 
-        let plan_dir = tempfile::Builder::new()
-            .prefix("makefast-plan-")
-            .tempdir()?;
+        let plan_dir = private_temp_dir()?;
         let plan_file = plan_dir.path().join("plan.tfplan");
-        let out_flag = format!("-out={}", plan_file.display());
-        self.run_checked_command(&[
-            "plan",
-            "-input=false",
-            "-lock=false",
-            "-no-color",
-            &out_flag,
-        ])
-        .await?;
+        let mut plan_args: Vec<String> = ["plan", "-input=false", "-lock=false", "-no-color"]
+            .map(String::from)
+            .to_vec();
+        plan_args.extend(
+            self.var_files
+                .iter()
+                .map(|f| format!("-var-file={}", f.display())),
+        );
+        plan_args.push(format!("-out={}", plan_file.display()));
+        let plan_args: Vec<&str> = plan_args.iter().map(String::as_str).collect();
+        self.run_checked_command(&plan_args).await?;
 
         let plan_arg = plan_file.to_string_lossy().into_owned();
         let plan_json = self
@@ -324,56 +423,14 @@ impl IacWorkspaceDriver {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .env_clear();
+            .env_clear()
+            .envs(engine_environment(std::env::vars_os(), &self.extra_env));
 
-        let mut has_path = false;
-        for key in SAFE_IAC_ENV_ALLOWLIST {
-            if let Some(val) = std::env::var_os(key) {
-                if *key == "PATH" {
-                    has_path = true;
-                }
-                cmd.env(key, val);
-            }
-        }
-        if !has_path {
-            cmd.env("PATH", DEFAULT_SAFE_PATH);
-        }
-        for (key, val) in std::env::vars_os() {
-            let Some(name) = key.to_str() else { continue };
-            if SAFE_IAC_ENV_NAMES.contains(&name)
-                || SAFE_IAC_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
-            {
-                cmd.env(name, val);
-            }
-        }
-
-        cmd.env("TF_IN_AUTOMATION", "1");
-        cmd.env("CHECKPOINT_DISABLE", "1");
-
-        for (k, v) in &self.extra_env {
-            let trimmed = k.trim();
-            if trimmed.is_empty()
-                || trimmed.contains('=')
-                || trimmed.contains('\0')
-                || v.contains('\0')
-            {
-                continue;
-            }
-            if FORBIDDEN_IAC_ENV_KEYS.iter().any(|blocked| {
-                trimmed.eq_ignore_ascii_case(blocked)
-                    || trimmed.to_ascii_uppercase().starts_with("TF_CLI_ARGS_")
-            }) {
-                continue;
-            }
-            cmd.env(trimmed, v);
-        }
-
-        let command_label = format!("{} {}", self.engine.binary_name(), args.join(" "));
         let output = tokio::time::timeout(self.timeout, cmd.output())
             .await
             .map_err(|_| CloudError::IacCommandTimeout {
-                command: command_label,
-                timeout_ms: self.timeout.as_millis() as u64,
+                command: format!("{} {}", self.engine.binary_name(), args[0]),
+                timeout: format_engine_timeout(self.timeout),
             })??;
 
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -1430,4 +1487,178 @@ fn constant_time_hex_eq(a: &str, b: &str) -> bool {
         diff |= ba.to_ascii_lowercase() ^ bb.to_ascii_lowercase();
     }
     diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_loader_and_cli_args_variables_are_blocked() {
+        for blocked in [
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "LD_AUDIT",
+            "ld_preload",
+            "DYLD_INSERT_LIBRARIES",
+            "DYLD_FALLBACK_LIBRARY_PATH",
+            "TF_CLI_ARGS",
+            "TF_CLI_ARGS_plan",
+            "tf_cli_args_init",
+        ] {
+            assert!(is_blocked_engine_env(blocked), "{blocked}");
+        }
+        // Credentials and engine settings an allowlist used to drop all pass.
+        for kept in [
+            "TF_VAR_region",
+            "TF_TOKEN_app_terraform_io",
+            "TF_WORKSPACE",
+            "TF_CLI_CONFIG_FILE",
+            "TF_PLUGIN_CACHE_DIR",
+            "TF_HTTP_PASSWORD",
+            "AWS_SECRET_ACCESS_KEY",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "ARM_CLIENT_SECRET",
+            "KUBECONFIG",
+            "SSH_AUTH_SOCK",
+            "CLOUDFLARE_API_TOKEN",
+            "OLD_PATH",
+            "TF_CLI_ARGSX",
+        ] {
+            assert!(!is_blocked_engine_env(kept), "{kept}");
+        }
+    }
+
+    #[test]
+    fn engine_environment_drops_blocked_names_whether_inherited_or_set() {
+        let inherited = [
+            ("HOME", "/home/u"),
+            ("KUBECONFIG", "/home/u/.kube/config"),
+            ("LD_PRELOAD", "/tmp/hook.so"),
+            ("TF_CLI_ARGS_plan", "-destroy"),
+            ("TF_IN_AUTOMATION", ""),
+        ]
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let overrides = BTreeMap::from(
+            [
+                ("TF_VAR_x", "1"),
+                ("DYLD_INSERT_LIBRARIES", "/tmp/hook.dylib"),
+                ("TF_CLI_ARGS", "-no-color"),
+                ("BAD=NAME", "v"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
+        let env = engine_environment(inherited, &overrides);
+        let names: Vec<_> = env
+            .keys()
+            .map(|k| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "CHECKPOINT_DISABLE",
+                "HOME",
+                "KUBECONFIG",
+                "PATH",
+                "TF_IN_AUTOMATION",
+                "TF_VAR_x"
+            ]
+        );
+        assert_eq!(env[OsStr::new("TF_IN_AUTOMATION")], "1");
+        assert_eq!(env[OsStr::new("PATH")], DEFAULT_SAFE_PATH);
+    }
+
+    #[test]
+    fn engine_timeout_needs_a_unit_and_more_than_zero() {
+        assert_eq!(
+            parse_engine_timeout("90s").unwrap(),
+            Duration::from_secs(90)
+        );
+        assert_eq!(parse_engine_timeout("30m").unwrap(), DEFAULT_ENGINE_TIMEOUT);
+        assert_eq!(
+            parse_engine_timeout(" 2h ").unwrap(),
+            Duration::from_secs(7200)
+        );
+        for bad in ["30", "0s", "1.5h", "10 m", "5d", "m", "", "-1s"] {
+            assert!(parse_engine_timeout(bad).is_err(), "{bad}");
+        }
+        for text in ["90s", "30m", "2h"] {
+            assert_eq!(
+                format_engine_timeout(parse_engine_timeout(text).unwrap()),
+                text
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn module_dir_must_resolve_inside_the_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(repo.join("infra/prod")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("escape")).unwrap();
+        std::os::unix::fs::symlink(repo.join("infra/prod"), repo.join("prod")).unwrap();
+
+        for dir in [
+            Path::new("../outside"),
+            Path::new("infra/../../outside"),
+            Path::new("escape"),
+            outside.as_path(),
+        ] {
+            let err = resolve_module_dir(&repo, dir).unwrap_err();
+            assert!(
+                err.to_string().contains("outside the repository"),
+                "{dir:?}: {err}"
+            );
+        }
+        assert!(resolve_module_dir(&repo, Path::new("missing")).is_err());
+
+        let canonical = fs::canonicalize(repo.join("infra/prod")).unwrap();
+        for dir in ["infra/prod", "prod", "infra/./prod/", "./infra/prod"] {
+            assert_eq!(
+                resolve_module_dir(&repo, Path::new(dir)).unwrap(),
+                ModuleDir {
+                    path: canonical.clone(),
+                    relative: "infra/prod".to_string()
+                },
+                "{dir}"
+            );
+        }
+        assert_eq!(
+            resolve_module_dir(&repo, Path::new(".")).unwrap().relative,
+            "."
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plan_directory_is_open_to_the_current_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_temp_dir().unwrap();
+        let mode = fs::metadata(dir.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_engine_binary_path_is_made_absolute() {
+        // The engine runs in the module directory, so a relative program path would be
+        // looked up there; the located path must not depend on that.
+        let found =
+            locate_engine_binary(IacEngineKind::OpenTofu, Some(Path::new("/bin/sh"))).unwrap();
+        assert_eq!(found, Path::new("/bin/sh"));
+        let cwd = std::env::current_dir().unwrap();
+        let tmp = tempfile::tempdir_in(&cwd).unwrap();
+        let bin = tmp.path().join("tofu");
+        fs::write(&bin, "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let relative = bin.strip_prefix(&cwd).unwrap();
+        assert!(relative.is_relative());
+        let found = locate_engine_binary(IacEngineKind::OpenTofu, Some(relative)).unwrap();
+        assert!(found.is_absolute(), "{found:?}");
+        assert_eq!(found, bin);
+    }
 }
