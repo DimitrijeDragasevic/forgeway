@@ -4,22 +4,22 @@
  <style>body{margin:0;padding:24px;font:16px monospace}canvas{display:block;margin-top:12px}</style>
  </head>
  <body>
--<pre id="out">Math.random: 0.12405299944391024
--Math.random: 0.05218036204437515
--Date.now: 1795568144612
--new Date: 2026-11-25T00:55:44.612Z
--performance.now: 5.399999999906868
--randomUUID: ed9fdf81-a110-43d3-aa14-d0d35bbd0099
--getRandomValues: 228,182,78,199,149,4,97,203
--Intl time: 12:55:44 AM UTC</pre>
-+<pre id="out">Math.random: 0.530763726063565
-+Math.random: 0.9605823252079237
-+Date.now: 1795568294519
-+new Date: 2026-11-25T00:58:14.519Z
-+performance.now: 5.699999999953434
-+randomUUID: 9a5a57ac-19f6-4787-a832-d7070dc5e10c
-+getRandomValues: 58,137,35,160,1,227,75,237
-+Intl time: 12:58:14 AM UTC</pre>
+-<pre id="out">Math.random: 0.7400996726521774
+-Math.random: 0.5417005726876434
+-Date.now: 1795985982312
+-new Date: 2026-11-29T20:59:42.312Z
+-performance.now: 5
+-randomUUID: 6fe174cd-b001-49f8-b07c-828424a77670
+-getRandomValues: 15,176,220,30,252,174,201,13
+-Intl time: 8:59:42 PM UTC</pre>
++<pre id="out">Math.random: 0.5885553161127014
++Math.random: 0.6476577011159652
++Date.now: 1795986134690
++new Date: 2026-11-29T21:02:14.690Z
++performance.now: 4.7999999998137355
++randomUUID: dfebc4c0-cacb-4886-96ae-f36405e9e5a8
++getRandomValues: 53,30,210,240,193,75,6,8
++Intl time: 9:02:14 PM UTC</pre>
  <canvas id="c" width="400" height="80">
  </canvas>
  <script>

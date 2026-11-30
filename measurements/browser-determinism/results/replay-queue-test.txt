@@ -1,4 +1,4 @@
-ok: recorded order and delay, real clock B@54 A@104 C@405
+ok: recorded order and delay, real clock B@53 A@109 C@401
 ok: recorded order and delay, stepped clock B@50 A@100 C@400
 ok: same-turn answers released one at a time Z@30 Y@50 X@70 W@90 V@110 U@130 T@150 S@170
 ok: gap 0 releases one at a time
