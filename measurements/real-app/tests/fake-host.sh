@@ -27,7 +27,14 @@
 #                   never written, so net.sh state answers open until the first close, and
 #                   neither user its rule set names there, which close makes (net.sh users);
 #                   users_fail: the same, and making them fails, so close fails
-#   FAKE_DATA       a data disk an earlier VM left, which Lima kept, not yet mounted on
+#   FAKE_GUARD      the guard an existing VM has (one of FAKE_VM stopped or running, not
+#                   FAKE_GUEST): closed (default): as its last close left it, its hash in
+#                   /var/lib/mf/guard.sha256; booted: with the rules lima.yaml's boot
+#                   provision inserts (a VM booted since its last close). Every limactl
+#                   start inserts them too, as that provision does, so every stopped VM a
+#                   run starts has them. net.sh state and data are the slice's own
+#                   guest/net.sh run on that table and hash (real_net)
+#   FAKE_DATA      a data disk an earlier VM left, which Lima kept, not yet mounted on
 #                   /data: kept: it holds a database dump; kept_empty: it holds nothing;
 #                   mount_fail: mounting it fails. net.sh data, net.sh open and setup.sh
 #                   mount it as theirs do; net.sh data while the route is open (no guard
@@ -122,7 +129,7 @@ if [[ ! -e $st/init ]]; then
   if [[ ${FAKE_LEFT:-} == run_folder ]]; then
     mkdir -p "$VMD/var/lib/mf/run/an-earlier-run"; echo "phase restore" > "$VMD/var/lib/mf/run/an-earlier-run/stdout"
   fi
-  [[ -z ${FAKE_GUEST:-} ]] || touch "$st/no-users" "$st/guard-unwritten"
+  [[ -z ${FAKE_GUEST:-} ]] || touch "$st/no-users"
   if [[ -n ${FAKE_DATA:-} ]]; then
     mkdir -p "$st/disk"; touch "$st/unmounted"
     [[ $FAKE_DATA != kept ]] || { mkdir -p "$st/disk/dumps"; echo dump > "$st/disk/dumps/app.dump"; }
@@ -140,20 +147,59 @@ gq_env() {
   [[ -d $MF_GUEST_QUIET_ROOT ]] || python3 -I "$s/standin.py" make-guest
 }
 status() { cat "$st/vm-status" 2>/dev/null; }
+# The guard's table, present while it is loaded, and the hash net.sh close writes of it.
+# Its text is a stand-in; only its hash is read.
+TABLE=$VMD/nft-mfguard GSUM=$VMD/var/lib/mf/guard.sha256
+guard_sum() { grep -v -E 'packets [0-9]+ bytes [0-9]+' "$TABLE" | shasum -a 256 | cut -c1-64; }   # net.sh guard_hash
+guard_load() {   # as net.sh close loads it
+  mkdir -p "${GSUM%/*}"
+  printf 'table inet mfguard {\n\tchain input {\n\t\ttype filter hook input priority 0; policy drop;\n\t}\n}\n' > "$TABLE"
+  guard_sum > "$GSUM"
+}
+guard_boot() {   # lima.yaml's boot provision: each rule it inserts into a loaded guard, read from it
+  [[ -e $TABLE ]] || return 0
+  local rules
+  rules=$(sed -n 's/^ *nft insert rule inet mfguard //p' "$FAKE_SLICE/lima.yaml")
+  [[ -n $rules ]] || { echo "fake-host: lima.yaml inserts no rule into the guard" >&2; exit 96; }
+  printf '%s\n' "$rules" >> "$TABLE"
+}
+# real_net ARG...: the slice's guest/net.sh, its hash read from the fake VM, nft listing
+# the fake's table, and blkid finding no data disk (the fake mounts it: mount_data).
+real_net() {
+  local d=$st/net
+  if [[ ! -e $d/net.sh ]]; then
+    mkdir -p "$d/bin"
+    sed "s#^SUM=/var/lib/mf/#SUM=$VMD/var/lib/mf/#" "$FAKE_SLICE/guest/net.sh" > "$d/net.sh"
+    grep -q "^SUM=$VMD/" "$d/net.sh" || { echo "fake-host: net.sh's SUM is not handled" >&2; exit 96; }
+    printf '#!/bin/bash\n[ "$*" = "list table inet mfguard" ] && [ -e "%s" ] && exec cat "%s"\nexit 1\n' "$TABLE" "$TABLE" > "$d/bin/nft"
+    printf '#!/bin/bash\nexec shasum -a 256\n' > "$d/bin/sha256sum"
+    printf '#!/bin/bash\nexit 2\n' > "$d/bin/blkid"
+    chmod +x "$d"/bin/*
+  fi
+  PATH="$d/bin:/usr/bin:/bin" /bin/bash "$d/net.sh" "$@"
+}
+# An existing VM's guard, set up once per run as the scenario says (FAKE_GUARD); a VM a
+# run left open (FAKE_NET=left_open) has none loaded, though its last close wrote a hash.
+if [[ ! -e $st/guard-init ]]; then
+  touch "$st/guard-init"
+  if [[ ${FAKE_VM:-stopped} != absent && -z ${FAKE_GUEST:-} && ! -e $GSUM ]]; then
+    guard_load
+    [[ ${FAKE_NET:-} != left_open ]] || rm -f "$TABLE"
+  fi
+  [[ ${FAKE_GUARD:-closed} != booted || $(status) != Running ]] || guard_boot
+fi
 # The kept data disk (FAKE_DATA) mounted on the fake VM's /data, as mount does.
 mount_data() {
   [[ -e $st/unmounted ]] || return 0
   [[ ${FAKE_DATA:-} != mount_fail ]] || { echo "mount: /data: wrong fs type" >&2; return 1; }
   mkdir -p "$VMD/data"; cp -R "$st/disk/." "$VMD/data/"; rm -f "$st/unmounted"
 }
-# The route as the guest has it: open in a window (from net.sh open to the next close),
-# and before the first close on a guest just made (FAKE_GUEST) or one a run left open
-# (FAKE_NET=left_open); closed otherwise. net.sh state reads it.
+# The route as the guest has it, the fake's own reading: closed only with the guard loaded
+# as close left it. So it is open in a window (from net.sh open, which removes the guard,
+# to the next close), before the first close on a guest just made (FAKE_GUEST) or one a
+# run left open (FAKE_NET=left_open), and on a VM booted since its last close.
 route() {
-  if [[ -e $st/route-open ]]; then echo open
-  elif [[ -e $st/closed ]]; then echo closed
-  elif [[ ${FAKE_NET:-} == left_open || -e $st/guard-unwritten ]]; then echo open
-  else echo closed; fi
+  if [[ -e $TABLE && $(guard_sum) == "$(cat "$GSUM" 2>/dev/null)" ]]; then echo closed; else echo open; fi
 }
 # The census's VM processes now: the run's VM (101) while it runs and two others (102, 103);
 # once the stage has started, FAKE_CENSUS=new adds a third other (104) and FAKE_CENSUS=ended
@@ -324,13 +370,13 @@ case $1 in
     exit 0 ;;
   create | edit)
     # a VM just made: a fresh guest (FAKE_GUEST=fresh above)
-    [[ $1 == create ]] && echo Stopped > "$st/vm-status" && touch "$st/no-users" "$st/guard-unwritten"
+    [[ $1 == create ]] && echo Stopped > "$st/vm-status" && touch "$st/no-users" && rm -f "$TABLE" "$GSUM"
     [[ $1 == edit && ${FAKE_LIMA:-} == edit_fail ]] && exit 1
     if [[ $* == *' | .memory = "12GiB"'* ]]; then echo 12884901888 > "$st/vm-memory"
     elif [[ $1 == create ]]; then echo 8589934592 > "$st/vm-memory"; fi
     exit 0 ;;
   yq) [[ ${FAKE_LIMA:-} != yq_fail ]] || exit 1; echo '[]'; exit 0 ;;
-  start) [[ ${FAKE_LIMA:-} != start_fail ]] || exit 1; echo Running > "$st/vm-status"; exit 0 ;;
+  start) [[ ${FAKE_LIMA:-} != start_fail ]] || exit 1; echo Running > "$st/vm-status"; guard_boot; exit 0 ;;
   stop) [[ ${FAKE_CLEANUP:-} != stop_hang ]] || exec /bin/sleep 60; echo Stopped > "$st/vm-status"; exit 0 ;;
   shell) ;;
   *) echo "fake-host: limactl $1 is not handled" >&2; exit 97 ;;
@@ -527,10 +573,11 @@ case $cmd in
       state)
         case ${FAKE_NET:-} in state_fail) exit 1 ;; state_odd) echo unsure; exit 0 ;; esac
         [[ ${FAKE_CLEANUP:-} != guard_fail || ! -e $st/quiet-ran ]] || exit 1
-        route ;;
+        real_net state ;;
       data)
-        # The class guard: the disk mounted with no guard loaded (or in a window) is the
-        # subject's data on an open route.
+        # net.sh data's own refusal first; then the class guard: the disk mounted with no
+        # guard loaded as close left it (or in a window) is the subject's data on an open route.
+        real_net data || exit 1
         [[ $(route) == closed ]] || { echo "fake-host: net.sh data ran while the route was open" >&2; exit 98; }
         mount_data || exit 1 ;;
       open)
@@ -540,7 +587,7 @@ case $cmd in
         for d in "$VMD"/var/lib/mf/run/*; do
           [[ ! -e $d || (${3:-} == run && ${d##*/} == "${4:-}") ]] || { echo "appdata run-folders 1" >&2; exit 1; }
         done
-        touch "$st/route-open" ;;
+        rm -f "$TABLE" ;;
       close)
         [[ ${FAKE_NET:-} != close_fail ]] || exit 1
         # net.sh users: close makes the users its rule set names (meta skuid) where missing
@@ -548,7 +595,7 @@ case $cmd in
           [[ ${FAKE_GUEST:-} != users_fail ]] || { echo "[net] making the users the rule set names failed" >&2; exit 1; }
           rm -f "$st/no-users"
         fi
-        touch "$st/closed"; rm -f "$st/route-open"
+        guard_load; touch "$st/closed"
         if [[ -n ${3:-} ]]; then   # the window's record, as record_window writes it
           mkdir -p "$(map "$3")"; : > "$(map "$3")/destinations.txt"; : > "$(map "$3")/lookups.txt"
           echo "window destinations 2"

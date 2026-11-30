@@ -396,7 +396,8 @@ window_scrub() {
     || die "the scrub before the $1 window failed; the route stays closed"
 }
 # The guard loaded: net.sh state reads it, and a route it reads open (a run cut off in a
-# window, or a VM just made, which no guard has closed yet) is closed (net.sh close, which
+# window, a VM just made, which no guard has closed yet, or any VM booted since its last
+# close, whose guard lima.yaml's boot rules changed) is closed (net.sh close, which
 # makes the users the guard names where they are missing, so a VM just made closes too).
 # A state that cannot be read, or reads as anything else, stops the run. It runs before
 # every mount of the data disk, scrub and window, so that anything that fails after it
