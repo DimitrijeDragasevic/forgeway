@@ -89,16 +89,16 @@ Slice README: [real-app/README.md](real-app/README.md); [Results](real-app/READM
 
 **Headline** ([results/real/full/summary.md](real-app/results/real/full/summary.md); 5 repetitions, the build once):
 
-- `pg_restore` takes 6.6 s (6.5 to 6.7); process start to the complete workspace page, logged in, takes 1,150 ms (1,132 to 1,217); the same page again, warm, takes 28.8 ms (28.4 to 30.8).
-- The server holds 257.7 MiB RSS after two sessions and 0 database connections after 120 s idle.
+- `pg_restore` takes 6.4 s (6.2 to 6.5); process start to the complete workspace page, logged in, takes 1,108 ms (1,091 to 1,153); the same page again, warm, takes 28.4 ms (28.1 to 28.5).
+- The server holds 254.8 MiB RSS after two sessions and 0 database connections after 120 s idle.
 - Across 20 pairs of sessions over the same state, steps B to F gave identical bodies 20 of 20.
-- All 232 checks pass; the application sent 0 packets out.
+- All 233 checks pass; the application sent 0 packets out.
 
 **Limits** (README, "Deviation", "Not covered").
 
 - The dump is 11 migration files behind the source; they are applied inside the VM as a separate timed step, so the database is not what a fresh migration would give.
 - Stage A restores the dump; it is not a fork of the running application (stage B).
-- Run conditions ([results/real/full/host.txt](real-app/results/real/full/host.txt)): 2026-11-25, 19:34 to 20:17 host local time, commit 4dd3a35, on mains power at start and end, no sleep entry, no other measurement VM running. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
+- Run conditions ([results/real/full/host.txt](real-app/results/real/full/host.txt)): run 20261130-132725-14346, 2026-11-30, 13:27 to 14:09 host local time, commit a159f73, on mains power at start and end, no sleep entry, no other Lima machine running in 85 samples, the guest and its packages unchanged from start to end, no core dump during the stage. Colima's and Docker Desktop's machines are outside that check, and whether they ran was not recorded.
 
 ## real-app stage B: fork of the running application
 
@@ -138,8 +138,8 @@ Slice README: [real-app/README.md, stage C](real-app/README.md#stage-c-record-an
 
 - Replay against a fresh copy with the clock and random control: 50 of 60 responses identical. The 10 that differ are all step A (0 of 10): 10 listed-header and 10 declared-part units, 0 unexplained segments. The clock control accounts for the gain (20 difference units with it, 80 without); the random control had no visible effect (20 with and without it).
 - The same replay without the control: 0 of 60. Replay against the recording alone, with no database, is also 0 of 60 with or without the control: every one of its 60 replayed steps answered with another status than recorded, with 230 unexplained segments. It shows the application's error path, not a working replay.
-- Recording adds -0.1 to 6.7 ms per step of the session ("What recording costs").
-- Clock alignment ("Clock alignment in the replays with full control"): the fresh copy with control was out of line in 0 of 10 replays. The no-database replay with control was out of line in 10 of 10, with 0 reads past the end and 1482 recorded reads left unused: it made 311 clock reads against 1793 for the fresh copy.
+- Recording adds -0.3 to 7.7 ms per step of the session ("What recording costs").
+- Clock alignment ("Clock alignment in the replays with full control"): the fresh copy with control was out of line in 0 of 10 replays. The no-database replay with control was out of line in 10 of 10, with 0 reads past the end and 1486 recorded reads left unused: it made 311 clock reads against 1797 for the fresh copy.
 - Stand-in ("The stand-in"): in each arm without a database, 60 of 60 connections had one message as recorded and the next differing.
 
 **Limits** (summary.md and the README's [stage C section](real-app/README.md#stage-c-record-and-replay)).
@@ -147,7 +147,7 @@ Slice README: [real-app/README.md, stage C](real-app/README.md#stage-c-record-an
 - The control is slice 3's preload library, not its tracer: a read it does not intercept stays real. The random control had no visible effect, so it is not shown to work.
 - The boundary's inbound hop is not used, so its cost is slice 3's figure.
 - The copy is made by restore, not by a fork.
-- Run conditions ([results/real/stage-c/full/host.txt](real-app/results/real/stage-c/full/host.txt)): 2026-11-26, 08:32 to 09:23 host local time, commit 8ff80af, on mains power at start and end, no sleep entry, no other measurement VM running; 444 of 444 checks pass. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
+- Run conditions ([results/real/stage-c/full/host.txt](real-app/results/real/stage-c/full/host.txt)): run 20261130-140923-36221, 2026-11-30, 14:09 to 15:00 host local time, commit a159f73, on mains power at start and end, no sleep entry, no other Lima machine running in 104 samples, the guest and its packages unchanged from start to end, no core dump during the stage; 445 of 445 checks pass. Colima's and Docker Desktop's machines are outside that check, and whether they ran was not recorded.
 
 ## real-app stage D: pages in the browser modes
 
@@ -157,9 +157,9 @@ Slice README: [real-app/README.md, stage D](real-app/README.md#stage-d-the-pages
 
 **Headline** ([results/real/stage-d/full/summary.md](real-app/results/real/stage-d/full/summary.md); 2 pages, 100 runs per cell, 8 recordings each):
 
-- With no controls (mode 1) the screenshot differs between runs: 34 / 34 / 7 on page A and 9 / 21 / 13 on page B (identical / largest group / distinct outcomes). Page A's serialised page, request order and console are 100 / 100 / 1; page B's serialised page is 15 / 59 / 6 and its request order 65 / 65 / 2.
-- Mode 4 and mode 5 give 100 / 100 / 1 on all four signals in every one of the 16 cells (2 pages, 8 recordings). Mode 5h gives 15 of its 16 cells at 100 / 100 / 1; page A with recording 6 gives 99 / 99 / 2.
-- Tryout: 381 cells, none stalled or left out.
+- With no controls (mode 1) the screenshot differs between runs: 23 / 33 / 6 on page A and 7 / 25 / 9 on page B (identical / largest group / distinct outcomes). Page A's serialised page, request order and console are 100 / 100 / 1; page B's serialised page is 18 / 61 / 7 and its request order 38 / 62 / 2.
+- Modes 4, 5 and 5h give 100 / 100 / 1 on all four signals in every one of their 16 cells each (2 pages, 8 recordings).
+- Tryout: 384 cells, none stalled or left out.
 
 **Limits** (summary.md and the README's [stage D section](real-app/README.md#stage-d-the-pages-in-the-browser-modes)).
 
@@ -167,4 +167,4 @@ Slice README: [real-app/README.md, stage D](real-app/README.md#stage-d-the-pages
 - A page's requests to other hosts fail with the route closed, in the live visits too.
 - The browser's own icon requests are answered outside the recorded order (finding; "Icon requests" in the summary).
 - Two pages only: the login page and one data page.
-- Run conditions ([results/real/stage-d/full/host.txt](real-app/results/real/stage-d/full/host.txt)): 2026-11-26, 09:33 to 11:53 host local time, commit 811ef2c, on mains power at start and end, no sleep entry, no other measurement VM running; 60 of 60 checks pass. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
+- Run conditions ([results/real/stage-d/full/host.txt](real-app/results/real/stage-d/full/host.txt)): run 20261130-150055-63325, 2026-11-30, 15:00 to 17:20 host local time, commit a159f73, on mains power at start and end, no sleep entry, no other Lima machine running in 279 samples, the guest and its packages unchanged from start to end, no core dump during the stage; 61 of 61 checks pass. The host's 1-minute load average rose from 1.99 at the start to 4.50 at the end. Colima's and Docker Desktop's machines are outside that check, and whether they ran was not recorded.
