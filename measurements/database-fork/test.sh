@@ -16,7 +16,9 @@
 #      (data and unaccounted; metadata within the sum of the two readings' bounds), with a snap fork sharing part of
 #      its extents, with none, with a segment written under load, and with a snap fork sharing all of a segment
 #      written under load; mutants of the count are caught, each on the figure it breaks, and the reading of 18b566b
-#      stops the run. Skipped with --no-vm.
+#      stops the run. Skipped with --no-vm. It first takes this slice's entry in the shared machine lock, in the
+#      directory MF_VM_LOCK_DIR names, and does not start without it; at the end, a failure or a signal it stops the
+#      VM before it removes the entry, and keeps the entry if the stop fails (test-host/vm-entry.sh; step 1 proves it).
 set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NOVM=0; [ "${1:-}" = --no-vm ] && NOVM=1
@@ -70,6 +72,128 @@ LC_ALL=en_US.UTF-8 has_text "$(id -un)" "$PT" && ok "private-text check: finds t
   bad "private-text check: misses the user name after a byte that is not UTF-8"
 LC_ALL=en_US.UTF-8 grep -qF -- "$(id -un)" "$PT" && echo "note: this host's grep finds it in a UTF-8 locale too" || echo "note: this host's grep misses it in a UTF-8 locale"
 rm -f "$PT"
+# step 3's entry in the shared machine lock (test-host/vm-entry.sh), against a scratch lock directory and a stand-in
+# limactl: refused while a final holds or waits for the machine, another test of this slice holds the entry, or no
+# existing lock directory is named, and removed however the shell holding it ends, after the VM it may have started is
+# stopped (or found stopped, or not there at all); kept when that stop fails and the VM may still run
+ML=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-lock.XXXXXX")
+ENTRY="$ML/mf-vm.tests/database-fork"
+LB=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-limactl.XXXXXX")
+# the stand-in logs each stop, with whether the entry was still there; with MF_STOP_FAILS set its stop fails, and the
+# VM's status listing prints that status, except: missing (the status listing fails with no output, as Lima's does for
+# a VM that does not exist, and the names listed are others), status-fails (the status listing fails, but the VM is
+# among the names) and unlisted (every listing fails)
+cat > "$LB/limactl" <<'EOF'
+#!/bin/sh
+case $1 in
+  stop) if [ -e "$MF_ENTRY/owner" ]; then w=held; else w=gone; fi; echo "stop $2 $w" >> "$MF_LIMACTL_LOG"
+    [ -z "${MF_STOP_FAILS:-}" ] || exit 1 ;;
+  list) case $3:${MF_STOP_FAILS:-} in
+      *:unlisted) exit 1 ;;
+      '{{.Name}}:status-fails') printf 'default\nmf-database-fork\n' ;;
+      '{{.Name}}:'*) printf 'default\nmf-database-fork-old\n' ;;
+      *:missing|*:status-fails) exit 1 ;;
+      *) echo "${MF_STOP_FAILS:-Stopped}" ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$LB/limactl"
+LBENV=(MF_ENTRY="$ENTRY" MF_LIMACTL_LOG="$LB/log" PATH="$LB:$PATH")
+hold() { : > "$LB/log"; env "${LBENV[@]}" MF_VM_LOCK_DIR="$1" bash -c '. "$0"; hold_vm_entry "test.sh probe" || exit 9; '"${2:-exit 0}" "$HERE/test-host/vm-entry.sh" 2>"$LB/err"; }
+no_dir() { grep -qxF "MF_VM_LOCK_DIR does not name the machine lock's directory: not starting the VM" "$LB/err"; }
+hold ""; [ $? = 9 ] && no_dir && ok "vm entry: refused with no lock directory named" || bad "vm entry: taken, or refused for another reason, with no lock directory named"
+hold "$ML/missing"; [ $? = 9 ] && no_dir && [ ! -e "$ML/missing" ] && ok "vm entry: refused, and nothing made, when the lock directory named does not exist" ||
+  bad "vm entry: taken, refused for another reason, or the directory made, when the lock directory named does not exist"
+for m in mf-vm.lock mf-vm.next; do
+  mkdir "$ML/$m"; echo "a final" > "$ML/$m/owner"
+  hold "$ML"; [ $? = 9 ] && [ ! -e "$ENTRY" ] && [ "$(cat "$ML/$m/owner")" = "a final" ] &&
+    ok "vm entry: refused while $m exists, and nothing left" || bad "vm entry: taken, or left behind, while $m exists"
+  rm -r "${ML:?}/$m"
+done
+mkdir -p "$ENTRY"; echo "another test" > "$ENTRY/owner"
+hold "$ML"; [ $? = 9 ] && [ "$(cat "$ENTRY/owner")" = "another test" ] && ok "vm entry: refused while this slice's entry is held, which is left as it was" ||
+  bad "vm entry: taken over, or removed, while another test held it"
+rm -r "$ENTRY"
+hold "$ML" 'grep -qx "slice database-fork" "$VM_ENTRY/owner" && grep -q "^time 20" "$VM_ENTRY/owner" && grep -qx "command test.sh probe" "$VM_ENTRY/owner"'
+[ $? = 0 ] && [ ! -e "$ENTRY" ] && [ ! -s "$LB/log" ] && ok "vm entry: held with its owner (slice, time, command) and removed at exit, with no VM stopped" ||
+  bad "vm entry: owner file wrong, entry left after exit, or a VM stopped that the shell did not start"
+hold "$ML" 'exit 3'; [ $? = 3 ] && [ ! -e "$ENTRY" ] && ok "vm entry: removed when the shell fails" || bad "vm entry: left after a failure"
+hold "$ML" 'vm_entry_stops mf-database-fork; exit 3'
+[ $? = 3 ] && [ ! -e "$ENTRY" ] && [ "$(cat "$LB/log")" = "stop mf-database-fork held" ] &&
+  ok "vm entry: after the VM was started, the shell's exit stops it, then removes the entry" || bad "vm entry: at exit after the VM was started: $(cat "$LB/log")"
+kept="the VM could not be stopped: the machine lock entry mf-vm.tests/database-fork is kept, so no final starts beside it; stop the VM, then remove the entry"
+MF_STOP_FAILS=Running hold "$ML" 'vm_entry_stops mf-database-fork; release_vm_entry; exit $?'
+[ $? = 1 ] && [ "$(sed -n 1p "$ENTRY/owner" 2>/dev/null)" = "slice database-fork" ] && [ "$(cat "$LB/err")" = "$kept" ] &&
+  [ "$(cat "$LB/log")" = "stop mf-database-fork held" ] && ok "vm entry: a stop that fails keeps the entry, says so once, and fails the release" ||
+  bad "vm entry: after a failed stop: entry $( [ -e "$ENTRY" ] && echo kept || echo removed ), stops: $(cat "$LB/log" | tr '\n' ';')"
+rm -rf "$ENTRY"
+MF_STOP_FAILS=Running hold "$ML" 'vm_entry_stops mf-database-fork; exit 0'
+[ -e "$ENTRY/owner" ] && [ "$(cat "$LB/err")" = "$kept" ] && ok "vm entry: a stop that fails at the shell's exit keeps the entry and says so" || bad "vm entry: removed, or not said, after a failed stop at exit"
+rm -rf "$ENTRY"
+MF_STOP_FAILS=Stopped hold "$ML" 'vm_entry_stops mf-database-fork; release_vm_entry; exit $?'
+[ $? = 0 ] && [ ! -e "$ENTRY" ] && ok "vm entry: a stop that fails on a VM listed as Stopped removes the entry" || bad "vm entry: kept, or the release failed, for a VM already stopped"
+rm -rf "$ENTRY"
+MF_STOP_FAILS=missing hold "$ML" 'vm_entry_stops mf-database-fork; release_vm_entry; exit $?'
+[ $? = 0 ] && [ ! -e "$ENTRY" ] && [ ! -s "$LB/err" ] && ok "vm entry: a stop that fails on a VM that does not exist (its status listing fails, the names listed are others) removes the entry" ||
+  bad "vm entry: kept, or the release failed, for a VM that does not exist"
+rm -rf "$ENTRY"
+# a VM whose status is neither Stopped nor readable as absent may still run: kept
+for st in Broken Starting status-fails unlisted; do
+  MF_STOP_FAILS=$st hold "$ML" 'vm_entry_stops mf-database-fork; release_vm_entry; exit $?'
+  [ $? = 1 ] && [ -e "$ENTRY/owner" ] && [ "$(cat "$LB/err")" = "$kept" ] && ok "vm entry: a stop that fails with the VM's listing $st keeps the entry" ||
+    bad "vm entry: removed, or not said, after a failed stop with the VM's listing $st"
+  rm -rf "$ENTRY"
+done
+# A signal: the trap's exit status 128+N, after the VM is stopped and the entry removed. (Started in the background,
+# the shell would begin with INT and QUIT ignored, which it then cannot trap; perl restores the defaults a shell started
+# from a terminal has, runs the shell as its child, and exits 200+N when signal N ended it: a signal without its trap
+# ends bash by the signal, which the status tells from the trap's exit.)
+for sig in HUP INT QUIT TERM; do
+  : > "$LB/log"; rm -f "$LB/sh.pid"
+  env "${LBENV[@]}" MF_VM_LOCK_DIR="$ML" perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT QUIT TERM); my $p = fork() // die;
+    if (!$p) { exec @ARGV; die } waitpid($p, 0); exit($? & 127 ? 200 + ($? & 127) : $? >> 8)' bash -c \
+    '. "$0"; hold_vm_entry probe || exit 9; vm_entry_stops mf-database-fork; echo $$ > "$1"; while :; do sleep 0.1; done' \
+    "$HERE/test-host/vm-entry.sh" "$LB/sh.pid" 2>/dev/null & pid=$!
+  seen=0; for _ in $(seq 50); do [ -e "$ENTRY/owner" ] && [ -s "$LB/sh.pid" ] && { seen=1; break; }; sleep 0.1; done
+  sh=$(cat "$LB/sh.pid" 2>/dev/null)
+  [ -n "$sh" ] && kill -"$sig" "$sh"
+  for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$pid" 2>/dev/null && { [ -n "$sh" ] && kill -KILL "$sh"; kill -KILL "$pid"; }
+  wait "$pid" 2>/dev/null; st=$?
+  want=$((128 + $(kill -l "$sig")))
+  [ $seen = 1 ] && [ $st = $want ] && [ ! -e "$ENTRY" ] && [ "$(cat "$LB/log")" = "stop mf-database-fork held" ] &&
+    ok "vm entry: on $sig, the VM stopped, then the entry removed (exit $want)" ||
+    bad "vm entry: on $sig: held $seen, exit $st (wanted $want), entry $( [ -e "$ENTRY" ] && echo left || echo removed ), stops: $(cat "$LB/log" | tr '\n' ';')"
+  rm -rf "$ENTRY"
+done
+rm -r "$ML" "$LB"
+# and step 3 holds it before it touches the VM: an uncommented call, which exits on refusal, comes before the first line
+# of step 3 that runs limactl or run.sh; and the VM is handed to the release before anything that starts it (limactl
+# start, or run.sh). The guards are shown to catch a step 3 that calls run.sh first, never takes the entry, takes it in
+# a comment or without exiting on refusal, or hands the VM over only after limactl start or after run.sh.
+entry_first() { awk '/^# ---- 3/ { s = 1; next } !s || /^[[:space:]]*#/ { next }
+    /^hold_vm_entry .*\|\| \{.*; exit [1-9][0-9]*; \}$/ { ok = 1; exit } /limactl|run\.sh|hold_vm_entry/ { exit } END { exit !ok }' "$1" &&
+  grep -q '^\. "\$HERE/test-host/vm-entry.sh"' "$1"; }
+stop_first() { awk '/^# ---- 3/ { s = 1; next } !s || /^[[:space:]]*#/ { next }
+    /^vm_entry_stops mf-database-fork$/ { ok = 1; exit } /limactl start|run\.sh/ { exit } END { exit !ok }' "$1"; }
+EF=$(mktemp "${TMPDIR:-/tmp}/mf-dbfork-step3.XXXXXX")
+mut() { sed "$1" "$HERE/test.sh" > "$EF"; "$2" "$EF"; echo $?; }
+early=$(mut '/^# ---- 3/a\
+"$HERE/run.sh" --quick' entry_first)
+never=$(mut '/hold_vm_entry/d' entry_first)
+commented=$(mut 's/^hold_vm_entry /# hold_vm_entry /' entry_first)
+noexit=$(mut 's/^\(hold_vm_entry "[^"]*"\).*/\1 || bad "no entry"/' entry_first)
+late=$(mut '/^vm_entry_stops mf-database-fork$/d
+/^limactl start mf-database-fork/a\
+vm_entry_stops mf-database-fork' stop_first)
+afterrun=$(mut '/^vm_entry_stops mf-database-fork$/d
+/^MF_TEST_GUEST_FAIL=1 "\$HERE\/run.sh"/a\
+vm_entry_stops mf-database-fork' stop_first)
+rm -f "$EF"
+entry_first "$HERE/test.sh" && stop_first "$HERE/test.sh" && [ "$early $never $commented $noexit $late $afterrun" = "1 1 1 1 1 1" ] &&
+  ok "step 3 takes its vm entry before it runs limactl or run.sh, and hands the VM to its release before run.sh or limactl start (and the guards catch each mistake)" ||
+  bad "step 3 can touch the VM without its vm entry, or start it before its release would stop it (mutants caught, 1 each: early $early, never $never, commented $commented, no exit $noexit, late $late, after run.sh $afterrun)"
 
 # ---- 2
 FP=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-fullpath.XXXXXX")
@@ -286,6 +410,54 @@ full accept-all-subjects 0 MF_STUB_STEPS=2 MF_STUB_OOM_KILLS=1 MF_STUB_NO_VM=1 "
   rm -rf "$FP/mixed"; cp -R "$RES" "$FP/mixed" && sed -i '' 's/^\(source hash[^:]*\): .*/\1: 0000/' "$FP/mixed/dump/run-info.txt"
   ! results_consistent "$FP/mixed" >/dev/null && ok "consistency check: a subject accepted with another source hash is caught" || bad "consistency check missed a source hash mismatch"
 }
+# a stop that fails at the end of a run that passed: said, and the run fails (exit 1)
+full stop-fails-at-end 1 MF_STUB_STOP_FAILS=Running -- --sizes 1gb --no-dump &&
+  has "^the VM mf-database-fork could not be stopped and may still run: stop it with limactl stop mf-database-fork$" "said, and exit 1"
+# A signal to run.sh (HUP, INT, QUIT or TERM, sent to run.sh alone while a limactl call hangs; run.sh runs its trap once
+# that call returns): before the run begins (during the create of a missing VM, the start, or the benchmark check of a
+# VM found running) and once it has (the first change to the guest). The VM it created or started is stopped (exit 130);
+# one found running is left running; no benchmark is touched before the run begins (it may be another run's); a stop
+# that fails, the VM still listed as Running, is said and exits 1. run.sh runs with the signals' defaults restored, as
+# in step 1, so a signal it does not trap ends it (exit 200+N).
+sig_run() { # NAME SIG WANT_RC [VAR=value...]
+  CASE=$1; local sig=$2 want=$3 pid='' w; shift 3
+  rm -rf "$FP/stub"; mkdir -p "$FP/stub"
+  env MF_STUB_DIR="$FP/stub" TMPDIR="$FP/tmp" PATH="$HERE/test-host/bin:$PATH" "$@" perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT QUIT TERM);
+    my $pf = shift; my $p = fork() // die; if (!$p) { exec @ARGV; die }
+    open(my $f, ">", $pf) or die; print $f "$p\n"; close $f;
+    waitpid($p, 0); exit($? & 127 ? 200 + ($? & 127) : $? >> 8)' "$FP/stub/run.pid" /bin/bash "$REPO/run.sh" --sizes 1gb --no-dump > "$FP/$CASE.out" 2>&1 &
+  w=$!
+  for _ in $(seq 100); do [ -e "$FP/stub/hung" ] && [ -s "$FP/stub/run.pid" ] && { pid=$(cat "$FP/stub/run.pid"); break; }; sleep 0.1; done
+  [ -n "$pid" ] && kill -"$sig" "$pid"
+  touch "$FP/stub/release"
+  wait "$w"; RC=$?
+  git -C "$FP/repo" checkout -q -- . && git -C "$FP/repo" clean -fdq || bad "$CASE: could not reset the scratch repository"
+  [ -n "$pid" ] && [ "$RC" = "$want" ] || { bad "$CASE: hung ${pid:-never}, exit $RC, expected $want: $(tail -2 "$FP/$CASE.out" | tr '\n' ' ')"; return 1; }
+}
+said() { grep -qxF -- "$1" "$FP/$CASE.out"; }
+stopped_after() { # CALL: the VM stopped after the call starting with CALL
+  awk -v c="$1" 's && $0 == "stop mf-database-fork" { f = 1 } index($0, c) == 1 { s = 1 } END { exit !f }' "$FP/stub/limactl-calls.txt"; }
+said_early="interrupted before the run began"; said_late="interrupted: stopping the guest run"
+stuck="the VM mf-database-fork could not be stopped and may still run: stop it with limactl stop mf-database-fork"
+mask="shell mf-database-fork -- sudo systemctl mask"
+for sig in HUP INT QUIT TERM; do
+  sig_run "$sig-at-create" "$sig" 130 MF_STUB_NO_VM=1 'MF_STUB_HANG_ON=create *' &&
+    { said "$said_early" && stopped_after "create " && ! grep -q pkill "$FP/stub/limactl-calls.txt" &&
+      ok "$CASE: the VM created stopped again, no benchmark touched" || bad "$CASE: $(tail -2 "$FP/$CASE.out" | tr '\n' ' '); calls: $(tail -3 "$FP/stub/limactl-calls.txt" | tr '\n' ';')"; }
+  sig_run "$sig-at-start" "$sig" 130 'MF_STUB_HANG_ON=start *' &&
+    { said "$said_early" && stopped_after "start " && ! grep -q pkill "$FP/stub/limactl-calls.txt" &&
+      ok "$CASE: the VM started stopped again, no benchmark touched" || bad "$CASE: $(tail -2 "$FP/$CASE.out" | tr '\n' ' '); calls: $(tail -3 "$FP/stub/limactl-calls.txt" | tr '\n' ';')"; }
+  sig_run "$sig-found-running" "$sig" 130 MF_STUB_VM_RUNNING=1 'MF_STUB_HANG_ON=shell * pgrep *' &&
+    { said "$said_early" && ! grep -qE '^(start|stop) |pkill' "$FP/stub/limactl-calls.txt" &&
+      ok "$CASE: the VM found running left running, no benchmark touched" || bad "$CASE: $(tail -2 "$FP/$CASE.out" | tr '\n' ' '); calls: $(tail -3 "$FP/stub/limactl-calls.txt" | tr '\n' ';')"; }
+  sig_run "$sig-in-run" "$sig" 130 "MF_STUB_HANG_ON=$mask *" &&
+    { said "$said_late" && stopped_after "$mask" && grep -q 'pkill -INT -f mf/bench' "$FP/stub/limactl-calls.txt" &&
+      ok "$CASE: the guest run and the VM stopped" || bad "$CASE: $(tail -2 "$FP/$CASE.out" | tr '\n' ' '); calls: $(tail -3 "$FP/stub/limactl-calls.txt" | tr '\n' ';')"; }
+done
+sig_run stop-fails-before-run INT 1 MF_STUB_STOP_FAILS=Running 'MF_STUB_HANG_ON=start *' &&
+  { said "$said_early" && said "$stuck" && ok "$CASE: said, exit 1" || bad "$CASE: $(tail -2 "$FP/$CASE.out" | tr '\n' ' ')"; }
+sig_run stop-fails-in-run HUP 1 MF_STUB_STOP_FAILS=Running "MF_STUB_HANG_ON=$mask *" &&
+  { said "$said_late" && said "$stuck" && ok "$CASE: said, exit 1" || bad "$CASE: $(tail -2 "$FP/$CASE.out" | tr '\n' ' ')"; }
 mkdir -p "$FP/none/pgbench-1gb"; results_consistent "$FP/none"
 [ $? = 2 ] && ok "consistency check: a results/ with no accepted subject is not a pass" || bad "consistency check passed a results/ with no accepted subject"
 rm -rf "$FP"
@@ -298,6 +470,14 @@ esac
 
 # ---- 3
 [ $NOVM = 1 ] && { echo "skip step 3 (--no-vm)"; exit $FAIL; }
+# Step 3 boots the VM, so it first takes this slice's entry in the shared machine lock (test-host/vm-entry.sh;
+# MF_VM_LOCK_DIR names its directory) and keeps it until the script ends, or, when the VM it started cannot be
+# stopped, after (a fixed message says so). The VM is handed to the release before run.sh, which starts it, so however
+# run.sh or this script ends, the VM is stopped (or found stopped or absent) before the entry is removed.
+# shellcheck source=test-host/vm-entry.sh
+. "$HERE/test-host/vm-entry.sh"
+hold_vm_entry "test.sh $*" || { bad "step 3: no entry in the machine lock, so the VM is not started"; exit 1; }
+vm_entry_stops mf-database-fork
 T=$(mktemp -d "${TMPDIR:-/tmp}/mf-dbfork-test.XXXXXX")
 printf 'not a real dump\n' > "$T/a dump with spaces.dump"
 mkdir -p "$HERE/results-quick/pgbench-1gb"
@@ -638,5 +818,5 @@ PY
 echo "$HELDW" | grep -E '^held wal: '
 echo "$HELDW" | grep -qx 'held wal: passed' && ok "a removed WAL segment held open is counted as WAL" ||
   bad "removed WAL segment held open: $(echo "$HELDW" | grep -v '^held wal: ok' | tail -3 | tr '\n' ' ')"
-limactl stop mf-database-fork >/dev/null 2>&1
+release_vm_entry || bad "step 3: the VM did not stop, so this slice's entry in the machine lock is kept"
 exit $FAIL

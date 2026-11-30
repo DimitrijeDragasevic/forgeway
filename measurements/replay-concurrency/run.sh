@@ -83,16 +83,17 @@ fi
 # Which code makes the run: the commit, the number of uncommitted changes under
 # this directory and in the census helper (git status: changed and untracked
 # files, not ignored ones; a full run needs 0, so its results name a commit),
-# and one SHA-256 over every tracked file of this directory outside results/
-# and README.md. Only those files are copied in: the README describes the
-# method and is not run. The census helper runs on the host and judges the
+# and one SHA-256 over every tracked file of this directory outside results/,
+# rejected/, superseded/ and README.md. Only those files are copied in: the
+# README describes the method and the three directories hold kept output;
+# none of them is run. The census helper runs on the host and judges the
 # host, not the bench, so it is not in the hash; host.txt records its own. The
 # guest-quiet helper below runs in the guest in every run but lives in ../lib:
 # a full run needs it committed too, and host.txt records its two hashes.
 CENSUS=$HERE/../lib/vm-census.sh
 # shellcheck source=../lib/guest-quiet.sh
 . "$HERE/../lib/guest-quiet.sh"
-tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!README.md'; }
+tracked() { git -C "$HERE" ls-files -z -- . ':!results' ':!rejected' ':!superseded' ':!README.md'; }
 SRC_COMMIT=$(git -C "$HERE" rev-parse HEAD)
 SRC_DIRTY=$(git -C "$HERE" status --porcelain -- . ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py | wc -l | tr -d ' ')
 SRC_HASH=$(tracked | (cd "$HERE" && xargs -0 shasum -a 256) | shasum -a 256 | cut -d' ' -f1)
@@ -251,7 +252,7 @@ fi
   echo "run end   $END"
   echo "source commit: $SRC_COMMIT"
   echo "uncommitted changes under ${HERE##*/}/ and in ../lib/vm-census.sh, ../lib/guest-quiet.sh and ../lib/guest-quiet.py at start: $SRC_DIRTY"
-  echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/ and README.md): $SRC_HASH"
+  echo "source hash (SHA-256 over the sha256sum lines of the tracked files outside results/, rejected/, superseded/ and README.md): $SRC_HASH"
   echo "census helper ../lib/vm-census.sh (not in the source hash): SHA-256 $(shasum -a 256 "$CENSUS" | cut -d' ' -f1)"
   echo "guest-quiet helper ../lib/guest-quiet.sh and ../lib/guest-quiet.py (not in the source hash): $(gq_hashes)"
   echo "guest hash before the bench: $GUEST_BEFORE"
