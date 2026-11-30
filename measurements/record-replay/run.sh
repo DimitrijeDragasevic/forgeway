@@ -163,42 +163,79 @@ slept=
   gq_record "$gq_reasons"
 } > "$STAGE/host.txt"
 
-# The output is committed, so it must not name the host, its user or its place. Every file in staging is searched, and
-# so are the decompressed contents of each gzip file in it (the recordings archive: tar headers carry account names),
-# for 1 the local user name (Lima names the VM's user after the host's), 2 the host's LocalHostName, 3 "/Users/",
-# 4 "/home/", 5 the host's time zone name (readlink /etc/localtime, after zoneinfo/), 6 its city part alone as a whole
-# word (not next to a letter or digit, so "Tokyo" is found in "in Tokyo." but not in "Tokyoites"), also with spaces for
-# underscores, and 7 the battery's id; 1, 2, 5 and 6 ignoring case. host.txt keeps the battery's name with its id
-# removed, so the name is not a pattern. A zone that names no place (no "/", or under Etc/) gives no 5 or 6; the output
-# may give a zone only as a UTC offset. A match is reported by file and pattern number, never by the text it matched;
-# a name that cannot be read, or a search that fails, is reported as a check that did not run. Either keeps the output
-# in staging (exit 13, after the checks below, so their reasons are printed too). The greps run under LC_ALL=C: in a
-# UTF-8 locale the host's grep finds no match on a line after a byte that is not valid UTF-8, and every pattern is
-# ASCII. Under C, [[:alnum:]] is ASCII only, so a city next to a non-ASCII letter counts as a whole word: stricter,
-# never weaker.
+# The output is committed, so it must not name the host, its user or its place. The search covers every file in
+# staging; the names of its files and directories and the targets of its symbolic links; the decompressed bytes of each
+# gzip file (named *.gz, or starting with gzip's magic bytes), whose tar headers in the recordings archive carry account
+# names; and the members of each tar archive (ustar magic) among those, their names, link targets and gzip files
+# included, up to 8 archives deep (deeper counts as unread: a gzip file can decompress to itself). A gzip file that does not decompress in full (gzip -t fails: truncated, or bytes after its
+# end) or a tar archive that does not unpack counts as a check that did not run, so its unread part cannot pass. Other
+# archive formats are not opened (the bench writes none). The patterns are 1 the local user name (Lima names the VM's
+# user after the host's), 2 the host's LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name (readlink
+# /etc/localtime, after zoneinfo/), 6 each part of it after the region alone as a whole word (not next to a letter or
+# digit, so "Tokyo" is found in "in Tokyo." but not in "Tokyoites"; both "Argentina" and "Buenos_Aires" of
+# America/Argentina/Buenos_Aires), also with spaces for underscores, and 7 the battery's id; 1, 2, 5 and 6 ignoring
+# case. host.txt keeps the battery's name with its id removed, so the name is not a pattern. A zone that names no place
+# (no "/", or under Etc/) gives no 5 or 6; the output may give a zone only as a UTC offset. A match is reported by file
+# and pattern number, never by the text it matched; a name that cannot be read, or a search that fails, is reported as
+# a check that did not run. Either keeps the output in staging (exit 13, after the checks below, so their reasons are
+# printed too). The greps run under LC_ALL=C: in a UTF-8 locale the host's grep finds no match on a line after a byte
+# that is not valid UTF-8, and every pattern is ASCII. Under C, [[:alnum:]] is ASCII only, so a city next to a
+# non-ASCII letter counts as a whole word: stricter, never weaker. They skip FIFOs and devices (-D skip), which a
+# search would block on.
 unclean=
-GZ=$(mktemp -d) # the decompressed copies, removed after the search
-if staged=$(cd "$STAGE" && find . -type f); then
-  while IFS= read -r f; do
-    f=${f#./}
-    if [ -n "$f" ] && gzip -t "$STAGE/$f" 2>/dev/null; then
-      mkdir -p "$GZ/$(dirname "$f")" && gzip -dc "$STAGE/$f" > "$GZ/$f" ||
-        { echo "the output could not be checked: $f could not be decompressed" >&2; unclean=1; }
-    fi
-  done <<<"$staged"
-else
-  echo "the output could not be checked: its files could not be listed" >&2; unclean=1
-fi
+V=$(mktemp -d) # what is searched beside the staged files: $V/o/N a file, $V/x/N/ an unpacked archive
+mkdir "$V/o" "$V/x"
+LABEL=() # LABEL[N]: how $V/o/N, or the members under $V/x/N/ (after it), are named in a report
+nv=0 depth=0
+unopened() { echo "the output could not be checked: $1 could not be read in full" >&2; unclean=1; }
+# view DIR LABEL PREFIX: lists DIR's paths and link targets for the search, and opens each regular file under it,
+# named PREFIX and its path
+view() {
+  local dir=$1 label=$2 n=$nv list p
+  nv=$((nv + 1)); LABEL[n]="the file names and link targets in $label"
+  if ! list=$(cd "$dir" && find . -mindepth 1); then unopened "the file list of $label"; return 0; fi
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    p=${p#./}
+    if [ -L "$dir/$p" ]; then printf '%s -> %s\n' "$p" "$(readlink "$dir/$p")"; else printf '%s\n' "$p"; fi
+    [ -L "$dir/$p" ] || [ ! -f "$dir/$p" ] || open_file "$dir/$p" "$3$p"
+  done <<<"$list" > "$V/o/$n"
+}
+# open_file FILE LABEL: a gzip file's decompressed bytes are searched and opened in turn; a tar archive is unpacked
+# and viewed. More than 8 archives deep counts as unread (a gzip file can decompress to itself).
+open_file() {
+  local f=$1 label=$2 n=$nv m
+  if [ "$depth" -ge 8 ]; then unopened "$label (more than 8 archives deep)"; return 0; fi
+  depth=$((depth + 1))
+  m=$(LC_ALL=C od -An -tx1 -N2 "$f" 2>/dev/null) || m=
+  m=${m//[[:space:]]/}
+  if [ "$m" = 1f8b ] || [[ $label == *.gz ]]; then
+    nv=$((nv + 1)); LABEL[n]="$label (decompressed)"
+    if gzip -t "$f" 2>/dev/null && gzip -dc "$f" > "$V/o/$n" 2>/dev/null; then open_file "$V/o/$n" "${LABEL[n]}"
+    else rm -f "$V/o/$n"; unopened "$label"; fi
+  elif [ "$(LC_ALL=C dd if="$f" bs=1 skip=257 count=5 2>/dev/null)" = ustar ]; then
+    nv=$((nv + 1)); LABEL[n]="$label: "
+    mkdir "$V/x/$n"
+    if tar -xf "$f" -C "$V/x/$n" 2>/dev/null && chmod -R u+rwX "$V/x/$n"; then view "$V/x/$n" "$label" "${LABEL[n]}"
+    else unopened "$label"; fi
+  fi
+  depth=$((depth - 1))
+}
+view "$STAGE" "the output" ""
 leak() { # N WHAT GREP-ARGS...
-  local n=$1 what=$2 files p r=0
+  local n=$1 what=$2 files p k r=0
   shift 2
-  files=$(LC_ALL=C grep -rl "$@" "$STAGE" "$GZ") || r=$?
+  files=$(LC_ALL=C grep -rl -D skip "$@" "$STAGE" "$V") || r=$?
   [ "$r" != 1 ] || return 0
   unclean=1
   if [ "$r" != 0 ]; then echo "the output could not be checked for pattern $n ($what): grep exited $r" >&2; return 0; fi
   echo "the output contains pattern $n ($what), in:" >&2
   while IFS= read -r p; do
-    case $p in "$GZ"/*) echo "  ${p#"$GZ"/} (decompressed)" ;; *) echo "  ${p#"$STAGE"/}" ;; esac
+    case $p in
+      "$V"/o/*) k=${p#"$V"/o/}; echo "  ${LABEL[k]}" ;;
+      "$V"/x/*) k=${p#"$V"/x/}; echo "  ${LABEL[${k%%/*}]}${k#*/}" ;;
+      *) echo "  ${p#"$STAGE"/}" ;;
+    esac
   done <<<"$files" >&2
 }
 word() { # TEXT: an ERE that matches TEXT only between non-alphanumerics or the ends of a line
@@ -221,12 +258,16 @@ case $tz in
     unclean=1 ;;
   Etc/*) ;; # no place
   */*) leak 5 "the host's time zone" -iF -- "$tz"
-    city=${tz##*/}
-    leak 6 "the host's time zone city" -iE -e "$(word "$city")" -e "$(word "${city//_/ }")" ;;
+    places=() parts=()
+    IFS=/ read -r -a parts <<<"${tz#*/}" || true
+    for p in ${parts[@]+"${parts[@]}"}; do [ -z "$p" ] || places+=(-e "$(word "$p")" -e "$(word "${p//_/ }")"); done
+    if [ "${#places[@]}" -gt 0 ]; then leak 6 "the host's time zone places" -iE "${places[@]}"
+    else echo "the output could not be checked for pattern 6 (the host's time zone places): the zone names none" >&2
+      unclean=1; fi ;;
   *) ;; # UTC, GMT: no place
 esac
 leak 7 "the battery's id" -E -- '\(id=[0-9]+\)'
-rm -rf "$GZ"
+rm -rf "$V"
 
 if [ -n "$slept" ]; then
   echo "the host slept during the run; output kept in $STAGE, not in $DEST" >&2

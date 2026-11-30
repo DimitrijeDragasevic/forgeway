@@ -132,18 +132,25 @@ too, and prints the reasons (exit 12, after the sleep and limit checks).
 `host.txt` ends with the verdict line.
 
 The output is committed, so before it is accepted `run.sh` searches every
-staged file, and the decompressed contents of each gzip file among them (the
-recordings archive), for the local user name (Lima names the VM's user after
-the host's), the host's LocalHostName, `/Users/`, `/home/`, the host's time
-zone name (from `/etc/localtime`), its city as a whole word, also with spaces
-for underscores, and the battery's id (`host.txt` keeps the battery's name with
-the id removed). A zone that names no place, such as UTC, gives no zone
-pattern, and the output may give a zone only as a UTC offset. A match keeps the
-output in staging and lists each file under its pattern's number, never the
-matched text; a name that cannot be read or a search that fails does the same,
-as a check that did not run (exit 13, after the checks above). The search runs
-in the C locale: in a UTF-8 locale the host's grep finds no match on a line
-after a byte that is not valid UTF-8, and every pattern is ASCII.
+staged file; the staged file names and link targets; the decompressed contents
+of each gzip file (named `*.gz`, or starting with gzip's magic bytes), such as
+the recordings archive; and, in each tar archive among those, its members'
+names, link targets and contents, gzip files and tar archives in turn (up to 8
+deep). It searches them for the local user name (Lima names the VM's user
+after the host's), the host's LocalHostName, `/Users/`, `/home/`, the host's
+time zone name (from `/etc/localtime`), each part of the zone after its region
+(the city, and a three-part zone's middle part) as a whole word, also with
+spaces for underscores, and the battery's id (`host.txt` keeps the battery's
+name with the id removed). A zone that names no place, such as UTC, gives no
+zone pattern, and the output may give a zone only as a UTC offset. A match
+keeps the output in staging and lists each file under its pattern's number,
+never the matched text. A check that did not run does the same (exit 13, after
+the checks above): a name that cannot be read, a search that fails, a gzip
+file that does not decompress in full (truncated, or with bytes after its end)
+and a tar archive that does not unpack, each named by file only. Other archive
+formats are not opened. The search runs in the C locale: in a UTF-8 locale the
+host's grep finds no match on a line after a byte that is not valid UTF-8, and
+every pattern is ASCII.
 
 `results/summary.json` and `results/summary.md` can be regenerated only inside
 the VM, with `python3 ~/rr/vm/bench.py --out ~/rr/out --summarize-only`, and
@@ -177,7 +184,11 @@ zone or its city, or the battery's id, in a file, in a gzip file's decompressed
 bytes and after a byte that is not UTF-8, each file listed under its pattern
 only, while the same output's near misses (the city inside longer words, the
 battery's name with its id removed) are listed under none; for a city with an
-underscore written either way; and for a zone that cannot be read. The shared helper's own tests are `../lib/test-guest-quiet.py`. It also runs `test/pipe_guard.py`,
+underscore written either way; for both later parts of a three-part zone; for
+a link's target, a file's name and a gzip file inside a tar.gz; and, as a check
+that did not run, for a zone, user name or host name that cannot be read
+(stand-ins), a failing search (a grep stand-in), a truncated gzip file, one
+with bytes after its end, and a truncated one inside a tar.gz. The shared helper's own tests are `../lib/test-guest-quiet.py`. It also runs `test/pipe_guard.py`,
 which fails on any shell pipeline in this slice's `.sh` files whose last stage
 stops reading early (among them `| grep -q`, `| grep -m`, `| head`, `| sed q`, `| awk exit`,
 `| read`; the full list is in the docstring of `test/pipe_guard.py`): under `pipefail` such a pipeline fails with status 141 when the writer
